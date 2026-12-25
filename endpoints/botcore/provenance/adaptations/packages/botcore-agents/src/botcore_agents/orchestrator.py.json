@@ -2,9 +2,9 @@
   "path": "packages/botcore-agents/src/botcore_agents/orchestrator.py",
   "upstream_sha256": "633b1e7c3a0277b6389eaeb73c38502e56d716dcb9a86b227ee0710eb23f2dc4",
   "staged_sha256": "633b1e7c3a0277b6389eaeb73c38502e56d716dcb9a86b227ee0710eb23f2dc4",
-  "current_import_sha256": "d2572a9dde962ff889db0a296f1a78ad91f0be844fd055dfc3278905d9e3f271",
+  "current_import_sha256": "195c2f33a35b457ebf9a5466128044ebb43b938d6aac026b4b870b836707ac2d",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Return actionable unavailable integration before starting an LLM session; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Refuse a second start, or a delete, while an agent's session is opening (lushly-dev/afd#5741); Offer an undo for agent_delete only when agent_create can work (lushly-dev/afd#5742); Bound session destroy and carry the running-turn warning into the task (#5832)"
+  "import_reason": "Return actionable unavailable integration before starting an LLM session; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Refuse a second start, or a delete, while an agent's session is opening (lushly-dev/afd#5741); Offer an undo for agent_delete only when agent_create can work (lushly-dev/afd#5742); Bound session destroy and carry the running-turn warning into the task (#5832); Refuse overlapping agent stop, start, delete and state load (#5831)"
 }

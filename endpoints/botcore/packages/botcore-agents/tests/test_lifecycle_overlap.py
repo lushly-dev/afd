@@ -1,0 +1,247 @@
+"""Overlapping stop, start, delete and state load of one agent lose no LLM session."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import patch
+
+import pytest
+from afd import success
+from afd.testing import assert_error, assert_success
+
+from botcore_agents.config import AgentConfig, AgentsPluginConfig
+from botcore_agents.orchestrator import AgentOrchestrator
+
+
+class Gates:
+    """Hold the next call of a named kind until the test releases it."""
+
+    def __init__(self) -> None:
+        self._held: dict[str, tuple[asyncio.Event, asyncio.Event]] = {}
+
+    def hold(self, kind: str) -> tuple[asyncio.Event, asyncio.Event]:
+        """Return the events ``reached`` (set by the call) and ``release`` (set by the test)."""
+        self._held[kind] = (asyncio.Event(), asyncio.Event())
+        return self._held[kind]
+
+    async def passes(self, kind: str) -> None:
+        if kind in self._held:
+            reached, release = self._held.pop(kind)
+            reached.set()
+            await release.wait()
+
+
+class Sessions(Gates):
+    """LLM session commands that remember which sessions are open."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open: set[str] = set()
+        self.created = 0
+
+    async def create(self, **_kwargs):
+        await self.passes("create")
+        self.created += 1
+        session_id = f"session-{self.created}"
+        self.open.add(session_id)
+        return success(data={"session_id": session_id})
+
+    async def destroy(self, session_id: str):
+        await self.passes("destroy")
+        self.open.discard(session_id)
+        return success(data={"session_id": session_id, "status": "destroyed"})
+
+
+class MemoryBackend(Gates):
+    snapshot = None
+
+    async def save(self, snapshot) -> None:
+        await self.passes("save")
+        self.snapshot = snapshot
+
+    async def load(self):
+        await self.passes("load")
+        return self.snapshot
+
+    async def clear(self) -> None:
+        self.snapshot = None
+
+
+@pytest.fixture()
+def sessions():
+    fake = Sessions()
+    with (
+        patch("botcore_agents.orchestrator.llm_session_create", fake.create),
+        patch("botcore_agents.orchestrator.llm_session_destroy", fake.destroy),
+    ):
+        yield fake
+
+
+@pytest.fixture()
+def backend() -> MemoryBackend:
+    return MemoryBackend()
+
+
+@pytest.fixture()
+async def orch(sessions, backend) -> AgentOrchestrator:
+    """An orchestrator with a created, stopped agent and a saved snapshot of it."""
+    coder = AgentConfig(name="coder", role="coder", model="test-model")
+    config = AgentsPluginConfig(agents={"coder": coder})
+    orch = AgentOrchestrator(config, backend=backend)
+    assert_success(await orch.create_agent("coder"))
+    assert_success(await orch.save_state())
+    return orch
+
+
+def status(orch: AgentOrchestrator) -> str:
+    return orch.get_agent_status("coder").data["status"]
+
+
+async def test_state_load_is_refused_while_an_agent_runs(orch, sessions):
+    assert_success(await orch.start_agent("coder"))
+    loaded = await orch.load_state()
+    await orch.stop_agent("coder")
+
+    assert sessions.open == set()
+    assert_error(loaded, "AGENTS_RUNNING")
+    assert "'coder'" in loaded.error.message
+    assert "agent_stop" in loaded.error.suggestion
+    # The suggestion works.
+    assert assert_success(await orch.load_state())["restored"] is True
+
+
+async def test_state_load_is_refused_while_an_agent_starts(orch, sessions):
+    opening, open_it = sessions.hold("create")
+    starting = asyncio.create_task(orch.start_agent("coder"))
+    await opening.wait()
+    loaded = await orch.load_state()
+    open_it.set()
+    assert_success(await starting)
+    await orch.stop_agent("coder")
+
+    assert sessions.open == set()
+    assert_error(loaded, "AGENTS_RUNNING")
+    assert "'coder'" in loaded.error.message
+
+
+async def test_state_load_is_refused_when_an_agent_starts_during_the_read(orch, sessions, backend):
+    reading, finish_reading = backend.hold("load")
+    loading = asyncio.create_task(orch.load_state())
+    await reading.wait()
+    assert_success(await orch.start_agent("coder"))
+    finish_reading.set()
+    loaded = await loading
+    await orch.stop_agent("coder")
+
+    assert sessions.open == set()
+    assert_error(loaded, "AGENTS_RUNNING")
+
+
+async def test_a_restart_between_two_stops_keeps_its_session_tracked(orch, sessions):
+    assert_success(await orch.start_agent("coder"))
+    closing, close_it = sessions.hold("destroy")
+    first = asyncio.create_task(orch.stop_agent("coder"))
+    await closing.wait()
+    second = await orch.stop_agent("coder")
+    restarted = await orch.start_agent("coder")
+    close_it.set()
+    assert_success(await first)
+
+    if not restarted.success:
+        assert_success(await orch.start_agent("coder"))
+    await orch.stop_agent("coder")
+    assert sessions.open == set()
+    for refused in (second, restarted):
+        assert_error(refused, "AGENT_STOPPING")
+        assert "Wait for agent_stop to finish" in refused.error.suggestion
+
+
+async def test_a_stopping_agent_is_not_deleted_and_takes_no_task(orch, sessions):
+    assert_success(await orch.start_agent("coder"))
+    closing, close_it = sessions.hold("destroy")
+    stopping = asyncio.create_task(orch.stop_agent("coder"))
+    await closing.wait()
+    deleted = await orch.delete_agent("coder")
+    assigned = await orch.assign_task("Work", agent="coder")
+    close_it.set()
+    assert_success(await stopping)
+
+    assert_error(deleted, "AGENT_MUST_BE_STOPPED")
+    assert "Wait for agent_stop to finish" in deleted.error.suggestion
+    assert_error(assigned, "AGENT_STOPPING")
+    assert "use agent_start and repeat this call" in assigned.error.suggestion
+    assert orch.tasks == {}
+    assert_success(await orch.delete_agent("coder"))
+
+
+async def test_a_task_for_a_role_does_not_go_to_a_stopping_agent(orch, sessions):
+    assert_success(await orch.start_agent("coder"))
+    closing, close_it = sessions.hold("destroy")
+    stopping = asyncio.create_task(orch.stop_agent("coder"))
+    await closing.wait()
+    await orch.assign_task("Work", role="coder")
+    close_it.set()
+    assert_success(await stopping)
+
+    (task,) = orch.tasks.values()
+    assert task.assigned_agent == "coder-1"
+
+
+async def test_a_stop_during_a_start_says_the_agent_is_starting(orch, sessions):
+    opening, open_it = sessions.hold("create")
+    starting = asyncio.create_task(orch.start_agent("coder"))
+    await opening.wait()
+    stopped = await orch.stop_agent("coder")
+    assigned = await orch.assign_task("Work", agent="coder")
+    open_it.set()
+    assert_success(await starting)
+
+    assert_error(assigned, "AGENT_STARTING")
+    assert "then repeat this call" in assigned.error.suggestion
+    assert_error(stopped, "AGENT_STARTING")
+    assert "Wait for agent_start to finish, then use agent_stop" in stopped.error.suggestion
+    # The suggestion works.
+    assert_success(await orch.stop_agent("coder"))
+    assert sessions.open == set()
+
+
+async def test_cancelling_a_stuck_start_leaves_the_agent_stopped(orch, sessions):
+    opening, _never = sessions.hold("create")
+    starting = asyncio.create_task(orch.start_agent("coder"))
+    await opening.wait()
+    stopped = await orch.stop_agent("coder")
+    starting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+
+    assert "cancel the call that is starting the agent" in stopped.error.suggestion
+    assert status(orch) == "stopped"
+    assert_success(await orch.start_agent("coder"))
+    assert_success(await orch.stop_agent("coder"))
+    assert sessions.open == set()
+
+
+async def test_a_stop_cancelled_while_the_session_closes_can_be_repeated(orch, sessions):
+    assert_success(await orch.start_agent("coder"))
+    closing, _never = sessions.hold("destroy")
+    stopping = asyncio.create_task(orch.stop_agent("coder"))
+    await closing.wait()
+    stopping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+
+    assert_success(await orch.stop_agent("coder"))
+    assert sessions.open == set()
+
+
+async def test_a_stuck_autosave_after_a_start_does_not_block_the_stop(orch, sessions, backend):
+    orch.config.state.autosave = True
+    saving, finish_saving = backend.hold("save")
+    starting = asyncio.create_task(orch.start_agent("coder"))
+    await saving.wait()
+
+    assert_success(await orch.stop_agent("coder"))
+    assert sessions.open == set()
+    finish_saving.set()
+    # The start's result still names the session it opened.
+    assert assert_success(await starting)["session_id"] == "session-1"

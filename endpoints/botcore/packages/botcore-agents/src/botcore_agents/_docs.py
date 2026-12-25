@@ -49,6 +49,17 @@ await agent_delete(name="researcher")
 when its turn may still be running, and its error's `details` hold `turn_may_be_running`. Stop
 and start that agent before giving it more work, so that it gets a new session.
 
+## When Changes to One Agent Overlap
+
+One agent's start, stop and delete never overlap: a second change is refused at once, never
+queued. While an agent starts, `agent_stop` returns `AGENT_STARTING`; while it stops,
+`agent_start` and `agent_stop` return `AGENT_STOPPING`. It takes no task during either. Wait for
+the first call to finish, then repeat yours. If an `agent_start` never finishes, cancel that
+call, then check `agent_status`: the agent runs if its session had already opened.
+
+`state_load` replaces every agent, so it returns `AGENTS_RUNNING`, naming them, unless every
+agent is stopped. Stop them with `agent_stop`, then load again.
+
 ## Streaming Task Progress
 
 `task_assign_stream(description, agent="", role="", priority=5)` and

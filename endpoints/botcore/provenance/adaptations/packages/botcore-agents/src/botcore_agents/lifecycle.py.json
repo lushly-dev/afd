@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/lifecycle.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "421f22034c9c301f9d9ec0a7945e9e7cecf429bb47d0bb763190512fc0b154b2",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Refuse overlapping agent stop, start, delete and state load (#5831)"
+}

@@ -189,7 +189,7 @@ async def state_save() -> CommandResult[dict]:
 
 
 async def state_load() -> CommandResult[dict]:
-    """Restore orchestrator state from the configured backend."""
+    """Restore orchestrator state from the configured backend; every agent must be stopped."""
     return await _get_orch().load_state()
 
 

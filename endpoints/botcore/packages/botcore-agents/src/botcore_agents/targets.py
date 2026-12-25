@@ -15,6 +15,7 @@ from .models import AgentHealth, AgentState
 
 if TYPE_CHECKING:
     from .config import AgentConfig, AgentsPluginConfig
+    from .lifecycle import AgentLifecycle
 
 
 class TargetResolutionMixin:
@@ -22,6 +23,7 @@ class TargetResolutionMixin:
 
     _config: AgentsPluginConfig
     _agents: dict[str, AgentState]
+    _lifecycle: AgentLifecycle
 
     if TYPE_CHECKING:
 
@@ -39,6 +41,7 @@ class TargetResolutionMixin:
         for name, state in self._agents.items():
             if (
                 state.config.role == role
+                and name not in self._lifecycle
                 and state.health.status in ("idle", "busy")
                 and len(state.active_tasks) < state.config.max_concurrent_tasks
             ):
@@ -128,11 +131,15 @@ class TargetResolutionMixin:
         if agent not in self._agents:
             return error("AGENT_NOT_FOUND", f"Agent {agent!r} does not exist")
 
+        if refusal := self._lifecycle.refusal(agent, "task"):
+            return refusal
+
         state = self._agents[agent]
         if state.health.status == "stopped":
             return error(
                 "AGENT_NOT_STARTED",
                 f"Agent {agent!r} is not started",
+                suggestion="Use agent_start, then repeat this call",
             )
 
         if len(state.active_tasks) >= state.config.max_concurrent_tasks:

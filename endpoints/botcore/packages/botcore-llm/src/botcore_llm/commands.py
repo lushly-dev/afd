@@ -289,6 +289,10 @@ async def llm_session_create(
 
     try:
         session = await client.create_session(**session_config)
+    except asyncio.CancelledError:
+        # An MCP caller's cancel comes again at every await; the shield lets the close finish.
+        await asyncio.shield(_close_owned(tool_host, owned_host))
+        raise
     except Exception as exc:
         await _close_owned(tool_host, owned_host)
         return error(

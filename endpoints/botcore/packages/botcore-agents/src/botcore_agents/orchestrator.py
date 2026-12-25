@@ -18,6 +18,7 @@ from botcore_llm.commands import llm_session_create, llm_session_destroy
 
 from .capabilities import ConnectorIntegrationUnavailable, resolve_connector_commands
 from .config import AgentConfig, AgentsPluginConfig
+from .lifecycle import AgentLifecycle
 from .models import AgentHealth, AgentState, Task
 from .state import OrchestratorPersistenceMixin
 from .targets import TargetResolutionMixin
@@ -50,8 +51,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
     ) -> None:
         self._config = config
         self._agents: dict[str, AgentState] = {}
-        # Agents whose LLM session is still opening; their status stays "stopped" until it opens.
-        self._starting: set[str] = set()
+        # Agents whose LLM session is opening or closing; their status changes when that is done.
+        self._lifecycle = AgentLifecycle()
         self._tasks: dict[str, Task] = {}
         # Live output, cancellation signals, and chat pumps of running tasks,
         # in memory only: a restored task restarts from pending.
@@ -139,12 +140,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         if name not in self._agents:
             return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
 
-        if name in self._starting:
-            return error(
-                "AGENT_MUST_BE_STOPPED",
-                f"Agent {name!r} is starting and must be stopped before deletion",
-                suggestion="Wait for agent_start to finish, then use agent_stop",
-            )
+        if refusal := self._lifecycle.refusal(name, "delete"):
+            return refusal
 
         state = self._agents[name]
         if state.health.status != "stopped":
@@ -171,12 +168,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
         if name not in self._agents:
             return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
 
-        if name in self._starting:
-            return error(
-                "AGENT_ALREADY_STARTED",
-                f"Agent {name!r} is already starting",
-                suggestion="Wait for the first agent_start to finish, then check agent_status",
-            )
+        if refusal := self._lifecycle.refusal(name, "start"):
+            return refusal
 
         state = self._agents[name]
         if state.health.status != "stopped":
@@ -208,8 +201,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             )
         system_prompt = state.config.system_prompt or None
 
-        self._starting.add(name)
-        try:
+        with self._lifecycle.change(name, "starting"):
             result = await llm_session_create(
                 model=model,
                 tools=tools,
@@ -217,8 +209,6 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
                 permissions=state.config.permissions,
                 agent_name=name,
             )
-        finally:
-            self._starting.discard(name)
 
         if not result.success:
             return error(
@@ -227,7 +217,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             )
 
         now = datetime.now(UTC)
-        state.session_id = result.data["session_id"]
+        # A stop during the autosave below clears the record's id, so the result keeps its own.
+        session_id = state.session_id = result.data["session_id"]
         state.started_at = now
         state.health.status = "idle"
         state.health.last_heartbeat = now
@@ -237,15 +228,18 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             data={
                 "name": name,
                 "status": "idle",
-                "session_id": state.session_id,
+                "session_id": session_id,
             },
-            reasoning=f"Agent {name!r} started with session {state.session_id}",
+            reasoning=f"Agent {name!r} started with session {session_id}",
         )
 
     async def stop_agent(self, name: str) -> CommandResult[dict]:
         """Stop an agent and destroy its LLM session."""
         if name not in self._agents:
             return error("AGENT_NOT_FOUND", f"Agent {name!r} does not exist")
+
+        if refusal := self._lifecycle.refusal(name, "stop"):
+            return refusal
 
         state = self._agents[name]
         if state.health.status == "stopped":
@@ -254,28 +248,30 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
                 f"Agent {name!r} is not started",
             )
 
-        # Cancel active tasks and abort their live runs before destroying the session
-        cancelled_tasks = []
-        for task_id in list(state.active_tasks):
-            if task_id in self._tasks:
-                task = self._tasks[task_id]
-                task.status = "cancelled"
-                task.completed_at = datetime.now(UTC)
-                self._progress.pop(task_id, None)
-                await self._abort_live_run(task_id)
-                cancelled_tasks.append(task_id)
-        state.active_tasks.clear()
+        with self._lifecycle.change(name, "stopping"):
+            # Cancel active tasks and abort their live runs before destroying the session
+            cancelled_tasks = []
+            for task_id in list(state.active_tasks):
+                if task_id in self._tasks:
+                    task = self._tasks[task_id]
+                    task.status = "cancelled"
+                    task.completed_at = datetime.now(UTC)
+                    self._progress.pop(task_id, None)
+                    await self._abort_live_run(task_id)
+                    cancelled_tasks.append(task_id)
+            state.active_tasks.clear()
 
-        # Destroy session
-        warnings = None
-        if state.session_id:
-            destroyed = await llm_session_destroy(state.session_id)
-            warnings = destroyed.warnings
-            state.session_id = ""
+            # Destroy session
+            warnings = None
+            if state.session_id:
+                destroyed = await llm_session_destroy(state.session_id)
+                warnings = destroyed.warnings
+                state.session_id = ""
 
-        state.health.status = "stopped"
-        state.health.current_task = ""
-        state.started_at = None
+            state.health.status = "stopped"
+            state.health.current_task = ""
+            state.started_at = None
+
         await self._autosave_if_configured(f"agent_stop:{name}")
 
         return success(

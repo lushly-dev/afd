@@ -14,6 +14,7 @@ from afd import CommandResult, error, success
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import AgentConfig, AgentsPluginConfig
+from .lifecycle import AgentLifecycle
 from .models import AgentState, Task
 
 logger = logging.getLogger(__name__)
@@ -253,6 +254,7 @@ class OrchestratorPersistenceMixin:
 
     _config: AgentsPluginConfig
     _agents: dict[str, AgentState]
+    _lifecycle: AgentLifecycle
     _tasks: dict[str, Task]
     _progress: dict[str, dict[str, str]]
     _cancel_events: dict[str, asyncio.Event]
@@ -333,14 +335,32 @@ class OrchestratorPersistenceMixin:
             _orchestrator_logger.warning("State save failed: %s", exc)
             return error("STATE_SAVE_ERROR", f"Failed to save state: {exc}")
 
+    def _refuse_load_if_live(self) -> CommandResult[dict] | None:
+        """The error naming the agents whose LLM session a restore would lose; None if none."""
+        live = [
+            repr(name)
+            for name, state in self._agents.items()
+            if state.health.status != "stopped" or name in self._lifecycle
+        ]
+        if not live:
+            return None
+        return error(
+            "AGENTS_RUNNING",
+            f"Cannot load state while agents are running, starting or stopping: {', '.join(live)}",
+            suggestion="Wait for any that is starting or stopping, stop each that still runs "
+            "with agent_stop, then use state_load again",
+        )
+
     async def load_state(self) -> CommandResult[dict]:
-        """Restore state from the configured backend."""
+        """Restore state from the configured backend; refused unless every agent is stopped."""
         if self._backend is None:
             return error(
                 "NO_BACKEND",
                 "No state backend configured",
                 suggestion="Pass a backend= when constructing the orchestrator",
             )
+        if refusal := self._refuse_load_if_live():
+            return refusal
         try:
             snapshot = await self._backend.load()
             if snapshot is None:
@@ -351,6 +371,9 @@ class OrchestratorPersistenceMixin:
                     },
                     reasoning="No saved state found (missing or stale)",
                 )
+            # An agent may have started during the read.
+            if refusal := self._refuse_load_if_live():
+                return refusal
             self._restore_from_snapshot(snapshot)
             return success(
                 data={

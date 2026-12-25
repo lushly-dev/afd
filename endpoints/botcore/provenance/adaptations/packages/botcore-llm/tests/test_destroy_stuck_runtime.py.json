@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "3c5c2392bc0e50197b4fa428985264134303bbdd3355e07a80b869a441916e84",
+  "current_import_sha256": "dbb385d91cfdab5583ecd20512ab87a2b97cf6c45fe075c6453fcc1c6c576ee4",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Bound session destroy and carry the running-turn warning into the task (#5832)"
+  "import_reason": "Bound session destroy and carry the running-turn warning into the task (#5832); Refuse overlapping agent stop, start, delete and state load (#5831)"
 }
