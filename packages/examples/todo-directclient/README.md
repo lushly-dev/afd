@@ -182,6 +182,7 @@ The backend's tests:
 - `src/scenarios.test.ts`: job 10 through the copilot's look-mode client.
 - `src/gemini.test.ts`: tool declarations from the JSON Schemas, Gemini's own parts sent back
   unchanged, thoughts left out, an empty answer reported, and error messages for the person.
+- `src/gemini-deadline.test.ts`: a request that fails once with a 503 or 504 is retried.
 - `src/chat.test.ts`: the `/chat` backend's errors and metrics.
 - `src/services.test.ts`: the server's wiring: `/mcp` accepts the hosts in `ALLOWED_HOSTS`, and the
   copilot and `/mcp` write one journal.

@@ -66,7 +66,7 @@ const CATEGORIES: { category: ErrorCategory; match: RegExp; message: string; ret
 	},
 	{
 		category: 'server',
-		match: /500|502|503/,
+		match: /500|502|503|504/,
 		message: 'Gemini is unavailable for the moment. Try again shortly.',
 		retry: true,
 	},
