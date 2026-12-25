@@ -172,12 +172,15 @@ describe('checkPage in a browser', () => {
 		expect(stories[0]).toMatchObject({ valid: false, undefinedElements: ['demo-dialgo'] });
 	});
 
-	it('fails, rather than faulting the page, when the host dies while it opens', async () => {
-		await write('one.stories.ts', draft(`main.innerHTML = '<h1>One</h1>';`));
-		const host = join(root, 'host.cjs');
-		await writeFile(
-			host,
-			`#!${process.execPath}
+	// The stand-in host is a script, which Windows cannot start as a program.
+	it.skipIf(process.platform === 'win32')(
+		'fails, rather than faulting the page, when the host dies while it opens',
+		async () => {
+			await write('one.stories.ts', draft(`main.innerHTML = '<h1>One</h1>';`));
+			const host = join(root, 'host.cjs');
+			await writeFile(
+				host,
+				`#!${process.execPath}
 			const real = require('node:child_process').spawn(${JSON.stringify(hostBinaryPath())}, process.argv.slice(2), {
 				stdio: ['pipe', 'inherit', 'inherit'],
 			});
@@ -187,28 +190,27 @@ describe('checkPage in a browser', () => {
 				if (chunk.includes('"op":"render"')) process.exit(3);
 				real.stdin.write(chunk);
 			});`,
-			{ mode: 0o755 }
-		);
-		vi.stubEnv('SPECIMEN_HOST_BINARY', host);
-		try {
-			await expect(checkPage({ file: 'one.stories.ts' }, { root })).rejects.toThrow(
-				'Specimen host exited (code 3'
+				{ mode: 0o755 }
 			);
-		} finally {
-			vi.unstubAllEnvs();
+			vi.stubEnv('SPECIMEN_HOST_BINARY', host);
+			try {
+				await expect(checkPage({ file: 'one.stories.ts' }, { root })).rejects.toThrow(
+					'Specimen host exited (code 3'
+				);
+			} finally {
+				vi.unstubAllEnvs();
+			}
 		}
-	});
+	);
 
 	it('fails, rather than faulting the page, without a browser', async () => {
 		await write('one.stories.ts', draft(`main.innerHTML = '<h1>One</h1>';`));
 		await expect(
 			checkPage({ file: 'one.stories.ts' }, { root, executablePath: join(root, 'no-browser') })
 		).rejects.toMatchObject({ code: 'BROWSER_UNAVAILABLE' });
-		// This one is there, and stops as it starts, after the host has opened.
-		const broken = join(root, 'broken-browser');
-		await writeFile(broken, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+		// This one is there, and stops as it starts, after the host has opened: Node refuses Chromium's options.
 		await expect(
-			checkPage({ file: 'one.stories.ts' }, { root, executablePath: broken })
+			checkPage({ file: 'one.stories.ts' }, { root, executablePath: process.execPath })
 		).rejects.toMatchObject({
 			code: 'BROWSER_UNAVAILABLE',
 			message: expect.stringContaining('Chromium did not start'),

@@ -9118,11 +9118,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "df83ca9e529854d3992d3289c615b78fb6b195b59d21f7560594801ae6b4a934",
+      "current_import_sha256": "6322c2e80a2369d6432da8715e220c04caafa7e70e0519feba8b7e5fa8b6180f",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture"
+      "import_reason": "Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; Two browser tests of the page check no longer use a script as a program, which Windows cannot start"
     },
     {
       "path": "foundations/specimen/src/page-check.test.ts",
