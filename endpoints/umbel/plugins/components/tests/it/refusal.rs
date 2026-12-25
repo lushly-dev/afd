@@ -199,3 +199,15 @@ async fn an_override_the_host_refuses_is_invalid_and_quotes_nothing() {
     std::fs::remove_file(&stray).unwrap();
     assert_eq!(fx.list(json!({})).await["success"], true);
 }
+
+/// The answer is one text for any pack the host refuses, and the plugin's own can be one, so it says
+/// what is wrong with the pack in use and names an override only as what a space may have (A33).
+#[tokio::test]
+async fn a_pack_the_host_refuses_is_not_said_to_be_an_override() {
+    let fx = Pack::example().host();
+    std::fs::write(fx.override_dir().join("stray.txt"), "notes").unwrap();
+    let result = fx.list(json!({})).await;
+    assert_eq!(code(&result), "PACK_INVALID", "{result}");
+    let message = result["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("override"), "{message}");
+}
