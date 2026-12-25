@@ -3,20 +3,21 @@
  * branch runs on any OS. Real subprocess tests live in platform.test.ts.
  */
 
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { statSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExecErrorCode, exec } from './platform.js';
 
-vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
+vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: vi.fn() }));
 vi.mock('node:fs', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('node:fs')>();
 	return { ...actual, statSync: vi.fn() };
 });
 
 const mockSpawn = vi.mocked(spawn);
+const mockExecFile = vi.mocked(execFile);
 const mockStatSync = vi.mocked(statSync);
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 
@@ -169,5 +170,109 @@ describe('exec spawn arguments', () => {
 		expect(result.stdout).toBe('h');
 		expect(child.kill).toHaveBeenCalledTimes(1);
 		expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+	});
+});
+
+describe('exec stopping a command whose output stays open', () => {
+	/** A running child that never closes, as when another process holds its output. */
+	function openChild(pid: number) {
+		const stdio = [new PassThrough(), new PassThrough(), new PassThrough()];
+		return Object.assign(new EventEmitter(), {
+			pid,
+			exitCode: null,
+			signalCode: null,
+			stdio,
+			stdout: stdio[1],
+			stderr: stdio[2],
+			kill: vi.fn(),
+			unref: vi.fn(),
+		});
+	}
+
+	/** Answer the helper process (`taskkill` or `ps`) with this output. */
+	function answerHelper(error: Error | null, stdout: string): void {
+		mockExecFile.mockImplementation(((...call: unknown[]) => {
+			(call[3] as (error: Error | null, stdout: string) => void)(error, stdout);
+		}) as unknown as typeof execFile);
+	}
+
+	beforeEach(() => {
+		mockSpawn.mockReset();
+		mockExecFile.mockReset();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
+		if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+	});
+
+	it('ends the tree with taskkill on Windows and returns after the grace period', async () => {
+		setPlatform('win32');
+		vi.stubEnv('SystemRoot', 'WINROOT');
+		const child = openChild(4321);
+		mockSpawn.mockReturnValue(child as unknown as ChildProcess);
+		answerHelper(new Error('Access is denied.'), '');
+
+		const result = await exec(['tool'], { timeout: 10, env: windowsEnv });
+
+		expect(result.errorCode).toBe(ExecErrorCode.TIMEOUT);
+		expect(mockExecFile).toHaveBeenCalledTimes(1);
+		expect(mockExecFile).toHaveBeenCalledWith(
+			'WINROOT\\System32\\taskkill.exe',
+			['/T', '/F', '/PID', '4321'],
+			expect.anything(),
+			expect.any(Function)
+		);
+		// taskkill failed here, so the direct child is still killed.
+		expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+		expect(child.stdout?.destroyed).toBe(true);
+	});
+
+	it('kills only the descendants ps lists on macOS', async () => {
+		setPlatform('darwin');
+		const child = openChild(4321);
+		mockSpawn.mockReturnValue(child as unknown as ChildProcess);
+		answerHelper(null, '    1     0\n 4323  4322\n 4321    99\n 4322  4321\n 5000     1\n');
+		const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+
+		const result = await exec(['tool'], { timeout: 10 });
+
+		expect(result.errorCode).toBe(ExecErrorCode.TIMEOUT);
+		expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+		expect(mockExecFile).toHaveBeenCalledWith(
+			'ps',
+			['-A', '-o', 'pid=,ppid='],
+			expect.anything(),
+			expect.any(Function)
+		);
+		expect(kill.mock.calls).toEqual([
+			[4322, 'SIGKILL'],
+			[4323, 'SIGKILL'],
+		]);
+	});
+
+	it('reports TIMEOUT, not SPAWN_FAILED, when the kill is refused', async () => {
+		setPlatform('linux');
+		const child = openChild(2 ** 30);
+		child.kill.mockImplementation(() => child.emit('error', new Error('kill EPERM')));
+		mockSpawn.mockReturnValue(child as unknown as ChildProcess);
+
+		const result = await exec(['tool'], { timeout: 10 });
+
+		expect(result.errorCode).toBe(ExecErrorCode.TIMEOUT);
+		expect(child.stdout?.destroyed).toBe(true);
+	});
+
+	it('still reports TIMEOUT when the output passes its limit after the timeout', async () => {
+		setPlatform('linux');
+		const child = openChild(2 ** 30);
+		child.kill.mockImplementation(() => child.stdout?.write('more than four bytes'));
+		mockSpawn.mockReturnValue(child as unknown as ChildProcess);
+
+		const result = await exec(['tool'], { timeout: 10, maxOutputBytes: 4 });
+
+		expect(result.errorCode).toBe(ExecErrorCode.TIMEOUT);
+		expect(result.stdout).toBe('more');
 	});
 });
