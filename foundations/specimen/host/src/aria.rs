@@ -458,7 +458,7 @@ fn element(nodes: &HashMap<String, Value>, node: &Value, role: &str) -> Vec<Stri
     if VALUED.contains(&role) {
         let value = normalize(&text(node, "value"));
         return vec![if value.is_empty() {
-            format!("- {line}")
+            format!("- {}", key(&line))
         } else {
             format!("- {}: {}", key(&line), scalar(&value))
         }];
@@ -468,8 +468,8 @@ fn element(nodes: &HashMap<String, Value>, node: &Value, role: &str) -> Vec<Stri
         collect(nodes, child, &mut items);
     }
     match items.as_slice() {
-        [] => vec![format!("- {line}")],
-        [Item::Text(content)] if *content == name => vec![format!("- {line}")],
+        [] => vec![format!("- {}", key(&line))],
+        [Item::Text(content)] if *content == name => vec![format!("- {}", key(&line))],
         [Item::Text(content)] => vec![format!("- {}: {}", key(&line), scalar(content))],
         _ => {
             let mut lines = vec![format!("- {}:", key(&line))];
