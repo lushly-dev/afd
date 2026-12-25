@@ -220,7 +220,8 @@ function AddForm({
 			return;
 		}
 		const result = await session.add(title, (priorityRef.current?.value as Priority) || 'medium');
-		if (result.success && field) field.value = '';
+		// The person may have typed the next title while this one was being saved
+		if (result.success && field?.value.trim() === title) field.value = '';
 	};
 
 	/** Enter in the title field adds the todo: violet buttons do not submit a form. */
