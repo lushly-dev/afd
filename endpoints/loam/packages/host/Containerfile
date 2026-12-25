@@ -5,7 +5,7 @@
 # Build from the repository root:
 #   docker build -f endpoints/loam/packages/host/Containerfile -t loam-host:local .
 
-FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS builder
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS builder
 
 # Match root package.json `packageManager` (`pnpm@12.22.0`). Node 26 bundles no corepack.
 ARG PNPM_VERSION=12.22.0
@@ -24,7 +24,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts --filter "@lushly-dev/loam-w
  && find /out/node_modules/.pnpm -maxdepth 5 -type d \( -name 'src' -o -name 'test' -o -name 'tests' -o -name 'coverage' -o -name 'scripts' \) -path '*/@lushly-dev+*' -exec rm -rf {} + \
  && find /out -type f \( -name '*.tsbuildinfo' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' -o -name 'tsconfig*.json' -o -name 'vitest*.ts' -o \( -name '*.md' ! -iname 'licen[cs]e*' ! -iname 'notice*' ! -iname 'copying*' \) \) -delete
 
-FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 
 ARG LOAM_REVISION=unknown
 ARG LOAM_VERSION=0.1.0
