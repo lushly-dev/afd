@@ -598,7 +598,7 @@ credential control until G4/G5 removes the owner credential from cell hosts.
 - **Not covered** (until IT provisions restricted instances, live multi-host Linux delegation
   evidence closes `#4012`, and G4/G5 `#3472` takes the owner's credential off cell hosts):
   - Antigravity runs none of the repository hooks and Codex has neither an env file nor the prompt
-    hook, so a cell or second reviewer launched outside a verified restricted instance or
+    hook, so a cell or cross-provider reviewer launched outside a verified restricted instance or
     `build_cell_env` keeps the host's sign-in in its own shell (#4012). Keep AFD cells Claude-only
     until host provisioning, controlled Linux delegation proofs on each proposed host (stub `gh`
     and `git` recording synthetic digests only across valid, missing, invalid and rotated
