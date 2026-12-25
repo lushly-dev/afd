@@ -6,6 +6,7 @@
 use rusqlite::types::Value;
 
 use super::*;
+use crate::index::Document;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// 2021-11-20 22:22:01 UTC, the date of [`mail`]'s first message.
@@ -136,24 +137,26 @@ fn derived(store: &Store) -> Vec<(String, Vec<Vec<Value>>)> {
         ("burst_message", "burst_id, message_id"),
     ]
     .iter()
-    .map(|(table, order)| {
-        let mut statement = store
-            .connection
-            .prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))
-            .unwrap();
-        let columns = statement.column_count();
-        let rows: Vec<Vec<Value>> = statement
-            .query_map([], |row| {
-                (0..columns)
-                    .map(|column| row.get::<_, Value>(column))
-                    .collect()
-            })
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        ((*table).to_string(), rows)
-    })
+    .map(|(table, order)| ((*table).to_string(), all_rows(store, table, order)))
     .collect()
+}
+
+/// Every row of `table`, by `order`.
+fn all_rows(store: &Store, table: &str, order: &str) -> Vec<Vec<Value>> {
+    let mut statement = store
+        .connection
+        .prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))
+        .unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| {
+            (0..columns)
+                .map(|column| row.get::<_, Value>(column))
+                .collect()
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 /// A store with threads that merged, bodies, a copy in a second mailbox and
@@ -1056,5 +1059,102 @@ fn nothing_is_derived_again_while_a_rebuild_is_under_way() {
         .execute_batch("UPDATE envelope SET parser = 1")
         .unwrap();
     store.rebuild_begin().unwrap();
+    assert_eq!(store.rederive_stale(200, NOW).unwrap(), 0);
+}
+
+#[test]
+fn mail_stored_before_the_style_corrections_gains_its_text_once() {
+    let (_directory, home) = home();
+    let mut store = Store::open(&home).unwrap();
+    let account = store
+        .add_account("icloud", "person@example.com", 1)
+        .unwrap();
+    let seen_inbox = MailboxSeen {
+        provider_key: "INBOX",
+        name: "INBOX",
+        role: Role::Inbox,
+    };
+    let inbox = store.upsert_mailbox(account, &seen_inbox, NOW).unwrap();
+    let headers: Vec<HeaderSeen> = (1..=3)
+        .map(|number| {
+            let mut seen = seen(number, "Your order", &[]);
+            let end = seen.header_block.len() - 2;
+            seen.header_block
+                .splice(end..end, *b"Content-Type: text/html; charset=utf-8\r\n");
+            seen
+        })
+        .collect();
+    let messages = record(&mut store, inbox, &headers);
+    let html = r#"<table><tr><td style="font-size:0px">
+        <div style="font:13px Arial">Your parcel has shipped.
+          <a href="https://shop.example/track">Track it</a></div></td></tr>
+        <tr><td style="font-size:0px"><a href="https://shop.example/"><img src="x"></a></td></tr>
+        </table>"#;
+    let bodies: Vec<Vec<u8>> = headers.iter().map(|seen| whole(seen, html)).collect();
+    let parts: Vec<PartSeen<'_>> = messages
+        .iter()
+        .zip(&bodies)
+        .map(|(message, bytes)| PartSeen {
+            message: *message,
+            place: Place::Whole,
+            bytes,
+        })
+        .collect();
+    store.record_parts(&parts, NOW).unwrap();
+    let flags = [crate::provider::FlagsSeen {
+        provider_id: "2".to_string(),
+        flags: vec!["\\Seen".to_string(), "kept".to_string()],
+    }];
+    store.record_flags(inbox, "", &flags, NOW).unwrap();
+    store
+        .decide("sender1@example.com", Some(Decision::In), NOW)
+        .unwrap();
+    let person = |store: &Store| {
+        [("observation", "1, 2"), ("sender_decision", "address")]
+            .map(|(table, order)| all_rows(store, table, order))
+    };
+    let decided = person(&store);
+    let current = derived(&store);
+    // As the third derivation left them: hidden text, and no word of it found.
+    store
+        .connection
+        .execute_batch("UPDATE envelope SET parser = 3, snippet = '', links = 0; DELETE FROM link;")
+        .unwrap();
+    let without_text: Vec<Document> = messages
+        .iter()
+        .map(|message| Document {
+            seq: 0,
+            message: message.0,
+            date: NOW,
+            sender: String::new(),
+            subject: String::new(),
+            text: String::new(),
+        })
+        .collect();
+    store.index_documents(&without_text).unwrap();
+    store.commit_index().unwrap();
+    assert_eq!(store.stale_count().unwrap(), 3);
+    assert!(store.search("parcel", 10).unwrap().is_empty());
+    assert_eq!(store.rederive_stale(1, NOW).unwrap(), 1);
+    drop(store);
+
+    // Stopped part way, it carries on at the next start.
+    let mut store = Store::open(&home).unwrap();
+    assert_eq!(store.stale_count().unwrap(), 2);
+    while store.rederive_stale(1, NOW).unwrap() > 0 {}
+    assert_eq!(derived(&store), current);
+    assert_eq!(person(&store), decided, "what the person did stands");
+    let snippet: String = store
+        .connection
+        .query_row("SELECT snippet FROM envelope LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    assert!(snippet.contains("Your parcel has shipped."), "{snippet}");
+    assert_eq!(rows(&store, "SELECT count(*) FROM link"), 6);
+    assert_eq!(store.search("parcel", 10).unwrap().len(), 3);
+    drop(store);
+
+    // Another start reads nothing again.
+    let mut store = Store::open(&home).unwrap();
+    assert_eq!(store.stale_count().unwrap(), 0);
     assert_eq!(store.rederive_stale(200, NOW).unwrap(), 0);
 }

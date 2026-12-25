@@ -9,6 +9,8 @@
 //! - An operation runs a slice of its batches at a time, and waits behind a
 //!   pass that is due or asked for, so that a long change does not hold new
 //!   mail back.
+//! - While nothing else runs or waits, mail an older derivation read is read
+//!   again from the store, a batch at a time.
 //! - A rebuild goes before a pass that waits beside it. One that a stop left
 //!   unfinished is carried on as the server starts: until it ends, new mail
 //!   waits for it to be derived.
@@ -889,6 +891,34 @@ async fn run(engine: Arc<Engine>) {
                 .await
             }
             None => {
+                // With nothing else to do, mail an older derivation read is
+                // read again, a batch between two looks for work.
+                if !work.state().paused {
+                    let batch = guarded(async {
+                        // Looked at again with the store held: a command that
+                        // paused the work has the store to itself after this.
+                        let batch = engine.with_store(|store| {
+                            if work.state().paused {
+                                return Ok(0);
+                            }
+                            store.rederive_stale(200, clock.now())
+                        });
+                        match batch {
+                            Ok(batch) => json!(batch),
+                            // Tried again when the work next wakes.
+                            Err(error) => {
+                                engine.report(&format!("stored mail not derived again: {error}"));
+                                Value::Null
+                            }
+                        }
+                    })
+                    .await;
+                    if batch.as_u64().is_some_and(|batch| batch > 0) {
+                        // Calls that wait for the store take it first.
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        continue;
+                    }
+                }
                 let wait = work.until_due(Instant::now());
                 tokio::select! {
                     () = woken => {}

@@ -29,7 +29,9 @@ mod cli_replyset;
 #[cfg(test)]
 mod cli_replyset_tests;
 mod cli_screen_batch;
+mod colour;
 pub mod commands;
+mod css;
 pub mod derive;
 pub mod derive_metadata;
 #[cfg(feature = "test-doubles")]

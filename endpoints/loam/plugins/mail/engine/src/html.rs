@@ -21,6 +21,9 @@ use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 use sha2::{Digest, Sha256};
 
+use crate::colour::{Background, attribute_color, laid_over, normal_color, same_colour};
+use crate::css::{ANY_PROPERTY, Declared, SIZE_NAMES, length, parse_declarations};
+
 /// The most HTML read, in bytes. A larger body is read up to here.
 pub const HTML_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -137,20 +140,46 @@ pub const HIDING: &[Hiding] = &[
     Hiding::FarOff("margin-top"),
     Hiding::Starts("clip", "rect(0"),
     Hiding::Starts("clip-path", "inset(50%"),
-    Hiding::Starts("transform", "scale(0"),
+    Hiding::Is("transform", "scale(0)"),
 ];
 
-/// Font sizes by name, which do not depend on the parent's.
-const SIZE_NAMES: &[&str] = &[
-    "xx-small",
-    "x-small",
-    "small",
-    "medium",
-    "large",
-    "x-large",
-    "xx-large",
-    "xxx-large",
-    "initial",
+/// Elements that are a box with a height and a width when no style says
+/// otherwise. A table's are not here: they grow to hold what is in them.
+const BOXES: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "dd",
+    "details",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "li",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "summary",
+    "ul",
 ];
 
 /// Elements whose content is never rendered: not text at all.
@@ -191,13 +220,6 @@ const VOID: &[&str] = &[
     "wbr", "param",
 ];
 
-/// One declaration: its value, and whether it is `!important`.
-#[derive(Debug, Clone)]
-struct Declared {
-    value: String,
-    important: bool,
-}
-
 /// A simple style rule from a `<style>` block.
 #[derive(Debug, Clone)]
 struct Rule {
@@ -207,6 +229,22 @@ struct Rule {
     declarations: Rc<Vec<(String, Declared)>>,
 }
 
+/// What a font size does to the text in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum FontSize {
+    /// Nothing: no text, and a box sized by it is empty.
+    Zero,
+    /// Too small to read.
+    Tiny,
+    #[default]
+    Readable,
+}
+
+/// The elements whose `bgcolor` a browser paints.
+const BGCOLOR: &[&str] = &[
+    "body", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "marquee",
+];
+
 /// What is inherited down the tree.
 #[derive(Debug, Clone, Default)]
 struct Inherited {
@@ -214,20 +252,20 @@ struct Inherited {
     hidden: bool,
     /// `visibility`, which a descendant can set back to visible.
     invisible: bool,
-    /// The font size is too small to read, which a descendant's own size
-    /// replaces.
-    tiny: bool,
-    /// `tiny` at the root element, which a size in `rem` is relative to.
-    root_tiny: bool,
+    /// The font size, which a descendant's own size replaces.
+    size: FontSize,
+    /// The root element's font size, which one in `rem` is relative to.
+    root_size: FontSize,
     color: Option<String>,
-    /// The colour behind the text; `None` when unknown, as under an image.
-    background: Option<String>,
+    background: Background,
 }
 
 struct Reader {
     rules: Vec<Rule>,
     reading: HtmlReading,
     tags: Vec<String>,
+    /// The alternative text of each image seen in the link being read.
+    link_images: Option<Vec<String>>,
 }
 
 /// Reads `html`. This never fails: what cannot be parsed reads as little.
@@ -243,6 +281,7 @@ pub fn read(html: &str) -> HtmlReading {
             ..HtmlReading::default()
         },
         tags: Vec::new(),
+        link_images: None,
     };
     collect_styles(&dom.document, &mut reader.rules, 0);
     reader.walk(&dom.document, &Inherited::default(), 0);
@@ -321,8 +360,8 @@ impl Reader {
                 let text = contents.borrow();
                 let hidden = inherited.hidden
                     || inherited.invisible
-                    || inherited.tiny
-                    || same_colour(inherited.color.as_deref(), inherited.background.as_deref());
+                    || inherited.size < FontSize::Readable
+                    || same_colour(inherited.color.as_deref(), &inherited.background);
                 let target = if hidden {
                     &mut self.reading.hidden
                 } else {
@@ -359,43 +398,76 @@ impl Reader {
                     attribute("style").as_deref(),
                 );
                 let value = |property: &str| declared.get(property).map(|d| d.value.as_str());
-                if let Some(color) = attribute("color") {
-                    here.color = Some(normal_color(&color));
-                }
-                if let Some(color) = value("color") {
-                    here.color = Some(normal_color(color));
-                }
-                if let Some(background) = attribute("bgcolor") {
-                    here.background = Some(normal_color(&background));
-                }
-                if attribute("background").is_some() || value("background-image").is_some() {
-                    here.background = None;
-                }
-                if let Some(background) = value("background-color").or_else(|| value("background"))
+                // On any other element a browser reads neither attribute.
+                if tag == "font"
+                    && let Some(color) = attribute("color")
                 {
-                    if background.contains("url(") || background.contains("gradient(") {
-                        here.background = None;
-                    } else {
-                        let colour = normal_color(background);
-                        // A transparent background shows what is behind it.
-                        if colour != TRANSPARENT {
-                            here.background = Some(colour);
-                        }
+                    here.color = Some(attribute_color(&color));
+                }
+                match value("color") {
+                    Some("initial") => here.color = Some("#000000".to_string()),
+                    Some(color) if ANY_PROPERTY.contains(&color) => {
+                        here.color.clone_from(&inherited.color);
                     }
+                    Some("currentcolor") => here.color.clone_from(&inherited.color),
+                    Some(color) => here.color = Some(normal_color(color)),
+                    None => {}
+                }
+                if BGCOLOR.contains(&tag.as_str())
+                    && let Some(background) = attribute("bgcolor")
+                {
+                    here.background = Background::solid(Some(attribute_color(&background)));
+                }
+                match value("background-color") {
+                    Some("currentcolor") => here.background = Background::solid(here.color.clone()),
+                    // What is behind shows.
+                    Some(background) if ANY_PROPERTY.contains(&background) => {
+                        here.background.clone_from(&inherited.background);
+                    }
+                    Some(background) => {
+                        here.background = laid_over(background, &inherited.background);
+                    }
+                    None => {}
+                }
+                match value("background-image") {
+                    Some("url()") => here.background = Background::Unknown,
+                    None if attribute("background").is_some() => {
+                        here.background = Background::Unknown
+                    }
+                    _ => {}
                 }
                 match value("visibility") {
                     Some("hidden" | "collapse") => here.invisible = true,
                     Some("visible") => here.invisible = false,
                     _ => {}
                 }
+                // `<font size="3">`, whose sizes can all be read.
+                if tag == "font"
+                    && attribute("size").is_some_and(|size| {
+                        let size = size.trim_ascii_start();
+                        size.strip_prefix(['+', '-'])
+                            .unwrap_or(size)
+                            .starts_with(|c: char| c.is_ascii_digit())
+                    })
+                {
+                    here.size = FontSize::Readable;
+                }
                 if let Some(size) = value("font-size") {
-                    here.tiny = tiny(size, inherited);
+                    here.size = font_size(size, inherited);
                 }
                 if tag == "html" {
-                    here.root_tiny = here.tiny;
+                    here.root_size = here.size;
                 }
-                if hides(&declared) {
+                if hides(&tag, &declared, &here) {
                     here.hidden = true;
+                }
+                // An image is seen whatever the size of the text around it.
+                if tag == "img"
+                    && !(here.hidden || here.invisible)
+                    && let Some(images) = &mut self.link_images
+                {
+                    let alt = attribute("alt").unwrap_or_default();
+                    images.push(cut_text(&alt, 2048).to_string());
                 }
                 let block = BLOCKS.contains(&tag.as_str());
                 if block {
@@ -406,11 +478,20 @@ impl Reader {
                     && let Some(target) = attribute("href")
                 {
                     let before_visible = self.reading.visible.len();
+                    let outer = self.link_images.replace(Vec::new());
                     self.children(node, &here, depth);
-                    let shown = self.reading.visible[before_visible..].to_string();
-                    // A link too small to read is still seen when text in it
-                    // sets its own size.
-                    let unseen = here.tiny && shown.trim().is_empty();
+                    let mut shown = self.reading.visible[before_visible..].to_string();
+                    let images = std::mem::replace(&mut self.link_images, outer);
+                    let images = images.unwrap_or_default();
+                    // A link too small to read is still seen when it holds an
+                    // image, or text that sets its own size.
+                    let mut unseen = false;
+                    if here.size.min(inherited.size) < FontSize::Readable
+                        && shown.chars().all(|c| c.is_whitespace() || invisible(c))
+                    {
+                        unseen = here.size < FontSize::Readable && images.is_empty();
+                        shown = images.join(" ");
+                    }
                     if !(here.hidden || here.invisible || unseen) {
                         self.link(&target, &shown);
                     }
@@ -509,35 +590,76 @@ impl Reader {
     }
 }
 
-/// A colour with no alpha, which shows what is behind it.
-const TRANSPARENT: &str = "transparent";
-
-/// Whether the text is the colour of what is behind it, or has no colour.
-fn same_colour(color: Option<&str>, background: Option<&str>) -> bool {
-    match (color, background) {
-        (Some(TRANSPARENT), _) => true,
-        (Some(color), Some(background)) => !color.is_empty() && color == background,
-        _ => false,
-    }
-}
-
-/// Whether the declarations hide what they apply to.
-fn hides(declared: &HashMap<String, Declared>) -> bool {
+/// Whether the declarations hide what they apply to: an element with this
+/// `tag`, whose font size is `here`'s.
+fn hides(tag: &str, declared: &HashMap<String, Declared>, here: &Inherited) -> bool {
     let value = |property: &str| declared.get(property).map(|d| d.value.as_str());
-    let overflow_hidden = matches!(value("overflow"), Some("hidden" | "clip"));
+    // Whether the element is a box that takes a height and a width.
+    let sized = match value("display") {
+        Some("inline" | "initial" | "unset" | "contents" | "inline-table") => false,
+        Some(display) if !ANY_PROPERTY.contains(&display) => {
+            !display.starts_with("table") && !display.starts_with("ruby") && display != "math"
+        }
+        _ => BOXES.contains(&tag),
+    } || matches!(value("position"), Some("absolute" | "fixed"))
+        || matches!(value("float"), Some("left" | "right"));
+    // Cut off one way, a box is cut off or scrolls the other way too, unless
+    // it is only clipped.
+    let across = value("overflow-x");
+    let down = value("overflow-y");
+    let hidden = across == Some("hidden") || down == Some("hidden");
     HIDING.iter().any(|rule| match *rule {
         Hiding::Is(property, wanted) => value(property).is_some_and(|found| found == wanted),
         Hiding::Starts(property, wanted) => {
             value(property).is_some_and(|found| found.replace(' ', "").starts_with(wanted))
         }
-        Hiding::AtMost(property, limit) => value(property)
-            .and_then(length)
-            .is_some_and(|(number, _)| number <= limit),
+        Hiding::AtMost(property, limit) => {
+            value(property)
+                .and_then(length)
+                .is_some_and(|(number, unit)| {
+                    number <= if unit == "%" { limit * 100.0 } else { limit }
+                })
+        }
         Hiding::Collapsed(property) => {
-            overflow_hidden
+            // A least size of its own keeps a box open.
+            let (least, clipped) = if property.ends_with("height") {
+                ("min-height", down)
+            } else {
+                ("min-width", across)
+            };
+            let held_open = value(least)
+                .and_then(length)
+                .is_some_and(|(number, unit)| match unit.as_str() {
+                    "" | "px" | "pt" => number >= 10.0,
+                    // Of a height that is not set, a part is nothing.
+                    "%" => least == "min-width" && number >= 10.0,
+                    unit => number >= 0.5 && !empty_unit(unit, here),
+                });
+            // The room under or beside what is in the box is not cut off.
+            let sides: Vec<&str> =
+                value("padding").map_or(Vec::new(), |all| all.split(' ').collect());
+            let room = if least == "min-height" {
+                value("padding-bottom").or_else(|| sides.get(2).or(sides.first()).copied())
+            } else {
+                value("padding-right").or_else(|| sides.get(1).or(sides.first()).copied())
+            }
+            .and_then(length)
+            .is_some_and(|(number, unit)| number >= 10.0 && matches!(unit.as_str(), "px" | "pt"));
+            // What is no box of its own is left as cut off both ways.
+            let both = [across, down]
+                .iter()
+                .all(|way| matches!(way, Some("hidden" | "clip")));
+            (hidden || clipped == Some("clip"))
+                && !held_open
                 && value(property)
                     .and_then(length)
-                    .is_some_and(|(number, _)| number <= 0.0)
+                    .is_some_and(|(number, unit)| {
+                        if number <= 0.0 {
+                            both || (sized && !room)
+                        } else {
+                            sized && !room && empty_unit(&unit, here)
+                        }
+                    })
         }
         Hiding::FarOff(property) => value(property)
             .and_then(length)
@@ -545,32 +667,40 @@ fn hides(declared: &HashMap<String, Declared>) -> bool {
     })
 }
 
-/// Whether a `font-size` is too small to read: under 2 pixels or points, or
-/// under 0.15 of the size it is relative to. A relative size is too small
-/// when that size is. A browser drops a size it cannot read, and in standards
-/// mode one with no unit, so neither replaces a parent's that is too small.
-fn tiny(size: &str, parent: &Inherited) -> bool {
+/// Whether a length in this unit is zero because the font size is.
+fn empty_unit(unit: &str, here: &Inherited) -> bool {
+    match unit {
+        "em" | "ex" | "ch" | "cap" | "ic" => here.size == FontSize::Zero,
+        "rem" | "rex" | "rch" | "rcap" | "ric" => here.root_size == FontSize::Zero,
+        _ => false,
+    }
+}
+
+/// What a `font-size` does: one under 2 pixels or points, or under 0.15 of
+/// the size it is relative to, is too small to read. A relative size is too
+/// small when that size is, and one the engine cannot work out leaves the
+/// parent's.
+fn font_size(size: &str, parent: &Inherited) -> FontSize {
     if SIZE_NAMES.contains(&size) {
-        return false;
+        return FontSize::Readable;
     }
     let Some((number, unit)) = length(size) else {
-        return parent.tiny;
+        return parent.size;
     };
-    let well_formed = size.strip_suffix(unit.as_str()).is_some_and(|number| {
-        number.ends_with(|c: char| c.is_ascii_digit()) && number.parse::<f64>().is_ok()
-    });
-    let small = match unit.as_str() {
-        "" | "px" | "pt" => number < 2.0,
-        "em" | "rem" => number < 0.15,
-        "%" => number < 15.0,
-        _ => false,
+    let (relative_to, small) = match unit.as_str() {
+        "" | "px" | "pt" => (FontSize::Readable, 2.0),
+        "rem" => (parent.root_size, 0.15),
+        "em" => (parent.size, 0.15),
+        "%" => (parent.size, 15.0),
+        _ => (parent.size, 0.0),
     };
-    small
-        || match unit.as_str() {
-            "px" | "pt" if well_formed => false,
-            "rem" if well_formed => parent.root_tiny,
-            _ => parent.tiny,
-        }
+    if number <= 0.0 {
+        FontSize::Zero
+    } else if number < small {
+        relative_to.min(FontSize::Tiny)
+    } else {
+        relative_to
+    }
 }
 
 /// Whether a position puts its content off the page.
@@ -580,79 +710,6 @@ fn far_off(number: f64, unit: &str) -> bool {
         "em" | "rem" => number <= -50.0,
         _ => false,
     }
-}
-
-/// The number at the start of a CSS value, and its unit: `0`, `1px`,
-/// `-9999px`, `.5em`.
-fn length(value: &str) -> Option<(f64, String)> {
-    let value = value.trim();
-    let end = value
-        .char_indices()
-        .find(|(at, c)| {
-            !(c.is_ascii_digit() || *c == '.' || (*at == 0 && (*c == '-' || *c == '+')))
-        })
-        .map_or(value.len(), |(at, _)| at);
-    let number = value[..end].parse().ok()?;
-    let unit: String = value[end..]
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic() || *c == '%')
-        .collect();
-    Some((number, unit.to_ascii_lowercase()))
-}
-
-/// Colours written one way: `#fff`, `#FFFFFF`, `white` and `rgb(255,255,255)`
-/// are one colour; a colour with no alpha is [`TRANSPARENT`].
-fn normal_color(value: &str) -> String {
-    let value = value.trim().to_ascii_lowercase();
-    // A `background` shorthand: its first word.
-    let first = value.split_whitespace().next().unwrap_or_default();
-    match first {
-        "white" => return "#ffffff".to_string(),
-        "black" => return "#000000".to_string(),
-        "red" => return "#ff0000".to_string(),
-        "transparent" => return TRANSPARENT.to_string(),
-        _ => {}
-    }
-    if let Some(hex) = first.strip_prefix('#') {
-        // Only hexadecimal digits make a colour; anything else, which can
-        // be any character at all, is not one.
-        if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return String::new();
-        }
-        return match hex.len() {
-            3 => format!("#{}", hex.chars().flat_map(|c| [c, c]).collect::<String>()),
-            4 if hex.ends_with('0') => TRANSPARENT.to_string(),
-            6 => format!("#{hex}"),
-            8 if hex.ends_with("00") => TRANSPARENT.to_string(),
-            8 => format!("#{}", &hex[..6]),
-            _ => String::new(),
-        };
-    }
-    if let Some(inner) = value
-        .strip_prefix("rgba(")
-        .or_else(|| value.strip_prefix("rgb("))
-        .and_then(|rest| rest.split(')').next())
-    {
-        let parts: Vec<&str> = inner
-            .split([',', ' ', '/'])
-            .filter(|part| !part.is_empty())
-            .collect();
-        if let Some(alpha) = parts.get(3) {
-            let alpha = alpha.trim_end_matches('%').parse::<f64>().unwrap_or(1.0);
-            if alpha <= 0.0 {
-                return TRANSPARENT.to_string();
-            }
-        }
-        let channels: Vec<u8> = parts
-            .iter()
-            .take(3)
-            .filter_map(|part| part.parse().ok())
-            .collect();
-        if let [r, g, b] = channels[..] {
-            return format!("#{r:02x}{g:02x}{b:02x}");
-        }
-    }
-    String::new()
 }
 
 /// The rules of every `<style>` element, at most [`RULES_LIMIT`].
@@ -735,8 +792,20 @@ fn parse_rules(css: &str, rules: &mut Vec<Rule>) {
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
+    let mut inside = 0usize;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
+        // Between two words of a value it parts them.
+        for byte in rest[..start].bytes() {
+            match byte {
+                b'{' => inside += 1,
+                b'}' => inside = inside.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if inside > 0 {
+            out.push(' ');
+        }
         match rest[start + 2..].find("*/") {
             Some(end) => rest = &rest[start + 2 + end + 2..],
             None => return out,
@@ -778,28 +847,6 @@ fn simple_selector(selector: &str) -> Option<Simple> {
         id = Some(name.to_string());
     }
     Some((tag, class, id))
-}
-
-/// `property: value; ...` as pairs, properties and values in lower case,
-/// with `!important` read off the value.
-fn parse_declarations(text: &str) -> Vec<(String, Declared)> {
-    text.split(';')
-        .filter_map(|declaration| {
-            let (property, value) = declaration.split_once(':')?;
-            let property = property.trim().to_ascii_lowercase();
-            let mut value = value.trim().to_ascii_lowercase();
-            let important = match value.rfind('!') {
-                Some(at) if value[at + 1..].trim() == "important" => {
-                    value.truncate(at);
-                    true
-                }
-                _ => false,
-            };
-            let value = value.trim().to_string();
-            (!property.is_empty() && !value.is_empty())
-                .then_some((property, Declared { value, important }))
-        })
-        .collect()
 }
 
 /// File names a shown text can end in that are not addresses, though their
@@ -1029,6 +1076,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::colour::TRANSPARENT;
 
     #[test]
     fn visible_text_leaves_out_what_a_person_cannot_see() {

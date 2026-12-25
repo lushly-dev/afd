@@ -603,9 +603,15 @@ too. Gmail, where a message is one message with several labels, is checked by st
   version newer than the program fails the start with `STORE_NEWER`.
 - A row in `envelope` records the parser's version. Raising it marks rows stale, and the engine
   recomputes them in the background, oldest last. Step B4 raised it to 2 with the evidence of
-  [6.1](#61-what-is-read). Each pass of sync, whether `mail-sync` runs it or a
+  [6.1](#61-what-is-read), and #5824 raised it to 4 with the corrections of
+  [6.2](#62-hidden-text). Each pass of sync, whether `mail-sync` runs it or a
   server does in the background (step B5), derives stale messages again for up to 30 seconds,
-  newest first, and `mail-status` counts what is left; `mail-rebuild` derives everything.
+  newest first, and `mail-status` counts what is left; `mail-rebuild` derives everything. A
+  server also derives them, 200 at a time, whenever it has nothing else to do, whether or not it
+  can reach a provider. For #5824, 10 000 made-up newsletters of 60 paragraphs took 70 to 83
+  seconds on a busy machine, the longest batch 5.9 seconds: screening waits for the whole
+  ([7.1](#71-senders)), and new mail for at most the batch under way, or for a pass's 30 seconds
+  and the batch they end in.
 
 ### 4.4 Limits to meet
 
@@ -1147,11 +1153,14 @@ As step B4 built it (`engine/src/html.rs`):
   an element's own style too; otherwise rules apply in order, without CSS's specificity, so a
   less specific rule written later can hide text a browser shows, or show text it hides.
   `mso-hide`, which hides only in Outlook, does not hide: iCloud shows it.
+- Declarations are split as CSS splits them (`engine/src/css.rs`), and one applies when its value
+  has a form the engine knows; any other replaces nothing written before it. It knows fewer forms
+  than CSS has: of `calc()`, for one, it reads only a single length.
 - What hides: `display: none`, `visibility: hidden` (which a descendant can undo), opacity of
   0.05 or less, a font size under 2 pixels or points or under 0.15 em (which a descendant's own
-  size replaces when it is in `px`, `pt` or `rem`, or is a named size), a zero height or width
+  size replaces when it is in `px`, `pt` or `rem`, is a named size, or is a `<font size>`), a zero height or width
   with `overflow: hidden`, a position 500 pixels or more off the page, `clip` and `clip-path`
-  that show nothing, `transform: scale(0)`, the `hidden` attribute, and text
+  that show nothing, a `transform` whose scale is 0.05 or less, the `hidden` attribute, and text
   the colour of its background or with no colour at all. Under a background image the colour
   behind the text is unknown, and the text is taken as shown.
 - What is never rendered (`<head>`, `<script>`, `<style>`, `<template>`, `<noscript>`,
@@ -1164,7 +1173,9 @@ As step B4 built it (`engine/src/html.rs`):
   stored: a read command that shows it reads it from the log.
 - A link's host is read as a browser reads it (backslashes, missing slashes, `//host`,
   international names, IPv6); text that is an address naming another site than the link's, or
-  an address shown for a link whose host cannot be read, marks the link.
+  an address shown for a link whose host cannot be read, marks the link. A link that holds
+  only an image is recorded inside a zero-size element too, and there the image's alternative
+  text, when it has any, is read as the link's.
 
 ### 6.3 The template fingerprint
 
