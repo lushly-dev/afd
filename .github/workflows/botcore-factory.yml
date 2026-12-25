@@ -94,7 +94,7 @@ jobs:
     needs: queue
     if: needs.queue.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       # Each platform reports its own result: a Linux failure must not hide a Windows one.
       fail-fast: false
