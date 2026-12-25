@@ -320,6 +320,15 @@ export function defaultValueFor(field: FormField): FormValue {
 	return field.initial;
 }
 
+/** The object values a loaded input held, which `readForm` sends even when they equal the form's initial ones. */
+const loadedObjects = new WeakSet<object>();
+
+/** Record that a loaded input held this object. */
+export function markLoaded(value: FormObjectValue): FormObjectValue {
+	loadedObjects.add(value);
+	return value;
+}
+
 function formValuesEqual(a: FormValue, b: FormValue): boolean {
 	if (Object.is(a, b)) return true;
 	if (Array.isArray(a) && Array.isArray(b)) {
@@ -382,7 +391,7 @@ function readField(field: FormField, raw: FormValue, path: string): Reading {
 		const record = isSchemaObject(raw) ? (raw as FormObjectValue) : {};
 		const entries: [string, unknown][] = [];
 		const errors: [string, string][] = [];
-		let anyPresent = false;
+		let anyPresent = isSchemaObject(raw) && loadedObjects.has(raw);
 		for (const child of children) {
 			const childRaw = Object.hasOwn(record, child.name) ? record[child.name] : undefined;
 			if (hasEnteredValue(child, childRaw)) anyPresent = true;
@@ -464,6 +473,45 @@ function readField(field: FormField, raw: FormValue, path: string): Reading {
 	const primitive = readPrimitiveField(field, raw);
 	if ('error' in primitive) return { errors: [[path, primitive.error]] };
 	return primitive;
+}
+
+/**
+ * Whether a field's controls show nothing a person would expect to be sent. A default and a required
+ * choice or checkbox show a value. An optional object nobody loaded or touched is not sent, so it does not.
+ */
+function isBlank(field: FormField, raw: FormValue): boolean {
+	if (raw === undefined) return true;
+	// Only `lines` drops blank text; a space can be a choice or a value.
+	if (typeof raw === 'string') return (field.control === 'lines' ? raw.trim() : raw) === '';
+	if (Array.isArray(raw)) return raw.length === 0;
+	if (!isSchemaObject(raw)) return false;
+	if (field.control === 'union') {
+		const { branch, value } = raw as unknown as FormUnionValue;
+		const chosen = field.branches?.[branch];
+		return !chosen || (field.required && branch === 0 && isBlank(chosen.field, value));
+	}
+	if (!field.required && !loadedObjects.has(raw) && !hasEnteredValue(field, raw)) return true;
+	return childrenBlank(field, raw as FormObjectValue);
+}
+
+const childrenBlank = (field: FormField, value: FormObjectValue): boolean =>
+	(field.fields ?? []).every((child) =>
+		isBlank(child, Object.hasOwn(value, child.name) ? value[child.name] : undefined)
+	);
+
+/**
+ * What an object's controls hold now, still marked if the value written to them was. Clearing a
+ * loaded object until it holds nothing takes the mark off, which is how a person leaves it out again.
+ */
+export function keepLoaded(
+	field: FormField,
+	written: FormValue,
+	now: FormObjectValue
+): FormObjectValue {
+	if (!isSchemaObject(written) || !loadedObjects.has(written)) return now;
+	return !childrenBlank(field, now) || childrenBlank(field, written as FormObjectValue)
+		? markLoaded(now)
+		: now;
 }
 
 /** Checks what a person entered (including nested objects, arrays, and unions) and builds the input. */

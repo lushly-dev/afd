@@ -43,6 +43,14 @@ effects = ["inspect"]
 input_schema = "schemas/probe-form.input.json"
 
 [[commands]]
+name = "probe-filter"
+title = "Filter"
+description = "Echoes a workspace and an optional filter."
+category = "probe"
+effects = ["inspect"]
+input_schema = "schemas/probe-filter.input.json"
+
+[[commands]]
 name = "probe-change"
 title = "Change something"
 description = "Reports that it changes data."
@@ -132,6 +140,21 @@ const PROBE_FORM_SCHEMA = {
 	additionalProperties: false,
 };
 
+const PROBE_FILTER_SCHEMA = {
+	type: 'object',
+	properties: {
+		workspace: { type: 'string' },
+		filter: {
+			type: 'object',
+			properties: { status: { type: 'string', enum: ['open', 'closed'] } },
+			required: ['status'],
+			additionalProperties: false,
+		},
+	},
+	required: ['workspace'],
+	additionalProperties: false,
+};
+
 const PROBE_SOURCE = `import { defineApp, failure, success } from '@lushly-dev/loam-sdk';
 
 const XSS = ${JSON.stringify(XSS)};
@@ -141,6 +164,7 @@ export default defineApp({
 	handlers: {
 		'probe-ping': async () => success({ pong: true }),
 		'probe-form': async (input) => success(input),
+		'probe-filter': async (input) => success(input),
 		'probe-change': async () => success({ changed: true }),
 		'probe-destroy': async () => success({ destroyed: true }),
 		'probe-fail': async () =>
@@ -199,6 +223,10 @@ beforeAll(async () => {
 		await writeFile(
 			join(directory, 'schemas/probe-form.input.json'),
 			JSON.stringify(PROBE_FORM_SCHEMA)
+		);
+		await writeFile(
+			join(directory, 'schemas/probe-filter.input.json'),
+			JSON.stringify(PROBE_FILTER_SCHEMA)
 		);
 		await writeFile(
 			join(directory, 'schemas/probe-long.input.json'),
@@ -442,6 +470,29 @@ describe('P2-E13: E10: the console is every new app first UI', () => {
 		await closeClean(opened);
 	});
 
+	it('sends an optional object loaded from JSON or a past call, though it equals the initial values', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		await openApp(page, 'probe');
+		await choose(page, 'probe-filter');
+		const input = { workspace: 'w1', filter: { status: 'open' } };
+		const toggle = page.locator('loam-console violet-button.json-toggle');
+		await toggle.click();
+		await page.locator('loam-console .json-input textarea').fill(JSON.stringify(input));
+		await toggle.click();
+		await run(page);
+		await expect.poll(() => journalCount(page, 'probe-filter')).toBe(1);
+		await page.locator('loam-console #tab-history').click();
+		await page.locator('loam-console #panel-history violet-button.load-into-form').first().click();
+		await page.locator('loam-console form').waitFor({ state: 'visible' });
+		await settle(page);
+		await run(page);
+		await expect.poll(() => journalCount(page, 'probe-filter')).toBe(2);
+		const entries = (await journal(page)).filter(({ command }) => command === 'probe-filter');
+		expect(entries.map((entry) => entry.input)).toEqual([input, input]);
+		await closeClean(opened);
+	});
+
 	it('shows a failing command with its code and suggestion, in tokens, with no style attribute', async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;
@@ -604,7 +655,7 @@ describe('P2-E13: E11: the console by keyboard', () => {
 		await page.keyboard.type('form');
 		await expect.poll(() => page.locator('loam-console violet-option').count()).toBe(1);
 		expect(await page.locator('loam-console .filter-status').textContent()).toBe(
-			'1 of 11 commands'
+			'1 of 12 commands'
 		);
 		await page.keyboard.press('Tab');
 		expect((await focused(page)).role).toBe('listbox');

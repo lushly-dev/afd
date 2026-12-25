@@ -14,7 +14,7 @@ import type {
 	FormValue,
 	FormValues,
 } from './form.js';
-import { defaultValueFor, readForm } from './form-rich.js';
+import { defaultValueFor, markLoaded, readForm } from './form-rich.js';
 
 type Schema = Readonly<Record<string, unknown>>;
 
@@ -145,7 +145,7 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 			return Array.isArray(data) ? data.map((v) => String(v)).join('\n') : '';
 		case 'object': {
 			const record = isObject(data) ? data : {};
-			return Object.fromEntries(
+			const value = Object.fromEntries(
 				(field.fields ?? []).map((child) => [
 					child.name,
 					Object.hasOwn(record, child.name)
@@ -153,6 +153,7 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 						: defaultValueFor(child),
 				])
 			);
+			return isObject(data) ? markLoaded(value) : value;
 		}
 		case 'array': {
 			if (!Array.isArray(data) || !field.itemField) return [];
