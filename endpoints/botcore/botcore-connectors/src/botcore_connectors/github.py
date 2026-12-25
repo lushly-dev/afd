@@ -49,9 +49,9 @@ class GitHubConnector(ConnectorBase):
         self._api_rate_reset: float | None = None
         self._search_rate_remaining: int | None = None
         self._search_rate_reset: float | None = None
-        self._current_path: str = ""  # tracks path for _backoff context
-        self._last_status: int | None = None  # status of the answer _backoff follows
-        self._last_retry_after: float | None = None  # seconds the last answer said to wait
+        # Seconds the last answer said to wait. Calls overlap, so it is only read for a 403,
+        # which returns to gh_api_call without yielding to another call.
+        self._last_retry_after: float | None = None
 
     @property
     def default_repo(self) -> str | None:
@@ -92,7 +92,6 @@ class GitHubConnector(ConnectorBase):
     ) -> httpx.Response:
         response = await super()._send(method, path, json, params, headers)
         self._capture_rate_headers(path, response)
-        self._last_status = response.status_code
         self._last_retry_after = _parse_retry_after(response)
         return response
 
@@ -144,23 +143,31 @@ class GitHubConnector(ConnectorBase):
         self,
         attempt: int,
         *,
+        path: str = "",
+        status: int | None = None,
         network: bool = False,
         retry_after_seconds: float | None = None,
     ) -> None:
         if not network and retry_after_seconds is None:
             # Pick the correct reset timestamp based on the request path.
-            is_search = "/search/" in self._current_path
+            is_search = "/search/" in path
             remaining = self._search_rate_remaining if is_search else self._api_rate_remaining
             reset = self._search_rate_reset if is_search else self._api_rate_reset
             # GitHub sends its rate headers with server errors too, so a reset time alone
             # does not mean the limit was reached.
-            if reset is not None and (self._last_status == 429 or remaining == 0):
+            if reset is not None and (status == 429 or remaining == 0):
                 now = time.time()
                 wait = max(0.0, reset - now)
                 if wait > 0:
                     await super()._backoff(attempt, retry_after_seconds=wait)
                     return
-        await super()._backoff(attempt, network=network, retry_after_seconds=retry_after_seconds)
+        await super()._backoff(
+            attempt,
+            path=path,
+            status=status,
+            network=network,
+            retry_after_seconds=retry_after_seconds,
+        )
 
     # -- gh_api_call: pre-flight check + error remapping -----------------------
 
@@ -174,7 +181,6 @@ class GitHubConnector(ConnectorBase):
         headers: dict[str, str] | None = None,
     ) -> CommandResult[dict[str, Any]]:
         """GitHub-specific API call with pre-flight rate check and error remapping."""
-        self._current_path = path  # track for _backoff context
         # Pre-flight rate check.
         is_search = "/search/" in path
         if is_search and self._is_rate_limited(is_search=True):

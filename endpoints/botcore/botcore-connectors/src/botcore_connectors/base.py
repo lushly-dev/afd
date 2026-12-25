@@ -187,7 +187,7 @@ class ConnectorBase:
                 last_result = network_error(exc)
                 if network_failures > _MAX_NETWORK_RETRIES:
                     return last_result
-                await self._backoff(attempt, network=True)
+                await self._backoff(attempt, path=path, network=True)
                 continue
 
             if response.status_code < 400:
@@ -204,7 +204,12 @@ class ConnectorBase:
 
             if attempt < ctx.max_retries:
                 retry_after = _parse_retry_after(response)
-                await self._backoff(attempt, retry_after_seconds=retry_after)
+                await self._backoff(
+                    attempt,
+                    path=path,
+                    status=response.status_code,
+                    retry_after_seconds=retry_after,
+                )
 
         # All retries exhausted.
         assert last_result is not None  # noqa: S101
@@ -225,9 +230,17 @@ class ConnectorBase:
         self,
         attempt: int,
         *,
+        path: str = "",
+        status: int | None = None,
         network: bool = False,
         retry_after_seconds: float | None = None,
     ) -> None:
+        """Wait before the next attempt.
+
+        ``path`` and ``status`` are the calling request's own, for a subclass whose wait
+        depends on them. Calls overlap on one connector, so state kept on ``self`` can be
+        another call's.
+        """
         ctx = self.context
         if retry_after_seconds is not None:
             delay = retry_after_seconds

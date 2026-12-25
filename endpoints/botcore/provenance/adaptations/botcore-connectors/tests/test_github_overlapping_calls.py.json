@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_overlapping_calls.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4fff34c831827f85947b78b73cc3e3aa049df51bd7f2f0c902a65a830c120e14",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Give each GitHub call its own path and status when it waits to retry (lushly-dev/afd#5854)"
+}
