@@ -46,9 +46,15 @@ def _is_root_turn_event(event: Any) -> bool:
     return not getattr(event, "agent_id", None) and not getattr(data, "parent_tool_call_id", None)
 
 
-def _error_chunk(code: str, message: str, suggestion: str, chunks_before_error: int = 0):
+def _error_chunk(
+    code: str,
+    message: str,
+    suggestion: str,
+    chunks_before_error: int = 0,
+    details: dict[str, Any] | None = None,
+):
     return create_error_chunk(
-        CommandError(code=code, message=message, suggestion=suggestion),
+        CommandError(code=code, message=message, suggestion=suggestion, details=details),
         chunks_before_error=chunks_before_error,
     )
 
@@ -82,7 +88,8 @@ async def llm_chat_stream(
     ``content``.
 
     Closing the generator early, cancelling its consumer or reaching ``timeout``
-    aborts whatever turn the session is running.
+    aborts whatever turn the session is running. When the runtime does not answer that
+    abort after a timeout, the error's ``details`` hold ``turn_may_be_running: True``.
     Without ``timeout``, the Copilot SDK's default of 60 seconds applies.
     """
     entry = get_session_registry().get(session_id)
@@ -177,6 +184,7 @@ async def llm_chat_stream(
                 f"Failed to send message: {exc}",
                 suggestion,
                 chunks_before_error=index,
+                details={"turn_may_be_running": True} if abort_answered is False else None,
             )
             return
 
@@ -221,7 +229,7 @@ def chat_result(chunk: StreamChunk) -> CommandResult[dict] | None:
     """
     if is_error_chunk(chunk):
         err = chunk.error
-        return error(err.code, err.message, suggestion=err.suggestion)
+        return error(err.code, err.message, suggestion=err.suggestion, details=err.details)
     if is_complete_chunk(chunk):
         return success(data=chunk.data, reasoning=chunk.reasoning)
     return None

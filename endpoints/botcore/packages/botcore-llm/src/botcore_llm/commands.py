@@ -6,12 +6,13 @@ Each command follows the botcore convention: ``async def`` returning
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from afd import CommandResult, error, success
+from afd import CommandResult, Warning, error, success
 from copilot import BUILTIN_TOOLS_ISOLATED, ToolSet
 
 from .bridge import HostActorRefused, bridge_commands
@@ -22,9 +23,15 @@ from .permissions import create_permission_handler
 from .session import get_session_registry
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
     from botcore.host import CommandHost
 
 logger = logging.getLogger(__name__)
+
+# Seconds a session waits for its runtime to confirm the disconnect, and again for its tool
+# host to close. Neither has a limit of its own, and a stuck runtime or plugin may never answer.
+_CLOSE_TIMEOUT = 5.0
 
 # Module-level config — set by the plugin at startup, or lazy-default.
 _config: LlmConfig | None = None
@@ -87,14 +94,27 @@ def _identity_name(agent_name: str) -> str:
     return "" if current_call() is not None else agent_name
 
 
-async def _close_owned(host: CommandHost | None, owned: bool) -> None:
-    """Close the plugins of a tool host this session built (their HTTP clients and such)."""
-    if host is None or not owned:
-        return
+async def _finishes(closing: Awaitable[None], what: str) -> bool:
+    """Await *closing* within the limit; False, with a log entry, if it failed or never ended."""
     try:
-        await host.aclose()
+        await asyncio.wait_for(closing, _CLOSE_TIMEOUT)
+    except TimeoutError:
+        logger.warning("%s did not finish within its time limit", what)
+        return False
     except Exception as exc:
-        logger.warning("Error closing the tool host's plugins: %s", exc)
+        logger.warning("%s failed: %s", what, exc)
+        return False
+    return True
+
+
+async def _close_owned(host: CommandHost | None, owned: bool) -> bool:
+    """Close the plugins of a tool host this session built (their HTTP clients and such).
+
+    False if they did not all confirm that they closed.
+    """
+    if host is None or not owned:
+        return True
+    return await _finishes(host.aclose(), "Closing the tool host's plugins")
 
 
 #: Copilot built-in tools that run shell commands; offered only with ``allow_shell``.
@@ -300,7 +320,11 @@ async def llm_session_create(
 
 
 async def llm_session_destroy(session_id: str) -> CommandResult[dict]:
-    """Destroy an LLM session and release resources."""
+    """Destroy an LLM session and release resources.
+
+    Always ends: when the runtime does not confirm the disconnect, or the session's own tool
+    host does not finish closing, the session is still removed and a warning says so.
+    """
     registry = get_session_registry()
     entry = registry.get(session_id)
 
@@ -311,17 +335,28 @@ async def llm_session_destroy(session_id: str) -> CommandResult[dict]:
             suggestion="Use llm_session_list to see active sessions",
         )
 
-    try:
-        await entry.session.disconnect()
-    except Exception as exc:
-        logger.warning("Error destroying session %s: %s", session_id, exc)
-
-    await _close_owned(entry.tool_host, entry.tool_host is not None)
+    warnings: list[Warning] = []
+    if not await _finishes(entry.session.disconnect(), f"Disconnecting session {session_id}"):
+        warnings.append(
+            Warning(
+                code="DISCONNECT_UNCONFIRMED",
+                message="The LLM runtime did not confirm the disconnect, "
+                "so a turn may still be running",
+            )
+        )
+    if not await _close_owned(entry.tool_host, entry.tool_host is not None):
+        warnings.append(
+            Warning(
+                code="TOOL_HOST_CLOSE_UNCONFIRMED",
+                message="The session's tool host did not confirm that its plugins closed",
+            )
+        )
     registry.remove(session_id)
 
     return success(
         data={"session_id": session_id, "status": "destroyed"},
-        reasoning=f"Session {session_id} destroyed",
+        reasoning=". ".join([f"Session {session_id} destroyed", *(w.message for w in warnings)]),
+        warnings=warnings or None,
     )
 
 

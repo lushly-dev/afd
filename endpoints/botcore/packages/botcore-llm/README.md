@@ -76,6 +76,11 @@ A session built this way owns its host and closes the host's plugins (the connec
 client, for example) in `llm_session_destroy`; a host passed to `set_tool_host` stays open
 for its owner to close.
 
+`llm_session_destroy` waits at most five seconds for the runtime to confirm the disconnect, and
+as long again for that host to close. The session is removed either way; the result then carries
+the warning `DISCONNECT_UNCONFIRMED` or `TOOL_HOST_CLOSE_UNCONFIRMED`. After the first, a turn
+may still be running.
+
 ## Session tools and MCP
 
 Each session sets the runtime's `available_tools`, so the model sees only the bridged

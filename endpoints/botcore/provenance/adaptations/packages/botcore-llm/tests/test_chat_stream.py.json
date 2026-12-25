@@ -2,9 +2,9 @@
   "path": "packages/botcore-llm/tests/test_chat_stream.py",
   "upstream_sha256": "b965d646c9cddc404636c69fe4887c1360903df520cde82b220bad988ca6cd68",
   "staged_sha256": "b965d646c9cddc404636c69fe4887c1360903df520cde82b220bad988ca6cd68",
-  "current_import_sha256": "7b062f418ea54842d751a59904dcd51a2063215b13424798a9a371c011c79480",
+  "current_import_sha256": "a2e8eccf6e0a80d6bb53f79e73d6d0b6d78d80e426a7dea0de8ed201a4c638e0",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Stop a chat turn that reaches its timeout (lushly-dev/afd#5738)"
+  "import_reason": "Imported exact frozen staged-input bytes; Stop a chat turn that reaches its timeout (lushly-dev/afd#5738); Bound session destroy and carry the running-turn warning into the task (#5832)"
 }

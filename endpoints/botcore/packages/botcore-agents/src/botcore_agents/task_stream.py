@@ -128,6 +128,7 @@ async def _run(orch: AgentOrchestrator, task: Task, agent: str) -> AsyncIterator
             0.0, message=f"Task {task.id} started on {agent}", phase="started"
         )
         status, result = "failed", "Chat stream ended without a result"
+        suggestion, details = "", None
         if cancel_event.is_set() or task.status == "cancelled":
             status, result = "cancelled", ""
         else:
@@ -167,13 +168,21 @@ async def _run(orch: AgentOrchestrator, task: Task, agent: str) -> AsyncIterator
                     status, result = "completed", chunk.data.get("content", "")
                 elif is_error_chunk(chunk):
                     status, result = "failed", chunk.error.message
+                    if (chunk.error.details or {}).get("turn_may_be_running"):
+                        # Another task on this session would run beside that turn.
+                        result = f"{result}. The turn may still be running"
+                        details = {"turn_may_be_running": True}
+                        suggestion = (
+                            f"Stop agent {agent!r} with agent_stop, then start it with "
+                            "agent_start to give it a new session"
+                        )
 
             if not pump.done():
                 pump.cancel()
             with contextlib.suppress(BaseException):
                 await pump
 
-        outcome = await orch._finish_task(task, state, status, result)
+        outcome = await orch._finish_task(task, state, status, result, suggestion, details)
         finished = True
         yield _terminal_chunk(outcome, data_chunks, (time.monotonic() - started) * 1000)
     finally:
