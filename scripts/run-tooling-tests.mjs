@@ -19,6 +19,7 @@ export const testFiles = [
 	'scripts/defect-sweep.test.mjs',
 	'scripts/sweep-bugs.test.mjs',
 	'scripts/build-site-afd-theme.test.mjs',
+	'scripts/build-site-specimen.test.mjs',
 	'scripts/build-site-umbel.test.mjs',
 	'scripts/build-site-violet.test.mjs',
 	'scripts/build-umbel-person-style.test.mjs',
