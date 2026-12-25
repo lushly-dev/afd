@@ -50,6 +50,7 @@ class GitHubConnector(ConnectorBase):
         self._search_rate_remaining: int | None = None
         self._search_rate_reset: float | None = None
         self._current_path: str = ""  # tracks path for _backoff context
+        self._last_status: int | None = None  # status of the answer _backoff follows
 
     @property
     def default_repo(self) -> str | None:
@@ -90,6 +91,7 @@ class GitHubConnector(ConnectorBase):
     ) -> httpx.Response:
         response = await super()._send(method, path, json, params, headers)
         self._capture_rate_headers(path, response)
+        self._last_status = response.status_code
         return response
 
     def _capture_rate_headers(self, path: str, response: httpx.Response) -> None:
@@ -119,7 +121,7 @@ class GitHubConnector(ConnectorBase):
             self._api_rate_remaining = remaining
             self._api_rate_reset = reset
 
-    # -- _backoff override: use X-RateLimit-Reset for 429 timing ---------------
+    # -- _backoff override: wait for X-RateLimit-Reset when rate limited -------
 
     async def _backoff(
         self,
@@ -131,8 +133,11 @@ class GitHubConnector(ConnectorBase):
         if not network and retry_after_seconds is None:
             # Pick the correct reset timestamp based on the request path.
             is_search = "/search/" in self._current_path
+            remaining = self._search_rate_remaining if is_search else self._api_rate_remaining
             reset = self._search_rate_reset if is_search else self._api_rate_reset
-            if reset is not None:
+            # GitHub sends its rate headers with server errors too, so a reset time alone
+            # does not mean the limit was reached.
+            if reset is not None and (self._last_status == 429 or remaining == 0):
                 now = time.time()
                 wait = max(0.0, reset - now)
                 if wait > 0:

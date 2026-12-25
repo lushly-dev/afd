@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_server_error_wait.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "40d626d4d60c50816df3ad08e0142f4f259431710de32d4e1bd1098dcdbe1d59",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Wait for GitHub's rate limit reset only when the limit was reached (lushly-dev/afd#5748)"
+}
