@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_test_files.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2c073b8d1339752fe879a0778470e4d4a746da8dc056d880cbe86a49a3e91f11",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971)"
+}

@@ -7,9 +7,11 @@
  *   bloat [--area <a>] [--top <n>] [--record]
  *                             rank oversized files and copied code, name the area to work on;
  *                             --record comments the measurement on the trend issue first
- *   tests [--area <a>] [--top <n>] [--json] [--measures-out <file>] [--target <id>]
+ *   tests [--area <a>] [--top <n>] [--outcome <file>] [--days <n>] [--costly-minutes <n>]
+ *         [--quiet-runs <n>] [--json] [--measures-out <file>] [--target <id>]
  *                             rank test files by size, mock assertions, mock declarations,
- *                             duplicated cases and coverage-citing names or titles; read-only
+ *                             duplicated cases, coverage signals, and gate-outcome cost/catches;
+ *                             read-only
  *   trend                     the measurements the `gh` user recorded, and whether deferral
  *                             is keeping up
  *
@@ -71,7 +73,7 @@ const SKIPPED_NAME =
 	/\.(?:test|spec|stories)\.[^.]+$|\.d\.[cm]?ts$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|rs)$/u;
 const MANIFESTS = ['package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod'];
 const USAGE =
-	'Usage: sweep.mjs area | bloat [--area <name>] [--top <n>] [--record] [--measures-out <file>] [--target <id>] | tests [--area <name>] [--top <n>] [--json] [--measures-out <file>] [--target <id>] | trend';
+	'Usage: sweep.mjs area | bloat [--area <name>] [--top <n>] [--record] [--measures-out <file>] [--target <id>] | tests [--area <name>] [--top <n>] [--outcome <file>] [--days <n>] [--costly-minutes <n>] [--quiet-runs <n>] [--json] [--measures-out <file>] [--target <id>] | trend';
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
@@ -94,10 +96,10 @@ function scanLine(line) {
 	return { text: line, closes };
 }
 
-/** A TOML value of the kinds these settings use: an integer, a string, or a list of strings. */
+/** A TOML value of the kinds these settings use: a number, a string, or a list of strings. */
 function tomlValue(raw) {
 	const text = raw.trim();
-	if (/^-?\d[\d_]*$/u.test(text)) return Number(text.replaceAll('_', ''));
+	if (/^-?\d[\d_]*(?:\.\d[\d_]*)?$/u.test(text)) return Number(text.replaceAll('_', ''));
 	if (text.startsWith('['))
 		return [...text.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/gu)].map((m) => m[1] ?? m[2]);
 	const quoted = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/u.exec(text);
@@ -106,22 +108,24 @@ function tomlValue(raw) {
 }
 
 /**
- * The flat keys and the `[sweep]` and `[skills]` tables of a botcore.toml, or of
- * pyproject.toml's `[tool.botcore]`, `[tool.botcore.sweep]` and `[tool.botcore.skills]`.
- * Enough TOML for these settings, not a general parser; Botcore's own loader validates
- * the file.
+ * The flat keys and the `[sweep]`, `[skills]` and `[gate_outcome]` tables of a botcore.toml,
+ * or of pyproject.toml's `[tool.botcore]` tables. Enough TOML for these settings, not a
+ * general parser; Botcore's own loader validates the file.
  */
 export function readSettings(text, { pyproject = false } = {}) {
 	const top = pyproject ? 'tool.botcore' : '';
 	const sweepTable = pyproject ? 'tool.botcore.sweep' : 'sweep';
 	const skillsTable = pyproject ? 'tool.botcore.skills' : 'skills';
+	const gateOutcomeTable = pyproject ? 'tool.botcore.gate_outcome' : 'gate_outcome';
 	const flat = {};
 	const sweep = {};
 	const skills = {};
+	const gateOutcome = {};
 	const tables = new Map([
 		[top, flat],
 		[sweepTable, sweep],
 		[skillsTable, skills],
+		[gateOutcomeTable, gateOutcome],
 	]);
 	let table = '';
 	let pending;
@@ -157,6 +161,16 @@ export function readSettings(text, { pyproject = false } = {}) {
 		churnDays: typeof sweep.churn_days === 'number' ? sweep.churn_days : 90,
 		extensions: Array.isArray(sweep.extensions) ? sweep.extensions : DEFAULT_EXTENSIONS,
 		measures: typeof sweep.measures === 'string' ? sweep.measures : undefined,
+		costlyMinutesPerWeek:
+			typeof gateOutcome.costly_minutes_per_week === 'number' &&
+			Number.isFinite(gateOutcome.costly_minutes_per_week) &&
+			gateOutcome.costly_minutes_per_week > 0
+				? gateOutcome.costly_minutes_per_week
+				: 5.0,
+		quietMinRuns:
+			Number.isInteger(gateOutcome.quiet_min_runs) && gateOutcome.quiet_min_runs >= 1
+				? gateOutcome.quiet_min_runs
+				: 20,
 	};
 }
 
@@ -1125,6 +1139,10 @@ export function main(
 			options: {
 				area: { type: 'string' },
 				top: { type: 'string' },
+				outcome: { type: 'string' },
+				days: { type: 'string' },
+				'costly-minutes': { type: 'string' },
+				'quiet-runs': { type: 'string' },
 				json: { type: 'boolean' },
 				'measures-out': { type: 'string' },
 				target: { type: 'string' },
@@ -1133,9 +1151,34 @@ export function main(
 		const top = values.top === undefined ? 10 : Number(values.top);
 		if (!Number.isInteger(top) || top < 1)
 			throw new Error(`--top takes a positive whole number.\n${USAGE}`);
+		const days = values.days === undefined ? 7 : Number(values.days);
+		if (!Number.isInteger(days) || days < 1 || days > 365)
+			throw new Error(`--days takes a whole number from 1 to 365.\n${USAGE}`);
+		const costlyMinutesPerWeek =
+			values['costly-minutes'] === undefined ? undefined : Number(values['costly-minutes']);
+		if (
+			costlyMinutesPerWeek !== undefined &&
+			(!Number.isFinite(costlyMinutesPerWeek) || costlyMinutesPerWeek <= 0)
+		) {
+			throw new Error(`--costly-minutes takes a positive number.\n${USAGE}`);
+		}
+		const quietMinRuns =
+			values['quiet-runs'] === undefined ? undefined : Number(values['quiet-runs']);
+		if (quietMinRuns !== undefined && (!Number.isInteger(quietMinRuns) || quietMinRuns < 1)) {
+			throw new Error(`--quiet-runs takes a positive whole number.\n${USAGE}`);
+		}
+		if (values.outcome !== undefined && !values.outcome.trim()) {
+			throw new Error(`--outcome takes a non-empty file path.\n${USAGE}`);
+		}
 		requireKnownArea(values.area, testAreas(paths, settings), 'measured test files');
 		const head = run(root, 'git', ['rev-parse', '--short', 'HEAD']).trim();
-		const report = measureTests(root, settings, values.area, paths, { head });
+		const report = measureTests(root, settings, values.area, paths, {
+			head,
+			outcomePath: values.outcome !== undefined ? resolve(values.outcome) : undefined,
+			days,
+			costlyMinutesPerWeek,
+			quietMinRuns,
+		});
 		if (values['measures-out'] !== undefined) {
 			if (!values['measures-out'].trim()) {
 				throw new Error(`--measures-out takes a non-empty file path.\n${USAGE}`);

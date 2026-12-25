@@ -72,7 +72,7 @@ RECORD_FILE = "record.jsonl"
 STATE_FILE = "state.json"
 LOCK_FILE = "collect.lock"
 SHARED_FOLDER = "gate-outcome"  # inside a machine's folder in the shared one
-KINDS = ("run", "shape", "steps", "group", "tests", "paths", "commit")
+KINDS = ("run", "shape", "steps", "group", "tests", "test-files", "paths", "commit")
 FOLDED = ("folded-workflow", "folded-check")  # the fold's lines (fold.py)
 # The lines of review findings, proofs, local verify runs, deferred issues and failure-to-pass
 # pairs (evidence.py, pairs.py); never folded
@@ -245,6 +245,10 @@ def checked(line: object) -> dict | None:  # noqa: C901, PLR0911, PLR0912 - one 
         from botcore.commands.gate_outcome.pairs import checked_tests
 
         return checked_tests(line, base)
+    if kind == "test-files":
+        from botcore.commands.gate_outcome.per_file_schema import checked_test_files
+
+        return checked_test_files(line, base)
     run, attempt = line.get("run"), line.get("attempt")
     if not _count(run) or not _count(attempt) or identifier != f"{kind}:{run}:{attempt}":
         return None
@@ -562,6 +566,10 @@ def _rank(line: dict, machine: str) -> tuple:
         from botcore.commands.gate_outcome.pairs import tests_rank
 
         known = tests_rank(line)  # type: ignore[assignment]
+    elif line["kind"] == "test-files":
+        from botcore.commands.gate_outcome.per_file_schema import file_runs_rank
+
+        known = file_runs_rank(line)  # type: ignore[assignment]
     elif line["kind"] == "folded-check":
         known = "changes" in line
     elif line["kind"] == "paths":
@@ -586,6 +594,7 @@ class Record:
     steps: dict[str, dict] = field(default_factory=dict)  # id -> newest steps line
     groups: dict[str, dict] = field(default_factory=dict)  # id -> newest group line
     tests: dict[str, dict] = field(default_factory=dict)  # id -> newest failing-tests line
+    test_files: dict[str, dict] = field(default_factory=dict)  # id -> newest per-file run line
     paths: dict[str, dict] = field(default_factory=dict)  # id -> newest changed-paths line
     commits: dict[str, dict] = field(default_factory=dict)  # id -> newest commit line
     shapes: dict[str, dict] = field(default_factory=dict)  # digest -> shape line
@@ -616,9 +625,9 @@ class Record:
             self._ranks[line["id"]] = rank
             kept = self.folds if line["kind"] in FOLDED else {
                 "run": self.runs, "steps": self.steps, "group": self.groups,
-                "tests": self.tests, "paths": self.paths, "commit": self.commits,
-                "review": self.reviews, "proof": self.proofs, "verify": self.verifies,
-                "issue": self.issues, "pair": self.pairs,
+                "tests": self.tests, "test-files": self.test_files, "paths": self.paths,
+                "commit": self.commits, "review": self.reviews, "proof": self.proofs,
+                "verify": self.verifies, "issue": self.issues, "pair": self.pairs,
             }[line["kind"]]  # fmt: skip
             kept[line["id"]] = line
             if line["kind"] == "verify":
@@ -671,7 +680,15 @@ class Record:
     def empty(self) -> bool:
         """Whether nothing was collected: no line, and no state that says a span was listed.
         A collection that stopped before it read anything leaves a state, and nothing else."""
-        held = self.runs or self.steps or self.commits or self.folds or self.reviews or self.pairs
+        held = (
+            self.runs
+            or self.steps
+            or self.commits
+            or self.folds
+            or self.reviews
+            or self.pairs
+            or self.test_files
+        )
         return not (held or self.proofs or self.verifies) and not any(
             (isinstance(state.get("lists"), dict) and state["lists"])
             or (isinstance(state.get("main"), dict) and state["main"].get("days"))
@@ -798,10 +815,10 @@ def publish(folder: Path, shared: Path, machine: str, repo: str) -> bool:
         newest.add(line, machine)
     kept = [
         *newest.shapes.values(), *newest.runs.values(), *newest.steps.values(),
-        *newest.groups.values(), *newest.tests.values(), *newest.paths.values(),
-        *newest.commits.values(), *newest.folds.values(), *newest.reviews.values(),
-        *newest.proofs.values(), *newest.verifies.values(), *newest.issues.values(),
-        *newest.pairs.values(),
+        *newest.groups.values(), *newest.tests.values(), *newest.test_files.values(),
+        *newest.paths.values(), *newest.commits.values(), *newest.folds.values(),
+        *newest.reviews.values(), *newest.proofs.values(), *newest.verifies.values(),
+        *newest.issues.values(), *newest.pairs.values(),
     ]  # fmt: skip
     record = b"".join(_serialize(line) for line in sorted(kept, key=lambda line: line["id"]))
     theirs = load_state(target).get("record_id")

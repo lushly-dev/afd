@@ -16,6 +16,7 @@ totals and the queue's failed groups leave it out and say so.
 from __future__ import annotations
 
 import difflib
+import math
 import tomllib
 from collections import Counter
 from collections.abc import Mapping
@@ -67,18 +68,39 @@ from botcore.commands.skill_usage.store import InvalidMachine, local
 from botcore.config import GateOutcomeConfig, config_table
 
 EVENTS = ("pull_request", "merge_group", "schedule", "push", "workflow_dispatch")
-WHERE = (*EVENTS, "local")  # the plan's values; `local` goes with `by: check` from `runs`
-BY = ("workflow", "check", "area", "class", "decision")  # the plan's groupings
+WHERE = (*EVENTS, "local")  # the plan's values; `local` goes with `by: check` and `test-file`
+BY = ("workflow", "check", "area", "class", "decision", "test-file")  # the plan's groupings
 BY_BUILT = BY
 EVIDENCE_BY = ("class", "decision")  # the groupings report_classes.py gives
 # The plan's filters, and the groupings each goes with
-FILTERS = ("where", "workflow", "check", "area", "finding_class", "decision", "pull_request", "due")
+FILTERS = (
+    "where",
+    "workflow",
+    "check",
+    "area",
+    "test_file",
+    "costly_minutes_per_week",
+    "quiet_min_runs",
+    "finding_class",
+    "decision",
+    "pull_request",
+    "due",
+)
 GOES_WITH = {
     "workflow": ("where", "workflow"),
     "check": ("where", "workflow", "check"),
     "area": ("area",),
     "class": ("finding_class", "area", "check", "decision", "pull_request"),
     "decision": ("check", "area", "due"),
+    "test-file": (
+        "where",
+        "workflow",
+        "check",
+        "area",
+        "test_file",
+        "costly_minutes_per_week",
+        "quiet_min_runs",
+    ),
 }
 SOURCES = ("ci", "main", "reviews", "runs")
 SORTS = ("minutes", "failed", "runs")
@@ -159,20 +181,37 @@ def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
             f"by {' or '.join(others)}",
         )
     if where is not None and where not in WHERE:
-        choices = ", ".join(WHERE) if by == "check" else ", ".join(EVENTS)
+        choices = ", ".join(WHERE) if by in ("check", "test-file") else ", ".join(EVENTS)
         return _validation(
             f"where must be one of {', '.join(WHERE)}",
             f"Pass where as one of {choices}, or leave it out for every event",
         )
-    if where == "local" and by != "check":
+    if where == "local" and by not in ("check", "test-file"):
         return _validation(
-            "where: local is reported by check (from the runs source), not by workflow",
-            f"Pass by: check with where: local, or pass where as one of {', '.join(EVENTS)} "
-            "for by: workflow",
+            "where: local is reported by check or by test-file, not by workflow",
+            f"Pass by: check or by: test-file with where: local, or pass where as one of "
+            f"{', '.join(EVENTS)} for by: workflow",
         )
-    for name in ("workflow", "check", "area"):
+    for name in ("workflow", "check", "area", "test_file"):
         if filters.get(name) is not None and not isinstance(filters[name], str):
             return _validation(f"{name} must be text", f"Pass {name} as it is written")
+    costly = filters.get("costly_minutes_per_week")
+    if costly is not None and (
+        isinstance(costly, bool)
+        or not isinstance(costly, (int, float))
+        or not math.isfinite(float(costly))
+        or float(costly) <= 0
+    ):
+        return _validation(
+            "costly_minutes_per_week must be a positive number",
+            "Pass costly_minutes_per_week greater than 0, for example 5.0",
+        )
+    quiet_runs = filters.get("quiet_min_runs")
+    if quiet_runs is not None and (type(quiet_runs) is not int or quiet_runs < 1):
+        return _validation(
+            "quiet_min_runs must be a whole number from 1",
+            "Pass quiet_min_runs as a positive whole number, for example 20",
+        )
     if sort not in SORTS:
         return _validation(
             f"sort must be one of {', '.join(SORTS)}",
@@ -306,6 +345,13 @@ def _known_workflows(record: Record, known: Known | None = None) -> dict[str, se
         for step in line["steps"]:
             file = _file(step[0])
             found.setdefault(file.lower(), set()).add(f".github/workflows/{file}")
+    for line in (*record.test_files.values(), *record.pairs.values()):
+        wf = line.get("workflow")
+        if isinstance(wf, str) and wf:
+            file = _file(wf)
+            path = wf if "/" in wf else f".github/workflows/{file}"
+            found.setdefault(file.lower(), set()).add(path)
+            found.setdefault(path.lower(), set()).add(path)
     return found
 
 
@@ -386,6 +432,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     workflow: str | None = None,
     check: str | None = None,
     area: str | None = None,
+    test_file: str | None = None,
+    costly_minutes_per_week: float | None = None,
+    quiet_min_runs: int | None = None,
     finding_class: str | None = None,
     decision: str | None = None,
     pull_request: int | None = None,
@@ -410,19 +459,28 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
         by: `workflow`, `check` (a step of a job, or a command of a hook group step),
             `area` (the fix commits on the default branch by the unit that holds their files,
             and the escapes they close), `class` (review findings of merged pull requests and
-            escapes, by the class of defect: what got through, most first) or `decision` (the
-            decision files at the default branch's tip, newest first, with what came after).
+            escapes, by the class of defect: what got through, most first), `decision` (the
+            decision files at the default branch's tip, newest first, with what came after) or
+            `test-file` (per-test-file cost per week, runs, real catches, last real catch and
+            the costly-and-quiet list suggesting a later run, never deletion).
         where: Only runs of this event: `pull_request`, `merge_group`, `schedule`, `push`,
-            `workflow_dispatch`, or `local` (with `by: check`, from the `runs` source). Left out,
-            every CI event (and `local` rows with `by: check` when `runs` is collected).
+            `workflow_dispatch`, or `local` (with `by: check` or `test-file`). Left out,
+            every CI event (and `local` rows with `by: check` or `test-file`).
         workflow: Only this workflow, by its name (`CI`) or its file (`ci.yml`). Goes with
-            both groupings.
+            `workflow`, `check` and `test-file`.
         check: Only this check, written as its id (`ci.yml / TypeScript (Node 26.x) / Quality
-            gate / lint`). Goes with `by: check`, `class` (findings whose state it ran on, or
-            that added it or are covered by it) and `decision` (decisions that add it).
+            gate / lint`). Goes with `by: check`, `test-file`, `class` (findings whose state
+            it ran on, or that added it or are covered by it) and `decision` (decisions that
+            add it).
         area: Only this area: a unit's folder (`packages/core`) or `repository`. With
-            `by: area` (or `several`) its commits are listed in `examples`; with `class`, its
-            findings and escapes; with `decision`, the decisions about it.
+            `by: area` (or `several`) its commits are listed in `examples`; with `test-file`,
+            test files in that area; with `class`, its findings and escapes; with `decision`,
+            the decisions about it.
+        test_file: With `by: test-file`, only this repository-relative test file path.
+        costly_minutes_per_week: With `by: test-file`, override `[gate_outcome]`'s
+            `costly_minutes_per_week` threshold (default 5.0 minutes per week).
+        quiet_min_runs: With `by: test-file`, override `[gate_outcome]`'s `quiet_min_runs`
+            threshold (default 20 runs with no real catch).
         finding_class: With `by: class`, one class (`logic`, `contract`, `parity`, `claim`,
             `security`, `concurrency`, `interface`, `other`): its rows are then by area.
         decision: With `by: class`, the findings of one decision: `check-added`,
@@ -434,9 +492,19 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
         limit: Rows to give, and entries of each other list: 1 to 75 (default 25); `more`
             says how many each list left out.
     """
-    filters = {"where": where, "workflow": workflow, "check": check, "area": area,
-               "finding_class": finding_class, "decision": decision,
-               "pull_request": pull_request, "due": due}  # fmt: skip
+    filters = {
+        "where": where,
+        "workflow": workflow,
+        "check": check,
+        "area": area,
+        "test_file": test_file,
+        "costly_minutes_per_week": costly_minutes_per_week,
+        "quiet_min_runs": quiet_min_runs,
+        "finding_class": finding_class,
+        "decision": decision,
+        "pull_request": pull_request,
+        "due": due,
+    }
     refused = _check_inputs(
         days, ending_days_ago, by, where, sort, limit, filters, compare_ending_days_ago
     )
@@ -468,6 +536,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
         record_module.now(),
         area,
         compare_ending_days_ago,
+        test_file,
+        costly_minutes_per_week,
+        quiet_min_runs,
     )
 
 
@@ -666,6 +737,9 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
     sort: str,
     limit: int,
     now: datetime,
+    test_file: str | None = None,
+    costly_minutes_per_week: float | None = None,
+    quiet_min_runs: int | None = None,
 ) -> tuple[dict, str, Window]:
     warnings = list(base_warnings)
     last = now.date() - timedelta(days=ending_days_ago)
@@ -736,7 +810,7 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
             ("main", main)
             if by == "area"
             else ("runs", runs_entry)
-            if by == "check" and where == "local"
+            if by in ("check", "test-file") and where == "local"
             else ("ci", ci)
         )
         when = held.get("at") or (collected if held and source == "ci" else None)
@@ -765,7 +839,7 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
                 f"{machine} last collected reviews {reviews_entry.get('at') or 'never'}: run "
                 "gate-outcome-collect with sources: [reviews] for current numbers"
             )
-    ci_warnings = by != "area" and where != "local"  # a report by area or local rests elsewhere
+    ci_warnings = by not in ("area", "test-file") and where != "local"
     hint = ""
     if missing:
         named = sorted({begun.date().isoformat() for begun, _ in missing})
@@ -786,7 +860,7 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
             f"{len(scan.going)} runs were still going when last listed and are in no count "
             f"(runs {listed}{' and more' if len(scan.going) > 5 else ''})"  # noqa: PLR2004
         )
-    if hint and status != "absent" and ci_warnings:
+    if hint and where != "local" and ((status != "absent" and ci_warnings) or by == "test-file"):
         warnings.append(hint)
     if record.missing:
         warnings.append(f"{record.missing}, so only this machine's record was read")
@@ -847,6 +921,25 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
     }
     if by == "area":
         reasoning = by_area(data, record, units, window, area, limit, now, warnings)
+        return data, reasoning, window
+    if by == "test-file":
+        from botcore.commands.gate_outcome.report_test_files import by_test_file
+
+        reasoning = by_test_file(
+            data,
+            record,
+            root,
+            window,
+            where=where,
+            wanted=wanted,
+            check=check,
+            area=area,
+            test_file=test_file,
+            sort=sort,
+            limit=limit,
+            costly_minutes_per_week=costly_minutes_per_week,
+            quiet_min_runs=quiet_min_runs,
+        )
         return data, reasoning, window
     if by == "check":
         assert known is not None
@@ -948,6 +1041,9 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
     now: datetime,
     area: str | None = None,
     compare_ending_days_ago: int | None = None,
+    test_file: str | None = None,
+    costly_minutes_per_week: float | None = None,
+    quiet_min_runs: int | None = None,
 ) -> CommandResult[dict]:
     found = workspace_repo()
     if found is None:
@@ -996,11 +1092,14 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
         wanted = _known_workflows(record, known).get(workflow.lower())
         if wanted is None:
             return _unknown_workflow(workflow, record)
-    verdicts, base_warnings = verdict_workflows(root, record) if by != "area" else (set(), [])
+    verdicts, base_warnings = (
+        verdict_workflows(root, record) if by not in ("area", "test-file") else (set(), [])
+    )
 
     data, reasoning, window = _build_report_window(
         record, root, repo, known, units, verdicts, base_warnings, days, ending_days_ago, by,
-        where, wanted, check, area, sort, limit, now,
+        where, wanted, check, area, sort, limit, now, test_file, costly_minutes_per_week,
+        quiet_min_runs,
     )  # fmt: skip
     if compare_ending_days_ago is not None:
         from botcore.commands.gate_outcome.report_compare import attach_compare
@@ -1008,6 +1107,7 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
         before_data, _, before_window = _build_report_window(
             record, root, repo, known, units, verdicts, base_warnings, days,
             compare_ending_days_ago, by, where, wanted, check, area, sort, limit, now,
+            test_file, costly_minutes_per_week, quiet_min_runs,
         )  # fmt: skip
         attach_compare(data, before_data, window, before_window, root, repo, here)
         if by == "check":

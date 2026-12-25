@@ -1061,3 +1061,617 @@ test('bloat and tests sweeps decline auto-area on truncated PRs and respect PR 2
 		syncBuiltinESMExports();
 	}
 });
+
+test('test-sweep reports per-file cost, catches, costly-and-quiet list, and unknown missing records (#5971)', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-test-sweep-outcomes-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))
+	);
+	const realExecFileSync = cp.execFileSync;
+	const git = (args) => realExecFileSync('git', args, { cwd: dir, env, stdio: 'pipe' });
+	const write = (rel, content) => {
+		const full = join(dir, rel);
+		mkdirSync(dirname(full), { recursive: true });
+		writeFileSync(full, content, 'utf8');
+	};
+	git(['init', '-b', 'main']);
+	git(['config', 'user.email', 'test@example.com']);
+	git(['config', 'user.name', 'Test User']);
+	write('package.json', '{"name":"demo"}\n');
+	write(
+		'botcore.toml',
+		`${[
+			'file_size_warn = 500',
+			'[gate_outcome]',
+			'costly_minutes_per_week = 5.0',
+			'quiet_min_runs = 20',
+		].join('\n')}\n`
+	);
+	write('packages/core/package.json', '{"name":"core"}\n');
+	write('packages/core/src/never-failed.test.ts', 'it("ok", () => { expect(1).toBe(1); });\n');
+	write('packages/core/src/real-catch.test.ts', 'it("auth", () => { expect(1).toBe(1); });\n');
+	write('packages/core/src/brittle.test.ts', 'it("snap", () => { expect(1).toBe(1); });\n');
+	write('packages/core/src/flaky.test.ts', 'it("race", () => { expect(1).toBe(1); });\n');
+	write('packages/core/src/missing.test.ts', 'it("unseen", () => { expect(1).toBe(1); });\n');
+	git(['add', '.']);
+	git(['commit', '-m', 'init']);
+
+	// Build a synthetic record.jsonl with all 5 cases.
+	const now = Date.now();
+	const isoAgo = (daysAgo) => new Date(now - daysAgo * 86_400_000).toISOString();
+	const recordLines = [];
+	for (let i = 0; i < 24; i += 1) {
+		const started = isoAgo(0.2 + i * 0.25);
+		recordLines.push(
+			JSON.stringify({
+				id: `test-files:ci:${String(100 + i).padStart(24, '0')}`,
+				kind: 'test-files',
+				v: 1,
+				at: isoAgo(0.1),
+				source: 'ci',
+				run: 100 + i,
+				attempt: 1,
+				workflow: '.github/workflows/ci.yml',
+				check: 'ci.yml / test / vitest',
+				where: i % 2 === 0 ? 'merge_group' : 'pull_request',
+				started,
+				files: [
+					['packages/core/src/never-failed.test.ts', 20.0, 'passed'],
+					['packages/core/src/real-catch.test.ts', 25.0, i === 2 ? 'failed' : 'passed'],
+					['packages/core/src/brittle.test.ts', 18.0, i === 3 || i === 6 ? 'failed' : 'passed'],
+					['packages/core/src/flaky.test.ts', 16.0, i === 4 || i === 7 ? 'failed' : 'passed'],
+				],
+			})
+		);
+	}
+	const catchAt = isoAgo(1.5);
+	recordLines.push(
+		JSON.stringify({
+			id: 'pair:ci:000000000000000000000001',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.1),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			pr: 501,
+			failed_run: 501,
+			failed_attempt: 1,
+			failed_at: catchAt,
+			attempts: 1,
+			passed_run: 502,
+			passed_attempt: 1,
+			passed_at: isoAgo(1.4),
+			label: 'confirmed-catch',
+			tests_failed: ['packages/core/src/real-catch.test.ts > auth'],
+			changed_files: ['packages/core/src/auth.ts'],
+			diff_status: 'read',
+		}),
+		JSON.stringify({
+			id: 'pair:ci:000000000000000000000002',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.1),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			pr: 503,
+			failed_run: 503,
+			failed_attempt: 1,
+			failed_at: isoAgo(2.0),
+			attempts: 1,
+			passed_run: 504,
+			passed_attempt: 1,
+			passed_at: isoAgo(1.9),
+			label: 'tests-changed',
+			tests_failed: ['packages/core/src/brittle.test.ts > snap'],
+			changed_files: ['packages/core/src/brittle.test.ts'],
+			diff_status: 'read',
+		}),
+		JSON.stringify({
+			id: 'pair:ci:000000000000000000000003',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.1),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'merge_group',
+			pr: 505,
+			failed_run: 505,
+			failed_attempt: 1,
+			failed_at: isoAgo(2.5),
+			attempts: 1,
+			passed_run: 506,
+			passed_attempt: 1,
+			passed_at: isoAgo(2.4),
+			label: 'repeat-passed',
+			tests_failed: ['packages/core/src/flaky.test.ts > race'],
+			changed_files: [],
+			diff_status: 'same',
+		})
+	);
+	const outcomePath = join(dir, 'record.jsonl');
+	writeFileSync(outcomePath, `${recordLines.join('\n')}\n`, 'utf8');
+
+	const mockGh = makeMockGh([], { graphql: true });
+	const readGh = t.mock.method(cp, 'execFileSync', (tool, args, options) => {
+		if (tool !== 'gh') return realExecFileSync.call(cp, tool, args, options);
+		return mockGh(args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const report = JSON.parse(
+			sweepMain(['tests', '--outcome', outcomePath, '--days', '7', '--json'], dir)
+		);
+		const byPath = Object.fromEntries(report.files.map((f) => [f.path, f]));
+
+		assert.equal(report.outcomes.status, 'partial');
+		assert.equal(byPath['packages/core/src/never-failed.test.ts'].outcome.runs, 24);
+		assert.equal(byPath['packages/core/src/never-failed.test.ts'].outcome.realCatches, 0);
+		assert.equal(byPath['packages/core/src/never-failed.test.ts'].outcome.neverFailed, true);
+		assert.equal(
+			byPath['packages/core/src/never-failed.test.ts'].outcome.catchStatus,
+			'never-failed'
+		);
+
+		assert.equal(byPath['packages/core/src/real-catch.test.ts'].outcome.realCatches, 1);
+		assert.equal(byPath['packages/core/src/real-catch.test.ts'].outcome.lastRealCatch, catchAt);
+		assert.equal(byPath['packages/core/src/real-catch.test.ts'].outcome.neverFailed, false);
+
+		assert.equal(byPath['packages/core/src/brittle.test.ts'].outcome.realCatches, 0);
+		assert.equal(byPath['packages/core/src/brittle.test.ts'].outcome.neverFailed, false);
+		assert.equal(
+			byPath['packages/core/src/brittle.test.ts'].outcome.catchStatus,
+			'no-catch-on-record'
+		);
+
+		assert.equal(byPath['packages/core/src/flaky.test.ts'].outcome.realCatches, 0);
+		assert.equal(byPath['packages/core/src/flaky.test.ts'].outcome.neverFailed, false);
+		assert.equal(byPath['packages/core/src/flaky.test.ts'].outcome.labels['repeat-passed'], 1);
+
+		assert.equal(byPath['packages/core/src/missing.test.ts'].outcome.status, 'unknown');
+		assert.equal(byPath['packages/core/src/missing.test.ts'].outcome.runs, null);
+		assert.equal(byPath['packages/core/src/missing.test.ts'].outcome.minutesPerWeek, null);
+
+		const cqPaths = report.costlyAndQuiet.map((row) => row.path).sort();
+		assert.deepEqual(cqPaths, [
+			'packages/core/src/brittle.test.ts',
+			'packages/core/src/flaky.test.ts',
+			'packages/core/src/never-failed.test.ts',
+		]);
+		for (const item of report.costlyAndQuiet) {
+			assert.equal(item.suggestedAction, 'move-to-later-run');
+			assert.match(item.suggestion, /later|daily/iu);
+		}
+
+		const text = sweepMain(['tests', '--outcome', outcomePath, '--days', '7'], dir);
+		assert.match(text, /Costly and quiet/iu);
+		assert.match(text, /merge queue/iu);
+		assert.match(text, /undercount/iu);
+		assert.match(text, /never-failed/iu);
+		assert.match(text, /unknown/iu);
+
+		// CLI threshold overrides filter the costly-and-quiet list.
+		const stricter = JSON.parse(
+			sweepMain(
+				['tests', '--outcome', outcomePath, '--days', '7', '--costly-minutes', '7.8', '--json'],
+				dir
+			)
+		);
+		assert.deepEqual(
+			stricter.costlyAndQuiet.map((row) => row.path),
+			['packages/core/src/never-failed.test.ts']
+		);
+
+		// Pre-computed JSON report from `botcore gate-outcome-report --by test-file --json` works too.
+		const jsonReportPath = join(dir, 'gate-report.json');
+		writeFileSync(
+			jsonReportPath,
+			JSON.stringify({
+				success: true,
+				data: {
+					window: { days: 7 },
+					rows: [
+						{
+							file: 'packages/core/src/never-failed.test.ts',
+							minutes_per_week: 9.0,
+							seconds_per_week: 540.0,
+							runs: 30,
+							real_catches: 0,
+							catches: { confirmed: 0, likely: 0 },
+							last_real_catch: null,
+							failures: 0,
+							labels: {},
+							never_failed: true,
+							catch_status: 'never-failed',
+							cost_status: 'measured',
+							runs_status: 'observed',
+							merge_queue_runs: 15,
+						},
+					],
+					costly_and_quiet: [],
+				},
+			}),
+			'utf8'
+		);
+		const fromReport = JSON.parse(sweepMain(['tests', '--outcome', jsonReportPath, '--json'], dir));
+		assert.deepEqual(
+			fromReport.costlyAndQuiet.map((row) => row.path),
+			['packages/core/src/never-failed.test.ts']
+		);
+		assert.equal(fromReport.outcomes.observedFiles, 1);
+		assert.equal(fromReport.outcomes.unknownFiles, 4);
+
+		// Without any outcome record, report unknown (never zeros).
+		const noRecord = JSON.parse(sweepMain(['tests', '--json'], dir));
+		assert.equal(noRecord.outcomes.status, 'unknown');
+		assert.equal(noRecord.costlyAndQuiet.length, 0);
+		assert.equal(noRecord.files[0].outcome.status, 'unknown');
+		assert.equal(noRecord.files[0].outcome.runs, null);
+	} finally {
+		readGh.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+function makeOutcomeFixtureRepo(t, extraFiles = {}) {
+	const dir = mkdtempSync(join(tmpdir(), 'test-sweep-reg-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const git = (args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+	const write = (rel, content) => {
+		const full = join(dir, rel);
+		mkdirSync(dirname(full), { recursive: true });
+		writeFileSync(full, content, 'utf8');
+	};
+	git(['init', '-q']);
+	git(['config', 'user.email', 'test@example.com']);
+	git(['config', 'user.name', 'Test']);
+	write('package.json', '{"name":"demo"}\n');
+	write('packages/core/package.json', '{"name":"core"}\n');
+	write('packages/core/src/a.test.ts', "it('a', () => expect(1).toBe(1));\n");
+	write('packages/core/src/b.test.ts', "it('b', () => expect(1).toBe(1));\n");
+	for (const [rel, content] of Object.entries(extraFiles)) write(rel, content);
+	git(['add', '.']);
+	git(['commit', '-m', 'init']);
+	const origExec = cp.execFileSync;
+	const readGh = t.mock.method(cp, 'execFileSync', (cmd, args, opts) => {
+		if (cmd === 'gh') throw new Error('gh unavailable');
+		return origExec(cmd, args, opts);
+	});
+	syncBuiltinESMExports();
+	t.after(() => {
+		readGh.mock.restore();
+		syncBuiltinESMExports();
+	});
+	const isoAgo = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+	return { dir, isoAgo };
+}
+
+test('test-sweep: prior catch clears neverFailed outside window (#5971)', (t) => {
+	const { dir, isoAgo } = makeOutcomeFixtureRepo(t);
+	const recordPath = join(dir, 'record.jsonl');
+	const lines = [
+		JSON.stringify({
+			id: 'pair:ci:000000000000000000000101',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.2),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			failed_run: 901,
+			failed_attempt: 1,
+			failed_at: isoAgo(20.0),
+			attempts: 1,
+			passed_run: 902,
+			passed_attempt: 1,
+			passed_at: isoAgo(19.9),
+			label: 'confirmed-catch',
+			tests_failed: ['packages/core/src/a.test.ts > a'],
+			diff_status: 'read',
+		}),
+		...Array.from({ length: 20 }, (_, i) =>
+			JSON.stringify({
+				id: `test-files:ci:${String(700 + i).padStart(24, '0')}`,
+				kind: 'test-files',
+				v: 1,
+				at: isoAgo(0.1),
+				source: 'ci',
+				run: 700 + i,
+				attempt: 1,
+				workflow: '.github/workflows/ci.yml',
+				check: 'ci.yml / test / vitest',
+				where: 'pull_request',
+				started: isoAgo(0.2 + i * 0.25),
+				files: [['packages/core/src/a.test.ts', 14.99, 'passed']],
+			})
+		),
+	];
+	writeFileSync(recordPath, `${lines.join('\n')}\n`, 'utf8');
+	const out = JSON.parse(sweepMain(['tests', '--outcome', recordPath, '--json'], dir));
+	const row = out.files.find((f) => f.path === 'packages/core/src/a.test.ts');
+	assert.equal(row.outcome.neverFailed, false);
+	assert.equal(row.outcome.catchStatus, 'no-catch-on-record');
+	assert.ok(row.outcome.lastRealCatch !== null);
+	assert.equal(out.costlyAndQuiet.length, 0);
+});
+
+test('test-sweep: pair-only record reports unknown costly-and-quiet (#5971)', (t) => {
+	const { dir, isoAgo } = makeOutcomeFixtureRepo(t);
+	const recordPath = join(dir, 'pair-only.jsonl');
+	writeFileSync(
+		recordPath,
+		`${JSON.stringify({
+			id: 'pair:ci:000000000000000000000102',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.2),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			failed_run: 905,
+			failed_attempt: 1,
+			failed_at: isoAgo(1.0),
+			attempts: 1,
+			passed_run: 906,
+			passed_attempt: 1,
+			passed_at: isoAgo(0.9),
+			label: 'repeat-passed',
+			tests_failed: ['packages/core/src/b.test.ts > b'],
+			diff_status: 'same',
+		})}\n`,
+		'utf8'
+	);
+	const text = sweepMain(['tests', '--outcome', recordPath, '--top', '1'], dir);
+	assert.match(text, /unknown: no per-test-file run records available/u);
+});
+
+test('test-sweep: unknown-cost table sorts observed files before unknown (#5971)', (t) => {
+	const { dir, isoAgo } = makeOutcomeFixtureRepo(t);
+	const recordPath = join(dir, 'sort-observed.jsonl');
+	writeFileSync(
+		recordPath,
+		`${JSON.stringify({
+			id: 'pair:ci:000000000000000000000103',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.2),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			failed_run: 905,
+			failed_attempt: 1,
+			failed_at: isoAgo(1.0),
+			attempts: 1,
+			passed_run: 906,
+			passed_attempt: 1,
+			passed_at: isoAgo(0.9),
+			label: 'repeat-passed',
+			tests_failed: ['packages/core/src/b.test.ts > b'],
+			diff_status: 'same',
+		})}\n`,
+		'utf8'
+	);
+	const text = sweepMain(['tests', '--outcome', recordPath, '--top', '1'], dir);
+	assert.match(text, /packages\/core\/src\/b\.test\.ts/u);
+});
+
+test('test-sweep: truncated saved report merges costly_and_quiet and marks omitted (#5971)', (t) => {
+	const { dir } = makeOutcomeFixtureRepo(t);
+	const truncPath = join(dir, 'trunc-report.json');
+	writeFileSync(
+		truncPath,
+		JSON.stringify({
+			success: true,
+			data: {
+				window: { days: 7 },
+				rows: [],
+				costly_and_quiet: [
+					{
+						file: 'packages/core/src/a.test.ts',
+						minutes_per_week: 8.5,
+						seconds_per_week: 510.0,
+						runs: 25,
+						real_catches: 0,
+						last_real_catch: null,
+						failures: 0,
+						labels: {},
+						never_failed: true,
+						catch_status: 'never-failed',
+						merge_queue_runs: 10,
+					},
+				],
+				more: { rows: 40, costly_and_quiet: 0 },
+			},
+		}),
+		'utf8'
+	);
+	const out = JSON.parse(sweepMain(['tests', '--outcome', truncPath, '--json'], dir));
+	assert.equal(out.outcomes.reportTruncated, true);
+	assert.deepEqual(
+		out.costlyAndQuiet.map((c) => c.path),
+		['packages/core/src/a.test.ts']
+	);
+	const omitted = out.files.find((f) => f.path === 'packages/core/src/b.test.ts');
+	assert.equal(omitted.outcome.status, 'omitted-from-report');
+});
+
+test('test-sweep: record deduplication keeps higher version and quality rank (#5971)', (t) => {
+	const { dir, isoAgo } = makeOutcomeFixtureRepo(t);
+	const recordPath = join(dir, 'dedupe.jsonl');
+	const lines = [
+		JSON.stringify({
+			id: 'pair:ci:000000000000000000000104',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(1.0),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			failed_run: 901,
+			failed_attempt: 1,
+			failed_at: isoAgo(1.5),
+			attempts: 1,
+			passed_run: 902,
+			passed_attempt: 1,
+			passed_at: isoAgo(1.4),
+			label: 'confirmed-catch',
+			tests_failed: ['packages/core/src/a.test.ts > a'],
+			diff_status: 'read',
+		}),
+		JSON.stringify({
+			id: 'pair:ci:000000000000000000000104',
+			kind: 'pair',
+			v: 1,
+			at: isoAgo(0.1),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			failed_run: 901,
+			failed_attempt: 1,
+			failed_at: isoAgo(1.5),
+			attempts: 1,
+			passed_run: null,
+			passed_attempt: null,
+			passed_at: null,
+			label: 'unresolved',
+			tests_failed: ['packages/core/src/a.test.ts > a'],
+			diff_status: 'none',
+		}),
+	];
+	writeFileSync(recordPath, `${lines.join('\n')}\n`, 'utf8');
+	const out = JSON.parse(sweepMain(['tests', '--outcome', recordPath, '--json'], dir));
+	const row = out.files.find((f) => f.path === 'packages/core/src/a.test.ts');
+	assert.equal(row.outcome.realCatches, 1);
+});
+
+test('test-sweep: area filter keeps cross-area suffix ambiguity unresolved (#5971)', (t) => {
+	const { dir, isoAgo } = makeOutcomeFixtureRepo(t, {
+		'packages/core/tests/test_utils.py': 'def test_u(): assert True\n',
+		'packages/other/package.json': '{"name":"other"}\n',
+		'packages/other/tests/test_utils.py': 'def test_u(): assert True\n',
+	});
+	const recordPath = join(dir, 'ambiguous.jsonl');
+	writeFileSync(
+		recordPath,
+		`${JSON.stringify({
+			id: 'pair:ci:000000000000000000000105',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.2),
+			source: 'ci',
+			check: 'ci.yml / test / pytest',
+			workflow: 'ci.yml',
+			where: 'pull_request',
+			failed_run: 907,
+			failed_attempt: 1,
+			failed_at: isoAgo(1.0),
+			attempts: 1,
+			passed_run: 908,
+			passed_attempt: 1,
+			passed_at: isoAgo(0.9),
+			label: 'confirmed-catch',
+			tests_failed: ['tests/test_utils.py::test_u'],
+			diff_status: 'read',
+		})}\n`,
+		'utf8'
+	);
+	const out = JSON.parse(
+		sweepMain(['tests', '--area', 'packages/core', '--outcome', recordPath, '--json'], dir)
+	);
+	const utils = out.files.find((f) => f.path === 'packages/core/tests/test_utils.py');
+	assert.equal(utils.outcome.status, 'unknown');
+});
+
+test('test-sweep: JSONL loader ignores disallowed workflow events (#5971)', (t) => {
+	const { dir, isoAgo } = makeOutcomeFixtureRepo(t);
+	const recordPath = join(dir, 'events.jsonl');
+	writeFileSync(
+		recordPath,
+		`${JSON.stringify({
+			id: 'pair:ci:000000000000000000000106',
+			kind: 'pair',
+			v: 2,
+			at: isoAgo(0.2),
+			source: 'ci',
+			check: 'ci.yml / test / vitest',
+			workflow: 'ci.yml',
+			where: 'deployment',
+			failed_run: 909,
+			failed_attempt: 1,
+			failed_at: isoAgo(1.0),
+			attempts: 1,
+			passed_run: 910,
+			passed_attempt: 1,
+			passed_at: isoAgo(0.9),
+			label: 'confirmed-catch',
+			tests_failed: ['packages/core/src/a.test.ts > a'],
+			diff_status: 'read',
+		})}\n`,
+		'utf8'
+	);
+	const out = JSON.parse(sweepMain(['tests', '--outcome', recordPath, '--json'], dir));
+	const row = out.files.find((f) => f.path === 'packages/core/src/a.test.ts');
+	assert.equal(row.outcome.status, 'unknown');
+});
+
+test('test-sweep: saved report truncation note reports omitted costly-and-quiet entries (#5971)', (t) => {
+	const { dir } = makeOutcomeFixtureRepo(t);
+	const truncPath = join(dir, 'trunc-cq.json');
+	writeFileSync(
+		truncPath,
+		JSON.stringify({
+			success: true,
+			data: {
+				window: { days: 7 },
+				rows: [
+					{
+						file: 'packages/core/src/a.test.ts',
+						minutes_per_week: 8.5,
+						seconds_per_week: 510.0,
+						runs: 25,
+						real_catches: 0,
+						last_real_catch: null,
+						failures: 0,
+						labels: {},
+						never_failed: true,
+						catch_status: 'never-failed',
+						merge_queue_runs: 10,
+					},
+				],
+				costly_and_quiet: [],
+				more: { rows: 0, costly_and_quiet: 3 },
+			},
+		}),
+		'utf8'
+	);
+	const text = sweepMain(['tests', '--outcome', truncPath], dir);
+	assert.match(text, /omitted 3 costly-and-quiet entry\(s\)/u);
+	assert.doesNotMatch(text, /omitted 0 row\(s\)/u);
+
+	const allOmittedPath = join(dir, 'trunc-all-omitted.json');
+	writeFileSync(
+		allOmittedPath,
+		JSON.stringify({
+			success: true,
+			data: {
+				window: { days: 7 },
+				rows: [],
+				costly_and_quiet: [],
+				more: { rows: 12, costly_and_quiet: 2 },
+			},
+		}),
+		'utf8'
+	);
+	const allOmittedText = sweepMain(['tests', '--outcome', allOmittedPath], dir);
+	assert.match(allOmittedText, /omitted 12 row\(s\) and 2 costly-and-quiet entry\(s\)/u);
+});

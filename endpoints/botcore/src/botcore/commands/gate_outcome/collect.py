@@ -51,6 +51,7 @@ from botcore.commands.gate_outcome.pairs import (
     extract_tested_base,
     runner_digest,
 )
+from botcore.commands.gate_outcome.per_file_extract import build_job_test_files_line
 from botcore.commands.gate_outcome.pull_numbers import PullNumbers
 from botcore.commands.gate_outcome.record import (
     LOCK_FILE,
@@ -873,6 +874,11 @@ class Collection:
         log_text, log_err = self.get_job_log(job_id)
         if log_text is not None:
             reads = read_steps(log_text, commands)
+            tf_line = build_job_test_files_line(
+                run, job_name, log_text, self.record.test_files, self._at()
+            )
+            if tf_line is not None:
+                self._write([tf_line])
         else:
             reads = [Read(log_err or "unreadable", []) for _ in ran]
         identifier = f"group:{run['run']}:{run['attempt']}"
@@ -960,6 +966,11 @@ class Collection:
         if log_text is None:
             self._write_job_tests(run, job_name, log_err or "unreadable", 0, [])
             return
+        tf_line = build_job_test_files_line(
+            run, job_name, log_text, self.record.test_files, self._at()
+        )
+        if tf_line is not None:
+            self._write([tf_line])
         status, total, names = extract_ci_failing_tests(log_text)
         self._write_job_tests(
             run, job_name, status, total, names, extract_runner_image_digest(log_text)

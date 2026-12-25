@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 import warnings
@@ -284,6 +285,10 @@ class PRConfig(BaseModel):
     default_interval: int = Field(default=20, ge=5, strict=True)
 
 
+DEFAULT_COSTLY_MINUTES_PER_WEEK = 5.0
+DEFAULT_QUIET_MIN_RUNS = 20
+
+
 class GateOutcomeConfig(BaseModel):
     """The gate-outcome-* commands' settings for this repository (botcore.toml [gate_outcome])."""
 
@@ -294,6 +299,21 @@ class GateOutcomeConfig(BaseModel):
     # queue's failed groups leave it out, so one failure is not counted twice. By file
     # (ci-ok.yml) or by name; none named, each counts like any other
     verdict_workflows: list[str] = []
+    # Cost and run limits for the costly-and-quiet test-file report (#5971), with stated defaults:
+    # a test file at or above `costly_minutes_per_week` with at least `quiet_min_runs` runs and
+    # zero real catches is listed as a candidate for a later run (never deletion).
+    costly_minutes_per_week: float = Field(default=DEFAULT_COSTLY_MINUTES_PER_WEEK)
+    quiet_min_runs: int = Field(default=DEFAULT_QUIET_MIN_RUNS, ge=1, strict=True)
+
+    @field_validator("costly_minutes_per_week", mode="before")
+    @classmethod
+    def _positive_finite_minutes(cls, value: object) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("costly_minutes_per_week must be a positive number")
+        number = float(value)
+        if not math.isfinite(number) or number <= 0:
+            raise ValueError("costly_minutes_per_week must be a finite number greater than 0")
+        return number
 
 
 class LanguageConfig(BaseModel):

@@ -574,7 +574,11 @@ first, as the limit permits. Each log read is one counted request.
   with any unverified free text digested and never raw log output), optional `images` (16-hex
   digests of each job's observed runner OS/image from its `Set up job` header) and optional
   `unreadable_jobs` (when a later rebuild sees an expired or unreadable log while keeping the
-  previously read names). `paths` lines (`paths:<base>:<head>`): the sorted, bounded (at most
+  previously read names). `test-files` lines (`test-files:<source>:<digest>`): per-test-file
+  `[path, seconds or null, outcome (passed, failed, skipped, unknown)]` extracted from CI job
+  logs that `gate-outcome-collect` already fetches (failed jobs and hook-group steps; zero extra
+  GitHub API calls), keeping only validated repo-relative paths and numeric durations. `paths`
+  lines (`paths:<base>:<head>`): the sorted, bounded (at most
   300) relative repository paths changed between `base` and `head` from GitHub's compare API
   (never file contents or diff hunks), with `status` (`read`, `gone`, `unreadable`) and
   optional `truncated: true`. `commit` lines (`commit:<revision>`, made by the
@@ -660,7 +664,8 @@ first, as the limit permits. Each log read is one counted request.
   `MACHINE_SETTINGS_INVALID`. GitHub failing after some was read gives `partly` instead.
 
 ## gate_outcome_report(days=7, ending_days_ago=0, compare_ending_days_ago=None, by="workflow",
-##   where=None, workflow=None, check=None, area=None, finding_class=None, decision=None,
+##   where=None, workflow=None, check=None, area=None, test_file=None,
+##   costly_minutes_per_week=None, quiet_min_runs=None, finding_class=None, decision=None,
 ##   pull_request=None, due=None, sort="minutes", limit=25)
 Read-only, but for the pull request numbers a comparison keeps (below).
 For the window of `days` whole UTC days whose last is `ending_days_ago` days before
@@ -682,18 +687,23 @@ trailer nor a number in its subject is looked up on GitHub by its commit, as
 way. Overlapping comparison windows emit a warning. With `by: decision`, decision rows reflect
 standing decision files at the default branch tip as of today in both windows rather than
 historical snapshots.
-- `by`: `workflow`, `check`, `area`, `class` or `decision`. `where`: one of `pull_request`,
-  `merge_group`, `schedule`, `push`, `workflow_dispatch`, or `local` (with `by: check`, from
-  the `runs` source; refused with `by: workflow`); left out, every CI event (and `local` rows
-  with `by: check` when `runs` is collected).
+- `by`: `workflow`, `check`, `area`, `class`, `decision` or `test-file`. `where`: one of
+  `pull_request`, `merge_group`, `schedule`, `push`, `workflow_dispatch`, or `local` (with
+  `by: check` or `test-file`; refused with `by: workflow`); left out, every CI event (and
+  `local` rows with `by: check` when `runs` is collected, or with `by: test-file`).
   `workflow`: a workflow by its name or its file. `check`: a check by its id.
-  `sort`: `minutes` (wall time by workflow, step time by check; the default),
-  `failed` or `runs`, largest first. `limit`: 1 to 75, for each list; `more` says how many each
-  left out.
+  `test_file`: a repository-relative test file path (`by: test-file`).
+  `costly_minutes_per_week` / `quiet_min_runs`: optional overrides for `[gate_outcome]`'s
+  stated defaults (`5.0` min/week, `20` runs) with `by: test-file`.
+  `sort`: `minutes` (wall time by workflow, step time by check, time per week by test-file;
+  the default), `failed` or `runs`, largest first. `limit`: 1 to 75, for each list; `more`
+  says how many each left out.
 - Filters go with groupings: `where` and `workflow` with `workflow`; `where`, `workflow` and
   `check` with `check`; `area` with `area`; `finding_class`, `area`, `check`,
-  `decision` and `pull_request` with `class`; `check`, `area` and `due` with `decision`. One that
-  does not go with `by` is `INVALID_INPUT`, with those that do.
+  `decision` and `pull_request` with `class`; `check`, `area` and `due` with `decision`;
+  `where`, `workflow`, `check`, `area`, `test_file`, `costly_minutes_per_week` and
+  `quiet_min_runs` with `test-file`. One that does not go with `by` is `INVALID_INPUT`, with
+  those that do.
 - A row: `workflow` (its name), `file`, `where`, `runs` (finished runs), `passed`, `failed`
   (GitHub's `failure`, `timed_out` and `startup_failure`), `cancelled`, `action_required`,
   `skipped` and, when any, `other` (any other conclusion), each counted apart;
@@ -862,6 +872,19 @@ historical snapshots.
   archived feature's dropped `active/<name>/scenarios/**` glob is left out when git proves its
   whole move, and an unproved one says why. Filters: `area`, `check`, `due`. `totals`:
   `decisions`, `kinds`, `holding`, `kept`, `contradicted`, `superseded`, `due`, `undecided`.
+- By test-file (from `test-files` and `pair` lines in the record; report only): per-test-file
+  `minutes_per_week`, `seconds_per_week`, `runs`, `real_catches` (`confirmed-catch` +
+  `likely-catch`), `catches` (`{confirmed, likely}`), `last_real_catch`, `failures`, `labels`,
+  `never_failed`, `catch_status` (`never-failed`, `no-catch-on-record`, `caught`, `not-run` or
+  `unknown`), `cost_status` (`measured`, `partial` or `unknown`), `runs_status` (`observed` or
+  `unknown`), `merge_queue_runs` and `events`. `costly_and_quiet` lists observed test files at
+  or above `costly_minutes_per_week` (default `5.0`) with at least `quiet_min_runs` (default
+  `20`) runs and zero real catches, suggesting a later run (daily or before a release) and
+  never deletion. Tracked test files missing from run records are listed in `not_observed` as
+  `unknown`, never silent zeros. `notes` states that the merge queue counts catches only on
+  strict proof so "no catch on record" undercounts there, with never having failed shown
+  separately. `settings` reports the active limits and whether they came from defaults,
+  `botcore.toml` `[gate_outcome]`, or command overrides.
 - `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:
   `sources.ci` (`read` when every moment of the window was listed and every run that ran has
   its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`

@@ -114,6 +114,7 @@ def audit(artifacts: Path) -> list[dict]:
                 for script in (
                     "sweep.mjs",
                     "test-sweep.mjs",
+                    "test-sweep-outcomes.mjs",
                     "test-sweep-parsers.mjs",
                     "cognitive-complexity.mjs",
                     "defect-sweep.mjs",

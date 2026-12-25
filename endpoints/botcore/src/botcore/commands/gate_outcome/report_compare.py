@@ -425,6 +425,10 @@ def fit_compare_response_budget(data: dict) -> None:
     for section, depth in ((compare, 4), (data, 3)):
         over = _trim_list_to(section, "not_observed", depth, 0, over)
 
+    # 1b. Trim `costly_and_quiet` lists down to 0 when present (compare first, then primary).
+    for section, depth in ((compare, 4), (data, 3)):
+        over = _trim_list_to(section, "costly_and_quiet", depth, 0, over)
+
     # 2. Trim `examples` lists, keeping at least 1 if present.
     for section, depth in ((compare, 4), (data, 3)):
         over = _trim_list_to(section, "examples", depth, 1, over)
@@ -448,6 +452,8 @@ def fit_compare_response_budget(data: dict) -> None:
     for section, key, depth, keep_min in (
         (compare, "not_observed", 4, 0),
         (data, "not_observed", 3, 0),
+        (compare, "costly_and_quiet", 4, 0),
+        (data, "costly_and_quiet", 3, 0),
         (compare, "examples", 4, 0),
         (data, "examples", 3, 1),
         (compare, "rows", 4, 0),
