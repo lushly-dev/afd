@@ -76,6 +76,15 @@ def test_direct_fetch_flagged_in_ui(tmp_dir: Path) -> None:
     assert result.issues[0].rule == "afd-no-direct-fetch"
 
 
+def test_a_linked_file_linted_alone_counts_where_the_link_is(tmp_dir: Path) -> None:
+    shared = _write(tmp_dir, "src/shared/pull.ts", "export const pull = () => fetch('/x');\n")
+    link = tmp_dir / "src/ui/pull.ts"
+    link.parent.mkdir()
+    link.symlink_to(shared)
+    result = AFDLinter().lint(link)
+    assert [issue.rule for issue in result.issues] == ["afd-no-direct-fetch"]
+
+
 # ─── Story / test file exclusion (default ON) ────────────────────────────────
 
 

@@ -6,10 +6,13 @@ Supports Python, TypeScript, Rust and C++ codebases.
 
 import logging
 import re
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from pathlib import Path
+from functools import cache
+from itertools import pairwise
+from pathlib import Path, PurePath
 from typing import Any, ClassVar
 
 from alfred.linter.ambient import cpp_ambient_calls, python_ambient_calls, rust_ambient_calls
@@ -34,6 +37,10 @@ _STORY_TEST_MARKERS = (".stories.", ".test.", ".spec.")
 # Only the UI-directory rules are excluded on story/test files; correctness
 # rules (CommandResult shape, actionable errors, kebab naming) still apply.
 _STORY_TEST_EXCLUDED_RULES = frozenset({"afd-no-business-in-ui", "afd-no-direct-fetch"})
+
+# Folder names that mark a file as UI code, compared with whole names on the path
+# from the project root. Single rules add `app/` or `app/pages/`.
+_UI_FOLDERS = frozenset({"components", "ui", "views"})
 
 # Inline suppression directive. A reason is MANDATORY: the directive only
 # suppresses when non-whitespace text follows the colon, so every suppression
@@ -151,6 +158,41 @@ def _crypto_random_patterns(content: str, masked: str) -> list[tuple[re.Pattern[
 def _normalize_path(path: str) -> str:
     """Normalize path separators so Windows backslash paths match too."""
     return path.replace("\\", "/")
+
+
+def _is_project_root(folder: Path) -> bool:
+    """True when the folder holds ``.git`` (a file in a worktree) or Alfred's config."""
+    if (folder / ".git").exists() or (folder / "botcore.toml").is_file():
+        return True
+    try:
+        pyproject = tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # missing, unreadable or not TOML
+        return False
+    return "botcore" in pyproject.get("tool", {})
+
+
+def _project_paths(path: Path) -> Callable[[Path], PurePath]:
+    """Return a function giving a file's path from its project root, for one run on ``path``.
+
+    The root is the nearest one above the file, so linting a folder, one file or
+    the whole project agree. Each folder is looked at once per run. Without a
+    root, paths start at the linted folder's own name.
+    """
+    if path.is_file():
+        path = path.parent
+    base = path.resolve()
+
+    @cache
+    def root_of(folder: Path) -> Path:
+        if _is_project_root(folder):
+            return folder
+        return base.parent if folder == folder.parent else root_of(folder.parent)
+
+    def project_path(file_path: Path) -> PurePath:
+        real_path = base / file_path.relative_to(path)
+        return real_path.relative_to(root_of(real_path.parent))
+
+    return project_path
 
 
 def _is_story_or_test_file(path: str) -> bool:
@@ -440,8 +482,9 @@ class AFDLinter:
         return resolved
 
     def lint(self, path: Path) -> LintResult:
-        """Lint all supported files in the given path."""
+        """Lint all supported files in the given folder, or the one file given."""
         result = LintResult()
+        project_path = _project_paths(path)
 
         for file_path in self._find_files(path):
             result.files_checked += 1
@@ -452,7 +495,7 @@ class AFDLinter:
             except OSError:
                 continue  # unreadable (vanished, permissions): nothing to lint
             try:
-                self._lint_file(file_path, content, language, result)
+                self._lint_file(file_path, content, language, result, project_path(file_path))
             except Exception:
                 # A rule bug must not end the run, nor pass silently.
                 logger.warning("Linting %s failed", file_path, exc_info=True)
@@ -464,6 +507,9 @@ class AFDLinter:
         all_extensions: set[str] = set()
         for exts in self.EXTENSIONS.values():
             all_extensions.update(exts)
+
+        if path.is_file():
+            return [path] if path.suffix.lower() in all_extensions else []
 
         files = []
         for file_path in path.rglob("*"):
@@ -497,10 +543,20 @@ class AFDLinter:
         return Language.PYTHON  # Default fallback
 
     def _lint_file(
-        self, file_path: Path, content: str, language: Language, result: LintResult
+        self,
+        file_path: Path,
+        content: str,
+        language: Language,
+        result: LintResult,
+        project_path: PurePath,
     ) -> None:
-        """Run all applicable rules on a file."""
-        relative_path = str(file_path)
+        """Run all applicable rules on a file.
+
+        ``file_path`` is what findings report and path excludes match;
+        ``project_path``, from the project root, decides whether it is UI code.
+        """
+        reported_path = str(file_path)
+        folders = project_path.parent.parts
         # Split once; reused by every rule's suppression check (comment/data-URI
         # inspection and inline-directive lookups) with no extra disk reads.
         # split("\n") — NOT splitlines() — so this array exactly mirrors the
@@ -512,26 +568,26 @@ class AFDLinter:
 
         # Run language-specific rules
         if language == Language.PYTHON:
-            self._check_command_result(relative_path, content, lines, result)
-            self._check_actionable_errors(relative_path, content, lines, result)
-            self._check_no_direct_fetch(relative_path, content, lines, result)
-            self._check_no_ambient_other(relative_path, content, lines, language, result)
+            self._check_command_result(reported_path, content, lines, result)
+            self._check_actionable_errors(reported_path, content, lines, result)
+            self._check_no_direct_fetch(reported_path, folders, content, lines, result)
+            self._check_no_ambient_other(reported_path, content, lines, language, result)
 
         elif language == Language.TYPESCRIPT:
-            self._check_kebab_naming(relative_path, content, lines, result)
-            self._check_no_business_in_ui(relative_path, content, lines, result)
-            self._check_no_direct_fetch(relative_path, content, lines, result)
-            self._check_no_ambient_in_handlers(relative_path, content, lines, result)
+            self._check_kebab_naming(reported_path, content, lines, result)
+            self._check_no_business_in_ui(reported_path, folders, content, lines, result)
+            self._check_no_direct_fetch(reported_path, folders, content, lines, result)
+            self._check_no_ambient_in_handlers(reported_path, content, lines, result)
 
         elif language == Language.RUST:
-            self._check_command_result_rust(relative_path, content, lines, result)
-            self._check_no_ambient_other(relative_path, content, lines, language, result)
+            self._check_command_result_rust(reported_path, content, lines, result)
+            self._check_no_ambient_other(reported_path, content, lines, language, result)
 
         elif language == Language.CPP:
-            self._check_no_ambient_other(relative_path, content, lines, language, result)
+            self._check_no_ambient_other(reported_path, content, lines, language, result)
 
         # Cross-language rules
-        self._check_layer_imports(relative_path, content, lines, language, result)
+        self._check_layer_imports(reported_path, folders, content, lines, language, result)
 
     # ═══════════════════════════════════════════════════════════════════════════
     # SUPPRESSION / CALIBRATION
@@ -677,7 +733,12 @@ class AFDLinter:
                 )
 
     def _check_no_direct_fetch(
-        self, file_path: str, content: str, lines: Sequence[str], result: LintResult
+        self,
+        file_path: str,
+        folders: Sequence[str],
+        content: str,
+        lines: Sequence[str],
+        result: LintResult,
     ) -> None:
         """Check for direct API calls in UI layer.
 
@@ -686,10 +747,7 @@ class AFDLinter:
         ``_emit`` so it stays consistent across rules and is counted for audit.
         """
         # Only check files in UI-like directories
-        ui_patterns = ["components/", "ui/", "views/", "/app/"]
-        is_ui_file = any(p in file_path.replace("\\", "/") for p in ui_patterns)
-
-        if not is_ui_file:
+        if _UI_FOLDERS.isdisjoint(folders) and "app" not in folders:
             return
 
         fetch_patterns = [
@@ -748,7 +806,12 @@ class AFDLinter:
                 )
 
     def _check_no_business_in_ui(
-        self, file_path: str, content: str, lines: Sequence[str], result: LintResult
+        self,
+        file_path: str,
+        folders: Sequence[str],
+        content: str,
+        lines: Sequence[str],
+        result: LintResult,
     ) -> None:
         """Check for business logic patterns in UI components.
 
@@ -756,10 +819,7 @@ class AFDLinter:
         ``_emit`` (see ``AFDLinter.__init__``).
         """
         # Only check files in component directories
-        ui_patterns = ["components/", "ui/", "views/"]
-        is_ui_file = any(p in file_path.replace("\\", "/") for p in ui_patterns)
-
-        if not is_ui_file:
+        if _UI_FOLDERS.isdisjoint(folders):
             return
 
         # Business logic patterns
@@ -896,20 +956,16 @@ class AFDLinter:
     def _check_layer_imports(
         self,
         file_path: str,
+        folders: Sequence[str],
         content: str,
         lines: Sequence[str],
         language: Language,
         result: LintResult,
     ) -> None:
         """Check for improper cross-layer imports."""
-        # Determine file's layer from path
-        path_lower = file_path.replace("\\", "/").lower()
-
-        # UI layer files
-        ui_patterns = ["components/", "ui/", "views/", "/app/pages/"]
-        is_ui = any(p in path_lower for p in ui_patterns)
-
-        if not is_ui:
+        # Only check UI layer files, in any letter case
+        names = [folder.lower() for folder in folders]
+        if _UI_FOLDERS.isdisjoint(names) and ("app", "pages") not in pairwise(names):
             return
 
         # Imports that UI shouldn't make directly

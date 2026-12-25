@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `alfred_lint` decides what is UI code from the path below the project root (the nearest folder with `.git` or Botcore configuration), so a checkout below `ui/` no longer gets UI rules on every file. It compares whole folder names (`gui/` and `web-components/` are not UI folders). The Python function also accepts a single file as `path`; the CLI and MCP still take folders only (#5816).
 - `alfred_lint` checks a folder that itself sits below a skipped name, such as a checkout in `.claude/worktrees/`. It read no files there and passed (#5727).
 - The multi-language linter (`AFDLinter`, `ambient`, `ts_scan`) moved from `afd.lushx_ext` into `alfred.linter`; Alfred no longer depends on `afd` for linting (#1759).
 
