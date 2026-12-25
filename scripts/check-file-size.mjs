@@ -2,7 +2,8 @@
 /**
  * File Size Guard — Pre-commit and CI
  *
- * A runaway guard, not a factoring rule: only a source file over 1,500 lines blocks a commit.
+ * A runaway guard, not a factoring rule: only a source file over 1,500 lines blocks a commit here
+ * (check-new-file-size.mjs holds a file the change adds to a lower limit).
  * The 500-line review threshold belongs to the sweep-bloat skill's periodic pass, which ranks
  * oversized files by size and churn and splits them on purpose, a few at a time, so a feature
  * never stops to split a file mid-change. The pair matches botcore.toml (file_size_warn /

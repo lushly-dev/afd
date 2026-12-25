@@ -109,7 +109,7 @@ Lefthook runs automatically on commit and push — no manual setup needed.
 **Pre-commit** (every commit):
 - Biome lint + auto-fix on staged `.ts`/`.js`/`.json` files
 - Portability check (no machine-specific paths)
-- File size check on staged `.ts` files (warn >500 lines, error >1000; markdown is not size-checked)
+- File size check on staged source files (warn >500 lines, error >1500; markdown is not size-checked), and none of 800 lines or more added
 - TypeScript type checking
 
 **Pre-push** (before push):

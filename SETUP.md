@@ -279,6 +279,7 @@ Lefthook manages git hooks. Installed automatically via `pnpm install`.
 | Script | What it checks |
 |--------|---------------|
 | `check-file-size.mjs` | Source files across `packages/`, `python/`, `alfred/`, `foundations/` (excluding upstream Microsoft FAST), `integrations/`, `endpoints/` and `scripts/` (`.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.rs`, `.py`, `.cpp`, `.hpp`): warn >500 lines, error >1500 (matching `botcore.toml`), with frozen grandfathered ceilings in `scripts/policy/file-size-limits.json` that may only shrink. Generated files, tests and Markdown are skipped |
+| `check-new-file-size.mjs` | A source file the change adds, of 800 lines or more. Renames, tests and existing files are not counted. A file with one job that needs the length takes an entry in `sweep-cohesive.json`, which fails once the file is gone or under 500 lines |
 | `check-portability.mjs` | Machine-specific paths (drive letters, user homes) and package managers started without a shell, which fail on Windows. Escape: `// portability-ok: reason` |
 | `check-orphan-files.mjs` | Unreferenced `.ts` files across packages (warning only) |
 | `check-doc-links.mjs` | Every relative link in a tracked Markdown file names a file or folder that exists (anchors are not checked; `.changeset/` is skipped) |

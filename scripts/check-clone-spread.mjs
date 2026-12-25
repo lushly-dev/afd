@@ -384,7 +384,7 @@ export function findSpread({
 	return findings.map(({ holders: _holders, ...finding }) => finding);
 }
 
-function git(args, options = {}) {
+export function git(args, options = {}) {
 	return execFileSync('git', args, {
 		cwd: root,
 		encoding: 'utf8',
@@ -394,9 +394,9 @@ function git(args, options = {}) {
 	});
 }
 
-function tryGit(args) {
+export function tryGit(args, options) {
 	try {
-		return git(args).trim();
+		return git(args, options).trim();
 	} catch {
 		return undefined;
 	}
@@ -454,15 +454,15 @@ function measuredFilter() {
 }
 
 /** The merge base with AFD_BASE when it names a commit, and then only it; else origin/main or main. */
-export function mergeBase(head = 'HEAD') {
+export function mergeBase(head = 'HEAD', options) {
 	const named = process.env.AFD_BASE;
 	if (named && !/^0+$/u.test(named)) {
-		const base = tryGit(['merge-base', named, head]);
+		const base = tryGit(['merge-base', named, head], options);
 		if (!base) throw new Error(`AFD_BASE (${named}) has no merge base with ${head}`);
 		return base;
 	}
 	for (const ref of ['origin/main', 'main']) {
-		const base = tryGit(['merge-base', ref, head]);
+		const base = tryGit(['merge-base', ref, head], options);
 		if (base) return base;
 	}
 	throw new Error(

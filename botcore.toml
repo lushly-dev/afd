@@ -307,6 +307,8 @@ gate_paths = [
     # The coverage ratchet reads its reports through this one's parsers.
     "scripts/report-coverage-measures.mjs",
     "scripts/policy/**",
+    # Exempts a file from check-new-file-size.mjs, so a repair may not add its own exemption.
+    "sweep-cohesive.json",
     "scripts/gate-discipline.test.mjs",
     ".claude/skills/maintain-gates/scripts/**",
     "endpoints/botcore/src/botcore/skills/gate-discipline/scripts/**",
@@ -366,6 +368,7 @@ gate_paths = [
 # advance; branches that change a published npm package still rerun because they share
 # dir:.changeset and workflow:alfred.yml with the lane's package.
 unshared_gate_paths = [
+    "sweep-cohesive.json",
     "endpoints/botcore/plugins/botcore-factory/**",
 ]
 
