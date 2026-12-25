@@ -163,7 +163,10 @@ const DESK_MANIFEST = {
 		},
 	],
 } as unknown as ManifestV5;
-const deskDefinition = (pause: () => Promise<void> = async () => {}) =>
+const deskDefinition = (
+	pause: () => Promise<void> = async () => {},
+	opening: () => Promise<void> = async () => {}
+) =>
 	defineApp({
 		sdk: 1,
 		handlers: {
@@ -192,7 +195,10 @@ const deskDefinition = (pause: () => Promise<void> = async () => {}) =>
 				void context.client.call('desk-drawer', {});
 				return { success: true, data: { left: true } };
 			},
-			'desk-drawer': async () => ({ success: true, data: { holds: 'a pencil' } }),
+			'desk-drawer': async () => {
+				await opening();
+				return { success: true, data: { holds: 'a pencil' } };
+			},
 			'desk-asked': (_input: unknown, context: AppCallContextV1) =>
 				context.client.call('confirmation-list', {}),
 		},
@@ -235,7 +241,7 @@ export function engine(tools: Tool[]) {
 		},
 		close: async () => {},
 	};
-	return { transport, calls, discoveries };
+	return { transport, calls, discoveries, tools };
 }
 
 export interface SetupOptions {
@@ -258,6 +264,8 @@ export interface SetupOptions {
 	desk?: boolean;
 	/** What Desk waits for after a call of its own: after each of `desk-insist`, and before `desk-look` answers. */
 	pause?: () => Promise<void>;
+	/** What `desk-drawer` waits for once the person agreed to it, before it answers. */
+	opening?: () => Promise<void>;
 	/** Keys over the kernel's own options: a hosted server's gate and identity. */
 	kernel?: Partial<KernelPartsOptions>;
 	/** Tools the Pictures server calls something else, by the name its manifest lists. */
@@ -295,7 +303,12 @@ export async function setup(options: SetupOptions = {}) {
 				? { 'apps/probe/': { manifest: PROBE_MANIFEST, definition: probeDefinition() } }
 				: {}),
 			...(options.desk
-				? { 'apps/desk/': { manifest: DESK_MANIFEST, definition: deskDefinition(options.pause) } }
+				? {
+						'apps/desk/': {
+							manifest: DESK_MANIFEST,
+							definition: deskDefinition(options.pause, options.opening),
+						},
+					}
 				: {}),
 		}),
 		mountTransport: async (entry) =>

@@ -53,6 +53,7 @@ import { CALL_MARK } from './scope/runtime.js';
 import { createFixedEnvironment } from './session.js';
 import { NOTIFICATION_TABLE } from './settings/notifications.js';
 import { createNestedAsks } from './testing-asks.js';
+import { createRunningConfirms } from './testing-running.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
 
 /** The link index, which A4 builds from the reference workspace's links (documents specification, 9.3). */
@@ -945,6 +946,15 @@ export async function replayKernel(
 			page: ({ traceId }) => traceBaseOf(traceId),
 			differs: (traceId, problem) => nested.problems.set(traceId, problem),
 		});
+		const running = createRunningConfirms({
+			entries: ordered,
+			byTrace,
+			store,
+			table: NOTIFICATION_TABLE,
+			hidden: asks.hidden,
+			page: ({ traceId }) => traceBaseOf(traceId),
+			order: callNumber,
+		});
 		/** The entry `replayJournal` replays next, from its `context` option, which it reads first for each entry. */
 		let replaying: JournalEntry | undefined;
 		const target: JournalReplayTarget & { readonly interface?: string } = {
@@ -1120,7 +1130,7 @@ export async function replayKernel(
 					}
 					return entry.result;
 				}
-				let result = await runEntry(name, input, context, entry);
+				let result = await running.during(entry, () => runEntry(name, input, context, entry));
 				// Pre-Step-14 `limit-usage-get` journal entries omitted `data.runs` (phase 5 step 14, 9.8).
 				// Strip `runs` during comparison ONLY when the recorded entry lacked `runs`; compare strictly otherwise.
 				if (

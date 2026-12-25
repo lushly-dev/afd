@@ -49,6 +49,8 @@ export interface NestedAsksDeps {
 export interface NestedAsks {
 	/** The replay is past `entry`, on `context`: asks again what it asked, and shows what its nested calls asked. */
 	replayed(entry: JournalEntry, context: CommandContext): Promise<void>;
+	/** A question no other call sees yet, by its id, as it stands. */
+	hidden(id: string): object | undefined;
 	/**
 	 * The entries ended: a call still waiting for an earlier question's end diverges, unless a page may have closed, or the
 	 * journal stopped, before that end was journaled.
@@ -271,6 +273,7 @@ export function createNestedAsks(deps: NestedAsksDeps): NestedAsks {
 				if (on !== undefined) waiting.push({ ...each, on });
 			}
 		},
+		hidden: (id) => hidden.get(id)?.now,
 		end() {
 			for (const { entry, on } of waiting) {
 				if ([...pages(on, entry)].some(cut)) continue;
