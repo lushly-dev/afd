@@ -37,8 +37,8 @@
 		"@lushly-dev/fast-element": "workspace:^",
 		"@lushly-dev/specimen": "workspace:^",
 		"@types/node": "^26.6.12",
-		"rimraf": "^6.1.4",
-		"typescript": "^7.0.2",
+		"rimraf": "^6.1.6",
+		"typescript": "^7.1.2",
 		"vitest": "^5.1.2"
 	},
 	"repository": {

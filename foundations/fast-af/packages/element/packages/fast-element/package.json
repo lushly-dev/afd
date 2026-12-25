@@ -205,15 +205,15 @@
     "@webcomponents/scoped-custom-element-registry": "^0.0.10"
   },
   "devDependencies": {
-    "@ast-grep/cli": "^0.51.3",
-    "@biomejs/biome": "^2.6.10",
-    "@microsoft/api-extractor": "7.61.0",
+    "@ast-grep/cli": "^0.51.4",
+    "@biomejs/biome": "^2.6.11",
+    "@microsoft/api-extractor": "7.61.2",
     "@playwright/test": "1.65.1",
     "@rollup/plugin-terser": "1.1.0",
     "concurrently": "10.1.0",
     "esbuild": "0.28.2",
     "rollup": "4.70.2",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "8.3.7"
   },
   "files": [
