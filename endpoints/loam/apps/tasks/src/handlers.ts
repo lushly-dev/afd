@@ -36,7 +36,10 @@ const changed = (): void => {
 	for (const listener of listeners) listener();
 };
 
-/** One write at a time: two quick adds would otherwise read the same counter. */
+/**
+ * One write at a time, with the read it depends on: two quick adds would otherwise read the same counter,
+ * and two changes to one task would each put back what the other changed.
+ */
 let writing: Promise<unknown> = Promise.resolve();
 
 function serially<T>(work: () => Promise<T>): Promise<T> {
@@ -51,6 +54,19 @@ async function add(title: string, store: AppStoreV1): Promise<TaskV1> {
 	await store.put(COUNTER, seq);
 	await store.put(task.id, task);
 	return task;
+}
+
+/** The task as it was before the change, or undefined when there is none. */
+function change(
+	id: string,
+	changes: Partial<Pick<TaskV1, 'title' | 'done'>>,
+	store: AppStoreV1
+): Promise<TaskV1 | undefined> {
+	return serially(async () => {
+		const held = await store.get<TaskV1>(id);
+		if (held) await store.put(id, { ...held, ...changes });
+		return held;
+	});
 }
 
 async function tasksOf(store: AppStoreV1): Promise<TaskV1[]> {
@@ -89,9 +105,8 @@ export const handlers = {
 	async 'tasks-rename'(input: { task: string; title: string }, context: AppCallContextV1) {
 		const { store } = context;
 		if (!store) return failure(STORE_MISSING);
-		const held = await store.get<TaskV1>(input.task);
+		const held = await change(input.task, { title: input.title }, store);
 		if (!held) return missing(input.task);
-		await serially(() => store.put(input.task, { ...held, title: input.title }));
 		changed();
 		return success(
 			{ task: { ...held, title: input.title } },
@@ -101,9 +116,8 @@ export const handlers = {
 	async 'tasks-complete'(input: { task: string }, context: AppCallContextV1) {
 		const { store } = context;
 		if (!store) return failure(STORE_MISSING);
-		const held = await store.get<TaskV1>(input.task);
+		const held = await change(input.task, { done: true }, store);
 		if (!held) return missing(input.task);
-		await serially(() => store.put(input.task, { ...held, done: true }));
 		changed();
 		return success({ task: { ...held, done: true } });
 	},
