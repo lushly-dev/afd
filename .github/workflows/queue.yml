@@ -35,7 +35,7 @@ jobs:
       run: ${{ steps.paths.outputs.run }}
     steps:
       # Git waits 300 seconds on a connection that stalls, which is this whole job (#5395). So the
-      # first checkout has a minute, and one whose first fetch went silent is repeated once, from
+      # first checkout has a minute, and one whose first fetch stalled is repeated once, from
       # an empty workspace. No filter: file contents come with the fetch, so the action's checkout
       # and the steps after it read nothing remote. A group's base is a few commits back; one more
       # than 99 back is missing, and then the workflow runs (#5815).
@@ -48,17 +48,22 @@ jobs:
           fetch-depth: 100
           persist-credentials: false
       # The cap ends the action but not the Git processes it started, so a stall is still there to
-      # see: the first fetch is running, it has read all its connection received, and that received
-      # nothing for half a minute. Anything else fails here: a fetch that ended (a bad ref, a
-      # refusal, a wrong commit), one still receiving, one a slow runner is still unpacking (it has
-      # data left to read, or has closed its connection), or one the action itself retried, which it
-      # does after at least 10 seconds and so is too young. A cancelled job stops before this step.
+      # see: the first fetch is running, has read all it received, and over a further half minute
+      # receives less than one full packet. That is judged by bytes and not by the last time any
+      # arrived, because GitHub can send keepalives (36 bytes each 5 seconds) and never the pack.
+      # Anything else fails here: a fetch that ended (a bad ref, a refusal, a wrong commit), one
+      # still receiving, one a slow runner is still unpacking (it has data left to read, or has
+      # closed its connection), or one the action itself retried, which it does after at least 10
+      # seconds and so is too young. A cancelled job stops before this step.
+      # The script names nothing of this job, so another can hold the same one: its first attempt
+      # needs the cap, STALL_SECONDS just under that cap, and time left in the job for the window.
       - name: Allow one repeat of a stalled checkout
         if: steps.first.outcome == 'failure'
         shell: bash
         env:
           STALL_SECONDS: '55'
-          SILENT_SECONDS: '30'
+          WINDOW_SECONDS: '30'
+          PROGRESS_BYTES: '1000'
           DELAY_SECONDS: '10'
         run: |
           workspace=$(realpath "${GITHUB_WORKSPACE:?}")
@@ -69,23 +74,53 @@ jobs:
               [ "$(readlink "/proc/$pid/cwd" || true)" != "$workspace" ] || echo "$pid"
             done
           }
+          # A line for each: its id, name and age in seconds, then over its connections their number,
+          # the bytes left to read, the bytes ever received, and the milliseconds since the last.
+          measure() {
+            local pid process
+            for pid in $(ours); do
+              process=$(ps -o comm=,etimes= -p "$pid") || continue
+              echo "$pid" $process $(ss -Htnpi | grep -A1 "pid=$pid," | awk '
+                function field(name) {
+                  return match($0, name ":[0-9]+") ? substr($0, RSTART + length(name) + 1) + 0 : 0
+                }
+                /^[^ \t-]/ { links++; unread += $2 }
+                /^[ \t]/ {
+                  received += field("bytes_received")
+                  quiet = field("lastrcv")
+                  if (!seen++ || quiet < least) least = quiet
+                }
+                END { print links + 0, unread + 0, received + 0, least + 0 }')
+            done
+          }
+          # The logs are public: numbers only, and never an address.
+          report() {
+            local pid name age links unread received quiet
+            [ -n "$1" ] || echo 'No Git process of this checkout is running.'
+            while read -r pid name age links unread received quiet; do
+              [ -n "$pid" ] || continue
+              [ "$received" -gt 0 ] && quiet="$quiet ms ago" || quiet=never
+              echo "$name $pid: $age s old, $links connection(s), last data $quiet, $unread bytes unread, $received received"
+            done <<< "$1"
+          }
+          # The bytes ever received by each first fetch that has a connection and nothing left to read.
+          waiting() {
+            awk -v age="$STALL_SECONDS" '
+              $2 == "git-remote-http" && $3 >= age && $4 > 0 && $5 == 0 { print $1, $6 }' <<< "$1"
+          }
+          before=$(measure)
+          report "$before"
           stalled=''
-          for pid in $(ours); do
-            [ "$(ps -o comm= -p "$pid" || true)" = git-remote-http ] || continue
-            age=$(ps -o etimes= -p "$pid" || true)
-            [ "${age:-0}" -ge "$STALL_SECONDS" ] || continue
-            # Milliseconds since its connections last received anything: the least, and 0 when `ss`
-            # shows no time, as it does for one receiving now, or shows data waiting to be read
-            # (its second column).
-            silent=$(ss -Htnpi | grep -A1 "pid=$pid," | awk '
-              /^[^ \t]/ { unread = $2 + 0 }
-              /^[ \t]/ {
-                ms = !unread && match($0, /lastrcv:[0-9]+/) ? substr($0, RSTART + 8, RLENGTH - 8) + 0 : 0
-                if (!seen++ || ms < least) least = ms
-              }
-              END { print least + 0 }' || true)
-            if [ "$silent" -ge "$((SILENT_SECONDS * 1000))" ]; then stalled=$pid; fi
-          done
+          if [ -n "$(waiting "$before")" ]; then
+            sleep "$WINDOW_SECONDS"
+            after=$(measure)
+            echo "After $WINDOW_SECONDS more seconds:"
+            report "$after"
+            stalled=$(awk -v least="$PROGRESS_BYTES" '
+              NR == FNR { had[$1] = $2; next }
+              $1 in had && $2 >= had[$1] && $2 - had[$1] < least { print $1 }
+            ' <(waiting "$before") <(waiting "$after"))
+          fi
           if [ -z "$stalled" ]; then
             echo '::error::The checkout failed, and not on a stalled first fetch, so it is not repeated.'
             exit 1
