@@ -257,6 +257,29 @@ async def test_update_names_the_previous_values_as_its_undo(server):
     assert "description" not in undone
 
 
+@pytest.mark.parametrize(
+    ("updates", "changes"),
+    [
+        ({"completed": True}, "status to completed"),
+        ({"completed": False}, "status to pending"),
+        (
+            {
+                "title": "Net the kale",
+                "description": "Fine mesh",
+                "completed": True,
+                "priority": "high",
+            },
+            'title to "Net the kale", description, status to completed, priority to high',
+        ),
+    ],
+)
+async def test_update_names_every_change(server, updates, changes):
+    todo = assert_success(await call(server, "todo-create", {"title": "Net the brassicas"}))
+    result = await call(server, "todo-update", {"id": todo["id"], **updates})
+    title = assert_success(result)["title"]
+    assert result["reasoning"] == f'Updated {changes} for todo "{title}"'
+
+
 async def test_toggle_sets_and_clears_completed_at_and_names_its_undo(server):
     todo_id = assert_success(await call(server, "todo-create", {"title": "Toggle"}))["id"]
 

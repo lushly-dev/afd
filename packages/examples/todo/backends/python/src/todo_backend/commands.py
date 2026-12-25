@@ -228,6 +228,8 @@ def single_commands(store: Store) -> list[Callable[..., Any]]:
             changes.append(f'title to "{input.title}"')
         if input.description is not None:
             changes.append("description")
+        if input.completed is not None:
+            changes.append(f"status to {'completed' if input.completed else 'pending'}")
         if input.priority:
             changes.append(f"priority to {input.priority}")
 

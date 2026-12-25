@@ -83,6 +83,9 @@ export const updateTodo = defineCommand<typeof inputSchema, Todo>({
 		const changes: string[] = [];
 		if (updates.title) changes.push(`title to "${updates.title}"`);
 		if (updates.description !== undefined) changes.push('description');
+		if (updates.completed !== undefined) {
+			changes.push(`status to ${updates.completed ? 'completed' : 'pending'}`);
+		}
 		if (updates.priority) changes.push(`priority to ${updates.priority}`);
 
 		// The undo sets each changed field back; a description that was absent comes back as "",

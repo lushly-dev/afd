@@ -100,7 +100,9 @@ impl Command for Update {
                 json!(existing.description.clone().unwrap_or_default()),
             );
         }
-        if changes.completed.is_some() {
+        if let Some(completed) = changes.completed {
+            let status = if completed { "completed" } else { "pending" };
+            summary.push(format!("status to {status}"));
             previous.insert("completed".into(), json!(existing.completed));
         }
         if let Some(priority) = changes.priority {
