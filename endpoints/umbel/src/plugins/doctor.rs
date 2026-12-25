@@ -22,7 +22,7 @@ use super::error::PluginError;
 use super::files::DirFiles;
 use super::loader::{LoadedPlugins, Status, TRUST_NOTE};
 use super::manifest::{Bearer, Manifest, PluginKind, Transport};
-use super::packs::{PackOrigin, PackState, check_pack};
+use super::packs::{PackOrigin, PackState, check_pack, check_pack_files};
 use super::pipelines::PipelineState;
 use super::skills::check_skill;
 use super::source::{CompiledCatalog, ResolvedSource, resolve_source};
@@ -1095,9 +1095,17 @@ fn packs(root: &Path, loaded: &[Loaded<'_>], declared: &[SpaceId]) -> Check {
         };
         let plugin = manifest.plugin.id.as_str();
         for pack in &manifest.packs {
-            let mut dirs = Vec::new();
+            // The plugin's own pack is read from the plugin's root and an override from its own,
+            // as loading reads them. A mounted plugin's packs are served once per plugin, however
+            // many instances.
             if let Some(files) = dir {
-                dirs.push(files.root().join(&pack.path));
+                let label = files.root().join(&pack.path).display().to_string();
+                if checked.insert(label.clone(), ()).is_none()
+                    && let Err(error) =
+                        check_pack_files(files, &pack.path, &label, &pack.id, plugin)
+                {
+                    issues.push(Issue::new(id, entry.required(), &error));
+                }
             }
             for space in entry.instance.enabled_spaces(declared) {
                 let over = root
@@ -1106,16 +1114,10 @@ fn packs(root: &Path, loaded: &[Loaded<'_>], declared: &[SpaceId]) -> Check {
                     .join("packs")
                     .join(plugin)
                     .join(&pack.id);
-                if over.is_dir() {
-                    dirs.push(over);
-                }
-            }
-            for dir in dirs {
-                // A mounted plugin's packs are served once per plugin, however many instances.
-                if checked.insert(dir.display().to_string(), ()).is_some() {
-                    continue;
-                }
-                if let Err(error) = check_pack(&dir, &pack.id, plugin) {
+                if over.is_dir()
+                    && checked.insert(over.display().to_string(), ()).is_none()
+                    && let Err(error) = check_pack(&over, &pack.id, plugin)
+                {
                     issues.push(Issue::new(id, entry.required(), &error));
                 }
             }

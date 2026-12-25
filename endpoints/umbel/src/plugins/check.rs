@@ -22,7 +22,7 @@ use super::error::PluginError;
 use super::files::{DirFiles, PluginFiles};
 use super::loader::{InstanceReport, Status, embedded_id};
 use super::manifest::{Manifest, PluginKind, Transport};
-use super::packs::check_pack;
+use super::packs::{check_pack_files, pack_paths};
 use super::skills::check_skill;
 use crate::doctor::{Check, CheckStatus};
 use crate::{HostBuilder, HostError};
@@ -137,7 +137,7 @@ pub(crate) fn run(path: &Path, spawn: bool, compiled: &[Arc<dyn CompiledPlugin>]
     ));
     checked.checks.push(grants(&manifest));
     checked.checks.push(schemas(&manifest, &files));
-    checked.checks.push(packs(&dir, &manifest));
+    checked.checks.push(packs(&dir, &manifest, &files));
     checked.checks.push(skills(&dir, &manifest));
     checked.checks.push(config(&manifest, &files));
     checked.checks.push(component(&manifest, &files));
@@ -314,11 +314,14 @@ fn schemas(manifest: &Manifest, files: &DirFiles) -> Check {
     )
 }
 
-fn packs(dir: &Path, manifest: &Manifest) -> Check {
+/// Each pack as the loader reads it, from the plugin's root, so a link may lead anywhere in the
+/// plugin and nowhere else.
+fn packs(dir: &Path, manifest: &Manifest, files: &DirFiles) -> Check {
     let plugin = manifest.plugin.id.as_str();
     let mut errors = Vec::new();
     for pack in &manifest.packs {
-        if let Err(error) = check_pack(&dir.join(&pack.path), &pack.id, plugin) {
+        let label = dir.join(&pack.path).display().to_string();
+        if let Err(error) = check_pack_files(files, &pack.path, &label, &pack.id, plugin) {
             errors.push((true, error));
         }
     }
@@ -511,11 +514,15 @@ fn boot_host(
         format!("compiled:{id}")
     } else {
         let target = workspace.path().join("plugins").join(id);
-        let extra: Vec<&str> = manifest
+        let mut extra: Vec<String> = manifest
             .component
             .iter()
-            .map(|component| component.path.as_str())
+            .map(|component| component.path.clone())
             .collect();
+        for pack in &manifest.packs {
+            // `packs` has reported one that does not list.
+            extra.extend(pack_paths(files, &pack.path).unwrap_or_default());
+        }
         copy_plugin(
             dir,
             &target,
@@ -644,13 +651,13 @@ impl Drop for TempWorkspace {
 
 /// Copy the plugin directory `from` to `to`, leaving out `.git` and `target` (and
 /// `node_modules` unless the plugin is a mount, whose program may need it), symbolic links and
-/// anything past the copy limits. `extra` files, such as a component built under `target/`, are
-/// copied even if the walk left them out.
+/// anything past the copy limits. `extra` files, such as a component built under `target/` or those
+/// of a pack whose folder is a link, are copied even if the walk left them out.
 fn copy_plugin(
     from: &Path,
     to: &Path,
     skip_node_modules: bool,
-    extra: &[&str],
+    extra: &[String],
     files: &DirFiles,
 ) -> Result<(), BootError> {
     let io = |path: &Path, error: io::Error| {
@@ -658,6 +665,17 @@ fn copy_plugin(
     };
     let mut bytes = 0u64;
     let mut count = 0usize;
+    let mut take = |length: u64| {
+        bytes = bytes.saturating_add(length);
+        count += 1;
+        if bytes > COPY_LIMIT_BYTES || count > COPY_LIMIT_FILES {
+            return Err(BootError::TooLarge(format!(
+                "The plugin directory is larger than the {} MiB / {COPY_LIMIT_FILES} file limit boot copies into its temporary workspace.",
+                COPY_LIMIT_BYTES / (1024 * 1024)
+            )));
+        }
+        Ok(())
+    };
     let mut stack = vec![(from.to_path_buf(), to.to_path_buf())];
     while let Some((source, target)) = stack.pop() {
         fs::create_dir_all(&target).map_err(|error| io(&target, error))?;
@@ -683,14 +701,7 @@ fn copy_plugin(
                 .metadata()
                 .map_err(|error| io(&entry.path(), error))?
                 .len();
-            bytes += length;
-            count += 1;
-            if bytes > COPY_LIMIT_BYTES || count > COPY_LIMIT_FILES {
-                return Err(BootError::TooLarge(format!(
-                    "The plugin directory is larger than the {} MiB / {COPY_LIMIT_FILES} file limit boot copies into its temporary workspace.",
-                    COPY_LIMIT_BYTES / (1024 * 1024)
-                )));
-            }
+            take(length)?;
             fs::copy(entry.path(), target.join(&name)).map_err(|error| io(&entry.path(), error))?;
         }
     }
@@ -699,7 +710,11 @@ fn copy_plugin(
         if destination.exists() {
             continue;
         }
-        let content = files.read(relative).map_err(BootError::Setup)?;
+        let length = files.len(relative).map_err(BootError::Setup)?;
+        take(length)?;
+        let content = files
+            .read_up_to(relative, length)
+            .map_err(BootError::Setup)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
         }

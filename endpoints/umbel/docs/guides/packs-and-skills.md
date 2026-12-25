@@ -10,7 +10,7 @@ A pack is a directory declared in `[[packs]]` with a `pack.toml` (`pack_version 
 
 - **Isolation:** A pack is readable **only by the plugin that owns it** (through its `packs` grant, `cx.pack_read(pack_id, path)`). Other plugins cannot read another plugin's packs.
 - **Per-space overrides:** Deployers can replace a plugin's whole pack for a specific space by placing a pack directory at `<workspace>/spaces/<space>/packs/<plugin_id>/<pack_id>/`. The host validates overrides on read with the same `PACK_INVALID` rules (`pack_version`, at most 1 000 files, 1 000 folders and 64 MiB, folders at most 32 deep, no symlinks escaping the pack root or looping back).
-- **Checking packs:** `plugin check` runs `check_pack` on every declared pack (validating `pack.toml`, paths, and byte/file caps).
+- **Checking packs:** `plugin check` and `workspace doctor` check every declared pack as loading does (`pack.toml`, paths, and byte/file caps). A symlink in a plugin's own pack may lead anywhere inside the plugin; one that leaves the plugin is refused with `PACK_INVALID` (with `PLUGIN_MANIFEST_INVALID` when the declared pack folder is itself that link).
 
 ## Skills
 
