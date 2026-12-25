@@ -367,5 +367,248 @@ describe('WebAdapter', () => {
 
 			expect(result).toContain('hello');
 		});
+
+		it('renders sources and alternatives after reasoning and before warnings', () => {
+			const html = WebAdapter.renderCommandResult({
+				success: true,
+				data: { id: '123' },
+				confidence: 0.9,
+				reasoning: 'Matched by ID',
+				sources: [
+					{ label: 'Style Guide', url: 'https://example.com/guide?a=1&b=2' },
+					{ label: 'Legacy Docs', url: 'http://example.org/docs' },
+					{ label: 'Local Cache' },
+				],
+				alternatives: [
+					{ command: 'todo-archive', description: 'Archive instead of deleting' },
+					{ command: 'todo-tag', description: 'Mark as deferred' },
+				],
+				warnings: [{ message: 'Index is rebuilding' }],
+			});
+
+			expect(html).toContain('Sources:');
+			expect(html).toContain('Style Guide');
+			expect(html).toContain(
+				'<a href="https://example.com/guide?a=1&amp;b=2" style="color: var(--afd-info, #3b82f6);" rel="noopener noreferrer" target="_blank">https://example.com/guide?a=1&amp;b=2</a>'
+			);
+			expect(html).toContain(
+				'<a href="http://example.org/docs" style="color: var(--afd-info, #3b82f6);" rel="noopener noreferrer" target="_blank">http://example.org/docs</a>'
+			);
+			expect(html).toContain('Local Cache');
+			expect(html).not.toContain('Local Cache (');
+
+			expect(html).toContain('Alternatives:');
+			expect(html).toContain('todo-archive');
+			expect(html).toContain('Archive instead of deleting');
+			expect(html).toContain('todo-tag');
+			expect(html).toContain('Mark as deferred');
+
+			const reasoningIdx = html.indexOf('Matched by ID');
+			const sourcesIdx = html.indexOf('Sources:');
+			const alternativesIdx = html.indexOf('Alternatives:');
+			const warningsIdx = html.indexOf('Index is rebuilding');
+			expect(reasoningIdx).toBeGreaterThan(-1);
+			expect(sourcesIdx).toBeGreaterThan(reasoningIdx);
+			expect(alternativesIdx).toBeGreaterThan(sourcesIdx);
+			expect(warningsIdx).toBeGreaterThan(alternativesIdx);
+		});
+
+		it('renders nothing extra for empty sources and alternatives lists', () => {
+			const plain = WebAdapter.renderCommandResult({ success: true, data: 1 });
+			const withEmpty = WebAdapter.renderCommandResult({
+				success: true,
+				data: 1,
+				sources: [],
+				alternatives: [],
+			});
+
+			expect(withEmpty).toBe(plain);
+			expect(withEmpty).toBe('<pre>1</pre>');
+		});
+
+		it('omits empty or blank source URLs and empty or blank alternative descriptions cleanly', () => {
+			const html = WebAdapter.renderCommandResult({
+				success: true,
+				sources: [
+					{ label: 'Empty URL', url: '' },
+					{ label: 'Blank URL', url: '   ' },
+				],
+				alternatives: [
+					{ command: 'todo-list', description: '' },
+					{ command: 'todo-show', description: '   ' },
+				],
+			});
+
+			expect(html).not.toContain('<a');
+			expect(html).not.toContain('Empty URL (');
+			expect(html).not.toContain('Blank URL (');
+			expect(html).toContain('Empty URL');
+			expect(html).toContain('Blank URL');
+			expect(html).toContain('todo-list');
+			expect(html).not.toContain('todo-list:');
+			expect(html).toContain('todo-show');
+			expect(html).not.toContain('todo-show:');
+		});
+
+		it('renders AFD core wire Source and Alternative shapes cleanly without undefined', () => {
+			const wireResult = {
+				success: true,
+				data: { id: 'todo-2', title: 'Buy milk', completed: false },
+				confidence: 0.92,
+				reasoning: 'Created todo "Buy milk"',
+				sources: [
+					{
+						type: 'document',
+						id: 'doc-7',
+						title: 'Team guidelines',
+						url: 'https://example.com/guidelines',
+						location: 'section 2',
+						accessedAt: '2026-01-01T00:00:00.000Z',
+						relevance: 0.8,
+					},
+					{ type: 'database', id: 'primary-db' },
+					{ type: 'api' },
+				],
+				alternatives: [
+					{
+						data: { id: 'todo-3', title: 'Buy milk', completed: true },
+						reason: 'Could have been created as completed',
+						confidence: 0.2,
+						label: 'Completed',
+					},
+					{
+						data: { id: 'todo-4' },
+						reason: 'Draft without a label',
+					},
+				],
+				warnings: [{ code: 'DUPLICATE_TITLE', message: 'A todo with this title already exists' }],
+			};
+
+			const html = WebAdapter.renderCommandResult(
+				wireResult as unknown as Parameters<typeof WebAdapter.renderCommandResult>[0]
+			);
+
+			expect(html).not.toContain('undefined');
+			expect(html).toContain('Team guidelines');
+			expect(html).toContain(
+				'<a href="https://example.com/guidelines" style="color: var(--afd-info, #3b82f6);" rel="noopener noreferrer" target="_blank">https://example.com/guidelines</a>'
+			);
+			expect(html).toContain('primary-db');
+			expect(html).toContain('  - api');
+			expect(html).toContain('  - Completed');
+			expect(html).toContain(': Could have been created as completed');
+			expect(html).toContain('  - Draft without a label');
+			expect(html.indexOf('Sources:')).toBeGreaterThan(html.indexOf('Created todo'));
+			expect(html.indexOf('Alternatives:')).toBeGreaterThan(html.indexOf('Sources:'));
+			expect(html.indexOf('DUPLICATE_TITLE')).toBeGreaterThan(html.indexOf('Alternatives:'));
+		});
+
+		it('renders http(s) source URLs as escaped plain text when links: false', () => {
+			const html = WebAdapter.renderCommandResult(
+				{
+					success: true,
+					sources: [
+						{ label: 'Style Guide', url: 'https://example.com/guide?a=1&b=2' },
+						{ label: 'Legacy', url: 'http://example.org/docs' },
+					],
+				},
+				{ links: false }
+			);
+
+			expect(html).not.toContain('<a');
+			expect(html).toContain('Style Guide (https://example.com/guide?a=1&amp;b=2)');
+			expect(html).toContain('Legacy (http://example.org/docs)');
+		});
+
+		it('throws on null or non-object entries in sources and alternatives', () => {
+			expect(() =>
+				WebAdapter.renderCommandResult({
+					success: true,
+					sources: [null as unknown as { label: string }],
+				})
+			).toThrow(TypeError);
+			expect(() =>
+				WebAdapter.renderCommandResult({
+					success: true,
+					alternatives: [null as unknown as { command: string; description: string }],
+				})
+			).toThrow(TypeError);
+		});
+
+		it('escapes HTML markup in sources and alternatives', () => {
+			const hostile = `<img src=x onerror="alert(1)"><script>'&</script>`;
+			const hostileUrl = `https://example.com/" onclick="alert(1)<script>'&`;
+			const html = WebAdapter.renderCommandResult({
+				success: true,
+				sources: [
+					{ label: hostile, url: hostileUrl },
+					{ label: 'Unsafe', url: `javascript:${hostile}` },
+				],
+				alternatives: [{ command: hostile, description: hostile }],
+			});
+
+			expect(html).not.toContain('<script>');
+			expect(html).not.toContain('<img');
+			// Verify no tag carries any attribute beyond the adapter's own (escaped values inside quotes stay inert)
+			const tags = html.match(/<[^>]*>/g) ?? [];
+			for (const tag of tags) {
+				const stripped = tag.replace(/="[^"]*"/g, '');
+				expect(stripped).not.toMatch(/\son[a-z]+/i);
+			}
+			expect(html).toContain('&lt;script&gt;&#39;&amp;&lt;/script&gt;');
+			expect(html).toContain(
+				'href="https://example.com/&quot; onclick=&quot;alert(1)&lt;script&gt;&#39;&amp;"'
+			);
+		});
+
+		it.each([
+			'javascript:alert(1)',
+			'JAVASCRIPT:alert(1)',
+			'  javascript:alert(1)  ',
+			'java\tscript:alert(1)',
+			'data:text/html,<script>alert(1)</script>',
+			'vbscript:msgbox(1)',
+			'file:///etc/passwd',
+			'ftp://example.com/file',
+			'mailto:user@example.com',
+			'//evil.com/path',
+			'/relative/path',
+			'http:no-slashes',
+			'https://',
+			'https://example.com/\n<script>',
+		])('renders non-http(s) or unsafe source URL %j as escaped text without a link', (url) => {
+			const html = WebAdapter.renderCommandResult({
+				success: true,
+				sources: [{ label: 'Untrusted', url }],
+			});
+
+			expect(html).not.toContain('<a');
+			expect(html).not.toContain('<script>');
+			expect(html).toContain('Untrusted');
+			expect(html).toContain(escapeHtml(url.trim()));
+		});
+
+		it('styles sources and alternatives with classes and no style attribute under styling: classes', () => {
+			const html = WebAdapter.renderCommandResult(
+				{
+					success: true,
+					sources: [
+						{ label: 'Docs', url: 'https://example.com/docs' },
+						{ label: 'Unsafe', url: 'javascript:alert(1)' },
+						{ label: 'Plain' },
+					],
+					alternatives: [{ command: 'todo-archive', description: 'Keep history' }],
+				},
+				{ styling: 'classes' }
+			);
+
+			expect(html).not.toMatch(/\sstyle\s*=/i);
+			expect(html).toContain('class="afd-status-neutral afd-bold"');
+			expect(html).toContain(
+				'<a href="https://example.com/docs" class="afd-status-info" rel="noopener noreferrer" target="_blank">https://example.com/docs</a>'
+			);
+			expect(html).toContain('class="afd-status-info"');
+			expect(html).toContain('class="afd-status-muted"');
+		});
 	});
 });

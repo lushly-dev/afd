@@ -46,6 +46,13 @@ export interface RenderOptions {
 	 * @default 'inline'
 	 */
 	styling?: 'inline' | 'classes';
+
+	/**
+	 * Whether `http` and `https` source URLs render as clickable `<a>` links. Set `false`
+	 * when rendering untrusted results under a no-link policy so every URL stays escaped text.
+	 * @default true
+	 */
+	links?: boolean;
 }
 
 /**

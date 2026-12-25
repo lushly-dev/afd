@@ -57,6 +57,7 @@ export interface RenderOptions {
 	showFailureOutput?: boolean;
 	maxOutputLength?: number;
 	styling?: 'inline' | 'classes';
+	links?: boolean;
 }
 export const STATUS_COLORS: {
 	success: string;

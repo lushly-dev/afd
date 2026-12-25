@@ -9,7 +9,10 @@ import { type CommandResultInput, WebAdapter } from '@lushly-dev/afd-adapters';
 
 /** The adapters' HTML for a result. Throws on a shape it cannot read, such as a `null` warning. */
 export function resultHtml(result: unknown): string {
-	return WebAdapter.renderCommandResult(result as CommandResultInput, { styling: 'classes' });
+	return WebAdapter.renderCommandResult(result as CommandResultInput, {
+		styling: 'classes',
+		links: false,
+	});
 }
 
 const display = (value: unknown): string =>
