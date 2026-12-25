@@ -460,6 +460,21 @@ def test_stale_lock_replacement_is_serialized_across_contenders(tmp_path):
     assert json.loads(lane.lock_path.read_text())["pid"] == 555
 
 
+def test_a_takeover_whose_log_line_fails_releases_the_state_lock(tmp_path):
+    from botcore.commands.disk.lock import waited_lock
+
+    lane = store(tmp_path, timeout=0.1)
+    lane.root.mkdir(parents=True)
+    lane.lock_path.write_text(json.dumps({"pid": 999, "startedAt": 1.0}))
+    with waited_lock(lane.root / "append.lock", 0) as held:
+        assert held
+        with pytest.raises(StateError, match=r"append\.lock"), lane.locked():
+            pass
+    assert not lane.lock_path.exists()
+    with lane.locked():
+        pass
+
+
 def test_stale_lock_is_not_removed_if_content_changes_in_place(tmp_path):
     lane = store(tmp_path)
     lane.root.mkdir(parents=True)

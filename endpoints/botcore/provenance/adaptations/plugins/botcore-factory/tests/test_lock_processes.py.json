@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "787054f186319a40c10f17add2004c806f8059fea02155c67efee9ce35518d51",
+  "current_import_sha256": "a588621139b97292f20666a063554502400c3a3cd53635bb05c2ed7be66b1238",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Run every sibling package's, plugin's and mock integration scenario's tests in CI, the factory on macOS and Windows, and a multi-process lock test (lushly-dev/afd#1793); Run every sibling package's, plugin's and mock integration scenario's tests in CI, the factory on macOS and Windows, and a multi-process lock test; a lock file being deleted on Windows counts as held (lushly-dev/afd#1793)"
+  "import_reason": "Run every sibling package's, plugin's and mock integration scenario's tests in CI, the factory on macOS and Windows, and a multi-process lock test (lushly-dev/afd#1793); Run every sibling package's, plugin's and mock integration scenario's tests in CI, the factory on macOS and Windows, and a multi-process lock test; a lock file being deleted on Windows counts as held (lushly-dev/afd#1793); Mend a partial last line before appending to the factory's records and log (lushly-dev/afd#5853)"
 }

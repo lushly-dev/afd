@@ -16,12 +16,16 @@ State lives on the lane host in the per-user application data directory (``platf
   A lock whose holder is no longer alive (checked through the world's processes, start time
   included where the platform reports it) is stale and is broken only if its inode and exact
   bytes have not changed since inspection. No ``flock``: the same code runs on Windows and macOS.
-- ``log.jsonl`` is append-only: every change, one JSON line each, never rewritten.
+- ``log.jsonl`` is append-only: every change, one JSON line each. No line written in full is ever
+  rewritten; the next append cuts a last line that a full disk or a crash left partial.
 - ``records.jsonl`` is append-only too: the measurement records (``records``) every number of
   the lane's report and the improvement loop is computed from. ``records-summary.json`` keeps
   incremental branch and run summaries by byte offset into ``records.jsonl`` so hot lane steps
   never re-read the full log (chosen over SQLite to keep the append-only JSONL log authoritative
   and rebuildable with zero schema-migration or extra runtime dependencies).
+- ``append.lock`` is a kernel lock held for each append to those two files, so that a line
+  another writer is still writing is never taken for a partial one. It is not ``state.lock``,
+  because some appends run inside that lock and some outside it. The file is never deleted.
 
 Claims are not here: they live on GitHub (see ``claims``).
 """
@@ -36,9 +40,10 @@ import re
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import platformdirs
+from botcore.commands.disk.lock import waited_lock
 
 from botcore_factory.claims import parse_time
 from botcore_factory.lock import (
@@ -67,6 +72,7 @@ RECORD_SUMMARY_VERSION = 3
 MAX_CLOSED_EVENTS = 200
 #: Maximum finished runs kept in ``state.json`` (active/unsummarized runs are never trimmed).
 MAX_FINISHED_RUNS = 100
+_TAIL_BLOCK = 4096
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _EVENT_ID = re.compile(r"ev-(\d+)")
 _RUN_ID = re.compile(r"run-(\d+)")
@@ -310,6 +316,33 @@ def _build_run_summary(
     }
 
 
+def _unended_line(handle: IO[bytes]) -> tuple[int, bytes]:
+    """Where the last line starts and its bytes, when it lacks its newline; else the end, empty.
+
+    Read back from the end in blocks: these files only grow.
+    """
+    start = handle.seek(0, os.SEEK_END)
+    tail = b""
+    while start > 0:
+        size = min(_TAIL_BLOCK, start)
+        start -= size
+        handle.seek(start)
+        block = handle.read(size)
+        cut = block.rfind(b"\n") + 1
+        tail = block[cut:] + tail
+        if cut:
+            return start + cut, tail
+    return start, tail
+
+
+def _is_json(raw: bytes) -> bool:
+    try:
+        json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return False
+    return True
+
+
 class StateStore:
     """The lane's state for one repository."""
 
@@ -348,6 +381,10 @@ class StateStore:
     @property
     def lock_path(self) -> Path:
         return self.root / "state.lock"
+
+    @property
+    def append_lock_path(self) -> Path:
+        return self.root / "append.lock"
 
     @property
     def log_path(self) -> Path:
@@ -520,13 +557,27 @@ class StateStore:
         return summary
 
     def _append(self, path: Path, record: dict[str, Any]) -> None:
-        line = json.dumps(record, sort_keys=True)
+        """Append one line, first mending a last line that an interrupted write left unended.
+
+        That line is ended when it is JSON (only its newline is missing) and cut when it is not.
+        """
+        line = json.dumps(record, sort_keys=True).encode("utf-8") + b"\n"
         self.root.mkdir(parents=True, exist_ok=True)
-        existed = path.exists()
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        with waited_lock(self.append_lock_path, self.lock_timeout) as held:
+            if not held:
+                # Not StateLocked, which tells callers that nothing was done: the state may
+                # already be saved by now.
+                raise StateError(f"Cannot append to {path}: {self.append_lock_path} stayed locked")
+            existed = path.exists()
+            with path.open("a+b") as handle:
+                start, unended = _unended_line(handle)
+                if unended and _is_json(unended):
+                    line = b"\n" + line
+                elif unended:
+                    handle.truncate(start)
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
         if not existed:
             fsync_dir(self.root)
 
@@ -608,7 +659,12 @@ class StateStore:
         replaced = replace_stale_lock(self.lock_path, snapshot, new_raw, self.processes)
         if replaced is None:
             return None
-        self.log({"kind": "lock-broken", "holder": holder})
+        try:
+            self.log({"kind": "lock-broken", "holder": holder})
+        except BaseException:
+            # The caller never learns that it holds the lock, so nothing else would release it.
+            unlink_if_unchanged(self.lock_path, replaced)
+            raise
         return replaced
 
     def _break_if_stale(self) -> bool:

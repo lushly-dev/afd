@@ -709,7 +709,9 @@ Claims live on GitHub. The lane's own state (cells, queue, events, dials) is in 
 data directory, keyed by repository (`BOTCORE_FACTORY_DATA_DIR` overrides the base), behind
 one lock and written atomically (temp file and directory fsynced before and after rename; closed
 events and finished runs trimmed to bounded history while open events and active runs stay);
-every change is appended to `log.jsonl`. The measurement records (`records.jsonl`, append-only)
+every change is appended to `log.jsonl`. An append to it or to `records.jsonl` first cuts a last
+line that a full disk or a crash left partial, holding the lock on `append.lock`, a file that
+stays. The measurement records (`records.jsonl`, append-only)
 hold the facts the report and the improvement loop compute from: cell registered, enqueued
 (queued or held), and, from the lane loop, validated, ejected and merged, each with its attempt,
 plan, route and execution profile, with incremental branch and run summaries cached in

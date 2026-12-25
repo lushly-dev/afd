@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_state_partial_line.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6f0355986662d6b45180a618fb0825279393160d7aa8f40c215b952789fc0e7f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Mend a partial last line before appending to the factory's records and log (lushly-dev/afd#5853)"
+}

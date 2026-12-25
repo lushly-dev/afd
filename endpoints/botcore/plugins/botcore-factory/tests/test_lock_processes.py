@@ -224,11 +224,14 @@ def dead_holder():
 
 
 def _leftovers(directory: Path) -> list[str]:
-    """Lock, guard, marker and temporary files that should not outlive the contention."""
+    """Lock, guard, marker and temporary files that should not outlive the contention.
+
+    ``append.lock`` stays: the kernel holds that lock, not the file's existence.
+    """
     return sorted(
         path.name
         for path in directory.iterdir()
-        if path.name.endswith((".lock", ".break", ".tmp", ".marker"))
+        if path.name.endswith((".lock", ".break", ".tmp", ".marker")) and path.name != "append.lock"
     )
 
 
