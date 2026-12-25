@@ -171,7 +171,10 @@ export class ViewStateRegistry {
 		}));
 	}
 
-	/** Load persisted states from adapter and hydrate registered handlers. */
+	/**
+	 * Load persisted states from adapter and hydrate registered handlers. A handler that throws on its
+	 * state is logged by ID and skipped; the others still get theirs.
+	 */
 	async hydrate(): Promise<void> {
 		await this.load(async (adapter) => {
 			const result = await adapter.list<PersistedViewState>(this.table, {
@@ -224,10 +227,14 @@ export class ViewStateRegistry {
 		try {
 			for (const record of await read(this.adapter)) {
 				const handler = this.handlers.get(record.id);
-				if (handler && record.value) {
+				if (!handler || !record.value) continue;
+				// Caught per record, so a handler that refuses its state does not cost the others theirs.
+				try {
 					handler.set(cloneState(record.value));
 					// The store's state is now the handler's: a write kept from a failed flush would overwrite it.
 					this.persistence?.discard(record.id);
+				} catch (err) {
+					console.warn('[afd-view-state] Hydration failed for "%s":', record.id, err);
 				}
 			}
 		} catch (err) {
