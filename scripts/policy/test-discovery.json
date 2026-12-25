@@ -64,6 +64,12 @@
 			"owner": "Falkicon",
 			"reason": "Standalone prototype test for the Gmail API probe (mail step B0), run manually via unittest beside the census",
 			"issue": "#1985"
+		},
+		{
+			"path": "docs/features/active/mail/prototype/store-bench/tests/keeps_dir.rs",
+			"owner": "Falkicon",
+			"reason": "Standalone prototype test for the mail store benchmark (mail step 0.3), run manually via cargo test beside the census and Gmail probe",
+			"issue": "#5868"
 		}
 	]
 }

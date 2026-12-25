@@ -10,8 +10,9 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection};
 use serde_json::json;
@@ -113,6 +114,48 @@ fn dir_bytes(path: &Path) -> u64 {
     total
 }
 
+/// Removes only the run folder created by [`create_run_dir`], even on an early error.
+struct RunDirGuard(PathBuf);
+
+impl RunDirGuard {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for RunDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Creates a fresh run folder inside `parent` without deleting `parent` or any existing sibling.
+fn create_run_dir(parent: &Path, messages: u64) -> io::Result<RunDirGuard> {
+    fs::create_dir_all(parent)?;
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for attempt in 0u64..1024 {
+        let candidate = parent.join(format!(
+            "loam-mail-store-bench-{messages}-{pid}-{nanos}-{attempt}"
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(RunDirGuard(candidate)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!(
+            "could not create a unique run folder in {}",
+            parent.display()
+        ),
+    ))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| {
@@ -125,9 +168,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(100_000);
     let out = flag("--out");
-    let dir = flag("--dir")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("loam-mail-store-bench-{messages}")));
+    let base_dir = match flag("--dir") {
+        Some(raw) if raw.is_empty() => return Err("--dir must not be empty".into()),
+        Some(raw) => PathBuf::from(raw),
+        None => std::env::temp_dir(),
+    };
     let mut shape = Shape {
         templated: 0.6,
         in_threads: 0.3,
@@ -156,8 +201,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("index"))?;
+    let run_dir = create_run_dir(&base_dir, messages)?;
+    let rendered = run_benchmark(run_dir.path(), messages, &shape)?;
+    drop(run_dir);
+    match out {
+        Some(path) => fs::write(path, rendered + "\n")?,
+        None => println!("{rendered}"),
+    }
+    Ok(())
+}
+
+fn run_benchmark(
+    dir: &Path,
+    messages: u64,
+    shape: &Shape,
+) -> Result<String, Box<dyn std::error::Error>> {
+    fs::create_dir(dir.join("index"))?;
     let db_path = dir.join("mail.sqlite3");
     let mut db = Connection::open(&db_path)?;
     db.execute_batch(
@@ -388,12 +447,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "size_ratio": { "limit": SIZE_RATIO, "met": size_ratio <= SIZE_RATIO },
         },
     });
-    let rendered = serde_json::to_string_pretty(&result)?;
-    match out {
-        Some(path) => fs::write(path, rendered + "\n")?,
-        None => println!("{rendered}"),
-    }
-    drop(db);
-    let _ = fs::remove_dir_all(&dir);
-    Ok(())
+    Ok(serde_json::to_string_pretty(&result)?)
 }
