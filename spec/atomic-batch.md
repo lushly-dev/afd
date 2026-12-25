@@ -129,6 +129,11 @@ When forward execution stops at failing entry `k` (`k > 0`), the host unwinds co
     rollback **MUST STOP immediately**. Add `results[j].id` and the ID of every earlier completed
     entry `m < j` that is not skipped by A8 (in reverse execution order `j, j-1, ..., 0`) to
     `summary.notRolledBack`. Later undos may depend on the failed undo and **MUST NOT** run.
+- An undo call is **started** once the host begins to make it, whatever its result. The host's own
+  checks on the undo (approval, confirmation, scope, access) are part of making it, so an undo they
+  refuse was started, and so was one that fails, times out or is cancelled at any point after they
+  begin. No undo is started when rollback stops before that: at an entry with no undo (A8), or
+  because the deadline had passed (A10) or the caller had cancelled (A11).
 
 ### A8. Entries with no undo
 
@@ -205,12 +210,34 @@ rollback:
 - When a request carries no key (or inherited one from an outer handler, K6), neither forward
   entries nor undo calls receive an idempotency key.
 
+### A13. A rolled-back key is spent
+
+When a request carries an idempotency key and any undo call was started (A7):
+
+- The batch's `error` **MUST** set `retryable: false`, even when the entry that failed was
+  retryable, and its `suggestion` **MUST** say to use a new key.
+- When the entry that failed may still have taken effect (its error is `BATCH_TIMEOUT`,
+  `COMMAND_CANCELLED`, `TIMEOUT`, `COMMAND_EXECUTION_ERROR`, `OUTCOME_UNKNOWN` or
+  `IDEMPOTENCY_IN_PROGRESS`), the suggestion **MUST** first say to check whether it did. Under a new
+  key nothing stops it from being applied twice.
+- When `summary.notRolledBack` is not empty, the error's `message` **MUST** name those entries as the
+  ones to reconcile first.
+
+An undo does not change the stored result of the call it undoes, and a host does not yet refuse a
+repeat under the spent key ([#5692](https://github.com/lushly-dev/afd/issues/5692)). Such a repeat
+can replay an undone entry's success without applying it
+([`idempotency.md`, S10](./idempotency.md#the-engines-step)), so the caller **MUST NOT** send one.
+
+This rule changes nothing for a request without a key, or for one whose rollback started no undo.
+
 ## Conformance
 
 [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) is specification-authored and pins
 option type validation, ordinary-batch compatibility, up-front validation, sequential execution,
 full and partial rollback, read-only skipping vs non-read-only stopping, approval/access
-enforcement on undo, and idempotency key derivation across TypeScript, Python, Rust and C++.
+enforcement on undo, idempotency key derivation, and the retry advice after a full keyed rollback
+(A13) across TypeScript, Python, Rust and C++. Each of its `sequences` runs its calls in order on
+one host. The rest of A13 is covered by each language's own tests.
 Deadlines (`A10`), caller cancellation (`A11`), and host-support pre-flight checks (`A3`, `A4`)
 are covered by each language's dedicated timing, cancellation, and transport test suites.
 
@@ -219,5 +246,5 @@ are covered by each language's dedicated timing, cancellation, and transport tes
 <!-- generated:capabilities:spec.atomic-batch.status:start -->
 | Capability | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
-| Atomic batches (A1 to A12) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276) | Yes: `BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) | Yes: `BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) |
+| Atomic batches (A1 to A13) and [`vectors/atomic-batch.json`](./vectors/atomic-batch.json) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check on Node servers (`createMcpServer`/`createMcpHandler`); `/direct` hosts omit `atomic` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` (#276) | Yes: `options.atomic: true`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement, client/CLI `--atomic` support check (#276) | Yes: `BatchOptions::with_atomic(true)`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) | Yes: `BatchOptions::atomic`, up-front validation, reverse-order rollback, `atomic-batch` 1.0 advertisement (#276) |
 <!-- generated:capabilities:spec.atomic-batch.status:end -->

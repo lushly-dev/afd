@@ -8,7 +8,7 @@ mod common;
 mod spec_vectors;
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
@@ -364,6 +364,45 @@ fn build_harness() -> Harness {
             .unwrap();
     }
 
+    {
+        let executed = Arc::clone(&executed);
+        let failed = Arc::new(AtomicBool::new(false));
+        registry
+            .register(
+                CommandDefinition::new(
+                    "item-fail-once",
+                    "First call fails with a retryable error",
+                    vec![name_param()],
+                    handler(move |input, _ctx| {
+                        let executed = Arc::clone(&executed);
+                        let failed = Arc::clone(&failed);
+                        async move {
+                            let name = input["name"].as_str().unwrap_or("").to_owned();
+                            executed
+                                .lock()
+                                .unwrap()
+                                .push(format!("item-fail-once:{name}"));
+                            if failed.swap(true, Ordering::SeqCst) {
+                                return success(json!({ "name": name }));
+                            }
+                            failure(
+                                CommandError::new(
+                                    error_codes::SERVICE_UNAVAILABLE,
+                                    format!("Unavailable for {name}"),
+                                )
+                                .with_suggestion("Try again")
+                                .with_retryable(true),
+                            )
+                        }
+                    }),
+                )
+                .with_mutation(true)
+                .with_idempotency(IdempotencySupport::Keyed)
+                .with_expose(mcp_expose()),
+            )
+            .unwrap();
+    }
+
     registry.add_middleware(
         create_approval_middleware(ApprovalMiddlewareOptions::new(
             "a".repeat(32),
@@ -468,6 +507,200 @@ async fn execution_vectors() {
             assert_eq!(*harness.idempotency_keys.lock().unwrap(), *keys, "{id}");
         }
     }
+}
+
+#[tokio::test]
+async fn sequence_vectors() {
+    let v = vectors();
+    for tc in v["sequences"].as_array().expect("sequences") {
+        let id = tc["id"].as_str().unwrap();
+        let harness = build_harness();
+        for call in tc["calls"].as_array().expect("calls") {
+            harness.executed.lock().unwrap().clear();
+            let request: BatchRequest =
+                serde_json::from_value(call["request"].clone()).expect("parse request");
+            let ctx = CommandContext::new()
+                .with_idempotency_key(call["idempotencyKey"].as_str().unwrap());
+            let result = harness
+                .registry
+                .execute_batch_with_context(request, ctx)
+                .await;
+            let exp = &call["expect"];
+            assert_eq!(json!(result.success), exp["success"], "{id}");
+            let error = result.error.as_ref().expect("error");
+            assert_eq!(json!(error.code), exp["errorCode"], "{id}");
+            assert_eq!(json!(error.retryable), exp["retryable"], "{id}");
+            let suggestion = error.suggestion.as_deref().unwrap_or("");
+            assert!(
+                suggestion.contains(exp["suggestionContains"].as_str().unwrap()),
+                "{id}: {suggestion}"
+            );
+            let wire = serde_json::to_value(&result).expect("serialize result");
+            assert_eq!(wire["summary"], exp["summary"], "{id}");
+            assert_eq!(
+                json!(*harness.executed.lock().unwrap()),
+                exp["executed"],
+                "{id}"
+            );
+        }
+    }
+}
+
+/// Run `commands` as entries c0, c1, ... of one atomic batch on a fresh host.
+async fn run_atomic(commands: &[&str], key: Option<&str>) -> (CommandError, Vec<String>) {
+    let entries = commands
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            BatchCommand::new(*name, json!({ "name": format!("c{i}") })).with_id(format!("c{i}"))
+        })
+        .collect();
+    let request = BatchRequest::new(entries).with_options(BatchOptions::new().with_atomic(true));
+    let mut ctx = CommandContext::new();
+    if let Some(key) = key {
+        ctx = ctx.with_idempotency_key(key);
+    }
+    let result = build_harness()
+        .registry
+        .execute_batch_with_context(request, ctx)
+        .await;
+    (
+        result.error.expect("error"),
+        result.summary.not_rolled_back.expect("notRolledBack"),
+    )
+}
+
+#[tokio::test]
+async fn unkeyed_rollback_keeps_its_retry_advice() {
+    let (error, _) = run_atomic(&["item-create", "item-fail-once"], None).await;
+    assert_eq!(
+        error.message,
+        "Atomic batch failed at c1 (item-fail-once): rolled back 1 prior command"
+    );
+    assert_eq!(error.suggestion.as_deref(), Some("Try again"));
+    assert_eq!(error.retryable, Some(true));
+}
+
+#[tokio::test]
+async fn keyed_batch_stays_retryable_when_no_undo_was_started() {
+    let (error, _) = run_atomic(&["item-fail-once"], Some("req-advice")).await;
+    assert_eq!(error.suggestion.as_deref(), Some("Try again"));
+    assert_eq!(error.retryable, Some(true));
+
+    // The rollback stopped at an entry without an undo, before any undo call (A8).
+    let commands = ["item-unset-no-undo", "item-fail-once"];
+    let (error, _) = run_atomic(&commands, Some("req-advice")).await;
+    assert_eq!(
+        error.suggestion.as_deref(),
+        Some("Reconcile entries not rolled back (c0) before retrying")
+    );
+}
+
+#[tokio::test]
+async fn keyed_partial_rollback_names_entries_to_reconcile_first() {
+    // One undo fails, the other is refused for want of an approval.
+    for command in ["item-create-bad-undo", "item-create-gated-undo"] {
+        let commands = ["item-create", command, "item-fail-once"];
+        let (keyed, not_rolled_back) = run_atomic(&commands, Some("req-advice")).await;
+        assert_eq!(not_rolled_back, ["c1", "c0"], "{command}");
+        assert_eq!(keyed.retryable, Some(false), "{command}");
+        assert!(
+            keyed.message.contains("reconcile c1, c0 first"),
+            "{command}: {}",
+            keyed.message
+        );
+        let suggestion = keyed.suggestion.unwrap();
+        assert!(suggestion.contains("new idempotency key"), "{suggestion}");
+
+        let (unkeyed, _) = run_atomic(&commands, None).await;
+        assert!(!unkeyed.message.contains("first"), "{}", unkeyed.message);
+        assert_eq!(
+            unkeyed.suggestion.as_deref(),
+            Some("Reconcile entries not rolled back (c1, c0) before retrying")
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn keyed_uncertain_outcomes_ask_for_a_new_key() {
+    async fn attempt(undo_ms: u64, trigger: &'static str, key: Option<&str>) -> CommandError {
+        let registry = CommandRegistry::new();
+        let create =
+            handler(|_, _| async { success_with(json!({}), undo_opts("item-undo", json!({}))) });
+        let undo = handler(move |_, _| async move {
+            tokio::time::sleep(Duration::from_millis(undo_ms)).await;
+            success(json!({}))
+        });
+        let fail = handler(move |_, _| async move {
+            failure(CommandError::new(trigger, "Failed").with_retryable(true))
+        });
+        for definition in [
+            CommandDefinition::new("item-make", "Create", vec![], create),
+            CommandDefinition::new("item-undo", "Undo", vec![], undo),
+            CommandDefinition::new("item-break", "Fail", vec![], fail),
+        ] {
+            registry.register(definition.with_mutation(true)).unwrap();
+        }
+        let request = BatchRequest::new(vec![
+            BatchCommand::new("item-make", json!({})).with_id("c0"),
+            BatchCommand::new("item-break", json!({})).with_id("c1"),
+        ])
+        .with_options(BatchOptions::new().with_atomic(true).with_timeout(60_000.0));
+        let mut ctx = CommandContext::new();
+        if let Some(key) = key {
+            ctx = ctx.with_idempotency_key(key);
+        }
+        let result = registry.execute_batch_with_context(request, ctx).await;
+        result.error.expect("error")
+    }
+
+    let timed_out = attempt(
+        120_000,
+        error_codes::SERVICE_UNAVAILABLE,
+        Some("req-advice"),
+    )
+    .await;
+    assert_eq!(timed_out.retryable, Some(false));
+    assert!(
+        timed_out.message.contains("reconcile c0 first"),
+        "{}",
+        timed_out.message
+    );
+    assert!(timed_out
+        .suggestion
+        .unwrap()
+        .contains("new idempotency key"));
+
+    for code in [
+        error_codes::COMMAND_CANCELLED,
+        error_codes::TIMEOUT,
+        error_codes::COMMAND_EXECUTION_ERROR,
+        error_codes::OUTCOME_UNKNOWN,
+        error_codes::IDEMPOTENCY_IN_PROGRESS,
+    ] {
+        let uncertain = attempt(0, code, Some("req-advice")).await;
+        assert!(uncertain.message.contains("rolled back 1 prior command"));
+        assert_eq!(uncertain.retryable, Some(false), "{code}");
+        assert_eq!(
+            uncertain.suggestion.as_deref(),
+            Some("Check whether c1 (item-break) took effect, then send the batch again with a new idempotency key if nothing it did is still in effect"),
+            "{code}"
+        );
+    }
+
+    let certain = attempt(0, error_codes::SERVICE_UNAVAILABLE, Some("req-advice")).await;
+    assert_eq!(
+        certain.suggestion.as_deref(),
+        Some("Resolve the failure in the result of c1 (item-break), then send the batch again with a new idempotency key")
+    );
+    assert_eq!(certain.retryable, Some(false));
+
+    let unkeyed = attempt(0, error_codes::TIMEOUT, None).await;
+    assert_eq!(
+        unkeyed.suggestion.as_deref(),
+        Some("Fix the failing command and retry the atomic batch")
+    );
+    assert_eq!(unkeyed.retryable, Some(true));
 }
 
 #[tokio::test]
@@ -770,7 +1003,8 @@ async fn mcp_server_advertises_atomic_and_enforces_confirmations_on_undo() {
                     { "id": "c0", "command": "item-create", "input": {} },
                     { "id": "c1", "command": "item-fail", "input": {} }
                 ],
-                "options": { "atomic": true }
+                "options": { "atomic": true },
+                "meta": { "dev.afd/idempotencyKey": "req-refused" }
             }
         }),
         &[],
@@ -781,6 +1015,9 @@ async fn mcp_server_advertises_atomic_and_enforces_confirmations_on_undo() {
     assert_eq!(sc["summary"]["atomic"], json!(true));
     assert_eq!(sc["summary"]["rolledBack"], json!(0));
     assert_eq!(sc["summary"]["notRolledBack"], json!(["c0"]));
+    // An undo the confirmation check refused was started, so its key is spent (A7, A13).
+    let suggestion = sc["error"]["suggestion"].as_str().unwrap();
+    assert!(suggestion.contains("new idempotency key"), "{suggestion}");
     assert_eq!(
         *calls.lock().unwrap(),
         vec!["create".to_string(), "fail".to_string()]

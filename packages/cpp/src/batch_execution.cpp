@@ -591,6 +591,7 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         std::int64_t rolled_back = 0;
         std::vector<std::string> not_rolled_back;
         std::optional<CommandError> rollback_error;
+        bool undo_started = false;
         for (std::size_t j = *failed_index; j-- > 0;) {
             const auto& entry = completed[j];
             const auto undo_cmd = undo_of(entry);
@@ -613,6 +614,7 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
                 not_rolled_back = unrolled_from(j);
                 break;
             }
+            undo_started = true;
             CommandContext undo_ctx =
                 options.prepare_undo_context ? options.prepare_undo_context(context) : context;
             if (!options.prepare_undo_context) {
@@ -668,8 +670,19 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         const auto& failed_entry = completed[*failed_index];
         const std::optional<CommandError> trigger = failed_entry.result.error;
         const std::string label = failed_entry.id + " (" + failed_entry.command + ")";
-        const bool uncertain_entry = trigger && (trigger->code == error_codes::BATCH_TIMEOUT ||
-                                                 trigger->code == error_codes::COMMAND_CANCELLED);
+        // A repeat under a key whose rollback began would replay results that were undone (A13).
+        const bool key_spent = undo_started && detail::resolve_idempotency_key(context).kind ==
+                                                   detail::CallIdempotencyKey::Kind::key;
+        const auto trigger_is = [&trigger](std::string_view code) {
+            return trigger && trigger->code == code;
+        };
+        // Under a new key nothing stops the failed entry from being applied twice.
+        const bool uncertain_entry =
+            trigger_is(error_codes::BATCH_TIMEOUT) || trigger_is(error_codes::COMMAND_CANCELLED) ||
+            (key_spent && (trigger_is(error_codes::TIMEOUT) ||
+                           trigger_is(error_codes::COMMAND_EXECUTION_ERROR) ||
+                           trigger_is(error_codes::OUTCOME_UNKNOWN) ||
+                           trigger_is(error_codes::IDEMPOTENCY_IN_PROGRESS)));
         const std::string outcome_note =
             uncertain_entry ? " (entry may still have taken effect)" : "";
         std::string joined_unrolled;
@@ -679,25 +692,40 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             }
             joined_unrolled += not_rolled_back[k];
         }
-        const std::string reasoning =
-            not_rolled_back.empty()
-                ? "Atomic batch failed at " + label + outcome_note + ": rolled back " +
-                      std::to_string(rolled_back) + " prior command" + (rolled_back == 1 ? "" : "s")
-                : "Atomic batch failed at " + label + outcome_note + ": rolled back " +
-                      std::to_string(rolled_back) + " prior, " +
-                      std::to_string(not_rolled_back.size()) + " not rolled back (" +
-                      joined_unrolled + ")";
-        const std::string suggestion =
-            not_rolled_back.empty()
-                ? (uncertain_entry ? "Check whether " + label + " took effect before retrying"
-                                   : (trigger && trigger->suggestion
-                                          ? *trigger->suggestion
-                                          : "Fix the failing command and retry the atomic batch"))
-                : (uncertain_entry ? "Check whether " + label +
-                                         " took effect and reconcile entries not rolled back (" +
-                                         joined_unrolled + ") before retrying"
-                                   : "Reconcile entries not rolled back (" + joined_unrolled +
-                                         ") before retrying");
+        std::string reasoning = not_rolled_back.empty()
+                                    ? "Atomic batch failed at " + label + outcome_note +
+                                          ": rolled back " + std::to_string(rolled_back) +
+                                          " prior command" + (rolled_back == 1 ? "" : "s")
+                                    : "Atomic batch failed at " + label + outcome_note +
+                                          ": rolled back " + std::to_string(rolled_back) +
+                                          " prior, " + std::to_string(not_rolled_back.size()) +
+                                          " not rolled back (" + joined_unrolled + ")";
+        if (key_spent && !not_rolled_back.empty()) {
+            reasoning += "; reconcile " + joined_unrolled + " first";
+        }
+        std::string steps = uncertain_entry ? "Check whether " + label + " took effect" : "";
+        if (!not_rolled_back.empty()) {
+            steps += (uncertain_entry ? " and reconcile" : "Reconcile");
+            steps += " entries not rolled back (" + joined_unrolled + ")";
+        }
+        // Only a failure that left nothing to check or reconcile can be sent again as it was.
+        const bool retryable =
+            !key_spent && steps.empty() && trigger && trigger->retryable.value_or(false);
+        std::string suggestion;
+        if (key_spent && !steps.empty()) {
+            suggestion = steps +
+                         ", then send the batch again with a new idempotency key if nothing "
+                         "it did is still in effect";
+        } else if (key_spent) {
+            suggestion = "Resolve the failure in the result of " + label +
+                         ", then send the batch again with a new idempotency key";
+        } else if (!steps.empty()) {
+            suggestion = steps + " before retrying";
+        } else {
+            suggestion = trigger && trigger->suggestion
+                             ? *trigger->suggestion
+                             : "Fix the failing command and retry the atomic batch";
+        }
         Json details = {
             {"failedCommandId", failed_entry.id},    {"failedCommandIndex", failed_entry.index},
             {"failedCommand", failed_entry.command}, {"rolledBack", rolled_back},
@@ -706,9 +734,6 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         if (rollback_error) {
             details["rollbackError"] = Json(*rollback_error);
         }
-        const bool retryable = not_rolled_back.empty() && !uncertain_entry
-                                   ? trigger && trigger->retryable.value_or(false)
-                                   : false;
         const std::string err_code =
             trigger ? trigger->code : std::string(error_codes::COMMAND_EXECUTION_ERROR);
 

@@ -303,5 +303,39 @@
 				]
 			}
 		}
+	],
+	"sequences": [
+		{
+			"id": "repeat-after-full-rollback-is-refused",
+			"description": "A keyed atomic batch whose rollback undid every entry is not retryable, although the entry that failed was, and its suggestion says to use a new key (A13). item-fail-once fails its first call with a retryable error. The calls run in order on one host, and this version pins only the first: a refused repeat needs the guard of #5692",
+			"calls": [
+				{
+					"idempotencyKey": "req-atomic-spent",
+					"request": {
+						"commands": [
+							{ "id": "c0", "command": "item-create", "input": { "name": "a" } },
+							{ "id": "c1", "command": "item-fail-once", "input": { "name": "b" } }
+						],
+						"options": { "atomic": true }
+					},
+					"expect": {
+						"success": false,
+						"errorCode": "SERVICE_UNAVAILABLE",
+						"retryable": false,
+						"suggestionContains": "new idempotency key",
+						"summary": {
+							"total": 2,
+							"successCount": 1,
+							"failureCount": 1,
+							"skippedCount": 0,
+							"atomic": true,
+							"rolledBack": 1,
+							"notRolledBack": []
+						},
+						"executed": ["item-create:a", "item-fail-once:b", "item-delete:a"]
+					}
+				}
+			]
+		}
 	]
 }
