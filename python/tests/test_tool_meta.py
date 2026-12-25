@@ -207,7 +207,7 @@ async def test_advertised_input_schema_surfaces_and_runtime_validation():
         docs_res = await server.execute("afd-docs", {"command": "wrap-greet"})
         md = docs_res.data.markdown
         assert "Person to greet" in md
-        assert "number | null" in md
+        assert "\n" + r"| count | number \| null | No | Optional count |" + "\n" in md
         assert "free" in md
         assert "minLength" not in md
 

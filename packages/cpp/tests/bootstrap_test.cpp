@@ -199,6 +199,41 @@ TEST_CASE("afd-help lists the declared context fields") {
                                                              {"journal", false}}}));
 }
 
+// The same cases as the other ports: packages/server/src/bootstrap/afd-docs-table.test.ts.
+TEST_CASE("afd-docs keeps each parameter in one table row") {
+    struct Case {
+        std::string name;
+        std::string description;
+        std::string row;
+    };
+    const std::vector<Case> cases{
+        {"order", "Sort order", "| order | string | Yes | Sort order |"},
+        {"order", "Sort order: asc | desc",
+         R"(| order | string | Yes | Sort order: asc \| desc |)"},
+        {"order", R"(Split on \| or \\| or \d)",
+         R"(| order | string | Yes | Split on \\\| or \\\\\| or \d |)"},
+        {"order", "One\nTwo\r\nThree\rFour", "| order | string | Yes | One Two Three Four |"},
+        {"a|b", "Either", R"(| a\|b | string | Yes | Either |)"},
+    };
+    for (const auto& [name, description, row] : cases) {
+        afd::CommandRegistry registry;
+        Json schema{{"type", "object"}, {"required", Json::array({name})}};
+        schema["properties"][name] = {{"type", "string"}, {"description", description}};
+        REQUIRE_FALSE(registry.register_command({.name = "todo-list",
+                                                 .description = "List todos",
+                                                 .input_schema = schema,
+                                                 .handler = echo(),
+                                                 .expose = {.mcp = true}}));
+        REQUIRE_FALSE(afd::register_bootstrap_commands(registry));
+        const Json docs = run(registry, "afd-docs", {{"command", "todo-list"}});
+        const auto markdown = docs["data"]["markdown"].get<std::string>();
+        const std::string rule = "|------|------|----------|-------------|\n";
+        const auto rows = markdown.find(rule);
+        REQUIRE(rows != std::string::npos);
+        CHECK(markdown.substr(rows + rule.size()) == row + "\n\n---\n");
+    }
+}
+
 TEST_CASE("afd-docs writes markdown by category, then by name") {
     const auto registry = described();
     const Json docs = run(*registry, "afd-docs");

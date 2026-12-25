@@ -23,6 +23,23 @@ interface DocsOutput {
 }
 
 /**
+ * `value` as one Markdown table cell: a line break would end the row, so it becomes a space, and
+ * a `|` is escaped. Backslashes just before a `|` are doubled, or they would undo its escape.
+ */
+function tableCell(value: unknown): string {
+	let cell = '';
+	let backslashes = 0;
+	for (const char of String(value).replace(/\r\n|\r|\n/g, ' ')) {
+		if (char === '|') {
+			cell += '\\'.repeat(backslashes + 1);
+		}
+		backslashes = char === '\\' ? backslashes + 1 : 0;
+		cell += char;
+	}
+	return cell;
+}
+
+/**
  * Create the afd-docs bootstrap command.
  *
  * Documents only MCP-exposed commands. Parameters come from `parameters`, or from
@@ -131,7 +148,7 @@ export function createAfdDocsCommand(
 						for (const param of parameters) {
 							const required = param.required ? 'Yes' : 'No';
 							lines.push(
-								`| ${param.name} | ${param.type} | ${required} | ${param.description || ''} |`
+								`| ${tableCell(param.name)} | ${tableCell(param.type)} | ${required} | ${tableCell(param.description || '')} |`
 							);
 						}
 						lines.push('');

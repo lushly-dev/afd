@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -32,6 +33,22 @@ class AfdDocsOutput(WireModel):
 
 def _json_block(value: dict[str, Any]) -> str:
     return f"```json\n{json.dumps(value, indent=2)}\n```"
+
+
+def _table_cell(value: object) -> str:
+    """``value`` as one Markdown table cell.
+
+    A line break would end the row, so it becomes a space, and a ``|`` is escaped. Backslashes
+    just before a ``|`` are doubled, or they would undo its escape.
+    """
+    cell: list[str] = []
+    backslashes = 0
+    for char in re.sub(r"\r\n|\r|\n", " ", str(value)):
+        if char == "|":
+            cell.append("\\" * (backslashes + 1))
+        backslashes = backslashes + 1 if char == "\\" else 0
+        cell.append(char)
+    return "".join(cell)
 
 
 async def _afd_docs_handler(
@@ -111,8 +128,9 @@ async def _afd_docs_handler(
                 lines.append("|------|------|----------|-------------|")
                 for parameter in command.parameters:
                     lines.append(
-                        f"| {parameter.name} | {parameter.type} | "
-                        f"{'Yes' if parameter.required else 'No'} | {parameter.description} |"
+                        f"| {_table_cell(parameter.name)} | {_table_cell(parameter.type)} | "
+                        f"{'Yes' if parameter.required else 'No'} | "
+                        f"{_table_cell(parameter.description)} |"
                     )
                 lines.append("")
 
