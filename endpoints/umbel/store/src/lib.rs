@@ -50,10 +50,10 @@ pub use backend::{Backend, BackendDescriptor, BackendKind, ServerInfo, SpaceHand
 pub use canonical::{ContentHash, base64_decode, base64_encode, canonical_json};
 pub use document::{
     Change, ChangeKind, DocId, DocMeta, Document, DocumentWrite, Expect, Flag, ListQuery,
-    MAX_CHANGES_LIMIT, MAX_DOC_ID_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_METADATA_BYTES,
-    MAX_LIST_LIMIT, MAX_RECORD_BYTES, Page, Record, RecordMeta, RelativePathProblem, Rev, Status,
-    Tier, Verification, check_carried_record, check_identifier, check_record, check_relative_path,
-    check_visible_relative_path, is_slug, record_target,
+    MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_ID_BYTES, MAX_DOCUMENT_BYTES,
+    MAX_DOCUMENT_METADATA_BYTES, MAX_LIST_LIMIT, MAX_RECORD_BYTES, Page, Record, RecordMeta,
+    RelativePathProblem, Rev, Status, Tier, Verification, check_carried_record, check_identifier,
+    check_record, check_relative_path, check_visible_relative_path, is_slug, record_target,
 };
 pub use embed::{EmbedError, Embedder, ModelId, unit_vector};
 pub use envelope::{

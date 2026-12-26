@@ -19,6 +19,7 @@ mod eval_gate;
 mod exit_thousand;
 mod graph;
 mod index;
+mod index_targets;
 mod journal_modes;
 mod list_cursor;
 mod open_find;

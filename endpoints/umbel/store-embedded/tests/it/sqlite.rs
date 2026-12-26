@@ -250,3 +250,89 @@ fn list_documents_rejects_readable_corrupt_record_without_leaking_sql_or_hidden_
         .expect_err("missing verification.tier must fail");
     assert!(matches!(err, StoreError::Corrupt(_)), "{err:?}");
 }
+
+#[test]
+fn documents_exist_batches_readable_ids_without_reading_record_or_bytes() {
+    use std::collections::BTreeSet;
+    use umbel_store::{MAX_DOC_EXISTS_LOOKUP, ReaderFilter};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let store = open_with(dir.path(), "main", StoreOptions::default()).expect("opening");
+
+    store
+        .put_document(
+            samples::document("handbook/public", &["space"], "public body", "t1"),
+            Expect::Any,
+        )
+        .expect("put public");
+    store
+        .put_document(
+            samples::document("handbook/secret", &["group:platform"], "secret body", "t1"),
+            Expect::Any,
+        )
+        .expect("put secret");
+
+    let outsider = ReaderFilter::tokens(["space"]).expect("outsider");
+    let member = ReaderFilter::tokens(["space", "group:platform"]).expect("member");
+    let empty_reader = ReaderFilter::tokens(std::iter::empty::<&str>()).expect("empty reader");
+    let query = vec![
+        "handbook/public".to_owned(),
+        "handbook/secret".to_owned(),
+        "handbook/absent".to_owned(),
+        "handbook/public".to_owned(),
+    ];
+
+    assert_eq!(
+        store.documents_exist(&query, &outsider).expect("outsider"),
+        BTreeSet::from(["handbook/public".to_owned()])
+    );
+    assert_eq!(
+        store.documents_exist(&query, &member).expect("member"),
+        BTreeSet::from(["handbook/public".to_owned(), "handbook/secret".to_owned()])
+    );
+    assert_eq!(
+        store
+            .documents_exist(&query, &ReaderFilter::derivation())
+            .expect("derivation"),
+        BTreeSet::from(["handbook/public".to_owned(), "handbook/secret".to_owned()])
+    );
+    assert!(
+        store
+            .documents_exist(&query, &empty_reader)
+            .expect("empty reader")
+            .is_empty()
+    );
+    assert!(
+        store
+            .documents_exist(&[], &member)
+            .expect("empty ids")
+            .is_empty()
+    );
+
+    let too_many: Vec<String> = (0..=MAX_DOC_EXISTS_LOOKUP)
+        .map(|i| format!("handbook/d-{i}"))
+        .collect();
+    assert!(matches!(
+        store.documents_exist(&too_many, &member),
+        Err(StoreError::Invalid(_))
+    ));
+
+    // Corrupting `record` JSON proves `documents_exist` reads only `documents.doc` and never
+    // parses `record` or loads `bytes`, whereas `get_document` fails with `Corrupt`.
+    let raw = Connection::open(database(dir.path())).expect("raw connection");
+    raw.execute(
+        "UPDATE documents SET record = '{corrupt' WHERE doc = 'handbook/public'",
+        [],
+    )
+    .expect("corrupt record");
+    assert_eq!(
+        store
+            .documents_exist(&query, &outsider)
+            .expect("documents_exist must not read record or bytes"),
+        BTreeSet::from(["handbook/public".to_owned()])
+    );
+    assert!(matches!(
+        store.get_document("handbook/public", &outsider),
+        Err(StoreError::Corrupt(_))
+    ));
+}

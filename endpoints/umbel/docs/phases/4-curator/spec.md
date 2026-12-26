@@ -1661,7 +1661,7 @@ ninth gives `curator-promote` the host's own person check, as `memory-confirm` h
    principal is derived as the knowledge plugin derives it, so the candidate ids agree.
 5. **The status order and a run's records.** First that holds: a recorded `applied` or `erased` (never drafted again);
    `too-many-sources`; `sensitivity-higher` (even while settling, as it cannot change); `settling`; `conflict-too-large`;
-   a recorded `drafted`, or `rejected` inside `quietUntil`; `target-exists` (`doc_get` under the caller's filter);
+   a recorded `drafted`, or `rejected` inside `quietUntil`; `target-exists` (amended 2026-12-26 by [#5996](https://github.com/lushly-dev/afd/issues/5996): batched `doc_exists` under the caller's filter, without loading document bodies);
    `ready` with `scheduled`; `ready` with `promoted` when a consent covers the candidate; `needs-promotion`. A run's
    `drafts` count and conflict set are kept. Only records whose `principal` and `space` are the caller's are read as
    theirs, whoever else they are readable by.

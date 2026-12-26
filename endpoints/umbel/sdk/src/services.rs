@@ -13,6 +13,8 @@
 //! implements their parts, never by hand. The frozen [`HostServices`](crate::HostServices) trait
 //! implements every family through blanket impls, for implementors that have not moved yet.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use umbel_store::lane::{
@@ -196,6 +198,15 @@ pub trait DocumentServices {
     /// # Errors
     /// [`HostError::NotGranted`], [`HostError::Busy`], [`HostError::Corrupt`], [`HostError::Io`].
     fn doc_get(&self, _space: &str, _id: &str) -> Result<Option<Document>, HostError> {
+        not_granted("documents")
+    }
+
+    /// Grant `documents`: which of `ids` (at most [`umbel_store::MAX_DOC_EXISTS_LOOKUP`]) exist
+    /// and are readable under the caller's reader filter, without loading document bodies.
+    ///
+    /// # Errors
+    /// As [`DocumentServices::doc_get`], and [`HostError::Invalid`] for too many ids.
+    fn doc_exists(&self, _space: &str, _ids: &[String]) -> Result<BTreeSet<String>, HostError> {
         not_granted("documents")
     }
 
@@ -708,6 +719,20 @@ pub trait DeriveServices {
     /// # Errors
     /// As [`DeriveServices::derive_changes`].
     fn derive_document(&self, _space: &str, _id: &str) -> Result<Option<Document>, HostError> {
+        not_granted("index_write")
+    }
+
+    /// A derivation existence check for `ids` (at most [`umbel_store::MAX_DOC_EXISTS_LOOKUP`]),
+    /// ignoring the caller's reader filter and without loading document bodies. The same rules as
+    /// [`DeriveServices::derive_changes`].
+    ///
+    /// # Errors
+    /// As [`DeriveServices::derive_changes`], and [`HostError::Invalid`] for too many ids.
+    fn derive_documents_exist(
+        &self,
+        _space: &str,
+        _ids: &[String],
+    ) -> Result<BTreeSet<String>, HostError> {
         not_granted("index_write")
     }
 

@@ -24,6 +24,8 @@ pub const MAX_DOCUMENT_METADATA_BYTES: usize = 256 * 1024;
 pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 /// The most documents `list_documents` and `list_records` return in one page.
 pub const MAX_LIST_LIMIT: u32 = 500;
+/// The most document ids `DocumentStore::documents_exist` takes in one call.
+pub const MAX_DOC_EXISTS_LOOKUP: usize = 1000;
 /// The most changes `changes` returns in one call.
 pub const MAX_CHANGES_LIMIT: u32 = 1000;
 

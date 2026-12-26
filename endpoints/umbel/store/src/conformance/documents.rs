@@ -5,8 +5,8 @@ use super::{
     samples,
 };
 use crate::{
-    ByAt, ContentHash, Envelope, Expect, ListQuery, MAX_DOC_ID_BYTES, MAX_DOCUMENT_BYTES,
-    MAX_LIST_LIMIT, Status, StoreError, Tier, Verification,
+    ByAt, ContentHash, Envelope, Expect, ListQuery, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_ID_BYTES,
+    MAX_DOCUMENT_BYTES, MAX_LIST_LIMIT, Status, StoreError, Tier, Verification,
 };
 
 pub(super) const CASES: &[(&str, super::CaseFn)] = &[
@@ -57,6 +57,27 @@ fn put_then_get(env: &Env<'_>) -> CaseResult {
             .ctx("get")?
             .is_none(),
         "an absent id reads as None",
+    )?;
+    let existing = d
+        .documents_exist(
+            &[
+                "handbook/intro".to_owned(),
+                "handbook/missing".to_owned(),
+                "handbook/intro".to_owned(),
+            ],
+            &everyone(),
+        )
+        .ctx("documents_exist")?;
+    ensure_eq(
+        existing,
+        std::collections::BTreeSet::from(["handbook/intro".to_owned()]),
+        "documents_exist returns the existing subset and deduplicates",
+    )?;
+    ensure(
+        d.documents_exist(&[], &everyone())
+            .ctx("documents_exist empty")?
+            .is_empty(),
+        "documents_exist on an empty slice returns empty",
     )?;
     super::pass()
 }
@@ -487,6 +508,16 @@ fn limits(env: &Env<'_>) -> CaseResult {
     }
     d.list_documents(&ListQuery::all(MAX_LIST_LIMIT), &everyone())
         .ctx("the largest list limit")?;
+    let too_many_exists: Vec<String> = (0..=MAX_DOC_EXISTS_LOOKUP)
+        .map(|i| format!("col/doc-{i}"))
+        .collect();
+    expect_err(
+        d.documents_exist(&too_many_exists, &everyone()),
+        "documents_exist past MAX_DOC_EXISTS_LOOKUP",
+        invalid,
+    )?;
+    d.documents_exist(&too_many_exists[..MAX_DOC_EXISTS_LOOKUP], &everyone())
+        .ctx("the largest documents_exist batch")?;
     let long = format!("col/{}", "x".repeat(MAX_DOC_ID_BYTES));
     expect_err(
         d.put_document(samples::document(&long, &["space"], "x", "t"), Expect::Any),

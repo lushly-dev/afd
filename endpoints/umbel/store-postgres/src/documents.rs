@@ -3,7 +3,7 @@
 //! host-side UTF-8 byte ordering with the 60-second sorted-id cache (phase 6 specification,
 //! sections 4.3 to 4.7; D136, D137).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -15,28 +15,24 @@ use umbel_store::lane::{
 };
 use umbel_store::{
     Change, ContentHash, DocMeta, Document, DocumentStore, DocumentWrite, Embedder, Envelope,
-    Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_LIST_LIMIT, MemoryFlag, ModelId, Page, ReaderFilter,
-    Record, RecordMeta, Rev, StoreError, check_identifier,
+    Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_LIST_LIMIT, MemoryFlag,
+    ModelId, Page, ReaderFilter, Record, RecordMeta, Rev, StoreError, check_identifier,
 };
 
 use crate::documents_codec::{
-    CHANGE_FULL_SELECT, DOC_FULL_SELECT, DOC_HEAD_SELECT, check_expect, doc_meta_from_head,
-    open_change_full, open_document_full, open_document_head, seal_change_row, seal_document_row,
-    sync_graph_origin_access,
+    CHANGE_FULL_SELECT, DOC_FULL_SELECT, DOC_HEAD_SELECT, DOC_ID_SELECT, check_expect,
+    doc_meta_from_head, open_change_full, open_document_full, open_document_head,
+    open_document_id_verified, seal_change_row, seal_document_row, sync_graph_origin_access,
 };
 use crate::epoch_retry::{EpochNeed, TxPlan};
 use crate::error::map_pg_error;
-use crate::mirrors::{DocumentMirror, DocumentRowColumns};
 use crate::records::{
     forget_record_history_impl, get_record_impl, list_records_impl, put_record_impl,
 };
-use crate::seal::{
-    AAD_VERSION_V2, LookupDomain, PaddingBucket, ValueAad, canonical_access_tokens, open_mirror,
-    open_value, unwrap_data_key,
-};
+use crate::seal::{LookupDomain, canonical_access_tokens};
 use crate::space::{
-    ListScope, PgSpaceContext, SortedIdKey, all_epoch_lookups, many_epoch_lookups, parse_epoch_i64,
-    parse_rev_i64, reader_digest, rev_to_i64, sorted_epochs,
+    ListScope, PgSpaceContext, SortedIdKey, all_epoch_lookups, many_epoch_lookups, reader_digest,
+    rev_to_i64, sorted_epochs,
 };
 use crate::tx::{TxAccess, TxMode, next_doc_rev};
 
@@ -671,6 +667,78 @@ impl DocumentStore for PgDocumentStore {
             })
     }
 
+    fn documents_exist(
+        &self,
+        ids: &[String],
+        reader: &ReaderFilter,
+    ) -> Result<BTreeSet<String>, StoreError> {
+        umbel_store::blocking::check()?;
+        if ids.len() > MAX_DOC_EXISTS_LOOKUP {
+            return Err(StoreError::invalid(format!(
+                "documents_exist takes at most {MAX_DOC_EXISTS_LOOKUP} ids"
+            )));
+        }
+        if ids.is_empty() || reader.token_list().is_some_and(<[String]>::is_empty) {
+            let _ = self.ctx.read_head_hint()?;
+            return Ok(BTreeSet::new());
+        }
+        let unique: BTreeSet<String> = ids.iter().cloned().collect();
+        let schema = self.ctx.schema.clone();
+        let space_id = self.ctx.space_id.clone();
+
+        self.ctx
+            .with_read_snapshot(reader, move |tx, head, tx_access, keys| {
+                let wanted = unique.clone();
+                let s = schema.as_str().to_owned();
+                let space_c = space_id.clone();
+                Box::pin(async move {
+                    let lookups = many_epoch_lookups(
+                        LookupDomain::DocId,
+                        wanted.iter().map(String::as_bytes),
+                        &head.live_epochs,
+                        keys,
+                    )?;
+                    let rows = match tx_access {
+                        TxAccess::Read(reader_tokens) => {
+                            tx.query(
+                                &format!(
+                                    "SELECT {DOC_ID_SELECT} FROM {s}.documents \
+                                     WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
+                                       AND access OPERATOR(pg_catalog.&&) $2 \
+                                     ORDER BY id_lookup ASC"
+                                ),
+                                &[&lookups, reader_tokens],
+                            )
+                            .await
+                        }
+                        _ => {
+                            tx.query(
+                                &format!(
+                                    "SELECT {DOC_ID_SELECT} FROM {s}.documents \
+                                     WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
+                                     ORDER BY id_lookup ASC"
+                                ),
+                                &[&lookups],
+                            )
+                            .await
+                        }
+                    }
+                    .map_err(|e| map_pg_error(&e))?;
+
+                    let mut found = BTreeSet::new();
+                    for row in rows {
+                        let plain_id = open_document_id_verified(&row, &space_c, keys)?;
+                        if wanted.contains(&plain_id) && !found.insert(plain_id.clone()) {
+                            return Err(StoreError::Corrupt(format!(
+                                "duplicate document `{plain_id}` across live epochs"
+                            )));
+                        }
+                    }
+                    Ok(found)
+                })
+            })
+    }
+
     fn list_documents(
         &self,
         query: &ListQuery,
@@ -696,190 +764,127 @@ impl DocumentStore for PgDocumentStore {
         // overwritten by a stale fill from this listing.
         let pre_snapshot_gen = cache.generation();
 
-        self.ctx.with_read_snapshot(reader, move |tx, head, tx_access, keys| {
-            let q = query_c.clone();
-            let s = schema.as_str().to_owned();
-            let space_c = space_id.clone();
-            let cache_c = Arc::clone(&cache);
-            Box::pin(async move {
-                let cache_key = SortedIdKey {
-                    scope: ListScope::Documents {
-                        collection: q.collection.clone(),
-                        doc_type: q.doc_type.clone(),
-                    },
-                    doc_rev: head.doc_rev,
-                    reader_digest: r_digest,
-                    live_epochs: sorted_epochs(&head.live_epochs),
-                };
+        self.ctx
+            .with_read_snapshot(reader, move |tx, head, tx_access, keys| {
+                let q = query_c.clone();
+                let s = schema.as_str().to_owned();
+                let space_c = space_id.clone();
+                let cache_c = Arc::clone(&cache);
+                Box::pin(async move {
+                    let cache_key = SortedIdKey {
+                        scope: ListScope::Documents {
+                            collection: q.collection.clone(),
+                            doc_type: q.doc_type.clone(),
+                        },
+                        doc_rev: head.doc_rev,
+                        reader_digest: r_digest,
+                        live_epochs: sorted_epochs(&head.live_epochs),
+                    };
 
-                let (cached_hit, _) = cache_c.get_with_gen(&cache_key);
-                let sorted_ids: Arc<Vec<String>> = if let Some(hit) = cached_hit {
-                    hit
-                } else {
-                    let mut sql = format!(
-                        "SELECT id_lookup, rev, epoch, collection, doc_type, status, sensitivity, \
-                                flags, padded_size, updated_at, trace_id, access, wrapped_key, \
-                                sealed_id, sealed_mirror \
-                         FROM {s}.documents WHERE true"
-                    );
-                    let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = Vec::new();
-                    if let Some(col) = &q.collection {
-                        params.push(col);
-                        sql.push_str(&format!(
-                            " AND collection OPERATOR(pg_catalog.=) ${}",
-                            params.len()
-                        ));
-                    }
-                    if let Some(dt) = &q.doc_type {
-                        params.push(dt);
-                        sql.push_str(&format!(
-                            " AND doc_type OPERATOR(pg_catalog.=) ${}",
-                            params.len()
-                        ));
-                    }
-                    if let TxAccess::Read(reader_tokens) = tx_access {
-                        params.push(reader_tokens);
-                        sql.push_str(&format!(
-                            " AND access OPERATOR(pg_catalog.&&) ${}",
-                            params.len()
-                        ));
-                    }
-                    let rows = tx.query(&sql, &params).await.map_err(|e| map_pg_error(&e))?;
-                    let mut ids = Vec::with_capacity(rows.len());
-                    for row in rows {
-                        let id_lookup: Vec<u8> = row.get(0);
-                        let rev_i64: i64 = row.get(1);
-                        let rev = parse_rev_i64(rev_i64)?;
-                        let epoch = parse_epoch_i64(row.get(2))?;
-                        let collection: String = row.get(3);
-                        let doc_type: String = row.get(4);
-                        let status: String = row.get(5);
-                        let sensitivity: String = row.get(6);
-                        let flags: i32 = row.get(7);
-                        let padded_size: i64 = row.get(8);
-                        let updated_at: i64 = row.get(9);
-                        let trace_id: Option<String> = row.get(10);
-                        let access: Vec<Vec<u8>> = row.get(11);
-                        let wrapped_key: Vec<u8> = row.get(12);
-                        let sealed_id: Vec<u8> = row.get(13);
-                        let sealed_mirror: Vec<u8> = row.get(14);
-
-                        let (ek, lk) =
-                            keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
-                        let dk = unwrap_data_key(
-                            ek,
-                            &space_c,
-                            epoch,
-                            "documents",
-                            &id_lookup,
-                            &wrapped_key,
-                        )?;
-                        let (mirror, _): (DocumentMirror, _) =
-                            open_mirror(&dk, &space_c, "documents", AAD_VERSION_V2, &sealed_mirror)?;
-                        mirror.verify(
-                            lk,
-                            &DocumentRowColumns {
-                                id_lookup: &id_lookup,
-                                rev: rev_i64,
-                                collection: &collection,
-                                doc_type: &doc_type,
-                                status: &status,
-                                sensitivity: &sensitivity,
-                                flags,
-                                padded_size,
-                                updated_at,
-                                trace_id: trace_id.as_deref(),
-                                access: &access,
-                            },
-                        )?;
-                        let plain_id_bytes = open_value(
-                            &dk,
-                            &ValueAad {
-                                space_id: &space_c,
-                                table: "documents",
-                                row_id: &mirror.id,
-                                rev,
-                                column: "sealed_id",
-                            },
-                            &sealed_id,
-                            PaddingBucket::Identifier,
-                        )?;
-                        let plain_id = String::from_utf8(plain_id_bytes).map_err(|_| {
-                            StoreError::Corrupt("sealed document id is not UTF-8".to_owned())
-                        })?;
-                        if plain_id != mirror.id {
-                            return Err(StoreError::Corrupt(
-                                "document sealed_id disagrees with row mirror".to_owned(),
+                    let (cached_hit, _) = cache_c.get_with_gen(&cache_key);
+                    let sorted_ids: Arc<Vec<String>> = if let Some(hit) = cached_hit {
+                        hit
+                    } else {
+                        let mut sql =
+                            format!("SELECT {DOC_ID_SELECT} FROM {s}.documents WHERE true");
+                        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                            Vec::new();
+                        if let Some(col) = &q.collection {
+                            params.push(col);
+                            sql.push_str(&format!(
+                                " AND collection OPERATOR(pg_catalog.=) ${}",
+                                params.len()
                             ));
                         }
-                        ids.push(plain_id);
+                        if let Some(dt) = &q.doc_type {
+                            params.push(dt);
+                            sql.push_str(&format!(
+                                " AND doc_type OPERATOR(pg_catalog.=) ${}",
+                                params.len()
+                            ));
+                        }
+                        if let TxAccess::Read(reader_tokens) = tx_access {
+                            params.push(reader_tokens);
+                            sql.push_str(&format!(
+                                " AND access OPERATOR(pg_catalog.&&) ${}",
+                                params.len()
+                            ));
+                        }
+                        let rows = tx
+                            .query(&sql, &params)
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                        let mut ids = Vec::with_capacity(rows.len());
+                        for row in rows {
+                            ids.push(open_document_id_verified(&row, &space_c, keys)?);
+                        }
+                        // Host-side UTF-8 byte order (section 4.6).
+                        ids.sort();
+                        let arc = Arc::new(ids);
+                        cache_c.insert_if_current(cache_key, Arc::clone(&arc), pre_snapshot_gen);
+                        arc
+                    };
+
+                    let slice =
+                        slice_sorted_ids(&sorted_ids, q.prefix.as_deref(), q.after.as_deref());
+                    let limit = q.limit as usize;
+                    let has_more = slice.len() > limit;
+                    let page_ids = &slice[..slice.len().min(limit)];
+                    if page_ids.is_empty() {
+                        return Ok(Page {
+                            items: Vec::new(),
+                            next: None,
+                        });
                     }
-                    // Host-side UTF-8 byte order (section 4.6).
-                    ids.sort();
-                    let arc = Arc::new(ids);
-                    cache_c.insert_if_current(cache_key, Arc::clone(&arc), pre_snapshot_gen);
-                    arc
-                };
 
-                let slice = slice_sorted_ids(&sorted_ids, q.prefix.as_deref(), q.after.as_deref());
-                let limit = q.limit as usize;
-                let has_more = slice.len() > limit;
-                let page_ids = &slice[..slice.len().min(limit)];
-                if page_ids.is_empty() {
-                    return Ok(Page {
-                        items: Vec::new(),
-                        next: None,
-                    });
-                }
-
-                let page_lookups = many_epoch_lookups(
-                    LookupDomain::DocId,
-                    page_ids.iter().map(String::as_bytes),
-                    &head.live_epochs,
-                    keys,
-                )?;
-                let rows = match tx_access {
-                    TxAccess::Read(reader_tokens) => {
-                        tx.query(
-                            &format!(
-                                "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
+                    let page_lookups = many_epoch_lookups(
+                        LookupDomain::DocId,
+                        page_ids.iter().map(String::as_bytes),
+                        &head.live_epochs,
+                        keys,
+                    )?;
+                    let rows = match tx_access {
+                        TxAccess::Read(reader_tokens) => {
+                            tx.query(
+                                &format!(
+                                    "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
                                  WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
                                    AND access OPERATOR(pg_catalog.&&) $2"
-                            ),
-                            &[&page_lookups, reader_tokens],
-                        )
-                        .await
-                    }
-                    _ => {
-                        tx.query(
-                            &format!(
-                                "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
+                                ),
+                                &[&page_lookups, reader_tokens],
+                            )
+                            .await
+                        }
+                        _ => {
+                            tx.query(
+                                &format!(
+                                    "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
                                  WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1)"
-                            ),
-                            &[&page_lookups],
-                        )
-                        .await
+                                ),
+                                &[&page_lookups],
+                            )
+                            .await
+                        }
                     }
-                }
-                .map_err(|e| map_pg_error(&e))?;
+                    .map_err(|e| map_pg_error(&e))?;
 
-                let wanted: HashSet<&str> = page_ids.iter().map(String::as_str).collect();
-                let mut items = Vec::with_capacity(page_ids.len());
-                for row in rows {
-                    let opened = open_document_head(&row, &space_c, keys)?;
-                    if wanted.contains(opened.mirror.id.as_str()) {
-                        items.push(doc_meta_from_head(&opened)?);
+                    let wanted: HashSet<&str> = page_ids.iter().map(String::as_str).collect();
+                    let mut items = Vec::with_capacity(page_ids.len());
+                    for row in rows {
+                        let opened = open_document_head(&row, &space_c, keys)?;
+                        if wanted.contains(opened.mirror.id.as_str()) {
+                            items.push(doc_meta_from_head(&opened)?);
+                        }
                     }
-                }
-                items.sort_by(|a, b| a.id.cmp(&b.id));
-                let next = if has_more {
-                    items.last().map(|m| m.id.clone())
-                } else {
-                    None
-                };
-                Ok(Page { items, next })
+                    items.sort_by(|a, b| a.id.cmp(&b.id));
+                    let next = if has_more {
+                        items.last().map(|m| m.id.clone())
+                    } else {
+                        None
+                    };
+                    Ok(Page { items, next })
+                })
             })
-        })
     }
 
     fn changes(

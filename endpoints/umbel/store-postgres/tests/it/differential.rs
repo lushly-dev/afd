@@ -1071,6 +1071,17 @@ impl DocumentServices for EvalHost {
             .map_err(map_store_err)
     }
 
+    fn doc_exists(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeSet<String>, HostError> {
+        self.space(space)?
+            .documents
+            .documents_exist(ids, &self.reader)
+            .map_err(map_store_err)
+    }
+
     fn doc_list(&self, space: &str, query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
         self.space(space)?
             .documents
@@ -1219,6 +1230,17 @@ impl DeriveServices for EvalHost {
         self.space(space)?
             .documents
             .get_document(id, &ReaderFilter::derivation())
+            .map_err(map_store_err)
+    }
+
+    fn derive_documents_exist(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeSet<String>, HostError> {
+        self.space(space)?
+            .documents
+            .documents_exist(ids, &ReaderFilter::derivation())
             .map_err(map_store_err)
     }
 

@@ -1,6 +1,8 @@
 //! `DocumentStore` over SQLite: documents, plugin records and the change log. The record lane's
 //! methods are in [`crate::lane`].
 
+use std::collections::BTreeSet;
+
 use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -11,8 +13,9 @@ use umbel_store::lane::{
 };
 use umbel_store::{
     Change, ChangeKind, ContentHash, DocMeta, Document, DocumentStore, DocumentWrite, Embedder,
-    Envelope, Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_LIST_LIMIT, MemoryFlag, Page, ReaderFilter,
-    Record, RecordMeta, Rev, StoreError, Tier, check_identifier, check_record, record_target,
+    Envelope, Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_LIST_LIMIT,
+    MemoryFlag, Page, ReaderFilter, Record, RecordMeta, Rev, StoreError, Tier, check_identifier,
+    check_record, record_target,
 };
 
 use crate::SqliteStore;
@@ -351,6 +354,36 @@ impl DocumentStore for SqliteStore {
                 })
             })
             .transpose()
+        })
+    }
+
+    fn documents_exist(
+        &self,
+        ids: &[String],
+        reader: &ReaderFilter,
+    ) -> Result<BTreeSet<String>, StoreError> {
+        umbel_store::blocking::check()?;
+        if ids.len() > MAX_DOC_EXISTS_LOOKUP {
+            return Err(StoreError::invalid(format!(
+                "documents_exist takes at most {MAX_DOC_EXISTS_LOOKUP} ids"
+            )));
+        }
+        if ids.is_empty() {
+            self.pool().with(|_| Ok(()))?;
+            return Ok(BTreeSet::new());
+        }
+        let unique: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut sql = Sql::new("SELECT d.doc FROM documents d WHERE d.doc IN ");
+        sql.bind_list(unique.iter().copied());
+        sql.and_doc_readable("d.doc", reader);
+        self.pool().with(|conn| {
+            let mut statement = conn.prepare(&sql.text)?;
+            let mut rows = statement.query(params_from_iter(&sql.params))?;
+            let mut found = BTreeSet::new();
+            while let Some(row) = rows.next()? {
+                found.insert(row.get::<_, String>(0)?);
+            }
+            Ok(found)
         })
     }
 

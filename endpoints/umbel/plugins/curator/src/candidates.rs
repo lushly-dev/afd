@@ -6,9 +6,12 @@
 //! It computes the candidates at the call's `now` from what the caller can read (section 4.6) and
 //! merges the caller's own curator records; it writes nothing.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, Outcome, success};
+use umbel_store::MAX_DOC_EXISTS_LOOKUP;
 use umbel_store::memory::format_instant;
 
 use crate::evaluate::{self, Candidate, Inputs, Mode, Status};
@@ -46,6 +49,22 @@ pub(crate) struct Found {
     pub(crate) read: read::Read,
 }
 
+/// Batch-check which document ids exist and are readable in `space`, without loading bodies.
+pub(crate) fn docs_exist(
+    cx: &Cx,
+    space: &str,
+    ids: &[String],
+) -> Result<BTreeSet<String>, Outcome> {
+    let mut found = BTreeSet::new();
+    for chunk in ids.chunks(MAX_DOC_EXISTS_LOOKUP) {
+        let batch = cx
+            .doc_exists(space, chunk)
+            .map_err(|error| fail::host(&error))?;
+        found.extend(batch);
+    }
+    Ok(found)
+}
+
 /// The caller's candidates in the call's space at its `now`.
 pub(crate) fn find(cx: &Cx, call: &Call) -> Result<Found, Outcome> {
     let read = read::memory(cx, &call.space, call.now, &call.settle)?;
@@ -61,11 +80,7 @@ pub(crate) fn find(cx: &Cx, call: &Call) -> Result<Found, Outcome> {
         stored: &stored,
         consents: &consents,
     };
-    let evaluation = evaluate::evaluate(inputs, |doc| {
-        cx.doc_get(&call.space, doc)
-            .map(|found| found.is_some())
-            .map_err(|error| fail::host(&error))
-    })?;
+    let evaluation = evaluate::evaluate_batch(inputs, |docs| docs_exist(cx, &call.space, docs))?;
     Ok(Found { evaluation, read })
 }
 
@@ -203,4 +218,354 @@ fn list(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
         "candidates": page,
         "next": next,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use umbel_sdk::{
+        CallContext, ClockServices, CollectionMeta, ConfigServices, ContentServices,
+        ContentWriteServices, Cx, DeriveServices, DocumentServices, DocumentWriteServices,
+        EventServices, GraphServices, GraphWriteServices, HostError, IndexServices,
+        IndexWriteServices, LogServices, MaintenanceServices, MemoryServices, MemoryWriteServices,
+        PackServices, Plugin, RandomServices, ReaderServices, RecordServices, RecordWriteServices,
+    };
+    use umbel_store::conformance::samples;
+    use umbel_store::memory::{DAY_MS, MemoryList, MemoryPage};
+    use umbel_store::{
+        AsOf, Authority, DocMeta, Document, DocumentStore, Expect, ListQuery, MemoryRecord,
+        MemoryStore, Page, ReadFlags, ReaderFilter, Record, StoreError,
+    };
+    use umbel_store_embedded::{SqliteMemoryStore, SqliteStore, StoreOptions};
+
+    fn map_err(err: StoreError) -> HostError {
+        match err {
+            StoreError::Invalid(m) => HostError::Invalid(m),
+            StoreError::Busy => HostError::Busy("busy".to_owned()),
+            StoreError::Corrupt(m) => HostError::Corrupt(m),
+            StoreError::Io(m) => HostError::Io(m),
+            StoreError::NotFound => HostError::NotFound("not found".to_owned()),
+            StoreError::TooLarge(m) => HostError::TooLarge(m),
+            StoreError::Conflict { current } => HostError::Conflict { current },
+            other => HostError::Io(other.to_string()),
+        }
+    }
+
+    #[derive(Default)]
+    struct Counts {
+        doc_get_calls: AtomicUsize,
+        doc_exists_calls: AtomicUsize,
+        doc_exists_batches: Mutex<Vec<Vec<String>>>,
+    }
+
+    #[derive(Clone)]
+    struct CountingHost {
+        docs: Arc<SqliteStore>,
+        memory: Arc<SqliteMemoryStore>,
+        reader: ReaderFilter,
+        now_ms: i64,
+        counts: Arc<Counts>,
+    }
+
+    impl ConfigServices for CountingHost {
+        fn config(&self) -> Result<Value, HostError> {
+            Ok(json!({
+                "spaces": {
+                    "main": {
+                        "collection": "handbook",
+                        "prefix": "learned"
+                    }
+                }
+            }))
+        }
+    }
+    impl LogServices for CountingHost {}
+    impl EventServices for CountingHost {}
+    impl ClockServices for CountingHost {
+        fn now_ms(&self) -> Result<i64, HostError> {
+            Ok(self.now_ms)
+        }
+    }
+    impl RandomServices for CountingHost {}
+    impl ContentServices for CountingHost {}
+    impl ContentWriteServices for CountingHost {}
+    impl DocumentWriteServices for CountingHost {}
+    impl IndexServices for CountingHost {}
+    impl IndexWriteServices for CountingHost {}
+    impl GraphServices for CountingHost {}
+    impl GraphWriteServices for CountingHost {}
+    impl DeriveServices for CountingHost {}
+    impl MaintenanceServices for CountingHost {}
+    impl ReaderServices for CountingHost {}
+    impl RecordWriteServices for CountingHost {}
+    impl MemoryWriteServices for CountingHost {}
+
+    impl PackServices for CountingHost {
+        fn pack_list(&self, pack: &str) -> Result<Vec<String>, HostError> {
+            if pack == "settle" {
+                Ok(vec!["data/settle.toml".to_owned()])
+            } else {
+                Err(HostError::NotFound(format!("unknown pack `{pack}`")))
+            }
+        }
+
+        fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
+            if pack == "settle" && path == "data/settle.toml" {
+                Ok(include_bytes!("../packs/settle/data/settle.toml").to_vec())
+            } else {
+                Err(HostError::NotFound(format!("unknown `{pack}/{path}`")))
+            }
+        }
+    }
+
+    impl DocumentServices for CountingHost {
+        fn doc_get(&self, _space: &str, id: &str) -> Result<Option<Document>, HostError> {
+            self.counts.doc_get_calls.fetch_add(1, Ordering::Relaxed);
+            self.docs.get_document(id, &self.reader).map_err(map_err)
+        }
+
+        fn doc_exists(
+            &self,
+            _space: &str,
+            ids: &[String],
+        ) -> Result<std::collections::BTreeSet<String>, HostError> {
+            self.counts.doc_exists_calls.fetch_add(1, Ordering::Relaxed);
+            self.counts
+                .doc_exists_batches
+                .lock()
+                .expect("lock")
+                .push(ids.to_vec());
+            self.docs
+                .documents_exist(ids, &self.reader)
+                .map_err(map_err)
+        }
+
+        fn doc_list(&self, _space: &str, query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
+            self.docs
+                .list_documents(query, &self.reader)
+                .map_err(map_err)
+        }
+
+        fn readable_collections(&self, _space: &str) -> Result<Vec<CollectionMeta>, HostError> {
+            Ok(vec![CollectionMeta {
+                id: "handbook".to_owned(),
+                kind: "markdown".to_owned(),
+                access: vec!["space".to_owned()],
+                sensitivity: "internal".to_owned(),
+            }])
+        }
+    }
+
+    impl RecordServices for CountingHost {
+        fn record_list(
+            &self,
+            _space: &str,
+            kind: &str,
+            after: Option<&str>,
+            limit: u32,
+        ) -> Result<Page<Record>, HostError> {
+            self.docs
+                .list_records("curator", kind, after, limit, &self.reader)
+                .map_err(map_err)
+        }
+    }
+
+    impl MemoryServices for CountingHost {
+        fn memory_list(&self, _space: &str, query: &MemoryList) -> Result<MemoryPage, HostError> {
+            self.memory.list(query, &self.reader).map_err(map_err)
+        }
+
+        fn memory_get(
+            &self,
+            _space: &str,
+            id: &str,
+            as_of: AsOf,
+            flags: ReadFlags,
+        ) -> Result<Option<MemoryRecord>, HostError> {
+            self.memory
+                .get(id, as_of, flags, &self.reader)
+                .map_err(map_err)
+        }
+    }
+
+    fn write_fact(memory: &SqliteMemoryStore, n: u64, subject: &str, text: &str, session: &str) {
+        let mut entry = samples::memory_entry(n, "human:ada", &["space"], subject, text);
+        entry.scope.session = Some(session.to_owned());
+        samples::set_authority(&mut entry, Authority::Person);
+        samples::agree(&mut entry);
+        memory
+            .write(samples::memory_batch(samples::MEMORY_AT, vec![entry]))
+            .expect("write memory");
+    }
+
+    #[test]
+    fn curator_candidates_checks_targets_with_doc_exists_without_doc_get() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let docs = Arc::new(
+            SqliteStore::open(
+                &dir.path().join("space.sqlite3"),
+                "main",
+                StoreOptions::default(),
+            )
+            .expect("open sqlite"),
+        );
+        let memory = Arc::new(
+            SqliteMemoryStore::open(
+                &dir.path().join("memory.sqlite3"),
+                "main",
+                StoreOptions::default(),
+            )
+            .expect("open memory"),
+        );
+
+        let now = samples::MEMORY_AT + 10 * DAY_MS;
+
+        // Candidate 1 (existing readable target -> skipped: target-exists).
+        write_fact(&memory, 1, "Alpha", "Alpha fact.", "s1");
+        write_fact(&memory, 2, "Alpha", "Alpha fact.", "s2");
+        // Candidate 2 (existing restricted target -> invisible to outsider -> ready).
+        write_fact(&memory, 3, "Beta", "Beta fact.", "s1");
+        write_fact(&memory, 4, "Beta", "Beta fact.", "s2");
+        // Candidates 3 & 4 share one subject ("Gamma") with different texts -> same conflict_set
+        // -> same target doc id (absent -> both ready, target id deduplicated in doc_exists).
+        write_fact(&memory, 5, "Gamma", "Gamma option one.", "s1");
+        write_fact(&memory, 6, "Gamma", "Gamma option one.", "s2");
+        write_fact(&memory, 7, "Gamma", "Gamma option two.", "s1");
+        write_fact(&memory, 8, "Gamma", "Gamma option two.", "s2");
+
+        let cid_alpha = umbel_okf::draft::candidate_id("main", "human:ada", &samples::memory_id(1));
+        let cid_beta = umbel_okf::draft::candidate_id("main", "human:ada", &samples::memory_id(3));
+        let doc_alpha = format!("handbook/learned/{cid_alpha}");
+        let doc_beta = format!("handbook/learned/{cid_beta}");
+
+        docs.put_document(
+            samples::document(&doc_alpha, &["space"], "# Existing Alpha\n", "t1"),
+            Expect::Absent,
+        )
+        .expect("put alpha target");
+        docs.put_document(
+            samples::document(&doc_beta, &["group:platform"], "# Secret Beta\n", "t1"),
+            Expect::Absent,
+        )
+        .expect("put beta restricted target");
+
+        let counts = Arc::new(Counts::default());
+        let host = CountingHost {
+            docs,
+            memory,
+            reader: ReaderFilter::tokens(["space"]).expect("outsider"),
+            now_ms: now,
+            counts: Arc::clone(&counts),
+        };
+        let call = CallContext {
+            space: Some("main".to_owned()),
+            spaces: vec!["main".to_owned()],
+            actor_kind: "human".to_owned(),
+            actor_id: Some("ada".to_owned()),
+            ..CallContext::default()
+        };
+        let mut cx = Cx::new(call, host);
+        let out = crate::plugin()
+            .handle("curator-candidates", json!({}), &mut cx)
+            .into_value();
+        assert_eq!(out["success"], json!(true), "{out}");
+
+        assert_eq!(
+            counts.doc_get_calls.load(Ordering::Relaxed),
+            0,
+            "curator-candidates must never call doc_get to check target existence"
+        );
+        assert_eq!(
+            counts.doc_exists_calls.load(Ordering::Relaxed),
+            1,
+            "all ready targets must be checked in one doc_exists batch"
+        );
+        assert_eq!(
+            counts.doc_exists_batches.lock().expect("lock")[0].len(),
+            3,
+            "4 ready candidates with 1 shared conflict-set target must deduplicate to 3 target ids"
+        );
+
+        let by_id: BTreeMap<String, (String, Option<String>)> = out["data"]["candidates"]
+            .as_array()
+            .expect("candidates array")
+            .iter()
+            .map(|c| {
+                (
+                    c["candidate"].as_str().expect("id").to_owned(),
+                    (
+                        c["status"].as_str().expect("status").to_owned(),
+                        c["reason"].as_str().map(str::to_owned),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(
+            by_id.get(&cid_alpha),
+            Some(&("skipped".to_owned(), Some("target-exists".to_owned())))
+        );
+        assert_eq!(by_id.get(&cid_beta), Some(&("ready".to_owned(), None)));
+        assert_eq!(out["data"]["counts"]["ready"], json!(3));
+        assert_eq!(out["data"]["counts"]["skipped"], json!(1));
+    }
+
+    #[test]
+    fn docs_exist_chunks_above_max_doc_exists_lookup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let docs = Arc::new(
+            SqliteStore::open(
+                &dir.path().join("space.sqlite3"),
+                "main",
+                StoreOptions::default(),
+            )
+            .expect("open sqlite"),
+        );
+        let memory = Arc::new(
+            SqliteMemoryStore::open(
+                &dir.path().join("memory.sqlite3"),
+                "main",
+                StoreOptions::default(),
+            )
+            .expect("open memory"),
+        );
+        docs.put_document(
+            samples::document("handbook/d-1004", &["space"], "# Last\n", "t1"),
+            Expect::Absent,
+        )
+        .expect("put last");
+        let counts = Arc::new(Counts::default());
+        let host = CountingHost {
+            docs,
+            memory,
+            reader: ReaderFilter::tokens(["space"]).expect("outsider"),
+            now_ms: samples::MEMORY_AT,
+            counts: Arc::clone(&counts),
+        };
+        let cx = Cx::new(
+            CallContext {
+                space: Some("main".to_owned()),
+                spaces: vec!["main".to_owned()],
+                ..CallContext::default()
+            },
+            host,
+        );
+        let ids: Vec<String> = (0..1005).map(|i| format!("handbook/d-{i:04}")).collect();
+        let found = super::docs_exist(&cx, "main", &ids).expect("docs_exist chunked");
+        assert_eq!(
+            found,
+            std::collections::BTreeSet::from(["handbook/d-1004".to_owned()])
+        );
+        let sizes: Vec<usize> = counts
+            .doc_exists_batches
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(Vec::len)
+            .collect();
+        assert_eq!(sizes, vec![1000, 5]);
+    }
 }

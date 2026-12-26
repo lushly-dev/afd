@@ -5,12 +5,14 @@
 //! `Send + Sync` and object-safe. Every read takes a [`ReaderFilter`] and applies it inside its
 //! own query, before ordering and limits.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use crate::access::ReaderFilter;
 use crate::document::{
-    Change, DocId, DocMeta, Document, DocumentWrite, Expect, ListQuery, Page, Record, RecordMeta,
-    Rev,
+    Change, DocId, DocMeta, Document, DocumentWrite, Expect, ListQuery, MAX_DOC_EXISTS_LOOKUP,
+    Page, Record, RecordMeta, Rev,
 };
 use crate::embed::{Embedder, ModelId};
 use crate::envelope::Envelope;
@@ -75,6 +77,37 @@ pub trait DocumentStore: Send + Sync {
     /// # Errors
     /// `Busy`, `Corrupt`, `Io`.
     fn get_document(&self, id: &str, reader: &ReaderFilter) -> Result<Option<Document>>;
+
+    /// Which of `ids` (at most [`MAX_DOC_EXISTS_LOOKUP`]) currently exist and are readable by
+    /// `reader`, without loading document bodies.
+    ///
+    /// Absent, deleted, and unreadable ids are omitted identically so existence does not leak.
+    /// Duplicate ids are ignored, and an empty slice returns an empty set.
+    ///
+    /// The default checks each distinct id through [`DocumentStore::get_document`]; backends
+    /// override this to answer in one query without reading or decrypting document bodies, while
+    /// preserving stored-id integrity verification.
+    ///
+    /// # Errors
+    /// `Invalid` for too many ids, `Busy`, `Corrupt`, `Io`.
+    fn documents_exist(&self, ids: &[String], reader: &ReaderFilter) -> Result<BTreeSet<String>> {
+        if ids.len() > MAX_DOC_EXISTS_LOOKUP {
+            return Err(crate::StoreError::invalid(format!(
+                "documents_exist takes at most {MAX_DOC_EXISTS_LOOKUP} ids"
+            )));
+        }
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            if self.get_document(id, reader)?.is_some() {
+                found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
 
     /// Readable documents ordered by id; `query.limit` is 1 to 500.
     ///

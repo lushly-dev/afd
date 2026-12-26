@@ -19,7 +19,7 @@
 //!    these sources at these versions (5.2);
 //! 10. `needs-promotion` otherwise.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use umbel_store::memory::Millis;
 use umbel_store::{Authority, MemoryClass, MemoryRecord, Sensitivity};
@@ -288,8 +288,28 @@ fn of_group(group: Group, inputs: &Inputs<'_>, stored: Option<&Stored>) -> Candi
 /// # Errors
 /// Whatever `exists` answers.
 pub fn evaluate<E>(
-    mut inputs: Inputs<'_>,
+    inputs: Inputs<'_>,
     mut exists: impl FnMut(&str) -> Result<bool, E>,
+) -> Result<Evaluation, E> {
+    evaluate_batch(inputs, |ids| {
+        let mut present = BTreeSet::new();
+        for id in ids {
+            if exists(id)? {
+                present.insert(id.clone());
+            }
+        }
+        Ok(present)
+    })
+}
+
+/// The candidates of `inputs`, batch-checking whether all ready candidates' target documents
+/// exist in a single `exists` call with deduplicated target ids.
+///
+/// # Errors
+/// Whatever `exists` answers.
+pub fn evaluate_batch<E>(
+    mut inputs: Inputs<'_>,
+    mut exists: impl FnMut(&[String]) -> Result<BTreeSet<String>, E>,
 ) -> Result<Evaluation, E> {
     let stored: BTreeMap<&str, &Stored> =
         inputs.stored.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -310,6 +330,7 @@ pub fn evaluate<E>(
         inputs.principal,
         usize::try_from(inputs.settle.max_alternatives).unwrap_or(usize::MAX),
     );
+    let mut needed: BTreeSet<String> = BTreeSet::new();
     for candidate in &mut candidates {
         candidate.doc = inputs
             .target
@@ -335,10 +356,21 @@ pub fn evaluate<E>(
                 continue;
             }
         }
+        if candidate.status == Status::Ready {
+            needed.insert(candidate.doc.clone());
+        }
+    }
+    let existing = if needed.is_empty() {
+        BTreeSet::new()
+    } else {
+        let ids: Vec<String> = needed.into_iter().collect();
+        exists(&ids)?
+    };
+    for candidate in &mut candidates {
         if candidate.status != Status::Ready {
             continue;
         }
-        if exists(&candidate.doc)? {
+        if existing.contains(&candidate.doc) {
             candidate.status = Status::Skipped;
             candidate.reason = Some(Reason::TargetExists);
             continue;

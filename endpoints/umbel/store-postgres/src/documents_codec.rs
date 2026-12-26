@@ -301,6 +301,12 @@ pub(crate) fn seal_document_row(
 /// `sealed_body` or `sealed_meta`) during streaming snapshot pass 1.
 pub(crate) const DOC_KEY_SELECT: &str = "id_lookup, epoch, wrapped_key, sealed_mirror";
 
+/// Column list for verifying document identity and plain/lookup row mirrors without loading
+/// `sealed_body` or `sealed_meta` (15 columns, indices 0..=14).
+pub(crate) const DOC_ID_SELECT: &str = "id_lookup, rev, epoch, collection, doc_type, status, \
+     sensitivity, flags, padded_size, updated_at, trace_id, access, wrapped_key, sealed_id, \
+     sealed_mirror";
+
 /// Column list for selecting document rows without `sealed_body` (16 columns, indices 0..=15).
 pub(crate) const DOC_HEAD_SELECT: &str = "id_lookup, rev, epoch, collection, doc_type, status, \
      sensitivity, flags, padded_size, updated_at, trace_id, access, wrapped_key, sealed_id, \
@@ -312,31 +318,17 @@ pub(crate) const DOC_FULL_SELECT: &str = "id_lookup, rev, epoch, collection, doc
      sensitivity, flags, padded_size, updated_at, trace_id, access, wrapped_key, sealed_id, \
      sealed_meta, sealed_mirror, sealed_body";
 
-/// Open only the document id and `id_lookup` from a row selected with [`DOC_KEY_SELECT`] so
-/// streaming snapshots can sort document ids in UTF-8 order without reading `sealed_body`.
-pub(crate) fn open_document_key_only(
+/// Shared identity and row-mirror verification for `documents` rows.
+///
+/// `mirror_idx` is column 14 in [`DOC_ID_SELECT`] and column 15 in [`DOC_HEAD_SELECT`] /
+/// [`DOC_FULL_SELECT`]. Verifies `wrapped_key`, `sealed_mirror` against all plain/lookup columns
+/// (including `id_lookup` and `access`), and `sealed_id` UTF-8 equality with `mirror.id`.
+fn open_document_identity(
     row: &Row,
+    mirror_idx: usize,
     space_id: &str,
     keys: &EpochKeyMap,
-) -> Result<(String, Vec<u8>), StoreError> {
-    let id_lookup: Vec<u8> = row.get(0);
-    let epoch = parse_epoch_i64(row.get(1))?;
-    let wrapped_key: Vec<u8> = row.get(2);
-    let sealed_mirror: Vec<u8> = row.get(3);
-
-    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
-    let dk = unwrap_data_key(ek, space_id, epoch, "documents", &id_lookup, &wrapped_key)?;
-    let (mirror, _): (DocumentMirror, _) =
-        open_mirror(&dk, space_id, "documents", AAD_VERSION_V2, &sealed_mirror)?;
-    Ok((mirror.id, id_lookup))
-}
-
-/// Open and verify a document row selected with [`DOC_HEAD_SELECT`] or [`DOC_FULL_SELECT`].
-pub(crate) fn open_document_head(
-    row: &Row,
-    space_id: &str,
-    keys: &EpochKeyMap,
-) -> Result<OpenedDocumentHead, StoreError> {
+) -> Result<(DocumentMirror, Vec<u8>, u64, DataKey), StoreError> {
     let id_lookup: Vec<u8> = row.get(0);
     let rev_i64: i64 = row.get(1);
     let rev = parse_rev_i64(rev_i64)?;
@@ -352,8 +344,7 @@ pub(crate) fn open_document_head(
     let access: Vec<Vec<u8>> = row.get(11);
     let wrapped_key: Vec<u8> = row.get(12);
     let sealed_id: Vec<u8> = row.get(13);
-    let sealed_meta: Vec<u8> = row.get(14);
-    let sealed_mirror: Vec<u8> = row.get(15);
+    let sealed_mirror: Vec<u8> = row.get(mirror_idx);
 
     let (ek, lk) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
     let dk = unwrap_data_key(ek, space_id, epoch, "documents", &id_lookup, &wrapped_key)?;
@@ -395,7 +386,49 @@ pub(crate) fn open_document_head(
             "document sealed_id disagrees with row mirror".to_owned(),
         ));
     }
+    Ok((mirror, id_lookup, epoch, dk))
+}
 
+/// Open and verify a document id from a row selected with [`DOC_ID_SELECT`], checking
+/// `wrapped_key`, `sealed_mirror` against all plain/lookup columns (including `id_lookup` and
+/// `access`), and `sealed_id` against `mirror.id`, without reading `sealed_meta` or `sealed_body`.
+pub(crate) fn open_document_id_verified(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<String, StoreError> {
+    let (mirror, _, _, _) = open_document_identity(row, 14, space_id, keys)?;
+    Ok(mirror.id)
+}
+
+/// Open only the document id and `id_lookup` from a row selected with [`DOC_KEY_SELECT`] so
+/// streaming snapshots can sort document ids in UTF-8 order without reading `sealed_body`.
+pub(crate) fn open_document_key_only(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<(String, Vec<u8>), StoreError> {
+    let id_lookup: Vec<u8> = row.get(0);
+    let epoch = parse_epoch_i64(row.get(1))?;
+    let wrapped_key: Vec<u8> = row.get(2);
+    let sealed_mirror: Vec<u8> = row.get(3);
+
+    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
+    let dk = unwrap_data_key(ek, space_id, epoch, "documents", &id_lookup, &wrapped_key)?;
+    let (mirror, _): (DocumentMirror, _) =
+        open_mirror(&dk, space_id, "documents", AAD_VERSION_V2, &sealed_mirror)?;
+    Ok((mirror.id, id_lookup))
+}
+
+/// Open and verify a document row selected with [`DOC_HEAD_SELECT`] or [`DOC_FULL_SELECT`].
+pub(crate) fn open_document_head(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<OpenedDocumentHead, StoreError> {
+    let (mirror, id_lookup, epoch, dk) = open_document_identity(row, 15, space_id, keys)?;
+    let rev = parse_rev_i64(mirror.rev)?;
+    let sealed_meta: Vec<u8> = row.get(14);
     let meta_bytes = open_value(
         &dk,
         &ValueAad {

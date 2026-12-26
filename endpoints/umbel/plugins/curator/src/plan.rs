@@ -22,6 +22,7 @@ use umbel_sdk::{Cx, Outcome, success};
 use umbel_store::memory::format_instant;
 use umbel_store::{ContentHash, MemoryRecord, canonical_json};
 
+use crate::candidates;
 use crate::changes;
 use crate::draft::{self, Drafter};
 use crate::erase;
@@ -164,7 +165,7 @@ fn plan(_input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
         before.cursors.scan_after.clone(),
     )?;
     let by_id: BTreeMap<&str, &Stored> = stored.iter().map(|s| (s.id.as_str(), s)).collect();
-    let evaluation = evaluate::evaluate(
+    let evaluation = evaluate::evaluate_batch(
         Inputs {
             space,
             principal,
@@ -175,11 +176,7 @@ fn plan(_input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
             stored: &stored,
             consents: &consents,
         },
-        |doc| {
-            cx.doc_get(space, doc)
-                .map(|found| found.is_some())
-                .map_err(|error| fail::host(&error))
-        },
+        |docs| candidates::docs_exist(cx, space, docs),
     )?;
 
     // A draft recorded as about to be submitted whose candidate no longer renders the same, or has
