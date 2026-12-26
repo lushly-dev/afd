@@ -182,3 +182,71 @@ fn reads_leave_no_transaction_open() {
         .expect("a checkpoint");
     assert_eq!(busy, 0, "no read transaction is held open");
 }
+
+#[test]
+fn list_documents_rejects_readable_corrupt_record_without_leaking_sql_or_hidden_rows() {
+    use umbel_store::{ByAt, ListQuery, ReaderFilter, Status, Tier, Verification};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let store = open_with(dir.path(), "main", StoreOptions::default()).expect("opening");
+
+    let mut public_doc = samples::document("handbook/public", &["space"], "body", "t1");
+    public_doc.stale_after = Some("2028-01-01T00:00:00Z".to_owned());
+    public_doc.verification = Verification {
+        tier: Tier::Human,
+        last: Some(ByAt {
+            by: "human:ada".to_owned(),
+            at: "2026-01-01T00:00:00Z".to_owned(),
+        }),
+        count: 1,
+    };
+    let public_meta = store.put_document(public_doc, Expect::Any).expect("put");
+
+    let mut secret_doc = samples::document("handbook/secret", &["group:platform"], "secret", "t1");
+    secret_doc.status = Status::Deprecated;
+    secret_doc.superseded_by = Some("handbook/public".to_owned());
+    store.put_document(secret_doc, Expect::Any).expect("put");
+
+    let outsider = ReaderFilter::tokens(["space"]).expect("outsider");
+    let member = ReaderFilter::tokens(["space", "group:platform"]).expect("member");
+
+    // Corrupting the restricted row's record JSON must not affect an outsider who cannot read it,
+    // and must return a clean StoreError::Corrupt naming the doc id (never raw SQL) to a member.
+    let raw = Connection::open(database(dir.path())).expect("raw connection");
+    raw.execute(
+        "UPDATE documents SET record = '{not-json' WHERE doc = 'handbook/secret'",
+        [],
+    )
+    .expect("corrupt secret record");
+    assert_eq!(
+        store
+            .list_documents(&ListQuery::all(50), &outsider)
+            .expect("outsider unaffected by hidden corrupt row")
+            .items,
+        vec![public_meta]
+    );
+    let err = store
+        .list_documents(&ListQuery::all(50), &member)
+        .expect_err("readable corrupt JSON must fail");
+    match err {
+        StoreError::Corrupt(msg) => {
+            assert!(msg.contains("handbook/secret"), "{msg}");
+            assert!(
+                !msg.contains("CASE WHEN") && !msg.contains("json_valid"),
+                "corrupt error must not leak raw SQL: {msg}"
+            );
+        }
+        other => panic!("expected StoreError::Corrupt, got {other:?}"),
+    }
+
+    // Valid JSON missing verification.tier on a readable row must also return StoreError::Corrupt.
+    raw.execute(
+        "UPDATE documents SET record = '{\"staleAfter\":null}' WHERE doc = 'handbook/secret'",
+        [],
+    )
+    .expect("corrupt secret verification");
+    let err = store
+        .list_documents(&ListQuery::all(50), &member)
+        .expect_err("missing verification.tier must fail");
+    assert!(matches!(err, StoreError::Corrupt(_)), "{err:?}");
+}

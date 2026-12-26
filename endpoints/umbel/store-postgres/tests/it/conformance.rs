@@ -2128,3 +2128,77 @@ fn concurrent_writer_children_serialize_softhsm_open_and_write_densely() {
         },
     );
 }
+
+#[test]
+fn pg_list_documents_returns_stale_fields_without_reading_sealed_body() {
+    use umbel_store::{ByAt, Status, Tier, Verification};
+
+    let env = crate::pair::PgTestEnv::start();
+    let cache_dir = tempfile::tempdir().expect("pg cache");
+    let ctx = env.provision_space("main", cache_dir.path());
+    let pg = PgDocumentStore::new(ctx.clone());
+
+    let mut public_doc = samples::document("handbook/public", &["space"], "body bytes", "t1");
+    public_doc.status = Status::Deprecated;
+    public_doc.stale_after = Some("2028-01-01T00:00:00+02:00".to_owned());
+    public_doc.superseded_by = Some("handbook/next".to_owned());
+    public_doc.verification = Verification {
+        tier: Tier::Human,
+        last: Some(ByAt {
+            by: "human:ada".to_owned(),
+            at: "2026-01-01T00:00:00Z".to_owned(),
+        }),
+        count: 1,
+    };
+    let public_meta = pg.put_document(public_doc, Expect::Any).expect("put pg");
+
+    let mut secret_doc = samples::document("handbook/secret", &["group:platform"], "secret", "t1");
+    secret_doc.stale_after = Some("2025-01-01T00:00:00Z".to_owned());
+    let secret_meta = pg.put_document(secret_doc, Expect::Any).expect("put pg");
+
+    let outsider = ReaderFilter::tokens(["space"]).expect("outsider");
+    assert_eq!(
+        pg.list_documents(&ListQuery::all(50), &outsider)
+            .expect("list outsider")
+            .items,
+        vec![public_meta.clone()]
+    );
+
+    let member = ReaderFilter::tokens(["space", "group:platform"]).expect("member");
+
+    // Flipping a byte in `sealed_body` proves `list_documents` reads only metadata and never
+    // decrypts `sealed_body`, while `get_document` still detects the body tamper.
+    let schema = ctx.schema().as_str().to_owned();
+    let sql = format!(
+        "UPDATE {schema}.documents \
+         SET sealed_body = set_byte(sealed_body, octet_length(sealed_body) - 1, \
+                                    get_byte(sealed_body, octet_length(sealed_body) - 1) # 1)"
+    );
+    let superuser = ClusterRef {
+        host: env.content_cluster.host().to_owned(),
+        port: env.content_cluster.port(),
+        database: env.content_cluster.database().to_owned(),
+        user: env.content_cluster.superuser().user().to_owned(),
+        password_file: env
+            .content_cluster
+            .superuser()
+            .password_file()
+            .to_path_buf(),
+        ca_file: env.content_cluster.tls().ca_file().to_path_buf(),
+    };
+    run_superuser_sql(env.content_cluster.binaries().psql(), &superuser, &sql)
+        .expect("tamper sealed_body");
+
+    let listed_after_body_tamper = pg
+        .list_documents(&ListQuery::all(50), &member)
+        .expect("list_documents must not read sealed_body");
+    assert_eq!(
+        listed_after_body_tamper.items,
+        vec![public_meta, secret_meta]
+    );
+
+    let err = pg
+        .get_document("handbook/public", &member)
+        .expect_err("get_document must fail on tampered sealed_body");
+    assert!(matches!(err, StoreError::Corrupt(_)), "{err:?}");
+}

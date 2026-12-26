@@ -172,6 +172,10 @@ impl std::ops::Deref for Document {
     }
 }
 
+fn default_verification_tier() -> Tier {
+    Tier::Unverified
+}
+
 /// A document without its bytes, frontmatter and envelope: what lists return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +195,15 @@ pub struct DocMeta {
     pub title: String,
     /// The status.
     pub status: Status,
+    /// An absolute datetime with a UTC offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_after: Option<String>,
+    /// The replacement's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    /// The verification tier.
+    #[serde(default = "default_verification_tier")]
+    pub verification_tier: Tier,
     /// The content hash.
     pub content_hash: ContentHash,
     /// Bytes.
@@ -545,6 +558,9 @@ impl DocumentWrite {
             doc_type: self.doc_type.clone(),
             title: self.title.clone(),
             status: self.status,
+            stale_after: self.stale_after.clone(),
+            superseded_by: self.superseded_by.clone(),
+            verification_tier: self.verification.tier,
             content_hash: self.content_hash.clone(),
             size: self.size,
             sensitivity: self.sensitivity,
@@ -700,5 +716,81 @@ mod tests {
             check_visible_relative_path("bad:/"),
             Err(RelativePathProblem::EmptySegment)
         );
+    }
+
+    #[test]
+    fn doc_meta_carries_stale_fields_and_defaults_legacy_json() {
+        let bytes = b"# Old\n".to_vec();
+        let hash = ContentHash::of(&bytes);
+        let access = AccessSet::new(["space"]).unwrap();
+        let write = DocumentWrite {
+            version: 1,
+            id: "handbook/old".to_owned(),
+            space: "main".to_owned(),
+            collection: "handbook".to_owned(),
+            path: "old.md".to_owned(),
+            content_hash: hash.clone(),
+            bytes,
+            frontmatter: Map::new(),
+            doc_type: "note".to_owned(),
+            title: "Old".to_owned(),
+            description: None,
+            tags: Vec::new(),
+            aliases: Vec::new(),
+            owners: Vec::new(),
+            status: Status::Deprecated,
+            stale_after: Some("2025-06-01T00:00:00Z".to_owned()),
+            superseded_by: Some("handbook/new".to_owned()),
+            verification: Verification {
+                tier: Tier::Human,
+                last: None,
+                count: 1,
+            },
+            access: access.clone(),
+            sensitivity: Sensitivity::Internal,
+            flags: Vec::new(),
+            size: 6,
+            lines: 1,
+            envelope: serde_json::from_value(serde_json::json!({
+                "version": crate::ENVELOPE_VERSION,
+                "origin": "document-derived",
+                "space": "main",
+                "plugin": "sources",
+                "traceId": "t1",
+                "observedAt": "2026-01-01T00:00:00Z",
+                "access": ["space"],
+                "sensitivity": "internal",
+                "delegationChain": [],
+            }))
+            .unwrap(),
+        };
+        let meta = write.meta(7);
+        assert_eq!(meta.stale_after.as_deref(), Some("2025-06-01T00:00:00Z"));
+        assert_eq!(meta.superseded_by.as_deref(), Some("handbook/new"));
+        assert_eq!(meta.verification_tier, Tier::Human);
+
+        let roundtrip: DocMeta =
+            serde_json::from_str(&serde_json::to_string(&meta).unwrap()).unwrap();
+        assert_eq!(roundtrip, meta);
+
+        // Legacy DocMeta JSON without the three fields deserializes cleanly with defaults.
+        let legacy = serde_json::json!({
+            "id": "handbook/old",
+            "rev": 7,
+            "collection": "handbook",
+            "path": "old.md",
+            "type": "note",
+            "title": "Old",
+            "status": "stable",
+            "contentHash": hash,
+            "size": 6,
+            "sensitivity": "internal",
+            "access": access,
+            "flags": [],
+        });
+        let decoded: DocMeta = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.stale_after, None);
+        assert_eq!(decoded.superseded_by, None);
+        assert_eq!(decoded.verification_tier, Tier::Unverified);
     }
 }

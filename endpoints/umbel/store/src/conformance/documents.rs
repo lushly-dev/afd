@@ -5,8 +5,8 @@ use super::{
     samples,
 };
 use crate::{
-    ContentHash, Envelope, Expect, ListQuery, MAX_DOC_ID_BYTES, MAX_DOCUMENT_BYTES, MAX_LIST_LIMIT,
-    StoreError,
+    ByAt, ContentHash, Envelope, Expect, ListQuery, MAX_DOC_ID_BYTES, MAX_DOCUMENT_BYTES,
+    MAX_LIST_LIMIT, Status, StoreError, Tier, Verification,
 };
 
 pub(super) const CASES: &[(&str, super::CaseFn)] = &[
@@ -65,18 +65,64 @@ fn revisions(env: &Env<'_>) -> CaseResult {
     let s = env.fresh()?;
     let d = &s.stores.documents;
     ensure_eq(d.head().ctx("head")?, 0, "an empty store's head")?;
-    for (n, id) in ["a/one", "a/two", "b/three"].iter().enumerate() {
-        let meta = d
-            .put_document(samples::document(id, &["space"], id, "t"), Expect::Any)
-            .ctx("put_document")?;
+    let mut initial = Vec::new();
+    for (n, (id, tier, stale_after, superseded_by, status)) in [
+        ("a/one", Tier::Unverified, None, None, Status::Stable),
+        (
+            "a/two",
+            Tier::Machine,
+            Some("2025-06-01T00:00:00Z"),
+            None,
+            Status::Stable,
+        ),
+        (
+            "b/three",
+            Tier::Human,
+            Some("2028-01-01T00:00:00+02:00"),
+            Some("a/café \"quoted\""),
+            Status::Deprecated,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut doc = samples::document(id, &["space"], id, "t");
+        doc.status = status;
+        doc.stale_after = stale_after.map(str::to_owned);
+        doc.superseded_by = superseded_by.map(str::to_owned);
+        doc.verification = Verification {
+            tier,
+            last: (tier != Tier::Unverified).then(|| ByAt {
+                by: "human:ada".to_owned(),
+                at: "2026-01-01T00:00:00Z".to_owned(),
+            }),
+            count: u32::from(tier != Tier::Unverified),
+        };
+        let meta = d.put_document(doc, Expect::Any).ctx("put_document")?;
         ensure_eq(meta.rev, n as u64 + 1, "revisions are consecutive")?;
+        initial.push(meta);
     }
-    let again = d
-        .put_document(
-            samples::document("a/one", &["space"], "changed", "t"),
-            Expect::Any,
-        )
-        .ctx("replace")?;
+    let listed_before = d
+        .list_documents(&ListQuery::all(10), &everyone())
+        .ctx("list before replace")?;
+    ensure_eq(
+        listed_before.items,
+        initial,
+        "listing carries stale_after, superseded_by and verification_tier matching put_document",
+    )?;
+    let mut replacement = samples::document("a/one", &["space"], "changed", "t");
+    replacement.status = Status::Deprecated;
+    replacement.stale_after = Some("2027-02-03T04:05:06Z".to_owned());
+    replacement.superseded_by = Some("a/two".to_owned());
+    replacement.verification = Verification {
+        tier: Tier::Owner,
+        last: Some(ByAt {
+            by: "human:ada".to_owned(),
+            at: "2026-01-02T00:00:00Z".to_owned(),
+        }),
+        count: 1,
+    };
+    let again = d.put_document(replacement, Expect::Any).ctx("replace")?;
     ensure_eq(again.rev, 4, "a replacement takes the next revision")?;
     let got = d
         .get_document("a/one", &everyone())
@@ -96,6 +142,11 @@ fn revisions(env: &Env<'_>) -> CaseResult {
         page.items.len(),
         3,
         "a replacement is not a second document",
+    )?;
+    ensure_eq(
+        &page.items[0],
+        &again,
+        "listing reflects updated stale_after, superseded_by and verification_tier after replace",
     )?;
     pass()
 }
