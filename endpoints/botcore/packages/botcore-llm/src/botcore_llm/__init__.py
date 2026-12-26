@@ -31,7 +31,8 @@ the reply arrives, then a complete chunk with `session_id`, `message_id` and
 `content`, or an error chunk. A turn that uses tools can stream several
 assistant messages; `content` is the final one. `llm_chat` collects the stream
 into a single result. Closing the stream early, cancelling `llm_chat` or
-reaching `timeout` aborts the turn. It is not a registered command, because registered
+reaching `timeout` aborts the turn and waits up to five seconds for the runtime to answer, so
+a cancelled call can take that long to end. It is not a registered command, because registered
 commands are bridged into Copilot tools, which return one result.
 
 ## Sessions That Open Late
