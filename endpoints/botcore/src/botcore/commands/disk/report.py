@@ -92,6 +92,7 @@ class Context:
     deadline: float
     checkouts: list[str] = field(default_factory=list)  # every registered checkout's key
     listed: dict[str, tuple[Path, list[Worktree]]] = field(default_factory=dict)
+    protected: list[Path] = field(default_factory=list)
     t3_read: bool = True
     # The worktrees T3 Code's threads record; None when its store cannot tell (then every
     # worktree under its folders counts as its own).
@@ -629,17 +630,19 @@ def _unique(paths: list[Path]) -> list[Path]:
 def _all_checkouts(
     repos: list[Path],
     deadline: float,
-) -> tuple[list[Path], dict[str, tuple[Path, list[Worktree]]]]:
+) -> tuple[list[Path], dict[str, tuple[Path, list[Worktree]]], dict[str, str]]:
     paths: list[Path] = []
     listed: dict[str, tuple[Path, list[Worktree]]] = {}
+    errors: dict[str, str] = {}
     for repo in repos:
         timeout = max(MIN_GIT_SECONDS, min(120.0, deadline - time.monotonic()))
         try:
             listed[path_key(repo)] = list_worktrees(repo, timeout)
-        except GitError:
+        except GitError as exc:
+            errors[path_key(repo)] = str(exc)
             continue
         paths += [w.path for w in listed[path_key(repo)][1]]
-    return paths, listed
+    return paths, listed, errors
 
 
 def _volumes(
@@ -773,18 +776,29 @@ def build_report(
     """The report's data, each repository's row with its [disk] config, and the run context."""
     deadline = time.monotonic() + budget_seconds
     repos = _repos(settings, repo)
+    # Naming a repository narrows what is reported/cleaned, never what is protected.
+    # Keep an unlisted cwd fallback (when settings.repos is empty) out of protected/checkouts.
+    registered = _unique([expand(r) for r in settings.repos])
+    all_repos = _unique(list(registered) + list(repos))
     t3_roots, t3_read = t3_worktree_roots(settings)
-    checkouts, listed = _all_checkouts(repos, deadline)
+    all_checkouts, listed, list_errors = _all_checkouts(all_repos, deadline)
+    all_protected = _unique(
+        list(registered)
+        + list(all_checkouts)
+        + [common for common, _wts in listed.values()]
+        + list(t3_roots)
+    )
     ctx = Context(
         settings=settings,
         processes=running_processes(),
-        volumes=_volumes(settings, list(repos) + list(t3_roots) + checkouts),
+        volumes=_volumes(settings, list(all_repos) + list(t3_roots) + all_checkouts),
         t3_roots=t3_roots,
         t3_read=t3_read,
         t3_worktrees=t3_worktrees(settings),
         deadline=deadline,
-        checkouts=[path_key(p) for p in checkouts],
+        checkouts=[path_key(p) for p in _unique(list(registered) + all_checkouts)],
         listed=listed,
+        protected=all_protected,
     )
     pairs = [_repo_rows(r, ctx) for r in repos]
     repo_rows = [row for row, _config in pairs]
@@ -794,12 +808,48 @@ def build_report(
 
         if not add_unclassified(pairs, ctx.deadline):
             ctx.complete = False
-    known = {path_key(w["path"]) for r in repo_rows for w in r.get("worktrees", [])}
-    protected = [Path(w["path"]) for r in repo_rows for w in r.get("worktrees", [])]
-    protected += [Path(r["git_common_dir"]) for r in repo_rows if r.get("git_common_dir")]
-    protected += ctx.t3_roots
-    cache_rows = cache_mod.report_caches(settings, _unique(list(repos) + checkouts), ctx.deadline)
-    aged_rows = cache_mod.report_aged(settings, ctx.now, ctx.deadline, protected, ctx.processes)
+    known = {path_key(p) for p in all_checkouts} | {
+        path_key(w["path"]) for r in repo_rows for w in r.get("worktrees", [])
+    }
+    protected = _unique(
+        list(ctx.protected)
+        + [Path(w["path"]) for r in repo_rows for w in r.get("worktrees", [])]
+        + [Path(r["git_common_dir"]) for r in repo_rows if r.get("git_common_dir")]
+    )
+    ctx.protected = protected
+    target_keys = {path_key(r) for r in repos}
+    unlisted_registered = [
+        (r, list_errors[path_key(r)]) for r in registered if path_key(r) in list_errors
+    ]
+    unlisted_reason: str | None = None
+    if unlisted_registered:
+        first_repo, first_err = unlisted_registered[0]
+        unlisted_reason = (
+            f"registered repository {first_repo} could not be listed ({first_err}); "
+            "its worktrees are unknown"
+        )
+    cache_rows = cache_mod.report_caches(
+        settings,
+        _unique(list(all_repos) + all_checkouts),
+        ctx.deadline,
+        pnpm_blocked_reason=unlisted_reason,
+    )
+    aged_rows = cache_mod.report_aged(
+        settings,
+        ctx.now,
+        ctx.deadline,
+        protected,
+        ctx.processes,
+        ctx.volumes,
+        blocked_reason=unlisted_reason,
+    )
+    warnings = [r["warning"] for r in repo_rows if r.get("warning")]
+    for unlisted_repo, err in unlisted_registered:
+        if path_key(unlisted_repo) not in target_keys:
+            warnings.append(
+                f"{unlisted_repo}: could not list worktrees ({err}); "
+                "aged folders and pnpm pruning were skipped because its worktrees are unknown"
+            )
     data = {
         "processes": {
             "method": ctx.processes.method,
@@ -817,5 +867,5 @@ def build_report(
         "complete": ctx.complete,
     }
     data["totals"] = _totals(repo_rows, cache_rows + aged_rows)
-    data["warnings"] = [r["warning"] for r in repo_rows if r.get("warning")]
+    data["warnings"] = warnings
     return data, pairs, ctx

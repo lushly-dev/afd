@@ -177,7 +177,7 @@ def add_unclassified(
     """
     complete = True
     for repo, config in pairs:
-        if config is None:
+        if config is None or repo.get("blocked"):
             continue
         for row in repo.get("worktrees", []):
             if not row.get("exists"):

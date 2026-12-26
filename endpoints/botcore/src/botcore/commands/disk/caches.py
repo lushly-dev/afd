@@ -13,6 +13,7 @@ from typing import Any
 from botcore.commands.disk.scan import (
     DAY,
     Processes,
+    VolumeState,
     allocated,
     busy_reason,
     exists,
@@ -103,26 +104,36 @@ def _store_of(checkout: Path) -> str | None:
     return None
 
 
-def _pnpm(checkouts: list[Path], deadline: float) -> list[dict[str, Any]]:
+def _pnpm(
+    checkouts: list[Path],
+    deadline: float,
+    blocked_reason: str | None = None,
+) -> list[dict[str, Any]]:
     """One row per store, judged only from the checkouts that use that store."""
-    by_store: dict[str, list[Path]] = {}
+    by_store: dict[str, tuple[str, list[Path]]] = {}
     for checkout in checkouts:
         store = _store_of(checkout)
         if store:
-            by_store.setdefault(store, []).append(checkout)
+            key = _key(store)
+            if key not in by_store:
+                by_store[key] = (store, [])
+            by_store[key][1].append(checkout)
     rows = []
-    for store, users in by_store.items():
+    for store, users in by_store.values():
         mode = pnpm_link_mode(users)
+        can_prune = mode == "hardlink" and blocked_reason is None
         row = {
             "name": "pnpm",
             "path": store,
             "cwd": str(users[0]),
             "bytes": allocated(Path(store), deadline),
             "link_mode": mode,
-            "action": "pnpm store prune" if mode == "hardlink" else None,
+            "action": "pnpm store prune" if can_prune else None,
             "reclaimable_bytes": None,
         }
-        if mode != "hardlink":
+        if blocked_reason is not None:
+            row["note"] = f"not pruned: {blocked_reason}"
+        elif mode != "hardlink":
             row["note"] = (
                 "not pruned: packages are cloned or copied, so pnpm store prune would empty the "
                 "whole store"
@@ -173,11 +184,14 @@ def _playwright(deadline: float) -> dict[str, Any] | None:
 
 
 def report_caches(
-    settings: MachineSettings, repos: list[Path], deadline: float
+    settings: MachineSettings,
+    repos: list[Path],
+    deadline: float,
+    pnpm_blocked_reason: str | None = None,
 ) -> list[dict[str, Any]]:
     """One row per cache in the machine settings' `caches` list."""
     makers = {
-        "pnpm": lambda: _pnpm(repos, deadline),
+        "pnpm": lambda: _pnpm(repos, deadline, blocked_reason=pnpm_blocked_reason),
         "uv": lambda: [r for r in [_uv(deadline)] if r],
         "playwright": lambda: [r for r in [_playwright(deadline)] if r],
     }
@@ -273,12 +287,33 @@ def _bucket_leaves(bucket: Path) -> list[Path] | None:
     return sorted(leaves) if leaves else None
 
 
-def _aged_items(pattern: str, protected: list[Path]) -> tuple[list[Path], str | None]:
+def _unverified_volume(path: Path, volumes: dict[str, VolumeState] | None) -> str | None:
+    """Why `path`'s watched volume blocks acting on it, or None (longest mount first)."""
+    if not volumes:
+        return None
+    target = _key(path)
+    best: tuple[int, VolumeState] | None = None
+    for mount, state in volumes.items():
+        mount_key = _key(mount)
+        if _within(target, mount_key) and (best is None or len(mount_key) > best[0]):
+            best = (len(mount_key), state)
+    if best is not None and not best[1].verified:
+        vol = best[1]
+        reason = vol.error or "it is not mounted or is not the recorded volume"
+        return f"volume {vol.mount}: {reason}"
+    return None
+
+
+def _aged_items(
+    pattern: str,
+    protected: list[Path],
+    volumes: dict[str, VolumeState] | None = None,
+) -> tuple[list[Path], str | None]:
     """The entries an [[aged]] pattern names, or why the pattern itself is refused."""
     base, depth, raw = parse_aged_pattern(pattern)
     if not raw.strip() or not base.is_absolute():
         return [], "an [[aged]] path must be absolute"
-    refused = unsafe_aged_root(base, protected)
+    refused = unsafe_aged_root(base, protected) or _unverified_volume(base, volumes)
     if refused:
         return [], refused
     if depth == 0:
@@ -293,7 +328,11 @@ def _aged_items(pattern: str, protected: list[Path]) -> tuple[list[Path], str | 
             if is_link(entry):
                 continue
             child = Path(entry.path)
-            if entry.is_dir(follow_symlinks=False) and unsafe_aged_root(child, protected) is None:
+            if (
+                entry.is_dir(follow_symlinks=False)
+                and unsafe_aged_root(child, protected) is None
+                and _unverified_volume(child, volumes) is None
+            ):
                 leaves = _bucket_leaves(child)
                 if leaves is not None:
                     items.extend(leaves)
@@ -304,7 +343,10 @@ def _aged_items(pattern: str, protected: list[Path]) -> tuple[list[Path], str | 
         if is_link(entry) or not entry.is_dir(follow_symlinks=False):
             continue
         mid = Path(entry.path)
-        if unsafe_aged_root(mid, protected) is not None:
+        if (
+            unsafe_aged_root(mid, protected) is not None
+            or _unverified_volume(mid, volumes) is not None
+        ):
             continue
         try:
             grandchildren = list(each("reading", mid, os.scandir(mid)))
@@ -314,24 +356,32 @@ def _aged_items(pattern: str, protected: list[Path]) -> tuple[list[Path], str | 
     return sorted(items), None
 
 
-def report_aged(
+def report_aged(  # noqa: PLR0913 - optional context filters
     settings: MachineSettings,
     now: float,
     deadline: float,
     protected: list[Path] | None = None,
     processes: Processes | None = None,
+    volumes: dict[str, VolumeState] | None = None,
+    blocked_reason: str | None = None,
 ) -> list[dict[str, Any]]:
     """Each [[aged]] folder's entries, their ages and sizes, and which are past a limit."""
     rows: list[dict[str, Any]] = []
     protected = protected or []
     for aged in settings.aged:
         entries: list[dict[str, Any]] = []
-        items, refused_pattern = _aged_items(aged.path, protected)
+        items: list[Path]
+        refused_pattern: str | None
+        if blocked_reason is not None:
+            items, refused_pattern = [], blocked_reason
+        else:
+            items, refused_pattern = _aged_items(aged.path, protected, volumes)
         for item in items:
-            refused = unsafe_aged_root(item, protected)
+            unverified = _unverified_volume(item, volumes)
+            refused = unsafe_aged_root(item, protected) or unverified
             if refused is None and processes is not None:
                 refused = busy_reason(item, processes)
-            modified = newest_mtime(item, AGED_DEPTH)
+            modified = None if unverified else newest_mtime(item, AGED_DEPTH)
             entries.append(
                 {
                     "path": str(item),

@@ -683,3 +683,13 @@ def test_collapsed_ignored_folder_enforces_entry_budget_and_refuses_symlinks(
         by = rows(run(report.disk_report()))
         assert by["done"]["tier"] != 2
         assert "an ignored file that may be unique" in " ".join(by["done"]["finished"]["unique"])
+
+
+def test_disk_pin_name_is_valid_git_ref_for_double_dot_folder() -> None:
+    """Fault 5: pin_name must not leave '..' in folder names, which git check-ref-format refuses."""
+    from botcore.commands.disk.removal import pin_name
+
+    for name in ("feat..v2", "a...b", "..", ".hidden..v2."):
+        ref = f"{pin_name(Path('/tmp') / name)}/head"
+        proc = subprocess.run(["git", "check-ref-format", ref], capture_output=True, text=True)
+        assert proc.returncode == 0, f"invalid git ref produced by pin_name for {name!r}: {ref}"
