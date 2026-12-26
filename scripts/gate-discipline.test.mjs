@@ -1,6 +1,6 @@
 /** The gate-discipline scripts, canonical in scripts/ and mirrored into Botcore's seeded skill. */
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	cpSync,
 	mkdirSync,
@@ -13,11 +13,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test, { after } from 'node:test';
+import test, { after, describe } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findings, relativeImports } from './check-test-configs.mjs';
-import { globToRegExp, parseVitestConfig } from './check-test-discovery.mjs';
+import { check as checkTestConfigs, findings, relativeImports } from './check-test-configs.mjs';
+import { checkTestDiscovery, globToRegExp, parseVitestConfig } from './check-test-discovery.mjs';
 import {
+	checkTestQuarantine,
 	destructuredBindingsReads,
 	fileNamesReads,
 	findSuppressions,
@@ -94,6 +95,30 @@ function run(script, root, ...args) {
 	});
 }
 
+function spawnNode(args) {
+	return new Promise((done, reject) => {
+		const child = spawn(process.execPath, args, {
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		let stdout = '';
+		let stderr = '';
+		child.stdout.setEncoding('utf8');
+		child.stderr.setEncoding('utf8');
+		child.stdout.on('data', (chunk) => {
+			stdout += chunk;
+		});
+		child.stderr.on('data', (chunk) => {
+			stderr += chunk;
+		});
+		child.on('error', reject);
+		child.on('close', (status, signal) => done({ status, signal, stdout, stderr }));
+	});
+}
+
+function runAsync(script, root, ...args) {
+	return spawnNode([join(scripts, script), '--root', root, ...args]);
+}
+
 // check-test-configs.mjs
 
 const config = (body) => `export default defineConfig({\n\ttest: {\n${body}\n\t},\n});\n`;
@@ -120,32 +145,33 @@ test('test configs: fails on the option in a config, naming the file and line', 
 });
 
 test('test configs: fails on the CLI flag in a test script and a workflow', () => {
-	const result = run(
-		'check-test-configs.mjs',
+	const result = checkTestConfigs(
 		fixture({
 			'packages/a/package.json': '{"scripts":{"test":"vitest run --passWithNoTests"}}',
 			'.github/workflows/web.yml': 'steps:\n  - run: pnpm exec vitest run --passWithNoTests\n',
 		})
 	);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /package\.json:1: --passWithNoTests/);
-	assert.match(result.stderr, /\.github\/workflows\/web\.yml:2: --passWithNoTests/);
+	assert.notEqual(result.problems.length, 0);
+	assert.match(result.problems.join('\n'), /package\.json:1: --passWithNoTests/);
+	assert.match(result.problems.join('\n'), /\.github\/workflows\/web\.yml:2: --passWithNoTests/);
 });
 
 test('test configs: reads the flag in a path the caller adds, and only there', () => {
-	const files = { 'tools/run-suites.mjs': "spawn('vitest', ['run', '--passWithNoTests']);\n" };
-	assert.equal(run('check-test-configs.mjs', fixture(files)).status, 0);
-	const result = run('check-test-configs.mjs', fixture(files), 'tools/');
+	const root = fixture({
+		'tools/run-suites.mjs': "spawn('vitest', ['run', '--passWithNoTests']);\n",
+	});
+	assert.deepEqual(checkTestConfigs(root).problems, []);
+	const result = run('check-test-configs.mjs', root, 'tools/');
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /tools\/run-suites\.mjs:1: --passWithNoTests/);
 	// Normalised as git prints paths, and a path that lists nothing fails rather than scanning less.
-	assert.equal(run('check-test-configs.mjs', fixture(files), './tools').status, 1);
-	const typo = run('check-test-configs.mjs', fixture(files), 'tool/');
-	assert.equal(typo.status, 1);
-	assert.match(typo.stderr, /tool: git lists no file there/);
+	assert.notEqual(checkTestConfigs(root, ['./tools']).problems.length, 0);
+	const typo = checkTestConfigs(root, ['tool/']);
+	assert.notEqual(typo.problems.length, 0);
+	assert.match(typo.problems.join('\n'), /tool: git lists no file there/);
 });
 
-test('all check scripts run their check when started through a symlinked folder', () => {
+test('all check scripts run their check when started through a symlinked folder', async () => {
 	const root = fixture({
 		'scripts/policy/test-quarantine.json': register([]),
 		'scripts/policy/test-discovery.json': JSON.stringify({ unrun: [] }),
@@ -167,31 +193,34 @@ test('all check scripts run their check when started through a symlinked folder'
 	for (const file of GATE_SCRIPTS) cpSync(join(scripts, file), join(copy, file));
 	const link = join(root, 'linked-scripts');
 	symlinkSync(copy, link, 'junction');
-	for (const script of [
+	const checkScripts = [
 		'check-coverage-ratchets.mjs',
 		'check-portability.mjs',
 		'check-test-quarantine.mjs',
 		'check-test-configs.mjs',
 		'check-test-discovery.mjs',
-	]) {
-		const result = spawnSync(process.execPath, [join(link, script), '--root', root], {
-			encoding: 'utf8',
-		});
-		assert.equal(result.status, 1, `${script} passed through the link: ${result.stdout}`);
+	];
+	const results = await Promise.all(
+		checkScripts.map(async (script) => ({
+			script,
+			...(await spawnNode([join(link, script), '--root', root])),
+		}))
+	);
+	for (const { script, status, stdout, stderr } of results) {
+		assert.equal(status, 1, `${script} passed through the link: ${stdout}`);
 		// A missing sibling module also exits 1, without running the check at all.
-		assert.doesNotMatch(result.stderr, /ERR_MODULE_NOT_FOUND/, script);
+		assert.doesNotMatch(stderr, /ERR_MODULE_NOT_FOUND/, script);
 	}
 });
 
 test('test configs: ignores files git ignores', () => {
-	const result = run(
-		'check-test-configs.mjs',
+	const result = checkTestConfigs(
 		fixture({
 			'.gitignore': 'node_modules/\n',
 			'node_modules/dep/vitest.config.ts': config('\t\tpassWithNoTests: true,'),
 		})
 	);
-	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(result.problems, []);
 });
 
 test('test configs: reads the option in every config form, and allows only a literal false', () => {
@@ -242,35 +271,38 @@ const packageConfig = (specifier) =>
 	`import { createPackageVitestConfig } from '${specifier}';\nexport default createPackageVitestConfig();\n`;
 
 test('test configs: reads the option in a shared module a config imports, naming its line', () => {
-	const root = (value) =>
-		fixture({
-			'vitest.package-config.ts': factory(value),
-			'packages/a/vitest.config.ts': packageConfig('../../vitest.package-config'),
-		});
-	const result = run('check-test-configs.mjs', root('true'));
-	assert.equal(result.status, 1, result.stdout);
-	assert.match(result.stderr, /vitest\.package-config\.ts:3: passWithNoTests/);
-	assert.equal(run('check-test-configs.mjs', root('false')).status, 0);
+	const sharedRoot = fixture({
+		'vitest.package-config.ts': factory('true'),
+		'packages/a/vitest.config.ts': packageConfig('../../vitest.package-config'),
+	});
+	const result = checkTestConfigs(sharedRoot);
+	assert.notEqual(result.problems.length, 0);
+	assert.match(result.problems.join('\n'), /vitest\.package-config\.ts:3: passWithNoTests/);
+	writeFileSync(join(sharedRoot, 'vitest.package-config.ts'), factory('false'));
+	assert.deepEqual(checkTestConfigs(sharedRoot).problems, []);
 
 	// Not a root Vitest module by name: found only by following the configs' imports, through
 	// a `.js` specifier for a TypeScript file, an index module and a helper the factory imports.
-	const nested = (value) =>
-		fixture({
-			'tools/test/shared.ts': `import { base } from './base/index.js';\nexport { base };\n`,
-			'tools/test/base/index.ts': "export * from '../options';\n",
-			'tools/test/options.ts': `export const options = { passWithNoTests: ${value} };\n`,
-			'packages/a/vitest.config.ts': packageConfig('../../tools/test/shared.js'),
-			'src/unrelated.ts': 'export const options = { passWithNoTests: true };\n',
-		});
-	const deep = run('check-test-configs.mjs', nested('true'));
-	assert.equal(deep.status, 1, deep.stdout);
-	assert.match(deep.stderr, /tools\/test\/options\.ts:1: passWithNoTests/);
-	assert.doesNotMatch(deep.stderr, /src\/unrelated\.ts/);
-	assert.equal(run('check-test-configs.mjs', nested('false')).status, 0);
+	const nestedRoot = fixture({
+		'tools/test/shared.ts': `import { base } from './base/index.js';\nexport { base };\n`,
+		'tools/test/base/index.ts': "export * from '../options';\n",
+		'tools/test/options.ts': `export const options = { passWithNoTests: true };\n`,
+		'packages/a/vitest.config.ts': packageConfig('../../tools/test/shared.js'),
+		'src/unrelated.ts': 'export const options = { passWithNoTests: true };\n',
+	});
+	const deep = checkTestConfigs(nestedRoot);
+	assert.notEqual(deep.problems.length, 0);
+	assert.match(deep.problems.join('\n'), /tools\/test\/options\.ts:1: passWithNoTests/);
+	assert.doesNotMatch(deep.problems.join('\n'), /src\/unrelated\.ts/);
 	// An added path that a config imports is still followed, not only read.
-	const viaAdded = run('check-test-configs.mjs', nested('true'), 'tools/test/shared.ts');
-	assert.equal(viaAdded.status, 1, viaAdded.stdout);
-	assert.match(viaAdded.stderr, /tools\/test\/options\.ts:1: passWithNoTests/);
+	const viaAdded = checkTestConfigs(nestedRoot, ['tools/test/shared.ts']);
+	assert.notEqual(viaAdded.problems.length, 0);
+	assert.match(viaAdded.problems.join('\n'), /tools\/test\/options\.ts:1: passWithNoTests/);
+	writeFileSync(
+		join(nestedRoot, 'tools/test/options.ts'),
+		'export const options = { passWithNoTests: false };\n'
+	);
+	assert.deepEqual(checkTestConfigs(nestedRoot).problems, []);
 });
 
 test('test configs: resolves a directory import, survives a cycle and stays inside the root', () => {
@@ -292,17 +324,17 @@ test('test configs: resolves a directory import, survives a cycle and stays insi
 		'tools/a.ts': "import './b';\n",
 		'tools/b.ts': "import './a';\nexport const o = { passWithNoTests: true };\n",
 	});
-	const result = run('check-test-configs.mjs', cycle);
-	assert.equal(result.status, 1, result.stdout);
-	assert.match(result.stderr, /tools\/b\.ts:2: passWithNoTests/);
+	const result = checkTestConfigs(cycle);
+	assert.notEqual(result.problems.length, 0);
+	assert.match(result.problems.join('\n'), /tools\/b\.ts:2: passWithNoTests/);
 });
 
 test('test configs: reads the option, as well as the flag, in a path the caller adds', () => {
-	const files = { 'config/test-options.ts': factory('true') };
-	assert.equal(run('check-test-configs.mjs', fixture(files)).status, 0);
-	const result = run('check-test-configs.mjs', fixture(files), 'config/');
-	assert.equal(result.status, 1, result.stdout);
-	assert.match(result.stderr, /config\/test-options\.ts:3: passWithNoTests/);
+	const root = fixture({ 'config/test-options.ts': factory('true') });
+	assert.deepEqual(checkTestConfigs(root).problems, []);
+	const result = checkTestConfigs(root, ['config/']);
+	assert.notEqual(result.problems.length, 0);
+	assert.match(result.problems.join('\n'), /config\/test-options\.ts:3: passWithNoTests/);
 });
 
 // check-test-quarantine.mjs
@@ -674,9 +706,12 @@ test('quarantine: a template or comment that never closes fails, since nothing a
 		'scripts/policy/test-quarantine.json': '{ "quarantined": [] }',
 		'a.test.ts': 'const t = `open;\n',
 	});
-	const result = run('check-test-quarantine.mjs', root);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /a\.test\.ts:1 opens a template literal that never closes/);
+	const result = checkTestQuarantine({ root });
+	assert.notEqual(result.issues.length, 0);
+	assert.match(
+		result.issues.join('\n'),
+		/a\.test\.ts:1 opens a template literal that never closes/
+	);
 });
 
 test('quarantine: a Playwright skip whose second argument names a body is a declaration (#4079)', () => {
@@ -1005,10 +1040,9 @@ test('test changes #4254 F13: a new .ts file reads no JSX', () => {
 	);
 	git('add', '-A');
 	commit('add');
-	const result = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work', '--json');
-	assert.equal(result.status, 0, result.stderr);
+	const report = reportTestChanges({ root, base: 'main', head: 'work' });
 	assert.deepEqual(
-		JSON.parse(result.stdout).findings.map(({ file, kind }) => `${kind} ${file}`),
+		report.findings.map(({ file, kind }) => `${kind} ${file}`),
 		['skip-added src/b.test.ts']
 	);
 });
@@ -1114,38 +1148,36 @@ test('quarantine: passes a clean suite, and fails a .only and an unregistered sk
 });
 
 test('quarantine: a registered skip passes, a recovered entry fails, and a malformed one fails', () => {
-	const files = (skip) => ({
+	const root = fixture({
 		'scripts/policy/test-quarantine.json': register([ENTRY]),
-		'src/a.test.ts': skip ? "it.skip('a', () => {});\n" : "it('a', () => {});\n",
+		'src/a.test.ts': "it.skip('a', () => {});\n",
 	});
-	assert.equal(run('check-test-quarantine.mjs', fixture(files(true))).status, 0);
+	assert.deepEqual(checkTestQuarantine({ root }).issues, []);
 
-	const recovered = run('check-test-quarantine.mjs', fixture(files(false)));
-	assert.equal(recovered.status, 1);
+	writeFileSync(join(root, 'src/a.test.ts'), "it('a', () => {});\n");
+	const recovered = checkTestQuarantine({ root });
+	assert.notEqual(recovered.issues.length, 0);
 	assert.match(
-		recovered.stderr,
+		recovered.issues.join('\n'),
 		/src\/a\.test\.ts has no unconditional \.skip or \.todo left; it recovered/
 	);
 
-	const malformed = run(
-		'check-test-quarantine.mjs',
-		fixture({
-			'scripts/policy/test-quarantine.json': register([{ ...ENTRY, reason: 'flaky' }]),
-			'src/a.test.ts': "it('a', () => {});\n",
-		})
+	writeFileSync(
+		join(root, 'scripts/policy/test-quarantine.json'),
+		register([{ ...ENTRY, reason: 'flaky' }])
 	);
-	assert.equal(malformed.status, 1);
-	assert.match(malformed.stderr, /malformed entry/);
+	const malformed = checkTestQuarantine({ root });
+	assert.notEqual(malformed.issues.length, 0);
+	assert.match(malformed.issues.join('\n'), /malformed entry/);
 
-	const notText = run(
-		'check-test-quarantine.mjs',
-		fixture({
-			'scripts/policy/test-quarantine.json': register([{ ...ENTRY, reason: { length: 30 } }]),
-			'src/a.test.ts': "it.skip('a', () => {});\n",
-		})
+	writeFileSync(
+		join(root, 'scripts/policy/test-quarantine.json'),
+		register([{ ...ENTRY, reason: { length: 30 } }])
 	);
-	assert.equal(notText.status, 1);
-	assert.match(notText.stderr, /malformed entry/);
+	writeFileSync(join(root, 'src/a.test.ts'), "it.skip('a', () => {});\n");
+	const notText = checkTestQuarantine({ root });
+	assert.notEqual(notText.issues.length, 0);
+	assert.match(notText.issues.join('\n'), /malformed entry/);
 });
 
 test('quarantine: reads paths as git prints them, so a scoped run still reports a recovered entry', () => {
@@ -1154,26 +1186,24 @@ test('quarantine: reads paths as git prints them, so a scoped run still reports 
 		'src/a.test.ts': "it('a', () => {});\n",
 	});
 	for (const path of ['src', './src', 'src/', 'src\\']) {
-		const result = run('check-test-quarantine.mjs', root, path);
-		assert.equal(result.status, 1, path);
-		assert.match(result.stderr, /it recovered/, path);
+		const result = checkTestQuarantine({ root, paths: [path] });
+		assert.notEqual(result.issues.length, 0, path);
+		assert.match(result.issues.join('\n'), /it recovered/, path);
 	}
 });
 
 test('quarantine: fails with no register, with no test file, and takes another register path', () => {
-	const noRegister = run(
-		'check-test-quarantine.mjs',
-		fixture({ 'src/a.test.ts': "it('a', () => {});\n" })
-	);
-	assert.equal(noRegister.status, 1);
-	assert.match(noRegister.stderr, /scripts\/policy\/test-quarantine\.json is missing/);
+	const noRegister = checkTestQuarantine({
+		root: fixture({ 'src/a.test.ts': "it('a', () => {});\n" }),
+	});
+	assert.notEqual(noRegister.issues.length, 0);
+	assert.match(noRegister.issues.join('\n'), /scripts\/policy\/test-quarantine\.json is missing/);
 
-	const empty = run(
-		'check-test-quarantine.mjs',
-		fixture({ 'scripts/policy/test-quarantine.json': register([]), 'src/a.ts': '' })
-	);
-	assert.equal(empty.status, 1);
-	assert.match(empty.stderr, /found no test file/);
+	const empty = checkTestQuarantine({
+		root: fixture({ 'scripts/policy/test-quarantine.json': register([]), 'src/a.ts': '' }),
+	});
+	assert.notEqual(empty.issues.length, 0);
+	assert.match(empty.issues.join('\n'), /found no test file/);
 
 	const elsewhere = run(
 		'check-test-quarantine.mjs',
@@ -1192,26 +1222,28 @@ test('quarantine: skips a deleted test file, but fails an unreadable one and an 
 	};
 	const deleted = fixture(files);
 	rmSync(join(deleted, 'src/b.test.ts'));
-	const one = run('check-test-quarantine.mjs', deleted);
-	assert.equal(one.status, 0, one.stderr);
-	assert.match(one.stdout, /passed: 1 test files/);
+	const one = checkTestQuarantine({ root: deleted });
+	assert.deepEqual(one.issues, []);
+	assert.equal(one.files, 1);
 
 	rmSync(join(deleted, 'src/a.test.ts'));
-	const none = run('check-test-quarantine.mjs', deleted);
-	assert.equal(none.status, 1);
-	assert.match(none.stderr, /Every test file git lists is missing from the working tree/);
+	const none = checkTestQuarantine({ root: deleted });
+	assert.notEqual(none.issues.length, 0);
+	assert.match(
+		none.issues.join('\n'),
+		/Every test file git lists is missing from the working tree/
+	);
 	// A scoped run (a hook's staged paths) may name only deleted files: nothing to check is right.
 	const scoped = run('check-test-quarantine.mjs', deleted, 'src');
 	assert.equal(scoped.status, 0, scoped.stderr);
 
 	// A tracked test path that is now a directory cannot be read, and fails rather than passing.
-	const unreadable = fixture(files);
-	rmSync(join(unreadable, 'src/b.test.ts'));
-	mkdirSync(join(unreadable, 'src/b.test.ts'));
-	const failed = run('check-test-quarantine.mjs', unreadable);
-	assert.equal(failed.status, 1);
+	mkdirSync(join(deleted, 'src/b.test.ts'));
+	writeFileSync(join(deleted, 'src/a.test.ts'), files['src/a.test.ts']);
+	const failed = checkTestQuarantine({ root: deleted });
+	assert.notEqual(failed.issues.length, 0);
 	assert.match(
-		failed.stderr,
+		failed.issues.join('\n'),
 		/src\/b\.test\.ts could not be read \(EISDIR\), so it was not checked/
 	);
 });
@@ -1509,9 +1541,8 @@ test('test changes: weighs added tests against added source, and lists each new 
 	writeFileSync(join(root, 'src/new-name.test.ts'), `${SUITE}it('r', () => {});\n`);
 	git('add', '-A');
 	commit('work');
-	const result = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work', '--json');
-	assert.equal(result.status, 0, result.stderr);
-	const { added, findings } = JSON.parse(result.stdout);
+	const report = reportTestChanges({ root, base: 'main', head: 'work' });
+	const { added, findings } = report;
 	assert.deepEqual(findings, []);
 	assert.deepEqual(added.languages, {
 		JavaScript: { testLines: 18, sourceLines: 5, ratio: 3.6 },
@@ -1528,7 +1559,7 @@ test('test changes: weighs added tests against added source, and lists each new 
 			{ file: 'src/new.test.ts', language: 'JavaScript', lines: 10 },
 		]
 	);
-	const markdown = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work').stdout;
+	const markdown = `${formatReport(report)}\n`;
 	assert.match(markdown, /Nothing found: .*\n\n### Added tests\n/);
 	assert.match(markdown, /- JavaScript: 18 test lines, 5 source lines \(3\.6 to 1\)\n/);
 	assert.match(
@@ -1547,7 +1578,7 @@ test('test changes: the added-tests section follows the findings, and is absent 
 	);
 	git('add', '-A');
 	commit('work');
-	const lost = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work').stdout;
+	const lost = `${formatReport(reportTestChanges({ root, base: 'main', head: 'work' }))}\n`;
 	assert.match(
 		lost,
 		/Each item needs a stated reason[^\n]*\n\n### Added tests\n\n[^\n]+\n\n- JavaScript: 0 test lines, 1 source line \(0 to 1\)\n$/
@@ -1621,9 +1652,7 @@ test('test changes: reads from the merge base, nets a move into a new file, and 
 	writeFileSync(join(root, 'src/__snapshots__/b.snap'), 'exports[`b`] = `\nkept\n`;\n');
 	git('add', '-A');
 	commit('work');
-	const result = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work', '--json');
-	assert.equal(result.status, 0, result.stderr);
-	const report = JSON.parse(result.stdout);
+	const report = reportTestChanges({ root, base: 'main', head: 'work' });
 	assert.deepEqual(report.findings.map(({ file, kind }) => `${kind} ${file}`).sort(), [
 		'config-changed playwright.config.ts',
 		'config-changed py/conftest.py',
@@ -1781,9 +1810,8 @@ test('test discovery: passes a clean polyglot fixture and catches planted orphan
 });
 
 test('test discovery: catches packages and crates not started by CI, --ignore exclusions, and --lib-only cargo', () => {
-	const result = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const result = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'.github/workflows/ci.yml': [
 				'on: pull_request',
@@ -1808,16 +1836,14 @@ test('test discovery: catches packages and crates not started by CI, --ignore ex
 			'unwired/package.json': '{"name":"unwired","scripts":{"test":"vitest run"}}\n',
 			'unwired/vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
 			'unwired/src/never.test.ts': "it('x', () => {});\n",
-		})
-	);
-	assert.equal(result.status, 1);
-	assert.match(
-		result.stderr,
-		/py-run\/tests\/integration\/test_ignored\.py \(Python\): not claimed/
-	);
-	assert.match(result.stderr, /py-unrun\/tests\/test_never_run\.py \(Python\): not claimed/);
-	assert.match(result.stderr, /crate-lib\/tests\/int_unrun\.rs \(Rust\): not claimed/);
-	assert.match(result.stderr, /unwired\/src\/never\.test\.ts \(JavaScript\): not claimed/);
+		}),
+	});
+	const output = result.issues.join('\n');
+	assert.notEqual(result.issues.length, 0);
+	assert.match(output, /py-run\/tests\/integration\/test_ignored\.py \(Python\): not claimed/);
+	assert.match(output, /py-unrun\/tests\/test_never_run\.py \(Python\): not claimed/);
+	assert.match(output, /crate-lib\/tests\/int_unrun\.rs \(Rust\): not claimed/);
+	assert.match(output, /unwired\/src\/never\.test\.ts \(JavaScript\): not claimed/);
 });
 
 test('test discovery: an untracked file neither keeps a runner alive nor an exemption current, but is still checked (#3168)', () => {
@@ -1843,26 +1869,26 @@ test('test discovery: an untracked file neither keeps a runner alive nor an exem
 			'stray/unrun.test.mjs': "test('stray', () => {});\n",
 		}
 	);
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 1, result.stdout);
+	const result = checkTestDiscovery({ root });
+	const output = result.issues.join('\n');
+	assert.notEqual(result.issues.length, 0);
 	assert.match(
-		result.stderr,
+		output,
 		/vitest\.config\.ts: active test runner matched no tracked test file \(it matches only untracked file src\/new\.test\.ts/
 	);
 	assert.match(
-		result.stderr,
+		output,
 		/unrun entry "later\/kept\.test\.ts" matches no tracked test file \(it matches only untracked file later\/kept\.test\.ts/
 	);
 	// A new test is still checked before `git add`.
-	assert.match(result.stderr, /stray\/unrun\.test\.mjs \(JavaScript\): not claimed/);
-	assert.doesNotMatch(result.stderr, /node --test.*matched no tracked/);
+	assert.match(output, /stray\/unrun\.test\.mjs \(JavaScript\): not claimed/);
+	assert.doesNotMatch(output, /node --test.*matched no tracked/);
 });
 
 /** A committed suite with one committed test no runner claims, `orphan`, and untracked `extra`. */
 function untrackedClaim(orphan, extra) {
-	return run(
-		'check-test-discovery.mjs',
-		fixture(
+	return checkTestDiscovery({
+		root: fixture(
 			{
 				'scripts/policy/test-discovery.json': discoveryPolicy(),
 				'package.json': '{"scripts":{"test":"node --test tools"}}\n',
@@ -1881,8 +1907,8 @@ function untrackedClaim(orphan, extra) {
 				...orphan,
 			},
 			extra
-		)
-	);
+		),
+	});
 }
 
 test('test discovery: an untracked Rust entry cannot claim a committed test through a `mod` (#3168)', () => {
@@ -1890,9 +1916,10 @@ test('test discovery: an untracked Rust entry cannot claim a committed test thro
 		{ 'rust/tests/it/orphan.rs': '#[test]\nfn lost() {}\n' },
 		{ 'rust/tests/it/main.rs': 'mod orphan;\n' }
 	);
-	assert.equal(result.status, 1, result.stdout);
-	assert.match(result.stderr, /rust\/tests\/it\/orphan\.rs \(Rust\): not claimed/);
-	assert.doesNotMatch(result.stderr, /rust\/tests\/it\/main\.rs/);
+	const output = result.issues.join('\n');
+	assert.notEqual(result.issues.length, 0);
+	assert.match(output, /rust\/tests\/it\/orphan\.rs \(Rust\): not claimed/);
+	assert.doesNotMatch(output, /rust\/tests\/it\/main\.rs/);
 });
 
 test('test discovery: an untracked test cannot claim a committed test through an import (#3168)', () => {
@@ -1900,8 +1927,11 @@ test('test discovery: an untracked test cannot claim a committed test through an
 		{ 'orphan/committed.test.mjs': "test('orphan', () => {});\n" },
 		{ 'tools/new.test.mjs': `${'import'} '../orphan/committed.test.mjs';\n` }
 	);
-	assert.equal(result.status, 1, result.stdout);
-	assert.match(result.stderr, /orphan\/committed\.test\.mjs \(JavaScript\): not claimed/);
+	assert.notEqual(result.issues.length, 0);
+	assert.match(
+		result.issues.join('\n'),
+		/orphan\/committed\.test\.mjs \(JavaScript\): not claimed/
+	);
 });
 
 test('test discovery: an untracked workflow switches no runner on for a committed test (#3168)', () => {
@@ -1920,8 +1950,8 @@ test('test discovery: an untracked workflow switches no runner on for a committe
 			].join('\n'),
 		}
 	);
-	assert.equal(result.status, 1, result.stdout);
-	assert.match(result.stderr, /src\/b\.test\.ts \(JavaScript\): not claimed/);
+	assert.notEqual(result.issues.length, 0);
+	assert.match(result.issues.join('\n'), /src\/b\.test\.ts \(JavaScript\): not claimed/);
 });
 
 test('test discovery: an untracked runner that matches nothing is still reported dead before `git add` (#3168)', () => {
@@ -1933,27 +1963,26 @@ test('test discovery: an untracked runner that matches nothing is still reported
 				'on: pull_request\njobs:\n  test:\n    steps:\n      - run: npx vitest run\n',
 		}
 	);
-	assert.equal(result.status, 1, result.stdout);
+	assert.notEqual(result.issues.length, 0);
 	assert.match(
-		result.stderr,
+		result.issues.join('\n'),
 		/vitest\.config\.ts: active test runner matched no tracked test file/
 	);
 });
 
 test('test discovery: reconciles both ways — fails on dead runners, unwired custom drivers, and stale or recovered exemptions', () => {
 	// 1. Active runner matching 0 test files fails (reverse reconciliation).
-	const deadRunner = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const deadRunner = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
 			'vitest.dead.config.ts': config("\t\tinclude: ['missing/**/*.test.ts'],"),
 			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(deadRunner.status, 1);
+		}),
+	});
+	assert.notEqual(deadRunner.issues.length, 0);
 	assert.match(
-		deadRunner.stderr,
+		deadRunner.issues.join('\n'),
 		/vitest\.dead\.config\.ts: active test runner matched no tracked test file/
 	);
 
@@ -1964,46 +1993,39 @@ test('test discovery: reconciles both ways — fails on dead runners, unwired cu
 		reason: 'Tracked for wiring into the browser suite once runner lands',
 		issue: '#99',
 	};
-	const exempted = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const exempted = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({ unrun: [entry] }),
 			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
 			'src/a.test.ts': "it('a', () => {});\n",
 			'orphan/lost.test.ts': "it('lost', () => {});\n",
-		})
-	);
-	assert.equal(exempted.status, 0, exempted.stderr);
-	assert.match(exempted.stdout, /1 registered unrun/);
+		}),
+	});
+	assert.deepEqual(exempted.issues, []);
+	assert.equal(exempted.exempted, 1);
 
-	const recovered = run(
-		'check-test-discovery.mjs',
-		fixture({
-			'scripts/policy/test-discovery.json': discoveryPolicy({
-				unrun: [{ ...entry, path: 'src/a.test.ts' }],
-			}),
-			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
-			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(recovered.status, 1);
-	assert.match(recovered.stderr, /already claimed by vitest\.config\.ts/);
+	const policyRoot = fixture({
+		'scripts/policy/test-discovery.json': discoveryPolicy({
+			unrun: [{ ...entry, path: 'src/a.test.ts' }],
+		}),
+		'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+		'src/a.test.ts': "it('a', () => {});\n",
+	});
+	const recovered = checkTestDiscovery({ root: policyRoot });
+	assert.notEqual(recovered.issues.length, 0);
+	assert.match(recovered.issues.join('\n'), /already claimed by vitest\.config\.ts/);
 
-	const stale = run(
-		'check-test-discovery.mjs',
-		fixture({
-			'scripts/policy/test-discovery.json': discoveryPolicy({ unrun: [entry] }),
-			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
-			'src/a.test.ts': "it('a', () => {});\n",
-		})
+	writeFileSync(
+		join(policyRoot, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({ unrun: [entry] })
 	);
-	assert.equal(stale.status, 1);
-	assert.match(stale.stderr, /matches no tracked test file/);
+	const stale = checkTestDiscovery({ root: policyRoot });
+	assert.notEqual(stale.issues.length, 0);
+	assert.match(stale.issues.join('\n'), /matches no tracked test file/);
 
 	// 3. Custom runner script in policy must be invoked by CI when workflows exist.
-	const unwiredDriver = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const unwiredDriver = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [{ script: 'scripts/driver.py', include: ['pkg/tests/**'] }],
 			}),
@@ -2013,34 +2035,31 @@ test('test discovery: reconciles both ways — fails on dead runners, unwired cu
 			'src/a.test.ts': "it('a', () => {});\n",
 			'scripts/driver.py': 'print("run")\n',
 			'pkg/tests/test_a.py': 'def test_a(): pass\n',
-		})
-	);
-	assert.equal(unwiredDriver.status, 1);
+		}),
+	});
+	assert.notEqual(unwiredDriver.issues.length, 0);
 	assert.match(
-		unwiredDriver.stderr,
+		unwiredDriver.issues.join('\n'),
 		/runner script scripts\/driver\.py is not invoked by any workflow or hook/
 	);
 });
 
 test('test discovery: fails on missing register, empty suite, malformed entries, and respects excludes and Playwright', () => {
-	const missing = run(
-		'check-test-discovery.mjs',
-		fixture({ 'vitest.config.ts': config(''), 'src/a.test.ts': "it('a', () => {});\n" })
-	);
-	assert.equal(missing.status, 1);
-	assert.match(missing.stderr, /scripts\/policy\/test-discovery\.json is missing/);
+	const missing = checkTestDiscovery({
+		root: fixture({ 'vitest.config.ts': config(''), 'src/a.test.ts': "it('a', () => {});\n" }),
+	});
+	assert.notEqual(missing.issues.length, 0);
+	assert.match(missing.issues.join('\n'), /scripts\/policy\/test-discovery\.json is missing/);
 
-	const empty = run(
-		'check-test-discovery.mjs',
-		fixture({ 'scripts/policy/test-discovery.json': discoveryPolicy(), 'src/app.ts': '' })
-	);
-	assert.equal(empty.status, 1);
-	assert.match(empty.stderr, /found no test file/);
+	const empty = checkTestDiscovery({
+		root: fixture({ 'scripts/policy/test-discovery.json': discoveryPolicy(), 'src/app.ts': '' }),
+	});
+	assert.notEqual(empty.issues.length, 0);
+	assert.match(empty.issues.join('\n'), /found no test file/);
 
 	// Vitest exclude via const spread hides a test unless another runner claims it.
-	const excluded = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const excluded = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'vitest.config.ts': [
 				"const browser = ['src/b.test.ts'];",
@@ -2048,30 +2067,29 @@ test('test discovery: fails on missing register, empty suite, malformed entries,
 			].join('\n'),
 			'src/a.test.ts': "it('a', () => {});\n",
 			'src/b.test.ts': "it('b', () => {});\n",
-		})
-	);
-	assert.equal(excluded.status, 1);
-	assert.match(excluded.stderr, /src\/b\.test\.ts \(JavaScript\): not claimed/);
+		}),
+	});
+	assert.notEqual(excluded.issues.length, 0);
+	assert.match(excluded.issues.join('\n'), /src\/b\.test\.ts \(JavaScript\): not claimed/);
 
 	// Playwright testDir + testMatch catches files outside testMatch.
-	const pw = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const pw = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'playwright.config.ts':
 				'export default defineConfig({ testDir: ".", testMatch: "**/*.pw.spec.ts" });\n',
 			'src/a.pw.spec.ts': "test('a', () => {});\n",
 			'src/orphan.spec.ts': "test('b', () => {});\n",
-		})
-	);
-	assert.equal(pw.status, 1);
-	assert.match(pw.stderr, /src\/orphan\.spec\.ts \(JavaScript\): not claimed/);
-	assert.doesNotMatch(pw.stderr, /src\/a\.pw\.spec\.ts/);
+		}),
+	});
+	const pwOut = pw.issues.join('\n');
+	assert.notEqual(pw.issues.length, 0);
+	assert.match(pwOut, /src\/orphan\.spec\.ts \(JavaScript\): not claimed/);
+	assert.doesNotMatch(pwOut, /src\/a\.pw\.spec\.ts/);
 
 	// Malformed unrun and runner entries (short reason, root path ".", missing include) fail loudly.
-	const malformed = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const malformed = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': JSON.stringify({
 				runners: [{ script: 'scripts/run.py', include: [] }],
 				unrun: [
@@ -2086,47 +2104,45 @@ test('test discovery: fails on missing register, empty suite, malformed entries,
 			}),
 			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
 			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(malformed.status, 1);
-	assert.match(malformed.stderr, /malformed runner entry/);
-	assert.match(malformed.stderr, /malformed unrun entry/);
-	assert.match(malformed.stderr, /normalizes to the repository root/);
+		}),
+	});
+	const malOut = malformed.issues.join('\n');
+	assert.notEqual(malformed.issues.length, 0);
+	assert.match(malOut, /malformed runner entry/);
+	assert.match(malOut, /malformed unrun entry/);
+	assert.match(malOut, /normalizes to the repository root/);
 });
 
 test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest, node --test, custom runners and report-test-changes', () => {
 	// 1. Missing explicit --config fails instead of falling back to catch-all defaults.
-	const badConfig = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const badConfig = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'package.json':
 				'{"name":"app","scripts":{"test":"vitest run --config vitest.typo.config.ts"}}\n',
 			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(badConfig.status, 1);
+		}),
+	});
+	assert.notEqual(badConfig.issues.length, 0);
 	assert.match(
-		badConfig.stderr,
+		badConfig.issues.join('\n'),
 		/vitest\.typo\.config\.ts: explicit vitest --config file is not listed by git/
 	);
 
 	// 2. Portable Lefthook `pre-push:` hook activates tests; removing test from `check:` makes `pnpm check` fail.
-	const prePushHook = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const prePushHook = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'lefthook.yml':
 				'pre-push:\n  commands:\n    unit:\n      root: web/\n      run: pnpm vitest run\n',
 			'web/vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
 			'web/src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(prePushHook.status, 0, prePushHook.stderr);
+		}),
+	});
+	assert.deepEqual(prePushHook.issues, []);
 
-	const checkWithoutTest = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const checkWithoutTest = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy(),
 			'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
 			'package.json': '{"name":"root","scripts":{"check":"lefthook run check"}}\n',
@@ -2136,18 +2152,17 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
 			'packages/a/package.json': '{"name":"a","scripts":{"test":"vitest run"}}\n',
 			'packages/a/vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
 			'packages/a/src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(checkWithoutTest.status, 1);
+		}),
+	});
+	assert.notEqual(checkWithoutTest.issues.length, 0);
 	assert.match(
-		checkWithoutTest.stderr,
+		checkWithoutTest.issues.join('\n'),
 		/packages\/a\/src\/a\.test\.ts \(JavaScript\): not claimed/
 	);
 
 	// 3. Jest config + direct `node --test` (directory, exact file, and dead target) + wired/dead custom driver.
-	const jestAndNode = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const jestAndNode = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [{ script: 'scripts/py_driver.py', include: ['py/pkg/*/tests/**'] }],
 			}),
@@ -2166,13 +2181,12 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
 			'tools/a.test.mjs': "test('t', () => {});\n",
 			'scripts/py_driver.py': 'print("ok")\n',
 			'py/pkg/one/tests/test_one.py': 'def test_one(): pass\n',
-		})
-	);
-	assert.equal(jestAndNode.status, 0, jestAndNode.stderr);
+		}),
+	});
+	assert.deepEqual(jestAndNode.issues, []);
 
-	const deadNodeTest = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const deadNodeTest = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [{ script: 'scripts/dead_driver.py', include: ['py/missing/**'] }],
 			}),
@@ -2187,15 +2201,16 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
 			].join('\n'),
 			'tools/ok.test.mjs': "test('t', () => {});\n",
 			'scripts/dead_driver.py': 'print("dead")\n',
-		})
-	);
-	assert.equal(deadNodeTest.status, 1);
+		}),
+	});
+	const deadOut = deadNodeTest.issues.join('\n');
+	assert.notEqual(deadNodeTest.issues.length, 0);
 	assert.match(
-		deadNodeTest.stderr,
+		deadOut,
 		/node --test \(\. tools\/deleted\.test\.mjs\): active test runner matched no tracked test file/
 	);
 	assert.match(
-		deadNodeTest.stderr,
+		deadOut,
 		/scripts\/dead_driver\.py: active test runner matched no tracked test file/
 	);
 
@@ -2215,10 +2230,9 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
 			}),
 		}
 	);
-	const reportRes = run('report-test-changes.mjs', root, '--base', 'main', '--json');
-	assert.equal(reportRes.status, 0, reportRes.stderr);
+	const report = reportTestChanges({ root, base: 'main' });
 	assert.deepEqual(
-		JSON.parse(reportRes.stdout).findings.map(({ file, kind }) => `${kind} ${file}`),
+		report.findings.map(({ file, kind }) => `${kind} ${file}`),
 		['config-changed scripts/policy/test-discovery.json']
 	);
 });
@@ -2298,9 +2312,11 @@ function computedVitestRepo({
 
 test('test discovery: list mode claims a computed config from the installed vitest, run where the runner starts', () => {
 	const root = computedVitestRepo();
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /Test discovery check passed: 2 test files \(2 claimed by 1 active/);
+	const result = checkTestDiscovery({ root });
+	assert.deepEqual(result.issues, []);
+	assert.equal(result.files, 2);
+	assert.equal(result.claimed, 2);
+	assert.equal(result.runners, 1);
 	const calls = readFileSync(join(root, 'vitest-calls.log'), 'utf8')
 		.trim()
 		.split('\n')
@@ -2322,26 +2338,24 @@ test('test discovery: with failUntracked, list mode fails a gitignored test file
 		'scripts/coverage/probe.test.ts': "it('probe', () => {});\n",
 	};
 	const listing = { files: ['src/a.test.ts', 'src/b.test.ts', 'scripts/coverage/probe.test.ts'] };
+	const root = computedVitestRepo({ listing, extra: ignored });
 	// Control: without the option the ignored file passes, as before.
-	const lenient = run('check-test-discovery.mjs', computedVitestRepo({ listing, extra: ignored }));
-	assert.equal(lenient.status, 0, lenient.stderr);
-	const strictPolicy = discoveryPolicy({
-		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
-		failUntracked: true,
-	});
-	const strict = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			listing,
-			extra: { ...ignored, 'scripts/policy/test-discovery.json': strictPolicy },
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({
+			vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+			failUntracked: true,
 		})
 	);
-	assert.equal(strict.status, 1, strict.stdout);
+	const strict = checkTestDiscovery({ root });
+	const strictOut = strict.issues.join('\n');
+	assert.notEqual(strict.issues.length, 0);
 	assert.match(
-		strict.stderr,
+		strictOut,
 		/vitest\.config\.ts: Vitest lists scripts\/coverage\/probe\.test\.ts, which git does not track/
 	);
-	assert.doesNotMatch(strict.stderr, /src\/a\.test\.ts/);
+	assert.doesNotMatch(strictOut, /src\/a\.test\.ts/);
 });
 
 test('test discovery: with exclusive, list mode fails a file two projects of one config collect (#4551)', () => {
@@ -2354,30 +2368,27 @@ test('test discovery: with exclusive, list mode fails a file two projects of one
 			{ file: 'src/b.test.ts', projectName: 'checks' },
 		],
 	};
-	const overlap = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ listing, extra: { 'scripts/policy/test-discovery.json': policy(true) } })
-	);
-	assert.equal(overlap.status, 1, overlap.stdout);
+	const root = computedVitestRepo({
+		listing,
+		extra: { 'scripts/policy/test-discovery.json': policy(true) },
+	});
+	const overlap = checkTestDiscovery({ root });
+	const overlapOut = overlap.issues.join('\n');
+	assert.notEqual(overlap.issues.length, 0);
 	assert.match(
-		overlap.stderr,
+		overlapOut,
 		/src\/b\.test\.ts \(JavaScript\): claimed by multiple active test runners \(vitest\.config\.ts \(project checks\), vitest\.config\.ts \(project node\)\)/
 	);
-	assert.doesNotMatch(overlap.stderr, /src\/a\.test\.ts/);
+	assert.doesNotMatch(overlapOut, /src\/a\.test\.ts/);
 	// Control: one project per file, or no "exclusive", passes.
-	const apart = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			listing: { files: listing.files.slice(0, 2) },
-			extra: { 'scripts/policy/test-discovery.json': policy(true) },
-		})
+	writeFileSync(
+		join(root, 'vitest-listing.json'),
+		JSON.stringify({ files: listing.files.slice(0, 2) })
 	);
-	assert.equal(apart.status, 0, apart.stderr);
-	const lenient = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ listing, extra: { 'scripts/policy/test-discovery.json': policy(false) } })
-	);
-	assert.equal(lenient.status, 0, lenient.stderr);
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
+	writeFileSync(join(root, 'vitest-listing.json'), JSON.stringify(listing));
+	writeFileSync(join(root, 'scripts/policy/test-discovery.json'), policy(false));
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
 });
 
 test('test discovery: failUntracked reads a list-mode config through a linked root (#4551)', {
@@ -2394,8 +2405,7 @@ test('test discovery: failUntracked reads a list-mode config through a linked ro
 	const linked = `${root}-link`;
 	symlinkSync(root, linked, 'dir');
 	roots.push(linked);
-	const through = run('check-test-discovery.mjs', linked);
-	assert.equal(through.status, 0, through.stderr);
+	assert.deepEqual(checkTestDiscovery({ root: linked }).issues, []);
 	// An ignored file is still named by its path in the repository, not one outside the link.
 	const ignoredRoot = computedVitestRepo({
 		listing: { files: ['src/a.test.ts', 'src/b.test.ts', 'scratch/probe.test.ts'] },
@@ -2407,10 +2417,10 @@ test('test discovery: failUntracked reads a list-mode config through a linked ro
 	});
 	symlinkSync(ignoredRoot, `${ignoredRoot}-link`, 'dir');
 	roots.push(`${ignoredRoot}-link`);
-	const ignored = run('check-test-discovery.mjs', `${ignoredRoot}-link`);
-	assert.equal(ignored.status, 1, ignored.stdout);
+	const ignored = checkTestDiscovery({ root: `${ignoredRoot}-link` });
+	assert.notEqual(ignored.issues.length, 0);
 	assert.match(
-		ignored.stderr,
+		ignored.issues.join('\n'),
 		/vitest\.config\.ts: Vitest lists scratch\/probe\.test\.ts, which git does not track/
 	);
 });
@@ -2428,10 +2438,10 @@ test('test discovery: failUntracked fails a file a list-mode config reaches thro
 		},
 	});
 	symlinkSync('src', join(root, 'linked'), 'dir');
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 1, result.stdout);
+	const result = checkTestDiscovery({ root });
+	assert.notEqual(result.issues.length, 0);
 	assert.match(
-		result.stderr,
+		result.issues.join('\n'),
 		/vitest\.config\.ts: Vitest lists linked\/a\.test\.ts, which git does not track/
 	);
 });
@@ -2443,9 +2453,8 @@ test('test discovery: failUntracked names an ignored file once across invocation
 	});
 
 	// Two invocations of one config, each with its own project, list the ignored file once each.
-	const twice = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const twice = checkTestDiscovery({
+		root: computedVitestRepo({
 			listing: {
 				files: [
 					{ file: 'src/a.test.ts', projectName: 'node' },
@@ -2467,13 +2476,14 @@ test('test discovery: failUntracked names an ignored file once across invocation
 					'      - run: vitest run --project checks',
 				].join('\n'),
 			},
-		})
-	);
-	assert.equal(twice.status, 1, twice.stdout);
+		}),
+	});
+	const twiceOut = twice.issues.join('\n');
+	assert.notEqual(twice.issues.length, 0);
 	assert.equal(
-		twice.stderr.match(/scratch\/probe\.test\.ts, which git does not track/g)?.length,
+		twiceOut.match(/scratch\/probe\.test\.ts, which git does not track/g)?.length,
 		1,
-		twice.stderr
+		twiceOut
 	);
 });
 
@@ -2486,9 +2496,8 @@ test('test discovery: with exclusive, list mode fails a collected file that is n
 		{ file: 'src/a.test.ts', projectName: 'node' },
 		{ file: 'src/b.test.ts', projectName: 'node' },
 	];
-	const overlap = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const overlap = checkTestDiscovery({
+		root: computedVitestRepo({
 			listing: {
 				files: [
 					...tested,
@@ -2500,19 +2509,18 @@ test('test discovery: with exclusive, list mode fails a collected file that is n
 				'scripts/policy/test-discovery.json': policy,
 				'src/case.examples.js': "it('example', () => {});\n",
 			},
-		})
-	);
-	assert.equal(overlap.status, 1, overlap.stdout);
+		}),
+	});
+	assert.notEqual(overlap.issues.length, 0);
 	assert.match(
-		overlap.stderr,
+		overlap.issues.join('\n'),
 		/src\/case\.examples\.js \(JavaScript\): collected by several projects of one Vitest config \(vitest\.config\.ts \(project checks\), vitest\.config\.ts \(project node\)\)/
 	);
 });
 
 test('test discovery: with exclusive, list mode fails a file not test-named that separate --project runs both collect (#4551)', () => {
-	const result = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const result = checkTestDiscovery({
+		root: computedVitestRepo({
 			listing: {
 				files: [
 					{ file: 'src/a.test.ts', projectName: 'node' },
@@ -2536,11 +2544,11 @@ test('test discovery: with exclusive, list mode fails a file not test-named that
 					'      - run: vitest run --project checks',
 				].join('\n'),
 			},
-		})
-	);
-	assert.equal(result.status, 1, result.stdout);
+		}),
+	});
+	assert.notEqual(result.issues.length, 0);
 	assert.match(
-		result.stderr,
+		result.issues.join('\n'),
 		/src\/case\.examples\.js \(JavaScript\): collected by several projects of one Vitest config \(vitest\.config\.ts \(project checks\), vitest\.config\.ts \(project node\)\)/
 	);
 });
@@ -2550,161 +2558,149 @@ test('test discovery: with exclusive, list mode counts browser instances as one 
 		exclusive: true,
 		vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
 	});
+	const root = computedVitestRepo({
+		listing: {
+			files: [
+				{ file: 'src/a.test.ts', projectName: 'web (chromium)' },
+				{ file: 'src/a.test.ts', projectName: 'web (firefox)' },
+				{ file: 'src/b.test.ts', projectName: 'chromium' },
+				{ file: 'src/b.test.ts', projectName: 'webkit' },
+			],
+		},
+		extra: { 'scripts/policy/test-discovery.json': policy },
+	});
 	// One project run in several browsers is one runner, named or not.
-	const browsers = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			listing: {
-				files: [
-					{ file: 'src/a.test.ts', projectName: 'web (chromium)' },
-					{ file: 'src/a.test.ts', projectName: 'web (firefox)' },
-					{ file: 'src/b.test.ts', projectName: 'chromium' },
-					{ file: 'src/b.test.ts', projectName: 'webkit' },
-				],
-			},
-			extra: { 'scripts/policy/test-discovery.json': policy },
-		})
-	);
-	assert.equal(browsers.status, 0, browsers.stderr);
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
 	// A browser project and a plain one still overlap.
-	const mixed = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			listing: {
-				files: [
-					{ file: 'src/a.test.ts', projectName: 'web (chromium)' },
-					{ file: 'src/a.test.ts', projectName: 'node' },
-					{ file: 'src/b.test.ts', projectName: 'node' },
-				],
-			},
-			extra: { 'scripts/policy/test-discovery.json': policy },
+	writeFileSync(
+		join(root, 'vitest-listing.json'),
+		JSON.stringify({
+			files: [
+				{ file: 'src/a.test.ts', projectName: 'web (chromium)' },
+				{ file: 'src/a.test.ts', projectName: 'node' },
+				{ file: 'src/b.test.ts', projectName: 'node' },
+			],
 		})
 	);
-	assert.equal(mixed.status, 1, mixed.stdout);
+	const mixed = checkTestDiscovery({ root });
+	assert.notEqual(mixed.issues.length, 0);
 	assert.match(
-		mixed.stderr,
+		mixed.issues.join('\n'),
 		/src\/a\.test\.ts \(JavaScript\): claimed by multiple active test runners \(vitest\.config\.ts \(project node\), vitest\.config\.ts \(project web\)\)/
 	);
 });
 
 test('test discovery: list mode fails a test file the listing omits, which the lexical path wrongly claims', () => {
-	const extra = { 'src/never/run.test.ts': "it('lost', () => {});\n" };
+	const root = computedVitestRepo({
+		vitest: null,
+		extra: { 'src/never/run.test.ts': "it('lost', () => {});\n" },
+	});
 	// Control: read lexically, the computed config falls back to the default include and claims it.
-	const lexical = run('check-test-discovery.mjs', computedVitestRepo({ vitest: null, extra }));
-	assert.equal(lexical.status, 0, lexical.stderr);
-	const listed = run('check-test-discovery.mjs', computedVitestRepo({ extra }));
-	assert.equal(listed.status, 1, listed.stdout);
-	assert.match(
-		listed.stderr,
-		/src\/never\/run\.test\.ts \(JavaScript\): not claimed by any active/
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({ vitest: [{ config: 'vitest.config.ts', mode: 'list' }] })
 	);
-	assert.doesNotMatch(listed.stderr, /src\/a\.test\.ts/);
+	const listed = checkTestDiscovery({ root });
+	const listedOut = listed.issues.join('\n');
+	assert.notEqual(listed.issues.length, 0);
+	assert.match(listedOut, /src\/never\/run\.test\.ts \(JavaScript\): not claimed by any active/);
+	assert.doesNotMatch(listedOut, /src\/a\.test\.ts/);
 });
 
 test('test discovery: list mode fails a config whose vitest lists no tracked test file', () => {
-	const outside = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ listing: { files: ['dist/a.test.ts', '../elsewhere/b.test.ts'] } })
-	);
-	assert.equal(outside.status, 1, outside.stdout);
-	assert.match(
-		outside.stderr,
-		/vitest\.config\.ts: active test runner matched no tracked test file/
-	);
-	assert.match(outside.stderr, /src\/a\.test\.ts \(JavaScript\): not claimed/);
+	const outside = checkTestDiscovery({
+		root: computedVitestRepo({
+			listing: { files: ['dist/a.test.ts', '../elsewhere/b.test.ts'] },
+		}),
+	});
+	const out = outside.issues.join('\n');
+	assert.notEqual(outside.issues.length, 0);
+	assert.match(out, /vitest\.config\.ts: active test runner matched no tracked test file/);
+	assert.match(out, /src\/a\.test\.ts \(JavaScript\): not claimed/);
 });
 
 test('test discovery: list mode fails loudly, never lexically, when vitest is not installed or cannot list', () => {
-	const missing = run('check-test-discovery.mjs', computedVitestRepo({ install: false }));
-	assert.equal(missing.status, 1, missing.stdout);
+	const missing = checkTestDiscovery({ root: computedVitestRepo({ install: false }) });
+	assert.notEqual(missing.issues.length, 0);
 	assert.match(
-		missing.stderr,
+		missing.issues.join('\n'),
 		/vitest\.config\.ts: the register asks Vitest to list this config's files, but no vitest is installed[^\n]*Run `pnpm install`/
 	);
 
-	const crashed = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ listing: { exit: 1, stderr: 'Cannot find module ./vitest.projects.mjs' } })
-	);
-	assert.equal(crashed.status, 1, crashed.stdout);
+	const root = computedVitestRepo({
+		listing: { exit: 1, stderr: 'Cannot find module ./vitest.projects.mjs' },
+	});
+	const crashed = checkTestDiscovery({ root });
+	assert.notEqual(crashed.issues.length, 0);
 	assert.match(
-		crashed.stderr,
+		crashed.issues.join('\n'),
 		/vitest\.config\.ts: `vitest list` exited 1[^\n]*Cannot find module \.\/vitest\.projects\.mjs[^\n]*Run `node node_modules\/vitest\/vitest\.mjs list --filesOnly --config vitest\.config\.ts` from \. to see why/
 	);
 
-	const garbled = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ listing: { raw: 'not json' } })
-	);
-	assert.equal(garbled.status, 1, garbled.stdout);
+	writeFileSync(join(root, 'vitest-listing.json'), JSON.stringify({ raw: 'not json' }));
+	const garbled = checkTestDiscovery({ root });
+	assert.notEqual(garbled.issues.length, 0);
 	assert.match(
-		garbled.stderr,
+		garbled.issues.join('\n'),
 		/vitest\.config\.ts: `vitest list` printed no JSON file list[^\n]*to see why/
 	);
 });
 
 test('test discovery: a list-mode entry fails when malformed or when nothing starts its config', () => {
-	const malformed = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			vitest: [
-				{ config: 'vitest.config.ts', mode: 'list' },
-				{ config: './vitest.config.ts', mode: 'list' },
-				{ config: 'vitest.config.ts', mode: 'parse' },
-				{ mode: 'list' },
-			],
-		})
-	);
-	assert.equal(malformed.status, 1, malformed.stdout);
-	assert.match(
-		malformed.stderr,
-		/malformed vitest entry \{"config":"vitest\.config\.ts","mode":"parse"\}/
-	);
-	assert.match(malformed.stderr, /malformed vitest entry \{"mode":"list"\}/);
-	assert.match(malformed.stderr, /vitest entry \.\/vitest\.config\.ts is listed twice/);
+	const root = computedVitestRepo({
+		vitest: [
+			{ config: 'vitest.config.ts', mode: 'list' },
+			{ config: './vitest.config.ts', mode: 'list' },
+			{ config: 'vitest.config.ts', mode: 'parse' },
+			{ mode: 'list' },
+		],
+		extra: { 'tools/vitest.config.ts': 'export default {};\n' },
+	});
+	const malformed = checkTestDiscovery({ root });
+	const malOut = malformed.issues.join('\n');
+	assert.notEqual(malformed.issues.length, 0);
+	assert.match(malOut, /malformed vitest entry \{"config":"vitest\.config\.ts","mode":"parse"\}/);
+	assert.match(malOut, /malformed vitest entry \{"mode":"list"\}/);
+	assert.match(malOut, /vitest entry \.\/vitest\.config\.ts is listed twice/);
 
-	const stale = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({
 			vitest: [
 				{ config: 'vitest.config.ts', mode: 'list' },
 				{ config: 'packages/gone/vitest.config.ts', mode: 'list' },
 				{ config: 'tools/vitest.config.ts', mode: 'list' },
 			],
-			extra: { 'tools/vitest.config.ts': 'export default {};\n' },
 		})
 	);
-	assert.equal(stale.status, 1, stale.stdout);
+	const stale = checkTestDiscovery({ root });
+	const staleOut = stale.issues.join('\n');
+	assert.notEqual(stale.issues.length, 0);
+	assert.match(staleOut, /vitest entry packages\/gone\/vitest\.config\.ts is not listed by git/);
 	assert.match(
-		stale.stderr,
-		/vitest entry packages\/gone\/vitest\.config\.ts is not listed by git/
-	);
-	assert.match(
-		stale.stderr,
+		staleOut,
 		/vitest entry tools\/vitest\.config\.ts: no active Vitest runner uses this config/
 	);
 });
 
 test('test discovery: list mode passes runner file arguments to vitest as filters', () => {
-	const wired = (listing, install = true) =>
-		computedVitestRepo({
-			listing,
-			install,
-			extra: {
-				'.github/workflows/ci.yml': [
-					'on: pull_request',
-					'jobs:',
-					'  test:',
-					'    steps:',
-					'      - run: pnpm test',
-					'      - working-directory: src',
-					'        run: vitest run --config ../vitest.config.ts b.test.ts',
-				].join('\n'),
-			},
-		});
-	const root = wired({ files: ['src/a.test.ts', 'src/b.test.ts'] });
-	const passed = run('check-test-discovery.mjs', root);
-	assert.equal(passed.status, 0, passed.stderr);
+	const workflow = {
+		'.github/workflows/ci.yml': [
+			'on: pull_request',
+			'jobs:',
+			'  test:',
+			'    steps:',
+			'      - run: pnpm test',
+			'      - working-directory: src',
+			'        run: vitest run --config ../vitest.config.ts b.test.ts',
+		].join('\n'),
+	};
+	const root = computedVitestRepo({
+		listing: { files: ['src/a.test.ts', 'src/b.test.ts'] },
+		extra: workflow,
+	});
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
 	const calls = readFileSync(join(root, 'vitest-calls.log'), 'utf8')
 		.trim()
 		.split('\n')
@@ -2714,16 +2710,22 @@ test('test discovery: list mode passes runner file arguments to vitest as filter
 	assert.equal(filtered.args.at(-1), 'b.test.ts');
 
 	// The config excludes the named file, so Vitest lists nothing for that runner.
-	const excluded = run('check-test-discovery.mjs', wired({ files: [] }));
-	assert.equal(excluded.status, 1, excluded.stdout);
+	writeFileSync(join(root, 'vitest-listing.json'), JSON.stringify({ files: [] }));
+	const excluded = checkTestDiscovery({ root });
+	assert.notEqual(excluded.issues.length, 0);
 	assert.match(
-		excluded.stderr,
+		excluded.issues.join('\n'),
 		/vitest\.config\.ts \[src\/b\.test\.ts\]: active test runner matched no tracked test file/
 	);
 
-	const missing = run('check-test-discovery.mjs', wired({ files: [] }, false));
-	assert.equal(missing.status, 1, missing.stdout);
-	assert.match(missing.stderr, /no vitest is installed under node_modules from src up to/);
+	const missing = checkTestDiscovery({
+		root: computedVitestRepo({ listing: { files: [] }, install: false, extra: workflow }),
+	});
+	assert.notEqual(missing.issues.length, 0);
+	assert.match(
+		missing.issues.join('\n'),
+		/no vitest is installed under node_modules from src up to/
+	);
 });
 
 test('test discovery: list mode passes a --project subset on, and a scoped run lists only runners near its paths', () => {
@@ -2739,10 +2741,10 @@ test('test discovery: list mode passes a --project subset on, and a scoped run l
 			].join('\n'),
 		},
 	});
-	const result = run('check-test-discovery.mjs', withProject);
-	assert.equal(result.status, 1, result.stdout);
+	const result = checkTestDiscovery({ root: withProject });
+	assert.notEqual(result.issues.length, 0);
 	assert.match(
-		result.stderr,
+		result.issues.join('\n'),
 		/vitest\.config\.ts \[--project=unit\]: active test runner matched no tracked test file/
 	);
 	const calls = readFileSync(join(withProject, 'vitest-calls.log'), 'utf8')
@@ -2768,12 +2770,14 @@ test('test discovery: list mode passes a --project subset on, and a scoped run l
 		'py/tests/test_ok.py': 'def test_ok():\n    assert True\n',
 	};
 	// Unscoped, the missing install fails; scoped to py/, the root config is still listed...
-	const unscoped = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ install: false, extra: python })
-	);
-	assert.equal(unscoped.status, 1, unscoped.stdout);
-	assert.match(unscoped.stderr, /no vitest is installed/);
+	const rootWithPy = computedVitestRepo({ install: false, extra: python });
+	const unscoped = checkTestDiscovery({ root: rootWithPy });
+	assert.notEqual(unscoped.issues.length, 0);
+	assert.match(unscoped.issues.join('\n'), /no vitest is installed/);
+	const scopedRoot = checkTestDiscovery({ root: rootWithPy, paths: ['py'] });
+	assert.notEqual(scopedRoot.issues.length, 0);
+	assert.match(scopedRoot.issues.join('\n'), /vitest\.config\.ts: the register asks Vitest/);
+	// ...but a runner started in web/ is neither above nor below py/, so it is not listed.
 	const nested = {
 		...python,
 		'.github/workflows/ci.yml': [
@@ -2789,49 +2793,25 @@ test('test discovery: list mode passes a --project subset on, and a scoped run l
 		'web/vitest.config.ts': 'export default defineConfig({ test: { projects: projects() } });\n',
 		'web/src/w.test.ts': "it('w', () => {});\n",
 	};
-	const scopedRoot = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({ install: false, extra: python }),
-		'py'
-	);
-	assert.equal(scopedRoot.status, 1, scopedRoot.stdout);
-	assert.match(scopedRoot.stderr, /vitest\.config\.ts: the register asks Vitest/);
-	// ...but a runner started in web/ is neither above nor below py/, so it is not listed.
-	const scoped = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			install: false,
-			vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
-			extra: nested,
-		}),
-		'py'
-	);
+	const nestedRoot = computedVitestRepo({
+		install: false,
+		vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
+		extra: nested,
+	});
+	const scoped = run('check-test-discovery.mjs', nestedRoot, 'py');
 	assert.equal(scoped.status, 0, scoped.stderr);
-	const unscopedNested = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			install: false,
-			vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
-			extra: nested,
-		})
+	const unscopedNested = checkTestDiscovery({ root: nestedRoot });
+	assert.notEqual(unscopedNested.issues.length, 0);
+	assert.match(
+		unscopedNested.issues.join('\n'),
+		/web\/vitest\.config\.ts: the register asks Vitest/
 	);
-	assert.equal(unscopedNested.status, 1, unscopedNested.stdout);
-	assert.match(unscopedNested.stderr, /web\/vitest\.config\.ts: the register asks Vitest/);
 	// A scope path below the runner's directory still lists it, as does one above it.
-	const below = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
-			install: false,
-			vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
-			extra: nested,
-		}),
-		'web/src'
-	);
-	assert.equal(below.status, 1, below.stdout);
-	assert.match(below.stderr, /web\/vitest\.config\.ts: the register asks Vitest/);
-	const above = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const below = checkTestDiscovery({ root: nestedRoot, paths: ['web/src'] });
+	assert.notEqual(below.issues.length, 0);
+	assert.match(below.issues.join('\n'), /web\/vitest\.config\.ts: the register asks Vitest/);
+	const above = checkTestDiscovery({
+		root: computedVitestRepo({
 			install: false,
 			vitest: [{ config: 'apps/web/vitest.config.ts', mode: 'list' }],
 			extra: {
@@ -2848,10 +2828,10 @@ test('test discovery: list mode passes a --project subset on, and a scoped run l
 				'apps/web/src/w.test.ts': nested['web/src/w.test.ts'],
 			},
 		}),
-		'apps'
-	);
-	assert.equal(above.status, 1, above.stdout);
-	assert.match(above.stderr, /apps\/web\/vitest\.config\.ts: the register asks Vitest/);
+		paths: ['apps'],
+	});
+	assert.notEqual(above.issues.length, 0);
+	assert.match(above.issues.join('\n'), /apps\/web\/vitest\.config\.ts: the register asks Vitest/);
 });
 
 test('test discovery: without CI, a list-mode config read lexically as no runner is still one', () => {
@@ -2866,9 +2846,11 @@ test('test discovery: without CI, a list-mode config read lexically as no runner
 		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
 		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
 	});
-	const listed = run('check-test-discovery.mjs', storybook);
-	assert.equal(listed.status, 0, listed.stderr);
-	assert.match(listed.stdout, /1 test files \(1 claimed by 1 active/);
+	const listed = checkTestDiscovery({ root: storybook });
+	assert.deepEqual(listed.issues, []);
+	assert.equal(listed.files, 1);
+	assert.equal(listed.claimed, 1);
+	assert.equal(listed.runners, 1);
 
 	const root = fixture({
 		'.gitignore': 'node_modules/\nvitest-calls.log\n',
@@ -2882,9 +2864,11 @@ test('test discovery: without CI, a list-mode config read lexically as no runner
 		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
 		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
 	});
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /1 test files \(1 claimed by 1 active/);
+	const result = checkTestDiscovery({ root });
+	assert.deepEqual(result.issues, []);
+	assert.equal(result.files, 1);
+	assert.equal(result.claimed, 1);
+	assert.equal(result.runners, 1);
 });
 
 test('test discovery: Vitest driver scripts activate list-mode configs and reconcile both ways (#2928)', () => {
@@ -2934,9 +2918,11 @@ test('test discovery: Vitest driver scripts activate list-mode configs and recon
 		});
 
 	const passedRoot = makeRepo();
-	const passed = run('check-test-discovery.mjs', passedRoot);
-	assert.equal(passed.status, 0, passed.stderr);
-	assert.match(passed.stdout, /Test discovery check passed: 3 test files \(3 claimed by 2 active/);
+	const passed = checkTestDiscovery({ root: passedRoot });
+	assert.deepEqual(passed.issues, []);
+	assert.equal(passed.files, 3);
+	assert.equal(passed.claimed, 3);
+	assert.equal(passed.runners, 2);
 	const calls = readFileSync(join(passedRoot, 'vitest-calls.log'), 'utf8')
 		.trim()
 		.split('\n')
@@ -2944,35 +2930,37 @@ test('test discovery: Vitest driver scripts activate list-mode configs and recon
 	assert.equal(calls.length, 2);
 
 	// Planted unclaimed file fails.
-	const unclaimed = run(
-		'check-test-discovery.mjs',
-		makeRepo({ extra: { 'src/orphan.test.ts': "it('o', () => {});\n" } })
+	const unclaimed = checkTestDiscovery({
+		root: makeRepo({ extra: { 'src/orphan.test.ts': "it('o', () => {});\n" } }),
+	});
+	assert.notEqual(unclaimed.issues.length, 0);
+	assert.match(
+		unclaimed.issues.join('\n'),
+		/src\/orphan\.test\.ts \(JavaScript\): not claimed by any active/
 	);
-	assert.equal(unclaimed.status, 1, unclaimed.stdout);
-	assert.match(unclaimed.stderr, /src\/orphan\.test\.ts \(JavaScript\): not claimed by any active/);
 
 	// Dead runner (evals config lists no tracked test file) fails.
-	const dead = run(
-		'check-test-discovery.mjs',
-		makeRepo({
+	writeFileSync(
+		join(passedRoot, 'vitest-listing.json'),
+		JSON.stringify({
 			byConfig: {
 				'vitest.config.ts': ['src/a.test.ts', 'src/b.test.ts'],
 				'vitest.evals.config.ts': [],
 			},
 		})
 	);
-	assert.equal(dead.status, 1, dead.stdout);
+	const dead = checkTestDiscovery({ root: passedRoot });
+	assert.notEqual(dead.issues.length, 0);
 	assert.match(
-		dead.stderr,
+		dead.issues.join('\n'),
 		/vitest\.evals\.config\.ts: active test runner matched no tracked test file/
 	);
 });
 
 test('test discovery: Vitest driver entries self-invalidate, forward cwd/projects, support lexical configs and reject malformed entries (#2928)', () => {
 	// Unwired script fails both as uninvoked driver and unused list-mode config.
-	const unwired = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const unwired = checkTestDiscovery({
+		root: computedVitestRepo({
 			vitest: [
 				{ config: 'vitest.config.ts', mode: 'list' },
 				{ config: 'vitest.evals.config.ts', mode: 'list' },
@@ -2988,22 +2976,22 @@ test('test discovery: Vitest driver entries self-invalidate, forward cwd/project
 				'scripts/run-evals.mjs': 'process.exit(0);\n',
 				'vitest.evals.config.ts': 'export default {};\n',
 			},
-		})
-	);
-	assert.equal(unwired.status, 1, unwired.stdout);
+		}),
+	});
+	const unwiredOut = unwired.issues.join('\n');
+	assert.notEqual(unwired.issues.length, 0);
 	assert.match(
-		unwired.stderr,
+		unwiredOut,
 		/runner script scripts\/run-evals\.mjs is not invoked by any workflow or hook/
 	);
 	assert.match(
-		unwired.stderr,
+		unwiredOut,
 		/vitest entry vitest\.evals\.config\.ts: no active Vitest runner uses this config/
 	);
 
 	// Missing script, missing config, bad cwd, projects without list mode, and malformed/duplicate entries.
-	const bad = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const bad = checkTestDiscovery({
+		root: computedVitestRepo({
 			extra: {
 				'scripts/policy/test-discovery.json': JSON.stringify({
 					vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
@@ -3035,27 +3023,28 @@ test('test discovery: Vitest driver entries self-invalidate, forward cwd/project
 				'scripts/driver.mjs': 'process.exit(0);\n',
 				'vitest.lexical.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
 			},
-		})
-	);
-	assert.equal(bad.status, 1, bad.stdout);
-	assert.match(bad.stderr, /runner script scripts\/missing\.mjs is not listed by git/);
+		}),
+	});
+	const badOut = bad.issues.join('\n');
+	assert.notEqual(bad.issues.length, 0);
+	assert.match(badOut, /runner script scripts\/missing\.mjs is not listed by git/);
 	assert.match(
-		bad.stderr,
+		badOut,
 		/runner script scripts\/driver\.mjs references Vitest config vitest\.missing\.config\.ts, which is not listed by git/
 	);
 	assert.match(
-		bad.stderr,
+		badOut,
 		/runner script scripts\/driver\.mjs has cwd "apps\/gone", where git lists no file/
 	);
 	assert.match(
-		bad.stderr,
+		badOut,
 		/runner script scripts\/driver\.mjs specifies "projects" for vitest\.lexical\.config\.ts, which requires/
 	);
-	assert.match(bad.stderr, /malformed runner entry [^\n]*"include":\["src\/\*\*"\]/);
-	assert.match(bad.stderr, /malformed runner entry [^\n]*"projects":\[\]/);
-	assert.match(bad.stderr, /malformed runner entry [^\n]*"cwd":"\.\.\/escape"/);
+	assert.match(badOut, /malformed runner entry [^\n]*"include":\["src\/\*\*"\]/);
+	assert.match(badOut, /malformed runner entry [^\n]*"projects":\[\]/);
+	assert.match(badOut, /malformed runner entry [^\n]*"cwd":"\.\.\/escape"/);
 	assert.match(
-		bad.stderr,
+		badOut,
 		/runner entry for \.\/scripts\/driver\.mjs -> vitest\.config\.ts is listed twice/
 	);
 
@@ -3087,8 +3076,7 @@ test('test discovery: Vitest driver entries self-invalidate, forward cwd/project
 		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
 		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
 	});
-	const withOpts = run('check-test-discovery.mjs', withOptsRoot);
-	assert.equal(withOpts.status, 0, withOpts.stderr);
+	assert.deepEqual(checkTestDiscovery({ root: withOptsRoot }).issues, []);
 	const optCalls = readFileSync(join(withOptsRoot, 'apps/web/vitest-calls.log'), 'utf8')
 		.trim()
 		.split('\n')
@@ -3098,9 +3086,8 @@ test('test discovery: Vitest driver entries self-invalidate, forward cwd/project
 	assert.ok(optCalls[0].args.includes('--project=unit'), JSON.stringify(optCalls[0].args));
 
 	// Lexical Vitest config driven by a script works without node_modules.
-	const lexicalDriver = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const lexicalDriver = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [{ script: 'scripts/run-unit.mjs', vitest: 'vitest.config.ts' }],
 			}),
@@ -3114,145 +3101,136 @@ test('test discovery: Vitest driver entries self-invalidate, forward cwd/project
 			'scripts/run-unit.mjs': 'process.exit(0);\n',
 			'vitest.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
 			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(lexicalDriver.status, 0, lexicalDriver.stderr);
-	assert.match(lexicalDriver.stdout, /1 test files \(1 claimed by 1 active/);
+		}),
+	});
+	assert.deepEqual(lexicalDriver.issues, []);
+	assert.equal(lexicalDriver.files, 1);
+	assert.equal(lexicalDriver.claimed, 1);
+	assert.equal(lexicalDriver.runners, 1);
 });
 
 test('test discovery: exclusive mode enforces one logical runner per file while allowing repeated invocations (#2928)', () => {
-	const makeExclusiveRepo = ({
-		exclusive = true,
-		byConfig = {
-			'vitest.config.ts': ['src/a.test.ts'],
-			'vitest.evals.config.ts': ['evals/e.test.ts'],
-		},
-		extra = {},
-	} = {}) =>
-		fixture({
-			'.gitignore': 'node_modules/\nvitest-calls.log\n',
-			'scripts/policy/test-discovery.json': JSON.stringify({
-				...(exclusive === undefined ? {} : { exclusive }),
-				vitest: [
-					{ config: 'vitest.config.ts', mode: 'list' },
-					{ config: 'vitest.evals.config.ts', mode: 'list' },
-				],
-				runners: [
-					{ script: 'scripts/run-test-shard.mjs', vitest: 'vitest.config.ts' },
-					{ script: 'scripts/run-coverage-shards.mjs', vitest: 'vitest.config.ts' },
-					{ script: 'scripts/run-evals.mjs', vitest: 'vitest.evals.config.ts' },
-				],
-				unrun: [],
-			}),
-			'.github/workflows/ci.yml': [
-				'on: pull_request',
-				'jobs:',
-				'  test:',
-				'    steps:',
-				'      - run: node scripts/run-test-shard.mjs',
-				'      - run: node scripts/run-coverage-shards.mjs',
-				'      - run: node scripts/run-evals.mjs',
-				'      - run: node --test scripts/s.test.mjs',
-			].join('\n'),
-			'lefthook.yml': [
-				'pre-push:',
-				'  commands:',
-				'    scripts:',
-				'      run: node --test scripts/*.test.mjs',
-			].join('\n'),
-			'scripts/run-test-shard.mjs': 'process.exit(0);\n',
-			'scripts/run-coverage-shards.mjs': 'process.exit(0);\n',
-			'scripts/run-evals.mjs': 'process.exit(0);\n',
-			'vitest.config.ts': 'export default {};\n',
-			'vitest.evals.config.ts': 'export default {};\n',
-			'src/a.test.ts': "it('a', () => {});\n",
-			'evals/e.test.ts': "it('e', () => {});\n",
-			'scripts/s.test.mjs': "test('s', () => {});\n",
-			'vitest-listing.json': JSON.stringify({ byConfig }),
-			'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
-			'node_modules/vitest/vitest.mjs': FAKE_VITEST,
-			...extra,
+	const exclusivePolicy = (exclusive = true) =>
+		JSON.stringify({
+			...(exclusive === undefined ? {} : { exclusive }),
+			vitest: [
+				{ config: 'vitest.config.ts', mode: 'list' },
+				{ config: 'vitest.evals.config.ts', mode: 'list' },
+			],
+			runners: [
+				{ script: 'scripts/run-test-shard.mjs', vitest: 'vitest.config.ts' },
+				{ script: 'scripts/run-coverage-shards.mjs', vitest: 'vitest.config.ts' },
+				{ script: 'scripts/run-evals.mjs', vitest: 'vitest.evals.config.ts' },
+			],
+			unrun: [],
 		});
-
-	// Repeated invocations of vitest.config.ts (two drivers) and node --test (CI + lefthook) pass.
-	const clean = run('check-test-discovery.mjs', makeExclusiveRepo());
-	assert.equal(clean.status, 0, clean.stderr);
-
-	// Overlap between vitest.config.ts and node --test fails under exclusive: true.
-	const overlapNode = run(
-		'check-test-discovery.mjs',
-		makeExclusiveRepo({
+	const root = fixture({
+		'.gitignore': 'node_modules/\nvitest-calls.log\n',
+		'scripts/policy/test-discovery.json': exclusivePolicy(true),
+		'.github/workflows/ci.yml': [
+			'on: pull_request',
+			'jobs:',
+			'  test:',
+			'    steps:',
+			'      - run: node scripts/run-test-shard.mjs',
+			'      - run: node scripts/run-coverage-shards.mjs',
+			'      - run: node scripts/run-evals.mjs',
+			'      - run: node --test scripts/s.test.mjs',
+		].join('\n'),
+		'lefthook.yml': [
+			'pre-push:',
+			'  commands:',
+			'    scripts:',
+			'      run: node --test scripts/*.test.mjs',
+		].join('\n'),
+		'scripts/run-test-shard.mjs': 'process.exit(0);\n',
+		'scripts/run-coverage-shards.mjs': 'process.exit(0);\n',
+		'scripts/run-evals.mjs': 'process.exit(0);\n',
+		'vitest.config.ts': 'export default {};\n',
+		'vitest.evals.config.ts': 'export default {};\n',
+		'src/a.test.ts': "it('a', () => {});\n",
+		'evals/e.test.ts': "it('e', () => {});\n",
+		'scripts/s.test.mjs': "test('s', () => {});\n",
+		'vitest-listing.json': JSON.stringify({
 			byConfig: {
-				'vitest.config.ts': ['src/a.test.ts', 'scripts/s.test.mjs'],
+				'vitest.config.ts': ['src/a.test.ts'],
 				'vitest.evals.config.ts': ['evals/e.test.ts'],
 			},
-		})
-	);
-	assert.equal(overlapNode.status, 1, overlapNode.stdout);
+		}),
+		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+	});
+	const setListing = (byConfig) =>
+		writeFileSync(join(root, 'vitest-listing.json'), JSON.stringify({ byConfig }));
+	const setPolicy = (exclusive) =>
+		writeFileSync(join(root, 'scripts/policy/test-discovery.json'), exclusivePolicy(exclusive));
+
+	// Repeated invocations of vitest.config.ts (two drivers) and node --test (CI + lefthook) pass.
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
+
+	// Overlap between vitest.config.ts and node --test fails under exclusive: true.
+	setListing({
+		'vitest.config.ts': ['src/a.test.ts', 'scripts/s.test.mjs'],
+		'vitest.evals.config.ts': ['evals/e.test.ts'],
+	});
+	const overlapNode = checkTestDiscovery({ root });
+	const overlapNodeOut = overlapNode.issues.join('\n');
+	assert.notEqual(overlapNode.issues.length, 0);
 	assert.match(
-		overlapNode.stderr,
+		overlapNodeOut,
 		/scripts\/s\.test\.mjs \(JavaScript\): claimed by multiple active test runners \(node --test, vitest\.config\.ts\)/
 	);
 
 	// Control: without exclusive (or exclusive: false), the exact same overlap passes.
-	const nonExclusive = run(
-		'check-test-discovery.mjs',
-		makeExclusiveRepo({
-			exclusive: false,
-			byConfig: {
-				'vitest.config.ts': ['src/a.test.ts', 'scripts/s.test.mjs'],
-				'vitest.evals.config.ts': ['evals/e.test.ts'],
-			},
-		})
-	);
-	assert.equal(nonExclusive.status, 0, nonExclusive.stderr);
+	setPolicy(false);
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
 
 	// Overlap between two Vitest configs fails under exclusive: true.
-	const overlapVitest = run(
-		'check-test-discovery.mjs',
-		makeExclusiveRepo({
-			byConfig: {
-				'vitest.config.ts': ['src/a.test.ts', 'evals/e.test.ts'],
-				'vitest.evals.config.ts': ['evals/e.test.ts'],
-			},
-		})
-	);
-	assert.equal(overlapVitest.status, 1, overlapVitest.stdout);
+	setPolicy(true);
+	setListing({
+		'vitest.config.ts': ['src/a.test.ts', 'evals/e.test.ts'],
+		'vitest.evals.config.ts': ['evals/e.test.ts'],
+	});
+	const overlapVitest = checkTestDiscovery({ root });
+	assert.notEqual(overlapVitest.issues.length, 0);
 	assert.match(
-		overlapVitest.stderr,
+		overlapVitest.issues.join('\n'),
 		/evals\/e\.test\.ts \(JavaScript\): claimed by multiple active test runners \(vitest\.config\.ts, vitest\.evals\.config\.ts\)/
 	);
 
 	// Untracked test file claimed by two runners fails before `git add`.
-	const untrackedRoot = makeExclusiveRepo({
-		byConfig: {
-			'vitest.config.ts': ['src/a.test.ts', 'scripts/new.test.mjs'],
-			'vitest.evals.config.ts': ['evals/e.test.ts'],
-		},
+	setListing({
+		'vitest.config.ts': ['src/a.test.ts', 'scripts/new.test.mjs'],
+		'vitest.evals.config.ts': ['evals/e.test.ts'],
 	});
-	writeFileSync(join(untrackedRoot, 'scripts/new.test.mjs'), "test('new', () => {});\n");
-	const untrackedOverlap = run('check-test-discovery.mjs', untrackedRoot);
-	assert.equal(untrackedOverlap.status, 1, untrackedOverlap.stdout);
+	writeFileSync(join(root, 'scripts/new.test.mjs'), "test('new', () => {});\n");
+	const untrackedOverlap = checkTestDiscovery({ root });
+	assert.notEqual(untrackedOverlap.issues.length, 0);
 	assert.match(
-		untrackedOverlap.stderr,
+		untrackedOverlap.issues.join('\n'),
 		/scripts\/new\.test\.mjs \(JavaScript\): claimed by multiple active test runners \(node --test, vitest\.config\.ts\)/
 	);
+	rmSync(join(root, 'scripts/new.test.mjs'));
 
 	// Non-boolean `exclusive` fails as malformed.
-	const badFlag = run('check-test-discovery.mjs', makeExclusiveRepo({ exclusive: 'yes' }));
-	assert.equal(badFlag.status, 1, badFlag.stdout);
-	assert.match(badFlag.stderr, /"exclusive" must be a boolean/);
+	setPolicy('yes');
+	setListing({
+		'vitest.config.ts': ['src/a.test.ts'],
+		'vitest.evals.config.ts': ['evals/e.test.ts'],
+	});
+	const badFlag = checkTestDiscovery({ root });
+	assert.notEqual(badFlag.issues.length, 0);
+	assert.match(badFlag.issues.join('\n'), /"exclusive" must be a boolean/);
 	assert.match(
-		overlapNode.stderr,
+		overlapNodeOut,
 		/change one runner \(its include\/exclude, targets or paths\) so each test file has one runner/
 	);
 });
 
 test('test discovery: declared custom runner scripts still claim real node --test launches while ignoring comments (#2928)', () => {
 	// Glob-declared `.mjs` driver that also launches `node --test scripts/x.test.mjs` keeps both claims.
-	const dualGlob = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const dualGlob = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				exclusive: true,
 				runners: [{ script: 'scripts/run-all.mjs', include: ['src/*.test.ts'] }],
@@ -3268,17 +3246,18 @@ test('test discovery: declared custom runner scripts still claim real node --tes
 				"import { spawnSync } from 'node:child_process';\nspawnSync('node', ['--test', 'scripts/x.test.mjs']);\n",
 			'src/a.test.ts': "it('a', () => {});\n",
 			'scripts/x.test.mjs': "test('x', () => {});\n",
-		})
-	);
-	assert.equal(dualGlob.status, 0, dualGlob.stderr);
-	assert.match(dualGlob.stdout, /2 test files \(2 claimed by 2 active/);
+		}),
+	});
+	assert.deepEqual(dualGlob.issues, []);
+	assert.equal(dualGlob.files, 2);
+	assert.equal(dualGlob.claimed, 2);
+	assert.equal(dualGlob.runners, 2);
 });
 
 test('test discovery: register validation rejects absolute and escaping paths and non-object/non-array roots (#2928)', () => {
 	// Absolute paths (`/`, `/tmp`, `C:\foo`) and `a/../../x` fail in loadRegister for both vitest and runners.
-	const badPaths = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const badPaths = checkTestDiscovery({
+		root: computedVitestRepo({
 			extra: {
 				'scripts/policy/test-discovery.json': JSON.stringify({
 					vitest: [
@@ -3304,44 +3283,41 @@ test('test discovery: register validation rejects absolute and escaping paths an
 				].join('\n'),
 				'scripts/driver.mjs': 'process.exit(0);\n',
 			},
-		})
-	);
-	assert.equal(badPaths.status, 1, badPaths.stdout);
-	assert.match(badPaths.stderr, /malformed vitest entry [^\n]*a\/\.\.\/\.\.\/outside\.config\.ts/);
-	assert.match(badPaths.stderr, /malformed vitest entry [^\n]*\/etc\/vitest\.config\.ts/);
-	assert.match(badPaths.stderr, /malformed runner entry [^\n]*"cwd":"\/"/);
-	assert.match(badPaths.stderr, /malformed runner entry [^\n]*"cwd":"\/tmp"/);
+		}),
+	});
+	const badPathsOut = badPaths.issues.join('\n');
+	assert.notEqual(badPaths.issues.length, 0);
+	assert.match(badPathsOut, /malformed vitest entry [^\n]*a\/\.\.\/\.\.\/outside\.config\.ts/);
+	assert.match(badPathsOut, /malformed vitest entry [^\n]*\/etc\/vitest\.config\.ts/);
+	assert.match(badPathsOut, /malformed runner entry [^\n]*"cwd":"\/"/);
+	assert.match(badPathsOut, /malformed runner entry [^\n]*"cwd":"\/tmp"/);
 	// portability-ok: fixture assertion matching rejected Windows drive path in error output
-	assert.match(badPaths.stderr, /malformed runner entry [^\n]*"cwd":"C:\\\\outside"/);
+	assert.match(badPathsOut, /malformed runner entry [^\n]*"cwd":"C:\\\\outside"/);
 
 	// Non-object root and non-array runners/unrun fail cleanly instead of throwing.
-	const arrayRoot = run(
-		'check-test-discovery.mjs',
-		fixture({
-			'scripts/policy/test-discovery.json': '[]\n',
-			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(arrayRoot.status, 1, arrayRoot.stdout);
-	assert.match(arrayRoot.stderr, /must be a JSON object/);
+	const root = fixture({
+		'scripts/policy/test-discovery.json': '[]\n',
+		'vitest.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
+		'src/a.test.ts': "it('a', () => {});\n",
+	});
+	const arrayRoot = checkTestDiscovery({ root });
+	assert.notEqual(arrayRoot.issues.length, 0);
+	assert.match(arrayRoot.issues.join('\n'), /must be a JSON object/);
 
-	const badArrays = run(
-		'check-test-discovery.mjs',
-		fixture({
-			'scripts/policy/test-discovery.json': JSON.stringify({ runners: {}, unrun: 'none' }),
-			'vitest.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
-			'src/a.test.ts': "it('a', () => {});\n",
-		})
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		JSON.stringify({ runners: {}, unrun: 'none' })
 	);
-	assert.equal(badArrays.status, 1, badArrays.stdout);
-	assert.match(badArrays.stderr, /"runners" must be an array of runner entries/);
-	assert.match(badArrays.stderr, /"unrun" must be an array of exemption entries/);
+	const badArrays = checkTestDiscovery({ root });
+	const badArraysOut = badArrays.issues.join('\n');
+	assert.notEqual(badArrays.issues.length, 0);
+	assert.match(badArraysOut, /"runners" must be an array of runner entries/);
+	assert.match(badArraysOut, /"unrun" must be an array of exemption entries/);
 });
 
 test('test discovery: Vitest driver rejects a tracked file path as cwd and supports lexical cwd and no-CI repos (#2928)', () => {
-	const fileCwd = run(
-		'check-test-discovery.mjs',
-		computedVitestRepo({
+	const fileCwd = checkTestDiscovery({
+		root: computedVitestRepo({
 			extra: {
 				'scripts/policy/test-discovery.json': JSON.stringify({
 					vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
@@ -3360,18 +3336,17 @@ test('test discovery: Vitest driver rejects a tracked file path as cwd and suppo
 				].join('\n'),
 				'scripts/driver.mjs': 'process.exit(0);\n',
 			},
-		})
-	);
-	assert.equal(fileCwd.status, 1, fileCwd.stdout);
+		}),
+	});
+	assert.notEqual(fileCwd.issues.length, 0);
 	assert.match(
-		fileCwd.stderr,
+		fileCwd.issues.join('\n'),
 		/runner script scripts\/driver\.mjs has cwd "package\.json", where git lists no file/
 	);
 
 	// Lexical Vitest driver with explicit cwd outside config dir (exercises relative configRel).
-	const lexicalWithCwd = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const lexicalWithCwd = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [
 					{
@@ -3391,15 +3366,16 @@ test('test discovery: Vitest driver rejects a tracked file path as cwd and suppo
 			'scripts/run-web.mjs': 'process.exit(0);\n',
 			'apps/web/vitest.config.ts': "export default { test: { include: ['*.test.ts'] } };\n",
 			'apps/other/o.test.ts': "it('o', () => {});\n",
-		})
-	);
-	assert.equal(lexicalWithCwd.status, 0, lexicalWithCwd.stderr);
-	assert.match(lexicalWithCwd.stdout, /1 test files \(1 claimed by 1 active/);
+		}),
+	});
+	assert.deepEqual(lexicalWithCwd.issues, []);
+	assert.equal(lexicalWithCwd.files, 1);
+	assert.equal(lexicalWithCwd.claimed, 1);
+	assert.equal(lexicalWithCwd.runners, 1);
 
 	// Driver in a repository with no workflows or hooks (hasCI === false) activates a non-standard config path.
-	const noCiDriver = run(
-		'check-test-discovery.mjs',
-		fixture({
+	const noCiDriver = checkTestDiscovery({
+		root: fixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [
 					{
@@ -3412,10 +3388,12 @@ test('test discovery: Vitest driver rejects a tracked file path as cwd and suppo
 			'scripts/run-custom.mjs': 'process.exit(0);\n',
 			'configs/custom.vitest.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
 			'src/a.test.ts': "it('a', () => {});\n",
-		})
-	);
-	assert.equal(noCiDriver.status, 0, noCiDriver.stderr);
-	assert.match(noCiDriver.stdout, /1 test files \(1 claimed by 1 active/);
+		}),
+	});
+	assert.deepEqual(noCiDriver.issues, []);
+	assert.equal(noCiDriver.files, 1);
+	assert.equal(noCiDriver.claimed, 1);
+	assert.equal(noCiDriver.runners, 1);
 });
 
 test('test discovery: a listed runner claims what its command prints, never what the policy asserts (#4216)', () => {
@@ -3424,76 +3402,70 @@ test('test discovery: a listed runner claims what its command prints, never what
 	// The driver prints the files it runs; the policy names only the command that asks it.
 	const driver = (files) =>
 		`if (process.argv.includes('--list')) console.log(${JSON.stringify(files.join('\n'))});\n`;
-	const listed = (files, extra = {}, untracked = {}) =>
-		run(
-			'check-test-discovery.mjs',
-			fixture(
-				{
-					'scripts/policy/test-discovery.json': discoveryPolicy({
-						runners: [
-							{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs', '--list'] },
-						],
-						...extra,
-					}),
-					'.github/workflows/ci.yml': ci,
-					'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
-					'src/a.test.ts': "it('a', () => {});\n",
-					'scripts/selftest.mjs': driver(files),
-					'scripts/one.test.mjs': "test('one', () => {});\n",
-					'scripts/two.test.mjs': "test('two', () => {});\n",
-				},
-				untracked
-			)
-		);
-	const both = listed(['scripts/one.test.mjs', 'scripts/two.test.mjs']);
-	assert.equal(both.status, 0, both.stderr);
-	assert.match(both.stdout, /3 claimed by 2 active runners/);
+	const root = fixture({
+		'scripts/policy/test-discovery.json': discoveryPolicy({
+			runners: [
+				{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs', '--list'] },
+			],
+		}),
+		'.github/workflows/ci.yml': ci,
+		'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+		'src/a.test.ts': "it('a', () => {});\n",
+		'scripts/selftest.mjs': driver(['scripts/one.test.mjs', 'scripts/two.test.mjs']),
+		'scripts/one.test.mjs': "test('one', () => {});\n",
+		'scripts/two.test.mjs': "test('two', () => {});\n",
+	});
+	const both = checkTestDiscovery({ root });
+	assert.deepEqual(both.issues, []);
+	assert.equal(both.claimed, 3);
+	assert.equal(both.runners, 2);
 
 	// A file dropped from the driver's own list is no longer counted as run.
-	const dropped = listed(['scripts/one.test.mjs']);
-	assert.equal(dropped.status, 1);
+	writeFileSync(join(root, 'scripts/selftest.mjs'), driver(['scripts/one.test.mjs']));
+	const dropped = checkTestDiscovery({ root });
+	assert.notEqual(dropped.issues.length, 0);
 	assert.match(
-		dropped.stderr,
+		dropped.issues.join('\n'),
 		/scripts\/two\.test\.mjs \(JavaScript\): not claimed by any active test runner/
 	);
 
 	// A list naming a file that does not exist fails, and so does a command that fails or prints nothing.
-	const missing = listed(['scripts/one.test.mjs', 'scripts/two.test.mjs', 'scripts/gone.test.mjs']);
-	assert.equal(missing.status, 1);
+	writeFileSync(
+		join(root, 'scripts/selftest.mjs'),
+		driver(['scripts/one.test.mjs', 'scripts/two.test.mjs', 'scripts/gone.test.mjs'])
+	);
+	const missing = checkTestDiscovery({ root });
+	assert.notEqual(missing.issues.length, 0);
 	assert.match(
-		missing.stderr,
+		missing.issues.join('\n'),
 		/its list command prints scripts\/gone\.test\.mjs, which does not exist/
 	);
-	const failing = run(
-		'check-test-discovery.mjs',
-		fixture({
-			'scripts/policy/test-discovery.json': discoveryPolicy({
-				runners: [
-					{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs', '--list'] },
-				],
-			}),
-			'.github/workflows/ci.yml': ci,
-			'src/a.test.ts': "it('a', () => {});\n",
-			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
-			'scripts/selftest.mjs': "console.error('cannot list'); process.exit(3);\n",
-			'scripts/one.test.mjs': "test('one', () => {});\n",
-		})
+	writeFileSync(
+		join(root, 'scripts/selftest.mjs'),
+		"console.error('cannot list'); process.exit(3);\n"
 	);
-	assert.equal(failing.status, 1);
+	const failing = checkTestDiscovery({ root });
+	assert.notEqual(failing.issues.length, 0);
 	assert.match(
-		failing.stderr,
+		failing.issues.join('\n'),
 		/its list command `node scripts\/selftest\.mjs --list` exited 3, so the files it runs are unknown: cannot list/
 	);
-	const silent = listed([]);
-	assert.equal(silent.status, 1);
-	assert.match(silent.stderr, /printed no file/);
+	writeFileSync(join(root, 'scripts/selftest.mjs'), driver([]));
+	const silent = checkTestDiscovery({ root });
+	assert.notEqual(silent.issues.length, 0);
+	assert.match(silent.issues.join('\n'), /printed no file/);
 
 	// The entry is checked like any runner's, and its list cannot be mixed with include globs.
-	const malformed = listed(['scripts/one.test.mjs'], {
-		runners: [{ script: 'scripts/selftest.mjs', list: [], include: ['scripts/**'] }],
-	});
-	assert.equal(malformed.status, 1);
-	assert.match(malformed.stderr, /a listed runner needs script and list/);
+	writeFileSync(join(root, 'scripts/selftest.mjs'), driver(['scripts/one.test.mjs']));
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({
+			runners: [{ script: 'scripts/selftest.mjs', list: [], include: ['scripts/**'] }],
+		})
+	);
+	const malformed = checkTestDiscovery({ root });
+	assert.notEqual(malformed.issues.length, 0);
+	assert.match(malformed.issues.join('\n'), /a listed runner needs script and list/);
 });
 
 test('test discovery: with failUntracked, a test git does not track fails even when a runner claims it (#4216)', () => {
@@ -3511,46 +3483,34 @@ test('test discovery: with failUntracked, a test git does not track fails even w
 		'scripts/ignored.test.mjs': "test('ignored', () => {});\n",
 	};
 	const runner = { script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs'] };
+	const root = fixture(
+		{ ...files, 'scripts/policy/test-discovery.json': discoveryPolicy({ runners: [runner] }) },
+		later
+	);
 	// Without the option, a claimed untracked test and an ignored one the driver runs pass.
-	const lenient = run(
-		'check-test-discovery.mjs',
-		fixture(
-			{ ...files, 'scripts/policy/test-discovery.json': discoveryPolicy({ runners: [runner] }) },
-			later
-		)
-	);
-	assert.equal(lenient.status, 0, lenient.stderr);
+	assert.deepEqual(checkTestDiscovery({ root }).issues, []);
 
-	const strict = run(
-		'check-test-discovery.mjs',
-		fixture(
-			{
-				...files,
-				'scripts/policy/test-discovery.json': discoveryPolicy({
-					runners: [runner],
-					failUntracked: true,
-				}),
-			},
-			later
-		)
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({ runners: [runner], failUntracked: true })
 	);
-	assert.equal(strict.status, 1);
-	assert.match(strict.stderr, /src\/new\.test\.ts: a test file git does not track/);
+	const strict = checkTestDiscovery({ root });
+	const strictOut = strict.issues.join('\n');
+	assert.notEqual(strict.issues.length, 0);
+	assert.match(strictOut, /src\/new\.test\.ts: a test file git does not track/);
 	assert.match(
-		strict.stderr,
+		strictOut,
 		/scripts\/selftest\.mjs: its list command runs scripts\/ignored\.test\.mjs, which git does not track/
 	);
-	assert.doesNotMatch(strict.stderr, /src\/a\.test\.ts|scripts\/one\.test\.mjs/);
+	assert.doesNotMatch(strictOut, /src\/a\.test\.ts|scripts\/one\.test\.mjs/);
 
-	const bad = run(
-		'check-test-discovery.mjs',
-		fixture({
-			...files,
-			'scripts/policy/test-discovery.json': discoveryPolicy({ failUntracked: 'yes' }),
-		})
+	writeFileSync(
+		join(root, 'scripts/policy/test-discovery.json'),
+		discoveryPolicy({ failUntracked: 'yes' })
 	);
-	assert.equal(bad.status, 1);
-	assert.match(bad.stderr, /"failUntracked" must be a boolean/);
+	const bad = checkTestDiscovery({ root });
+	assert.notEqual(bad.issues.length, 0);
+	assert.match(bad.issues.join('\n'), /"failUntracked" must be a boolean/);
 });
 
 // A driver that prints the files it runs, for the listed-runner review cases below.
@@ -3576,26 +3536,25 @@ const strictListPolicy = discoveryPolicy({
 test('test discovery: a listed runner script is not read for test paths (#4216 F4)', () => {
 	// A retired test the driver still names stays unclaimed, and under "exclusive" the test it
 	// lists has one runner, not two.
-	const result = run(
-		'check-test-discovery.mjs',
-		listedFixture({
+	const result = checkTestDiscovery({
+		root: listedFixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				exclusive: true,
 				runners: [{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/selftest.mjs'] }],
 			}),
 			'scripts/selftest.mjs': `const old = 'scripts/two.test.mjs';\nconst args = ['--test', 'scripts/one.test.mjs'];\n${printing(['scripts/one.test.mjs'])}`,
 			'scripts/two.test.mjs': "test('two', () => {});\n",
-		})
-	);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /scripts\/two\.test\.mjs \(JavaScript\): not claimed/);
-	assert.doesNotMatch(result.stderr, /multiple active test runners/);
+		}),
+	});
+	const out = result.issues.join('\n');
+	assert.notEqual(result.issues.length, 0);
+	assert.match(out, /scripts\/two\.test\.mjs \(JavaScript\): not claimed/);
+	assert.doesNotMatch(out, /multiple active test runners/);
 });
 
 test('test discovery: runners sharing a failing list command are each named (#4216 F9)', () => {
-	const result = run(
-		'check-test-discovery.mjs',
-		listedFixture({
+	const result = checkTestDiscovery({
+		root: listedFixture({
 			'scripts/policy/test-discovery.json': discoveryPolicy({
 				runners: [
 					{ script: 'scripts/selftest.mjs', list: ['node', 'scripts/fail.mjs'] },
@@ -3606,17 +3565,15 @@ test('test discovery: runners sharing a failing list command are each named (#42
 			'scripts/selftest.mjs': '\n',
 			'scripts/other.mjs': '\n',
 			'scripts/fail.mjs': 'process.exit(2);\n',
-		})
-	);
-	assert.equal(result.status, 1);
+		}),
+	});
+	const out = result.issues.join('\n');
+	assert.notEqual(result.issues.length, 0);
 	assert.match(
-		result.stderr,
+		out,
 		/scripts\/selftest\.mjs: its list command `node scripts\/fail\.mjs` exited 2, so the files it runs are unknown: it printed nothing/
 	);
-	assert.match(
-		result.stderr,
-		/scripts\/other\.mjs: its list command `node scripts\/fail\.mjs` exited 2/
-	);
+	assert.match(out, /scripts\/other\.mjs: its list command `node scripts\/fail\.mjs` exited 2/);
 });
 
 test('test discovery: failUntracked checks the path a listed runner prints, not where a link leads (#4216 F6)', {
@@ -3628,9 +3585,9 @@ test('test discovery: failUntracked checks the path a listed runner prints, not 
 		'scripts/selftest.mjs': printing(['scripts/link.test.mjs']),
 	});
 	symlinkSync('one.test.mjs', join(root, 'scripts/link.test.mjs'));
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /runs scripts\/link\.test\.mjs, which git does not track/);
+	const result = checkTestDiscovery({ root });
+	assert.notEqual(result.issues.length, 0);
+	assert.match(result.issues.join('\n'), /runs scripts\/link\.test\.mjs, which git does not track/);
 });
 
 test('test discovery: failUntracked checks all a listed runner prints in a scoped run (#4216 F7)', () => {
@@ -3642,15 +3599,17 @@ test('test discovery: failUntracked checks all a listed runner prints in a scope
 		},
 		{ 'scratch/three.test.mjs': "test('three', () => {});\n" }
 	);
-	const result = run('check-test-discovery.mjs', root, 'scripts');
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /runs scratch\/three\.test\.mjs, which git does not track/);
+	const result = checkTestDiscovery({ root, paths: ['scripts'] });
+	assert.notEqual(result.issues.length, 0);
+	assert.match(
+		result.issues.join('\n'),
+		/runs scratch\/three\.test\.mjs, which git does not track/
+	);
 });
 
 test('test discovery: failUntracked fails an untracked file a listed runner prints, test-named or not (#4216 F11)', () => {
-	const result = run(
-		'check-test-discovery.mjs',
-		listedFixture(
+	const result = checkTestDiscovery({
+		root: listedFixture(
 			{
 				'scripts/policy/test-discovery.json': strictListPolicy,
 				'scripts/selftest.mjs': printing([
@@ -3659,10 +3618,13 @@ test('test discovery: failUntracked fails an untracked file a listed runner prin
 				]),
 			},
 			{ 'scripts/gates/two.selftest.mjs': 'export {};\n' }
-		)
+		),
+	});
+	assert.notEqual(result.issues.length, 0);
+	assert.match(
+		result.issues.join('\n'),
+		/runs scripts\/gates\/two\.selftest\.mjs, which git does not track/
 	);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /runs scripts\/gates\/two\.selftest\.mjs, which git does not track/);
 });
 
 test('test discovery: failUntracked fails a tracked link to a file git does not track (#4216 F19)', {
@@ -3677,9 +3639,9 @@ test('test discovery: failUntracked fails a tracked link to a file git does not 
 	writeFileSync(join(root, 'gen/helper.mjs'), 'export {};\n');
 	symlinkSync('../gen/helper.mjs', join(root, 'scripts/helper.mjs'));
 	execFileSync('git', ['add', 'scripts/helper.mjs'], { cwd: root });
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /runs gen\/helper\.mjs, which git does not track/);
+	const result = checkTestDiscovery({ root });
+	assert.notEqual(result.issues.length, 0);
+	assert.match(result.issues.join('\n'), /runs gen\/helper\.mjs, which git does not track/);
 });
 
 test('test discovery: failUntracked accepts a path through a tracked folder link (#4216 F20)', {
@@ -3691,8 +3653,8 @@ test('test discovery: failUntracked accepts a path through a tracked folder link
 	});
 	symlinkSync('scripts', join(root, 'alias'));
 	execFileSync('git', ['add', 'alias'], { cwd: root });
-	const result = run('check-test-discovery.mjs', root);
-	assert.equal(result.status, 0, result.stderr);
+	const result = checkTestDiscovery({ root });
+	assert.deepEqual(result.issues, []);
 });
 
 test('test changes proof: extracts and diffs added test cases across JS, Python, Rust, C++ and scenarios', () => {
@@ -4482,28 +4444,44 @@ test('test changes proof: carries logs into addedProof and propagates interrupte
 });
 
 // A runner is invoked only where a command starts its script (#4252).
-const runnerStep = (script, step, extra = {}) =>
-	run(
-		'check-test-discovery.mjs',
-		fixture({
-			'scripts/policy/test-discovery.json': discoveryPolicy({
-				runners: [{ script, include: ['pkg/tests/**'] }],
+const RUNNER_STEP_BASE = {
+	'scripts/policy/test-discovery.json': discoveryPolicy(),
+	'.github/workflows/ci.yml': '',
+	'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+	'src/a.test.ts': "it('a', () => {});\n",
+	'scripts/run.py': '// runs the suite\n',
+	'scripts/run.mjs': '// runs the suite\n',
+	'scripts/run.ts': '// runs the suite\n',
+	'scripts/run.sh': '// runs the suite\n',
+	'pkg/tests/test_a.py': 'def test_a(): pass\n',
+	'tsconfig.json': '{}\n',
+	'.env': 'A=1\n',
+	'pkg/package.json': JSON.stringify({
+		name: 'pkg',
+		scripts: { gate: 'node ../scripts/run.mjs' },
+	}),
+	'pnpm-workspace.yaml': "packages:\n  - 'pkg'\n",
+};
+let sharedRunnerStepRoot = null;
+const runnerStep = (script, step, extra) => {
+	const policy = discoveryPolicy({ runners: [{ script, include: ['pkg/tests/**'] }] });
+	const workflow = `on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: ${step}\n`;
+	if (extra) {
+		return checkTestDiscovery({
+			root: fixture({
+				...RUNNER_STEP_BASE,
+				'scripts/policy/test-discovery.json': policy,
+				'.github/workflows/ci.yml': workflow,
+				[script]: '// runs the suite\n',
+				...extra,
 			}),
-			'.github/workflows/ci.yml': `on: pull_request\njobs:\n  ci:\n    steps:\n      - run: vitest run\n      - run: ${step}\n`,
-			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
-			'src/a.test.ts': "it('a', () => {});\n",
-			[script]: '// runs the suite\n',
-			'pkg/tests/test_a.py': 'def test_a(): pass\n',
-			'tsconfig.json': '{}\n',
-			'.env': 'A=1\n',
-			'pkg/package.json': JSON.stringify({
-				name: 'pkg',
-				scripts: { gate: 'node ../scripts/run.mjs' },
-			}),
-			'pnpm-workspace.yaml': "packages:\n  - 'pkg'\n",
-			...extra,
-		})
-	);
+		});
+	}
+	sharedRunnerStepRoot ??= fixture(RUNNER_STEP_BASE);
+	writeFileSync(join(sharedRunnerStepRoot, 'scripts/policy/test-discovery.json'), policy);
+	writeFileSync(join(sharedRunnerStepRoot, '.github/workflows/ci.yml'), workflow);
+	return checkTestDiscovery({ root: sharedRunnerStepRoot });
+};
 const uninvoked = (script) =>
 	new RegExp(
 		`runner script ${script.replaceAll('.', '\\.')} is not invoked by any workflow or hook`
@@ -4534,8 +4512,8 @@ for (const [script, step, extra] of [
 ]) {
 	test(`test discovery #4252 refuses: ${step}`, () => {
 		const result = runnerStep(script, step, extra);
-		assert.equal(result.status, 1, step);
-		assert.match(result.stderr, uninvoked(script), step);
+		assert.notEqual(result.issues.length, 0, step);
+		assert.match(result.issues.join('\n'), uninvoked(script), step);
 	});
 }
 
@@ -4597,268 +4575,884 @@ for (const [script, step] of [
 ]) {
 	test(`test discovery #4252 credits: ${step}`, () => {
 		const result = runnerStep(script, step);
-		assert.equal(result.status, 0, `${step}\n${result.stderr}`);
+		assert.deepEqual(result.issues, [], `${step}\n${result.issues.join('\n')}`);
 	});
 }
 
-test('prove-added built-in engine: node --test proves fix, flags tautology, load failure, --with and non-JS', () => {
-	const root = fixture({
-		'src/calc.mjs': 'export const add = (a, b) => a - b;\n',
-		'src/calc.test.mjs':
-			"import { describe, it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { add } from './calc.mjs';\n" +
-			"describe('calc', () => {\n" +
-			"  it('base zero', () => { assert.equal(add(0, 0), 0); });\n" +
-			'});\n',
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
+describe('prove-added', { concurrency: 4 }, () => {
+	test('prove-added built-in engine: pre-existing failure, timeout, importsNodeTest, and adapter precedence', async () => {
+		assert.equal(
+			importsNodeTest("// import test from 'node:test'\nimport { it } from 'vitest';\n"),
+			false
+		);
+		assert.equal(importsNodeTest("import { describe, it } from 'node:test';\n"), true);
+		assert.equal(importsNodeTest("const t = require('node:test');\n"), true);
+
+		const root = fixture({
+			'src/pre.test.mjs':
+				"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"it('already broken', () => { assert.equal(1, 2); });\n",
+			'src/hang.test.mjs': "import { it } from 'node:test';\n" + "it('fast', () => {});\n",
 		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'fix-add');
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'work');
 
-	writeFileSync(join(root, 'src/calc.mjs'), 'export const add = (a, b) => a + b;\n');
-	writeFileSync(join(root, 'src/helper.mjs'), 'export const expected = 5;\n');
-	writeFileSync(
-		join(root, 'src/calc.test.mjs'),
-		"import { describe, it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { add } from './calc.mjs';\n" +
-			"import { expected } from './helper.mjs';\n" +
-			"describe('calc', () => {\n" +
-			"  it('base zero', () => { assert.equal(add(0, 0), 0); });\n" +
-			"  it('fixes add', () => { assert.equal(add(2, 3), expected); });\n" +
-			"  it('tautology passes on base', () => { assert.equal(1 + 1, 2); });\n" +
-			'});\n'
-	);
-	writeFileSync(
-		join(root, 'src/broken.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"import { onlyOnBranch } from './only-on-branch.mjs';\n" +
-			"it('uses new module', () => { onlyOnBranch(); });\n"
-	);
-	writeFileSync(join(root, 'src/only-on-branch.mjs'), 'export const onlyOnBranch = () => 1;\n');
-	mkdirSync(join(root, 'tests'), { recursive: true });
-	writeFileSync(join(root, 'tests/test_py.py'), 'def test_py_case():\n    assert True\n');
-	git('add', 'src/helper.mjs', 'src/broken.test.mjs', 'src/only-on-branch.mjs', 'tests/test_py.py');
-
-	const cli = run(
-		'report-test-changes.mjs',
-		root,
-		'--base',
-		'main',
-		'--prove-added',
-		'--with',
-		'src/helper.mjs',
-		'--json'
-	);
-	assert.equal(cli.status, 0, cli.stderr);
-	const report = JSON.parse(cli.stdout);
-	const byName = new Map(report.addedProof.cases.map((entry) => [entry.name, entry]));
-	assert.equal(byName.get('fixes add')?.result, 'failed-as-expected');
-	assert.equal(byName.get('tautology passes on base')?.result, 'passed-without-the-change');
-	assert.equal(byName.get('uses new module')?.result, 'failed-otherwise');
-	assert.equal(byName.get('test_py_case')?.result, 'could-not-replay');
-	assert.match(byName.get('test_py_case')?.why ?? '', /findings-prove-added\.mjs/);
-
-	// Temp proof worktree was removed cleanly.
-	const worktrees = git('worktree', 'list', '--porcelain')
-		.split('\n')
-		.filter((line) => line.startsWith('worktree '));
-	assert.equal(worktrees.length, 1);
-});
-
-test('prove-added built-in engine: real Vitest execution and config selection', async () => {
-	const repoRoot = dirname(scripts);
-	const vitestBin = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
-	const root = fixture({
-		'packages/pkg/vitest.unit.config.mjs':
-			"export default { test: { include: ['src/**/*.test.mjs'], exclude: ['src/**/*.browser.test.mjs'] } };\n",
-		'packages/pkg/vitest.browser.config.mjs':
-			"export default { test: { include: ['src/**/*.browser.test.mjs'] } };\n",
-		'packages/pkg/src/math.mjs': 'export const double = (n) => n;\n',
-		'packages/pkg/src/math.test.mjs':
-			"import { describe, it, expect } from 'vitest';\n" +
-			"import { double } from './math.mjs';\n" +
-			"describe('math', () => {\n" +
-			"  it('zero stays zero', () => { expect(double(0)).toBe(0); });\n" +
-			'});\n',
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'fix-double');
-
-	// Verify config matching chooses unit vs browser config accurately.
-	assert.equal(
-		findVitestConfigForFile(root, 'packages/pkg/src/math.test.mjs').configFile,
-		'packages/pkg/vitest.unit.config.mjs'
-	);
-	assert.equal(
-		findVitestConfigForFile(root, 'packages/pkg/src/ui.browser.test.mjs').configFile,
-		'packages/pkg/vitest.browser.config.mjs'
-	);
-
-	writeFileSync(join(root, 'packages/pkg/src/math.mjs'), 'export const double = (n) => n * 2;\n');
-	writeFileSync(
-		join(root, 'packages/pkg/src/math.test.mjs'),
-		"import { describe, it, expect } from 'vitest';\n" +
-			"import { double } from './math.mjs';\n" +
-			"describe('math', () => {\n" +
-			"  it('zero stays zero', () => { expect(double(0)).toBe(0); });\n" +
-			"  it('doubles positive numbers', () => { expect(double(3)).toBe(6); });\n" +
-			"  it('tautology', () => { expect(true).toBe(true); });\n" +
-			'});\n'
-	);
-	writeFileSync(
-		join(root, 'packages/pkg/src/load-fail.test.mjs'),
-		"import { it, expect } from 'vitest';\n" +
-			"import { brandNew } from './brand-new.mjs';\n" +
-			"it('imports missing base file', () => { expect(brandNew()).toBe(1); });\n"
-	);
-	writeFileSync(join(root, 'packages/pkg/src/brand-new.mjs'), 'export const brandNew = () => 1;\n');
-	git('add', 'packages/pkg/src/load-fail.test.mjs', 'packages/pkg/src/brand-new.mjs');
-
-	const proof = await proveAddedTests({
-		root,
-		base: 'main',
-		prover: (options) =>
-			proveAddedJsFiles({
-				...options,
-				vitestBinResolver: () => vitestBin,
-			}),
-	});
-	const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
-	assert.equal(byName.get('doubles positive numbers')?.result, 'failed-as-expected');
-	assert.equal(byName.get('tautology')?.result, 'passed-without-the-change');
-	assert.equal(byName.get('imports missing base file')?.result, 'failed-otherwise');
-	assert.equal(
-		byName.get('doubles positive numbers')?.check,
-		'vitest (packages/pkg/vitest.unit.config.mjs)'
-	);
-
-	const worktrees = git('worktree', 'list', '--porcelain')
-		.split('\n')
-		.filter((line) => line.startsWith('worktree '));
-	assert.equal(worktrees.length, 1);
-});
-
-test('prove-added built-in engine: pre-existing failure, timeout, importsNodeTest, and adapter precedence', async () => {
-	assert.equal(
-		importsNodeTest("// import test from 'node:test'\nimport { it } from 'vitest';\n"),
-		false
-	);
-	assert.equal(importsNodeTest("import { describe, it } from 'node:test';\n"), true);
-	assert.equal(importsNodeTest("const t = require('node:test');\n"), true);
-
-	const root = fixture({
-		'src/pre.test.mjs':
+		// Added passing test beside a pre-existing failing case must still report passed-without-the-change.
+		writeFileSync(
+			join(root, 'src/pre.test.mjs'),
 			"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"it('already broken', () => { assert.equal(1, 2); });\n",
-		'src/hang.test.mjs': "import { it } from 'node:test';\n" + "it('fast', () => {});\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
+				"import assert from 'node:assert/strict';\n" +
+				"it('already broken', () => { assert.equal(1, 2); });\n" +
+				"it('added tautology', () => { assert.equal(2, 2); });\n"
+		);
+		writeFileSync(
+			join(root, 'src/hang.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"it('fast', () => {});\n" +
+				"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
+		);
+
+		const proof = await proveAddedTests({
+			root,
+			base: 'main',
+			prover: (options) => proveAddedJsFiles({ ...options, timeoutSeconds: 1 }),
 		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'work');
+		const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
+		assert.equal(byName.get('added tautology')?.result, 'passed-without-the-change');
+		assert.equal(byName.get('hangs forever')?.result, 'timed-out');
 
-	// Added passing test beside a pre-existing failing case must still report passed-without-the-change.
-	writeFileSync(
-		join(root, 'src/pre.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"it('already broken', () => { assert.equal(1, 2); });\n" +
-			"it('added tautology', () => { assert.equal(2, 2); });\n"
-	);
-	writeFileSync(
-		join(root, 'src/hang.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"it('fast', () => {});\n" +
-			"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
-	);
+		// Custom adapter missing proveAddedFiles export fails closed instead of falling back.
+		mkdirSync(join(root, 'scripts'), { recursive: true });
+		writeFileSync(join(root, 'scripts/findings-prove-added.mjs'), 'export const other = 1;\n');
+		const missingExportCli = await runAsync(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--json'
+		);
+		assert.equal(missingExportCli.status, 0, missingExportCli.stderr);
+		const missingExport = JSON.parse(missingExportCli.stdout).addedProof;
+		assert.equal(missingExport.summary['could-not-replay'], 2);
+		assert.match(missingExport.notes[0], /does not export proveAddedFiles/);
 
-	const proof = await proveAddedTests({
-		root,
-		base: 'main',
-		prover: (options) => proveAddedJsFiles({ ...options, timeoutSeconds: 1 }),
+		// Custom adapter takes precedence over built-in engine.
+		writeFileSync(
+			join(root, 'scripts/findings-prove-added.mjs'),
+			'export async function proveAddedFiles({ files }) {\n' +
+				'  const byFile = new Map();\n' +
+				'  for (const f of files) byFile.set(f, { check: "custom-adapter", result: "passed-without-the-change", cases: [], failedCases: [], addedCases: [], rels: [f] });\n' +
+				'  return { byFile, logs: [], notes: [] };\n' +
+				'}\n'
+		);
+		const customCli = await runAsync(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--json'
+		);
+		assert.equal(customCli.status, 0, customCli.stderr);
+		const custom = JSON.parse(customCli.stdout).addedProof;
+		assert.equal(custom.cases[0].check, 'custom-adapter');
 	});
-	const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
-	assert.equal(byName.get('added tautology')?.result, 'passed-without-the-change');
-	assert.equal(byName.get('hangs forever')?.result, 'timed-out');
 
-	// Custom adapter missing proveAddedFiles export fails closed instead of falling back.
-	mkdirSync(join(root, 'scripts'), { recursive: true });
-	writeFileSync(join(root, 'scripts/findings-prove-added.mjs'), 'export const other = 1;\n');
-	const missingExportCli = run(
-		'report-test-changes.mjs',
-		root,
-		'--base',
-		'main',
-		'--prove-added',
-		'--json'
-	);
-	assert.equal(missingExportCli.status, 0, missingExportCli.stderr);
-	const missingExport = JSON.parse(missingExportCli.stdout).addedProof;
-	assert.equal(missingExport.summary['could-not-replay'], 2);
-	assert.match(missingExport.notes[0], /does not export proveAddedFiles/);
+	test('prove-added CLI: validates --timeout, stops hung checks with hint, and forwards timeoutSeconds to adapter (#5211)', async () => {
+		const root = fixture({
+			'src/hang.test.mjs': "import { it } from 'node:test';\nit('fast', () => {});\n",
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'work');
+		writeFileSync(
+			join(root, 'src/hang.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"it('fast', () => {});\n" +
+				"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
+		);
 
-	// Custom adapter takes precedence over built-in engine.
-	writeFileSync(
-		join(root, 'scripts/findings-prove-added.mjs'),
-		'export async function proveAddedFiles({ files }) {\n' +
-			'  const byFile = new Map();\n' +
-			'  for (const f of files) byFile.set(f, { check: "custom-adapter", result: "passed-without-the-change", cases: [], failedCases: [], addedCases: [], rels: [f] });\n' +
-			'  return { byFile, logs: [], notes: [] };\n' +
-			'}\n'
-	);
-	const customCli = run(
-		'report-test-changes.mjs',
-		root,
-		'--base',
-		'main',
-		'--prove-added',
-		'--json'
-	);
-	assert.equal(customCli.status, 0, customCli.stderr);
-	const custom = JSON.parse(customCli.stdout).addedProof;
-	assert.equal(custom.cases[0].check, 'custom-adapter');
+		// --timeout without --prove-added and invalid --timeout values are rejected with exit 2.
+		const invalidValues = ['0', '-5', '1.5', 'soon', '1e3', '2147484'];
+		const [withoutProve, ...badResults] = await Promise.all([
+			runAsync('report-test-changes.mjs', root, '--base', 'main', '--timeout', '60'),
+			...invalidValues.map((value) =>
+				runAsync(
+					'report-test-changes.mjs',
+					root,
+					'--base',
+					'main',
+					'--prove-added',
+					'--timeout',
+					value
+				)
+			),
+		]);
+		assert.equal(withoutProve.status, 2);
+		assert.match(withoutProve.stderr, /--timeout requires --prove-added/);
+
+		for (let i = 0; i < invalidValues.length; i++) {
+			const bad = badResults[i];
+			assert.equal(bad.status, 2, `expected exit 2 for --timeout ${invalidValues[i]}`);
+			assert.match(bad.stderr, /--timeout takes a whole number of seconds/);
+		}
+
+		// Programmatic validation rejects invalid timeoutSeconds as well.
+		await assert.rejects(
+			() => proveAddedTests({ root, base: 'main', timeoutSeconds: 0 }),
+			/--timeout takes a whole number of seconds/
+		);
+
+		// Built-in engine honors CLI --timeout and prints the working --timeout hint.
+		const timedOut = await runAsync(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--timeout',
+			'1',
+			'--json'
+		);
+		assert.equal(timedOut.status, 0, timedOut.stderr);
+		const timedOutJson = JSON.parse(timedOut.stdout);
+		assert.equal(timedOutJson.addedProof.summary['timed-out'], 1);
+		assert.equal(timedOutJson.addedProof.cases[0].result, 'timed-out');
+		assert.match(timedOutJson.addedProof.cases[0].why ?? '', /1s.*--timeout/);
+
+		// Custom adapter receives timeoutSeconds when --timeout is passed, and undefined otherwise.
+		mkdirSync(join(root, 'scripts'), { recursive: true });
+		writeFileSync(
+			join(root, 'scripts/findings-prove-added.mjs'),
+			'export async function proveAddedFiles({ files, timeoutSeconds }) {\n' +
+				'  const byFile = new Map();\n' +
+				'  for (const f of files) byFile.set(f, { check: `timeout=${String(timeoutSeconds)}`, result: "failed-as-expected", cases: [`${f}:3:1: hangs forever`], failedCases: [`${f}:3:1: hangs forever`], addedCases: [`${f}:3:1: hangs forever`], rels: [f] });\n' +
+				'  return { byFile, logs: [], notes: [] };\n' +
+				'}\n'
+		);
+		const forwarded = await runAsync(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--timeout',
+			'42',
+			'--json'
+		);
+		assert.equal(forwarded.status, 0, forwarded.stderr);
+		assert.equal(JSON.parse(forwarded.stdout).addedProof.cases[0].check, 'timeout=42');
+
+		const omitted = await runAsync(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--json'
+		);
+		assert.equal(omitted.status, 0, omitted.stderr);
+		assert.equal(JSON.parse(omitted.stdout).addedProof.cases[0].check, 'timeout=undefined');
+	});
+
+	test('prove-added built-in engine: real Vitest execution and config selection', async () => {
+		const repoRoot = dirname(scripts);
+		const vitestBin = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
+		const root = fixture({
+			'packages/pkg/vitest.unit.config.mjs':
+				"export default { test: { include: ['src/**/*.test.mjs'], exclude: ['src/**/*.browser.test.mjs'] } };\n",
+			'packages/pkg/vitest.browser.config.mjs':
+				"export default { test: { include: ['src/**/*.browser.test.mjs'] } };\n",
+			'packages/pkg/src/math.mjs': 'export const double = (n) => n;\n',
+			'packages/pkg/src/math.test.mjs':
+				"import { describe, it, expect } from 'vitest';\n" +
+				"import { double } from './math.mjs';\n" +
+				"describe('math', () => {\n" +
+				"  it('zero stays zero', () => { expect(double(0)).toBe(0); });\n" +
+				'});\n',
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'fix-double');
+
+		// Verify config matching chooses unit vs browser config accurately.
+		assert.equal(
+			findVitestConfigForFile(root, 'packages/pkg/src/math.test.mjs').configFile,
+			'packages/pkg/vitest.unit.config.mjs'
+		);
+		assert.equal(
+			findVitestConfigForFile(root, 'packages/pkg/src/ui.browser.test.mjs').configFile,
+			'packages/pkg/vitest.browser.config.mjs'
+		);
+
+		writeFileSync(join(root, 'packages/pkg/src/math.mjs'), 'export const double = (n) => n * 2;\n');
+		writeFileSync(
+			join(root, 'packages/pkg/src/math.test.mjs'),
+			"import { describe, it, expect } from 'vitest';\n" +
+				"import { double } from './math.mjs';\n" +
+				"describe('math', () => {\n" +
+				"  it('zero stays zero', () => { expect(double(0)).toBe(0); });\n" +
+				"  it('doubles positive numbers', () => { expect(double(3)).toBe(6); });\n" +
+				"  it('tautology', () => { expect(true).toBe(true); });\n" +
+				'});\n'
+		);
+		writeFileSync(
+			join(root, 'packages/pkg/src/load-fail.test.mjs'),
+			"import { it, expect } from 'vitest';\n" +
+				"import { brandNew } from './brand-new.mjs';\n" +
+				"it('imports missing base file', () => { expect(brandNew()).toBe(1); });\n"
+		);
+		writeFileSync(
+			join(root, 'packages/pkg/src/brand-new.mjs'),
+			'export const brandNew = () => 1;\n'
+		);
+		git('add', 'packages/pkg/src/load-fail.test.mjs', 'packages/pkg/src/brand-new.mjs');
+
+		const proof = await proveAddedTests({
+			root,
+			base: 'main',
+			prover: (options) =>
+				proveAddedJsFiles({
+					...options,
+					vitestBinResolver: () => vitestBin,
+				}),
+		});
+		const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
+		assert.equal(byName.get('doubles positive numbers')?.result, 'failed-as-expected');
+		assert.equal(byName.get('tautology')?.result, 'passed-without-the-change');
+		assert.equal(byName.get('imports missing base file')?.result, 'failed-otherwise');
+		assert.equal(
+			byName.get('doubles positive numbers')?.check,
+			'vitest (packages/pkg/vitest.unit.config.mjs)'
+		);
+
+		const worktrees = git('worktree', 'list', '--porcelain')
+			.split('\n')
+			.filter((line) => line.startsWith('worktree '));
+		assert.equal(worktrees.length, 1);
+	});
+
+	test('prove-added built-in engine: installs root lockfile dependencies for source-only imports and surfaces install errors', async () => {
+		const root = fixture({
+			'deps/dep/package.json': JSON.stringify({
+				name: 'local-dep',
+				version: '1.0.0',
+				type: 'module',
+				main: 'index.mjs',
+			}),
+			'deps/dep/index.mjs': 'export const tag = (s) => `[${s}]`;\n',
+			'package.json': JSON.stringify({
+				name: 'fixture-app',
+				version: '1.0.0',
+				private: true,
+				type: 'module',
+				dependencies: { 'local-dep': 'file:./deps/dep' },
+			}),
+			'package-lock.json': JSON.stringify({
+				name: 'fixture-app',
+				version: '1.0.0',
+				lockfileVersion: 3,
+				requires: true,
+				packages: {
+					'': {
+						name: 'fixture-app',
+						version: '1.0.0',
+						dependencies: { 'local-dep': 'file:./deps/dep' },
+					},
+					'deps/dep': {
+						version: '1.0.0',
+					},
+					'node_modules/local-dep': {
+						resolved: 'deps/dep',
+						link: true,
+					},
+				},
+			}),
+			'src/join.mjs':
+				"import { tag } from 'local-dep';\nexport const join = (a, b) => tag(a + '-' + b);\n",
+			'src/join.test.mjs':
+				"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { join } from './join.mjs';\n" +
+				"it('base', () => { assert.equal(join('a', 'b'), '[a-b]'); });\n",
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'fix-join');
+
+		writeFileSync(
+			join(root, 'src/join.mjs'),
+			"import { tag } from 'local-dep';\nexport const join = (a, b) => tag(a + ':' + b);\n"
+		);
+		writeFileSync(
+			join(root, 'src/join.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { join } from './join.mjs';\n" +
+				"it('base', () => { assert.equal(join('a', 'b'), '[a-b]'); });\n" +
+				"it('uses colon', () => { assert.equal(join('a', 'b'), '[a:b]'); });\n" +
+				"it('already true on base', () => { assert.equal(join('a', 'b').startsWith('['), true); });\n"
+		);
+
+		const proof = await proveAddedTests({ root, base: 'main' });
+		const byName = new Map(proof.cases.map((e) => [e.name, e]));
+		assert.equal(byName.get('uses colon')?.result, 'failed-as-expected');
+		assert.equal(byName.get('already true on base')?.result, 'passed-without-the-change');
+
+		// A broken lockfile on the base surfaces install failure as failed-otherwise for every job.
+		const badRoot = fixture({
+			'package.json': JSON.stringify({ name: 'bad-lock', version: '1.0.0', private: true }),
+			'package-lock.json': '{not valid json',
+			'src/a.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
+		});
+		const badGit = (...args) =>
+			execFileSync('git', args, {
+				cwd: badRoot,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		badGit('checkout', '-q', '-b', 'main');
+		badGit('add', '-A');
+		badGit('commit', '-q', '-m', 'base');
+		badGit('checkout', '-q', '-b', 'work');
+		writeFileSync(
+			join(badRoot, 'src/a.test.mjs'),
+			"import { it } from 'node:test';\nit('old', () => {});\nit('added', () => {});\n"
+		);
+		const badProof = await proveAddedTests({ root: badRoot, base: 'main' });
+		const badCase = badProof.cases[0];
+		assert.equal(badCase.result, 'failed-otherwise');
+		assert.match(badCase.why ?? '', /dependencies did not install/);
+	});
+
+	test('prove-added built-in engine: Vitest multi-project aggregation, suffix config, runtime skipIf and adjacent snapshot overlay', async () => {
+		const repoRoot = dirname(scripts);
+		const vitestBin = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
+
+		// Multi-project aggregation: project 1 passes, project 2 fails -> failed-as-expected.
+		const multi = interpretVitestJson({
+			json: {
+				testResults: [
+					{
+						name: '/tmp/wt/src/a.test.ts',
+						status: 'passed',
+						assertionResults: [{ ancestorTitles: [], title: 'catches bug', status: 'passed' }],
+					},
+					{
+						name: '/tmp/wt/src/a.test.ts',
+						status: 'failed',
+						assertionResults: [{ ancestorTitles: [], title: 'catches bug', status: 'failed' }],
+					},
+				],
+			},
+			file: 'src/a.test.ts',
+			absFile: '/tmp/wt/src/a.test.ts',
+			rels: ['src/a.test.ts'],
+			check: 'vitest',
+			ran: { code: 1, stdout: '', stderr: '' },
+			beforeCases: [],
+			timeoutSeconds: 30,
+		});
+		assert.equal(multi.result, 'failed-as-expected');
+		assert.deepEqual(multi.addedCases, ['src/a.test.ts > catches bug']);
+
+		// Multi-project pass + skip for the same title must not hide a pass in skippedCases.
+		const passAndSkip = interpretVitestJson({
+			json: {
+				testResults: [
+					{
+						name: '/tmp/wt/src/a.test.ts',
+						status: 'passed',
+						assertionResults: [{ ancestorTitles: [], title: 'tautology', status: 'passed' }],
+					},
+					{
+						name: '/tmp/wt/src/a.test.ts',
+						status: 'passed',
+						assertionResults: [{ ancestorTitles: [], title: 'tautology', status: 'skipped' }],
+					},
+				],
+			},
+			file: 'src/a.test.ts',
+			absFile: '/tmp/wt/src/a.test.ts',
+			rels: ['src/a.test.ts'],
+			check: 'vitest',
+			ran: { code: 0, stdout: '', stderr: '' },
+			beforeCases: [],
+			timeoutSeconds: 30,
+		});
+		assert.equal(passAndSkip.result, 'passed-without-the-change');
+		assert.deepEqual(passAndSkip.skippedCases, []);
+		const classifiedPassAndSkip = classifyAddedCasesForFile(
+			'src/a.test.ts',
+			[
+				{
+					file: 'src/a.test.ts',
+					language: 'JavaScript',
+					name: 'tautology',
+					line: 1,
+					skipped: false,
+				},
+			],
+			passAndSkip
+		);
+		assert.equal(classifiedPassAndSkip[0].result, 'passed-without-the-change');
+
+		const root = fixture({
+			'pkg/vitest.config.unit.mjs':
+				"export default { test: { include: ['src/**/*.test.mjs'] } };\n",
+			'pkg/src/val.mjs': 'export const val = () => "old";\n',
+			'pkg/src/val.test.mjs':
+				"import { it, expect } from 'vitest';\n" +
+				"import { val } from './val.mjs';\n" +
+				"it('base', () => { expect(typeof val()).toBe('string'); });\n",
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'fix-val');
+
+		assert.equal(
+			findVitestConfigForFile(root, 'pkg/src/val.test.mjs').configFile,
+			'pkg/vitest.config.unit.mjs'
+		);
+
+		writeFileSync(join(root, 'pkg/src/val.mjs'), 'export const val = () => "new";\n');
+		mkdirSync(join(root, 'pkg/src/__snapshots__'), { recursive: true });
+		writeFileSync(
+			join(root, 'pkg/src/__snapshots__/val.test.mjs.snap'),
+			'// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\nexports[`matches new snapshot 1`] = `"new"`;\n'
+		);
+		writeFileSync(
+			join(root, 'pkg/src/val.test.mjs'),
+			"import { it, expect } from 'vitest';\n" +
+				"import { val } from './val.mjs';\n" +
+				"it('base', () => { expect(typeof val()).toBe('string'); });\n" +
+				"it('matches new snapshot', () => { expect(val()).toMatchSnapshot(); });\n" +
+				"it.skipIf(val() === 'old')('runtime skipped on base', () => { expect(val()).toBe('new'); });\n"
+		);
+		git('add', 'pkg/src/__snapshots__/val.test.mjs.snap');
+
+		const proof = await proveAddedTests({
+			root,
+			base: 'main',
+			prover: (options) =>
+				proveAddedJsFiles({
+					...options,
+					vitestBinResolver: () => vitestBin,
+				}),
+		});
+		const byName = new Map(proof.cases.map((e) => [e.name, e]));
+		assert.equal(byName.get('matches new snapshot')?.result, 'failed-as-expected');
+		assert.equal(byName.get('runtime skipped on base')?.result, 'could-not-replay');
+		assert.match(byName.get('runtime skipped on base')?.why ?? '', /skipped at run time/);
+	});
+
+	test('prove-added built-in engine: node --test proves fix, flags tautology, load failure, --with and non-JS', async () => {
+		const root = fixture({
+			'src/calc.mjs': 'export const add = (a, b) => a - b;\n',
+			'src/calc.test.mjs':
+				"import { describe, it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { add } from './calc.mjs';\n" +
+				"describe('calc', () => {\n" +
+				"  it('base zero', () => { assert.equal(add(0, 0), 0); });\n" +
+				'});\n',
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'fix-add');
+
+		writeFileSync(join(root, 'src/calc.mjs'), 'export const add = (a, b) => a + b;\n');
+		writeFileSync(join(root, 'src/helper.mjs'), 'export const expected = 5;\n');
+		writeFileSync(
+			join(root, 'src/calc.test.mjs'),
+			"import { describe, it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { add } from './calc.mjs';\n" +
+				"import { expected } from './helper.mjs';\n" +
+				"describe('calc', () => {\n" +
+				"  it('base zero', () => { assert.equal(add(0, 0), 0); });\n" +
+				"  it('fixes add', () => { assert.equal(add(2, 3), expected); });\n" +
+				"  it('tautology passes on base', () => { assert.equal(1 + 1, 2); });\n" +
+				'});\n'
+		);
+		writeFileSync(
+			join(root, 'src/broken.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"import { onlyOnBranch } from './only-on-branch.mjs';\n" +
+				"it('uses new module', () => { onlyOnBranch(); });\n"
+		);
+		writeFileSync(join(root, 'src/only-on-branch.mjs'), 'export const onlyOnBranch = () => 1;\n');
+		mkdirSync(join(root, 'tests'), { recursive: true });
+		writeFileSync(join(root, 'tests/test_py.py'), 'def test_py_case():\n    assert True\n');
+		git(
+			'add',
+			'src/helper.mjs',
+			'src/broken.test.mjs',
+			'src/only-on-branch.mjs',
+			'tests/test_py.py'
+		);
+
+		const cli = await runAsync(
+			'report-test-changes.mjs',
+			root,
+			'--base',
+			'main',
+			'--prove-added',
+			'--with',
+			'src/helper.mjs',
+			'--json'
+		);
+		assert.equal(cli.status, 0, cli.stderr);
+		const report = JSON.parse(cli.stdout);
+		const byName = new Map(report.addedProof.cases.map((entry) => [entry.name, entry]));
+		assert.equal(byName.get('fixes add')?.result, 'failed-as-expected');
+		assert.equal(byName.get('tautology passes on base')?.result, 'passed-without-the-change');
+		assert.equal(byName.get('uses new module')?.result, 'failed-otherwise');
+		assert.equal(byName.get('test_py_case')?.result, 'could-not-replay');
+		assert.match(byName.get('test_py_case')?.why ?? '', /findings-prove-added\.mjs/);
+
+		// Temp proof worktree was removed cleanly.
+		const worktrees = git('worktree', 'list', '--porcelain')
+			.split('\n')
+			.filter((line) => line.startsWith('worktree '));
+		assert.equal(worktrees.length, 1);
+	});
+
+	test('prove-added built-in engine: node:test zero active tests and before-hook throw report failed-otherwise', async () => {
+		// Direct unit check for synthetic file-level test:pass emitted by node --test when zero tests register.
+		const syntheticZero = interpretNodeTestEvents({
+			events: [
+				{
+					type: 'test:pass',
+					name: 'src/guarded.test.mjs',
+					file: '/tmp/wt/src/guarded.test.mjs',
+					line: 1,
+					column: 1,
+					nesting: 0,
+					skip: false,
+					todo: false,
+					kind: 'test',
+					failureType: null,
+				},
+			],
+			file: 'src/guarded.test.mjs',
+			absFile: '/tmp/wt/src/guarded.test.mjs',
+			rels: ['src/guarded.test.mjs'],
+			check: 'node --test',
+			ran: { code: 0, stdout: '', stderr: '' },
+			beforeCases: [],
+			timeoutSeconds: 30,
+		});
+		assert.equal(syntheticZero.result, 'failed-otherwise');
+		assert.match(syntheticZero.why ?? '', /zero active tests/);
+
+		// Pre-existing failure alongside a before() hook failure still reports failed-otherwise, never masks added cases as passed.
+		const priorPlusHook = interpretNodeTestEvents({
+			events: [
+				{
+					type: 'test:fail',
+					name: 'old broken',
+					file: '/tmp/wt/src/hook.test.mjs',
+					line: 2,
+					column: 1,
+					nesting: 1,
+					skip: false,
+					todo: false,
+					kind: 'test',
+					failureType: 'testCodeFailure',
+				},
+				{
+					type: 'test:fail',
+					name: 'added under hook',
+					file: '/tmp/wt/src/hook.test.mjs',
+					line: 5,
+					column: 1,
+					nesting: 1,
+					skip: false,
+					todo: false,
+					kind: 'test',
+					failureType: 'cancelledByParent',
+				},
+			],
+			file: 'src/hook.test.mjs',
+			absFile: '/tmp/wt/src/hook.test.mjs',
+			rels: ['src/hook.test.mjs'],
+			check: 'node --test',
+			ran: { code: 1, stdout: '', stderr: '' },
+			beforeCases: [{ name: 'old broken', line: 2, skipped: false }],
+			timeoutSeconds: 30,
+		});
+		assert.equal(priorPlusHook.result, 'failed-otherwise');
+
+		const root = fixture({
+			'src/hook.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
+			'src/guarded.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'work');
+
+		writeFileSync(
+			join(root, 'src/hook.test.mjs'),
+			"import { describe, before, it } from 'node:test';\n" +
+				"describe('s', () => {\n" +
+				"  before(() => { throw new Error('setup boom'); });\n" +
+				"  it('old', () => {});\n" +
+				"  it('empty under broken hook', () => {});\n" +
+				'});\n'
+		);
+		writeFileSync(
+			join(root, 'src/guarded.test.mjs'),
+			"import { it } from 'node:test';\nif (false) it('never registers', () => {});\n"
+		);
+
+		const proof = await proveAddedTests({ root, base: 'main' });
+		const byName = new Map(proof.cases.map((e) => [e.name, e]));
+		assert.equal(byName.get('empty under broken hook')?.result, 'failed-otherwise');
+		assert.equal(byName.get('never registers')?.result, 'failed-otherwise');
+	});
+
+	test('prove-added built-in engine: bracketed route paths run under node:test and restore cleanly', async () => {
+		const root = fixture({
+			'app/[id]/page.mjs': 'export const render = (id) => `old:${id}`;\n',
+			'app/[id]/page.test.mjs':
+				"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { render } from './page.mjs';\n" +
+				"it('base', () => { assert.equal(typeof render('1'), 'string'); });\n",
+			'app/other.test.mjs':
+				"import { it } from 'node:test';\n" +
+				"import { readFileSync } from 'node:fs';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"it('base other', () => { assert.ok(readFileSync('app/[id]/page.test.mjs', 'utf8').includes('base')); });\n",
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'fix-route');
+
+		writeFileSync(join(root, 'app/[id]/page.mjs'), 'export const render = (id) => `new:${id}`;\n');
+		writeFileSync(
+			join(root, 'app/[id]/page.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { render } from './page.mjs';\n" +
+				"it('base', () => { assert.equal(typeof render('1'), 'string'); });\n" +
+				"it('renders new prefix', () => { assert.equal(render('42'), 'new:42'); });\n"
+		);
+		writeFileSync(
+			join(root, 'app/other.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"import { readFileSync } from 'node:fs';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"it('base other', () => { assert.ok(readFileSync('app/[id]/page.test.mjs', 'utf8').includes('base')); });\n" +
+				"it('sees restored bracketed base file', () => {\n" +
+				"  const content = readFileSync('app/[id]/page.test.mjs', 'utf8');\n" +
+				"  assert.equal(content.includes('renders new prefix'), false);\n" +
+				'});\n'
+		);
+
+		const proof = await proveAddedTests({ root, base: 'main' });
+		const byName = new Map(proof.cases.map((e) => [e.name, e]));
+		assert.equal(byName.get('renders new prefix')?.result, 'failed-as-expected');
+		// After app/[id]/page.test.mjs is restored via --literal-pathspecs, app/other.test.mjs still finds the base copy.
+		assert.equal(
+			byName.get('sees restored bracketed base file')?.result,
+			'passed-without-the-change'
+		);
+	});
+
+	test('prove-added built-in engine: path safety guards, --head ref proving and spawn error reporting', async () => {
+		// Spawn error message is surfaced rather than `exit null`.
+		const spawnErr = interpretVitestJson({
+			json: null,
+			file: 'src/a.test.ts',
+			absFile: '/tmp/wt/src/a.test.ts',
+			rels: ['src/a.test.ts'],
+			check: 'vitest',
+			ran: { code: null, stdout: '', stderr: '', error: new Error('spawn permission denied') },
+			beforeCases: [],
+			timeoutSeconds: 30,
+		});
+		assert.equal(spawnErr.result, 'failed-otherwise');
+		assert.match(spawnErr.why ?? '', /spawn permission denied/);
+
+		const root = fixture({
+			'src/add.mjs': 'export const add = (a, b) => a - b;\n',
+			'src/add.test.mjs':
+				"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { add } from './add.mjs';\n" +
+				"it('zero', () => { assert.equal(add(0, 0), 0); });\n",
+		});
+		const git = (...args) =>
+			execFileSync('git', args, {
+				cwd: root,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: 'test',
+					GIT_AUTHOR_EMAIL: 'test@example.com',
+					GIT_COMMITTER_NAME: 'test',
+					GIT_COMMITTER_EMAIL: 'test@example.com',
+				},
+			});
+		git('checkout', '-q', '-b', 'main');
+		git('add', '-A');
+		git('commit', '-q', '-m', 'base');
+		git('checkout', '-q', '-b', 'fix');
+		writeFileSync(join(root, 'src/add.mjs'), 'export const add = (a, b) => a + b;\n');
+		writeFileSync(
+			join(root, 'src/add.test.mjs'),
+			"import { it } from 'node:test';\n" +
+				"import assert from 'node:assert/strict';\n" +
+				"import { add } from './add.mjs';\n" +
+				"it('zero', () => { assert.equal(add(0, 0), 0); });\n" +
+				"it('adds committed ref', () => { assert.equal(add(2, 3), 5); });\n"
+		);
+		git('add', '-A');
+		git('commit', '-q', '-m', 'fix add');
+		const headSha = git('rev-parse', 'HEAD').trim();
+
+		// --head proves against a committed ref directly.
+		const headProof = await proveAddedTests({ root, base: 'main', head: headSha });
+		assert.equal(headProof.cases[0].result, 'failed-as-expected');
+
+		// --with path traversal is rejected cleanly as could-not-replay.
+		const traversal = await proveAddedTests({
+			root,
+			base: 'main',
+			head: headSha,
+			withPaths: ['../outside.mjs'],
+		});
+		assert.equal(traversal.cases[0].result, 'could-not-replay');
+		assert.match(traversal.cases[0].why ?? '', /invalid path segment/);
+
+		// Symlink passed via --with in the working tree is rejected.
+		const outside = mkdtempSync(join(tmpdir(), 'prove-outside-'));
+		roots.push(outside);
+		writeFileSync(join(outside, 'secret.mjs'), 'export const x = 1;\n');
+		symlinkSync(join(outside, 'secret.mjs'), join(root, 'src/link.mjs'));
+		const sym = await proveAddedTests({
+			root,
+			base: 'main',
+			withPaths: ['src/link.mjs'],
+		});
+		assert.equal(sym.cases[0].result, 'could-not-replay');
+		assert.match(sym.cases[0].why ?? '', /link or not a file/);
+	});
 });
 
 test('prove-added built-in engine: importsNodeTest ignores node:test inside string literals', () => {
@@ -4881,609 +5475,4 @@ test('prove-added built-in engine: importsNodeTest ignores node:test inside stri
 	);
 	assert.equal(importsNodeTest("import 'node:test';\n"), true);
 	assert.equal(importsNodeTest("const mod = await import('node:test');\n"), true);
-});
-
-test('prove-added built-in engine: installs root lockfile dependencies for source-only imports and surfaces install errors', () => {
-	const root = fixture({
-		'deps/dep/package.json': JSON.stringify({
-			name: 'local-dep',
-			version: '1.0.0',
-			type: 'module',
-			main: 'index.mjs',
-		}),
-		'deps/dep/index.mjs': 'export const tag = (s) => `[${s}]`;\n',
-		'package.json': JSON.stringify({
-			name: 'fixture-app',
-			version: '1.0.0',
-			private: true,
-			type: 'module',
-			dependencies: { 'local-dep': 'file:./deps/dep' },
-		}),
-		'package-lock.json': JSON.stringify({
-			name: 'fixture-app',
-			version: '1.0.0',
-			lockfileVersion: 3,
-			requires: true,
-			packages: {
-				'': {
-					name: 'fixture-app',
-					version: '1.0.0',
-					dependencies: { 'local-dep': 'file:./deps/dep' },
-				},
-				'deps/dep': {
-					version: '1.0.0',
-				},
-				'node_modules/local-dep': {
-					resolved: 'deps/dep',
-					link: true,
-				},
-			},
-		}),
-		'src/join.mjs':
-			"import { tag } from 'local-dep';\nexport const join = (a, b) => tag(a + '-' + b);\n",
-		'src/join.test.mjs':
-			"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { join } from './join.mjs';\n" +
-			"it('base', () => { assert.equal(join('a', 'b'), '[a-b]'); });\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'fix-join');
-
-	writeFileSync(
-		join(root, 'src/join.mjs'),
-		"import { tag } from 'local-dep';\nexport const join = (a, b) => tag(a + ':' + b);\n"
-	);
-	writeFileSync(
-		join(root, 'src/join.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { join } from './join.mjs';\n" +
-			"it('base', () => { assert.equal(join('a', 'b'), '[a-b]'); });\n" +
-			"it('uses colon', () => { assert.equal(join('a', 'b'), '[a:b]'); });\n" +
-			"it('already true on base', () => { assert.equal(join('a', 'b').startsWith('['), true); });\n"
-	);
-
-	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
-	assert.equal(cli.status, 0, cli.stderr);
-	const byName = new Map(JSON.parse(cli.stdout).addedProof.cases.map((e) => [e.name, e]));
-	assert.equal(byName.get('uses colon')?.result, 'failed-as-expected');
-	assert.equal(byName.get('already true on base')?.result, 'passed-without-the-change');
-
-	// A broken lockfile on the base surfaces install failure as failed-otherwise for every job.
-	const badRoot = fixture({
-		'package.json': JSON.stringify({ name: 'bad-lock', version: '1.0.0', private: true }),
-		'package-lock.json': '{not valid json',
-		'src/a.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
-	});
-	const badGit = (...args) =>
-		execFileSync('git', args, {
-			cwd: badRoot,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	badGit('checkout', '-q', '-b', 'main');
-	badGit('add', '-A');
-	badGit('commit', '-q', '-m', 'base');
-	badGit('checkout', '-q', '-b', 'work');
-	writeFileSync(
-		join(badRoot, 'src/a.test.mjs'),
-		"import { it } from 'node:test';\nit('old', () => {});\nit('added', () => {});\n"
-	);
-	const badCli = run(
-		'report-test-changes.mjs',
-		badRoot,
-		'--base',
-		'main',
-		'--prove-added',
-		'--json'
-	);
-	assert.equal(badCli.status, 0, badCli.stderr);
-	const badCase = JSON.parse(badCli.stdout).addedProof.cases[0];
-	assert.equal(badCase.result, 'failed-otherwise');
-	assert.match(badCase.why ?? '', /dependencies did not install/);
-});
-
-test('prove-added built-in engine: node:test zero active tests and before-hook throw report failed-otherwise', () => {
-	// Direct unit check for synthetic file-level test:pass emitted by node --test when zero tests register.
-	const syntheticZero = interpretNodeTestEvents({
-		events: [
-			{
-				type: 'test:pass',
-				name: 'src/guarded.test.mjs',
-				file: '/tmp/wt/src/guarded.test.mjs',
-				line: 1,
-				column: 1,
-				nesting: 0,
-				skip: false,
-				todo: false,
-				kind: 'test',
-				failureType: null,
-			},
-		],
-		file: 'src/guarded.test.mjs',
-		absFile: '/tmp/wt/src/guarded.test.mjs',
-		rels: ['src/guarded.test.mjs'],
-		check: 'node --test',
-		ran: { code: 0, stdout: '', stderr: '' },
-		beforeCases: [],
-		timeoutSeconds: 30,
-	});
-	assert.equal(syntheticZero.result, 'failed-otherwise');
-	assert.match(syntheticZero.why ?? '', /zero active tests/);
-
-	// Pre-existing failure alongside a before() hook failure still reports failed-otherwise, never masks added cases as passed.
-	const priorPlusHook = interpretNodeTestEvents({
-		events: [
-			{
-				type: 'test:fail',
-				name: 'old broken',
-				file: '/tmp/wt/src/hook.test.mjs',
-				line: 2,
-				column: 1,
-				nesting: 1,
-				skip: false,
-				todo: false,
-				kind: 'test',
-				failureType: 'testCodeFailure',
-			},
-			{
-				type: 'test:fail',
-				name: 'added under hook',
-				file: '/tmp/wt/src/hook.test.mjs',
-				line: 5,
-				column: 1,
-				nesting: 1,
-				skip: false,
-				todo: false,
-				kind: 'test',
-				failureType: 'cancelledByParent',
-			},
-		],
-		file: 'src/hook.test.mjs',
-		absFile: '/tmp/wt/src/hook.test.mjs',
-		rels: ['src/hook.test.mjs'],
-		check: 'node --test',
-		ran: { code: 1, stdout: '', stderr: '' },
-		beforeCases: [{ name: 'old broken', line: 2, skipped: false }],
-		timeoutSeconds: 30,
-	});
-	assert.equal(priorPlusHook.result, 'failed-otherwise');
-
-	const root = fixture({
-		'src/hook.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
-		'src/guarded.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'work');
-
-	writeFileSync(
-		join(root, 'src/hook.test.mjs'),
-		"import { describe, before, it } from 'node:test';\n" +
-			"describe('s', () => {\n" +
-			"  before(() => { throw new Error('setup boom'); });\n" +
-			"  it('old', () => {});\n" +
-			"  it('empty under broken hook', () => {});\n" +
-			'});\n'
-	);
-	writeFileSync(
-		join(root, 'src/guarded.test.mjs'),
-		"import { it } from 'node:test';\nif (false) it('never registers', () => {});\n"
-	);
-
-	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
-	assert.equal(cli.status, 0, cli.stderr);
-	const byName = new Map(JSON.parse(cli.stdout).addedProof.cases.map((e) => [e.name, e]));
-	assert.equal(byName.get('empty under broken hook')?.result, 'failed-otherwise');
-	assert.equal(byName.get('never registers')?.result, 'failed-otherwise');
-});
-
-test('prove-added built-in engine: bracketed route paths run under node:test and restore cleanly', () => {
-	const root = fixture({
-		'app/[id]/page.mjs': 'export const render = (id) => `old:${id}`;\n',
-		'app/[id]/page.test.mjs':
-			"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { render } from './page.mjs';\n" +
-			"it('base', () => { assert.equal(typeof render('1'), 'string'); });\n",
-		'app/other.test.mjs':
-			"import { it } from 'node:test';\n" +
-			"import { readFileSync } from 'node:fs';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"it('base other', () => { assert.ok(readFileSync('app/[id]/page.test.mjs', 'utf8').includes('base')); });\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'fix-route');
-
-	writeFileSync(join(root, 'app/[id]/page.mjs'), 'export const render = (id) => `new:${id}`;\n');
-	writeFileSync(
-		join(root, 'app/[id]/page.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { render } from './page.mjs';\n" +
-			"it('base', () => { assert.equal(typeof render('1'), 'string'); });\n" +
-			"it('renders new prefix', () => { assert.equal(render('42'), 'new:42'); });\n"
-	);
-	writeFileSync(
-		join(root, 'app/other.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"import { readFileSync } from 'node:fs';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"it('base other', () => { assert.ok(readFileSync('app/[id]/page.test.mjs', 'utf8').includes('base')); });\n" +
-			"it('sees restored bracketed base file', () => {\n" +
-			"  const content = readFileSync('app/[id]/page.test.mjs', 'utf8');\n" +
-			"  assert.equal(content.includes('renders new prefix'), false);\n" +
-			'});\n'
-	);
-
-	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
-	assert.equal(cli.status, 0, cli.stderr);
-	const byName = new Map(JSON.parse(cli.stdout).addedProof.cases.map((e) => [e.name, e]));
-	assert.equal(byName.get('renders new prefix')?.result, 'failed-as-expected');
-	// After app/[id]/page.test.mjs is restored via --literal-pathspecs, app/other.test.mjs still finds the base copy.
-	assert.equal(
-		byName.get('sees restored bracketed base file')?.result,
-		'passed-without-the-change'
-	);
-});
-
-test('prove-added built-in engine: Vitest multi-project aggregation, suffix config, runtime skipIf and adjacent snapshot overlay', async () => {
-	const repoRoot = dirname(scripts);
-	const vitestBin = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
-
-	// Multi-project aggregation: project 1 passes, project 2 fails -> failed-as-expected.
-	const multi = interpretVitestJson({
-		json: {
-			testResults: [
-				{
-					name: '/tmp/wt/src/a.test.ts',
-					status: 'passed',
-					assertionResults: [{ ancestorTitles: [], title: 'catches bug', status: 'passed' }],
-				},
-				{
-					name: '/tmp/wt/src/a.test.ts',
-					status: 'failed',
-					assertionResults: [{ ancestorTitles: [], title: 'catches bug', status: 'failed' }],
-				},
-			],
-		},
-		file: 'src/a.test.ts',
-		absFile: '/tmp/wt/src/a.test.ts',
-		rels: ['src/a.test.ts'],
-		check: 'vitest',
-		ran: { code: 1, stdout: '', stderr: '' },
-		beforeCases: [],
-		timeoutSeconds: 30,
-	});
-	assert.equal(multi.result, 'failed-as-expected');
-	assert.deepEqual(multi.addedCases, ['src/a.test.ts > catches bug']);
-
-	// Multi-project pass + skip for the same title must not hide a pass in skippedCases.
-	const passAndSkip = interpretVitestJson({
-		json: {
-			testResults: [
-				{
-					name: '/tmp/wt/src/a.test.ts',
-					status: 'passed',
-					assertionResults: [{ ancestorTitles: [], title: 'tautology', status: 'passed' }],
-				},
-				{
-					name: '/tmp/wt/src/a.test.ts',
-					status: 'passed',
-					assertionResults: [{ ancestorTitles: [], title: 'tautology', status: 'skipped' }],
-				},
-			],
-		},
-		file: 'src/a.test.ts',
-		absFile: '/tmp/wt/src/a.test.ts',
-		rels: ['src/a.test.ts'],
-		check: 'vitest',
-		ran: { code: 0, stdout: '', stderr: '' },
-		beforeCases: [],
-		timeoutSeconds: 30,
-	});
-	assert.equal(passAndSkip.result, 'passed-without-the-change');
-	assert.deepEqual(passAndSkip.skippedCases, []);
-	const classifiedPassAndSkip = classifyAddedCasesForFile(
-		'src/a.test.ts',
-		[{ file: 'src/a.test.ts', language: 'JavaScript', name: 'tautology', line: 1, skipped: false }],
-		passAndSkip
-	);
-	assert.equal(classifiedPassAndSkip[0].result, 'passed-without-the-change');
-
-	const root = fixture({
-		'pkg/vitest.config.unit.mjs': "export default { test: { include: ['src/**/*.test.mjs'] } };\n",
-		'pkg/src/val.mjs': 'export const val = () => "old";\n',
-		'pkg/src/val.test.mjs':
-			"import { it, expect } from 'vitest';\n" +
-			"import { val } from './val.mjs';\n" +
-			"it('base', () => { expect(typeof val()).toBe('string'); });\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'fix-val');
-
-	assert.equal(
-		findVitestConfigForFile(root, 'pkg/src/val.test.mjs').configFile,
-		'pkg/vitest.config.unit.mjs'
-	);
-
-	writeFileSync(join(root, 'pkg/src/val.mjs'), 'export const val = () => "new";\n');
-	mkdirSync(join(root, 'pkg/src/__snapshots__'), { recursive: true });
-	writeFileSync(
-		join(root, 'pkg/src/__snapshots__/val.test.mjs.snap'),
-		'// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\nexports[`matches new snapshot 1`] = `"new"`;\n'
-	);
-	writeFileSync(
-		join(root, 'pkg/src/val.test.mjs'),
-		"import { it, expect } from 'vitest';\n" +
-			"import { val } from './val.mjs';\n" +
-			"it('base', () => { expect(typeof val()).toBe('string'); });\n" +
-			"it('matches new snapshot', () => { expect(val()).toMatchSnapshot(); });\n" +
-			"it.skipIf(val() === 'old')('runtime skipped on base', () => { expect(val()).toBe('new'); });\n"
-	);
-	git('add', 'pkg/src/__snapshots__/val.test.mjs.snap');
-
-	const proof = await proveAddedTests({
-		root,
-		base: 'main',
-		prover: (options) =>
-			proveAddedJsFiles({
-				...options,
-				vitestBinResolver: () => vitestBin,
-			}),
-	});
-	const byName = new Map(proof.cases.map((e) => [e.name, e]));
-	assert.equal(byName.get('matches new snapshot')?.result, 'failed-as-expected');
-	assert.equal(byName.get('runtime skipped on base')?.result, 'could-not-replay');
-	assert.match(byName.get('runtime skipped on base')?.why ?? '', /skipped at run time/);
-});
-
-test('prove-added built-in engine: path safety guards, --head ref proving and spawn error reporting', async () => {
-	// Spawn error message is surfaced rather than `exit null`.
-	const spawnErr = interpretVitestJson({
-		json: null,
-		file: 'src/a.test.ts',
-		absFile: '/tmp/wt/src/a.test.ts',
-		rels: ['src/a.test.ts'],
-		check: 'vitest',
-		ran: { code: null, stdout: '', stderr: '', error: new Error('spawn permission denied') },
-		beforeCases: [],
-		timeoutSeconds: 30,
-	});
-	assert.equal(spawnErr.result, 'failed-otherwise');
-	assert.match(spawnErr.why ?? '', /spawn permission denied/);
-
-	const root = fixture({
-		'src/add.mjs': 'export const add = (a, b) => a - b;\n',
-		'src/add.test.mjs':
-			"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { add } from './add.mjs';\n" +
-			"it('zero', () => { assert.equal(add(0, 0), 0); });\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'fix');
-	writeFileSync(join(root, 'src/add.mjs'), 'export const add = (a, b) => a + b;\n');
-	writeFileSync(
-		join(root, 'src/add.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"import assert from 'node:assert/strict';\n" +
-			"import { add } from './add.mjs';\n" +
-			"it('zero', () => { assert.equal(add(0, 0), 0); });\n" +
-			"it('adds committed ref', () => { assert.equal(add(2, 3), 5); });\n"
-	);
-	git('add', '-A');
-	git('commit', '-q', '-m', 'fix add');
-	const headSha = git('rev-parse', 'HEAD').trim();
-
-	// --head proves against a committed ref directly.
-	const headCli = run(
-		'report-test-changes.mjs',
-		root,
-		'--base',
-		'main',
-		'--head',
-		headSha,
-		'--prove-added',
-		'--json'
-	);
-	assert.equal(headCli.status, 0, headCli.stderr);
-	assert.equal(JSON.parse(headCli.stdout).addedProof.cases[0].result, 'failed-as-expected');
-
-	// --with path traversal is rejected cleanly as could-not-replay.
-	const traversal = await proveAddedTests({
-		root,
-		base: 'main',
-		head: headSha,
-		withPaths: ['../outside.mjs'],
-	});
-	assert.equal(traversal.cases[0].result, 'could-not-replay');
-	assert.match(traversal.cases[0].why ?? '', /invalid path segment/);
-
-	// Symlink passed via --with in the working tree is rejected.
-	const outside = mkdtempSync(join(tmpdir(), 'prove-outside-'));
-	roots.push(outside);
-	writeFileSync(join(outside, 'secret.mjs'), 'export const x = 1;\n');
-	symlinkSync(join(outside, 'secret.mjs'), join(root, 'src/link.mjs'));
-	const sym = await proveAddedTests({
-		root,
-		base: 'main',
-		withPaths: ['src/link.mjs'],
-	});
-	assert.equal(sym.cases[0].result, 'could-not-replay');
-	assert.match(sym.cases[0].why ?? '', /link or not a file/);
-});
-
-test('prove-added CLI: validates --timeout, stops hung checks with hint, and forwards timeoutSeconds to adapter (#5211)', async () => {
-	const root = fixture({
-		'src/hang.test.mjs': "import { it } from 'node:test';\nit('fast', () => {});\n",
-	});
-	const git = (...args) =>
-		execFileSync('git', args, {
-			cwd: root,
-			encoding: 'utf8',
-			env: {
-				...process.env,
-				GIT_AUTHOR_NAME: 'test',
-				GIT_AUTHOR_EMAIL: 'test@example.com',
-				GIT_COMMITTER_NAME: 'test',
-				GIT_COMMITTER_EMAIL: 'test@example.com',
-			},
-		});
-	git('checkout', '-q', '-b', 'main');
-	git('add', '-A');
-	git('commit', '-q', '-m', 'base');
-	git('checkout', '-q', '-b', 'work');
-	writeFileSync(
-		join(root, 'src/hang.test.mjs'),
-		"import { it } from 'node:test';\n" +
-			"it('fast', () => {});\n" +
-			"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
-	);
-
-	// --timeout without --prove-added is rejected with exit 2.
-	const withoutProve = run('report-test-changes.mjs', root, '--base', 'main', '--timeout', '60');
-	assert.equal(withoutProve.status, 2);
-	assert.match(withoutProve.stderr, /--timeout requires --prove-added/);
-
-	// Invalid --timeout values are rejected with exit 2.
-	for (const value of ['0', '-5', '1.5', 'soon', '1e3', '2147484']) {
-		const bad = run(
-			'report-test-changes.mjs',
-			root,
-			'--base',
-			'main',
-			'--prove-added',
-			'--timeout',
-			value
-		);
-		assert.equal(bad.status, 2, `expected exit 2 for --timeout ${value}`);
-		assert.match(bad.stderr, /--timeout takes a whole number of seconds/);
-	}
-
-	// Programmatic validation rejects invalid timeoutSeconds as well.
-	await assert.rejects(
-		() => proveAddedTests({ root, base: 'main', timeoutSeconds: 0 }),
-		/--timeout takes a whole number of seconds/
-	);
-
-	// Built-in engine honors CLI --timeout and prints the working --timeout hint.
-	const timedOut = run(
-		'report-test-changes.mjs',
-		root,
-		'--base',
-		'main',
-		'--prove-added',
-		'--timeout',
-		'1',
-		'--json'
-	);
-	assert.equal(timedOut.status, 0, timedOut.stderr);
-	const timedOutJson = JSON.parse(timedOut.stdout);
-	assert.equal(timedOutJson.addedProof.summary['timed-out'], 1);
-	assert.equal(timedOutJson.addedProof.cases[0].result, 'timed-out');
-	assert.match(timedOutJson.addedProof.cases[0].why ?? '', /1s.*--timeout/);
-
-	// Custom adapter receives timeoutSeconds when --timeout is passed, and undefined otherwise.
-	mkdirSync(join(root, 'scripts'), { recursive: true });
-	writeFileSync(
-		join(root, 'scripts/findings-prove-added.mjs'),
-		'export async function proveAddedFiles({ files, timeoutSeconds }) {\n' +
-			'  const byFile = new Map();\n' +
-			'  for (const f of files) byFile.set(f, { check: `timeout=${String(timeoutSeconds)}`, result: "failed-as-expected", cases: [`${f}:3:1: hangs forever`], failedCases: [`${f}:3:1: hangs forever`], addedCases: [`${f}:3:1: hangs forever`], rels: [f] });\n' +
-			'  return { byFile, logs: [], notes: [] };\n' +
-			'}\n'
-	);
-	const forwarded = run(
-		'report-test-changes.mjs',
-		root,
-		'--base',
-		'main',
-		'--prove-added',
-		'--timeout',
-		'42',
-		'--json'
-	);
-	assert.equal(forwarded.status, 0, forwarded.stderr);
-	assert.equal(JSON.parse(forwarded.stdout).addedProof.cases[0].check, 'timeout=42');
-
-	const omitted = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
-	assert.equal(omitted.status, 0, omitted.stderr);
-	assert.equal(JSON.parse(omitted.stdout).addedProof.cases[0].check, 'timeout=undefined');
 });
