@@ -1,5 +1,18 @@
 # @lushly-dev/afd-testing
 
+## 3.4.0
+
+### Patch Changes
+
+- [#5935](https://github.com/lushly-dev/afd/pull/5935) [`c6a7cf0`](https://github.com/lushly-dev/afd/commit/c6a7cf05dcb2dc750cf83a530155387700becea4) Thanks [@Falkicon](https://github.com/Falkicon)! - Fail a scenario's `equals` or `includes` when the result lacks an expected field and holds another field whose value is `undefined`. A field whose value is `undefined` is now left out of the comparison, as JSON leaves it out, so `{ id: 't1', note: undefined }` equals `{ id: 't1' }` ([#5730](https://github.com/lushly-dev/afd/issues/5730)).
+
+- [#5550](https://github.com/lushly-dev/afd/pull/5550) [`733f9f2`](https://github.com/lushly-dev/afd/commit/733f9f2fa48cdfcc523f3fd18f5028aca7febd89) Thanks [@Falkicon](https://github.com/Falkicon)! - Scenario assertions that match array items individually now reject missing items without reading inherited values ([#5466](https://github.com/lushly-dev/afd/issues/5466)).
+
+- [#5955](https://github.com/lushly-dev/afd/pull/5955) [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59) Thanks [@Falkicon](https://github.com/Falkicon)! - `CliWrapper` ends the processes a command started, not only the command, when its timeout passes, and the calling program can then exit. Before, they kept running and held the caller open until they ended by themselves. The command is now killed (`SIGKILL`) where it was sent `SIGTERM` ([#5894](https://github.com/lushly-dev/afd/issues/5894)).
+- Updated dependencies [[`f3b581a`](https://github.com/lushly-dev/afd/commit/f3b581a2b5060d2498eb81a621cc67723bf6aa9e), [`6ce5f46`](https://github.com/lushly-dev/afd/commit/6ce5f46d06559ce4d1046451ff649adb11fbee30), [`9dd1d70`](https://github.com/lushly-dev/afd/commit/9dd1d706786816e3f7e256ad4a6bc22c85041c69), [`b293aa6`](https://github.com/lushly-dev/afd/commit/b293aa6433acd7c3dda318f8255143eefa5373d8), [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68), [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59), [`5b9767f`](https://github.com/lushly-dev/afd/commit/5b9767f0f8305a3db3e97336e3bcc617ec511954), [`bde68cf`](https://github.com/lushly-dev/afd/commit/bde68cfea4ad3af85c048fa31f914a559d36d6ec), [`355688d`](https://github.com/lushly-dev/afd/commit/355688d332db255b61eef097c4ddbe5bd2bc3e2b), [`089c9e3`](https://github.com/lushly-dev/afd/commit/089c9e35d6a3f5f388b5d0b126b2127713c80f9d), [`29b9153`](https://github.com/lushly-dev/afd/commit/29b9153883ea6d60dbab94ddeff0cbc3f535cd9c), [`5dcf3c8`](https://github.com/lushly-dev/afd/commit/5dcf3c85a265e7b584cefcc47eead3ae8b220333), [`8c707a9`](https://github.com/lushly-dev/afd/commit/8c707a9e04c5bc57b4dc130042653373a75e2779), [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c), [`057771b`](https://github.com/lushly-dev/afd/commit/057771bcc5c9ce4e4b74c7f5d5702606c990e3a8)]:
+  - @lushly-dev/afd-server@3.4.0
+  - @lushly-dev/afd-core@3.4.0
+
 ## 3.3.0
 
 ### Patch Changes

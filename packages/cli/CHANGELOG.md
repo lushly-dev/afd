@@ -1,5 +1,35 @@
 # @lushly-dev/afd-cli
 
+## 3.4.0
+
+### Minor Changes
+
+- [#5674](https://github.com/lushly-dev/afd/pull/5674) [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68) Thanks [@Falkicon](https://github.com/Falkicon)! - Add opt-in atomic batch execution (`options.atomic: true`, CLI `afd batch --atomic`, `atomic-batch` 1.0 contract profile, and `afd-batch` schema support) per `spec/atomic-batch.md` ([#276](https://github.com/lushly-dev/afd/issues/276)).
+
+  - Validates all entries up front before executing sequentially (effective concurrency 1 even if `parallelism` > 1).
+  - On first failure, rolls back completed mutating entries in reverse order via `undoCommand`/`undoArgs` as ordinary calls (never bypassing approval, confirmation, scope, exposure, `allow`, or context checks), skipping only entries explicitly marked read-only (`mutation: false`), stopping at the first failed or missing undo, and reporting optional `summary.atomic`, `summary.rolledBack`, and `summary.notRolledBack`.
+  - Preserves timed-out or cancelled forward entries' own errors (`BATCH_TIMEOUT`/`COMMAND_CANCELLED`) while noting that the failed entry may still have taken effect (`retryable: false`).
+  - Node servers (`createMcpServer` and `createMcpHandler`) support `options.atomic: true` by default across the execution engine, `afd-batch`, and `POST /batch`, advertising `"atomic-batch": { "version": "1.0" }` and `options.properties.atomic`. In-process `@lushly-dev/afd-server/direct` registries omit `atomic` from `afd-batch` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` before any entry runs.
+  - `McpClient`, `BrowserMcpClient`, and `afd batch --atomic` check host support before sending `atomic: true` and refuse locally with `UNSUPPORTED_OPTION` on older hosts.
+  - Ordinary batches remain backwards-compatible, including unknown batch options and identical result shapes.
+
+- [#6020](https://github.com/lushly-dev/afd/pull/6020) [`c2cd870`](https://github.com/lushly-dev/afd/commit/c2cd870ac7df24337f8988790f885cefe3469c27) Thanks [@Falkicon](https://github.com/Falkicon)! - `afd scenario run` adds `--fail-on-parse-error` to exit non-zero when any scenario file fails to parse while still running and reporting the scenarios that do parse ([#5925](https://github.com/lushly-dev/afd/issues/5925)). The default is unchanged. With `--json`, an empty or unmatched scenario path now prints a `NOT_FOUND` JSON failure with a suggestion and exits 1 instead of printing text to stderr.
+
+### Patch Changes
+
+- [#5829](https://github.com/lushly-dev/afd/pull/5829) [`23434d5`](https://github.com/lushly-dev/afd/commit/23434d5cc77879c8b7e6c64f3abfa2af9e45bad9) Thanks [@Falkicon](https://github.com/Falkicon)! - Move the `glob` runtime dependency from 14 to 15. The CLI uses only its promise API to find scenario files, which glob 15 keeps, so `afd scenario` finds the same files.
+
+- [#5945](https://github.com/lushly-dev/afd/pull/5945) [`52143f4`](https://github.com/lushly-dev/afd/commit/52143f486ac51299a56925d8b1f34e76e508fa6d) Thanks [@Falkicon](https://github.com/Falkicon)! - The `afd scenario` commands follow `AFD_FORMAT=json`, as the README says every command does ([#5905](https://github.com/lushly-dev/afd/issues/5905)). `run`, `validate`, `coverage` and `init` each print one `CommandResult`, with the report in `data`, or in `error.details` when the command does not pass, and use the shared exit codes. `--json` still prints the bare report and wins when both are set. With `AFD_FORMAT` set, a failed `scenario init` also carries a suggestion, including when a parent of the path is a file. `AFD_FORMAT=text` turns on the shared exit codes here too: a `--commands` list that cannot be read exits 2, and a server that `scenario coverage` cannot reach exits 3. Without `AFD_FORMAT`, output and exit codes are unchanged.
+
+- [#5883](https://github.com/lushly-dev/afd/pull/5883) [`ef55275`](https://github.com/lushly-dev/afd/commit/ef55275536dc9b6599f2bf75d0cd4d49e6305065) Thanks [@Falkicon](https://github.com/Falkicon)! - `afd scenario init` no longer writes its sample over a file already at the output path. It leaves the file as it is, says that it exists, suggests another `--output` and exits with code 1 ([#5719](https://github.com/lushly-dev/afd/issues/5719)).
+
+- [#5904](https://github.com/lushly-dev/afd/pull/5904) [`c663774`](https://github.com/lushly-dev/afd/commit/c66377414c440015288be30d9ddd4be63ada2a35) Thanks [@Falkicon](https://github.com/Falkicon)! - `afd scenario run --json` prints only JSON when a scenario file does not parse. The report lists such files in `parseErrors`, each with its `path` and `error`, instead of a warning line ahead of the JSON. When no file parses, the output is a `PARSE_ERROR` failure with the same list in `error.details` ([#5720](https://github.com/lushly-dev/afd/issues/5720)).
+- Updated dependencies [[`f3b581a`](https://github.com/lushly-dev/afd/commit/f3b581a2b5060d2498eb81a621cc67723bf6aa9e), [`6ce5f46`](https://github.com/lushly-dev/afd/commit/6ce5f46d06559ce4d1046451ff649adb11fbee30), [`c6a7cf0`](https://github.com/lushly-dev/afd/commit/c6a7cf05dcb2dc750cf83a530155387700becea4), [`9dd1d70`](https://github.com/lushly-dev/afd/commit/9dd1d706786816e3f7e256ad4a6bc22c85041c69), [`b293aa6`](https://github.com/lushly-dev/afd/commit/b293aa6433acd7c3dda318f8255143eefa5373d8), [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68), [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59), [`5b9767f`](https://github.com/lushly-dev/afd/commit/5b9767f0f8305a3db3e97336e3bcc617ec511954), [`bcdfc22`](https://github.com/lushly-dev/afd/commit/bcdfc220d655a54988cc3cba8e8645dc67b27dcc), [`bde68cf`](https://github.com/lushly-dev/afd/commit/bde68cfea4ad3af85c048fa31f914a559d36d6ec), [`355688d`](https://github.com/lushly-dev/afd/commit/355688d332db255b61eef097c4ddbe5bd2bc3e2b), [`089c9e3`](https://github.com/lushly-dev/afd/commit/089c9e35d6a3f5f388b5d0b126b2127713c80f9d), [`29b9153`](https://github.com/lushly-dev/afd/commit/29b9153883ea6d60dbab94ddeff0cbc3f535cd9c), [`733f9f2`](https://github.com/lushly-dev/afd/commit/733f9f2fa48cdfcc523f3fd18f5028aca7febd89), [`5dcf3c8`](https://github.com/lushly-dev/afd/commit/5dcf3c85a265e7b584cefcc47eead3ae8b220333), [`8c707a9`](https://github.com/lushly-dev/afd/commit/8c707a9e04c5bc57b4dc130042653373a75e2779), [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59), [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c), [`057771b`](https://github.com/lushly-dev/afd/commit/057771bcc5c9ce4e4b74c7f5d5702606c990e3a8)]:
+  - @lushly-dev/afd-server@3.4.0
+  - @lushly-dev/afd-testing@3.4.0
+  - @lushly-dev/afd-core@3.4.0
+  - @lushly-dev/afd-client@3.4.0
+
 ## 3.3.0
 
 ### Minor Changes

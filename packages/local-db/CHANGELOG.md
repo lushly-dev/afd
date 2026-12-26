@@ -1,5 +1,11 @@
 # @lushly-dev/local-db
 
+## 3.4.0
+
+### Patch Changes
+
+- [#5916](https://github.com/lushly-dev/afd/pull/5916) [`85fde36`](https://github.com/lushly-dev/afd/commit/85fde36f40df63cab160ee2eb182dec76f01c0f6) Thanks [@Falkicon](https://github.com/Falkicon)! - `IndexedDbAdapter.list()` with `sort: 'id'` compares IDs with `localeCompare`, as `MemoryAdapter` and `SqliteAdapter` do, instead of by code unit. It now reads every matching record to sort them, even with a `limit`. An indexed numeric sort with `order: 'desc'` keeps tied records in ascending ID order, as `SqliteAdapter` does; a page reads every record that ties with one of its own ([#5724](https://github.com/lushly-dev/afd/issues/5724)).
+
 ## 3.3.0
 
 ### Patch Changes

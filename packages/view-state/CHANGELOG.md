@@ -1,5 +1,15 @@
 # @lushly-dev/afd-view-state
 
+## 3.4.0
+
+### Patch Changes
+
+- [#5513](https://github.com/lushly-dev/afd/pull/5513) [`dc3b86f`](https://github.com/lushly-dev/afd/commit/dc3b86f97b0006b511c3e56f43d3e05734c615f1) Thanks [@Falkicon](https://github.com/Falkicon)! - Preserve selected disabled options when updating a native multi-select with `control-set`.
+
+- [#5880](https://github.com/lushly-dev/afd/pull/5880) [`9da685a`](https://github.com/lushly-dev/afd/commit/9da685a81cb25551fca63c5346b2ce693b49abf3) Thanks [@Falkicon](https://github.com/Falkicon)! - `ViewStateRegistry.hydrate()` restores the other handlers when one throws while its saved state is applied ([#5712](https://github.com/lushly-dev/afd/issues/5712)). It stopped at the first error, so every handler whose record came later kept its default state. Each failure is now logged with the handler's ID.
+- Updated dependencies [[`f3b581a`](https://github.com/lushly-dev/afd/commit/f3b581a2b5060d2498eb81a621cc67723bf6aa9e), [`6ce5f46`](https://github.com/lushly-dev/afd/commit/6ce5f46d06559ce4d1046451ff649adb11fbee30), [`9dd1d70`](https://github.com/lushly-dev/afd/commit/9dd1d706786816e3f7e256ad4a6bc22c85041c69), [`b293aa6`](https://github.com/lushly-dev/afd/commit/b293aa6433acd7c3dda318f8255143eefa5373d8), [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68), [`355688d`](https://github.com/lushly-dev/afd/commit/355688d332db255b61eef097c4ddbe5bd2bc3e2b), [`089c9e3`](https://github.com/lushly-dev/afd/commit/089c9e35d6a3f5f388b5d0b126b2127713c80f9d), [`29b9153`](https://github.com/lushly-dev/afd/commit/29b9153883ea6d60dbab94ddeff0cbc3f535cd9c), [`8c707a9`](https://github.com/lushly-dev/afd/commit/8c707a9e04c5bc57b4dc130042653373a75e2779), [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c), [`057771b`](https://github.com/lushly-dev/afd/commit/057771bcc5c9ce4e4b74c7f5d5702606c990e3a8)]:
+  - @lushly-dev/afd-server@3.4.0
+
 ## 3.3.0
 
 ### Minor Changes
