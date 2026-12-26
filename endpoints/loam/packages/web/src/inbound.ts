@@ -13,7 +13,7 @@
 
 import type { KernelParts } from '@lushly-dev/loam-kernel';
 import { createInboundDispatcher, type InboundResponseV1 } from '@lushly-dev/loam-kernel/inbound';
-import { loadedDeployment } from './deployment.js';
+import { loadedDeployment, readyForAgents } from './deployment.js';
 import { captureDesktopInvoke, type DesktopInvoke } from './desktop-ipc.js';
 
 /** The event's name on `window`, as the Rust host dispatches it. */
@@ -99,9 +99,10 @@ export async function startInbound(
 			.catch(report);
 	};
 	target.addEventListener(INBOUND_EVENT, listener);
+	const ready = await readyForAgents(parts.kernel, invoke, report, wait);
 	void (async () => {
 		for (let tries = 0; ; tries++) {
-			if ((await invoke('inbound_reply', { ready: true })) !== false) return;
+			if ((await ready()) !== false) return;
 			if (tries === READY_TRIES)
 				report(
 					new Error(

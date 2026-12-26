@@ -471,4 +471,5 @@ export function renderCards(
 		records?.confirmations.some((card) => card.state === 'pending') ||
 		records?.suggestions.some((card) => !card.ran);
 	region.setAttribute('aria-label', asks ? 'Waiting for you' : 'About this conversation');
+	region.toggleAttribute('data-waits', asks === true);
 }

@@ -3,6 +3,7 @@
  * through `inbound_reply` with the host's own id, a notification with nothing, `ready` once, and no Tauri IPC, nothing.
  */
 
+import { agentLogOf } from '@lushly-dev/loam-chrome/agent-log';
 import { createScopedWorkspace, type ScopedWorkspace } from '@lushly-dev/loam-kernel/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { INBOUND_EVENT, startInbound } from './inbound.js';
@@ -194,6 +195,61 @@ describe('startInbound (10.8)', () => {
 			command: 'inbound_reply',
 			args: { id: 5, message: { id: 'c', error: { code: -32603 } } },
 		});
+	});
+
+	it('hears what outside agents do before it takes a call, and shows it only where the host takes them (#5745)', async () => {
+		for (const [answer, served] of [
+			[true, true],
+			// The host's word for no endpoint.
+			[null, false],
+		] as const) {
+			const workspace = await createScopedWorkspace();
+			made.push(workspace);
+			await workspace.kernel.appsReady;
+			const log = agentLogOf(workspace.kernel);
+			let shows = false;
+			void log.served.then(() => {
+				shows = true;
+			});
+			const calls: string[] = [];
+			const fail = (error: unknown) => {
+				throw error;
+			};
+			const invoke = async (command: string) => {
+				// An agent may call as soon as the page is ready, so the log listens by then.
+				await workspace.kernel.agent.call('scope-get', {}, { agent: 'loam-inbound-claude-code' });
+				calls.push(command);
+				return answer;
+			};
+			await startInbound(frame().target, workspace, fail, undefined, invoke);
+			await until(() => calls.length === 1 && log.lines.length === 1);
+			expect(log.lines).toMatchObject([{ command: 'scope-get', agent: 'Claude Code' }]);
+			await new Promise((r) => setTimeout(r, 20));
+			expect(shows).toBe(served);
+		}
+	});
+
+	it('is ready for agents though the log of what they do never loads (#5745)', async () => {
+		const workspace = await createScopedWorkspace();
+		made.push(workspace);
+		await workspace.kernel.appsReady;
+		const stalled = {
+			...workspace,
+			kernel: { ...workspace.kernel, activity: { subscribe: () => new Promise(() => {}) } },
+		} as unknown as typeof workspace;
+		const { target, calls } = frame();
+		const waited: number[] = [];
+		await startInbound(
+			target,
+			stalled,
+			() => {},
+			async (ms) => {
+				waited.push(ms);
+			}
+		);
+		await until(() => calls.length === 1);
+		expect(calls[0]?.args).toEqual({ ready: true });
+		expect(waited).toEqual([2_000]);
 	});
 
 	it('does nothing where the page has no Tauri IPC', async () => {

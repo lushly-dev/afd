@@ -168,7 +168,7 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
         .is_ok()
     );
 
-    // `inbound_reply` from the shell passes, and with no endpoint serving does nothing and answers `true`, so a page
+    // `inbound_reply` from the shell passes, and with no endpoint serving does nothing and answers `null`, so a page
     // on a desktop with the endpoint off stops asking at once (10.8).
     for body in [
         json!({ "ready": true }),
@@ -179,7 +179,7 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
                 .unwrap()
                 .deserialize::<Value>()
                 .unwrap(),
-            json!(true)
+            json!(null)
         );
     }
 

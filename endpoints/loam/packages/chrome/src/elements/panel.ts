@@ -95,7 +95,8 @@ const styles = [
 			flex-shrink: 0;
 		}
 		/* The copilot fills the part, at least its minimum, and never grows with its conversation: its thread scrolls,
-		   so the message box stays in view (phase 8's Trial B lost it below a long builder session). */
+		   so the message box stays in view (phase 8's Trial B lost it below a long builder session). Only a question that
+		   waits may push it down in a low panel. */
 		::slotted(loam-copilot-panel) {
 			flex: 1 0 var(--violet-shell-size-panel-min);
 			block-size: auto;
@@ -138,7 +139,8 @@ export class LoamPanel extends FASTElement {
 		const body = this.shadowRoot?.querySelector<HTMLElement>('.body');
 		const slot = body?.querySelector('slot');
 		if (!body || !slot || typeof ResizeObserver === 'undefined') return;
-		// A tab stop exactly while it scrolls: a scroller with nothing focusable in it is otherwise out of reach.
+		// A tab stop while its views do not fit: a scroller with nothing focusable in it is otherwise out of reach. (A
+		// question of the copilot's can make it scroll too, and is focusable itself.)
 		const check = () => {
 			if (body.scrollHeight > body.clientHeight + 1) body.setAttribute('tabindex', '0');
 			else body.removeAttribute('tabindex');

@@ -526,7 +526,8 @@ async fn model_cancel<R: Runtime>(
 /// `inbound_reply` (10.8): the kernel's answer to a request the Rust host issued, `{ id, message }`, or `{ ready: true }`
 /// once stage B has loaded, answered `false` when it is refused (a page load under way), so the page asks again. An
 /// answer is `true` only when it reached a request still waiting: an id the host did not issue, or one already
-/// answered, does nothing and answers `false`. With no endpoint, `true`: there is nothing to wait for.
+/// answered, does nothing and answers `false`. With no endpoint, `null`: there is nothing to wait for, and the page
+/// says nothing of agents outside Loam (#5745).
 #[tauri::command]
 async fn inbound_reply<R: Runtime>(
     webview: tauri::Webview<R>,
@@ -535,22 +536,22 @@ async fn inbound_reply<R: Runtime>(
     id: Option<u64>,
     message: Option<Value>,
     ready: Option<bool>,
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     from_shell(&webview, &request)?;
-    // With no endpoint there is nothing to be ready for: `true`, so the page stops asking.
+    // With no endpoint there is nothing to be ready for: `null`, so the page stops asking.
     let Some(endpoint) = inbound.get() else {
-        return Ok(true);
+        return Ok(None);
     };
     if ready == Some(true) {
         // `false` while a page load is under way: the page asks again (10.8).
-        return Ok(endpoint.set_ready());
+        return Ok(Some(endpoint.set_ready()));
     }
     // `true` only when the answer reached a request still waiting: an id the host did not issue, one already
     // answered, or a call with neither field does nothing and says so (10.8).
-    Ok(match (id, message) {
+    Ok(Some(match (id, message) {
         (Some(id), Some(message)) => endpoint.reply(id, &message),
         _ => false,
-    })
+    }))
 }
 
 /// "Command palette" answers as Mod+K does, through the shell's own `openPalette`, which calls `palette-open`. A
