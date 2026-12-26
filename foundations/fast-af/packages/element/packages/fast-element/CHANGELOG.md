@@ -1,5 +1,18 @@
 # Change Log - @microsoft/fast-element
 
+## 3.1.4-preview.2
+
+### Patch Changes
+
+- [#4841](https://github.com/lushly-dev/afd/pull/4841) [`dab2b13`](https://github.com/lushly-dev/afd/commit/dab2b1394fd13442fbf2dbc260f185038059e7db) Thanks [@Falkicon](https://github.com/Falkicon)! - Extracted the SSR hydration stage setup out of `html-binding-directive`, `render`, and `repeat` into an internal `hydration-stage` module so client-only bundles can tree-shake hydration marker and range scanning code while preserving full compatibility with custom `HydratableView` implementations.
+
+- [#4646](https://github.com/lushly-dev/afd/pull/4646) [`184e473`](https://github.com/lushly-dev/afd/commit/184e4739c1f26ddc99722cc05f5dd3e1d2f4296b) Thanks [@Falkicon](https://github.com/Falkicon)! - Under the scoped registry polyfill (WebKit today), `attachShadow` now honours the standard `customElementRegistry` option once `ensureScopedRegistrySupport()` has run, whether it loaded the polyfill or found one loaded earlier: a host root attached with only that key gets the scoped registry instead of silently falling back to the global one. Under the polyfill, every root attached with a registry, by either key, also exposes it as `root.customElementRegistry`. The polyfill read only the older `registry` key ([#4329](https://github.com/lushly-dev/afd/issues/4329)).
+
+- [#4825](https://github.com/lushly-dev/afd/pull/4825) [`f4d9da9`](https://github.com/lushly-dev/afd/commit/f4d9da9e634cb4d3941f534bd1103f666fd5a4db) Thanks [@Falkicon](https://github.com/Falkicon)! - Optimize `<violet-data-grid>` wide-grid virtualization, cell rendering, and `@lushly-dev/fast-element` high-fanout subscriptions and view recycling:
+
+  - **`@lushly-dev/fast-element`**: upgrade `SubscriberSet` spillover to `O(1)` `Set` membership with snapshot-safe `notify()`, and fix `repeat` multi-splice leftover accounting with two-pass view recycling across both forward and reverse window shifts.
+  - **`@lushly-dev/violet-elements`**: add fixed-width 2D horizontal column virtualization with RTL support, in-place sliding-window column/cell patching, a stateless diffing `<td>` directive that preserves custom `cellTemplate` views across fill-handle toggles, lazy class-based row cell materialization, and cached sort/interaction snapshots.
+
 ## 3.1.4-preview.1
 
 ### Patch Changes
