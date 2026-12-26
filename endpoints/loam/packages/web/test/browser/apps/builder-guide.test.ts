@@ -283,7 +283,7 @@ describe(`P8-G4 & P8-G3: guide walkthroughs in ${ENGINE}`, () => {
 		await runBtn.click();
 		await expect
 			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
-			.toBe('Running revision 3');
+			.toMatch(/^Running revision 3\b/);
 		const consoleRegion = builder(page).getByRole('region', { name: 'Console of Shelf' });
 		await expect.poll(() => consoleRegion.count(), POLL).toBe(1);
 

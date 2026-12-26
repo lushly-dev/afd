@@ -8,6 +8,7 @@
 
 import type { JournalEntry } from '@lushly-dev/afd-core';
 import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
+import { RECORDED_AUTONOMY, RECORDED_TAINT, type RecordedGateV1 } from './journal-order.js';
 import type { KernelPartsInternals } from './replay-internals.js';
 import type { AccessActorV1, MembershipV1 } from './scope/access.js';
 import type { KernelPrincipalV1, PrincipalInputV1 } from './scope/principal.js';
@@ -1227,6 +1228,22 @@ export function shouldCheckDocumentRefusal(
 	return false;
 }
 
+/** The commands whose recorded answer a replay reads, since what gave it is not there: `recordedResult`. */
+export const RECORDED_ANSWERS: ReadonlySet<string> = new Set([
+	'shell-open',
+	'account-delete',
+	// Phase 7's step 11 (its 10.3): the offer's server answer, after the `offered` mark it writes again.
+	'app-publish-team',
+	// Step 12 (its 10.3): the version an own install resolved, which the replay installs again.
+	'app-install',
+	// Step 13 (its 10.3): the revocation's server answer, which `route()`'s after-answer hook writes again.
+	'app-revoke',
+	// D266: whether a new draft's starter ran in projects, which one made before does not.
+	'app-create',
+	// Phase 7's step 17 (its 13.3): a check's grade, which a replay takes instead of asking a model.
+	'app-check',
+]);
+
 /** Whether `command` is a mutation in any of the given command registries (#6164). */
 export function isMutationIn(
 	registries: readonly (
@@ -1251,9 +1268,44 @@ export function hasGatedAutonomy(entry: JournalEntry, gate: string | undefined):
 	);
 }
 
+/** A replay's {@link RecordedGateV1}: the call's journaled decision and taint sources, for the enforcement gate. */
+export const recordedGate: RecordedGateV1 = (context, autonomy, taint) => {
+	const fields = context as Record<string | symbol, unknown>;
+	// Only top-level `agent` or hosted `mcp` calls (without caller or confirmation) can hold an
+	// enforcement decision (`copilot/enforce.ts`); ignore forged `autonomy` on any other interface (#6164).
+	if (
+		autonomy !== undefined &&
+		context.parent === undefined &&
+		(context.interface === 'agent' || context.interface === 'mcp') &&
+		fields.caller === undefined &&
+		fields.confirmation === undefined
+	)
+		fields[RECORDED_AUTONOMY] = autonomy;
+	fields[RECORDED_TAINT] = Array.isArray(taint) ? taint : [];
+};
+
+/** What a replay takes from the kernel's late parts as they are installed. */
+export function holdParts(
+	internals: KernelPartsInternals,
+	...[parts, scope, apps]: Parameters<NonNullable<KernelPartsInternals['installed']>>
+): void {
+	internals.recordedRun = parts.confirmations.recorded;
+	internals.recordedReshow = parts.confirmations.recordedReshow;
+	internals.recordedSuggestion = parts.confirmations.recordedSuggestion;
+	internals.recordTaint = parts.copilot.recordTaint;
+	internals.replayScope = {
+		workspaceApps: scope.workspaceApps,
+		allows: (actor, at) => scope.allows(actor, at),
+		isAppCommand: (name) => apps().owners.has(name),
+		experimentGate: parts.replayExperimentGate,
+	};
+}
+
 /** Clear every replay-only callback from `internals` once `replayKernel` finishes, so a kept kernel goes live. */
 export function clearReplayInternals(internals: KernelPartsInternals): void {
 	internals.replaying = false;
+	delete internals.recordedGate;
+	delete internals.installed;
 	delete internals.answerNested;
 	delete internals.nestedUnrecorded;
 	delete internals.actorOf;

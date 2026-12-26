@@ -24,7 +24,6 @@ import { z } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { type CallsV1, grantedInstances } from '../call-grant.js';
 import type { KernelFieldContext } from '../context-fields.js';
-import { kernelFailure } from '../errors.js';
 import { type AccessActorV1, AGENT_MEMBER_PREFIX, personOf } from '../scope/access.js';
 import { canOpen } from '../scope/main-state.js';
 import type { ScopeV1 } from '../scope/records.js';
@@ -34,6 +33,13 @@ import type {
 	BusNotesV1,
 	BusRunNoteV1,
 } from '../settings/confirmation-parts.js';
+import {
+	appOnly,
+	expiredCursor,
+	invalidCursor,
+	noEventsGrant,
+	streamUnavailable,
+} from './event-refusals.js';
 import { createMountWatch, type MountWatch } from './mount-watch.js';
 
 export const EVENT_TABLE = 'event';
@@ -91,7 +97,7 @@ export interface EventViewerV1 {
 	agent?: string;
 	session?: string;
 	/** An app: its instance, its plugin id, its levels and the instances its `calls` grant reaches. */
-	app?: { instance: string; plugin: string; project: boolean; granted: ReadonlySet<string> };
+	app?: Pick<AppReader, 'instance' | 'plugin' | 'project' | 'artifact' | 'granted'>;
 	/** A surface's or call's own project: an event of another project is not its. */
 	project?: string;
 }
@@ -566,7 +572,7 @@ export function canSeeEvent(
 			if (viewer.app && !viewer.app.project) return false;
 			if (viewer.app && !access.enabled(viewer.app.instance, event.scope)) return false;
 			if (!access.allows(event.scope)) return false;
-		}
+		} else if (viewer.app?.artifact && viewer.project !== undefined) return false;
 	}
 	const confirmation =
 		event.kind === 'confirmation-raised' || event.kind === 'confirmation-answered';
@@ -633,7 +639,7 @@ const ackInput = z.strictObject({
 	consumer: z.optional(z.string().check(z.regex(CONSUMER))),
 });
 
-/** A consumer's stored cursor (13.2): one row per workspace, person, instance and consumer. */
+/** A consumer's stored cursor (13.2): one row per stream and consumer, so per workspace, person and instance. */
 interface StoredCursorV1 {
 	id: string;
 	workspace: string;
@@ -667,6 +673,8 @@ interface AppReader {
 	instance: string;
 	plugin: string;
 	project: boolean;
+	/** Made in the builder: in a project it reads nothing of what it did outside one (D266). */
+	artifact?: boolean;
 	events: boolean;
 	granted: ReadonlySet<string>;
 }
@@ -768,12 +776,13 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		const apps = deps.apps();
 		const detail = apps.detail(instance);
 		if (!detail.success || !detail.data) return undefined;
-		let manifest: ReturnType<AppsRuntime['port']>['manifest'];
+		let port: ReturnType<AppsRuntime['port']>;
 		try {
-			manifest = apps.port(instance).manifest;
+			port = apps.port(instance);
 		} catch {
 			return undefined;
 		}
+		const { manifest } = port;
 		const grants = new Set(
 			(detail.data.grants ?? []).filter((grant) => grant.served).map((grant) => grant.name)
 		);
@@ -781,6 +790,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 			instance,
 			plugin: manifest.plugin.id,
 			project: (manifest.app?.scope_levels ?? ['workspace']).includes('project'),
+			artifact: port.artifact === true,
 			events: grants.has('events'),
 			granted: grantedInstances(apps.owners, instance, grants, manifest.calls as CallsV1),
 		};
@@ -807,8 +817,16 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 	});
 
 	const metaId = () => deps.workspace();
-	const streamId = (person: string, instance: string) =>
-		`${deps.workspace()}:${person}:${instance}`;
+	/**
+	 * An app's stream for a person. An app made in the builder has one more for each project it runs in, holding that
+	 * project's events alone (D266): its positions and its cursors there tell nothing of what it did elsewhere. Outside a
+	 * project it reads the one it always had, so no cursor it kept is lost.
+	 */
+	const streamId = (person: string, instance: string, project?: string) =>
+		`${deps.workspace()}:${person}:${instance}${project === undefined ? '' : `:p:${project}`}`;
+	/** The stream `reader` reads in `project`. */
+	const streamIn = (person: string, reader: AppReader, project: string | undefined) =>
+		streamId(person, reader.instance, reader.artifact ? project : undefined);
 	const eventId = (seq: number) => `ev:${deps.workspace()}:${pad(seq)}`;
 	const appId = (stream: string, seq: number) => `ea:${stream}:${pad(seq)}`;
 	const metaOf = async (table: string, id: string): Promise<Meta> =>
@@ -846,7 +864,12 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 				const pending = held.pending;
 				if (!pending) continue;
 				held.pending = undefined;
-				const head = await metaOf(EVENT_APP_META_TABLE, streamId(held.stream, held.instance));
+				const reader = readerOf(held.instance);
+				if (!reader) continue;
+				const head = await metaOf(
+					EVENT_APP_META_TABLE,
+					streamIn(held.stream, reader, held.project)
+				);
 				try {
 					held.listener({
 						kinds: [...pending.kinds],
@@ -898,7 +921,12 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 										: (event.person ?? personOf({ actor: entry.actor as AccessActorV1 }))
 								);
 								return canSeeEvent(event, viewer, accessFor(viewer))
-									? [streamId(person, reader.instance)]
+									? [
+											...new Set([
+												streamId(person, reader.instance),
+												streamIn(person, reader, event.scope.project),
+											]),
+										]
 									: [];
 							}),
 			})),
@@ -1168,7 +1196,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 						? { session: (context as { copilotSession: string }).copilotSession }
 						: {}),
 				};
-		const key = reader ? streamId(streamOf(context), reader.instance) : '';
+		const key = reader ? streamIn(streamOf(context), reader, callScope?.project) : '';
 		const stream = reader
 			? await metaOf(EVENT_APP_META_TABLE, key)
 			: await metaOf(EVENT_META_TABLE, metaId());
@@ -1286,7 +1314,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		// bounds are read from the stream this call saw live (9.2's replay parity).
 		if (deps.replaying()) await run(write).catch(() => {});
 		const stream = streamOf(context);
-		const key = streamId(stream, reader.instance);
+		const key = streamIn(stream, reader, (context as { scope?: ScopeV1 }).scope?.project);
 		const meta = await metaOf(EVENT_APP_META_TABLE, key);
 		const seq = Number(input.cursor.slice(3));
 		if (seq > meta.headSeq) return invalidCursor();
@@ -1392,45 +1420,6 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 	if (given.internals?.replaying) given.internals.events = bus;
 	return bus;
 }
-
-const noEventsGrant = () =>
-	kernelFailure(
-		'GRANT_REQUIRED',
-		'This app holds no events grant',
-		"Ask the deployer to add the 'events' grant to this app's manifest"
-	);
-
-const expiredCursor = () =>
-	kernelFailure(
-		'EVENT_CURSOR_EXPIRED',
-		'The events after this cursor are no longer kept',
-		'Read the current state again, then call event-list with no since for a new cursor',
-		{ retryable: false }
-	);
-
-/** `event-ack`, and `event-list`'s `since: 'acked'` or `consumer`, from a person or an agent (13.4). */
-const appOnly = () =>
-	kernelFailure(
-		'EVENT_ACK_APP_ONLY',
-		"Only an app's own code keeps an event cursor",
-		'Read events with event-list { since }'
-	);
-
-/** A hosted lane keeps no bus until phase 5's milestone C serves the stream (13.2, D232). */
-const streamUnavailable = () =>
-	kernelFailure(
-		'EVENT_STREAM_UNAVAILABLE',
-		'This lane keeps no event stream yet, so it keeps no event cursor',
-		"Keep the cursor in the app's store"
-	);
-
-const invalidCursor = () =>
-	kernelFailure(
-		'EVENT_CURSOR_INVALID',
-		'That cursor is not one event-list gave',
-		'Pass the cursor event-list returned, or omit since for the latest',
-		{ retryable: false }
-	);
 
 /** An event as a caller reads it (9.2, 9.8): an app's at its own positions, a person never named to it or to non-owner run viewers. */
 function shown(

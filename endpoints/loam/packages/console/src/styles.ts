@@ -86,6 +86,7 @@ export const consoleStyles = css`
 		overflow-wrap: anywhere;
 	}
 	.sr-only,
+	.outdated:empty,
 	.action-status:empty {
 		position: absolute;
 		inline-size: 1px;

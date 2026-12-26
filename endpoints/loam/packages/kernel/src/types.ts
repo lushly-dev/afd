@@ -775,6 +775,14 @@ export interface AppPort {
 	waitOverlay(overlayId: string): Promise<OverlayResultV1>;
 	/** For the chrome and tests, never given to an app's surface: a write here is not journaled. */
 	readonly store?: AppStoreV1;
+	/** Set for an app made in the builder, whose calls in a project reach nothing outside it (D266). */
+	readonly artifact?: true;
+	/**
+	 * For an app made in the builder: why what was made with this port may no longer be used, as every call through it
+	 * would answer, or undefined while its install stands (phase 7 specification, 5.5, 10.6). A page that still shows a
+	 * replaced version asks it whether that version was revoked since.
+	 */
+	stopped?(): Promise<CommandResult<never> | undefined>;
 	/** A view app's broker. Absent for any other kind. */
 	readonly view?: ViewBroker;
 	/** A worker app's view broker, unbound; the chrome uses a surface's (phase 7 specification, 3.3). */

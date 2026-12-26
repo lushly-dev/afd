@@ -37,6 +37,7 @@ import {
 	ARTIFACT_TABLE,
 	type ArtifactBaselineV1,
 	NARROW_GRANTS,
+	runsInProjects,
 	type StoredAppArtifactV1,
 } from './records.js';
 import { sha256TextDigest } from './redact.js';
@@ -75,6 +76,9 @@ export const PREVIEW_GRANT_REFUSED: ReadonlySet<string> = new Set([
 ]);
 
 export { NARROW_GRANTS };
+
+/** Said of a preview whose app runs in projects once it is published. */
+const OUTSIDE = 'It runs outside projects, and you can try it in one once it is published';
 
 /** A checked revision's facts the baseline compares and a confirmation shows (3.7, section 6). */
 export interface PreviewFactsV1 {
@@ -303,7 +307,7 @@ export function createPreviewRuntime(host: PreviewHost) {
 		row: StoredAppArtifactV1;
 		person: string;
 		confirmed: boolean;
-	}): Promise<CommandResult<{ instance: string }>> {
+	}): Promise<CommandResult<{ instance: string; note: string }>> {
 		const { row, person, confirmed } = options;
 		const manifest = row.check?.manifest as ManifestV5 | undefined;
 		const handlers = row.bundles?.handlers;
@@ -440,7 +444,14 @@ export function createPreviewRuntime(host: PreviewHost) {
 		};
 		open.set(row.id, copy);
 		host.changed();
-		return { success: true, data: { instance: row.instance } };
+		return {
+			success: true,
+			data: {
+				instance: row.instance,
+				// Told to an agent, and by the stage to its person (5.5).
+				note: `Running revision ${row.revision}${runsInProjects(manifest) ? `. ${OUTSIDE}` : ''}`,
+			},
+		};
 	}
 
 	return {
@@ -463,6 +474,9 @@ export function createPreviewRuntime(host: PreviewHost) {
 					return copy.instance;
 			return undefined;
 		},
+		/** Whether an open preview runs as `instance`. */
+		holds: (instance: string): boolean =>
+			[...open.values()].some((copy) => copy.instance === instance),
 		/** An open preview's command, for the copilot's mutation and destructive bounds (5.3, 6.1), or undefined. */
 		definitionOf(name: string): AnyZodCommandDefinition | undefined {
 			for (const copy of open.values()) {

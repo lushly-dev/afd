@@ -54,8 +54,9 @@ export interface AppPortOptions {
 	admits?(command: string, scope: ScopeV1 | undefined, input?: unknown): boolean;
 	load(): Promise<AppDefinitionV1>;
 	/**
-	 * An installed artifact's stop (phase 7 specification, 10.6): while it answers, every call through this port, every
-	 * surface's and frame's included, answers it, so a port issued before the stop reaches nothing.
+	 * Why an installed artifact's version may no longer be used (phase 7 specification, 5.5, 10.6): while it answers,
+	 * every call through this port, every surface's and frame's included, answers it, and the port hears no event, so a
+	 * port issued before it reaches nothing. Its store asks the same (`ArtifactInstallSpecV1.store`).
 	 */
 	stopped?(): Promise<CommandResult<never> | undefined>;
 	/** A view's broker, closed over one caller's `call`: the port's, or a surface's (3.6). */
@@ -133,7 +134,8 @@ export function createAppPort(options: AppPortOptions): {
 	 * handler's nested client (phase 1 specification, 5.3; phase 2 specification, 3.6). Each refusal but
 	 * the second runs an internal command, so it is journaled.
 	 *
-	 * 1. A scope the app names: only `level: 'workspace'` widens, anything else is `SCOPE_NOT_GRANTED`.
+	 * 1. A scope the app names: only `level: 'workspace'` widens, anything else is `SCOPE_NOT_GRANTED`. Nor does that
+	 *    widen for an app made in the builder that runs in projects: what it kept outside them is not a project's (D266).
 	 * 2. Neither its own nor a shell command callable with its grants (phase 5 specification, 9.1's three ways): every
 	 *    other name, another app's command, a mounted one, an unknown one, an uncallable shell command or a boot-only one,
 	 *    runs on the `apps` registry, AFD's `createAppCallRegistry`, which refuses it AFD's fixed `CALL_NOT_GRANTED`
@@ -180,7 +182,8 @@ export function createAppPort(options: AppPortOptions): {
 		const bound = binding.scope ?? host.scope.active();
 		// A workspace-only app runs at the workspace whatever is active, so it learns no project, even of
 		// the shell's commands, as `scope-get` (phase 2 specification, 4.3).
-		const wide = level === 'workspace' || !record.scopeLevels.includes('project');
+		const stays = !record.scopeLevels.includes('project');
+		const wide = level === 'workspace' || stays;
 		const fields: KernelCallFields = {
 			caller: instance,
 			// A view's call, which `app-usage-get` counts under `view` (phase 7 specification, section 12).
@@ -225,6 +228,13 @@ export function createAppPort(options: AppPortOptions): {
 		) {
 			return refuse('app-scope-refuse');
 		}
+		if (level !== undefined && !stays && bound.project !== undefined && options.artifact)
+			return host.runAs<T>(
+				'app-scope-refuse',
+				{ command: command.slice(0, 256), level: 'workspace' },
+				rest,
+				{ ...fields, scope: bound }
+			);
 		const own = worker ? mapped !== undefined : host.owners().get(command)?.instance === instance;
 		// A worker app names no other app's command (4.7; the owner's decision of 2026-12-06): any other name is a shell
 		// command under its grants, so one it may not call is refused as a view frame's is, with no `[[calls]]` asked.
@@ -338,6 +348,34 @@ export function createAppPort(options: AppPortOptions): {
 	const call: LoamClientV1['call'] = (name, input, callOptions) =>
 		checkedCall(name, input, callOptions, {});
 
+	/**
+	 * `listener`'s events while `stopped` answers nothing. Each waits for the one before, so none passes another, and one
+	 * still waiting when the listener is taken off is never heard: its surface may be another project's by then.
+	 */
+	function onBusEvent(...[listener, boundScope]: Parameters<AppPort['onBusEvent']>): () => void {
+		const { stopped } = options;
+		if (!stopped) return host.onBusEvent(instance, listener, boundScope);
+		let on = true;
+		let last = Promise.resolve();
+		const off = host.onBusEvent(
+			instance,
+			(hint) => {
+				last = last
+					.then(async () => {
+						if (!(await stopped()) && on) listener(hint);
+					})
+					.catch((cause: unknown) => {
+						(globalThis as { reportError?(error: unknown): void }).reportError?.(cause);
+					});
+			},
+			boundScope
+		);
+		return () => {
+			on = false;
+			off();
+		};
+	}
+
 	const port: AppPort = {
 		instance,
 		manifest,
@@ -358,7 +396,7 @@ export function createAppPort(options: AppPortOptions): {
 		call,
 		// The `events` grant's push (phase 5 specification, 9.2): without it, never called.
 		onBusEvent: (listener, boundScope) =>
-			granted.has('events') ? host.onBusEvent(instance, listener, boundScope) : () => {},
+			granted.has('events') ? onBusEvent(listener, boundScope) : () => {},
 		async waitOverlay(overlayId) {
 			const held = host.overlays.whenClosed(overlayId);
 			if (!held) {
@@ -422,9 +460,11 @@ export function createAppPort(options: AppPortOptions): {
 			});
 		},
 		...(options.artifact
-			? options.artifact.store
-				? { store: options.artifact.store }
-				: {}
+			? {
+					artifact: true as const,
+					...(options.stopped ? { stopped: options.stopped } : {}),
+					...(options.artifact.store ? { store: options.artifact.store } : {}),
+				}
 			: granted.has('store')
 				? {
 						store: createAppStore({

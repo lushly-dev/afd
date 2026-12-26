@@ -298,9 +298,15 @@ export interface ArtifactInstallV1 {
 	person: string;
 	version: number;
 	at: string;
+	/** The call that installed it: the same version installed again is another install (D266). A row made before has none. */
+	installedBy?: string;
 	/** Step 12 (10.1): `team` runs the browser's team copy of the version; absent is `self`, the author's own row. */
 	audience?: 'self' | 'team';
 }
+
+/** One install of a version, told apart from every other of the same version (D266). */
+export const installKey = (row: Pick<ArtifactInstallV1, 'at' | 'installedBy'>): string =>
+	row.installedBy ?? row.at;
 
 /**
  * A team install's fetched version (10.1, 10.7; step 12), key `<workspace>/<artifact>/<version>`: the files and bundles
@@ -582,6 +588,18 @@ export function isWorkerAppManifest(manifest: unknown): boolean {
 	);
 }
 
+/** Where a new app runs (D266): in each project, where its documents are made, and outside them. */
+export const STARTER_SCOPE_LEVELS: ReadonlyArray<'workspace' | 'project'> = Object.freeze([
+	'workspace',
+	'project',
+]);
+
+/** Whether an artifact's manifest runs in projects. One made before D266 says nothing, and does not. */
+export const runsInProjects = (manifest: unknown): boolean =>
+	(
+		manifest as { app?: { scope_levels?: readonly string[] } } | null | undefined
+	)?.app?.scope_levels?.includes('project') === true;
+
 /**
  * Starter version 5 manifest for `app-create` (5.3, D212): full v5 manifest with `plugin.description`
  * (required by the core schema) and only `ARTIFACT_MANIFEST_KEYS`.
@@ -591,6 +609,8 @@ export function starterManifest(options: {
 	title: string;
 	description: string;
 	headless: boolean;
+	/** Without `[app]`, as `app-create` wrote it before D266: a replay of such a call alone. */
+	workspaceOnly?: boolean | undefined;
 }): string {
 	const lines = [
 		'manifest_version = 5',
@@ -605,6 +625,13 @@ export function starterManifest(options: {
 		'kind = "view"',
 		`domains = [${JSON.stringify(options.instance)}]`,
 		'',
+		...(options.workspaceOnly
+			? []
+			: [
+					'[app]',
+					`scope_levels = [${STARTER_SCOPE_LEVELS.map((level) => JSON.stringify(level)).join(', ')}]`,
+					'',
+				]),
 		'[view]',
 		'runtime = "worker"',
 		'handlers = "dist/handlers.js"',
@@ -626,6 +653,7 @@ export function starterFiles(options: {
 	title: string;
 	description?: string | undefined;
 	headless: boolean;
+	workspaceOnly?: boolean | undefined;
 }): Record<string, string> {
 	const description =
 		options.description !== undefined && options.description.trim().length > 0
@@ -637,6 +665,7 @@ export function starterFiles(options: {
 			title: options.title,
 			description,
 			headless: options.headless,
+			workspaceOnly: options.workspaceOnly,
 		}),
 		'src/handlers.js': [
 			"import { serveWorkerHandlers } from '@lushly-dev/loam-sdk/remote';",

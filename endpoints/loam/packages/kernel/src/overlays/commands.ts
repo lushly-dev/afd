@@ -200,6 +200,11 @@ export interface OverlayCommandDeps {
 	anchorFound?(owner: OverlayOwner, anchor: OverlayAnchorV1): boolean;
 	/** `decideAccess` on a scope: whether a non-shell caller may see or dismiss a scoped overlay (#1867). */
 	allows?(actor: AccessActorV1, scope: ScopeV1): boolean;
+	/**
+	 * Whether the calling app may be told of an overlay of its own opened at `scope`: one made in the builder hears of its
+	 * call's scope alone (D266). Absent: it may.
+	 */
+	mayHear?(context: CommandContext, scope: ScopeV1 | undefined): boolean;
 	/** The journal's read/write order tracker for overlay mutations and reads (#2104). */
 	recordOrder?(traceId: string, resource: string): StoreOrderV1;
 }
@@ -272,6 +277,8 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 	};
 	const scopeAllowed = (context: CommandContext, scope: ScopeV1 | undefined): boolean =>
 		scope === undefined || (deps.allows?.(context.actor as AccessActorV1, scope) ?? false);
+	const hears = (context: CommandContext, scope: ScopeV1 | undefined): boolean =>
+		deps.mayHear?.(context, scope) ?? true;
 
 	/**
 	 * A full region's wait (F7): until the soonest timed toast times out, on the call's clock; a minute when every one
@@ -537,7 +544,11 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 			const overlay = overlays.get(input.overlayId);
 			const opener = openerOf(context, human);
 			const overlayScope = overlay?.scope ?? overlay?.for?.scope;
-			if (!overlay || (opener.kind !== 'shell' && !scopeAllowed(context, overlayScope))) {
+			if (
+				!overlay ||
+				(opener.kind !== 'shell' && !scopeAllowed(context, overlayScope)) ||
+				(opener.kind === 'app' && !hears(context, overlayScope))
+			) {
 				return kernelFailure(
 					'OVERLAY_NOT_FOUND',
 					`Overlay '${input.overlayId}' is not open`,
@@ -706,7 +717,11 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 				return success({ overlays: overlays.list() });
 			}
 			if (opener.kind === 'app') {
-				return success({ overlays: overlays.list(opener.owner.id) });
+				return success({
+					overlays: overlays
+						.list(opener.owner.id)
+						.filter((overlay) => hears(context, overlay.scope)),
+				});
 			}
 			if (opener.kind === 'none') {
 				return success({ overlays: [] });

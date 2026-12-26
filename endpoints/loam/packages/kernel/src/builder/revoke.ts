@@ -206,9 +206,12 @@ export function createRevocation(deps: RevokeDeps) {
 			const at = now.has(teamVersionKey(workspace, spec.artifact, spec.version));
 			if (spec.stopped) {
 				if (was !== spec.stopped.error?.code || at)
-					apps.stopArtifact(spec.instance, spec.stopped, at);
+					apps.stopArtifact(spec.instance, spec.artifact, spec.stopped, at);
 			} else if (was !== undefined && STOPS.has(was)) apps.installArtifact(spec);
 		}
+		// One another window replaced or removed is no install's row here: it is asked itself.
+		for (const app of loaded.values())
+			if (app.error?.code === 'APP_VERSION_NOT_FOUND') await apps.recheckArtifact?.(app.instance);
 	}
 
 	/** Add `rows` to `app_team_revoked` (only ever added to), as batch operations, each at its revocation's time. */

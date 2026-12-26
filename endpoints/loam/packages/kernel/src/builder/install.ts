@@ -52,6 +52,8 @@ export interface InstallPlanV1 {
 	files: Record<string, string>;
 	bundles: { view?: string; handlers?: string };
 	remote?: string;
+	/** What the review said of a change of its levels (D266), which the final write holds it to. */
+	told?: string | undefined;
 }
 
 /**
@@ -89,7 +91,7 @@ export interface InstallCommandDeps {
 	/** The copy of team versions the store holds of this workspace, whoever's (`team.ts`'s `stored`). */
 	teamRows(): Promise<TeamVersionV1[]>;
 	listArtifacts(): Promise<StoredAppArtifactV1[]>;
-	versions: Pick<VersionCommands, 'specFor' | 'unload'>;
+	versions: Pick<VersionCommands, 'levelNoteOf' | 'specFor' | 'unload'>;
 	/** The person the shell is for, whom the final write reads again (10.7). */
 	person(): string | undefined;
 	replaying(): boolean;
@@ -475,6 +477,15 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 		const artifacts = (await deps.listArtifacts()).filter((each) => each.workspace === workspace);
 		const taken = idRefusal(plan, artifacts, plan.person);
 		if (taken) return taken;
+		// What the person agreed to of its levels must be what changes now (D266): another window may have installed another
+		// version while the review was open. The gate shows the review again.
+		if ((await deps.versions.levelNoteOf(plan.artifact, plan.person, plan.manifest)) !== plan.told)
+			return fail(
+				'APP_LEVELS_CHANGED',
+				`The version of '${plan.instance}' you use changed while its review was open, so nothing was installed`,
+				'Install it again, and read where it runs before you confirm',
+				{ version: plan.version }
+			);
 		const id = installId(workspace, plan.artifact, plan.person);
 		const before = await store.get<ArtifactInstallV1>(ARTIFACT_INSTALL_TABLE, id);
 		const row: ArtifactInstallV1 = {
@@ -484,6 +495,7 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 			person: plan.person,
 			version: plan.version,
 			at: new Date(kit.callNow(context)).toISOString(),
+			...(context.traceId !== undefined ? { installedBy: context.traceId } : {}),
 			audience: plan.audience,
 		};
 		const ops: TypedBatchOperation[] = [
@@ -533,7 +545,7 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 		const { summary } = await runBatch(store, ops);
 		if (summary.failed > 0)
 			throw new Error(`The store could not install version ${plan.version} of '${plan.artifact}'`);
-		const spec = deps.versions.specFor(plan, plan.instance, plan.person, plan.audience);
+		const spec = deps.versions.specFor(plan, plan.instance, plan.person, row);
 		const loaded = deps.apps().installArtifact?.(spec);
 		if (!loaded?.success)
 			return fail(
@@ -743,11 +755,13 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 				commands: (plan.manifest.commands ?? []).map((command) => command.name),
 				grants,
 			};
+			const note = await deps.versions.levelNoteOf(plan.artifact, plan.person, plan.manifest);
+			plan.told = note;
 			return {
 				title: `Install ${plan.instance} version ${plan.version}`,
 				instance: plan.instance,
 				danger: false,
-				prompt: `${plan.audience === 'team' ? 'An approved team version' : 'Your own version'} of ${plan.instance}, checked again: it runs with the grants below.`,
+				prompt: `${plan.audience === 'team' ? 'An approved team version' : 'Your own version'} of ${plan.instance}, checked again: it runs with the grants below.${note === undefined ? '' : ` ${note}`}`,
 				preview: {
 					command: 'app-install',
 					digest: sha256TextDigest(JSON.stringify(data)).digest,

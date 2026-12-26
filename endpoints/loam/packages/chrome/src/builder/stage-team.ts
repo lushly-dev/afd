@@ -27,6 +27,8 @@ interface VersionFiles {
 	version: TeamVersionV1;
 	report: AppCheckReportV1;
 	files: Record<string, string>;
+	/** The version the server compares it with, for its warning and for the files below alike. */
+	baseline?: number;
 }
 
 /** An element whose text is always text. */
@@ -122,21 +124,6 @@ export function lineDiff(before: string, after: string): string[] | undefined {
 	}
 	return shown;
 }
-
-/**
- * The version `version`'s files are compared with: the same app's last approved one by its approval's time, whatever
- * its number, never revoked.
- */
-export const baselineOf = (
-	versions: readonly TeamVersionV1[],
-	version: TeamVersionV1
-): TeamVersionV1 | undefined =>
-	versions
-		.filter(
-			(each) =>
-				each.artifact === version.artifact && each.approval.state === 'approved' && !each.revoked
-		)
-		.sort((a, b) => (`${b.approval.at}` > `${a.approval.at}` ? 1 : -1))[0];
 
 /**
  * What the approval view shows of one file: a changed one's lines against the old, an added one's marked `+`, a removed
@@ -395,34 +382,49 @@ export class TeamView {
 		];
 	}
 
-	/** The approval view of `version`: its files, and the last approved version's of the same app to compare. */
-	async #open(version: TeamVersionV1): Promise<void> {
+	/**
+	 * The approval view of `version`: its files, then those of the version it is compared with. False, with the reason
+	 * said, when either could not be read: nothing opened.
+	 */
+	async #open(version: TeamVersionV1): Promise<boolean> {
 		const kernel = this.#kernel;
 		this.#say('Loading…');
-		const previous = baselineOf(this.#versions, version);
-		const read = (target: TeamVersionV1) =>
+		const read = (number: number) =>
 			kernel.call('app-version-files', {
-				artifact: target.artifact,
-				version: target.version,
+				artifact: version.artifact,
+				version: number,
 			}) as Promise<Answer<VersionFiles>>;
-		const [files, before] = await Promise.all([
-			read(version),
-			previous ? read(previous) : undefined,
-		]);
-		if (!files.success || !files.data) return this.#say(failed(files));
+		const files = await read(version.version);
+		if (!files.success || !files.data) {
+			this.#say(failed(files));
+			return false;
+		}
+		const { baseline } = files.data;
+		const before = baseline === undefined ? undefined : await read(baseline);
 		// Without the last approved version's files the comparison would read as a first version: say so, open nothing.
-		if (before && !before.data)
-			return this.#say(`Could not read version ${previous?.version} to compare. ${failed(before)}`);
+		if (before && !before.data) {
+			this.#say(`Could not read version ${baseline} to compare. ${failed(before)}`);
+			return false;
+		}
 		this.#say('');
 		this.#reviewing = version.id;
 		this.#review = { files: files.data, before: before?.data };
 		this.render();
 		this.element.querySelector<HTMLElement>('#team-review-heading')?.focus();
+		return true;
 	}
 
 	#close(): void {
 		this.#reviewing = null;
 		this.#review = null;
+	}
+
+	/** The list again, at `version`'s Review button. */
+	#toList(version: TeamVersionV1): void {
+		this.#close();
+		this.render();
+		const id = `team-review-${version.id.replace(/[^a-z0-9]/gi, '-')}`;
+		this.element.querySelector<HTMLElement>(`#${id}`)?.focus();
 	}
 
 	#renderReview({
@@ -470,7 +472,7 @@ export class TeamView {
 		}) as HTMLInputElement;
 		const approve = button(
 			'Approve',
-			() => this.#answer('app-publish-approve', version, {}, 'Approved'),
+			() => this.#answer('app-publish-approve', version, { baseline: files.baseline }, 'Approved'),
 			true
 		);
 		approve.id = 'team-do-approve';
@@ -484,12 +486,7 @@ export class TeamView {
 			return this.#answer('app-publish-decline', version, { reason: text }, 'Declined');
 		});
 		decline.id = 'team-do-decline';
-		const back = button('Back to the list', () => {
-			const id = `team-review-${version.id.replace(/[^a-z0-9]/gi, '-')}`;
-			this.#close();
-			this.render();
-			this.element.querySelector<HTMLElement>(`#${id}`)?.focus();
-		});
+		const back = button('Back to the list', () => this.#toList(version));
 		back.id = 'team-do-back';
 		return el(
 			'section',
@@ -552,7 +549,7 @@ export class TeamView {
 			| 'app-revoke'
 			| 'app-install',
 		version: TeamVersionV1,
-		more: Record<string, string>,
+		more: Record<string, unknown>,
 		done: string
 	): Promise<void> {
 		const answer = (await this.#kernel.call(command, {
@@ -560,6 +557,14 @@ export class TeamView {
 			version: version.version,
 			...more,
 		})) as Answer;
+		// Another version was approved or revoked since this review opened: it is shown again, against that one (D266).
+		if (answer.error?.code === 'APP_LEVELS_CHANGED' && command === 'app-publish-approve') {
+			// The old one goes first: it can be approved neither while the new one is read nor when that fails.
+			this.#toList(version);
+			if (await this.#open(version))
+				this.#say(`${answer.error.message}. If that is right, approve it again.`);
+			return;
+		}
 		if (!answer.success) return this.#say(failed(answer));
 		this.#say(`${done}: ${version.instance} version ${version.version}`);
 		this.#revoking = null;

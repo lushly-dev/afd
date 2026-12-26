@@ -93,9 +93,10 @@ export interface EnforcementDeps {
 	isMounted(name: string): boolean;
 	/**
 	 * A command that declares itself destructive, or holds an approval (an AFD `approval` or a mounted tool's
-	 * `approval: 'required'`): at most `ask` for an agent (6.1), named so in the chain.
+	 * `approval: 'required'`): at most `ask` for an agent (6.1), named so in the chain. A preview's call is held by its
+	 * draft too (phase 7's 5.5).
 	 */
-	heldBy(name: string): 'destructive' | 'approval' | undefined;
+	heldBy(name: string, call?: CommandContext): 'destructive' | 'approval' | undefined;
 	/** Whether a connected app's command sends something out (#5633, #6172). Absent: none does. */
 	sends?(name: string): boolean;
 	/**
@@ -433,7 +434,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// A destructive or approval-held command is at most `ask` on a copilot's behalf, nested too (6.1, the review's B6).
 		// So is a connected app's that sends something out, unless a person's rule names that very command (#5633, #6172).
 		const held =
-			deps.heldBy(targetName) ??
+			deps.heldBy(targetName, call) ??
 			(deps.sends?.(targetName) === true && (await deps.resolve(targetName, call))?.mode !== 'act'
 				? 'sends'
 				: outsideAsks(call, targetName, targetInput)
@@ -600,7 +601,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			if (mode === 'act') mode = 'ask';
 		};
 		// Destructive and approval-held commands are at most `ask` for an agent, under any row (6.1).
-		const held = deps.heldBy(targetName);
+		const held = deps.heldBy(targetName, call);
 		if (held) atMostAsk(held);
 		if (outsideAsks(call, targetName, targetInput)) atMostAsk('outside');
 		if (!targets) atMostAsk('target');

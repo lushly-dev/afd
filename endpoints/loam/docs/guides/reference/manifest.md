@@ -80,8 +80,9 @@ Drafts and published worker artifacts (`loam-app.toml` inside the builder) admit
 
 | Section | Admitted keys |
 | --- | --- |
-| `root` | `manifest_version`, `protocol`, `afd_contract`, `plugin`, `view`, `grants`, `commands`, `ui` |
+| `root` | `manifest_version`, `protocol`, `afd_contract`, `plugin`, `app`, `view`, `grants`, `commands`, `ui` |
 | `plugin` | `id`, `title`, `version`, `description`, `kind`, `domains` |
+| `app` | `scope_levels` |
 | `view` | `runtime`, `handlers` |
 | `ui` | `resources`, `documents`, `automations` |
 | `resource` | `uri`, `path`, `title` |

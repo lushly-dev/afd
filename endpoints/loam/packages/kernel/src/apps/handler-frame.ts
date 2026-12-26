@@ -9,6 +9,7 @@ import { failure } from '@lushly-dev/afd-core';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import type { AppStoreV1, LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import { kernelFailure, LoamKernelError, PAGE_DECIDED } from '../errors.js';
+import { scopeKeyOf } from '../scope/store-id.js';
 import type { FrameAdmit, HandlerFrame, KernelPorts, McpToolCallResult } from '../types.js';
 import { type AppEventCallV1, type AppEventsV1, commitEvents } from './app-event-port.js';
 import { visibilityOf } from './definitions.js';
@@ -33,6 +34,8 @@ import type { AppsHost } from './types.js';
 export const HANDLER_READY_TIMEOUT_MS = 10_000;
 /** A call unanswered by then fails, and the frame is discarded (6.3). */
 export const HANDLER_CALL_TIMEOUT_MS = 30_000;
+/** Workers an app made in the builder keeps open, one per scope, past those with a call running (D266). */
+export const HANDLER_SCOPES_KEPT = 3;
 
 /**
  * Legacy `_meta` key previously used to tie a frame's `tools/call` to a handler call; kept as an
@@ -65,6 +68,12 @@ export interface FrameHostOptions {
 	storeFor?(context: CommandContext, mutation: boolean): AppStoreV1;
 	/** The app holds no project level, so its handlers learn the workspace alone (phase 2 specification, 4.3). */
 	workspaceOnly?: boolean;
+	/**
+	 * A worker of its own for each scope (D266): an app made in the builder is untrusted code, so what it holds in memory
+	 * in one project or outside them is in no other. The workers of the {@link HANDLER_SCOPES_KEPT} scopes last called are
+	 * kept, and an older one is closed once no call of it runs.
+	 */
+	perScope?: boolean;
 	/**
 	 * The instance's publisher (phase 7 specification, 13.2): a `dev.loam/event` request on the call's channel. Absent,
 	 * the `events` grant publishes nothing (`GRANT_REQUIRED`).
@@ -144,9 +153,15 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		/** The call's publishes, held until it succeeds (13.2). */
 		published?: AppEventCallV1;
 	}
-	let calls = 0;
-	let opening: Promise<HandlerFrame> | undefined;
-	let current: HandlerFrame | undefined;
+	/** The frame of one scope, or the app's one frame; `running`, its calls not yet answered. */
+	interface Slot {
+		opening?: Promise<HandlerFrame> | undefined;
+		current?: HandlerFrame | undefined;
+		calls: number;
+		running: number;
+	}
+	/** By scope key, the scope last called at the end; one entry for an app that is not `perScope`. */
+	const slots = new Map<string, Slot>();
 	/** Disposed: a frame still opening is closed as it arrives, and no call reaches one. */
 	let disposed = false;
 	const scopeIn = (context: Parameters<typeof scopeOf>[0]): ScopeV1 => {
@@ -160,13 +175,33 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 			suggestion: 'Open it again',
 		});
 
-	/** Close `frame`, and open another on the next call if it is the current one. */
-	const discard = (frame: HandlerFrame | undefined = current): void => {
+	/** Close `frame`, and open another on the next call if it is the slot's current one. */
+	const discard = (slot: Slot, frame: HandlerFrame | undefined = slot.current): void => {
 		frame?.close();
-		if (frame !== current) return;
-		current = undefined;
-		opening = undefined;
+		if (frame !== slot.current) return;
+		slot.current = undefined;
+		slot.opening = undefined;
 	};
+
+	/** The slot a call runs in, made the last called. */
+	function slotFor(context: CommandContext): Slot {
+		const key = options.perScope ? scopeKeyOf(scopeIn(context)) : '';
+		const slot = slots.get(key) ?? { calls: 0, running: 0 };
+		slots.delete(key);
+		slots.set(key, slot);
+		return slot;
+	}
+
+	/** Close the workers of the scopes called longest ago, past those kept, each once it is idle. */
+	function trim(): void {
+		let over = slots.size - HANDLER_SCOPES_KEPT;
+		for (const [key, slot] of slots) {
+			if (over-- <= 0) return;
+			if (slot.running > 0) continue;
+			slots.delete(key);
+			discard(slot);
+		}
+	}
 
 	function storeFor(context: CommandContext, mutation: boolean): AppStoreV1 {
 		if (options.storeFor) return options.storeFor(context, mutation);
@@ -346,7 +381,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		);
 	}
 
-	async function open(): Promise<HandlerFrame> {
+	async function open(slot: Slot): Promise<HandlerFrame> {
 		// Every message the frame sends passes the instance's gate first (phase 4 specification, section 11).
 		const frame = options.open
 			? await options.open(guard.admit)
@@ -362,12 +397,12 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		}
 		// Requests on the shared frame channel are never bound to any in-flight call (#860).
 		frame.onRequest((method, params) => handleRequest(undefined, method, params));
-		current = frame;
+		slot.current = frame;
 		let names: string[];
 		try {
 			names = namesOf(await withDeadline(frame.ready, HANDLER_READY_TIMEOUT_MS));
 		} catch (cause) {
-			discard(frame);
+			discard(slot, frame);
 			// The page could not start the worker (3.6): the app is unavailable here, not slow.
 			if ((cause as { code?: unknown } | null)?.code === 'APP_WORKER_UNAVAILABLE') {
 				const error = markFailed(
@@ -394,7 +429,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 				`The handler frame does not match the manifest: ${[...missing, ...extra].join(', ').slice(0, 512)}`,
 				'Add the handler, or remove the command from the manifest'
 			);
-			discard(frame);
+			discard(slot, frame);
 			throw new LoamKernelError({
 				code: 'APP_HANDLER_MISSING',
 				message: error.message,
@@ -404,107 +439,124 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		return frame;
 	}
 
-	async function frame(): Promise<HandlerFrame> {
-		opening ??= open();
+	async function frame(slot: Slot): Promise<HandlerFrame> {
+		slot.opening ??= open(slot);
 		try {
-			return await opening;
+			return await slot.opening;
 		} catch (cause) {
-			opening = undefined;
+			slot.opening = undefined;
 			throw cause;
 		}
 	}
 
 	return {
 		async invoke(name, input, context) {
-			let target: HandlerFrame;
+			const slot = slotFor(context);
+			slot.running++;
 			try {
-				target = await frame();
-			} catch (cause) {
-				if (cause instanceof FrameDeadline) {
-					return kernelFailure(
-						'HANDLER_READY_TIMEOUT',
-						`The handler frame of '${record.instance}' did not report ready`,
-						'Call serveHandlers(definition) as the frame loads, and retry',
-						{ retryable: true, details: pageDecided() }
-					);
-				}
-				if (cause instanceof LoamKernelError) {
-					return failure({
-						code: cause.code,
-						message: cause.message,
-						suggestion: cause.suggestion,
-						retryable: false,
-					});
-				}
-				return kernelFailure(
-					'HANDLER_READY_TIMEOUT',
-					`The handler frame of '${record.instance}' could not open: ${cause instanceof Error ? cause.message : String(cause)}`,
-					'Check that `view.handlers` was built and packed, and retry',
-					{ retryable: true, details: pageDecided() }
-				);
-			}
-			if (disposed) {
-				const { code, message, suggestion } = ended();
-				return failure({ code, message, suggestion, retryable: false });
-			}
-			// Not the trace ID, which counts every call in the kernel (9.7). `parent` is still that.
-			const callId = `${record.instance}-${++calls}`;
-			const bound: InFlightCall = { context, mutation: host.isMutation(name), active: true };
-			// `copilot/labels.ts`'s `APP_ANSWERED`: the app's own code runs from here, so the answer is no gate's of the kernel (5.3).
-			(context as unknown as Record<symbol, unknown>)[Symbol.for('dev.loam/app-answered')] = true;
-			try {
-				const result: unknown = await withDeadline(
-					target.call(
-						{
-							callId,
-							// A worker app's handlers serve their commands without the domain (4.7).
-							command: options.handlerName?.(name) ?? name,
-							input,
-							context: {
-								traceId: callId,
-								config,
-								grants: [...granted],
-								scope: scopeIn(context),
-								...(granted.has('clock') ? { now: readClock(context) } : {}),
-								...(granted.has('random')
-									? { randomSeed: Math.floor(readRandom(context) * 2 ** 32) }
-									: {}),
-							},
-						},
-						context.signal,
-						(method, params) => handleRequest(bound, method, params)
-					),
-					HANDLER_CALL_TIMEOUT_MS
-				);
-				const answer = asJson(result)?.value;
-				if (!isCommandResult(answer)) return resultInvalid(name);
-				// The call's events, only now that it answered success (13.2).
-				bound.active = false;
-				if (answer.success) await commitEvents(bound.published);
-				return withoutPageDecided(answer);
-			} catch (cause) {
-				if (cause instanceof FrameDeadline) {
-					discard(target);
-					return kernelFailure(
-						'HANDLER_TIMEOUT',
-						`The handler of '${name}' did not answer in time`,
-						'The frame is discarded and re-created on the next call; retry',
-						{ retryable: true, details: pageDecided() }
-					);
-				}
-				return kernelFailure(
-					'CALL_ABORTED',
-					`The call of '${name}' did not finish`,
-					'Retry the call',
-					{ retryable: true, details: pageDecided() }
-				);
+				return await invokeIn(slot, name, input, context);
 			} finally {
-				bound.active = false;
+				slot.running--;
+				trim();
 			}
 		},
 		dispose: () => {
 			disposed = true;
-			discard();
+			for (const slot of slots.values()) discard(slot);
 		},
 	};
+
+	async function invokeIn(
+		slot: Slot,
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult> {
+		let target: HandlerFrame;
+		try {
+			target = await frame(slot);
+		} catch (cause) {
+			if (cause instanceof FrameDeadline) {
+				return kernelFailure(
+					'HANDLER_READY_TIMEOUT',
+					`The handler frame of '${record.instance}' did not report ready`,
+					'Call serveHandlers(definition) as the frame loads, and retry',
+					{ retryable: true, details: pageDecided() }
+				);
+			}
+			if (cause instanceof LoamKernelError) {
+				return failure({
+					code: cause.code,
+					message: cause.message,
+					suggestion: cause.suggestion,
+					retryable: false,
+				});
+			}
+			return kernelFailure(
+				'HANDLER_READY_TIMEOUT',
+				`The handler frame of '${record.instance}' could not open: ${cause instanceof Error ? cause.message : String(cause)}`,
+				'Check that `view.handlers` was built and packed, and retry',
+				{ retryable: true, details: pageDecided() }
+			);
+		}
+		if (disposed) {
+			const { code, message, suggestion } = ended();
+			return failure({ code, message, suggestion, retryable: false });
+		}
+		// Not the trace ID, which counts every call in the kernel (9.7). `parent` is still that. Counted per frame, so an
+		// app made in the builder does not learn how often it was called elsewhere (D266).
+		const callId = `${record.instance}-${++slot.calls}`;
+		const bound: InFlightCall = { context, mutation: host.isMutation(name), active: true };
+		// `copilot/labels.ts`'s `APP_ANSWERED`: the app's own code runs from here, so the answer is no gate's of the kernel (5.3).
+		(context as unknown as Record<symbol, unknown>)[Symbol.for('dev.loam/app-answered')] = true;
+		try {
+			const result: unknown = await withDeadline(
+				target.call(
+					{
+						callId,
+						// A worker app's handlers serve their commands without the domain (4.7).
+						command: options.handlerName?.(name) ?? name,
+						input,
+						context: {
+							traceId: callId,
+							config,
+							grants: [...granted],
+							scope: scopeIn(context),
+							...(granted.has('clock') ? { now: readClock(context) } : {}),
+							...(granted.has('random')
+								? { randomSeed: Math.floor(readRandom(context) * 2 ** 32) }
+								: {}),
+						},
+					},
+					context.signal,
+					(method, params) => handleRequest(bound, method, params)
+				),
+				HANDLER_CALL_TIMEOUT_MS
+			);
+			const answer = asJson(result)?.value;
+			if (!isCommandResult(answer)) return resultInvalid(name);
+			// The call's events, only now that it answered success (13.2).
+			bound.active = false;
+			if (answer.success) await commitEvents(bound.published);
+			return withoutPageDecided(answer);
+		} catch (cause) {
+			if (cause instanceof FrameDeadline) {
+				discard(slot, target);
+				return kernelFailure(
+					'HANDLER_TIMEOUT',
+					`The handler of '${name}' did not answer in time`,
+					'The frame is discarded and re-created on the next call; retry',
+					{ retryable: true, details: pageDecided() }
+				);
+			}
+			return kernelFailure(
+				'CALL_ABORTED',
+				`The call of '${name}' did not finish`,
+				'Retry the call',
+				{ retryable: true, details: pageDecided() }
+			);
+		} finally {
+			bound.active = false;
+		}
+	}
 }

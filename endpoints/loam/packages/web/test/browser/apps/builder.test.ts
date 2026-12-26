@@ -28,6 +28,7 @@ import {
 	openShell,
 	packApp,
 	serveDeployment,
+	surfacesIdle,
 } from '../harness';
 
 let browser: Browser;
@@ -325,7 +326,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		await run.click();
 		await expect
 			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
-			.toBe('Running revision 2');
+			.toMatch(/^Running revision 2\b/);
 		const console = builder(page).getByRole('region', { name: 'Console of Shelf' });
 		await expect.poll(() => console.count(), POLL).toBe(1);
 		await expect
@@ -398,6 +399,403 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			false
 		);
 		expect(errors).toEqual([]);
+	}, 180_000);
+
+	it('5.5 (D266): an app made in a project previews outside it, says so, and keeps things in each project once it is published', async () => {
+		const { page, errors } = await openShell(browser, listed.origin);
+		const project = async (name: string) => {
+			const made = (await kernelCall(page, 'project-create', { name })) as Result;
+			expect(made.success, JSON.stringify(made)).toBe(true);
+			return made.data?.id as string;
+		};
+		const enter = async (id: string) => {
+			const set = (await kernelCall(page, 'scope-set', { project: id })) as Result;
+			expect(set.success, JSON.stringify(set)).toBe(true);
+		};
+		const atlas = await project('Atlas');
+		const beacon = await project('Beacon');
+		await enter(atlas);
+
+		// Made by the person's own presses, with the project as it is: nothing asks where the app should run.
+		await newButton(page).click();
+		await builder(page).getByLabel('Title').fill('Shelf');
+		await page.keyboard.press('Enter');
+		await expect.poll(() => shownArtifact(page), POLL).toMatch(/^art_[a-z2-7]{20}$/);
+		const id = await shownArtifact(page);
+		const read = (await kernelCall(page, 'app-draft-read', { artifact: id })) as Result;
+		expect(read.success, JSON.stringify(read)).toBe(true);
+		const manifest = String(
+			(read.data?.files as Record<string, string> | undefined)?.['loam-app.toml']
+		);
+		const instance = /^id = "(.+)"$/m.exec(manifest)?.[1] ?? '';
+		expect(manifest).toContain('scope_levels = ["workspace", "project"]');
+
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: id,
+			expectedRevision: 1,
+			files: {
+				'loam-app.toml': `${manifest}${command(instance)}
+[[commands]]
+name = "${instance}-item-add"
+title = "Add an item"
+description = "Add one item to the shelves."
+effects = ["store-write"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+`,
+				'src/handlers.js': HANDLERS.replace(
+					'\n});',
+					`
+	async 'item-add'(_input, ctx) {
+		const items = [...((await ctx.store.get('items')) ?? []), 'Jar'];
+		await ctx.store.put('items', items);
+		return { success: true, data: { count: items.length } };
+	},
+});`
+				),
+			},
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		const checked = (await kernelCall(page, 'app-check', { artifact: id })) as Result;
+		expect(checked.success, JSON.stringify(checked)).toBe(true);
+
+		const run = builder(page).getByRole('button', { name: 'Preview', exact: true });
+		const status = () => builder(page).getByRole('status').first().textContent();
+		const preview = async () => {
+			await expect.poll(() => run.getAttribute('aria-disabled'), POLL).toBe(null);
+			await run.click();
+			await expect
+				.poll(status, POLL)
+				.toBe(
+					'Running revision 2. It runs outside projects, and you can try it in one once it is published'
+				);
+		};
+		type Call = typeof previewCall;
+		const add = async (call: Call) =>
+			((await call(page, `${instance}-item-add`)) as Result).data?.count;
+		const count = async (call: Call) =>
+			((await call(page, `${instance}-item-count`)) as Result).data?.count;
+		await preview();
+		expect(await add(previewCall)).toBe(1);
+
+		// The other project opens on the builder's list, and leaving the app ends its preview, as it always has. Opened
+		// there, it finds what the last one kept, since neither runs in a project.
+		const inAtlas = await page.evaluate(() => history.length);
+		await enter(beacon);
+		await expect.poll(() => count(previewCall), POLL).toBe(undefined);
+		const opened = (await kernelCall(page, 'section-open', {
+			section: 'builder',
+			path: id,
+		})) as Result;
+		expect(opened.success, JSON.stringify(opened)).toBe(true);
+		await preview();
+		expect(await count(previewCall)).toBe(1);
+		await builder(page).getByRole('tab', { name: 'View' }).click();
+		await expect.poll(() => viewHeadings(page, 'Shelf'), POLL).toBe(1);
+
+		// Back to Atlas in one step, on the same app: the preview goes on, with the stage and its view as they were.
+		const inBeacon = await page.evaluate(() => history.length);
+		await page.evaluate((back) => history.go(back), inAtlas - inBeacon);
+		await expect
+			.poll(async () => {
+				const scope = (await kernelCall(page, 'scope-get')) as Result;
+				return (scope.data?.scope as { project?: string } | undefined)?.project;
+			}, POLL)
+			.toBe(atlas);
+		await surfacesIdle(page);
+		expect(await shownArtifact(page)).toBe(id);
+		expect(await viewHeadings(page, 'Shelf')).toBe(1);
+		expect(await status()).toMatch(/^Running revision 2\b/);
+		expect(await count(previewCall)).toBe(1);
+
+		// Published, it runs in the project its person is in, and finds there what it kept there and nothing of the preview.
+		const published = (await kernelCall(page, 'app-publish', {
+			artifact: id,
+			revision: 2,
+			changelog: 'First.',
+		})) as Result;
+		expect(published.success, JSON.stringify(published)).toBe(true);
+		await enter(atlas);
+		expect(await add(kernelCall)).toBe(1);
+		expect(await add(kernelCall)).toBe(2);
+		await enter(beacon);
+		expect(await count(kernelCall)).toBe(0);
+		await enter(atlas);
+		expect(await count(kernelCall)).toBe(2);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	}, 180_000);
+
+	it('5.5 (D266): an open app made here keeps what is typed in it when another version is installed, opens that one when its person says so, and leaves main once it is revoked', async () => {
+		const { page, errors } = await openShell(browser, listed.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Ledge' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as {
+			id: string;
+			instance: string;
+			files: Record<string, string>;
+		};
+		let revision = 1;
+		const publish = async (heading: string) => {
+			const written = (await kernelCall(page, 'app-draft-write', {
+				artifact: artifact.id,
+				expectedRevision: revision,
+				files: {
+					'loam-app.toml': `${artifact.files['loam-app.toml']}${command(artifact.instance)}`,
+					'src/handlers.js': HANDLERS,
+					'src/view.js': `import { client, connectWorkerView, h } from '@lushly-dev/loam-sdk/remote';
+
+connectWorkerView((root) => {
+	const ask = h('violet-button', {}, 'Ask');
+	ask.on('click', () => client.call('item-lost', {}));
+	root.append(
+		h('section', {}, h('h1', {}, ${JSON.stringify(heading)}), h('violet-text-field', { label: 'Shelf' }), ask)
+	);
+});
+`,
+				},
+			})) as Result;
+			expect(written.success, JSON.stringify(written)).toBe(true);
+			revision += 1;
+			const checked = (await kernelCall(page, 'app-check', { artifact: artifact.id })) as Result;
+			expect(checked.success, JSON.stringify(checked)).toBe(true);
+			const published = (await kernelCall(page, 'app-publish', {
+				artifact: artifact.id,
+				revision,
+				changelog: heading,
+			})) as Result;
+			expect(published.success, JSON.stringify(published)).toBe(true);
+		};
+		const shows = async (heading: string) => {
+			await expect.poll(() => viewHeadings(page, heading), POLL).toBe(1);
+		};
+		const open = async (instance: string) => {
+			const opened = (await kernelCall(page, 'app-open', { instance })) as Result;
+			expect(opened.success, JSON.stringify(opened)).toBe(true);
+		};
+		await publish('First');
+		await open(artifact.instance);
+		await shows('First');
+		/** One control of the view on the page. */
+		const inView = async (role: 'textbox' | 'button', name: string) => {
+			const frames = page.frames().filter((frame) => frame.url().includes('/sandbox/renderer/'));
+			for (const frame of frames) {
+				const control = frame.getByRole(role, { name });
+				if ((await control.count().catch(() => 0)) === 1) return control;
+			}
+			throw new Error(`No view with ${name}`);
+		};
+		const field = () => inView('textbox', 'Shelf');
+		const bar = page.locator('loam-main loam-part-header[data-replaced]');
+		await (await field()).fill('By the window');
+		// While it is open: what its person typed stays, and they say when to open the other version.
+		await publish('Second');
+		await expect.poll(() => bar.count(), POLL).toBe(1);
+		expect(await bar.locator('.title').textContent()).toContain(
+			'Another version of Ledge was installed'
+		);
+		expect(await viewHeadings(page, 'First')).toBe(1);
+		expect(await viewHeadings(page, 'Second')).toBe(0);
+		expect(await (await field()).inputValue()).toBe('By the window');
+		// The app's route moves its own header alone: the bar names no place.
+		const instance = artifact.instance;
+		await kernelCall(page, 'app-route-set', { instance, path: 'deep/er' });
+		await expect.poll(() => page.url(), POLL).toContain('/deep/er');
+		await surfacesIdle(page);
+		expect(await bar.locator('violet-breadcrumb-item').count()).toBe(0);
+		await bar.getByRole('button', { name: 'Open the installed version' }).click();
+		await shows('Second');
+		expect(await viewHeadings(page, 'First')).toBe(0);
+		await expect.poll(() => bar.count(), POLL).toBe(0);
+
+		// Another window's change leaves this page no version to open, so the bar offers a reload, once however often it hears.
+		await page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { appPort(instance: string): unknown };
+			};
+			const own = Object.getOwnPropertyDescriptor(kernel, 'appPort');
+			Object.defineProperty(kernel, 'appPort', {
+				configurable: true,
+				value() {
+					throw new Error('Replaced in another window');
+				},
+			});
+			(window as unknown as { back(): void }).back = () => {
+				if (own) Object.defineProperty(kernel, 'appPort', own);
+			};
+		});
+		// The first this page hears of it is a call of the view's that is refused.
+		await (await inView('button', 'Ask')).click();
+		await expect.poll(() => bar.count(), POLL).toBe(1);
+		await kernelCall(page, 'shell-info-get');
+		expect(await bar.locator('.title').textContent()).toContain('changed in another window');
+		expect(await bar.getByRole('button', { name: 'Reload' }).count()).toBe(1);
+		expect(await viewHeadings(page, 'Second')).toBe(1);
+		await page.evaluate(() => (window as unknown as { back(): void }).back());
+
+		// And while another app is open.
+		await open('hello');
+		await publish('Third');
+		await open(artifact.instance);
+		await shows('Third');
+		const revoke = async (version: number) => {
+			const revoked = (await kernelCall(page, 'app-revoke-self', {
+				artifact: artifact.id,
+				version,
+				reason: 'Wrong heading.',
+			})) as Result;
+			expect(revoked.success, JSON.stringify(revoked)).toBe(true);
+		};
+		// Replaced and still showing, then revoked: it goes with its bar, and the one installed opens.
+		await publish('Fourth');
+		await expect.poll(() => bar.count(), POLL).toBe(1);
+		await revoke(3);
+		await shows('Fourth');
+		expect(await viewHeadings(page, 'Third')).toBe(0);
+		expect(await bar.count()).toBe(0);
+		await revoke(4);
+		await expect.poll(() => viewHeadings(page, 'Fourth'), POLL).toBe(0);
+		await expect.poll(() => page.locator('loam-main').getAttribute('data-app'), POLL).toBe(null);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	}, 180_000);
+
+	/** An app with one command and no view, or its starter's, published again and again in `page`. */
+	const cupboard = async (page: Page) => {
+		const created = (await kernelCall(page, 'app-create', { title: 'Cupboard' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const { id, instance, files } = (created.data as Record<string, unknown>).artifact as {
+			id: string;
+			instance: string;
+			files: Record<string, string>;
+		};
+		const whole = files['loam-app.toml'] as string;
+		const at = whole.indexOf('[[ui.resources]]');
+		expect(at).toBeGreaterThan(0);
+		let revision = 1;
+		let viewed = true;
+		const publish = async (
+			said: string,
+			view: boolean,
+			{ command = 'item-find', fields = ['shelf'], rule = '' } = {}
+		) => {
+			const properties = fields.map((field) => `${field} = { type = "string"${rule} }`).join(', ');
+			for (const [name, input] of [
+				[
+					'app-draft-write',
+					{
+						artifact: id,
+						expectedRevision: revision,
+						files: {
+							'loam-app.toml': `${view ? whole : whole.slice(0, at)}
+[[commands]]
+name = "${instance}-${command}"
+title = "Find an item"
+description = "Find an item on the shelves."
+effects = ["inspect"]
+input_schema = { type = "object", properties = { ${properties} }, required = ["${fields[0]}"], additionalProperties = false }
+`,
+							'src/handlers.js': `import { serveWorkerHandlers } from '@lushly-dev/loam-sdk/remote';
+
+serveWorkerHandlers({
+	'${command}': (input) => ({ success: true, data: { found: \`${said} \${input.${fields[0]}}\` } }),
+});
+`,
+							...(view
+								? { 'src/view.js': files['src/view.js'] as string }
+								: viewed && { 'src/view.js': null }),
+						},
+					},
+				],
+				['app-check', { artifact: id }],
+				['app-publish', { artifact: id, revision: revision + 1, changelog: said }],
+			] as const) {
+				const result = (await kernelCall(page, name, input)) as Result;
+				expect(result.success, `${name}: ${JSON.stringify(result)}`).toBe(true);
+			}
+			revision += 1;
+			viewed = view;
+			await surfacesIdle(page);
+		};
+		const bar = page.locator('loam-main loam-part-header[data-replaced]');
+		const console = page.locator('loam-main loam-console');
+		const shelf = console.locator('.fields').getByRole('textbox');
+		const runs = async (said: string) => {
+			await console.locator('violet-button.run').click();
+			await expect.poll(() => console.locator('.output').textContent(), POLL).toContain(said);
+		};
+		return { instance, publish, bar, console, shelf, runs };
+	};
+
+	it('5.5 (D266): a console with nothing typed in it is made again as the version installed, and one with something typed keeps it, under the bar, and runs nothing', async () => {
+		const { page, errors } = await openShell(browser, listed.origin);
+		const { instance, publish, bar, console, shelf, runs } = await cupboard(page);
+		await publish('First', false);
+		expect(((await kernelCall(page, 'app-open', { instance })) as Result).success).toBe(true);
+		await expect.poll(() => shelf.count(), POLL).toBe(1);
+		// Looking for a command types nothing into its form.
+		await console.getByRole('searchbox', { name: 'Filter commands' }).fill('find');
+		await publish('Second', false, { fields: ['shelf', 'box'] });
+		await expect.poll(() => shelf.count(), POLL).toBe(2);
+		expect(await bar.count()).toBe(0);
+		await shelf.first().fill('by the window');
+		await runs('Second by the window');
+
+		// The same form, and still another version's command: what it runs is refused, and never reaches that one.
+		const typed = async () => {
+			expect(await bar.count()).toBe(1);
+			expect(await bar.locator('.title').textContent()).toBe(
+				'Another version of Cupboard was installed, so this one can no longer save. Copy anything you typed before you open it.'
+			);
+			expect(await shelf.count()).toBe(2);
+			expect(await shelf.first().inputValue()).toBe('by the window');
+			await runs('Another version of this app was installed, so nothing ran');
+			const answered = await console.locator('.output').textContent();
+			expect(answered).toContain('choose "Open the installed version" above');
+			expect(answered).not.toContain('by the window');
+			expect(await console.locator('.action-status').textContent()).toBe('');
+		};
+		await publish('Third', false, { fields: ['shelf', 'box'] });
+		await expect.poll(() => bar.count(), POLL).toBe(1);
+		await typed();
+		// One that has a view changes nothing of that: one bar, whose button opens the last.
+		await publish('Fourth', true);
+		await typed();
+		const view = page.locator('loam-main loam-view-frame');
+		await bar.getByRole('button', { name: 'Open the installed version' }).click();
+		await expect.poll(() => view.count(), POLL).toBe(1);
+		expect(await console.count()).toBe(0);
+		expect(await bar.count()).toBe(0);
+
+		// Its view stays, as a console with something typed does, or with an earlier input loaded into its form.
+		const openInstalled = async () => {
+			await expect.poll(() => bar.count(), POLL).toBe(1);
+			await bar.getByRole('button', { name: 'Open the installed version' }).click();
+			await expect.poll(() => shelf.count(), POLL).toBe(1);
+			expect(await bar.count()).toBe(0);
+		};
+		await publish('Fifth', false);
+		await openInstalled();
+		await console.evaluate(
+			(element, command) =>
+				(element as unknown as { loadHistoryIntoForm(entry: object): void }).loadHistoryIntoForm({
+					command,
+					input: { shelf: 'in the hall' },
+				}),
+			`${instance}-item-find`
+		);
+		await expect.poll(() => shelf.inputValue(), POLL).toBe('in the hall');
+		await publish('Sixth', false);
+		await expect.poll(() => bar.count(), POLL).toBe(1);
+		expect(await shelf.inputValue()).toBe('in the hall');
+		await openInstalled();
+		expect(await shelf.inputValue()).toBe('');
+		// Untouched, it gives way at once to one with a view.
+		await publish('Seventh', true);
+		await expect.poll(() => view.count(), POLL).toBe(1);
+		expect(await console.count()).toBe(0);
+		expect(await bar.count()).toBe(0);
+		expect(errors).toEqual([]);
+		await page.context().close();
 	}, 180_000);
 
 	it("7.2: only the person's press runs a draft; Check and Preview keep focus, the tabs follow APG's keys, and opening another app ends the preview", async () => {
@@ -475,7 +873,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		await page.keyboard.press('Enter');
 		await expect
 			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
-			.toBe('Running revision 2');
+			.toMatch(/^Running revision 2\b/);
 		expect(await previews(page)).toBe(1);
 		expect(await runs()).toBe(true);
 		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Preview again');
@@ -672,6 +1070,27 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		// The form closes, and focus goes back to Publish.
 		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Publish');
 		expect(await publish.getAttribute('aria-expanded')).toBe('false');
+
+		// A change of where it runs, which the stage warns of, goes with the press, so it is published at once (D266).
+		const manifest = artifact.files['loam-app.toml'] as string;
+		const bare = manifest.replace(/\[app\]\nscope_levels = .*\n/, '');
+		expect(bare).not.toBe(manifest);
+		for (const [name, input] of [
+			['app-draft-write', { expectedRevision: 2, files: { 'loam-app.toml': bare } }],
+			['app-check', {}],
+		] as const)
+			expect(
+				((await kernelCall(page, name, { artifact: artifact.id, ...input })) as Result).success
+			).toBe(true);
+		await expect
+			.poll(() => builder(page).getByText('This version does not run in projects').count(), POLL)
+			.toBe(1);
+		await publish.click();
+		await changelog.fill('Out of the projects');
+		await builder(page).getByRole('button', { name: 'Publish version' }).click();
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Published version 2 to you');
 		expect(errors).toEqual([]);
 	}, 120_000);
 
@@ -841,7 +1260,7 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		await run.click();
 		await expect
 			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
-			.toBe('Running revision 2');
+			.toMatch(/^Running revision 2\b/);
 		expect(
 			await builder(page).getByRole('tab', { name: 'Export' }).getAttribute('aria-selected')
 		).toBe('true');

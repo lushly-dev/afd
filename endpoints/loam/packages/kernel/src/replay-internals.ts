@@ -11,9 +11,11 @@ import {
 	type JournalEntry,
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { NestedRerunV1 } from './journal-order.js';
+import type { NestedRerunV1, RecordedGateV1 } from './journal-order.js';
+import type { LateParts } from './late/index.js';
 import type { AccessActorV1 } from './scope/access.js';
 import type { ScopeV1, WorkspaceAppV1 } from './scope/records.js';
+import type { ScopeRuntime } from './scope/runtime.js';
 
 /** Finish a re-run nested call on an early return, forwarding `result` to `rerun.done` (#2325). */
 export function finishRerun<T>(
@@ -53,6 +55,8 @@ export interface KernelPartsInternals {
 	nestedUnrecorded?(parent: string, name: string): void;
 	/** A replay: stage B's own journaled work is skipped, since the entries are what ran (10). */
 	replaying?: boolean;
+	/** What the enforcement gate decided and read for a call, as its entry holds them, for the gate to take (#1936). */
+	recordedGate?: RecordedGateV1;
 	/** A replay of a journal whose `workspace-deployment-apply` records a hosted host (phase 6's A5). */
 	hostedReplay?: boolean;
 	/**
@@ -74,6 +78,13 @@ export interface KernelPartsInternals {
 		replayed(entries: readonly JournalEntry[], through: number): void;
 		flush(): Promise<void>;
 	};
+	/** The late parts are installed: `testing-running.ts`'s `holdParts` takes from them what a replay sets below. */
+	installed?(
+		parts: LateParts,
+		scope: Pick<ScopeRuntime, 'workspaceApps' | 'allows'>,
+		/** The apps there are now: another set takes their place as apps come and go. */
+		apps: () => { readonly owners: ReadonlyMap<string, unknown> }
+	): void;
 	/** Set by the kernel for replay: a confirmed run answered from record, with command and result (#1656). */
 	recordedRun?(
 		confirmation: string,

@@ -309,6 +309,8 @@ export type LoamKernelErrorCode =
 	// Its step 13: revocation (10.2, 10.5, 10.6; D207, D225).
 	| 'APP_VERSION_NOT_REVOCABLE'
 	| 'APP_TEAM_STALE'
+	// Where an app runs changed since the person was told (5.5; D266).
+	| 'APP_LEVELS_CHANGED'
 	// Mail step F8c (tasks/spec.md, 6.7): MCP Tasks error codes.
 	| 'NOT_FOUND'
 	| 'HOST_LOAM_TASK_NOT_SUPPORTED'

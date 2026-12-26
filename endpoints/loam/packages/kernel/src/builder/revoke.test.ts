@@ -402,9 +402,9 @@ describe('P7-B4: revocation (T7)', () => {
 		const two = await publish(bea, 'Two.');
 		expect(code(await call(bea, 'app-publish-team', { artifact: ART, version: two }))).toBe('ok');
 		await ada.focus();
-		expect(code(await call(ada, 'app-publish-approve', { artifact: ART, version: two }))).toBe(
-			'ok'
-		);
+		expect(
+			code(await call(ada, 'app-publish-approve', { artifact: ART, version: two, baseline: 1 }))
+		).toBe('ok');
 		const three = await publish(bea, 'Three.');
 		expect(code(await call(bea, 'app-publish-team', { artifact: ART, version: three }))).toBe('ok');
 		expect(code(await call(bea, 'app-revoke', { artifact: ART, reason: REASON }))).toBe(
@@ -647,7 +647,8 @@ describe('P7-B4: revocation (T7)', () => {
 		] as const) {
 			expect(code(await call(bea, 'app-publish-team', { artifact: ART, version }))).toBe('ok');
 			const target = { artifact: ART, version };
-			const approve = () => harness.server.call(ADA, 'app-publish-approve', target);
+			const approve = () =>
+				harness.server.call(ADA, 'app-publish-approve', { ...target, baseline: 1 });
 			const revoke = () => harness.server.call(ADA, 'app-revoke', { ...target, reason: REASON });
 			const results = await Promise.all(
 				first === 'approve' ? [approve(), revoke()] : [revoke(), approve()]

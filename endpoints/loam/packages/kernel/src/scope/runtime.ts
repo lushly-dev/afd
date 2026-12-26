@@ -29,6 +29,21 @@ import {
 export const CALL_MARK = Symbol();
 
 /**
+ * On a call of a preview's own command (`copy: 'preview'`): it is never asked about or suggested, since what a person
+ * confirms later runs by its name, which the installed copy has too (phase 7 specification, 5.5).
+ */
+export const PREVIEW_MARK: unique symbol = Symbol('dev.loam/preview');
+
+/**
+ * The marks of one call. A server's holds no active scope, so it has no `CALL_MARK` and never moves one (phase 2's 3.3);
+ * a preview's says so (phase 7's 5.5).
+ */
+export const callMarks = (server: boolean, asked: unknown, preview: unknown) => ({
+	[CALL_MARK]: server ? undefined : asked ? 'run' : 'active',
+	...(preview ? { [PREVIEW_MARK]: true } : {}),
+});
+
+/**
  * A queued call's ticket, or one of a `personCall`: the person signed in when it was queued or made, and the `auth-*` call queued ahead of it on
  * its interface that had not ended then, whose `left`, the person it left signed in, `late/` sets when it ends.
  */

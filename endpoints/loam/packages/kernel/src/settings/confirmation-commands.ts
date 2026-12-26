@@ -72,6 +72,11 @@ export function createConfirmationReadCommands(
 	});
 	const oneJson: JsonSchema = strictJson({ notification: textJson(64) }, ['notification']);
 
+	/** Whether the call may be told of `row`: its actor may enter its scope now, and its app may hear of that scope. */
+	const visible = (row: StoredConfirmation, context: CommandContext): boolean =>
+		deps.allows(context.actor as AccessActorV1, row.scope) &&
+		deps.mayHear?.(context, row.scope) !== false;
+
 	/** The caller's own confirmation (7.2): only the caller that raised it reads or withdraws it, its person's. */
 	async function own(
 		notification: string,
@@ -92,7 +97,7 @@ export function createConfirmationReadCommands(
 							// The copilot's own session's alone (phase 5's 6.2): the one ownership rule.
 							ownedBy(each, caller, sessionOfCall(context))
 					);
-		if (!row || !deps.allows(context.actor as AccessActorV1, row.scope)) {
+		if (!row || !visible(row, context)) {
 			return helpers.fail(
 				'NOTIFICATION_NOT_FOUND',
 				`You raised no confirmation '${notification}'`,
@@ -213,7 +218,7 @@ export function createConfirmationReadCommands(
 						ownedBy(each, caller, session) &&
 						each.claim === undefined &&
 						stateNow(each.confirmation, now) === 'pending' &&
-						deps.allows(context.actor as AccessActorV1, each.scope)
+						visible(each, context)
 				)
 				.sort((a, b) => a.createdAt - b.createdAt)
 				.map(

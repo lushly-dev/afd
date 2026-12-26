@@ -22,7 +22,7 @@ import { canOpen, disabledRefusal } from '../scope/main-state.js';
 import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
 import type { ScopeV1 } from '../scope/records.js';
-import type { ScopeRuntime } from '../scope/runtime.js';
+import { PREVIEW_MARK, type ScopeRuntime } from '../scope/runtime.js';
 import { slugOf } from '../scope/scope-commands.js';
 import type { Autonomy } from '../settings/autonomy.js';
 import type { Confirmations } from '../settings/confirmations.js';
@@ -521,7 +521,7 @@ export interface CopilotWiringRefs {
 	/** Builder hooks (phase 7's 3.7 taint + preflight before autonomy enforcement). */
 	builder?: {
 		taintSources(name: string, input: unknown, result: CommandResult): string[];
-		previewDefinitionOf?(name: string): { mutation?: boolean } | undefined;
+		previewDefinitionOf?(name: string): AnyZodCommandDefinition | undefined;
 		preflight(
 			name: string,
 			input: unknown,
@@ -651,8 +651,20 @@ export function copilotPartsOf(
 		now,
 		person: () => personOf({ actor: sessionActor(deps.auth, deps.clock) }),
 		// Phase 5's enforcement (its 6.1), over phase 4's autonomy and confirmations, built below.
-		resolve: (name, context, targets) => refs.autonomy().resolveFor(name, context, targets),
-		heldBy: (name) => heldByOf(name, refs.definitionOf(name), apps()),
+		// A preview's call is never suggested: a suggestion runs by its name, which the installed copy has too. It is asked,
+		// which the confirmations' gate refuses for a preview (phase 7's 5.5).
+		resolve: async (name, context, targets) => {
+			const resolved = await refs.autonomy().resolveFor(name, context, targets);
+			return resolved?.mode === 'suggest' && PREVIEW_MARK in context
+				? { ...resolved, mode: 'ask' }
+				: resolved;
+		},
+		// A preview's call by its draft too, whatever the installed copy of its name says (phase 7's 5.5).
+		heldBy: (name, call) =>
+			heldByOf(name, refs.definitionOf(name), apps()) ??
+			(call && PREVIEW_MARK in call
+				? heldByOf(name, refs.builder?.previewDefinitionOf?.(name), apps())
+				: undefined),
 		// A mounted instance that does not serve the call's project refuses before any question (6.1's order, B7).
 		preflight: (name, context) => mountPreflight(name, context, apps(), scope),
 		// Lazy shell resource preflight (#3577) + builder preflight (phase 7 step 4), before autonomy enforcement.

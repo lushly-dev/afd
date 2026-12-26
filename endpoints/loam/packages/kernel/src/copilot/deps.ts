@@ -110,7 +110,7 @@ export interface CopilotDeps {
 		targets?: ReadonlyArray<string | null>
 	): Promise<{ mode: AutonomyModeV1; chain: ConfirmationAskedV1['chain'] } | undefined>;
 	/** A destructive or approval-held command, at most `ask` for an agent (6.1), by which. */
-	heldBy?(name: string): 'destructive' | 'approval' | undefined;
+	heldBy?(name: string, call?: CommandContext): 'destructive' | 'approval' | undefined;
 	/** A refusal a command's own path makes before it runs, which no question may precede (6.1's order). */
 	preflight?(name: string, context: CommandContext): CommandResult<never> | undefined;
 	/** Lazy shell resource preflight callback supplied by `late/` (#3577), keeping `copilot/` free of `late/` imports. */

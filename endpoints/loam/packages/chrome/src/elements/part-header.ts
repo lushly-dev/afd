@@ -83,6 +83,11 @@ const styles = [
 			line-height: var(--violet-type-label-line);
 			font-weight: var(--violet-weight-semibold);
 		}
+		/* The bar over a version another one replaced (phase 7 specification, 5.5): its sentence is read whole. */
+		:host([data-replaced]) .title {
+			flex-basis: calc(var(--violet-shell-size-main-min) / 2);
+			white-space: normal;
+		}
 		.crumbs {
 			flex: 1 1 auto;
 			min-inline-size: 0;

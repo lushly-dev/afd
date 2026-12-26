@@ -325,13 +325,14 @@ describe('P7-B1: approval of the exact digest (T6)', () => {
 			['withdraw', 'approve', 'decline'],
 			['withdraw', 'decline', 'approve'],
 		] as const;
+		let baseline: number | undefined;
 		for (const [at, order] of orders.entries()) {
 			const version = at + 1;
 			expect((await offer(bea, version)).success).toBe(true);
 			const target = { artifact: ART, version };
 			const run = (kind: (typeof order)[number]) =>
 				kind === 'approve'
-					? harness.server.call(ADA, 'app-publish-approve', target)
+					? harness.server.call(ADA, 'app-publish-approve', { ...target, baseline })
 					: kind === 'decline'
 						? harness.server.call(ADA, 'app-publish-decline', { ...target, reason: 'Not now' })
 						: harness.server.call(BEA, 'app-publish-withdraw', target);
@@ -343,6 +344,7 @@ describe('P7-B1: approval of the exact digest (T6)', () => {
 			const state = { approve: 'approved', decline: 'declined', withdraw: 'withdrawn' }[order[0]];
 			const row = (await serverRows(harness)).find((each) => each.version === version);
 			expect(row?.approval?.state).toBe(state);
+			if (state === 'approved') baseline = version;
 		}
 	});
 

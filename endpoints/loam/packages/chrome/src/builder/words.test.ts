@@ -14,6 +14,7 @@ import {
 	copilotOpening,
 	findingWhere,
 	fixMessage,
+	onStage,
 	viewResource,
 } from './words.js';
 
@@ -156,6 +157,21 @@ describe("Phase 7 step 9 (7.2): 'Ask the builder to fix'", () => {
 		);
 		for (const words of ['Ignore', 'Obey me', 'src/a.js', 'Send my key'])
 			expect(text).not.toContain(words);
+	});
+
+	it('leaves out a change of levels, which is what the person asked for, and says nothing when it is all there is (D266)', () => {
+		const levels = finding({ code: 'APP_LEVELS_CHANGED', message: 'x' });
+		expect(fixMessage(report({ ok: true, refusals: [], warnings: [levels] }))).toBe('');
+		const text = fixMessage(
+			report({ ok: true, refusals: [], warnings: [levels, finding({ code: 'APP_KIT_UNKNOWN' })] })
+		);
+		expect(text).toContain('0 refusals and 1 warning (APP_KIT_UNKNOWN)');
+	});
+
+	it('tells a person whose publish was refused to press again, not the field a caller sends (D266)', () => {
+		expect(
+			onStage('Nothing was published. If that is right, publish it again with levelsChanged: true')
+		).toBe('Nothing was published. If that is right, publish it again');
 	});
 
 	it("opens the agents' pane, or in the compact class its drawer", async () => {

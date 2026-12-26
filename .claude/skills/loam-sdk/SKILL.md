@@ -43,6 +43,9 @@ description = "What is in the pantry: add an item, and read them back."
 kind = "view"
 domains = ["pantry"]
 
+[app]
+scope_levels = ["workspace", "project"]
+
 [view]
 runtime = "worker"
 handlers = "dist/handlers.js"
@@ -62,6 +65,7 @@ input_schema = { type = "object", properties = { name = { type = "string", minLe
 - `plugin.id` and the one domain are the artifact's instance id, which
   `app-create` chose; keep them. `kind = "view"` and `runtime = "worker"` are
   required (`APP_RUNTIME_REFUSED` otherwise), with or without a view.
+- Keep `[app]` as `app-create` wrote it: in a project, documents are made there.
 - **A view** adds one resource, and its file is `src/view.js`:
 
   ```toml
@@ -74,8 +78,9 @@ input_schema = { type = "object", properties = { name = { type = "string", minLe
   headless: its commands run from the console and the copilot.
 - **Only these keys** (`APP_MANIFEST_KEY_REFUSED` for any other, a table's
   line named): the root's `manifest_version`, `protocol`, `afd_contract`,
-  `plugin`, `view`, `grants`, `commands` and `ui`; `plugin`'s `id`, `title`,
-  `version`, `description`, `kind` and `domains`; `view`'s `runtime` and
+  `plugin`, `app`, `view`, `grants`, `commands` and `ui`; `plugin`'s `id`,
+  `title`, `version`, `description`, `kind` and `domains`; `app`'s
+  `scope_levels`; `view`'s `runtime` and
   `handlers`; a resource's `uri`, `path` and `title`; a grant's `name`,
   `reason` and `required`; a command's `name`, `title`, `description`,
   `effects`, `input_schema`, `destructive`, `undoable` and `expose`; and
@@ -152,7 +157,7 @@ serveWorkerHandlers({
   `CommandResult`). Use `ctx.now()` and `ctx.random()`, not `Date.now()` or
   `Math.random()`.
 - The store belongs to the artifact and the person, never shared between
-  people.
+  people, and each project has its own. Share through documents.
 - `console.log`, `warn` and `error` go to the draft's log, lines cut at 2,000
   characters and at most 20 a second.
 

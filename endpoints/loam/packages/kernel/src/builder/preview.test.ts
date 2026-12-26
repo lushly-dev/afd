@@ -484,7 +484,11 @@ describe("P7-A4: step 6's review", () => {
 			{ name: 'Oats' },
 			{ copy: 'preview' }
 		);
-		expect(asked.error?.code, JSON.stringify(asked)).toBe('CONFIRMATION_PENDING');
+		// It would ask, which a preview's call cannot (5.5): refused, where a read runs.
+		expect(asked.error?.code, JSON.stringify(asked)).toBe('HUMAN_REQUIRED');
+		expect((await kernel.agent.call('groceries-item-list', {}, { copy: 'preview' })).success).toBe(
+			true
+		);
 	});
 
 	it("P7-A4: an agent reads a preview confirmation's grant and command names, never the draft's reasons and titles", async () => {

@@ -47,8 +47,14 @@ export interface ArtifactInstallSpecV1 {
 	bundles: { view?: string; handlers?: string };
 	/** Its `store` grant's namespace for a call: the artifact's, the call's person's, installed (3.7). */
 	storeFor(context: import('@lushly-dev/afd-core').CommandContext): AppStoreV1;
-	/** The same for the chrome's port, at the active scope. */
-	store(): AppStoreV1;
+	/**
+	 * The same for the chrome's port, at the scope `active` reads at each operation; each is refused with what `stopped`
+	 * answers, as the port's calls are.
+	 */
+	store(
+		active: () => ScopeV1,
+		stopped?: () => Promise<CommandResult<never> | undefined>
+	): AppStoreV1;
 	/**
 	 * Asked before each call of its commands: a refusal when the call's person is not the one it is installed for, or
 	 * its install is gone (deleted or replaced in another window), so only its owner runs it (section 10).
@@ -59,8 +65,8 @@ export interface ArtifactInstallSpecV1 {
 	/** Told once the runtime has loaded it, so the builder counts it installed only then. */
 	loaded?(): void;
 	/**
-	 * Its stop as the store holds it now (phase 7's 10.6), read at each call through its port, so a revocation another
-	 * tab made stops it here too; a stop found stops it here, its running calls finishing.
+	 * Why it may no longer be used, as the store holds it now (phase 7's 5.5, 10.6), read at each call, store operation
+	 * and event of its port, so what another tab did ends it here too, its running calls finishing.
 	 */
 	stopNow?(): Promise<CommandResult<never> | undefined>;
 	/**
@@ -355,9 +361,19 @@ export interface AppsRuntime {
 	/**
 	 * Stop a loaded artifact's instance (phase 7's 10.6): its view closes and every new call answers `refusal`; `now`
 	 * also ends its workers at once and answers its running calls with `refusal`, else they finish and its handler
-	 * worker ends after the last. False when none is loaded under that id.
+	 * worker ends after the last. False when none of `artifact` is loaded under that id, as when another app made since
+	 * has it.
 	 */
-	stopArtifact?(instance: string, refusal: CommandResult<never>, now: boolean): boolean;
+	stopArtifact?(
+		instance: string,
+		artifact: string,
+		refusal: CommandResult<never>,
+		now: boolean
+	): boolean;
+	/** Ask again why a loaded artifact's instance may no longer be used, so one replaced and then revoked says so (10.6). */
+	recheckArtifact?(instance: string): Promise<unknown>;
+	/** Whether `instance` came with the deployment, shipped or connected, and was not made in the builder. */
+	deployed?(instance: string): boolean;
 }
 
 /** The rail's order: `order`, then the instance (phase 2 specification, 7.3). */
