@@ -69,7 +69,8 @@ async fn http_subscriptions_listen_settles_on_ack_runs_concurrent_calls_blocks_s
                     });
                     let first = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
                     let _ = writer.write_all(first.as_bytes()).await;
-                    let chunk = format!("data: {ack}\n\n");
+                    // An event with no message comes before the acknowledgment (#5929).
+                    let chunk = format!("id: 1\ndata: \n\ndata: {ack}\n\n");
                     let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
                     let _ = writer.write_all(framed.as_bytes()).await;
                     let _ = writer.flush().await;
@@ -168,6 +169,10 @@ async fn http_subscriptions_listen_settles_on_ack_runs_concurrent_calls_blocks_s
         .unwrap();
     assert_eq!(ping["result"], json!({ "pong": true }));
 
+    // Events with no message are skipped, and the stream stays open (#5929).
+    for event in ["id: 2\ndata: \n\n", "event: ping\ndata: keep-alive\n\n"] {
+        push_tx.send(event.into()).unwrap();
+    }
     // Server-spoofed `dev.loam/*` notification is dropped; real `notifications/resources/updated` arrives.
     push_tx
         .send(format!(
@@ -446,7 +451,7 @@ async fn verified_http_subscriptions_listen_runs_concurrent_calls_and_tears_down
                         });
                         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
                         let _ = writer.write_all(head.as_bytes()).await;
-                        let chunk = format!("data: {ack}\n\n");
+                        let chunk = format!("id: 1\ndata: \n\ndata: {ack}\n\n");
                         let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
                         let _ = writer.write_all(framed.as_bytes()).await;
                         let _ = writer.flush().await;
@@ -538,7 +543,10 @@ async fn verified_http_subscriptions_listen_runs_concurrent_calls_and_tears_down
         .unwrap();
     assert_eq!(ping["result"], json!({ "verifiedPong": true }));
 
-    // Server pushes an update over the dedicated verified stream.
+    // Server pushes an update, after two events with no message (#5929), over the dedicated verified stream.
+    for data in ["", "keep-alive"] {
+        push_tx.send(data.into()).unwrap();
+    }
     push_tx
         .send(
             json!({
@@ -562,6 +570,10 @@ async fn verified_http_subscriptions_listen_runs_concurrent_calls_and_tears_down
     })
     .await
     .expect("verified update arrives");
+    assert_eq!(
+        received.lock().unwrap()[0].1["method"],
+        "notifications/resources/updated"
+    );
 
     // Start a second pending listen that hangs pre-ack, then rotate bearer via refresh_bearer.
     // BOTH the active stream AND the pending in-flight listen MUST be cancelled immediately.

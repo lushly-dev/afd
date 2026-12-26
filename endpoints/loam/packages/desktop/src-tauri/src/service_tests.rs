@@ -373,3 +373,71 @@ fn a_supervisor_reads_what_to_run_only_once_it_holds_the_slot() {
         "then the missing descriptor"
     );
 }
+
+/// Supervises an engine that runs `script` until `enough` accepts how often it has started, or 20 s. Returns that
+/// count and what stopping the supervisor answered.
+#[cfg(unix)]
+fn supervised(script: &str, enough: impl Fn(usize) -> bool) -> (usize, Result<(), &'static str>) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let dir = crate::test_dir();
+    let data = std::fs::canonicalize(dir.path()).unwrap();
+    let sha = "a".repeat(64);
+    let bundle = data.join("plugins").join("mail").join(&sha);
+    std::fs::create_dir_all(&bundle).unwrap();
+    let starts = data.join("starts");
+    let binary = bundle.join("engine");
+    std::fs::write(
+        &binary,
+        format!(
+            "#!/bin/sh\n{script}\necho start >> '{}'\n[ -z \"$stay\" ] || wait\nexit 1\n",
+            starts.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let descriptor = LaunchDescriptor {
+        plugin_id: "mail".into(),
+        bundle_sha256: sha,
+        binary_path: binary,
+        port: 17400,
+    };
+    crate::connection::write_owner_only(
+        &launch_descriptor_path(&data, "mail", false),
+        &serde_json::to_vec(&descriptor).unwrap(),
+    )
+    .unwrap_or_else(|_| panic!("descriptor"));
+    let at = data.clone();
+    let supervisor =
+        std::thread::spawn(move || crate::engine_run::supervise(&at, "mail", Some(&at), false));
+    let count = || {
+        std::fs::read_to_string(&starts)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !enough(count()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let count = count();
+    let stopped = crate::engine_run::signal_stop(&data, "mail", Some(&data), false);
+    assert_eq!(supervisor.join().unwrap(), 0);
+    (count, stopped)
+}
+
+// In both, the child holds the engine's stderr for 40 s, past every wait here (#5929).
+
+#[cfg(unix)]
+#[test]
+fn a_crashed_engine_that_leaves_a_child_is_started_again_and_stops() {
+    assert_eq!(supervised("sleep 40 &", |starts| starts == 2), (2, Ok(())));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_whose_child_ignores_the_stop_signal_still_stops() {
+    // The child inherits the ignored signal; the engine then takes the default action back.
+    let script = "stay=1\ntrap '' TERM\nsleep 40 &\ntrap - TERM";
+    assert_eq!(supervised(script, |starts| starts == 1), (1, Ok(())));
+}
