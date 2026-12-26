@@ -9,7 +9,6 @@
 import type {
 	CopilotHostV1,
 	CopilotOptionsV1,
-	CopilotProviderV1,
 	CopilotRunnerV1,
 	PanelEventV1,
 } from '@lushly-dev/loam-kernel/copilot';
@@ -28,44 +27,63 @@ export interface LazyCopilot {
 	panel: CopilotPanelHost;
 }
 
+/** Where a panel's subscription is made: the loaded host, or the end of a turn whose load failed. */
+type PanelSource = {
+	subscribe(session: string, listener: (event: PanelEventV1) => void): (() => void) | undefined;
+};
+
 /** `load` makes the real host, once, when it is first needed; a load that failed is tried again by the next need (#5706). */
 export function lazyCopilot(
 	projection: CopilotProjectionV1,
 	load: () => Promise<CopilotHostV1>
 ): LazyCopilot {
 	let loading: Promise<CopilotHostV1> | undefined;
-	/** The panel's subscriptions whose load failed: the load that succeeds makes them, before any turn starts on it. */
-	const missed = new Set<(loaded: CopilotHostV1) => void>();
+	/** This person's open panels: each makes its subscription on what it is given. */
+	const panels = new Set<(source: PanelSource) => void>();
+	/** A failed load is reported once, by `host`. */
+	const reported = () => {};
 	const host = () => {
-		loading ??= load().then(
-			(loaded) => {
-				for (const attach of missed) attach(loaded);
-				missed.clear();
-				return loaded;
-			},
-			(error: unknown) => {
+		if (!loading) {
+			loading = load();
+			loading.catch((error: unknown) => {
 				loading = undefined;
-				throw error;
-			}
-		);
+				reportError(error);
+			});
+			// The panels whose load failed are subscribed by this one, before any turn starts on it.
+			for (const attach of panels) loading.then(attach, reported);
+		}
 		return loading;
 	};
 	const expected = new Map<string, string>();
 	const runner: CopilotRunnerV1 = {
 		start(run) {
-			void host().then(
+			host().then(
 				(loaded) => {
 					// Stopped while the chunk loaded (the person's stop, or a change of person): nothing to start.
 					if (!run.signal.aborted) loaded.start(run);
 				},
-				(error: unknown) => {
-					reportError(error);
-					run.settle({
-						state: 'failed',
-						reply: '',
-						usage: { inputTokens: 0, outputTokens: 0 },
-						failure: { code: 'RUN_ERROR' },
-					});
+				() => {
+					// Stopped meanwhile: its end is recorded, and its panel is not told that it failed.
+					if (run.signal.aborted) return;
+					// It never ran, so an earlier part of the turn keeps its reply and its usage.
+					run.settle({ state: 'failed', failure: { code: 'RUN_ERROR' } });
+					// There is no host to tell the turn's own panel, so it hears of the failure here (#5855).
+					for (const attach of panels)
+						attach({
+							subscribe(threadId, listener) {
+								if (threadId === run.session.id)
+									listener({
+										runId: run.runId,
+										event: {
+											type: 'RUN_ERROR',
+											runId: run.runId,
+											threadId,
+											message: 'RUN_ERROR',
+										},
+									});
+								return undefined;
+							},
+						});
 				}
 			);
 		},
@@ -73,17 +91,15 @@ export function lazyCopilot(
 		pick: (request) => host().then((loaded) => loaded.pick(request)),
 		reset() {
 			expected.clear();
-			// The subscriptions so far were the previous person's, those of a load still to fail among them.
-			const forget = () => missed.clear();
-			forget();
+			// They were the previous person's, those of a load still to end among them.
+			panels.clear();
 			// Nothing has run if nothing loaded: there is no frame to remove.
-			void loading?.then((loaded) => loaded.reset(), forget);
+			loading?.then((loaded) => loaded.reset(), reported);
 		},
 	};
 	return {
 		options: {
-			providers: projection.providers as CopilotProviderV1[],
-			default: projection.default,
+			...(projection as Pick<CopilotOptionsV1, 'providers' | 'default'>),
 			runner,
 			takeRunId(session) {
 				const runId = expected.get(session);
@@ -94,16 +110,15 @@ export function lazyCopilot(
 		panel: {
 			subscribe(session, listener) {
 				let off: (() => void) | undefined;
-				let cancelled = false;
-				const attach = (loaded: CopilotHostV1) => {
-					if (!cancelled) off = loaded.subscribe(session, listener);
+				const attach = (source: PanelSource) => {
+					// Closed, or another person's, by the time it loaded: it hears nothing.
+					if (panels.has(attach)) off = source.subscribe(session, listener);
 				};
-				void host().then(attach, (error: unknown) => {
-					missed.add(attach);
-					reportError(error);
-				});
+				// Before it is one of `panels`, which a load that starts here would subscribe a second time.
+				host().then(attach, reported);
+				panels.add(attach);
 				return () => {
-					cancelled = true;
+					panels.delete(attach);
 					off?.();
 				};
 			},

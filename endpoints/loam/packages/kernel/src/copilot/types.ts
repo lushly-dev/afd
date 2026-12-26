@@ -361,8 +361,9 @@ export interface CopilotSuggestionCardV1 {
 /** How a turn ended, as the panel port's main half saw the runtime's events. */
 export interface CopilotTurnOutcomeV1 {
 	state: 'done' | 'failed' | 'stopped';
-	reply: string;
-	usage: { inputTokens: number; outputTokens: number };
+	/** Absent when the run never started, as `usage` is: what the turn already recorded stands. */
+	reply?: string;
+	usage?: { inputTokens: number; outputTokens: number };
 	failure?: { code: string };
 	stoppedBy?: 'person' | 'limit' | 'session-changed';
 	/** The model rounds the turn has used, its earlier runs' included, counted on the trusted side (4.4). */
