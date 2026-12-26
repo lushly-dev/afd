@@ -12,7 +12,7 @@ use umbel_store::lane::{
 use umbel_store::{
     Change, ChangeKind, ContentHash, DocMeta, Document, DocumentStore, DocumentWrite, Embedder,
     Envelope, Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_LIST_LIMIT, MemoryFlag, Page, ReaderFilter,
-    Record, RecordMeta, Rev, StoreError, check_identifier, check_record, record_target,
+    Record, RecordMeta, Rev, StoreError, Tier, check_identifier, check_record, record_target,
 };
 
 use crate::SqliteStore;
@@ -140,20 +140,29 @@ fn check_limit(limit: u32, max: u32) -> Result<(), Fail> {
 }
 
 fn meta_from_row(row: &Row<'_>) -> Result<DocMeta, Fail> {
+    let id: String = row.get(0)?;
     let access: Option<String> = row.get(11)?;
     let tokens = access
         .as_deref()
         .unwrap_or("")
         .split('\u{1f}')
         .filter(|t| !t.is_empty());
+    let stale_json: String = row.get::<_, Option<String>>(12)?.ok_or_else(|| {
+        StoreError::Corrupt(format!("stored document record for `{id}` is unreadable"))
+    })?;
+    let (stale_after, superseded_by, verification_tier): (Option<String>, Option<String>, Tier) =
+        parse_json(&stale_json)?;
     Ok(DocMeta {
-        id: row.get(0)?,
+        id,
         rev: to_u64(row.get(1)?)?,
         collection: row.get(2)?,
         path: row.get(3)?,
         doc_type: row.get(4)?,
         title: row.get(5)?,
         status: parse_enum(&row.get::<_, String>(6)?)?,
+        stale_after,
+        superseded_by,
+        verification_tier,
         content_hash: ContentHash::parse(&row.get::<_, String>(7)?)?,
         size: to_u64(row.get(8)?)?,
         sensitivity: parse_enum(&row.get::<_, String>(9)?)?,
@@ -354,7 +363,10 @@ impl DocumentStore for SqliteStore {
         let mut sql = Sql::new(
             "SELECT d.doc, d.rev, d.collection, d.path, d.doc_type, d.title, d.status, d.content_hash,
                     d.size, d.sensitivity, d.flags,
-                    (SELECT group_concat(a.token, char(31)) FROM doc_access a WHERE a.doc = d.doc)
+                    (SELECT group_concat(a.token, char(31)) FROM doc_access a WHERE a.doc = d.doc),
+                    CASE WHEN json_valid(d.record) THEN
+                        json_extract(d.record, '$.staleAfter', '$.supersededBy', '$.verification.tier')
+                    END
              FROM documents d WHERE 1 = 1",
         );
         if let Some(collection) = &query.collection {
