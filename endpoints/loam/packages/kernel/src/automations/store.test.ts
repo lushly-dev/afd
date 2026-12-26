@@ -12,6 +12,7 @@ import { appendAppEvents } from '../apps/app-events.js';
 import {
 	AUTOMATION_DELETED_TABLE,
 	AUTOMATION_LIMITS,
+	AUTOMATION_RUN_END_TABLE,
 	AUTOMATION_RUN_TABLE,
 	AUTOMATION_STATE_TABLE,
 	AUTOMATION_STATE_VER_TABLE,
@@ -666,5 +667,182 @@ describe('P7-C2: automations claim, settle and runs (13.2)', () => {
 		const after = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
 		expect(after?.cursor).toBe(st1.cursor + 1);
 		expect(after?.lastRun).toEqual({ state: 'done', at: 25 });
+	});
+
+	it('P7-C2 (#5990): skips state writes on idle claim rounds, reads event head once per round, and still bumps version on real changes', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(5990));
+		const ids: string[] = [];
+		for (let i = 0; i < 5; i++) ids.push((await automations.create(ADA, WRITE, i)).id);
+
+		let writes = 0;
+		let headReads = 0;
+		const origBatchTyped = store.batchTyped.bind(store);
+		store.batchTyped = (async (...args: Parameters<typeof origBatchTyped>) => {
+			writes++;
+			return origBatchTyped(...args);
+		}) as typeof store.batchTyped;
+		const origGet = store.get.bind(store);
+		store.get = (async (...args: Parameters<typeof origGet>) => {
+			if (args[0] === 'app_event_head') headReads++;
+			return origGet(...args);
+		}) as typeof store.get;
+
+		// 20 idle polls across 5 automations: 0 writes, 1 head read per round, versions untouched.
+		for (let round = 0; round < 20; round++) {
+			expect(
+				await automations.claimRound(
+					ADA,
+					{ executor: 'exe_idle', automations: ids },
+					1_000 + round * AUTOMATION_LIMITS.pollMs
+				)
+			).toEqual({ claims: [], failing: [] });
+		}
+		expect(writes).toBe(0);
+		expect(headReads).toBe(20);
+		expect((await store.list(AUTOMATION_STATE_VER_TABLE)).data).toHaveLength(0);
+		for (const id of ids) {
+			const state = await origGet<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+			expect(state?.version).toBe(0);
+		}
+
+		// Publishing an unrelated event advances every automation's cursor once, then subsequent polls are idle again.
+		await publish(store, 1, { event: 'groceries.list-cleared' });
+		writes = 0;
+		headReads = 0;
+		expect(
+			await automations.claimRound(ADA, { executor: 'exe_idle', automations: ids }, 700_000)
+		).toEqual({ claims: [], failing: [] });
+		expect(writes).toBe(5);
+		expect(headReads).toBe(1);
+		writes = 0;
+		headReads = 0;
+		expect(
+			await automations.claimRound(ADA, { executor: 'exe_idle', automations: ids }, 730_000)
+		).toEqual({ claims: [], failing: [] });
+		expect(writes).toBe(0);
+		expect(headReads).toBe(1);
+
+		// A matching event still claims and bumps state version so a concurrent create-undo delete notices it.
+		const target = ids[0] as string;
+		await publish(store, 1);
+		let claimedRun: string | undefined;
+		const origList = store.list.bind(store);
+		let raced = false;
+		store.list = (async (...args: Parameters<typeof origList>) => {
+			if (args[0] === AUTOMATION_DELETED_TABLE && !raced) {
+				raced = true;
+				const round = await automations.claimRound(
+					ADA,
+					{ executor: 'exe_race', automations: [target] },
+					760_000
+				);
+				expect(round.claims).toHaveLength(1);
+				claimedRun = round.claims[0]?.run;
+			}
+			return origList(...args);
+		}) as typeof store.list;
+		await expect(automations.remove(ADA, target, true, 760_001)).rejects.toMatchObject({
+			code: 'VALIDATION_ERROR',
+		});
+		store.list = origList;
+
+		// After settling that run, `open` is cleared and subsequent idle polls perform 0 writes.
+		await automations.settle(
+			ADA,
+			{ executor: 'exe_race', run: claimedRun as string, state: 'done', call: null },
+			760_002
+		);
+		const settledState = await origGet<AutomationStateV1>(AUTOMATION_STATE_TABLE, target);
+		expect(settledState?.open).toBeUndefined();
+		writes = 0;
+		headReads = 0;
+		expect(
+			await automations.claimRound(ADA, { executor: 'exe_idle', automations: [target] }, 760_003)
+		).toEqual({ claims: [], failing: [] });
+		expect(writes).toBe(0);
+		expect(headReads).toBe(1);
+
+		// Clearing a stale open pointer whose run already ended persists even with no newer events.
+		await store.create(AUTOMATION_RUN_END_TABLE, {
+			id: 'run_0000000000000001',
+			person: ADA,
+			state: 'done',
+		});
+		await store.update(AUTOMATION_STATE_TABLE, target, {
+			...settledState,
+			open: { run: 'run_0000000000000001', seq: settledState?.cursor ?? 0, leaseUntil: 999_999 },
+		} as never);
+		writes = 0;
+		await automations.claimRound(ADA, { executor: 'exe_idle', automations: [target] }, 760_004);
+		expect(writes).toBe(1);
+		const cleared = await origGet<AutomationStateV1>(AUTOMATION_STATE_TABLE, target);
+		expect(cleared?.open).toBeUndefined();
+	});
+
+	it('P7-C2 (#5990): does not perform a second state write after interrupting a lapsed run when no newer events exist', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(5991));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 1);
+		const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		expect(claim).toBeDefined();
+		const versionBefore =
+			(await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id))?.version ?? 0;
+
+		let writes = 0;
+		const origBatchTyped = store.batchTyped.bind(store);
+		store.batchTyped = (async (...args: Parameters<typeof origBatchTyped>) => {
+			writes++;
+			return origBatchTyped(...args);
+		}) as typeof store.batchTyped;
+
+		const later = 1 + AUTOMATION_LIMITS.leaseMs + 1;
+		expect(
+			await automations.claimRound(ADA, { executor: 'exe_b', automations: [id] }, later)
+		).toEqual({ claims: [], failing: [] });
+		expect(writes).toBe(1);
+		const after = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		expect(after?.version).toBe(versionBefore + 1);
+		expect(after?.open).toBeUndefined();
+		expect(after?.failures).toBe(1);
+	});
+
+	it('P7-C2 (#5990): clears a stale open pointer whose run and end rows were pruned without counting a failure', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(5992));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 1);
+		const [first] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		await automations.settle(
+			ADA,
+			{ executor: 'exe_a', run: first?.run as string, state: 'done', call: null },
+			2
+		);
+		// Simulate an existing pre-fix store whose merging `put` left `open` on state after retention pruned both run rows.
+		const st = (await store.get<AutomationStateV1>(
+			AUTOMATION_STATE_TABLE,
+			id
+		)) as AutomationStateV1;
+		await store.remove(AUTOMATION_RUN_TABLE, first?.run as string);
+		await store.remove(AUTOMATION_RUN_END_TABLE, first?.run as string);
+		await store.update(AUTOMATION_STATE_TABLE, id, {
+			...st,
+			open: { run: first?.run as string, seq: 1, leaseUntil: 1 + AUTOMATION_LIMITS.leaseMs },
+		} as never);
+
+		const later = 1 + AUTOMATION_LIMITS.leaseMs + 1;
+		await publish(store, 1);
+		const round = await automations.claimRound(
+			ADA,
+			{ executor: 'exe_b', automations: [id] },
+			later
+		);
+		expect(round.failing).toEqual([]);
+		expect(round.claims).toHaveLength(1);
+		const after = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		expect(after?.failures).toBe(0);
+		expect(after?.disabledReason).toBeUndefined();
+		expect(after?.open?.run).toBe(round.claims[0]?.run);
 	});
 });

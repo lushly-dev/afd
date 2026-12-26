@@ -68,7 +68,10 @@ const slotId = (workspace: string, person: string, slot: number) =>
 const stateVerId = (automation: string, version: number) => `${automation}\u0000${version}`;
 const isConflict = (cause: unknown): boolean => (cause as { status?: number })?.status === 409;
 
-/** Versioned `automation_state` write via `createOnly` on `automation_state_ver` (#4711). */
+/**
+ * Versioned `automation_state` write via `createOnly` on `automation_state_ver` (#4711); uses `create` (without
+ * `createOnly`) for full-row replacement so cleared optional fields such as `open` are removed rather than merged.
+ */
 function stateOps(state: AutomationStateV1, expectedVersion: number): TypedBatchOperation[] {
 	const nextVersion = expectedVersion + 1;
 	const ops: TypedBatchOperation[] = [
@@ -83,9 +86,8 @@ function stateOps(state: AutomationStateV1, expectedVersion: number): TypedBatch
 			createOnly: true,
 		},
 		{
-			op: 'put',
+			op: 'create',
 			table: AUTOMATION_STATE_TABLE,
-			id: state.id,
 			data: { ...state, version: nextVersion },
 		},
 	];
@@ -495,23 +497,24 @@ export function createAutomationStore(
 	];
 
 	/**
-	 * End a lapsed claim `interrupted` (13.2): its end row inserted, the cursor past its `seq`. False when a settle ended
-	 * it first, whose state stands.
+	 * End a lapsed claim `interrupted` (13.2): its end row inserted, the cursor past its `seq`. Undefined when a settle
+	 * ended it first, whose state stands. When the run row is no longer `claimed` (for example, an already-ended run
+	 * pruned by retention), clears `open` without counting a failure so `claimRound` persists it once.
 	 */
 	async function interrupt(
 		state: AutomationStateV1,
 		open: NonNullable<AutomationStateV1['open']>,
 		now: number
-	): Promise<AutomationStateV1 | undefined> {
+	): Promise<{ state: AutomationStateV1; persisted: boolean } | undefined> {
 		const row = await store.get<AutomationRunRowV1>(AUTOMATION_RUN_TABLE, open.run);
 		const expectedVersion = state.version ?? 0;
 		const { open: _, ...rest } = state;
+		const cleared: AutomationStateV1 = { ...rest, cursor: Math.max(state.cursor, open.seq) };
+		if (row?.state !== 'claimed') return { state: cleared, persisted: false };
 		const next = failedState({
-			...rest,
-			cursor: Math.max(state.cursor, open.seq),
+			...cleared,
 			lastRun: { state: 'interrupted', at: now },
 		});
-		if (row?.state !== 'claimed') return next;
 		const ended: AutomationRunRowV1 = {
 			...row,
 			state: 'interrupted',
@@ -520,7 +523,7 @@ export function createAutomationStore(
 			errorCode: 'AUTOMATION_INTERRUPTED',
 		};
 		return (await written(store, endOps(row, ended, next, expectedVersion)))
-			? { ...next, version: expectedVersion + 1 }
+			? { state: { ...next, version: expectedVersion + 1 }, persisted: true }
 			: undefined;
 	}
 
@@ -537,6 +540,7 @@ export function createAutomationStore(
 		const failing: string[] = [];
 		let more = false;
 		let retryAt: number | undefined;
+		let eventHead: HeadRowV1 | undefined;
 		const revoked = new Set(
 			(input.revoked ?? []).map((each) => `${each.artifact}@${each.version}`)
 		);
@@ -575,6 +579,7 @@ export function createAutomationStore(
 					failures: 0,
 				} as AutomationStateV1);
 			let baseVersion = state.version ?? 0;
+			let stateDirty = false;
 			if (disable.has(automation)) {
 				// Its action's instance runs a revoked version (section 10's "its automations are disabled").
 				if (state.disabledReason === undefined)
@@ -588,21 +593,27 @@ export function createAutomationStore(
 				if (await store.get(AUTOMATION_RUN_END_TABLE, open.run)) {
 					const { open: _, ...rest } = state;
 					state = { ...rest, cursor: Math.max(state.cursor, open.seq) };
+					stateDirty = true;
 				} else if (open.leaseUntil > now) {
 					retryAt = Math.min(retryAt ?? open.leaseUntil, open.leaseUntil);
 					continue;
 				} else {
-					const next = await interrupt(state, open, now);
-					if (!next) continue;
-					state = next;
-					baseVersion = state.version ?? baseVersion + 1;
-					if (state.disabledReason !== undefined) {
-						failing.push(automation);
-						continue;
+					const interrupted = await interrupt(state, open, now);
+					if (!interrupted) continue;
+					state = interrupted.state;
+					if (interrupted.persisted) {
+						baseVersion = state.version ?? baseVersion + 1;
+						if (state.disabledReason !== undefined) {
+							failing.push(automation);
+							continue;
+						}
+					} else {
+						stateDirty = true;
 					}
 				}
 			}
-			const { head, oldest } = await headOf(person);
+			eventHead ??= await headOf(person);
+			const { head, oldest } = eventHead;
 			const ops: TypedBatchOperation[] = [];
 			const added: string[] = [];
 			// Events pruned unseen: one run `missed` says how many, and the cursor moves to `oldest - 1`.
@@ -650,6 +661,7 @@ export function createAutomationStore(
 				);
 				added.push(run);
 				state = { ...state, cursor: oldest - 1, ran: true, lastRun: { state: 'missed', at: now } };
+				stateDirty = true;
 			}
 			// The next event the trigger matches: its app and event, published outside any run, by no revoked version.
 			let found: EventRowV1 | undefined;
@@ -673,7 +685,11 @@ export function createAutomationStore(
 				seq += 1;
 			}
 			// Passed over: what it read and did not run, so the next claim starts after them.
-			state = { ...state, cursor: Math.max(state.cursor, seq) };
+			const nextCursor = Math.max(state.cursor, seq);
+			if (nextCursor !== state.cursor) {
+				state = { ...state, cursor: nextCursor };
+				stateDirty = true;
+			}
 			if (!found && seq < head) more = true;
 			let claimed: AutomationClaimV1 | undefined;
 			if (found) {
@@ -724,6 +740,7 @@ export function createAutomationStore(
 					ran: true,
 					lastRun: { state: 'claimed', at: now },
 				};
+				stateDirty = true;
 				claimed = {
 					automation,
 					run,
@@ -737,6 +754,7 @@ export function createAutomationStore(
 					},
 				};
 			}
+			if (!stateDirty) continue;
 			ops.push(...stateOps(state, baseVersion));
 			if (added.length > 0) ops.push(...(await retain(person, added)));
 			// A conflict: another executor claimed this `(automation, seq)` first, and it runs it, this one does not.
