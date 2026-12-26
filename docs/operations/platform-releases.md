@@ -103,7 +103,7 @@ The contract stub's version is not the contract version. `spec/VERSION` (`1.0`, 
 
 The [2026-12-16 CEO decision](../features/complete/major-windows/STATUS.md#build-and-merge-exception)
 relayed by Chief and the Factory Orchestrator approves building only these 28 changes
-across eight units. **All breaking implementation
+across eight units ([#5386](https://github.com/lushly-dev/afd/issues/5386) has since joined them, and the [January list](#the-january-2027-merge-check-and-release-hold) names all 29). **All breaking implementation
 merges remain held pending the CEO's global freeze decision**, including pre-1.0 minor breaks.
 
 - `afd-npm` ([#4446](https://github.com/lushly-dev/afd/issues/4446)) — [#4265](https://github.com/lushly-dev/afd/issues/4265), [#5008](https://github.com/lushly-dev/afd/issues/5008), [#5011](https://github.com/lushly-dev/afd/issues/5011), [#5012](https://github.com/lushly-dev/afd/issues/5012),
@@ -175,6 +175,18 @@ A major release is one decision, made by the owner, and never a side effect of a
 - **By default, with the window closed,** a breaking change ships as its compatible half: the new behaviour beside the old, the old marked deprecated, in a `minor`. A changed default ships as an opt-in, such as an option or an environment variable (#1751's `AFD_FORMAT`), with the old default kept. The removal, or the flip of the default, is filed as its own issue, labelled `breaking` under the unit's next-major epic, and lands when the window opens, together with the rest of that epic. The epic names the unit and the major it waits for, so no label per major (`version:<n>`) is kept beside it, and `dispatch`'s hold replaces `status:deferred`, which would hide the issue even once the window is open.
 
 Opening a window is an edit to that file by the owner or on the owner's word in the current turn, as publishing is. The file, its rules and the script that runs them in the check (`scripts/release-track.mjs`) are in the factory's `gate_paths`, so a cell's repair can neither open a window nor unhook the rule. [Plan and status](../features/complete/major-windows/STATUS.md).
+
+## The January 2027 merge check and release hold
+
+[`scripts/policy/january-breaks.json`](../../scripts/policy/january-breaks.json) is the fixed list for one round of breaking changes ([#5308](https://github.com/lushly-dev/afd/issues/5308)). `author-gate.yml` checks it on every pull request and merge group, with the checker (`scripts/check-january-breaks.mjs`) and the list taken from the base commit. Both switches are off, and with both off nothing is checked.
+
+- **`merge`** lets only listed breaks in. A change that adds, edits, renames or deletes a breaking changeset must match one entry: the changeset's path and SHA-256, its packages and unit, `git patch-id --verbatim` of the whole change, and `places`, the lines around each edit, widened until nothing else in the file equals them. A changeset is breaking when it has a `major` bump, uses the word breaking anywhere (`non-breaking` included), or has a header in any form but a quoted name, a colon, a space and a bump on each line. Reword an ordinary changeset that needs the word. Each change carries one approved break, and each commit in a merge group is judged on its own. The `existing` changesets pass only as they are recorded.
+- **`hold`** stops releases. No change may touch a release version, drop a released manifest from the inventory or move its `storages`, or edit `.release/npm-intent.json` or `.release/npm-recovery.json`, and `pnpm version-packages`, `pnpm version-track`, the paired preview, the release intent and an npm recovery refuse. If a recovery is needed, the CEO turns `hold` off. The hold does not stop a tag pushed by hand, which is a GitHub setting.
+- **Time.** `merge` ends at `expires`, after which every break is refused until an approved change turns `merge` off. Listed breaks stop entering the queue `queueCutoffMinutes` earlier, at least the 120 minutes after which `main`'s queue drops an unfinished entry. `hold` never ends by itself. `merge` cannot be on without `hold`.
+- **Changing it.** The list, the checker and `author-gate.yml` change only with the owner's `Trusted authors change: approved at <head sha>` comment on that exact head (`scripts/check-pr-author.mjs`), a Dependabot update of the workflow's action included. In a merge group, that check refuses whatever is queued behind such a change, so that nothing is judged by a list it does not land on. Land one while the queue is empty, or queue the rest again.
+- **Adding an entry.** An entry in review has only its `issue` and `unit`, and matches nothing. After its review, `node scripts/check-january-breaks.mjs entry --base <main sha> --head <reviewed sha>` prints the rest. If a later change to `main` alters the lines around it, the patch no longer matches and the entry needs a new approval. A change with a binary file has no exact identity and is refused: move the file to its own pull request. Reverting a listed break during the window removes its changeset, so the revert needs an entry too.
+
+This is an extra check: a listed npm `major` still needs its [major window](#major-windows) open.
 
 ## Holds and recovery
 
