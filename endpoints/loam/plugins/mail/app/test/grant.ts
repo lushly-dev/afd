@@ -1,6 +1,6 @@
 /** The amendment's grant (5.1) as F7a to F7k build it, and what it must never hold, for the manifest's tests. */
 
-/** The reads of the amendment's 5.1 that the engine has today (E5's joins with its step), E3's preview and E1's list. */
+/** The reads of the amendment's 5.1 that the engine has today, E3's preview and E1's list. */
 export const READS = [
 	'mail-status',
 	'mail-account-list',
@@ -27,8 +27,11 @@ export const READS = [
 	'mail-replyset-list',
 ];
 
-/** A read for the app alone (5.2, E2): the preview of a part of a reply set's send, which the copilot is not given. */
-export const APP_READS = ['mail-replyset-part-preview'];
+/**
+ * The reads for the app alone (5.2), which the copilot is not given: a message's HTML (E5) and the preview of a part
+ * of a reply set's send (E2).
+ */
+export const APP_READS = ['mail-message-render', 'mail-replyset-part-preview'];
 
 /**
  * F7c's changes of 4.1, Undo/Resume/Cancel, F7e's dismissals/withdrawals, and F7i's snooze, settling a send of

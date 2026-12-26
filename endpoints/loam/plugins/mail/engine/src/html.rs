@@ -313,7 +313,7 @@ pub const FORMATTING_LIMIT: usize = 16;
 /// the parser does, roughly: an end tag closes the nearest open element of
 /// its name, and one that closes nothing is ignored. Returns whether
 /// anything was left out.
-fn bound(html: &str) -> (&str, bool) {
+pub(crate) fn bound(html: &str) -> (&str, bool) {
     let bytes = html.as_bytes();
     let mut tags = 0usize;
     let mut open: Vec<String> = Vec::new();
@@ -999,7 +999,7 @@ pub struct Cleaned {
 const LOADED: &[&str] = &["src", "srcset", "background", "poster", "lowsrc", "dynsrc"];
 
 /// The most remote references reported.
-const REMOTE_LIMIT: usize = 200;
+pub(crate) const REMOTE_LIMIT: usize = 200;
 
 /// Cleans `html` for a person's client to show, with `ammonia`, and lists
 /// every remote reference left in it.
@@ -1034,6 +1034,14 @@ fn loading(node: &Handle, remote: &mut Vec<String>, depth: usize) {
     if depth > NESTING_LIMIT + 8 || remote.len() >= REMOTE_LIMIT {
         return;
     }
+    loaded_by(node, remote);
+    for child in node.children.borrow().iter() {
+        loading(child, remote, depth + 1);
+    }
+}
+
+/// The addresses `node` itself would load.
+pub(crate) fn loaded_by(node: &Handle, remote: &mut Vec<String>) {
     if let NodeData::Element { attrs, .. } = &node.data {
         for attribute in attrs.borrow().iter() {
             let name = attribute.name.local.to_ascii_lowercase();
@@ -1054,13 +1062,10 @@ fn loading(node: &Handle, remote: &mut Vec<String>, depth: usize) {
             }
         }
     }
-    for child in node.children.borrow().iter() {
-        loading(child, remote, depth + 1);
-    }
 }
 
 /// The start of `text`, at most `bytes` long, cut between characters.
-fn cut_text(text: &str, bytes: usize) -> &str {
+pub(crate) fn cut_text(text: &str, bytes: usize) -> &str {
     if text.len() <= bytes {
         return text;
     }

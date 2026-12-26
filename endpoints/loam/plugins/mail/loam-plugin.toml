@@ -111,6 +111,12 @@ expose = { agent = true, palette = true, apps = true }
 [engine.mount.commands."mail-message-open"]
 expose = { agent = true, palette = true, apps = true }
 
+# A message's HTML is for the person to look at: the app's alone, never the copilot's, even in a trusted app.
+# `mount/loam-app.toml` does not list it, so its effects are given here.
+[engine.mount.commands."mail-message-render"]
+expose = { apps = true }
+effects = ["inspect"]
+
 [engine.mount.commands."mail-search"]
 expose = { agent = true, palette = true, apps = true }
 

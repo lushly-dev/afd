@@ -1281,8 +1281,15 @@ person said are theirs ([7.3](#73-the-persons-decisions)), which the census had 
   inside `https`, say) is still counted. `mail-message-open` counts the remote references for
   every caller, and gives the cleaned HTML, the references themselves and the hidden text only to
   a person at a terminal who asks (`cli` and `human`): an agent, at the command line as `script`
-  or over MCP, reads the visible text. Whether Loam's app gets the HTML over its mount is step
-  B5's, with `serve`.
+  or over MCP, reads the visible text.
+- `mail-message-render` (the app's amendment, E5) gives the person HTML to look at, at a terminal
+  or through an approver over HTTP, and refuses every other caller. It is cleaned as above but
+  keeps the message's styles, each sheet's `media`, `hidden`, and the page's own direction and
+  colours (on `html` and `body`), so what they hide stays hidden. Its title and `noscript` are left
+  out. An address a style names, in `url()`, an image function or `@import`, is reported with the
+  others, and a part of the message that only a style names is reported as an image left out.
+  The caller shows it only where nothing runs and nothing is requested: a style that is kept can
+  ask for both.
 
 ## 7. Relationships and screening
 
@@ -2842,6 +2849,7 @@ says otherwise.
 | `mail-token-list` | B | Read | cli | Each token's id, name, `role` (step F1) and when it was made; never the token, which the store does not have. A read, so no approval (step B5) |
 | `mail-sync` | B | Local | cli, mcp | Returns counts only ([5.7](#57-what-synced-means)). On a server it asks for a pass and returns at once (step B5). Step F8b: `task: optional`; as a task it waits for its pass and reports counts ([`tasks/spec.md`](tasks/spec.md#81-what-changes), 8.1) |
 | `mail-thread-list`, `mail-thread-open`, `mail-message-open` | B | Read | cli, mcp | An output budget on each; lists are paged by cursor. Step B4: `mail-thread-list` takes a mailbox's id and gives its threads newest first; `mail-thread-open` a thread's messages oldest first, with each message's evidence; `mail-message-open` fetches a message's body when it is not held, whole when it is 1 MiB or less and in parts when it is larger (M20), trying each mailbox that shows it, and gives its recipients, evidence, links, files and a window of its visible text, with where the next window starts. The window is fitted to the budget as the budget measures the result; when even a small window does not fit, the HTML, then the hidden text, then half the links are left out and named in `leftOut`, and past that the call fails rather than give an empty window. A person at a terminal gets each command's largest budget. Step F7b (the app's amendment, E6): each of `mail-thread-list`'s threads gains `lastSenderAddress` beside `lastSender` in its content part, and each of `mail-thread-open`'s messages gains `account` ([12.1](#121-content-labels)) |
+| `mail-message-render` | F | Read | cli, mcp | Step F7l (the app's amendment, E5): `{ message, cut, remoteReferences, leftOut, content: { trust, html, remote, imagesLeftOut } }`, the message's HTML as its sender laid it out ([6.4](#64-parsing-strangers-bytes)), whole or `null`, with its own images in it. For a person at a terminal or an approver over HTTP; `FORBIDDEN` for any other caller, before the message is looked for. `MOST_BUDGET` is its default and largest budget |
 | `mail-attachment-open` | B | Read | cli, mcp | Fetches the attachment if it is not held. Returns a path in the data directory to the command line, and bytes within the budget over MCP. Step B4 opens a file of a message held whole, fetching the message first, and a file of a message held in parts, fetching that part alone when it is not held, up to 256 MiB; its bytes are then decoded on their own (a part of a forwarded message held whole is read from that message), its type read from them and the message derived again. The file at the command line is named by the engine (the part's place, and an ending for what its bytes show), never by the message; over MCP the bytes are base64 inside the content part, a window at a time from `from`, with where the next starts |
 | `mail-search` | B | Read | cli, mcp | Step B4: the best matches first, paged by cursor up to the first 1 000. Step F7b (the app's amendment, E6): each hit gains `account`, and `senderAddress` beside `sender` in its content part ([12.1](#121-content-labels)) |
 | `mail-rebuild` | B | Local | cli | Under `serve` it runs in the server and reports through `mail-status` (step B5) |

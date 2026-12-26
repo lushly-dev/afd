@@ -949,15 +949,16 @@ export const KIT_ELEMENT_NAMES_V1 = [
 	'loam-status-item',
 	'loam-embed',
 	'loam-batch-review',
+	'loam-content-frame',
 ] as const;
 
 export type KitElementNameV1 = (typeof KIT_ELEMENT_NAMES_V1)[number];
 
 /**
  * The kit elements a worker view may draw (phase 7 specification, 4.2): `KIT_ELEMENT_NAMES_V1`'s 18 Violet elements,
- * without `loam-list`, `loam-status-item`, `loam-embed` and `loam-batch-review` (0.5; F9 BR1). The renderer's
- * allow-list holds exactly these; one joins by an SDK minor, after a check that each of its inputs has an attribute
- * or JSON form.
+ * without `loam-list`, `loam-status-item`, `loam-embed`, `loam-batch-review` and `loam-content-frame` (0.5; F9 BR1;
+ * D256). The renderer's allow-list holds exactly these; one joins by an SDK minor, after a check that each of its
+ * inputs has an attribute or JSON form.
  */
 export const WORKER_KIT_ELEMENT_NAMES_V1 = [
 	'violet-alert',
@@ -981,6 +982,19 @@ export const WORKER_KIT_ELEMENT_NAMES_V1 = [
 ] as const satisfies readonly KitElementNameV1[];
 
 export type WorkerKitElementNameV1 = (typeof WORKER_KIT_ELEMENT_NAMES_V1)[number];
+
+/**
+ * `loam-content-frame` (D256): shows HTML someone else wrote, such as a mail message, where it runs no script, sends no
+ * request, follows no link and reaches nothing outside its frame. It is as tall as its content. It fires
+ * `loam-content-ready` once the content is on screen, or `loam-content-unavailable` when it cannot show it, as in a
+ * deployment with no sandbox origin: then show the content's text. Neither event bubbles.
+ */
+export interface ContentFrameElementV1 extends HTMLElement {
+	/** What the content is, which names the frame. */
+	heading: string;
+	/** The HTML to show, set as a property. */
+	html: string;
+}
 
 export interface KitV1 {
 	/** Defines the named kit elements in this app's scoped registry. */

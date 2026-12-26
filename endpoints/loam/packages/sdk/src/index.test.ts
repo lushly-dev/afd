@@ -14,6 +14,7 @@ import {
 	SDK_VERSION,
 	settingsOver,
 	success,
+	WORKER_KIT_ELEMENT_NAMES_V1,
 } from './index.js';
 
 describe('the SDK root', () => {
@@ -46,12 +47,15 @@ describe('the SDK root', () => {
 	});
 
 	it('lists the kit named by the specification', () => {
-		expect(KIT_ELEMENT_NAMES_V1).toHaveLength(22);
+		expect(KIT_ELEMENT_NAMES_V1).toHaveLength(23);
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-list');
 		// The documents specification's 9.2: an editor embeds another document by name.
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-embed');
 		// Mail step F9: batch review kit element.
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-batch-review');
+		// D256: HTML someone else wrote, for a native app alone.
+		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-content-frame');
+		expect(WORKER_KIT_ELEMENT_NAMES_V1).not.toContain('loam-content-frame');
 	});
 
 	it('exports PREVIEW_LIMITS_V1, measurePreview and LOAM_CODES (Mail step F9, BR7)', () => {

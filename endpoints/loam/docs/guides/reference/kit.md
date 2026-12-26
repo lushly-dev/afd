@@ -30,6 +30,7 @@ Reader: **Author**. Generated from `KIT_ELEMENT_NAMES_V1` and `WORKER_KIT_ELEMEN
 | `loam-status-item` | Yes | No (native/shell only) |
 | `loam-embed` | Yes | No (native/shell only) |
 | `loam-batch-review` | Yes | No (native/shell only) |
+| `loam-content-frame` | Yes | No (native/shell only) |
 
 ## Worker renderer allow-list (`RENDERER_ALLOW_LIST`, version 1)
 

@@ -879,7 +879,7 @@ export class AppSurfaces implements ShellApps {
 			version: manifest.plugin.version,
 			config,
 			registry,
-			kit: createKit(registry),
+			kit: createKit(registry, port.sandboxOrigin ?? null),
 			...surfaceCalls(port, port.call),
 		};
 	}
