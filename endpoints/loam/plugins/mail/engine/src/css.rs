@@ -275,6 +275,56 @@ fn css_text(parser: &mut Parser<'_>, out: &mut String, depth: usize) -> Result<(
     Ok(())
 }
 
+/// Adds each address a style sheet or a declaration would load to `found`,
+/// up to `most` of them: what `url()` and an image function name, and what
+/// `@import` does.
+pub(crate) fn addresses(text: &str, most: usize, found: &mut Vec<String>) {
+    named_in(&mut Parser::new(text), false, most, found, 0);
+}
+
+/// The addresses in the rest of `parser`. In `loads`, a string is one.
+fn named_in(
+    parser: &mut Parser<'_>,
+    loads: bool,
+    most: usize,
+    found: &mut Vec<String>,
+    depth: usize,
+) {
+    // Whether the token before was `@import`, whose string is an address.
+    let mut import = false;
+    while let Ok(token) = parser.next().cloned() {
+        let inside = match &token {
+            Token::UnquotedUrl(address) if found.len() < most => {
+                found.push(crate::html::cut_text(address, 2048).to_string());
+                None
+            }
+            Token::QuotedString(address) if (loads || import) && found.len() < most => {
+                found.push(crate::html::cut_text(address, 2048).to_string());
+                None
+            }
+            Token::Function(name) => Some(
+                ["url", "src", "image", "image-set", "-webkit-image-set"]
+                    .iter()
+                    .any(|loader| name.eq_ignore_ascii_case(loader)),
+            ),
+            Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
+                Some(false)
+            }
+            _ => None,
+        };
+        import = matches!(&token, Token::AtKeyword(name) if name.eq_ignore_ascii_case("import"));
+        // A block not read here is skipped by the next token.
+        if let Some(loads) = inside
+            && depth < 32
+        {
+            let _ = parser.parse_nested_block(|inner| {
+                named_in(inner, loads, most, found, depth + 1);
+                Ok::<_, ParseError<()>>(())
+            });
+        }
+    }
+}
+
 /// Whether a name has only the characters that CSS writes as they are.
 fn plain(name: &str) -> bool {
     name != "-"

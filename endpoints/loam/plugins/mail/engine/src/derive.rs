@@ -1252,7 +1252,7 @@ const SIGNATURES: &[(&[u8], &str)] = &[
 ];
 
 /// What a file's first bytes say it is.
-fn sniff(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
         // The container's brand says what is inside it.
         return Some(match &bytes[8..12] {

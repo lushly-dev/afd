@@ -120,8 +120,8 @@ checks when this folder, apart from `docs/`, or the `afd` crate changes.
 
 `mount/` holds the Loam mount package (`mount/loam-app.toml`, `kind = "mounted"`, `plugin.id = "mail"`,
 `mount = { prefix = "mail", transport = "http" }`) with `[[mount.tools]]` effects matching the
-engine's MCP-exposed commands. See [the plugin specification](docs/plugin.spec.md#12-mounting-by-hand-until-loams-step-9)
-for the full contract.
+engine's MCP-exposed commands, but `mail-message-render`'s, which the entry gives. See
+[the plugin specification](docs/plugin.spec.md#12-mounting-by-hand-until-loams-step-9) for the full contract.
 
 1. Start the engine on a fixed port:
 
@@ -223,6 +223,11 @@ for the full contract.
 
    [apps.mail.commands."mail-message-open"]
    expose = { agent = true, palette = true, apps = true }
+
+   # A message's HTML is for the person to look at: the app's alone, never the copilot's, even in a trusted app.
+   [apps.mail.commands."mail-message-render"]
+   expose = { apps = true }
+   effects = ["inspect"]
 
    [apps.mail.commands."mail-search"]
    expose = { agent = true, palette = true, apps = true }
@@ -427,6 +432,15 @@ story one account at a time, unsubscribe from a member's list with the held `mai
 dismiss a proposed story. The stories' cursor is the one value it keeps across sessions, in the
 browser's `localStorage` under `mailapp:mail:stories-cursor`; losing it only resets "since you last
 looked" to now.
+
+From F7m a message its sender laid out is shown as they laid it out, with its own pictures, in
+Loam's content frame (`loam-content-frame`), from `mail-message-render`. Nothing in it runs, loads or
+opens: pictures from the internet are counted and left out, and a link says where it goes when
+pointed at. "Show as text" shows its words instead, as it does by itself for a plain message, for one
+that does not fit, on a Loam older than the frame, and where the deployment's entry for `mail` does
+not name `mail-message-render` (step 4), as an entry written before F7m does not: Loam then gives it
+to nobody. A message over 1 MiB is held without its pictures' names, so its own pictures are left out
+too, and so is one that only a style names.
 
 From F7i it also has `drafts` and `draft/<id>`: the open drafts and the discarded ones with when
 each goes, a new message from the account the person picks, a draft with each recipient's reason

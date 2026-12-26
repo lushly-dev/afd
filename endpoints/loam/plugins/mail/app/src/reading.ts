@@ -2,9 +2,9 @@
  * @fileoverview V2 for reading (the app's amendment, section 4), beside F6's reply (`reply.ts`), apart from its element
  * so a test can drive it with a scripted client. The thread's messages come from the reply's own read of
  * `mail-thread-open`; this file adds each message's visible text a window at a time, its recipients, links and files
- * (`mail-message-open`), and the records agents made about the thread (`mail-record-list { thread }`), shown beside
- * the message each is about with its proposer. A read that fails here never touches the reply: a Loam whose entry
- * does not expose these reads still lets the person reply.
+ * (`mail-message-open`), its HTML for Loam's content frame (`mail-message-render`), and the records agents made about
+ * the thread (`mail-record-list { thread }`), shown beside the message each is about with its proposer. A read that
+ * fails here never touches the reply: a Loam whose entry does not expose these reads still lets the person reply.
  */
 
 import { type Explained, explain } from './errors.js';
@@ -60,6 +60,13 @@ export interface OpenedMessage {
 	};
 }
 
+/** `mail-message-render`'s result, the fields the app reads. Its HTML goes to Loam's content frame and nowhere else. */
+export interface RenderedMessage {
+	cut?: boolean;
+	remoteReferences?: number;
+	content?: { trust?: string; html?: string | null; imagesLeftOut?: string[] };
+}
+
 /** One of `mail-record-list`'s records. Its fields and passages are content: an agent wrote them from mail. */
 export interface ListedRecord {
 	record: number;
@@ -98,7 +105,19 @@ export interface MessageShown {
 	linksLeftOut: number;
 	files: string[];
 	notes: string[];
+	/** The message as its sender laid it out, for Loam's content frame alone; empty when there is only its text. */
+	html: string;
+	/** What the frame leaves out, in the app's words. */
+	htmlNotes: string[];
+	/** The remote images and files its HTML names, its styles' included, which the text's own count leaves out. */
+	htmlRemote: number;
+	/** The person asked for the text, though there is HTML. */
+	asText: boolean;
 }
+
+/** Whether a message is shown in Loam's content frame, and not as its text. */
+export const isFramed = (view: MessageView): boolean =>
+	!!view.opened && view.opened.html !== '' && !view.opened.asText;
 
 /** One message of the thread as V2 shows it. */
 export interface MessageView {
@@ -220,13 +239,35 @@ export function shownOf(opened: OpenedMessage, before = ''): MessageShown {
 				`${oneLine(file.name) || 'Unnamed file'}, ${oneLine(file.type) || 'unknown type'}, ${sizeOf(file.size)}${file.typeDiffers ? ': not the type it claims' : ''}`
 		),
 		notes,
+		html: '',
+		htmlNotes: [],
+		htmlRemote: 0,
+		asText: false,
 	};
+}
+
+/** What `mail-message-render` gave, as a message shows it; nothing when it gave no HTML, and the text is shown. */
+export function htmlOf(
+	rendered: RenderedMessage | undefined
+): Pick<MessageShown, 'html' | 'htmlNotes' | 'htmlRemote'> {
+	const html = rendered?.content?.html ?? '';
+	if (!html) return { html: '', htmlNotes: [], htmlRemote: 0 };
+	const htmlNotes: string[] = [];
+	const pictures = rendered?.content?.imagesLeftOut?.length ?? 0;
+	if (pictures > 0)
+		htmlNotes.push(
+			`${count(pictures, 'of its own pictures', 'of its own pictures')} could not be shown`
+		);
+	if (rendered?.cut) htmlNotes.push('It is too long to show whole, so its end is left out');
+	return { html, htmlNotes, htmlRemote: rendered?.remoteReferences ?? 0 };
 }
 
 /** The thread's messages as V2 shows them, with their records and the text read so far. */
 export class Reading {
 	readonly #client: MailClient;
 	readonly #changed: () => void;
+	/** Whether this Loam has the content frame, so a message's HTML is worth reading. */
+	readonly #frames: () => boolean;
 	#epoch = 0;
 	/** Counts record reads and withdrawals so an older `mail-record-list` never overwrites a withdrawal. */
 	#recordsToken = 0;
@@ -238,9 +279,14 @@ export class Reading {
 	/** Why the records could not be read, if they could not. */
 	recordsFailed: Explained | null = null;
 
-	constructor(client: MailClient, changed: () => void = () => {}) {
+	constructor(
+		client: MailClient,
+		changed: () => void = () => {},
+		frames: () => boolean = () => false
+	) {
 		this.#client = client;
 		this.#changed = changed;
+		this.#frames = frames;
 	}
 
 	/** A message as V2 shows it before its text is read. */
@@ -375,7 +421,23 @@ export class Reading {
 		this.#changed();
 	}
 
-	/** Reads a message's text: its first window, or with `more` the next one after what is shown. */
+	/** Shows a message as its text, or as its sender laid it out again. */
+	showAsText(message: number, asText: boolean): void {
+		const opened = this.messages.find((each) => each.message === message)?.opened;
+		if (opened) this.#put(message, { opened: { ...opened, asText } });
+	}
+
+	/** Loam could not show a message's HTML: its text is shown, and no way back to the HTML is offered. */
+	unframed(message: number): void {
+		const opened = this.messages.find((each) => each.message === message)?.opened;
+		if (opened) this.#put(message, { opened: { ...opened, ...htmlOf(undefined) } });
+	}
+
+	/**
+	 * Reads a message's text: its first window, or with `more` the next one after what is shown. With the first comes
+	 * its HTML, where Loam can show it, both put on screen together. A refusal of the HTML is no failure: the message
+	 * is its text.
+	 */
 	async read(message: number, more = false): Promise<void> {
 		const epoch = this.#epoch;
 		const view = this.messages.find((each) => each.message === message);
@@ -391,16 +453,26 @@ export class Reading {
 			this.#put(message, { reading: false, failed: explain(opened) });
 			return;
 		}
-		const before = more
-			? (this.messages.find((each) => each.message === message)?.opened?.text ?? '')
-			: '';
+		const shown = more ? this.messages.find((each) => each.message === message)?.opened : null;
+		let laidOut = shown ?? htmlOf(undefined);
+		if (!more && this.#frames()) {
+			const rendered = await this.#client.call<RenderedMessage>('mail-message-render', { message });
+			if (this.#epoch !== epoch) return;
+			if (rendered.success) laidOut = htmlOf(rendered.data);
+		}
 		this.#put(message, {
 			reading: false,
-			opened: shownOf(opened.data, before),
+			opened: {
+				...shownOf(opened.data, shown?.text ?? ''),
+				html: laidOut.html,
+				htmlNotes: laidOut.htmlNotes,
+				htmlRemote: laidOut.htmlRemote,
+				asText: shown?.asText ?? false,
+			},
 			facts: factsOf(
 				opened.data.evidence,
 				this.#classes.get(message),
-				opened.data.remoteReferences ?? 0
+				Math.max(opened.data.remoteReferences ?? 0, laidOut.htmlRemote)
 			),
 		});
 	}

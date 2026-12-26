@@ -3,8 +3,7 @@
 # `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V2
 # makes, in its order. The data is invented. mail-f-base holds message 8 (thread 8), in which
 # bea@example.com, whom the person has never written to, asks "Can you send the invoice?".
-# It calls `mail-message-render`, drafted by the amendment's E5 (Q2 (b)), and passes from F7m,
-# after F7l.
+# It calls `mail-message-render` (the amendment's E5, Q2 (b)), and passes from F7m, after F7l.
 # What a scenario cannot show: that the view renders content as text and a message's HTML only in
 # Loam's content frame, with no script, request or navigation (A-T2, A-T12); that an approver gets
 # the HTML (every step runs as one ordinary agent); that the copilot is never offered

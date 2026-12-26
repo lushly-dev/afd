@@ -748,6 +748,8 @@ export interface AppPort {
 	readonly manifest: ManifestV5;
 	readonly config: Readonly<Record<string, unknown>>;
 	readonly packageUrl: string;
+	/** The deployment's sandbox origin, for a kit element that shows a frame on it (D256). Absent: none. */
+	readonly sandboxOrigin?: string;
 	/** Imports the native module once. Rejects with `APP_HANDLER_MISSING` and sets `failed`. */
 	load(): Promise<AppDefinitionV1>;
 	/** Reads a file of the package, for a view's HTML. Only `ui.resources` paths and `view.handlers`. */

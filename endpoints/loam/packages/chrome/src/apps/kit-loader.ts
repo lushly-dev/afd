@@ -7,7 +7,7 @@
 import { FASTElementDefinition } from '@lushly-dev/fast-element';
 import type { KitElementNameV1, KitV1 } from '@lushly-dev/loam-sdk';
 
-type Loader = () => Promise<unknown>;
+type Loader = (sandboxOrigin: string | null) => Promise<unknown>;
 
 /** The shell has defined it already, and a dynamic import of it would split the first-paint chunk. */
 const loaded: Loader = () => Promise.resolve();
@@ -43,13 +43,23 @@ const LOADERS: Readonly<Record<KitElementNameV1, Loader>> = {
 			import('@lushly-dev/violet-elements/option/define'),
 			import('./batch-review.js').then((module) => module.defined),
 		]),
+	// A chunk of its own, loaded by apps that show HTML from someone else (D256; Mail's N1).
+	'loam-content-frame': (sandboxOrigin) =>
+		import('./content-frame.js').then((module) => {
+			module.useSandbox(sandboxOrigin);
+			return module.defined;
+		}),
 };
 
 /** Define one kit element in `registry`, which is idempotent per registry. */
-async function defineKitElement(name: KitElementNameV1, registry: CustomElementRegistry) {
+async function defineKitElement(
+	name: KitElementNameV1,
+	registry: CustomElementRegistry,
+	sandboxOrigin: string | null
+) {
 	const loader = LOADERS[name];
 	if (!loader) throw new TypeError(`'${String(name)}' is not a kit element of SDK 1`);
-	await loader();
+	await loader(sandboxOrigin);
 	// Each module also defines its element globally, where its own shadow root looks.
 	const type = customElements.get(name);
 	const definition = type && FASTElementDefinition.getByType(type);
@@ -57,10 +67,14 @@ async function defineKitElement(name: KitElementNameV1, registry: CustomElementR
 	definition.define(registry);
 }
 
-export function createKit(registry: CustomElementRegistry): KitV1 {
+/** `sandboxOrigin` is the deployment's, for an element that shows a frame on it. */
+export function createKit(
+	registry: CustomElementRegistry,
+	sandboxOrigin: string | null = null
+): KitV1 {
 	return {
 		async define(names) {
-			await Promise.all(names.map((name) => defineKitElement(name, registry)));
+			await Promise.all(names.map((name) => defineKitElement(name, registry, sandboxOrigin)));
 		},
 	};
 }

@@ -438,7 +438,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			});
 			this.#sends = sends;
 			this.#reply = new Reply(gate, () => this.#syncReply(), sends);
-			this.#reading = new Reading(gate, () => this.#syncReading());
+			this.#reading = new Reading(
+				gate,
+				() => this.#syncReading(),
+				() => context.registry?.get('loam-content-frame') !== undefined
+			);
 			this.#lists = new Lists(client, () => this.#syncLists());
 			this.#search = new Search(client, () => this.#syncSearch());
 			this.#changes = new Changes(client, () => this.#syncChanges());
@@ -873,6 +877,16 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	readMessage(message: number, more: boolean): void {
 		void this.#reading?.read(message, more);
+	}
+
+	/** Shows a message as text, or as its sender laid it out again. */
+	showAsText(message: number, asText: boolean): void {
+		this.#reading?.showAsText(message, asText);
+	}
+
+	/** The frame could not show a message's HTML: its text is shown instead. */
+	unframed(message: number): void {
+		this.#reading?.unframed(message);
 	}
 
 	withdrawRecord(record: number): void {
