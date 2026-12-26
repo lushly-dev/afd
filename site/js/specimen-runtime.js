@@ -99,17 +99,19 @@ export const captureUrl = (id) => new URL(`${id}.json`, CAPTURES).href;
 let entries = [];
 
 /** A tab has no host and no project, and says so the way a command reports any failure. */
+const HOST_REQUIRED = {
+	code: 'SPECIMEN_HOST_REQUIRED',
+	message:
+		"This command needs Specimen's native host or the project's files, and a browser tab has neither. This page holds captures the host wrote earlier; list and diff work on those.",
+	suggestion: 'Run it with the specimen CLI or its MCP server, inside the project.',
+};
+
 async function needsHost() {
-	throw Object.assign(
-		new Error(
-			"This command needs Specimen's native host or the project's files, and a browser tab has neither. This page holds captures the host wrote earlier; list and diff work on those."
-		),
-		{
-			code: 'SPECIMEN_HOST_REQUIRED',
-			suggestion: 'Run it with the specimen CLI or its MCP server, inside the project.',
-		}
-	);
+	throw Object.assign(new Error(HOST_REQUIRED.message), HOST_REQUIRED);
 }
+
+/** The same failure as a result, for a line whose arguments only the CLI reads. */
+export const refusal = () => ({ success: false, error: { ...HOST_REQUIRED } });
 
 /** Compare whole observations. A tab has no working directory for the command to fall back on. */
 const compare = (request) => executeSpecimenDiff(request, { root: '/' });

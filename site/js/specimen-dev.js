@@ -5,7 +5,8 @@
 
 import { escape, jsonHtml } from './cli-format.js';
 import { BASES, basisCounts, loadBrief } from './specimen-brief.js';
-import { CHANNELS, SCENARIOS, call, commands, diff, observation, reading, start, tally } from './specimen-runtime.js';
+import { GROUPS } from './specimen-commands.js';
+import { CHANNELS, SCENARIOS, call, commands, diff, observation, reading, refusal, start, tally } from './specimen-runtime.js';
 import { initSpecimenTerminal } from './specimen-terminal.js';
 import { browserName, el, renderTally, stateName } from './specimen-view.js';
 import { initCopyButtons, initTabs } from './util.js';
@@ -93,6 +94,8 @@ const terminal = initSpecimenTerminal({
 	screen: $('[data-terminal-screen]'),
 	tries: $('[data-terminal-tries]'),
 	call,
+	names: commands.map((command) => command.name),
+	refusal,
 	diff,
 	files: () => CAPTURE_IDS.map(file),
 	onRan(ran) {
@@ -195,54 +198,6 @@ async function renderPack() {
 
 // ── every command, from the definitions ────────────────────────
 
-/** What each command is for, in a line. The names and the write flag come from the definitions. */
-const GROUPS = [
-	[
-		'Look',
-		{
-			'specimen-list': 'List the project’s specimens and stories without running them.',
-			'specimen-validate': 'Check story files without running them, with a suggestion for each problem.',
-			'specimen-inspect': 'Resolve one entry’s args, context and component schema.',
-		},
-	],
-	[
-		'Capture',
-		{
-			'specimen-render': 'Capture one entry in a new browser context.',
-			'specimen-matrix': 'Capture one entry across themes, sizes and locales, up to 64 cells.',
-			'specimen-diff': 'Compare two captures. It needs no browser.',
-		},
-	],
-	[
-		'Judge',
-		{
-			'specimen-coverage': 'Grade each state of a component by what a run observed.',
-			'specimen-contract': 'Check the story contract on evidence from a run.',
-			'specimen-suggest': 'Propose specimens for the gaps, marked unverified.',
-		},
-	],
-	[
-		'Run',
-		{
-			'specimen-run': 'Run a story or a suite: render, play and accessibility, with a retry for flakes.',
-			'specimen-a11y': 'Run axe at a checkpoint: violations, undecided checks and exceptions.',
-			'specimen-themes': 'Find what does not follow the theme.',
-			'specimen-profile': 'Measure paint, load, DOM size and heap over fresh runs.',
-			'specimen-baseline': 'Record a profile as the baseline to compare with.',
-		},
-	],
-	[
-		'Ship',
-		{
-			'specimen-build': 'Build the static review page and check its size budget.',
-			'specimen-migrate': 'Preview, or apply, the move off Storybook’s imports.',
-			'specimen-pack': 'Build a component pack for agents from two passes over every case.',
-			'specimen-pack-check': 'Report committed pack records that have drifted.',
-			'specimen-pack-export': 'Write the exported pack from the committed records.',
-		},
-	],
-];
-
 function renderCommands() {
 	const defined = new Map(commands.map((command) => [command.name, command]));
 	const grouped = new Set(GROUPS.flatMap(([, lines]) => Object.keys(lines)));
@@ -266,7 +221,7 @@ function renderCommands() {
 							el(
 								'div',
 								{},
-								el('dt', {}, name, defined.get(name).mutation ? el('span', {}, 'writes') : null),
+								el('dt', {}, name, defined.get(name).mutation ? ' ' : null, defined.get(name).mutation ? el('span', {}, 'writes') : null),
 								el('dd', {}, line)
 							)
 						)

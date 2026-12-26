@@ -1,20 +1,22 @@
 {
 	"components": [
 		{
-			"digest": "sha256:5bfcb2d2592f2dba3c8f97a022e97c9b891c195f3dc140e158785d2c75abe406",
+			"digest": "sha256:11ad58c684ae1994efcf5cf9c16b8678f17c915f1dc8928c9c8848d77c5fa361",
 			"status": "preview",
 			"summary": "A bar that says changes are waiting, with buttons to save them, discard them or put the bar away.",
 			"tag": "change-bar"
 		}
 	],
-	"digest": "sha256:efe421bd248743de14c25d60c4e0152089cc955a16df418b7de9816c87a778a7",
-	"format": 1,
+	"copies": [],
+	"digest": "sha256:e90f45dd3eef168e4fb5d75d46411f7317d16c60edb73ee0d800f0f3df20aacb",
+	"format": 2,
 	"library": "bench",
 	"package": {
 		"name": "afd-site-bench",
 		"version": "0.1.0"
 	},
+	"patterns": [],
 	"prefix": "change-",
-	"rules": "sha256:5c7fbad0ea1b8196a1aa852078c75e2c8d73c41fc09ec7a707f444cfadb9e78e",
+	"rules": "sha256:8938f3dfda589d7a6773ccc1ca082b60c6ca38d8850c973a8ea9f19bf2b738be",
 	"title": "The Specimen pages' bench"
 }

@@ -7,63 +7,73 @@
         "title": "Change bar/Ready",
         "module": "./change-bar.specimens.js",
         "exportName": "Ready",
+        "kind": "native",
         "component": "change-bar"
       },
       {
         "id": "bar-token-changed",
         "title": "Change bar/Token changed",
         "module": "./change-bar.specimens.js",
-        "exportName": "TokenChanged"
+        "exportName": "TokenChanged",
+        "kind": "native"
       },
       {
         "id": "bar-relabelled",
         "title": "Change bar/Relabelled",
         "module": "./change-bar.specimens.js",
         "exportName": "Relabelled",
+        "kind": "native",
         "component": "change-bar"
       },
       {
         "id": "bar-disabled",
         "title": "Change bar/Disabled",
         "module": "./change-bar.specimens.js",
-        "exportName": "Disabled"
+        "exportName": "Disabled",
+        "kind": "native"
       },
       {
         "id": "bar-disabled-fixed",
         "title": "Change bar/Disabled, fixed",
         "module": "./change-bar.specimens.js",
         "exportName": "DisabledFixed",
+        "kind": "native",
         "component": "change-bar"
       },
       {
         "id": "bar-unnamed",
         "title": "Change bar/Unnamed",
         "module": "./change-bar.specimens.js",
-        "exportName": "Unnamed"
+        "exportName": "Unnamed",
+        "kind": "native"
       },
       {
         "id": "checks-events",
         "title": "Checks/Events",
         "module": "./change-bar.checks.js",
-        "exportName": "Events"
+        "exportName": "Events",
+        "kind": "native"
       },
       {
         "id": "checks-label",
         "title": "Checks/Label",
         "module": "./change-bar.checks.js",
-        "exportName": "Label"
+        "exportName": "Label",
+        "kind": "native"
       },
       {
         "id": "checks-save-disabled",
         "title": "Checks/Save disabled",
         "module": "./change-bar.checks.js",
-        "exportName": "SaveDisabled"
+        "exportName": "SaveDisabled",
+        "kind": "native"
       },
       {
         "id": "receipt",
         "title": "Receipt/Printed",
         "module": "./themes.specimens.js",
         "exportName": "Receipt",
+        "kind": "native",
         "themes": {
           "supported": [
             "light"
@@ -76,7 +86,8 @@
         "id": "empty-state",
         "title": "Empty state/Nothing to save",
         "module": "./themes.specimens.js",
-        "exportName": "Empty"
+        "exportName": "Empty",
+        "kind": "native"
       }
     ]
   },

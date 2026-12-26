@@ -34,7 +34,7 @@ const PLAIN = ['validate', 'themes', 'a11y', 'profile', 'coverage', 'contract', 
 const captureId = (path) => /^(?:\.\/)?(?:captures\/)?([a-z0-9-]+)\.json$/.exec(path)?.[1] ?? null;
 
 /** Turn a typed line into something to do. */
-function parse(line) {
+function parse(line, names) {
 	const words = line.trim().split(/\s+/);
 	if (!words[0]) return null;
 	if (words[0] === 'clear') return { kind: 'clear' };
@@ -71,7 +71,9 @@ function parse(line) {
 	if (action === 'suggest') return { kind: 'call', name: 'specimen-suggest', input: { component: id ?? 'change-bar' } };
 	if (action === 'build') return { kind: 'call', name: 'specimen-build', input: { outDir: id ?? './review' } };
 	if (action === 'pack-export') return { kind: 'call', name: 'specimen-pack-export', input: { directory: id ?? './pack' } };
-	return { kind: 'unknown' };
+	// The commands Specimen has beyond these take arguments only the CLI reads, and none runs in a tab.
+	const name = names.find((candidate) => candidate.replace(/^specimen-/, '') === action);
+	return name ? { kind: 'host', name } : { kind: 'unknown' };
 }
 
 /**
@@ -80,12 +82,14 @@ function parse(line) {
  * @param {HTMLElement} options.screen Where output is printed.
  * @param {HTMLElement} options.tries Where the suggested lines go.
  * @param {(name: string, input: object) => Promise<object>} options.call Run a command by name.
+ * @param {string[]} options.names Every command there is, by name.
+ * @param {() => object} options.refusal The failure for a command that cannot run in a tab.
  * @param {(leftId: string, rightId: string, input: object) => Promise<object>} options.diff Compare two captures.
  * @param {() => string[]} options.files The capture files on the page.
  * @param {[label: string, line: string][]} options.suggestions Lines to offer under the prompt.
  * @param {(ran: object) => void | Promise<void>} [options.onRan] Called with what ran and its result.
  */
-export function initSpecimenTerminal({ form, screen, tries, call, diff, files, suggestions, onRan }) {
+export function initSpecimenTerminal({ form, screen, tries, call, names, refusal, diff, files, suggestions, onRan }) {
 	const prompt = form.elements.command;
 	const history = [];
 	let cursor = 0;
@@ -103,7 +107,7 @@ export function initSpecimenTerminal({ form, screen, tries, call, diff, files, s
 	const fail = (message, hint) => print(`${span('tok-err', `✗ ${message}`)}\n${span('tok-dim', `  💡 ${hint}`)}`);
 
 	async function run(line) {
-		const command = parse(line);
+		const command = parse(line, names);
 		if (!command) return;
 		const echo = print(`<span class="tok-prompt">$</span> ${escape(line.trim())}`, 'terminal-echo');
 		if (command.kind === 'clear') {
@@ -132,7 +136,7 @@ export function initSpecimenTerminal({ form, screen, tries, call, diff, files, s
 				fail(`Could not read a capture: ${error.message}`, 'ls captures');
 			}
 		} else {
-			const result = await call(command.name, command.input);
+			const result = command.kind === 'host' ? refusal() : await call(command.name, command.input);
 			print(jsonHtml(result));
 			await onRan?.({ kind: 'call', name: command.name, result });
 		}
