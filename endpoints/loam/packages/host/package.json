@@ -52,9 +52,9 @@
 		"@vitest/coverage-v8": "^5.1.2",
 		"ajv": "^8.20.0",
 		"happy-dom": "^21.0.4",
-		"rimraf": "^6.1.4",
-		"smtp-server": "3.21.11",
-		"typescript": "^7.0.2",
+		"rimraf": "^6.1.6",
+		"smtp-server": "3.23.0",
+		"typescript": "^7.1.2",
 		"vitest": "^5.1.2"
 	},
 	"repository": {
