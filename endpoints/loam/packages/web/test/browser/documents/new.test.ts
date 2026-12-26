@@ -979,6 +979,7 @@ describe('P2-D8: the documents section', () => {
 		expect(await menu.locator('[role="menuitem"]').allTextContents()).toEqual([
 			'Open beside',
 			'Rename',
+			'Move to a project',
 			'Links',
 			'Trash',
 		]);
