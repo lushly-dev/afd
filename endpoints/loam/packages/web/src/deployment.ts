@@ -5,8 +5,9 @@
  * mapped by the manifest's `refusals`, which loads only then (#3143).
  */
 
-import type { AppsLoad } from '@lushly-dev/loam-kernel';
+import type { AppsLoad, LoamKernel } from '@lushly-dev/loam-kernel';
 import { checkProjection } from '@lushly-dev/loam-manifest/validate';
+import type { DesktopInvoke } from './desktop-ipc.js';
 import { type MountChunk, type ViewChunk, webPorts } from './ports.js';
 
 let lastLoaded: (Extract<AppsLoad, { deployment: unknown }> & { baseUrl: string }) | undefined;
@@ -16,6 +17,36 @@ export function loadedDeployment():
 	| (Extract<AppsLoad, { deployment: unknown }> & { baseUrl: string })
 	| undefined {
 	return lastLoaded;
+}
+
+/** How long the page's readiness for agents outside Loam waits for the log of what they do. */
+const LOG_WAIT_MS = 2_000;
+
+/**
+ * Hears what agents outside Loam do, from before the first call (#5745), and answers with what tells the desktop's host
+ * that the page is ready for their calls. The host answers `true` when it serves such agents, and only then have they a
+ * place in the panel. A log that is slow to load holds up no agent. Here for the `inbound` chunk, as `loadedDeployment`
+ * is: that chunk is at its size limit.
+ */
+export async function readyForAgents(
+	kernel: LoamKernel,
+	invoke: DesktopInvoke,
+	report: (error: unknown) => void,
+	wait: (ms: number) => Promise<void>
+): Promise<() => Promise<unknown>> {
+	const log = import('@lushly-dev/loam-chrome/agent-log')
+		.then(async ({ agentLogOf }) => {
+			const made = agentLogOf(kernel);
+			await made.listen();
+			return made;
+		})
+		.catch(report);
+	await Promise.race([log, wait(LOG_WAIT_MS)]);
+	return async () => {
+		const answer = await invoke('inbound_reply', { ready: true });
+		if (answer === true) void log.then((made) => made?.serve());
+		return answer;
+	};
 }
 
 /** The reader's verdict on `raw`: the validated projection with its ports, or its refusal. */

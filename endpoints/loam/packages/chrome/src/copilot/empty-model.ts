@@ -27,6 +27,9 @@ const styles = css`
 		display: block;
 		box-sizing: border-box;
 	}
+	:host([hidden]) {
+		display: none;
+	}
 	.empty-model {
 		display: flex;
 		flex-direction: column;

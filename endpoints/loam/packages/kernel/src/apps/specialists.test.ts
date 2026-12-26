@@ -91,6 +91,9 @@ async function handOver(task: ModelScriptV1, options: SetupOptions = {}) {
 	};
 }
 
+/** How long a test waits for a run's effect: loaded lane hosts run slow (#2866, #3057). */
+const SETTLED = { timeout: 5_000 };
+
 interface Heard {
 	data: Record<string, unknown>;
 	ports: readonly PortLike[];
@@ -108,7 +111,7 @@ const listen = (port: PortLike | undefined) => {
 				const found = heard.find(match);
 				if (!found) throw new Error('Not heard yet');
 				return found;
-			}),
+			}, SETTLED),
 	};
 };
 
@@ -229,7 +232,7 @@ describe('a connected app’s specialists (#5634)', () => {
 			const { delegations, turns } = await now();
 			expect(delegations[0]).toMatchObject({ state: 'stopped', stopReason: 'specialist-removed' });
 			expect(turns[0]?.state).toBe('done');
-		});
+		}, SETTLED);
 		expect((await questions(kernel)).map(({ confirmation }) => confirmation?.state)).toEqual([
 			'withdrawn',
 		]);
@@ -267,11 +270,13 @@ describe('a connected app’s specialists (#5634)', () => {
 		pictures.transport.callTool = () => Promise.reject(new Error('The server is gone'));
 		const refreshed = await kernel.call('app-instance-refresh', { instance: 'pictures' });
 		expect(refreshed.success).toBe(false);
-		await vi.waitFor(async () =>
-			expect((await now()).delegations[0]).toMatchObject({
-				state: 'stopped',
-				stopReason: 'specialist-removed',
-			})
+		await vi.waitFor(
+			async () =>
+				expect((await now()).delegations[0]).toMatchObject({
+					state: 'stopped',
+					stopReason: 'specialist-removed',
+				}),
+			SETTLED
 		);
 		expect((await questions(kernel))[0]?.confirmation?.state).toBe('withdrawn');
 	});
@@ -289,7 +294,7 @@ describe('a connected app’s specialists (#5634)', () => {
 		});
 		kernel = made.kernel;
 		await made.start();
-		await vi.waitFor(async () => expect((await made.now()).turns[0]?.state).toBe('done'));
+		await vi.waitFor(async () => expect((await made.now()).turns[0]?.state).toBe('done'), SETTLED);
 		const [turn] = (await made.now()).turns;
 		expect(turn?.delegations?.map(({ state }) => state)).toEqual(['stopped']);
 	});
@@ -311,7 +316,7 @@ describe('a connected app’s specialists (#5634)', () => {
 		await made.start();
 		const notification = (await questions(kernel))[0]?.id;
 		await kernel.call('notification-act', { notification, answer: 'confirm' });
-		await vi.waitFor(async () => expect((await made.now()).turns[0]?.state).toBe('done'));
+		await vi.waitFor(async () => expect((await made.now()).turns[0]?.state).toBe('done'), SETTLED);
 		expect((await made.now()).delegations[0]?.stopReason).toBe('specialist-removed');
 		expect(JSON.stringify(made.provider.bodies.at(-1))).toContain('SPECIALIST_NOT_FOUND');
 	});
@@ -330,7 +335,7 @@ describe('a connected app’s specialists (#5634)', () => {
 		const notification = (await questions(kernel))[0]?.id as string;
 		read.input.notification = notification;
 		await kernel.call('notification-act', { notification, answer: 'confirm' });
-		await vi.waitFor(async () => expect((await now()).delegations[0]?.state).toBe('done'));
+		await vi.waitFor(async () => expect((await now()).delegations[0]?.state).toBe('done'), SETTLED);
 		const drawn = await lines();
 		// What it was told of the person's answer is a call of its own, and shows as one.
 		expect(drawn.map(({ command, ends }) => [command, ends])).toEqual([
@@ -365,7 +370,7 @@ describe('a connected app’s specialists (#5634)', () => {
 		await start();
 		const notification = (await questions(kernel))[0]?.id as string;
 		await kernel.call('notification-act', { notification, answer: 'decline' });
-		await vi.waitFor(async () => expect((await now()).delegations[0]?.state).toBe('done'));
+		await vi.waitFor(async () => expect((await now()).delegations[0]?.state).toBe('done'), SETTLED);
 		expect((await lines()).map(({ command, ends }) => [command, ends])).toEqual([
 			['list', ['failed']],
 			['crop', ['failed']],

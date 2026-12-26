@@ -294,8 +294,12 @@ export class LoamBuilder extends HTMLElement {
 			const panel = shell?.shadowRoot?.querySelector('loam-copilot-panel') as {
 				submit(text: string): Promise<void>;
 				focusInput(): void;
+				front?(): void;
 			} | null;
-			if (panel?.submit) return panel;
+			if (panel?.submit) {
+				panel.front?.();
+				return panel;
+			}
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 		// Slow to load, or no model: the panel, once open, says which.
