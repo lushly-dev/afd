@@ -1353,7 +1353,10 @@ async fn verified_http_learns_mcp_param_headers_from_json_and_sse_tools_list() {
                             }
                         })
                         .to_string();
-                        let sse = format!("data: {event}\n\n");
+                        // Two events with no message come first (#5929).
+                        let sse = format!(
+                            "id: 1\ndata: \n\nevent: ping\ndata: keep-alive\n\ndata: {event}\n\n"
+                        );
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             sse.len(),

@@ -15,6 +15,60 @@ fn events_split_on_either_line_ending_and_join_their_data() {
 }
 
 #[test]
+fn an_event_with_no_message_is_skipped() {
+    for event in [
+        ": ping\n\n",
+        "id: 1\ndata: \n\n",
+        "id: 1\ndata:\n\n",
+        "data: \ndata:  \n\n",
+        "event: ping\ndata: keep-alive\n\n",
+    ] {
+        assert_eq!(event_data(event.as_bytes()), Ok(None), "{event:?}");
+    }
+    for event in ["data: {\"id\":\n\n", "data:  \ndata: [1,\n\n"] {
+        assert_eq!(
+            event_data(event.as_bytes()),
+            Err(RESULT_INVALID),
+            "{event:?}"
+        );
+    }
+}
+
+/// #5929: over plain HTTP. `mounts_proof_tests.rs` and `mounts_subscriptions_tests.rs` send such events on the other paths.
+#[tokio::test]
+async fn a_call_is_answered_past_events_with_no_message() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        while !seen.ends_with(b"}") {
+            assert_ne!(stream.read_buf(&mut seen).await.unwrap(), 0);
+        }
+        let body = "id: 1\ndata: \n\nevent: ping\ndata: keep-alive\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n";
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(answer.as_bytes()).await.unwrap();
+    });
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "events",
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("events", notify.clone()).await.unwrap();
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let answer = mounts.send(handle, call, notify).await.unwrap();
+    assert_eq!(answer["result"], json!({}));
+    server.await.unwrap();
+}
+
+#[test]
 fn requests_responses_and_notifications_are_told_apart() {
     assert_eq!(
         response_id(&json!({ "jsonrpc": "2.0", "id": 3, "result": {} })),

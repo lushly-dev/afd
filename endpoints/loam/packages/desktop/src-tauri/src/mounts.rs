@@ -1217,7 +1217,8 @@ fn next_event(bytes: &mut Vec<u8>) -> Option<Vec<u8>> {
     Some(event)
 }
 
-/// The JSON of an event's `data:` lines, joined; `None` for an event with no data.
+/// The JSON of an event's `data:` lines, joined; `None` for an event with no message: no data, or data that does not
+/// start as a JSON object or array, such as a keep-alive's (#5929). Data that starts as one and does not parse is an error.
 fn event_data(event: &[u8]) -> Result<Option<Value>, &'static str> {
     let text = std::str::from_utf8(event).map_err(|_| RESULT_INVALID)?;
     let data: Vec<&str> = text
@@ -1227,10 +1228,11 @@ fn event_data(event: &[u8]) -> Result<Option<Value>, &'static str> {
                 .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
         })
         .collect();
-    if data.is_empty() {
+    let data = data.join("\n");
+    if !data.trim_start().starts_with(['{', '[']) {
         return Ok(None);
     }
-    serde_json::from_str(&data.join("\n"))
+    serde_json::from_str(&data)
         .map(Some)
         .map_err(|_| RESULT_INVALID)
 }

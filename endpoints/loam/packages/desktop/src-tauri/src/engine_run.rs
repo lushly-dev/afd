@@ -10,6 +10,8 @@
 //! - **Unix (non-systemd Linux XDG fallback and `LOAM_TEST_SERVICE_DIR`):** exclusive `flock` on
 //!   owner-only `<data>/plugins/<id>/engine-run[.pending].lock` + owner-only Unix domain control
 //!   socket for clean cross-reboot shutdown with zero PID-reuse hazard.
+//!   The engine leads its own process group; when it exits, what is left of that group is killed, as closing the Job
+//!   Object does on Windows (#5929).
 //! - **Both:** caps stderr log growth at 1 MiB (max 2 rotated files) and supervises crash restarts
 //!   with exponential backoff from 5 s to 60 s.
 use crate::connection::{self, ensure_dir_owner_only};
@@ -31,6 +33,13 @@ const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Entry point for `loam-desktop engine-run <plugin-id> [--pending] [--data-dir <dir>]`.
 pub fn run(args: &[String]) -> i32 {
+    // An ignored `SIGCHLD`, which a launcher can pass on, would have the kernel reap the engine before `exited_unreaped`
+    // sees it exit.
+    #[cfg(unix)]
+    // SAFETY: sets the default action, and installs no handler.
+    unsafe {
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+    }
     let mut plugin: Option<String> = None;
     let mut pending = false;
     let mut data_dir_arg: Option<PathBuf> = None;
@@ -131,7 +140,8 @@ pub fn supervise(data: &Path, id: &str, custom_data_dir: Option<&Path>, pending:
 
         let stopped_by_signal = wait_child_or_stop(&mut child, &stop_flag);
         // Drop the Windows Job Object BEFORE joining the stderr reader so any grandchild holding
-        // the stderr write pipe is terminated immediately and cannot deadlock shutdown.
+        // the stderr write pipe is terminated immediately and cannot deadlock shutdown. On Unix
+        // `wait_child_or_stop` has already ended the engine's process group.
         #[cfg(windows)]
         drop(job);
         if let Some(handle) = log_thread {
@@ -189,11 +199,54 @@ fn wait_child_or_stop(child: &mut Child, stop: &AtomicBool) -> bool {
             terminate_child(child);
             return true;
         }
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return false,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+        #[cfg(unix)]
+        let exited = exited_unreaped(child).inspect(|&exited| {
+            if exited {
+                end_group(child);
+            }
+        });
+        #[cfg(not(unix))]
+        let exited = child.try_wait().map(|status| status.is_some());
+        match exited {
+            Ok(true) | Err(_) => return false,
+            Ok(false) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Whether the engine has exited, without reaping it. Until it is reaped its pid, which is also its process group's id,
+/// cannot be reused, so a signal to that group reaches no other process. An error means it is not ours to signal.
+#[cfg(unix)]
+fn exited_unreaped(child: &Child) -> std::io::Result<bool> {
+    // SAFETY: `siginfo_t` is plain data, for which all zeroes is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` outlives the call, which writes nothing else.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // With `WNOHANG`, a child still running leaves the zeroes.
+    Ok(info.si_signo != 0)
+}
+
+/// Kills what is left of the engine's process group, then reaps the engine, which must not have been reaped yet.
+#[cfg(unix)]
+fn end_group(child: &mut Child) {
+    if let Ok(pgid) = i32::try_from(child.id()) {
+        // SAFETY: the group was created for this child via `process_group(0)`, and the unreaped child still holds its id.
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn sleep_until_stop(stop: &AtomicBool, duration: Duration) -> bool {
@@ -220,18 +273,15 @@ fn terminate_child(child: &mut Child) {
             }
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if child.try_wait().ok().flatten().is_some() {
-                    return;
+                match exited_unreaped(child) {
+                    Ok(true) => break,
+                    Ok(false) => std::thread::sleep(Duration::from_millis(25)),
+                    Err(_) => return,
                 }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            // SAFETY: escalates to SIGKILL on our own child's process group after grace timeout.
-            unsafe {
-                libc::killpg(pgid, libc::SIGKILL);
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        // Whether the engine exited or outlasted the grace time, a member that ignored `SIGTERM` may remain.
+        end_group(child);
     }
     #[cfg(not(unix))]
     {
