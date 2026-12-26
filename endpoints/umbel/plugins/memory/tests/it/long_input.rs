@@ -13,6 +13,10 @@ async fn a_long_run_of_marks_and_tokens_is_masked_quickly() {
         "ghs_0123456789abcdefghijklmnopqrstuvwxyz-",
         "ghs_1234567_eyJabc.",
         "[REDACTED:",
+        "token=ghp_0123456789abcdefghijklmnopqrstuvwxyz&",
+        "\"token\":\"ghp_0123456789abcdefghijklmnopqrstuvwxyz\",\"password\":\"hunter2hunter2\",",
+        "token=abcdefgh;password= ",
+        "token=",
     ] {
         let mut text = String::new();
         while text.len() < 48 * 1024 {

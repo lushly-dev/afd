@@ -19,8 +19,12 @@
 //!   match that is not empty in the match's own text before that stretch alone (so a second
 //!   secret is masked and a bare key such as `x-access-token:` is kept), and the pattern's own
 //!   match there, to its earliest end and on to the quote that closes a quoted value, on its
-//!   own when it ends first; after the last, up to whitespace or one of `"'&,;`, and nothing
+//!   own when it ends first; after each, up to whitespace or one of `"'&,;`, and nothing
 //!   when that text starts with `@` (the end of a URL's user information).
+//!
+//! Then each pattern searches what those stretches leave in clear, up to the next stretch, so the
+//! field after a masked token is masked when it is a credential too (#5956). A stretch that ends in
+//! a second key also takes that key's value. This only adds to what is masked.
 //!
 //! Each pass searches the text once for each pattern and walks the stretches forward.
 
@@ -35,6 +39,9 @@ pub(crate) const MAX_KIND: usize = 64;
 /// What ends the text joined after a stretch, besides whitespace: a quote, or a separator of
 /// compact JSON or a query string, so their next fields stay readable.
 const RIGHT_STOPS: &[char] = &['"', '\'', '&', ',', ';'];
+/// How far before a stretch's start or end a key whose value goes on past it is looked for, so the
+/// search stays linear. A key and the `=` after it are shorter.
+const MAX_KEY: usize = 64;
 
 /// A stretch of the original text, `start..end`, the index of its kind, and whether it is a
 /// mark already in the input, written out as it is.
@@ -44,6 +51,24 @@ struct Span {
     end: usize,
     kind: usize,
     kept: bool,
+}
+
+impl Span {
+    /// Take in the text joined after the stretch, up to `stop`, unless it starts with `@`.
+    fn take_joined(&mut self, text: &str, stop: usize) {
+        if self.end >= stop || text[self.end..].starts_with('@') {
+            return;
+        }
+        let run: usize = text[self.end..stop]
+            .chars()
+            .take_while(|&c| !c.is_whitespace() && !RIGHT_STOPS.contains(&c))
+            .map(char::len_utf8)
+            .sum();
+        if run > 0 {
+            self.end += run;
+            self.kept = false;
+        }
+    }
 }
 
 /// `text` masked, and how many masks of each kind were written. `patterns` are in the pack's
@@ -61,6 +86,7 @@ pub(crate) fn mask(
         return (text.to_owned(), BTreeMap::new());
     }
     let spans = union(rewritten, original_pass(text, patterns, kinds, &absent));
+    let spans = between_pass(text, patterns, &absent, spans);
     let mut out = String::with_capacity(text.len());
     let mut counts = BTreeMap::new();
     let mut at = 0;
@@ -436,24 +462,9 @@ fn join(text: &str, start: usize, end: usize, kind: usize, regex: &Regex, held: 
             first.kept = false;
         }
     }
-    // The text joined after the last, unless it starts with `@`.
-    let Some(last) = held.last_mut() else {
-        return;
-    };
-    if last.end >= end {
-        return;
-    }
-    let tail = &text[last.end..end];
-    if !tail.starts_with('@') {
-        let run: usize = tail
-            .chars()
-            .take_while(|&c| !c.is_whitespace() && !RIGHT_STOPS.contains(&c))
-            .map(char::len_utf8)
-            .sum();
-        if run > 0 {
-            last.end += run;
-            last.kept = false;
-        }
+    for i in 0..held.len() {
+        let stop = held.get(i + 1).map_or(end, |next| next.start);
+        held[i].take_joined(text, stop);
     }
 }
 
@@ -485,6 +496,155 @@ fn quoted_run(text: &str, from: usize, to: usize) -> Option<usize> {
         len += c.len_utf8();
     }
     None
+}
+
+/// `spans` with every match in the text they leave in clear. A match that held stretches leaves the
+/// fields between and after them in clear, and its pattern's search went on from its end, so a
+/// second credential there has not been looked for (#5956). Each piece in clear is searched up to
+/// the stretch after it, with the text before it in view, so a pattern that asks for the start of
+/// a line finds only a real one. It only adds to what is masked.
+fn between_pass(
+    text: &str,
+    patterns: &[(usize, Regex)],
+    absent: &[bool],
+    mut spans: Vec<Span>,
+) -> Vec<Span> {
+    for ((kind, regex), &absent) in patterns.iter().zip(absent) {
+        if absent || spans.is_empty() {
+            continue;
+        }
+        let mut out: Vec<Span> = Vec::with_capacity(spans.len() + 4);
+        for i in 0..=spans.len() {
+            loop {
+                if let Some(last) = out.last_mut() {
+                    run_on(text, regex, last, &mut spans[i..]);
+                }
+                let at = out.last().map_or(0, |last| last.end);
+                let clear = &text[..spans.get(i).map_or(text.len(), |next| next.start)];
+                let mut found = find_secret(clear, regex, at);
+                if let Some(next) = spans.get(i)
+                    && let Some((start, _)) = found.filter(|&(_, end)| end == next.start)
+                {
+                    // The end of the piece is no end of a line or a word, so the match counts only
+                    // if there is one with the next stretch in view too. When that one goes on into
+                    // the stretch, the text joined after it is of the same value.
+                    match match_end(&text[..next.end], regex, start) {
+                        Some(end) if end > next.start => join_after(text, &mut spans[i..]),
+                        Some(_) => {}
+                        None => found = None,
+                    }
+                }
+                let Some((start, end)) = found else {
+                    if spans
+                        .get(i)
+                        .is_some_and(|next| holds(text, regex, at, next))
+                    {
+                        join_after(text, &mut spans[i..]);
+                    }
+                    break;
+                };
+                out.push(Span {
+                    start,
+                    end,
+                    kind: *kind,
+                    kept: false,
+                });
+            }
+            out.extend(spans.get(i));
+        }
+        spans = out;
+    }
+    spans
+}
+
+/// The first match in `text` from `at` on that is not empty.
+fn find_secret(text: &str, regex: &Regex, mut at: usize) -> Option<(usize, usize)> {
+    while at < text.len() {
+        let found = regex.find_at(text, at)?;
+        if !found.is_empty() {
+            return Some((found.start(), found.end()));
+        }
+        at = found.end() + next_len(text, found.end());
+    }
+    None
+}
+
+/// The end of the match of `regex` that starts at `start` in `text` and is not empty.
+fn match_end(text: &str, regex: &Regex, start: usize) -> Option<usize> {
+    let found = regex.find_at(text, start)?;
+    (found.start() == start && !found.is_empty()).then_some(found.end())
+}
+
+/// Mask the text joined after the first of `spans`, and after each that it reaches.
+fn join_after(text: &str, spans: &mut [Span]) {
+    for i in 0..spans.len() {
+        let next = spans.get(i + 1).map(|next| next.start);
+        spans[i].take_joined(text, next.unwrap_or(text.len()));
+        if next != Some(spans[i].end) {
+            break;
+        }
+    }
+}
+
+/// Whether a match that starts in the clear text from `at` up to `next`, near its end, runs into
+/// `next`, so the text joined after it is of the same value: `password= ghp_...:<rest>`.
+fn holds(text: &str, regex: &Regex, at: usize, next: &Span) -> bool {
+    let from = char_at(text, next.start.saturating_sub(MAX_KEY).max(at));
+    from < next.start
+        && regex
+            .find_at(&text[..next.end], from)
+            .is_some_and(|found| found.start() < next.start && found.end() > next.start)
+}
+
+/// Mask the value of a second key that `span` ends in: `token=...;password= <value>`. A match that
+/// starts in `span`, near its end, and goes on past it is that key's, unless the pattern also
+/// matches from there within `span`: then the value is there, and `span` ends where it does on
+/// purpose, as at a quote or the end of a private key. When the value holds the stretch after `span`, the first of `rest`, the
+/// text up to that and the text joined after it are masked.
+fn run_on(text: &str, regex: &Regex, span: &mut Span, rest: &mut [Span]) {
+    if span.kept {
+        return;
+    }
+    // Past the next stretch nothing is searched, so all the searches together read the text once.
+    let text_end = text.len();
+    let (next_start, next_end) = rest
+        .first()
+        .map_or((text_end, text_end), |next| (next.start, next.end));
+    let near = |span: &Span| char_at(text, span.end.saturating_sub(MAX_KEY).max(span.start));
+    let seen = &text[..next_end];
+    let mut from = near(span);
+    while span.end < next_start
+        && let Some(found) = regex.find_at(seen, from)
+        && found.start() < span.end
+    {
+        let value_is_past =
+            found.end() > span.end && match_end(&text[..span.end], regex, found.start()).is_none();
+        if !value_is_past {
+            from = found.start() + next_len(text, found.start());
+        } else if found.end() <= next_start {
+            span.end = found.end();
+            from = near(span);
+        } else {
+            if !text[span.end..next_start].trim().is_empty() {
+                span.end = next_start;
+            }
+            join_after(text, rest);
+            return;
+        }
+    }
+}
+
+/// `at`, or the start of the next character when `at` is inside one.
+fn char_at(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
+}
+
+/// The length of the character at `at`, or 1 at the end.
+fn next_len(text: &str, at: usize) -> usize {
+    text[at..].chars().next().map_or(1, char::len_utf8)
 }
 
 /// Both passes' stretches merged where they overlap. A merged stretch takes the kind of the one
@@ -625,7 +785,8 @@ mod tests {
         let mut absent = vec![false; patterns.len()];
         let rewritten = rewriting_pass(text, patterns, kinds, &mut absent);
         let mut clear = vec![true; text.len()];
-        for span in union(rewritten, original_pass(text, patterns, kinds, &absent)) {
+        let spans = union(rewritten, original_pass(text, patterns, kinds, &absent));
+        for span in between_pass(text, patterns, &absent, spans) {
             assert!(span.start < span.end, "{span:?}");
             if !span.kept {
                 clear[span.start..span.end].fill(false);
@@ -773,6 +934,58 @@ mod tests {
             let (masked, counts) = mask(text, &patterns, &kinds);
             assert_eq!(masked, "[REDACTED:p1]", "{text}");
             assert_eq!(counts.values().sum::<u64>(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_stretch_that_ends_in_a_second_key_takes_its_value() {
+        let (patterns, kinds) = pack();
+        for text in [
+            "token=abcdefgh1234;password= hunter2hunter2",
+            "token=abcdefgh1234;password = hunter2hunter2",
+            "secret: bob-\"password\": \"hunter2hunter2\"",
+            "api_key=AKIAQWERTYUIOPASDFGH-password = hunter2hunter2 password = hunter2hunter2",
+            "token=abcdefgh;secret= abcdefgh;password= hunter2hunter2",
+            "token=abcdefgh;api_key= AKIAQWERTYUIOPASDFGH:hunter2hunter2",
+            "password= AKIAQWERTYUIOPASDFGH,secret: AKIAQWERTYUIOPASDFGH:hunter2hunter2",
+            "password= AKIAQWERTYUIOPASDFGH,secret: AKIAQWERTYUIOPASDFGH:x:AKIAQWERTYUIOPASDFGH:hunter2hunter2",
+            "api_key=AKIAQWERTYUIOPASDFGH&password= prefix12:AKIAQWERTYUIOPASDFGH:hunter2hunter2",
+            "token=abcdefgh;secret= AKIAQWERTYUIOPASDFGH:x:AKIAQWERTYUIOPASDFGH:hunter2hunter2",
+        ] {
+            let (masked, _) = mask(text, &patterns, &kinds);
+            assert!(!masked.contains("hunter2"), "{text} was masked as {masked}");
+        }
+    }
+
+    #[test]
+    fn a_short_private_key_does_not_take_the_text_after_it() {
+        let (patterns, kinds) = pack();
+        for before in ["", "secret=12345678"] {
+            let text = format!(
+                "{before}-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\nnote=keep"
+            );
+            let (masked, _) = mask(&text, &patterns, &kinds);
+            assert!(masked.ends_with("]\nnote=keep"), "{masked}");
+            assert!(!masked.contains("PRIVATE KEY"), "{masked}");
+        }
+    }
+
+    #[test]
+    fn a_mask_is_not_the_start_or_end_of_a_line() {
+        for (line, text, want) in [
+            (
+                "(?m)^[a-z]+",
+                "one AAAtwo\nthree AAAfour",
+                "[REDACTED:line] [REDACTED:k]two\n[REDACTED:line] [REDACTED:k]four",
+            ),
+            (
+                "(?m)[a-z]+$",
+                "oneAAA two\nthreeAAA four",
+                "one[REDACTED:k] [REDACTED:line]\nthree[REDACTED:k] [REDACTED:line]",
+            ),
+        ] {
+            let (patterns, kinds) = custom(&[("k", "AAA"), ("line", line)]);
+            assert_eq!(mask(text, &patterns, &kinds).0, want, "{line}");
         }
     }
 

@@ -2510,8 +2510,9 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
    `redactions` list summed over them. `credential-assignment` takes a quote between the key and its `:` or
    `=`, as JSON writes it. A subject or tag that masking lengthens past its cap is `MEMORY_INVALID`.
 
-   **Where the masks fall** (`src/mask.rs`, amended by #5744 and #5833). Two passes run the pack in order, and
-   the masks are the union of what they find, so they cover every byte the first pass covers:
+   **Where the masks fall** (`src/mask.rs`, amended by #5744, #5833 and #5956). Two passes run the pack in order,
+   and the masks are the union of what they find, so they cover every byte the first pass covers. A search of
+   what they leave in clear then adds to them:
    - **The rewriting pass** is the plugin's masking before, step for step: each pattern runs over the text the
      earlier patterns rewrote, a match that holds a `[REDACTED:` mark is kept as it is, and any other match,
      one that cuts into a mark or matches nothing included, is replaced by a mark. Each mark, with the marks it cut into or
@@ -2533,10 +2534,17 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
        of `"'&,;`. So `"password":"<value>","token":"ghp_…"` in compact JSON loses the password's key and value
        in one mask and the token in another, and keeps the token's key and the other fields. A value shorter
        than the pattern's earliest match takes the text after it, such as the next field's key.
-     - After the last, up to whitespace or one of `"'&,;`, and nothing when that text starts with `@`. So
+     - After each, up to whitespace or one of `"'&,;`, and nothing when that text starts with `@`. So
        `api_key=AKIA…:<rest>` and `password=ghp_…:<rest>` lose their whole value (#5833), `Bearer AKIA….<rest>`
        loses the rest of its token, a tokened git remote keeps its host, and compact JSON and a query string
        keep their next field.
+   - **The text left in clear**: each pattern searches each piece between masks, up to the next mask, so a
+     credential in the field after a masked token is masked as it would be alone, with any text joined after it:
+     `token=ghp_…&password=<value>` loses both (#5956), and `token=ghp_…&state=overview` keeps its state. A
+     pattern that asks for the start or end of a line sees the text before the piece and the mask after it.
+     A key at most 64 bytes before a mask's edge counts too. A mask that ends in a second key, as in
+     `token=<value>;password= <value>`, runs on over that key's value, and a key in clear before a mask, as in
+     `password= ghp_…:<rest>`, also masks the text joined after that mask, up to the same stops.
 
    Overlapping stretches are one mask, of the kind of the one that starts first,
    then the longest, then the kind earlier in the pack. **A count is one mask written**, so matches of
@@ -2544,7 +2552,9 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
    against the text: the envelope's `redactions` is checked for shape only, and results, warnings and events
    report it as written.
 
-   Each pass searches the text once for each pattern and walks the stretches forward. In measurement, against
+   Each pass searches the text once for each pattern and walks the stretches forward. The search of the text
+   left in clear took masking to at most about 3.5 times as long (2026-12-25, 15 shapes at 64 KiB, 256 KiB and 1 MiB, debug
+   build), and the time grows with the text's length. Before it, in measurement against
    the earlier masking with its pack, masking took at most 7.3 ms for 64 KiB and 0.11 s for 1 MiB, and up to
    about 3 times as long on most shapes. It took longer on five, each under 1.2 ms for 64 KiB and growing
    with the text's length: a private key block holding access keys or tokens, 3 to 8 times; a key block
