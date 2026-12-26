@@ -38,6 +38,41 @@ async function read(store: AppStoreV1, document: string): Promise<NoteV1> {
 	return held && typeof held.text === 'string' ? held : { text: '' };
 }
 
+/** The last write of each document under way or waiting, until it is done. */
+const writing = new Map<string, Promise<unknown>>();
+
+/**
+ * Write what `next` makes of the note as held, one write of a document at a time: two at once would both read
+ * the note as it was, and the later would put back what the earlier had changed. Answers both notes. A call the kernel gave up on (`signal`) holds up no later one.
+ */
+function write(
+	store: AppStoreV1,
+	document: string,
+	signal: AbortSignal | undefined,
+	next: (previous: NoteV1) => NoteV1
+): Promise<{ previous: NoteV1; note: NoteV1 }> {
+	const before = writing.get(document) ?? Promise.resolve();
+	const done = before.then(async () => {
+		const previous = await read(store, document);
+		const note = next(previous);
+		await store.put(documentContentKey(document), note);
+		return { previous, note };
+	});
+	const dropped = new Promise<void>((resolve) => {
+		if (signal?.aborted) resolve();
+		else signal?.addEventListener('abort', () => resolve(), { once: true });
+	});
+	// The next write runs after a failed one too; the caller sees the failure.
+	const settled = before
+		.then(() => Promise.race([done, dropped]))
+		.catch(() => {})
+		.then(() => {
+			if (writing.get(document) === settled) writing.delete(document);
+		});
+	writing.set(document, settled);
+	return done;
+}
+
 /** Content an import may write: `{ text, embeds? }`, in its bounds. */
 function contentOf(value: unknown): NoteV1 | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
@@ -94,13 +129,11 @@ export const handlers = {
 	) {
 		const { store } = context;
 		if (!store) return failure(STORE_MISSING);
-		const previous = await read(store, input.document);
-		const note: NoteV1 = {
+		const { previous, note } = await write(store, input.document, context.signal, (held) => ({
 			text: input.text,
-			embeds: input.embeds ?? previous.embeds ?? [],
+			embeds: input.embeds ?? held.embeds ?? [],
 			...(context.now ? { savedAt: context.now() } : {}),
-		};
-		await store.put(documentContentKey(input.document), note);
+		}));
 		return success(shown(note), {
 			undoCommand: 'notes-content-set',
 			undoArgs: { document: input.document, text: previous.text, embeds: previous.embeds ?? [] },
@@ -137,9 +170,10 @@ export const handlers = {
 		}
 		// It writes over what the note held, as `document-import`'s `data.next` asks for a new one; called on
 		// any other note, it replaces that note's content, which its undo restores.
-		const previous = await read(store, input.document);
-		const note: NoteV1 = { ...content, ...(context.now ? { savedAt: context.now() } : {}) };
-		await store.put(documentContentKey(input.document), note);
+		const { previous, note } = await write(store, input.document, context.signal, () => ({
+			...content,
+			...(context.now ? { savedAt: context.now() } : {}),
+		}));
 		return success(shown(note), {
 			undoCommand: 'notes-content-set',
 			undoArgs: { document: input.document, text: previous.text, embeds: previous.embeds ?? [] },

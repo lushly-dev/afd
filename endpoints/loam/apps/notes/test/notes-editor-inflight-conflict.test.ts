@@ -70,6 +70,7 @@ async function savingNote() {
 				if (fails) return { success: false, error: { code: 'TIMEOUT', message: 'no answer' } };
 				const data = { text: stored, embeds };
 				if (hold) await new Promise<void>((resolve) => heldReads.push(resolve));
+				if (fails) return { success: false, error: { code: 'TIMEOUT', message: 'no answer' } };
 				return { success: true, data };
 			},
 		},
@@ -132,6 +133,11 @@ async function savingNote() {
 		release: async () => {
 			hold = false;
 			for (const resolve of heldReads.splice(0)) resolve();
+			await settled();
+		},
+		/** One held read answers, by its place among those still held. */
+		answerRead: async (index: number) => {
+			heldReads.splice(index, 1)[0]?.();
 			await settled();
 		},
 	};
@@ -248,6 +254,54 @@ describe('a save that meets a change', () => {
 		expect(note.area.value).toBe('Mine');
 		expect(note.editor.conflict).toBe(true);
 	});
+
+	// The held reads, in the order they began, and the order they answer in.
+	it.each([
+		['the text it replaced', ['Theirs'], [1, 0], 'Theirs'],
+		['the newest text it replaced', ['Theirs', 'Newest'], [2, 1, 0], 'Newest'],
+		['the text it replaced, not the one before', ['First', 'Theirs'], [2, 1, 0], 'Theirs'],
+		['nothing when the change was undone', ['Theirs', 'First'], [2, 1, 0], null],
+		['nothing when the undone text answers before its undo', ['Theirs', 'First'], [2, 0, 0], null],
+	] as const)('offers %s when reads answer out of order', async (_, writes, order, offered) => {
+		const note = await savingNote();
+		const save = await note.begin();
+		note.holdReads();
+		for (const text of writes) await note.write(text);
+		await save.land();
+		for (const index of order) await note.answerRead(index);
+		const answered = save.answer().then(
+			() => null,
+			(cause) => cause
+		);
+		await settled();
+		await note.release();
+		expect((await answered)?.code ?? null).toBe(offered === null ? null : 'CONFLICT');
+		expect(note.editor.conflict).toBe(offered !== null);
+		if (offered === null) return;
+		note.editor.useTheirs();
+		expect(note.area.value).toBe(offered);
+		expect(note.editor.dirty).toBe(true);
+	});
+
+	it.each([
+		['the later read', 0, 'could not be read'],
+		['the earlier read', 1, ''],
+	])(
+		'says the note could not be read by whether %s failed, whichever answers last',
+		async (_, failing, status) => {
+			const note = await savingNote();
+			note.holdReads();
+			await note.write('Second');
+			await note.write('Third');
+			// The later read answers first.
+			for (const [turn, index] of [1, 0].entries()) {
+				note.failReads(turn === failing);
+				await note.answerRead(index);
+			}
+			if (status) expect(note.editor.status).toContain(status);
+			else expect(note.editor.status).toBe('');
+		}
+	);
 
 	it('clears a conflict that was shown before it began', async () => {
 		const note = await savingNote();
