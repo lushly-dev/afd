@@ -6,7 +6,9 @@ name: Botcore factory
 # the proposal's jobs run through AFD's TypeScript scenario runner, so it also runs when the
 # runner, the jobs, the label rules or AFD's adapter change. The lane runs on macOS and Windows
 # hosts as well as Linux, and its state and locks are files that each platform treats in its
-# own way, so the suite (the multi-process lock tests included) runs on all three.
+# own way, so the suite (the multi-process lock tests included) runs on all three: daily, before a
+# release and for a change to the plugin that can matter there. With LIGHT_MERGE_TESTS_STEP_1 on, any
+# other pull request or merge group runs Linux alone (#5962; scripts/moved-tests.mjs).
 on:
   push:
     branches: [main]
@@ -24,7 +26,10 @@ on:
       - 'scripts/prove-added-js.mjs'
       - 'docs/features/active/software-factory/scenarios/**'
       - 'docs/features/active/factory-gateway/scenarios/**'
+      - 'docs/features/active/local-trunk/scenarios/**'
       - 'docs/features/complete/outside-trust/scenarios/**'
+      - 'scripts/moved-tests.mjs'
+      - 'scripts/policy/moved-tests.json'
       - 'scripts/issue-labels.mjs'
       - 'scripts/policy/trusted-authors.json'
       - 'scripts/pre-push.mjs'
@@ -54,7 +59,10 @@ on:
       - 'scripts/prove-added-js.mjs'
       - 'docs/features/active/software-factory/scenarios/**'
       - 'docs/features/active/factory-gateway/scenarios/**'
+      - 'docs/features/active/local-trunk/scenarios/**'
       - 'docs/features/complete/outside-trust/scenarios/**'
+      - 'scripts/moved-tests.mjs'
+      - 'scripts/policy/moved-tests.json'
       - 'scripts/issue-labels.mjs'
       - 'scripts/policy/trusted-authors.json'
       - 'scripts/pre-push.mjs'
@@ -70,13 +78,16 @@ on:
   # is the backstop: it re-saves main's caches after eviction and catches drift.
   schedule:
     - cron: '27 7 * * *'
+  # A release runs every version on its own commit through full-set.yml (#5962).
+  workflow_call:
 
 permissions:
   contents: read
 
 # A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
+# Called from a release, `github.workflow` is the release's name, so the file's own name keeps the groups apart.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: botcore-factory.yml-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -89,10 +100,32 @@ jobs:
     with:
       workflow: botcore-factory.yml
 
-  plugin:
-    name: Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)
+  versions:
+    name: Plugin versions
     needs: queue
     if: needs.queue.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.versions.outputs.matrix }}
+    env:
+      AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
+      AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: versions
+        env:
+          LIGHT: ${{ needs.queue.outputs.is_review == 'true' && vars.LIGHT_MERGE_TESTS_STEP_1 == 'on' && 'on' || 'off' }}
+        run: node scripts/moved-tests.mjs factory
+
+  plugin:
+    name: Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)
+    # No condition of its own: without the versions it cannot run, and that job then failed.
+    needs: versions
     runs-on: ${{ matrix.os }}
     # About twice what each takes: Ubuntu runs the suite in parallel, Windows takes up to 24
     # minutes (lushly-dev/afd#5365).
@@ -101,13 +134,8 @@ jobs:
       # Each platform reports its own result: a Linux failure must not hide a Windows one.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        python: ['3.11', '3.12']
-        include:
-          - os: macos-latest
-            python: '3.12'
-          - os: windows-latest
-            python: '3.12'
+        # All four are VERSIONS in scripts/moved-tests.mjs.
+        include: ${{ fromJSON(needs.versions.outputs.matrix) }}
     defaults:
       run:
         # Git Bash on Windows: PowerShell would let an early failing line in a step pass.

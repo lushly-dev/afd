@@ -104,6 +104,7 @@ export const testFiles = [
 	'scripts/check-pr-title.test.mjs',
 	'scripts/check-pr-author.test.mjs',
 	'scripts/push-tested.test.mjs',
+	'scripts/moved-tests.test.mjs',
 	'scripts/scheduled-failure-issue.test.mjs',
 	'scripts/dependency-upkeep.test.mjs',
 	'scripts/prune-codeql-trap-caches.test.mjs',

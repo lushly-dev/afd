@@ -9,12 +9,15 @@
  * when one of CACHE_INPUTS does. So the suites skip a push to main when both hold:
  *   - a successful `CI verdict` run exists for `merge_group` on this exact commit;
  *   - the push changes no cache input.
- * Anything else, including an error reading either, runs them.
+ * Anything else, including an error reading either, runs them. So does a release that calls a suite
+ * (full-set.yml, from release.yml's push to main): it asks for the suite on its own commit, and the
+ * queue may have left part of it to the daily run (#5962).
  *
  * `.github/workflows/queue.yml` runs it on push events and writes its `run=` line to
  * GITHUB_OUTPUT. Uses Node's built-in `fetch` and GITHUB_TOKEN (`actions: read`, `contents: read`).
  *
- *   node scripts/push-tested.mjs     reads GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, PUSH_BEFORE
+ *   node scripts/push-tested.mjs     reads GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, PUSH_BEFORE,
+ *                                    WORKFLOW_FILE and GITHUB_WORKFLOW_REF
  */
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -51,6 +54,12 @@ const ZERO_SHA = /^0+$/;
 /** The cache inputs among `files`. */
 export function cacheInputs(files) {
 	return files.filter((file) => CACHE_INPUTS.some((pattern) => pattern.test(file)));
+}
+
+/** The workflow file that called this one's suites, or null when a push started them itself. */
+export function caller({ workflow, workflowRef }) {
+	const [, started] = /\/\.github\/workflows\/([^/@]+)@/.exec(workflowRef ?? '') ?? [];
+	return workflow && started && started !== workflow ? started : null;
 }
 
 /** Why the suites run without reading anything, or null when the verdict and diff decide it. */
@@ -145,7 +154,8 @@ export async function main(env = process.env, fetchImpl = fetch) {
 		fetchImpl,
 	};
 	let decision;
-	const unread = runsUnread({ ref, before });
+	const by = caller({ workflow: env.WORKFLOW_FILE, workflowRef: env.GITHUB_WORKFLOW_REF });
+	const unread = by ? `${by} calls these suites` : runsUnread({ ref, before });
 	if (unread) decision = { run: true, reason: unread };
 	else {
 		const tested = await readTested(read);
