@@ -2,9 +2,9 @@
   "path": "botcore-connectors/tests/test_github.py",
   "upstream_sha256": "76f71c7f167ceda9aa6daaf3b24a3846af155c03f22ec5d74ff546ff9faca3ef",
   "staged_sha256": "76f71c7f167ceda9aa6daaf3b24a3846af155c03f22ec5d74ff546ff9faca3ef",
-  "current_import_sha256": "d07b38a8d6722e0515c3ab4bf8cb1e4df2b6699b3275e749e41cfe1986834799",
+  "current_import_sha256": "cb55ba527b8318c34b8a1c44fdef830493f1b96ff3099fedf38f74672f731c08",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Record backoff waits instead of sleeping in GitHub rate-limit tests and assert wait lengths (lushly-dev/afd#6006)"
 }
