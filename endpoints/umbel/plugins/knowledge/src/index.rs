@@ -28,11 +28,13 @@ use umbel_okf::Structure;
 use umbel_okf::frontmatter::split;
 use umbel_okf::structure;
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
-use umbel_store::{AccessSet, ChangeKind, Document, GraphBatch, IndexChunk, StoreError};
+use umbel_store::{
+    AccessSet, ChangeKind, Document, GraphBatch, IndexChunk, MAX_DOC_EXISTS_LOOKUP, StoreError,
+};
 
 use crate::chunk::{self, Chunked};
 use crate::code::{self, Budget, Mode};
-use crate::doc::{label, readable};
+use crate::doc::label;
 use crate::fail;
 use crate::graph;
 use crate::settings::Ranking;
@@ -237,12 +239,13 @@ fn build(
     let mentions = found.iter().any(|c| c.kind == "code");
     let mut totals = Totals::default();
     let mut batch = GraphBatch::default();
-    let mut present: BTreeMap<String, bool> = BTreeMap::new();
+    let mut loaded: BTreeMap<String, bool> = BTreeMap::new();
     for (id, last) in &touched {
         let index_needs = rebuild || *last > index_applied;
         let graph_needs = rebuild || *last > graph_applied;
         match cx.derive_document(space, id)? {
             Some(document) => {
+                loaded.insert(id.clone(), true);
                 let analysed = analyse(&document);
                 let part = totals.per_doc.entry(id.clone()).or_default();
                 part.supplied = Supplied::Document(document.access.clone());
@@ -299,27 +302,11 @@ fn build(
                     part.edges = built.graph.edges.len();
                     part.unresolved = built.unresolved;
                     part.targets.clone_from(&built.targets);
-                    for target in &built.targets {
-                        if present.len() >= TARGET_LOOKUPS && !present.contains_key(target) {
-                            totals.broken_partial = true;
-                            continue;
-                        }
-                        let here = match present.get(target) {
-                            Some(here) => *here,
-                            None => {
-                                let here = cx.derive_document(space, target)?.is_some();
-                                present.insert(target.clone(), here);
-                                here
-                            }
-                        };
-                        if !here {
-                            totals.broken_links += 1;
-                        }
-                    }
                     batch.entries.push((id.clone(), Some(built.graph)));
                 }
             }
             None => {
+                loaded.insert(id.clone(), false);
                 let part = totals.per_doc.entry(id.clone()).or_default();
                 part.supplied = Supplied::Removed;
                 if index_needs {
@@ -330,6 +317,45 @@ fn build(
                     totals.graphed += 1;
                     part.graphed = true;
                     batch.entries.push((id.clone(), None));
+                }
+            }
+        }
+    }
+
+    // Check link targets for unsealed callers: preserve the exact `TARGET_LOOKUPS` cap across
+    // all distinct targets in iteration order, reuse documents already loaded in this run, and
+    // batch-check the remaining admitted targets without loading document bodies. Sealed callers
+    // compute their own reader-filtered totals in `readable_totals` below.
+    if !cx.call().sealed_positions {
+        let (admitted, partial) = select_capped_targets(
+            totals
+                .per_doc
+                .values()
+                .filter(|part| part.graphed)
+                .flat_map(|part| part.targets.iter().map(String::as_str)),
+            TARGET_LOOKUPS,
+        );
+        totals.broken_partial = partial;
+        let external_targets: BTreeSet<String> = admitted
+            .iter()
+            .filter(|target| !loaded.contains_key(*target))
+            .cloned()
+            .collect();
+        let external_present = derive_documents_exist_all(cx, space, &external_targets)?;
+        for part in totals.per_doc.values() {
+            if !part.graphed {
+                continue;
+            }
+            for target in &part.targets {
+                if !admitted.contains(target) {
+                    continue;
+                }
+                let here = loaded
+                    .get(target)
+                    .copied()
+                    .unwrap_or_else(|| external_present.contains(target));
+                if !here {
+                    totals.broken_links += 1;
                 }
             }
         }
@@ -365,13 +391,7 @@ fn build(
     let view = readable_view(cx, space, from, to, &totals)?;
     // A caller whose positions are sealed sees only what it can read (phase 5 section 9.3).
     let shown = if sealed {
-        Some(readable_totals(
-            cx,
-            space,
-            &view.visible,
-            &totals,
-            applied_before,
-        )?)
+        Some(readable_totals(cx, space, &view, &totals, applied_before)?)
     } else {
         None
     };
@@ -705,6 +725,73 @@ fn readable_view(
     Ok(ReadableView { visible, tokens })
 }
 
+/// Distinct link targets admitted under `cap` in iteration order, plus whether any further
+/// distinct target was skipped past `cap`.
+///
+/// Every distinct target counts against `cap` regardless of whether it was loaded in this run,
+/// preserving exact cap semantics for unsealed runs and preventing a sealed caller from learning
+/// whether a hidden document was touched in the run.
+fn select_capped_targets<'a>(
+    targets: impl IntoIterator<Item = &'a str>,
+    cap: usize,
+) -> (BTreeSet<String>, bool) {
+    let mut admitted = BTreeSet::new();
+    let mut partial = false;
+    for target in targets {
+        if admitted.contains(target) {
+            continue;
+        }
+        if admitted.len() >= cap {
+            partial = true;
+            continue;
+        }
+        admitted.insert(target.to_owned());
+    }
+    (admitted, partial)
+}
+
+/// Whether `target`'s readability is already known solely from the caller's own visible changes in
+/// this run (never consulting hidden entries in `totals.per_doc`).
+fn in_run_readable(view: &ReadableView, target: &str) -> Option<bool> {
+    match view.visible.get(target) {
+        Some(Some(Visible::Indexed { .. })) => Some(true),
+        Some(Some(Visible::Removed { .. })) => Some(false),
+        _ => None,
+    }
+}
+
+fn derive_documents_exist_all(
+    cx: &Cx,
+    space: &str,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, HostError> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let list: Vec<String> = ids.iter().cloned().collect();
+    let mut present = BTreeSet::new();
+    for chunk in list.chunks(MAX_DOC_EXISTS_LOOKUP) {
+        present.extend(cx.derive_documents_exist(space, chunk)?);
+    }
+    Ok(present)
+}
+
+fn doc_exists_all(
+    cx: &Cx,
+    space: &str,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, HostError> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let list: Vec<String> = ids.iter().cloned().collect();
+    let mut present = BTreeSet::new();
+    for chunk in list.chunks(MAX_DOC_EXISTS_LOOKUP) {
+        present.extend(cx.doc_exists(space, chunk)?);
+    }
+    Ok(present)
+}
+
 /// The run's totals over the documents the caller can read (phase 5 section 9.3): a document
 /// contribution is included only when the version that supplied it admits the caller, each store's
 /// counts are gated on the caller's latest readable change revision in `(from, to]`, a readable
@@ -713,9 +800,20 @@ fn readable_view(
 fn readable_totals(
     cx: &Cx,
     space: &str,
-    visible: &BTreeMap<String, Option<Visible>>,
+    view: &ReadableView,
     totals: &Totals,
     applied: AppliedBefore,
+) -> Result<Shown, HostError> {
+    readable_totals_with_cap(cx, space, view, totals, applied, TARGET_LOOKUPS)
+}
+
+fn readable_totals_with_cap(
+    cx: &Cx,
+    space: &str,
+    view: &ReadableView,
+    totals: &Totals,
+    applied: AppliedBefore,
+    target_cap: usize,
 ) -> Result<Shown, HostError> {
     let mut shown = Shown {
         indexed: 0,
@@ -731,8 +829,8 @@ fn readable_totals(
         code_symbols: 0,
         degraded: 0,
     };
-    let mut known: BTreeMap<String, bool> = BTreeMap::new();
-    for (id, vis) in visible {
+    let mut graphed_parts: Vec<&Contribution> = Vec::new();
+    for (id, vis) in &view.visible {
         let Some(vis) = vis else {
             continue;
         };
@@ -757,29 +855,38 @@ fn readable_totals(
                     shown.nodes += part.nodes;
                     shown.edges += part.edges;
                     shown.broken_links += part.unresolved;
-                    for target in &part.targets {
-                        if known.len() >= TARGET_LOOKUPS && !known.contains_key(target) {
-                            shown.broken_partial = true;
-                            continue;
-                        }
-                        let here = match known.get(target) {
-                            Some(here) => *here,
-                            None => {
-                                let here = readable(cx, space, target)?;
-                                known.insert(target.clone(), here);
-                                here
-                            }
-                        };
-                        if !here {
-                            shown.broken_links += 1;
-                        }
-                    }
+                    graphed_parts.push(part);
                 }
                 if report_index || report_graph {
                     shown.code_files += usize::from(part.code_file);
                     shown.code_symbols += part.code_symbols;
                     shown.degraded += usize::from(part.degraded);
                 }
+            }
+        }
+    }
+    let (admitted, partial) = select_capped_targets(
+        graphed_parts
+            .iter()
+            .flat_map(|part| part.targets.iter().map(String::as_str)),
+        target_cap,
+    );
+    shown.broken_partial = partial;
+    let external_targets: BTreeSet<String> = admitted
+        .iter()
+        .filter(|target| in_run_readable(view, target).is_none())
+        .cloned()
+        .collect();
+    let external_present = doc_exists_all(cx, space, &external_targets)?;
+    for part in graphed_parts {
+        for target in &part.targets {
+            if !admitted.contains(target) {
+                continue;
+            }
+            let here =
+                in_run_readable(view, target).unwrap_or_else(|| external_present.contains(target));
+            if !here {
+                shown.broken_links += 1;
             }
         }
     }
@@ -996,5 +1103,152 @@ mod tests {
         );
         assert_eq!(more, 0);
         assert!(!truncated);
+    }
+
+    #[test]
+    fn select_capped_targets_counts_loaded_and_hidden_targets_identically() {
+        let (admitted, partial) = select_capped_targets(
+            [
+                "handbook/loaded",
+                "handbook/hidden",
+                "handbook/loaded",
+                "handbook/extra",
+            ],
+            2,
+        );
+        assert!(partial);
+        assert_eq!(
+            admitted,
+            BTreeSet::from(["handbook/loaded".to_owned(), "handbook/hidden".to_owned()])
+        );
+
+        let (all_admitted, not_partial) =
+            select_capped_targets(["handbook/loaded", "handbook/hidden", "handbook/loaded"], 2);
+        assert!(!not_partial);
+        assert_eq!(
+            all_admitted,
+            BTreeSet::from(["handbook/loaded".to_owned(), "handbook/hidden".to_owned()])
+        );
+    }
+
+    #[test]
+    fn readable_totals_does_not_leak_hidden_touched_docs_through_cap() {
+        use std::sync::{Arc, Mutex};
+        use umbel_sdk::{
+            CallContext, ClockServices, ConfigServices, ContentServices, ContentWriteServices,
+            DeriveServices, DocumentServices, DocumentWriteServices, EventServices, GraphServices,
+            GraphWriteServices, IndexServices, IndexWriteServices, LogServices,
+            MaintenanceServices, MemoryServices, MemoryWriteServices, PackServices, RandomServices,
+            ReaderServices, RecordServices, RecordWriteServices,
+        };
+
+        #[derive(Clone, Default)]
+        struct StubHost {
+            exists_batches: Arc<Mutex<Vec<Vec<String>>>>,
+        }
+        impl ConfigServices for StubHost {}
+        impl LogServices for StubHost {}
+        impl PackServices for StubHost {}
+        impl EventServices for StubHost {}
+        impl ClockServices for StubHost {}
+        impl RandomServices for StubHost {}
+        impl ContentServices for StubHost {}
+        impl ContentWriteServices for StubHost {}
+        impl DocumentWriteServices for StubHost {}
+        impl RecordServices for StubHost {}
+        impl RecordWriteServices for StubHost {}
+        impl IndexServices for StubHost {}
+        impl IndexWriteServices for StubHost {}
+        impl GraphServices for StubHost {}
+        impl GraphWriteServices for StubHost {}
+        impl DeriveServices for StubHost {}
+        impl MaintenanceServices for StubHost {}
+        impl ReaderServices for StubHost {}
+        impl MemoryServices for StubHost {}
+        impl MemoryWriteServices for StubHost {}
+        impl DocumentServices for StubHost {
+            fn doc_exists(
+                &self,
+                _space: &str,
+                ids: &[String],
+            ) -> Result<BTreeSet<String>, HostError> {
+                self.exists_batches.lock().expect("lock").push(ids.to_vec());
+                Ok(BTreeSet::new())
+            }
+        }
+
+        let make_run = |hidden_touched: bool| -> (Shown, Vec<Vec<String>>) {
+            let mut totals = Totals::default();
+            totals.per_doc.insert(
+                "handbook/hub".to_owned(),
+                Contribution {
+                    supplied: Supplied::Document(access(&["space"])),
+                    graphed: true,
+                    targets: vec![
+                        "handbook/secret".to_owned(),
+                        "handbook/d1".to_owned(),
+                        "handbook/d2".to_owned(),
+                    ],
+                    ..Contribution::default()
+                },
+            );
+            if hidden_touched {
+                totals.per_doc.insert(
+                    "handbook/secret".to_owned(),
+                    Contribution {
+                        supplied: Supplied::Document(access(&["group:platform"])),
+                        graphed: true,
+                        ..Contribution::default()
+                    },
+                );
+            }
+            let mut visible = BTreeMap::new();
+            visible.insert("handbook/hub".to_owned(), Some(Visible::Indexed { rev: 1 }));
+            let view = ReadableView {
+                visible,
+                tokens: tokens(&["space"]),
+            };
+            let host = StubHost::default();
+            let batches = Arc::clone(&host.exists_batches);
+            let cx = Cx::new(
+                CallContext {
+                    space: Some("main".to_owned()),
+                    spaces: vec!["main".to_owned()],
+                    sealed_positions: true,
+                    ..CallContext::default()
+                },
+                host,
+            );
+            let shown = readable_totals_with_cap(
+                &cx,
+                "main",
+                &view,
+                &totals,
+                AppliedBefore {
+                    rebuild: false,
+                    index: 0,
+                    graph: 0,
+                },
+                2,
+            )
+            .expect("readable_totals_with_cap");
+            let recorded = batches.lock().expect("lock").clone();
+            (shown, recorded)
+        };
+
+        let (without_hidden, batches_without) = make_run(false);
+        let (with_hidden, batches_with) = make_run(true);
+
+        // Whether `handbook/secret` was touched in this run or not, a sealed caller must observe
+        // identical brokenLinks, brokenLinksComplete, and doc_exists queries.
+        assert_eq!(without_hidden.broken_links, 2);
+        assert_eq!(with_hidden.broken_links, 2);
+        assert!(without_hidden.broken_partial);
+        assert!(with_hidden.broken_partial);
+        assert_eq!(batches_without, batches_with);
+        assert_eq!(
+            batches_with,
+            vec![vec!["handbook/d1".to_owned(), "handbook/secret".to_owned()]]
+        );
     }
 }

@@ -6,6 +6,8 @@
 //! [`CallContext::spaces`](crate::CallContext::spaces). [`Cx::in_space`] binds one space after
 //! the same check, so a multi-space handler writes `cx.in_space("beta")?.index_search(&query)`.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use umbel_store::lane::{FindPage, LaneRecord, MatchPage, RecordFind, RecordMatch, Standing};
@@ -137,6 +139,18 @@ macro_rules! reads {
             pub fn doc_get(&self, space: &str, id: &str) -> Result<Option<Document>, HostError> {
                 self.guard(space)?;
                 self.services()?.doc_get(space, id)
+            }
+            /// Grant `documents`: which of `ids` exist and are readable, without loading bodies.
+            ///
+            /// # Errors
+            /// See [`DocumentServices::doc_exists`](crate::DocumentServices::doc_exists).
+            pub fn doc_exists(
+                &self,
+                space: &str,
+                ids: &[String],
+            ) -> Result<BTreeSet<String>, HostError> {
+                self.guard(space)?;
+                self.services()?.doc_exists(space, ids)
             }
             /// Grant `documents`: readable documents, ordered by id.
             ///
@@ -539,6 +553,19 @@ impl Cx {
         self.host()?.derive_document(space, id)
     }
 
+    /// A derivation existence check for `ids`, without loading document bodies.
+    ///
+    /// # Errors
+    /// See [`DeriveServices::derive_documents_exist`](crate::DeriveServices::derive_documents_exist).
+    pub fn derive_documents_exist(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeSet<String>, HostError> {
+        self.check_space(space)?;
+        self.host()?.derive_documents_exist(space, ids)
+    }
+
     /// A derivation read of the space's true head revision (counts changes the caller cannot
     /// read; for the commands that build derived data).
     ///
@@ -639,6 +666,14 @@ impl SpaceCx<'_> {
     /// See [`Cx::doc_get`].
     pub fn doc_get(&self, id: &str) -> Result<Option<Document>, HostError> {
         self.cx.doc_get(&self.space, id)
+    }
+
+    /// Grant `documents`: which of `ids` exist and are readable, without loading bodies.
+    ///
+    /// # Errors
+    /// See [`Cx::doc_exists`].
+    pub fn doc_exists(&self, ids: &[String]) -> Result<BTreeSet<String>, HostError> {
+        self.cx.doc_exists(&self.space, ids)
     }
 
     /// Grant `documents`: readable documents.

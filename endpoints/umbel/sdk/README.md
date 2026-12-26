@@ -29,7 +29,7 @@ traits.
 | `RandomServices` | `random` | `random` |
 | `ContentServices` | `content` | `content_list`, `content_collections`, `content_read` |
 | `ContentWriteServices` | `content_write` | `content_replace` |
-| `DocumentServices` | `documents` | `doc_get`, `doc_list`, `doc_changes`, `doc_position`, `doc_position_of`, `reader_tokens`, `readable_collections`, `doc_own` |
+| `DocumentServices` | `documents` | `doc_get`, `doc_exists`, `doc_list`, `doc_changes`, `doc_position`, `doc_position_of`, `reader_tokens`, `readable_collections`, `doc_own` |
 | `DocumentWriteServices` | `documents_write` | `doc_put`, `doc_delete` |
 | `RecordServices` | `records` | `record_get`, `record_list`, `record_read`, `record_find`, `record_match` |
 | `RecordWriteServices` | `records_write`; a mark on a document needs `documents` too | `record_put`, `record_put_cited`, `record_decide`, `doc_own_mark`, `doc_own_unmark`, `record_forget_history` |
@@ -37,7 +37,7 @@ traits.
 | `IndexWriteServices` | `index_write` | `index_writer` |
 | `GraphServices` | `graph` | `graph_neighbors`, `graph_nodes`, `graph_edges`, `graph_subgraph`, `graph_applied` |
 | `GraphWriteServices` | `graph_write` | `graph_apply` |
-| `DeriveServices` | `index_write` or `graph_write`, in a command with the `store-write` effect | `derive_changes`, `derive_document`, `derive_head` |
+| `DeriveServices` | `index_write` or `graph_write`, in a command with the `store-write` effect | `derive_changes`, `derive_document`, `derive_documents_exist`, `derive_head` |
 | `MaintenanceServices` | `documents_write`, `records_write`, `index_write` or `graph_write`, allowed for the space, in a call that may write | `checkpoint`, `truncate_wal` |
 | `ReaderServices` | no grant of its own: a command exposed to the CLI alone, for a human caller; each read through the reader needs that read's grant | `as_reader` |
 | `MemoryServices` | `memory` | `memory_get`, `memory_history`, `memory_list`, `memory_recall`, `memory_left_out`, `memory_changes`, `memory_counts`, `memory_usage`, `memory_head`, `memory_key_file` |

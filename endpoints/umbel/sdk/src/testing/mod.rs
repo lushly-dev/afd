@@ -1251,6 +1251,30 @@ impl DeriveServices for TestServices {
         Ok(state.space(space)?.documents.get(id).cloned())
     }
 
+    fn derive_documents_exist(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeSet<String>, HostError> {
+        self.check_space_access(space)?;
+        let state = lock_state(&self.state);
+        state.check_any_grant(&["index_write", "graph_write"], "index_write")?;
+        if ids.len() > umbel_store::MAX_DOC_EXISTS_LOOKUP {
+            return Err(HostError::Invalid(format!(
+                "documents_exist takes at most {} ids",
+                umbel_store::MAX_DOC_EXISTS_LOOKUP
+            )));
+        }
+        let space_state = state.space(space)?;
+        let mut found = BTreeSet::new();
+        for id in ids {
+            if space_state.documents.contains_key(id) {
+                found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
+
     fn derive_head(&self, space: &str) -> Result<Rev, HostError> {
         self.check_space_access(space)?;
         let state = lock_state(&self.state);

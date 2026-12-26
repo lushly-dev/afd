@@ -43,6 +43,10 @@
 			"reason": "None says memory shares the store's id, as it does where memory lives in the space's own store (PostgreSQL); a backend with a memory database of its own overrides it (the embedded backend's memory.sqlite3)"
 		},
 		{
+			"method": "DocumentStore::documents_exist",
+			"reason": "Calls get_document for each distinct id, which every backend writes; a backend overrides it to answer in one query without loading document bodies while keeping stored-id verification, and both in-tree backends do (#5996)"
+		},
+		{
 			"method": "DocumentStore::last_readable_document",
 			"reason": "Pages through changes, which every backend writes; a backend answers it in one query instead, and both in-tree backends do"
 		},

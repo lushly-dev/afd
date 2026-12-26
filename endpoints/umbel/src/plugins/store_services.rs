@@ -6,6 +6,7 @@
 //! Compiled plugins are trusted code (owner decision 1 of 2026-11-01): these gates are API
 //! discipline and a declaration to the deployer, not a sandbox.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -336,6 +337,14 @@ impl CallServices {
             doc.write.envelope.session = None;
         }
         Ok(found)
+    }
+
+    pub(super) fn svc_doc_exists(&self, space: &str, ids: &[String]) -> Result<BTreeSet<String>> {
+        let (stores, filter) = self.reading("documents", space)?;
+        stores
+            .documents
+            .documents_exist(ids, &filter)
+            .map_err(host_error)
     }
 
     /// The space's collections whose default access set the caller's reader filter admits, as
@@ -868,6 +877,18 @@ impl CallServices {
         stores
             .documents
             .get_document(id, &ReaderFilter::derivation())
+            .map_err(host_error)
+    }
+
+    pub(super) fn svc_derive_documents_exist(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeSet<String>> {
+        let stores = self.deriving(space)?;
+        stores
+            .documents
+            .documents_exist(ids, &ReaderFilter::derivation())
             .map_err(host_error)
     }
 

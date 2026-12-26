@@ -84,6 +84,18 @@ fn documents(env: &Env<'_>) -> CaseResult {
                 &format!("{name}: get_document({})", doc.id),
             )?;
         }
+        let mut all_ids: Vec<String> = s.fixture.documents.iter().map(|d| d.id.clone()).collect();
+        all_ids.push("handbook/definitely-absent".to_owned());
+        let batch = s
+            .stores
+            .documents
+            .documents_exist(&all_ids, &reader)
+            .ctx("documents_exist")?;
+        ensure_eq(
+            batch,
+            oracle.docs.clone(),
+            &format!("{name}: documents_exist"),
+        )?;
         let mut by_collection = ListQuery::all(50);
         by_collection.collection = Some("runbooks".to_owned());
         let expected: Vec<String> = oracle

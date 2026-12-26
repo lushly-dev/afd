@@ -887,6 +887,10 @@ impl DocumentServices for CallServices {
         self.timed("doc_get", || self.svc_doc_get(space, id))
     }
 
+    fn doc_exists(&self, space: &str, ids: &[String]) -> Result<BTreeSet<String>, ServiceError> {
+        self.timed("doc_exists", || self.svc_doc_exists(space, ids))
+    }
+
     fn doc_list(&self, space: &str, query: &ListQuery) -> Result<Page<DocMeta>, ServiceError> {
         self.timed("doc_list", || self.svc_doc_list(space, query))
     }
@@ -1170,6 +1174,14 @@ impl DeriveServices for CallServices {
 
     fn derive_document(&self, space: &str, id: &str) -> Result<Option<Document>, ServiceError> {
         self.svc_derive_document(space, id)
+    }
+
+    fn derive_documents_exist(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeSet<String>, ServiceError> {
+        self.svc_derive_documents_exist(space, ids)
     }
 
     fn derive_head(&self, space: &str) -> Result<Rev, ServiceError> {
