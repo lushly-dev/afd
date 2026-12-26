@@ -624,6 +624,8 @@ interface IndexedDbIndexSpec {
 }
 
 const RESERVED_QUERY_KEYS = new Set(['limit', 'offset', 'sort', 'order']);
+/** The string forms, inside an array's, of the JSON values that are not IndexedDB keys. */
+const UNINDEXED_PARTS = new Set(['', 'true', 'false', '[object Object]']);
 const IDB_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
 
 function isSafeNonNegativeInt(value: unknown): value is number {
@@ -634,6 +636,9 @@ function isSafeNonNegativeInt(value: unknown): value is number {
  * Whether a filter value can be matched directly on an IndexedDB index without breaking `queryRows`
  * string-form parity. Ambiguous values (`'true'`, `'false'`, `'null'`, `'undefined'`, numbers and
  * canonical number strings) can match multiple JSON types and therefore stay on the fallback path.
+ * So does a value that could be the string form of an object, or of an array holding `null`, a
+ * boolean or an object: IndexedDB leaves a record with such a field out of the index, so
+ * {@link holdsArray} could not find it. Every other array is a valid key.
  */
 function isUnambiguousIdbFilterValue(value: unknown): value is string {
 	if (typeof value !== 'string') return false;
@@ -644,7 +649,7 @@ function isUnambiguousIdbFilterValue(value: unknown): value is string {
 		const num = Number(value);
 		if (Number.isFinite(num) && String(num) === value) return false;
 	}
-	return true;
+	return !value.split(',').some((part) => UNINDEXED_PARTS.has(part));
 }
 
 function normalizeIndexedDbIndexes(
@@ -739,6 +744,28 @@ function readCursorPage(
 }
 
 /**
+ * Whether a record that matches the values before one of `values` holds an array in that field of
+ * the index. An exact key would miss it, while `queryRows` compares its string form: `['red']` is
+ * `red`. Arrays sort after every other key.
+ */
+async function holdsArray(
+	index: IDBIndex,
+	table: string,
+	values: readonly string[],
+	keyRange: typeof IDBKeyRange
+): Promise<boolean> {
+	const prefix = [table];
+	for (const value of values) {
+		// The first key past every key that starts with `prefix`.
+		const end = [...prefix.slice(0, -1), `${prefix.at(-1)}\u0000`];
+		const arrays = keyRange.bound([...prefix, []], end, false, true);
+		if ((await settle(index.count(arrays), 'count indexed records')) > 0) return true;
+		prefix.push(value);
+	}
+	return false;
+}
+
+/**
  * Push filter, sort, limit and offset to IndexedDB indexes when a matching index covers the query.
  * Falls back to narrowing via the best matching prefix index, or `readTable` + `queryRows`.
  */
@@ -823,6 +850,18 @@ async function queryStore(
 				bestNarrow = { spec, prefixValues };
 			}
 		}
+	}
+
+	// The index read by exact key below, or, for a sort, the one that says how many records match.
+	const equality = sort === undefined ? (bestComplete ?? bestNarrow) : bestNarrow;
+	if (
+		equality &&
+		(!keyRange ||
+			(await holdsArray(store.index(equality.spec.name), table, equality.prefixValues, keyRange)))
+	) {
+		const rows = await readTable(store, table);
+		const { rows: data, total } = queryRows(rows, params);
+		return { data, total };
 	}
 
 	if (bestComplete) {
