@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,8 @@ from conftest import REPO_ROOT
 
 from botcore_factory.gateway import GatewayConfig
 from botcore_factory.gateway.cache import NUMBERED, WRITES, CachedGitHub
-from botcore_factory.gateway.github import FakeGitHub, GitHub
+from botcore_factory.gateway.claims import claim_body, release_body
+from botcore_factory.gateway.github import FakeGitHub, GitHub, GitHubUnavailable
 from botcore_factory.gateway.github_app import GitHubApp
 from botcore_factory.gateway.harness import apply_fixture
 from botcore_factory.gateway.service import Gateway
@@ -82,7 +84,12 @@ def test_claim_list_within_the_window_makes_no_second_scan(world):
     second = gateway.claim_list(REPO, None)
     assert first.data == second.data and first.data["claims"]
     assert github.calls == ["issues"]  # The second claim-list made no GitHub call at all.
-    clock.at += 0.2  # Past cache.graphqlSeconds (15) since the scan.
+    clock.at += 0.2  # Past cache.graphqlSeconds (15) since the scan, within fullScanSeconds.
+    third = gateway.claim_list(REPO, None)
+    assert third.data == first.data
+    assert github.calls == ["issues", "issues_since"]
+    assert scans(github) == ["issues"]  # No second full scan until cache.fullScanSeconds passes.
+    clock.at += 300.0  # Past cache.fullScanSeconds (300) since the full scan started.
     gateway.claim_list(REPO, None)
     assert scans(github) == ["issues", "issues"]
 
@@ -212,9 +219,9 @@ def test_a_write_during_a_scan_is_re_read_after_it():
 
 def test_the_write_list_names_every_write_the_ports_have():
     reads = {
-        "issue", "issues", "pull", "pull_rest", "pulls", "branch_pulls", "repo_labels", "comments",
-        "ref", "has_commit", "on_main", "check_runs", "commit_statuses", "variable", "issue_events",
-        "comment_feed", "pull_artifacts",
+        "issue", "issues", "issues_since", "pull", "pull_rest", "pulls", "branch_pulls",
+        "repo_labels", "comments", "ref", "has_commit", "on_main", "check_runs",
+        "commit_statuses", "variable", "issue_events", "comment_feed", "pull_artifacts",
         "actions_status", "rate_limit", "ages", "now", "issue_types", "workflow_runs", "file",
     }  # fmt: skip
     # Not GitHub writes: the App's credentials and its local mirror, and the fake's file read.
@@ -646,11 +653,404 @@ def test_the_setting_is_cache_graphql_seconds():
         {"bot": "b[bot]", "owner": "o", "ownerEmails": ["o@example.com"], "repositories": [REPO]}
     )
     assert config.cache.graphql_seconds == 15
+    assert config.cache.full_scan_seconds == 300
     fields = config.model_dump(by_alias=True)
-    off = config.model_validate({**fields, "cache": {"graphqlSeconds": 0}})
+    off = config.model_validate({**fields, "cache": {"graphqlSeconds": 0, "fullScanSeconds": 0}})
     assert off.cache.graphql_seconds == 0
+    assert off.cache.full_scan_seconds == 0
     with pytest.raises(ValueError):
         config.model_validate({**fields, "cache": {"graphqlSeconds": -1}})
+    with pytest.raises(ValueError):
+        config.model_validate({**fields, "cache": {"fullScanSeconds": -1}})
+
+
+# ── Incremental issue refresh (#6096) ───────────────────────────────────
+
+
+def _set_fake_now(github: Counting, stamp: str) -> None:
+    github.inner._data["now"] = stamp
+
+
+def test_outside_claim_release_new_close_and_reopen_show_on_partial_read(world):
+    """#6096: outside claim, release, new issue, close and reopen all show up via
+    ``issues_since`` without repeating a full repository scan."""
+    gateway, github, clock = world
+    raw = github.inner
+    lease = datetime(2030, 2, 4, 10, 0, 0, tzinfo=UTC)
+    assert gateway.claim_list(REPO, None).data["claims"] == []
+    assert github.calls == ["issues"]
+
+    # 1. Outside claim on open issue #101.
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:00:20Z")
+    raw.add_comment(REPO, 101, claim_body(HOLDER, lease, status="status:planned"))
+    raw.add_labels(REPO, 101, ["status:in-progress"])
+    claims = {row["number"]: row for row in gateway.claim_list(REPO, None).data["claims"]}
+    assert set(claims) == {101} and claims[101]["labelMatches"] is True
+
+    # 2. Outside release on #101.
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:00:40Z")
+    raw.add_comment(REPO, 101, release_body(HOLDER, "done", status="status:planned"))
+    raw.remove_label(REPO, 101, "status:in-progress")
+    assert gateway.claim_list(REPO, None).data["claims"] == []
+
+    # 3. Outside new issue created and claimed.
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:01:00Z")
+    created = raw.create_issue(REPO, "New outside issue", "body", ["status:in-progress"])
+    raw.add_comment(
+        REPO,
+        created,
+        claim_body({"branch": "fix/new", "machine": "other"}, lease, status="status:planned"),
+    )
+    claims = {row["number"] for row in gateway.claim_list(REPO, None).data["claims"]}
+    assert claims == {created}
+
+    # 4. Outside close of that claimed issue removes it from claim-list.
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:01:20Z")
+    raw.set_issue_state(REPO, created, "closed", "completed")
+    assert gateway.claim_list(REPO, None).data["claims"] == []
+
+    # 5. Outside reopen of closed issue #99 with a fresh claim shows up.
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:01:40Z")
+    raw.set_issue_state(REPO, 99, "open", None)
+    raw.add_comment(
+        REPO,
+        99,
+        claim_body({"branch": "fix/reopened", "machine": "other"}, lease, status="status:planned"),
+    )
+    raw.add_labels(REPO, 99, ["status:in-progress"])
+    claims = {row["number"] for row in gateway.claim_list(REPO, None).data["claims"]}
+    assert claims == {99}
+
+    # Only the initial cold read scanned the whole repository; every refresh was partial.
+    assert scans(github) == ["issues"]
+    assert github.calls.count("issues_since") == 5
+
+
+def test_outside_deleted_comment_shows_after_full_scan_interval(world):
+    """#6096: deleting a comment outside the gateway does not bump updatedAt on GitHub; it
+    shows up once the periodic full scan runs."""
+    gateway, github, clock = world
+    raw = github.inner
+    assert gateway.issue_claim(REPO, [103], HOLDER, None).success
+    # Warm the cache past the 30 s overlap window after the claim's updatedAt (10:00:00Z).
+    clock.at += 60
+    _set_fake_now(github, "2030-02-03T10:01:00Z")
+    github.calls.clear()
+    assert [row["number"] for row in gateway.claim_list(REPO, None).data["claims"]] == [103]
+    issue_103 = next(i for i in raw._data["issues"] if i["number"] == 103)
+    claim_comment_id = issue_103["comments"][-1]["id"]
+
+    # Delete the claim comment directly on GitHub (outside the gateway: updatedAt unchanged).
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:01:20Z")
+    raw.delete_comment(REPO, claim_comment_id)
+    # Within fullScanSeconds, the partial scan (since 10:00:30Z) does not see the deletion yet.
+    assert [row["number"] for row in gateway.claim_list(REPO, None).data["claims"]] == [103]
+    assert github.calls == ["issues", "issues_since"]
+
+    # A partial scan just before fullScanSeconds (at +295 s) must not keep the stale partial
+    # copy alive past fullScanSeconds (at +305 s, still within graphqlSeconds of +295 s).
+    clock.at += 275  # 295 s since the initial full scan.
+    _set_fake_now(github, "2030-02-03T10:05:55Z")
+    assert [row["number"] for row in gateway.claim_list(REPO, None).data["claims"]] == [103]
+    assert scans(github) == ["issues"]
+
+    clock.at += 10  # 305 s total since the full scan, only 10 s after the +295 s partial scan.
+    _set_fake_now(github, "2030-02-03T10:06:05Z")
+    assert gateway.claim_list(REPO, None).data["claims"] == []
+    assert scans(github) == ["issues", "issues"]
+
+
+def test_outside_pr_merge_closing_issue_shows_on_partial_read(world):
+    """#6096: an outside merge_pull that closes a claimed issue advances updatedAt on
+    FakeGitHub just like GitHub, so the next partial claim-list drops the closed issue."""
+    gateway, github, clock = world
+    raw = github.inner
+    assert gateway.issue_claim(REPO, [102], HOLDER, None).success
+    clock.at += 60
+    _set_fake_now(github, "2030-02-03T10:01:00Z")
+    github.calls.clear()
+    assert [row["number"] for row in gateway.claim_list(REPO, None).data["claims"]] == [102]
+
+    # PR 47 in the fixture closes issue 102; merge it outside the gateway.
+    pull_47 = raw.pull(REPO, 47)
+    assert pull_47 is not None and 102 in pull_47.get("closes", [])
+    clock.at += 20
+    _set_fake_now(github, "2030-02-03T10:01:20Z")
+    raw.merge_pull(REPO, 47, pull_47["head"], "merge")
+    assert gateway.claim_list(REPO, None).data["claims"] == []
+    assert github.calls == ["issues", "issues_since"]
+
+
+@pytest.mark.parametrize("write_kind", ["numbered", "dropping"])
+def test_gateway_write_during_partial_read_shows_on_next_read(write_kind):
+    """#6096: a gateway write (numbered or scan-dropping) that lands while a partial read is
+    in flight is never hidden by the partial read completing afterwards."""
+    clock = Clock()
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+
+    class Port:
+        def __init__(self) -> None:
+            self.labels: dict[int, list[str]] = {1: []}
+            self.on_partial = None
+
+        def issues(self, repo):
+            return [{"number": 1, "state": "open", "labels": list(self.labels[1])}]
+
+        def issues_since(self, repo, since):
+            if self.on_partial is not None:
+                callback = self.on_partial
+                self.on_partial = None
+                callback()
+            # Pre-write snapshot returned by the in-flight partial read.
+            return [{"number": 1, "state": "open", "labels": []}]
+
+        def issue(self, repo, number):
+            return {"number": number, "state": "open", "labels": list(self.labels[number])}
+
+        def add_labels(self, repo, number, labels):
+            self.labels[number] = list(labels)
+
+        def update_comment(self, repo, comment_id, body):
+            self.labels[1] = ["updated"]
+            return {"id": comment_id, "body": body}
+
+    inner = Port()
+    port = CachedGitHub(inner, 15, clock, wall_clock=lambda: wall[0])
+    assert port.cached_issues(REPO)[0]["labels"] == []
+    if write_kind == "numbered":
+        inner.on_partial = lambda: port.add_labels(REPO, 1, ["claimed"])
+        expected = ["claimed"]
+    else:
+        inner.on_partial = lambda: port.update_comment(REPO, 9001, "edited")
+        expected = ["updated"]
+
+    clock.at += 20
+    wall[0] += timedelta(seconds=20)
+    port.cached_issues(REPO)
+    assert port.cached_issues(REPO)[0]["labels"] == expected
+
+
+def test_partial_read_overlaps_window_for_small_clock_skew():
+    """#6096: the since timestamp overlaps the previous scan's start by overlap_seconds so a
+    small clock difference cannot miss an update."""
+    seen_since: list[str] = []
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+
+    class Port:
+        def issues(self, repo):
+            return [{"number": 1, "state": "open", "comments": []}]
+
+        def issues_since(self, repo, since):
+            seen_since.append(since)
+            if since <= "2030-02-03T09:59:45Z":
+                return [{"number": 2, "state": "open", "comments": []}]
+            return []
+
+    clock = Clock()
+    port = CachedGitHub(Port(), 15, clock, overlap_seconds=30, wall_clock=lambda: wall[0])
+    assert [r["number"] for r in port.cached_issues(REPO)] == [1]
+    clock.at += 20
+    wall[0] = datetime(2030, 2, 3, 10, 0, 20, tzinfo=UTC)
+    assert [r["number"] for r in port.cached_issues(REPO)] == [1, 2]
+    clock.at += 20
+    wall[0] = datetime(2030, 2, 3, 10, 0, 40, tzinfo=UTC)
+    assert [r["number"] for r in port.cached_issues(REPO)] == [1, 2]
+    assert seen_since == ["2030-02-03T09:59:30Z", "2030-02-03T09:59:50Z"]
+
+
+def test_failed_or_incomplete_partial_read_falls_back_to_full_scan():
+    """#6096: a failed or incomplete partial read falls back to a full scan and never serves
+    an expired copy as fresh."""
+    clock = Clock()
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+
+    class Port:
+        def __init__(self) -> None:
+            self.full = 0
+            self.partial = 0
+            self.mode = "raise"
+
+        def issues(self, repo):
+            self.full += 1
+            if self.mode == "both-fail":
+                raise GitHubUnavailable("GitHub down")
+            return [{"number": 1, "state": "open", "scan": self.full}]
+
+        def issues_since(self, repo, since):
+            self.partial += 1
+            if self.mode in {"raise", "both-fail"}:
+                raise GitHubUnavailable("partial failed")
+            if self.mode == "malformed":
+                return [None]  # type: ignore[list-item]
+            return []
+
+    inner = Port()
+    port = CachedGitHub(inner, 15, clock, wall_clock=lambda: wall[0])
+    assert port.cached_issues(REPO) == [{"number": 1, "state": "open", "scan": 1}]
+
+    # Raising partial read falls back to full scan.
+    clock.at += 20
+    wall[0] += timedelta(seconds=20)
+    assert port.cached_issues(REPO) == [{"number": 1, "state": "open", "scan": 2}]
+    assert inner.partial == 1 and inner.full == 2
+
+    # Incomplete/malformed partial read falls back to full scan.
+    inner.mode = "malformed"
+    clock.at += 20
+    wall[0] += timedelta(seconds=20)
+    assert port.cached_issues(REPO) == [{"number": 1, "state": "open", "scan": 3}]
+    assert inner.partial == 2 and inner.full == 3
+
+    # When both partial and fallback full scan fail, the failure propagates (no stale list).
+    inner.mode = "both-fail"
+    clock.at += 20
+    wall[0] += timedelta(seconds=20)
+    with pytest.raises(GitHubUnavailable, match="GitHub down"):
+        port.cached_issues(REPO)
+    assert inner.partial == 3 and inner.full == 4
+
+
+def test_callers_arriving_during_partial_read_share_one_read():
+    """#6096: concurrent callers arriving while a partial read runs share that one partial
+    read and never trigger extra partial or full scans."""
+    started, release = threading.Event(), threading.Event()
+    clock = Clock()
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+
+    class Port:
+        full = 0
+        partial = 0
+
+        def issues(self, repo):
+            Port.full += 1
+            return [{"number": 1, "state": "open", "rev": 1}]
+
+        def issues_since(self, repo, since):
+            Port.partial += 1
+            started.set()
+            release.wait(5)
+            clock.at += 18.0  # Outlasts graphql_seconds, like a slow refresh.
+            return [{"number": 1, "state": "open", "rev": 2}]
+
+    port = CachedGitHub(Port(), 15, clock, wall_clock=lambda: wall[0])
+    assert port.cached_issues(REPO) == [{"number": 1, "state": "open", "rev": 1}]
+    clock.at += 20
+    wall[0] += timedelta(seconds=20)
+
+    results: list = []
+    arrivals = threading.Semaphore(0)
+
+    def call() -> None:
+        arrivals.release()
+        results.append(port.cached_issues(REPO))
+
+    first = threading.Thread(target=call)
+    first.start()
+    assert started.wait(5)
+    queued = [threading.Thread(target=call) for _ in range(3)]
+    for thread in queued:
+        thread.start()
+    for _ in range(4):
+        assert arrivals.acquire(timeout=5)
+    time.sleep(0.2)
+    release.set()
+    for thread in [first, *queued]:
+        thread.join(5)
+    assert Port.full == 1 and Port.partial == 1
+    assert results == [[{"number": 1, "state": "open", "rev": 2}]] * 4
+
+
+def test_drop_write_zero_full_interval_and_plain_issues_keep_full_scans():
+    """#6096: writes that drop the scan, full_seconds=0, and plain issues() all do full scans."""
+    clock = Clock()
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+
+    class Port:
+        def __init__(self) -> None:
+            self.full = 0
+            self.partial = 0
+
+        def issues(self, repo):
+            self.full += 1
+            return [{"number": 1, "state": "open", "scan": self.full}]
+
+        def issues_since(self, repo, since):
+            self.partial += 1
+            return []
+
+        def update_ref(self, repo, ref, head, expected=None):
+            return None
+
+    inner = Port()
+    port = CachedGitHub(inner, 15, clock, full_seconds=300, wall_clock=lambda: wall[0])
+    port.cached_issues(REPO)
+    port.update_ref(REPO, "refs/heads/x", "abc")  # Drops the scan.
+    assert port.cached_issues(REPO) == [{"number": 1, "state": "open", "scan": 2}]
+    assert inner.full == 2 and inner.partial == 0
+
+    # Plain issues() always does a full scan and resets the full-scan timer.
+    clock.at += 250
+    wall[0] += timedelta(seconds=250)
+    assert port.issues(REPO) == [{"number": 1, "state": "open", "scan": 3}]
+    clock.at += 100  # 350 s since scan 2, but only 100 s since plain scan 3.
+    wall[0] += timedelta(seconds=100)
+    assert port.cached_issues(REPO) == [{"number": 1, "state": "open", "scan": 3}]
+    assert inner.full == 3 and inner.partial == 1
+
+    # full_seconds=0 disables partial scans completely.
+    inner_off = Port()
+    off = CachedGitHub(inner_off, 15, clock, full_seconds=0, wall_clock=lambda: wall[0])
+    off.cached_issues(REPO)
+    clock.at += 20
+    off.cached_issues(REPO)
+    assert inner_off.full == 2 and inner_off.partial == 0
+
+
+def test_unapplied_mark_omitted_by_partial_read_is_still_re_read():
+    """#6096: a gateway write marked before an expired partial read is still re-read via
+    ``issue()`` if ``issues_since`` did not include it, and not re-read twice if it did."""
+    clock = Clock()
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+
+    class Port:
+        def __init__(self) -> None:
+            self.reads: list[int] = []
+            self.partial_rows: list[dict] = []
+
+        def issues(self, repo):
+            return [
+                {"number": 1, "state": "open", "labels": []},
+                {"number": 2, "state": "open", "labels": []},
+            ]
+
+        def issues_since(self, repo, since):
+            return list(self.partial_rows)
+
+        def issue(self, repo, number):
+            self.reads.append(number)
+            return {"number": number, "state": "open", "labels": ["claimed"], "closedBy": []}
+
+        def add_labels(self, repo, number, labels):
+            return None
+
+    inner = Port()
+    port = CachedGitHub(inner, 15, clock, wall_clock=lambda: wall[0])
+    port.cached_issues(REPO)
+    port.add_labels(REPO, 1, ["claimed"])
+    port.add_labels(REPO, 2, ["claimed"])
+    # Partial read returns #2 (updated) but omits #1 (e.g., failed write or skew).
+    inner.partial_rows = [{"number": 2, "state": "open", "labels": ["claimed"]}]
+    clock.at += 20
+    wall[0] += timedelta(seconds=20)
+    rows = {row["number"]: row for row in port.cached_issues(REPO)}
+    assert rows[1]["labels"] == ["claimed"] and rows[2]["labels"] == ["claimed"]
+    assert inner.reads == [1]  # #2 came from issues_since; #1 fell back to issue(1).
 
 
 # ── What each read costs ────────────────────────────────────────────────

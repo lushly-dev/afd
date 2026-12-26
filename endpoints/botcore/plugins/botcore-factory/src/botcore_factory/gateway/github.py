@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -83,6 +84,11 @@ class GitHub(Protocol):
         ...
 
     def issues(self, repo: str) -> list[dict[str, Any]]: ...
+    def issues_since(self, repo: str, since: str) -> list[dict[str, Any]]:
+        """Every issue (open or closed) GitHub reports as updated at or after ``since``
+        (ISO 8601 UTC timestamp)."""
+        ...
+
     def pull(self, repo: str, number: int) -> dict[str, Any] | None: ...
     def pull_rest(self, repo: str, number: int) -> dict[str, Any] | None:
         """Conditional REST poll of one pull request (``ETag`` / ``If-None-Match``) for G3."""
@@ -403,6 +409,17 @@ class FakeGitHub:
         items: list[dict[str, Any]] = copy.deepcopy(self._check(repo).get("issues", []))
         return items
 
+    def issues_since(self, repo: str, since: str) -> list[dict[str, Any]]:
+        cutoff = _parse_iso(since)
+        if cutoff is None:
+            raise ValueError(f"invalid since timestamp: {since!r}")
+        found: list[dict[str, Any]] = []
+        for issue in self._check(repo).get("issues", []):
+            updated = _parse_iso(issue.get("updatedAt"))
+            if updated is not None and updated >= cutoff:
+                found.append(copy.deepcopy(issue))
+        return sorted(found, key=lambda item: item["number"])
+
     def pull(self, repo: str, number: int) -> dict[str, Any] | None:
         return copy.deepcopy(self._pull(self._check(repo), number))
 
@@ -541,12 +558,23 @@ class FakeGitHub:
             raise KeyError(f"unknown pull request #{number}")
         return pull
 
+    def _touch_issue(self, data: dict[str, Any], target: dict[str, Any]) -> None:
+        """Record ``updatedAt`` on an issue mutation, matching GitHub's ``filterBy.since``.
+
+        ``delete_comment`` deliberately does not call this: deleting a comment on GitHub does
+        not reliably advance the parent issue's ``updatedAt`` (#6096).
+        """
+        stamp = data.get("now")
+        if stamp and target in data.get("issues", []):
+            target["updatedAt"] = stamp
+
     def set_labels(self, repo: str, number: int, labels: list[str]) -> None:
         with self._write(repo) as data:
             target = self._issue(data, number) or self._pull(data, number)
             if target is None:
                 raise KeyError(f"unknown issue or pull request #{number}")
             target["labels"] = list(labels)
+            self._touch_issue(data, target)
 
     def add_labels(self, repo: str, number: int, labels: list[str]) -> None:
         with self._write(repo) as data:
@@ -555,6 +583,7 @@ class FakeGitHub:
                 raise KeyError(f"unknown issue or pull request #{number}")
             current = target.setdefault("labels", [])
             current.extend(label for label in labels if label not in current)
+            self._touch_issue(data, target)
 
     def remove_label(self, repo: str, number: int, label: str) -> None:
         with self._write(repo) as data:
@@ -562,6 +591,7 @@ class FakeGitHub:
             if target is None:
                 raise KeyError(f"unknown issue or pull request #{number}")
             target["labels"] = [lbl for lbl in target.get("labels", []) if lbl != label]
+            self._touch_issue(data, target)
 
     def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None:
         with self._write(repo) as data:
@@ -569,6 +599,7 @@ class FakeGitHub:
             if target is None:
                 raise KeyError(f"unknown issue or pull request #{number}")
             target["assignees"] = list(assignees)
+            self._touch_issue(data, target)
 
     def add_assignees(self, repo: str, number: int, assignees: list[str]) -> list[str]:
         with self._write(repo) as data:
@@ -582,6 +613,7 @@ class FakeGitHub:
                     current.append(login)
                     seen.add(login.lower())
             target["assignees"] = current
+            self._touch_issue(data, target)
             return list(current)
 
     def add_comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
@@ -598,6 +630,7 @@ class FakeGitHub:
             if target is None:
                 raise KeyError(f"unknown issue or pull request #{number}")
             target.setdefault("comments", []).append(comment)
+            self._touch_issue(data, target)
             return copy.deepcopy(comment)
 
     def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]:
@@ -607,6 +640,7 @@ class FakeGitHub:
                     for comment in target.get("comments", []):
                         if comment.get("id") == comment_id:
                             comment["body"] = body
+                            self._touch_issue(data, target)
                             return copy.deepcopy(comment)
             raise GitHubRefused(404, f"unknown comment {comment_id}")
 
@@ -626,19 +660,20 @@ class FakeGitHub:
         with self._write(repo) as data:
             self._type_offered(data, type)
             number = self._next_number(data)
-            data["issues"].append(
-                {
-                    "number": number,
-                    "state": "open",
-                    "title": title,
-                    "body": body,
-                    "labels": list(labels),
-                    "author": {"login": self.bot, "association": "NONE"},
-                    "comments": [],
-                    "type": type,
-                    "parent": None,
-                }
-            )
+            issue: dict[str, Any] = {
+                "number": number,
+                "state": "open",
+                "title": title,
+                "body": body,
+                "labels": list(labels),
+                "author": {"login": self.bot, "association": "NONE"},
+                "comments": [],
+                "type": type,
+                "parent": None,
+            }
+            if data.get("now"):
+                issue["updatedAt"] = data.get("now")
+            data["issues"].append(issue)
             return number
 
     def issue_types(self, repo: str) -> list[str]:
@@ -652,7 +687,9 @@ class FakeGitHub:
     def set_issue_type(self, repo: str, number: int, type: str | None) -> None:
         with self._write(repo) as data:
             self._type_offered(data, type)
-            self._require_issue(data, number)["type"] = type
+            issue = self._require_issue(data, number)
+            issue["type"] = type
+            self._touch_issue(data, issue)
 
     def set_issue_state(self, repo: str, number: int, state: str, reason: str | None) -> None:
         with self._write(repo) as data:
@@ -661,12 +698,13 @@ class FakeGitHub:
             issue["stateReason"] = reason if state == "closed" else "reopened"
             if state == "closed":
                 issue["lastClosedAt"] = data.get("now")
+            self._touch_issue(data, issue)
 
     def add_sub_issue(self, repo: str, parent: int, child: int) -> None:
         """As GitHub does: an issue cannot be its own parent or its ancestor's; 100 at most."""
         with self._write(repo) as data:
             issue = self._require_issue(data, child)
-            self._require_issue(data, parent)
+            parent_issue = self._require_issue(data, parent)
             above: int | None = parent
             while above is not None:
                 if above == child:
@@ -676,13 +714,19 @@ class FakeGitHub:
             if len(siblings) >= 100:
                 raise GitHubRefused(422, "Parent cannot have more than 100 sub-issues")
             issue["parent"] = parent
+            self._touch_issue(data, issue)
+            self._touch_issue(data, parent_issue)
 
     def remove_sub_issue(self, repo: str, parent: int, child: int) -> None:
         with self._write(repo) as data:
             issue = self._require_issue(data, child)
+            parent_issue = self._issue(data, parent)
             if issue.get("parent") != parent:
                 raise GitHubRefused(404, f"#{child} is not a sub-issue of #{parent}")
             issue["parent"] = None
+            self._touch_issue(data, issue)
+            if parent_issue is not None:
+                self._touch_issue(data, parent_issue)
 
     def update_ref(self, repo: str, ref: str, head: str, expected: str | None = None) -> None:
         with self._write(repo) as data:
@@ -764,6 +808,7 @@ class FakeGitHub:
                 issue = self._issue(data, issue_number)
                 if issue is not None:
                     issue["state"] = "closed"
+                    self._touch_issue(data, issue)
             merged_at = pull["mergedAt"]
             return str(merged_at) if merged_at is not None else ""
 
@@ -906,6 +951,16 @@ class FakeGitHub:
     def set_variable(self, repo: str, name: str, value: str) -> None:
         with self._write(repo) as data:
             data.setdefault("variables", {})[name] = value
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _closes(body: str) -> list[int]:

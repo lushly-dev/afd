@@ -13,8 +13,15 @@ one issue or pull request (a label, an assignee, a comment, a claim) marks that 
 next cached read re-reads only the marked numbers (``issue`` or ``pull``) into the scan: a burst
 of claims or label writes no longer sends every caller behind fresh full scans (#4844). Any other
 write drops its repository's scans. Callers that waited behind a scan take what it read even
-when the scan outlasted the window, so a slow scan is not repeated once per caller. A write made
-outside the gateway shows up when the entry expires.
+when the scan outlasted the window, so a slow scan is not repeated once per caller.
+
+When a cached issue scan expires within ``cache.fullScanSeconds`` (300 s by default), the next
+caller reads only the issues GitHub reports as updated since the previous scan started, with a
+30 s overlap so small clock differences cannot lose a change, and merges them into the copy
+(#6096). A full scan still runs when there is no copy, after a write that drops the scan, every
+``cache.fullScanSeconds`` (catching outside changes that do not advance ``updatedAt``, such as
+deleted comments or deleted/transferred issues), and as an automatic fallback whenever a partial
+read fails or returns incomplete data.
 """
 
 from __future__ import annotations
@@ -23,9 +30,17 @@ import copy
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from botcore_factory.gateway.claims import parse_time
 from botcore_factory.gateway.github import GitHub
+
+#: Default interval between full issue scans when incremental refresh is available (#6096).
+DEFAULT_FULL_SCAN_SECONDS = 300.0
+#: Default overlap subtracted from the last scan's start time when asking GitHub for updates.
+DEFAULT_OVERLAP_SECONDS = 30.0
 
 #: The port's methods that change GitHub; each drops its repository's cached scans unless
 #: ``NUMBERED`` says which numbers it changes.
@@ -101,12 +116,25 @@ _ISSUE_ONLY = (
 _ONE = {"issues": "issue", "pulls": "pull"}
 
 
+@dataclass(frozen=True)
+class _Scan:
+    generation: int
+    started: float
+    wall_started: datetime
+    marks: int
+
+
 class _Entry:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.value: list[dict[str, Any]] | None = None
-        #: When the scan that read ``value`` started: its data is at least that old.
+        #: When the scan (full or partial) that read ``value`` started: its data is at least
+        #: that old.
         self.at = 0.0
+        #: When the last full scan reflected in ``value`` started.
+        self.full_at = 0.0
+        #: UTC wall-clock time when the last scan (full or partial) in ``value`` started.
+        self.wall_at: datetime | None = None
         #: The mark sequence when that scan started: of two scans that started at the same
         #: clock reading, the one that saw more marks is the newer.
         self.at_marks = 0
@@ -128,11 +156,21 @@ class CachedGitHub:
     """A ``GitHub`` port whose repository scans are shared for ``seconds``; 0 turns it off."""
 
     def __init__(
-        self, inner: GitHub, seconds: float, clock: Callable[[], float] = time.monotonic
+        self,
+        inner: GitHub,
+        seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        full_seconds: float = DEFAULT_FULL_SCAN_SECONDS,
+        overlap_seconds: float = DEFAULT_OVERLAP_SECONDS,
+        wall_clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.inner = inner
         self.seconds = seconds
+        self.full_seconds = full_seconds
+        self.overlap_seconds = overlap_seconds
         self._clock = clock
+        self._wall_clock = wall_clock
         self._entries: dict[tuple[str, str], _Entry] = {}
         self._lock = threading.Lock()
         self._marks = 0
@@ -183,6 +221,8 @@ class CachedGitHub:
                 if repo is None or cached_repo == repo:
                     entry.generation += 1
                     entry.value = None
+                    entry.wall_at = None
+                    entry.full_at = 0.0
 
     def _mark(self, repo: str, kinds: tuple[str, ...], numbers: list[int]) -> None:
         """Have the next cached read of ``repo``'s ``kinds`` re-read ``numbers`` alone."""
@@ -209,6 +249,16 @@ class CachedGitHub:
         with self._lock:
             return self._entries.setdefault((kind, repo), _Entry())
 
+    def _wall_now(self) -> datetime:
+        if self._wall_clock is not None:
+            return _as_utc(self._wall_clock())
+        now_fn = getattr(self.inner, "now", None)
+        if callable(now_fn):
+            fixed = parse_time(now_fn())
+            if fixed is not None:
+                return _as_utc(fixed)
+        return datetime.now(UTC)
+
     def _read(self, kind: str, repo: str) -> list[dict[str, Any]]:
         scan: Callable[[str], list[dict[str, Any]]] = getattr(self.inner, kind)
         return scan(repo)
@@ -216,9 +266,9 @@ class CachedGitHub:
     def _fresh(self, kind: str, repo: str) -> list[dict[str, Any]]:
         entry = self._entry(kind, repo)
         with self._lock:
-            generation, started, marks = entry.generation, self._clock(), self._marks
+            scan = _Scan(entry.generation, self._clock(), self._wall_now(), self._marks)
         value = self._read(kind, repo)
-        self._store(entry, generation, started, value, marks)
+        self._store(entry, scan, value)
         return _copy(value)
 
     def _cached(self, kind: str, repo: str) -> list[dict[str, Any]]:
@@ -229,10 +279,15 @@ class CachedGitHub:
             arrived = entry.round
         with entry.lock:  # One scan at a time per repository and kind; the rest wait for it.
             with self._lock:
-                value, at, generation = entry.value, entry.at, entry.generation
+                value, at, full_at, wall_at = (
+                    entry.value,
+                    entry.at,
+                    entry.full_at,
+                    entry.wall_at,
+                )
                 waited = entry.round != arrived
                 failure = entry.failure if waited else None
-                started, marks = self._clock(), self._marks
+                scan = _Scan(entry.generation, self._clock(), self._wall_now(), self._marks)
                 # Taken with the value: a plain scan stored after this may clear these marks.
                 pending = {
                     number: seq
@@ -240,21 +295,60 @@ class CachedGitHub:
                     if entry.applied.get(number) != seq
                 }
             # A caller that waited behind a scan that succeeded takes what it read, however
-            # long it ran, rather than each scanning again in turn.
+            # long it ran, rather than each scanning again in turn. Once full_seconds elapses
+            # after the last full scan, a cached partial refresh expires immediately so outside
+            # changes that do not advance updatedAt cannot linger past full_seconds.
+            full_due = (
+                kind == "issues"
+                and self.full_seconds > 0
+                and at > full_at
+                and scan.started - full_at >= self.full_seconds
+            )
             shared = waited and failure is None
-            if value is not None and (shared or started - at < self.seconds):
+            if value is not None and (
+                shared or (not full_due and scan.started - at < self.seconds)
+            ):
                 return _copy(self._patched(kind, repo, entry, value, pending))
             if failure is not None:
                 raise failure  # The scan this caller waited for failed; it would again.
+            read_since = getattr(self.inner, "issues_since", None) if kind == "issues" else None
+            can_partial = (
+                value is not None
+                and callable(read_since)
+                and self.full_seconds > 0
+                and wall_at is not None
+                and scan.started - full_at < self.full_seconds
+            )
+            base_value = value
+            updated_numbers: set[int] | None = None
             try:
-                value = self._read(kind, repo)
+                if can_partial:
+                    assert base_value is not None and wall_at is not None and callable(read_since)
+                    try:
+                        since = _since_iso(wall_at, self.overlap_seconds)
+                        updated = read_since(repo, since)
+                        if not _valid_partial(updated):
+                            raise ValueError("partial issue scan returned malformed rows")
+                        updated_numbers = {row["number"] for row in updated}
+                        value = _merge_rows(base_value, updated)
+                    except Exception:
+                        # A failed or incomplete partial read falls back to a full read (#6096).
+                        updated_numbers = None
+                        value = self._read(kind, repo)
+                else:
+                    value = self._read(kind, repo)
             except Exception as exc:
                 with self._lock:
                     entry.round, entry.failure = entry.round + 1, exc
                 raise
             with self._lock:
                 entry.round, entry.failure = entry.round + 1, None
-            pending = self._store(entry, generation, started, value, marks)
+            if updated_numbers is not None:
+                assert base_value is not None
+                carried = {n: seq for n, seq in pending.items() if n not in updated_numbers}
+                pending = self._store_partial(entry, scan, base_value, value, carried)
+            else:
+                pending = self._store(entry, scan, value)
             return _copy(self._patched(kind, repo, entry, value, pending))
 
     def _patched(
@@ -291,22 +385,81 @@ class CachedGitHub:
     def _store(
         self,
         entry: _Entry,
-        generation: int,
-        started: float,
+        scan: _Scan,
         value: list[dict[str, Any]],
-        marks: int,
     ) -> dict[int, int]:
         """Keep ``value`` when nothing newer is held, and return the marks made since its scan
         started, which it does not hold, whether or not it was kept."""
         with self._lock:
-            since = {n: seq for n, seq in entry.marked.items() if seq > marks}
+            since = {n: seq for n, seq in entry.marked.items() if seq > scan.marks}
             # A write that landed while the scan ran makes the scan older than the write, and a
             # scan that started before the one stored is older than it. A number marked before
             # the scan started is in what it read; one marked since is read again.
-            if entry.generation == generation and (started, marks) >= (entry.at, entry.at_marks):
-                entry.value, entry.at, entry.at_marks = value, started, marks
+            if entry.generation == scan.generation and (scan.started, scan.marks) >= (
+                entry.at,
+                entry.at_marks,
+            ):
+                entry.value = value
+                entry.at = scan.started
+                entry.full_at = scan.started
+                entry.wall_at = scan.wall_started
+                entry.at_marks = scan.marks
                 entry.marked, entry.applied = dict(since), {}
             return since
+
+    def _store_partial(
+        self,
+        entry: _Entry,
+        scan: _Scan,
+        base_value: list[dict[str, Any]],
+        value: list[dict[str, Any]],
+        carried: dict[int, int],
+    ) -> dict[int, int]:
+        """Keep a partial refresh merged into ``base_value`` when ``entry`` still holds
+        ``base_value`` at the same generation and nothing newer was stored. Marks in ``carried``
+        that ``issues_since`` did not return stay pending so the gateway never serves its own
+        write's past."""
+        with self._lock:
+            since = {n: seq for n, seq in entry.marked.items() if seq > scan.marks}
+            remaining = {**carried, **since}
+            if (
+                entry.generation == scan.generation
+                and entry.value is base_value
+                and (scan.started, scan.marks) >= (entry.at, entry.at_marks)
+            ):
+                entry.value = value
+                entry.at = scan.started
+                entry.wall_at = scan.wall_started
+                entry.at_marks = scan.marks
+                entry.marked, entry.applied = dict(remaining), {}
+            return remaining
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _since_iso(wall_at: datetime, overlap_seconds: float) -> str:
+    shifted = _as_utc(wall_at) - timedelta(seconds=overlap_seconds)
+    return shifted.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _valid_partial(rows: Any) -> bool:
+    return isinstance(rows, list) and all(
+        isinstance(row, dict)
+        and type(row.get("number")) is int
+        and isinstance(row.get("state"), str)
+        for row in rows
+    )
+
+
+def _merge_rows(base: list[dict[str, Any]], updated: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not updated:
+        return base
+    by_number = {item["number"]: item for item in base}
+    for row in updated:
+        by_number[row["number"]] = row
+    return [by_number[number] for number in sorted(by_number)]
 
 
 def _row(kind: str, item: dict[str, Any] | None) -> dict[str, Any] | None:

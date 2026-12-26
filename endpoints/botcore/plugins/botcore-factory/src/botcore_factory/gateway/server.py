@@ -67,7 +67,15 @@ def build_gateway_app(
     data_dir.mkdir(parents=True, exist_ok=True)
     state = GatewayState(data_dir)
     if not isinstance(github, CachedGitHub):  # One cache, so every route shares its scans.
-        github = cast(GitHub, CachedGitHub(github, config.cache.graphql_seconds))
+        github = cast(
+            GitHub,
+            CachedGitHub(
+                github,
+                config.cache.graphql_seconds,
+                full_seconds=config.cache.full_scan_seconds,
+                wall_clock=clock,
+            ),
+        )
     context = ExecutionContext(data_dir, profile="remote-caller")
 
     def contains(repo: str, head: str, commit: str) -> bool:

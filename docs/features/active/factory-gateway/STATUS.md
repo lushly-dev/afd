@@ -224,6 +224,24 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   300 open issues). Other writes still drop it. Callers queued behind a scan that succeeded take
   its result even when the scan outlasted the window, rather than each scanning again in turn.
   Verified by `test_gateway_cache.py` on 2026-12-09; the new tests fail on the old cache.
+- **Incremental refresh for expired issue scans ([#6096](https://github.com/lushly-dev/afd/issues/6096)):
+  in progress on 2026-12-26, not deployed (waits on #5503).**
+  When a cached issue scan expires past `cache.graphqlSeconds` (15 s) within `cache.fullScanSeconds`
+  (300 s), `CachedGitHub` calls `GitHub.issues_since` (`filterBy: {since: $since}`, `UPDATED_AT ASC`,
+  30 s overlap) and merges returned open and closed issues into the copy, falling back to a full
+  scan on any failed or incomplete partial read. Full scans still run on cold cache, after
+  scan-dropping writes, and once `cache.fullScanSeconds` (300 s) elapses since the last full scan
+  started (cached partial entries expire at `fullScanSeconds` rather than riding out an extra
+  `graphqlSeconds` window). That bounds outside changes that do not advance `updatedAt` — deleted
+  comments and deleted or transferred issues (assumed/documented not to advance `updatedAt` or
+  appear in `issues(filterBy: {since})`, whereas read-only GitHub GraphQL sampling confirmed claim
+  comments, closes, and comment edits advance `updatedAt` and `since` is inclusive to the second) —
+  and host-to-GitHub clock skew past the 30 s overlap to at most `cache.fullScanSeconds` (300 s)
+  plus the duration of an in-flight scan (about 16 to 37 s for a full scan). Measured read-only
+  against GitHub GraphQL on 2026-12-26: an expired refresh drops from 8 requests / 16 points to
+  1 request / 2 points on AFD (297 open) and from 14 requests / 28 points to 1 request / 2 points
+  on Lushly (594 open). Plain `issues()`, `issue-claim` and `issue-release` reads are unchanged.
+  Verified offline by `test_gateway_cache.py` and `test_github_app.py`.
 - **Squash credit, settled 2026-11-20: an App's squash takes the credit.** `pr-merge` squashed
   lushly#2707 as `72adbcc5`, whose author is `lushly-factory-gateway[bot]` and committer GitHub,
   with no line for the owner, who wrote its only commit (`bc996e25`): the gateway's explicit

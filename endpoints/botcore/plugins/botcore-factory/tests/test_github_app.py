@@ -220,6 +220,169 @@ def test_a_scan_does_not_ask_who_closes_each_issue(github):
             assert "closedByPullRequestsReferences" not in json.loads(request.content)["query"]
 
 
+def test_issues_since_reads_one_page_when_unchanged_and_merges_in_cache(github):
+    """#6096: on an unchanged repository, a second cached_issues after graphqlSeconds makes one
+    GraphQL request with filterBy.since instead of paging every open and closed issue."""
+    from datetime import UTC, datetime, timedelta
+
+    from botcore_factory.gateway.cache import CachedGitHub
+
+    app, mock, _ = github
+    # Cold full scan: 2 OPEN pages + 1 CLOSED page = 3 GraphQL requests.
+    mock.graphql += [
+        _page("issues", [_issue(102)], next_page=True),
+        _page("issues", [_issue(101)]),
+        _page("issues", [_issue(90, state="CLOSED")]),
+        # Partial refresh after window: 1 empty GraphQL page.
+        _page("issues", []),
+    ]
+    mono = [1000.0]
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+    cached = CachedGitHub(app, 15, lambda: mono[0], wall_clock=lambda: wall[0])
+
+    first = cached.cached_issues(REPO)
+    assert [i["number"] for i in first] == [90, 101, 102]
+    gql_after_cold = [r for r in mock.requests if r.url.path == "/graphql"]
+    assert len(gql_after_cold) == 3
+
+    mono[0] += 20.0
+    wall[0] += timedelta(seconds=20)
+    second = cached.cached_issues(REPO)
+    assert second == first
+    gql_after_refresh = [r for r in mock.requests if r.url.path == "/graphql"]
+    assert len(gql_after_refresh) == 4  # Exactly 1 GraphQL request for the partial read.
+    partial_req = json.loads(gql_after_refresh[-1].content)
+    assert "filterBy: {since: $since}" in partial_req["query"]
+    assert "direction: ASC" in partial_req["query"]
+    assert "states:" not in partial_req["query"]
+    assert "closedByPullRequestsReferences" not in partial_req["query"]
+    assert partial_req["variables"]["since"] == "2030-02-03T09:59:30Z"
+
+
+def test_issues_since_paginates_and_keeps_later_occurrence_across_pages(github):
+    app, mock, _ = github
+    older = _issue(101)
+    newer = _issue(101, state="CLOSED")
+    mock.graphql += [
+        {
+            "data": {
+                "repository": {
+                    "issues": {
+                        "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                        "nodes": [older, _issue(102)],
+                    }
+                }
+            }
+        },
+        {
+            "data": {
+                "repository": {
+                    "issues": {
+                        "pageInfo": {"hasNextPage": False, "endCursor": "c2"},
+                        "nodes": [newer],
+                    }
+                }
+            }
+        },
+    ]
+    rows = {i["number"]: i for i in app.issues_since(REPO, "2030-02-03T09:59:30Z")}
+    assert set(rows) == {101, 102}
+    assert rows[101]["state"] == "closed"
+    gql_reqs = [json.loads(r.content) for r in mock.requests if r.url.path == "/graphql"]
+    assert gql_reqs[0]["variables"]["cursor"] is None
+    assert gql_reqs[1]["variables"]["cursor"] == "c1"
+
+
+@pytest.mark.parametrize(
+    "bad_pages",
+    [
+        # hasNextPage true with missing endCursor.
+        [
+            {
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": True, "endCursor": None},
+                            "nodes": [_issue(101)],
+                        }
+                    }
+                }
+            }
+        ],
+        # Repeated cursor would loop forever.
+        [
+            {
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": True, "endCursor": "same"},
+                            "nodes": [_issue(101)],
+                        }
+                    }
+                }
+            },
+            {
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": True, "endCursor": "same"},
+                            "nodes": [_issue(102)],
+                        }
+                    }
+                }
+            },
+        ],
+        # Partial GraphQL null node.
+        [
+            {
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [_issue(101), None],
+                        }
+                    }
+                }
+            }
+        ],
+        # Non-boolean hasNextPage.
+        [
+            {
+                "data": {
+                    "repository": {
+                        "issues": {
+                            "pageInfo": {"hasNextPage": None, "endCursor": None},
+                            "nodes": [],
+                        }
+                    }
+                }
+            }
+        ],
+    ],
+)
+def test_issues_since_refuses_incomplete_pages_so_cache_falls_back(github, bad_pages):
+    from datetime import UTC, datetime, timedelta
+
+    from botcore_factory.gateway.cache import CachedGitHub
+
+    app, mock, _ = github
+    # Cold full scan (1 open page + 1 closed page), then bad partial pages, then fallback full scan.
+    mock.graphql += [
+        _page("issues", [_issue(101)]),
+        _page("issues", []),
+        *bad_pages,
+        _page("issues", [_issue(101), _issue(102)]),
+        _page("issues", []),
+    ]
+    mono = [1000.0]
+    wall = [datetime(2030, 2, 3, 10, 0, 0, tzinfo=UTC)]
+    cached = CachedGitHub(app, 15, lambda: mono[0], wall_clock=lambda: wall[0])
+    assert [i["number"] for i in cached.cached_issues(REPO)] == [101]
+    mono[0] += 20.0
+    wall[0] += timedelta(seconds=20)
+    assert [i["number"] for i in cached.cached_issues(REPO)] == [101, 102]
+
+
 def test_one_issue_carries_its_type_parent_and_sub_issues(github):
     app, mock, _ = github
     node = _issue(5) | {

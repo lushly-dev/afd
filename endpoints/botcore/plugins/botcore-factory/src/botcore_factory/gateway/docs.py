@@ -62,8 +62,14 @@ claim-list, pr-status, review-get, issue-reservation-get and issue-reservation-v
 claim-list (and gateway-audit and gateway-wait) answer
 from a scan of the repository that callers share for cache.graphqlSeconds (15): a write
 through the gateway shows at once (one naming an issue or pull request is re-read alone, others
-drop the scan), and one made elsewhere shows in the first scan that starts after it: one
-begins for the first caller past that time, and callers queued behind a scan take its result.
+drop the scan), and once the window passes an issue scan reads only the issues GitHub reports
+as updated since the previous scan started (with a 30 s overlap) and merges them in, falling
+back to a full scan if the partial read fails or is incomplete. A full issue scan still runs
+when there is no copy, after a write that drops it, and once cache.fullScanSeconds (300 s) has
+elapsed since the last full scan started, which bounds outside changes that do not advance
+updatedAt (deleted comments, deleted or transferred issues) and host-to-GitHub clock skew past
+the 30 s overlap to at most cache.fullScanSeconds plus the duration of an in-flight scan.
+Callers queued behind a scan take its result.
 
 ## Evidence
 
