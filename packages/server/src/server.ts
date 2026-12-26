@@ -28,11 +28,15 @@ import { assertAuthMiddlewareRecognisesTokens } from './auth-middleware-check.js
 import { createContextCommands, getBootstrapCommands } from './bootstrap/registry.js';
 import { assertValidCommandNames, assertValidFirstClassTools } from './command-names.js';
 import { filterByContext, type GroupByFn } from './command-routing.js';
-import { resolveDefaultTimeoutMs, withCommandDeadlines } from './command-timeout.js';
+import {
+	markIdempotencyStepActed,
+	resolveDefaultTimeoutMs,
+	withCommandDeadlines,
+} from './command-timeout.js';
 import { createConfirmationGate } from './confirmation-gate.js';
 import { checkContextFields } from './context-fields.js';
 import { createContextState, resolveContextState } from './context-scope.js';
-import { createExecutionEngine, type ExecutionDeps } from './execution.js';
+import { createExecutionEngine, type ServerExecutionDeps } from './execution.js';
 import { hostState, patchHostStateInPlace } from './host-state.js';
 import { checkHttpHandlerOptions, createHttpHandler } from './http-handler.js';
 import {
@@ -324,7 +328,10 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		(Boolean(options.createContext) &&
 			(idempotency?.options.callersIdentifiedByHook === true ||
 				options.taskOptions?.callersIdentifiedByHook === true));
-	const stepDeps = idempotency ? { idempotency, defaultTimeoutMs } : {};
+	const stepDeps = idempotency
+		? { idempotency, defaultTimeoutMs, onReserved: markIdempotencyStepActed }
+		: {};
+	const admission = middleware.length > 0;
 	const commandMiddleware = withCommandDeadlines(middleware, defaultTimeoutMs);
 	// Whether the caller is shown a command under MCP authorization (M6): a refusal names it only
 	// then. Read here, from the request's scope view, so the engine never loads `scope-view`.
@@ -392,9 +399,10 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		},
 		clear: clearRelayEvidence,
 	};
-	const engineDeps: ExecutionDeps = {
+	const engineDeps: ServerExecutionDeps = {
 		commandMap,
 		middleware: commandMiddleware,
+		admission,
 		metaTools: false,
 		isShown,
 		devMode,
@@ -419,7 +427,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		? checkAuthOptions(options.auth, remoteCommands).resource.scopeQualifier
 		: undefined;
 	const remoteCommandMap = new Map(remoteCommands.map((command) => [command.name, command]));
-	const serverValidated: NonNullable<ExecutionDeps['validated']> = async (
+	const serverValidated: NonNullable<ServerExecutionDeps['validated']> = async (
 		commandName,
 		input,
 		context
@@ -445,12 +453,13 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 					: undefined;
 			}
 		: undefined;
-	const remoteDeps: ExecutionDeps = {
+	const remoteDeps: ServerExecutionDeps = {
 		commandMap: remoteCommandMap,
 		// MCP authorization (spec/authorization.md, M6): a resolver decides every command again at
 		// execution, on its validated input, before any other middleware or the handler; and a
 		// command hidden from the caller is looked up as a name that does not exist.
 		middleware: options.auth ? [executionScopes, ...commandMiddleware] : commandMiddleware,
+		admission,
 		isShown,
 		...(options.auth && {
 			hidden: (commandName: string, context: CommandContext) =>
@@ -521,7 +530,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 	 * stages on it; and the mutations GET streaming refuses.
 	 */
 	const httpRouting = () => {
-		const httpDeps: ExecutionDeps = { ...remoteDeps, metaTools: false };
+		const httpDeps: ServerExecutionDeps = { ...remoteDeps, metaTools: false };
 		const httpEngine = wrapEngineForAtomic(createExecutionEngine(httpDeps), {
 			deps: httpDeps,
 			checkExecutionScope,

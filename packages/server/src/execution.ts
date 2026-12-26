@@ -40,11 +40,11 @@ import {
 	resolveIdempotencyKey,
 } from '@lushly-dev/afd-core/internal/idempotency';
 import {
+	type AdmissionCommand,
 	beginAdmission,
 	markEngineNext,
-	markIdempotencyStepActed,
 	needsAdmission,
-	recordCallKey,
+	snapshotAdmissionCommand,
 	takeAdmission,
 } from './approval-admission.js';
 import { filterAllowed, isCommandAllowed } from './command-allow.js';
@@ -135,6 +135,8 @@ export interface ExecutionDeps {
 	 * which the step dates a reservation's lease (S7).
 	 */
 	defaultTimeoutMs?: number | null;
+	/** Called when the idempotency step reserves a key, so server timeouts can advise retry (R3). */
+	onReserved?: (context: CommandContext) => void;
 	/** Maximum commands accepted in a single batch (default: 500). */
 	maxBatchSize?: number;
 	/** Maximum parallelism accepted in a single batch (default: 16). */
@@ -177,8 +179,15 @@ function runHook(hook: () => unknown, onHookError: (error: unknown) => void): vo
 	}
 }
 
-export function createDirectExecutionEngine(deps: ExecutionDeps) {
-	const { commandMap, middleware, devMode, onCommand, onError } = deps;
+export function createDirectExecutionEngine(deps: ExecutionDeps, admission?: boolean) {
+	const { commandMap, devMode, onCommand, onError } = deps;
+	// Copy once so later mutation of a caller-owned array cannot desynchronize `recordAdmission`.
+	const middleware = [...deps.middleware];
+	const recordAdmission = admission ?? middleware.length > 0;
+	const admissionCommands = new Map<string, AdmissionCommand>();
+	for (const [name, cmd] of commandMap) {
+		admissionCommands.set(name, snapshotAdmissionCommand(cmd));
+	}
 	const surface: CallableSurface = {
 		metaTools: deps.metaTools ?? true,
 		command: (name: string) => commandMap.get(name),
@@ -232,9 +241,6 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 			? undefined
 			: commandMap.get(commandName);
 		const activeContext = resolveContextState(context, deps.contextState)?.getActive();
-		// The command's own approval policy, for the approval middleware to decide from. This
-		// call's context is a fresh object, so no other call's admission applies to it.
-		if (command) beginAdmission(context, command);
 
 		/** Whether this caller can call `name` here, decided once for the suggestion and recovery. */
 		const can = (name: string) => canCall(surface, name, callerContext, activeContext);
@@ -264,9 +270,9 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 		if (key.kind === 'invalid') return failure(invalidIdempotencyKeyError());
 		// A task run carries no key for the step or the retry middleware (S11).
 		const taskRun = hostState(callerContext).taskRun === true;
-		recordCallKey(context, key.kind === 'key' && !taskRun);
+		const admissionSnapshot = admissionCommands.get(commandName) ?? command;
 		const stepKey =
-			step && key.kind === 'key' && command.idempotency === 'keyed' && !taskRun
+			step && key.kind === 'key' && admissionSnapshot.idempotency === 'keyed' && !taskRun
 				? key.key
 				: undefined;
 		// The step acts only where it can tell this caller apart (S3).
@@ -364,6 +370,12 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 		// clock: a reservation's lease counts from that deadline (S7).
 		let chainStartedAt = 0;
 
+		// Record the call's command snapshot only when external middleware is installed; without
+		// it, nothing can inspect admission or chain records and dispatch checks the snapshot.
+		if (recordAdmission) {
+			beginAdmission(context, admissionSnapshot, key.kind === 'key' && !taskRun);
+		}
+
 		// Build middleware chain
 		const runHandler = async (): Promise<CommandResult> => {
 			// A declared approval policy holds without the approval middleware: a command whose
@@ -373,7 +385,7 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 			// recorded that it gates this call.
 			// The admission must name this command and this validated input, and is taken here, so a
 			// second dispatch on the same context (a retry inside the chain) needs a second admission.
-			const admission = needsAdmission(context)
+			const admission = needsAdmission(context, admissionSnapshot)
 				? takeAdmission(context, commandName, data)
 				: 'admitted';
 			if (admission !== 'admitted') {
@@ -408,7 +420,7 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 						commandName,
 						startedAt: chainStartedAt,
 						handler: () => command.handler(data, context),
-						onReserved: () => markIdempotencyStepActed(context),
+						onReserved: () => deps.onReserved?.(context),
 						reportError,
 					})
 				: await command.handler(data, context);
@@ -440,8 +452,11 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 			const mw = middleware[i];
 			if (!mw) continue;
 			const currentNext = next;
-			// The journal reads a command's `secret` only from a middleware the engine invoked.
-			markEngineNext(context, currentNext);
+			// The journal and retry middlewares read command declarations only from a middleware
+			// the engine invoked; skip marking continuations when no external middleware exists.
+			if (recordAdmission) {
+				markEngineNext(context, currentNext);
+			}
 			next = () => mw(commandName, data, context, currentNext);
 		}
 
@@ -450,7 +465,7 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 		try {
 			// A call to a command declaring `secret` reads off every recording parent's tape, with or
 			// without a journal in this chain (`spec/journal.md`).
-			result = await (command.secret === true ? offTape(context, next) : next());
+			result = await (admissionSnapshot.secret === true ? offTape(context, next) : next());
 		} catch (error) {
 			reportError(error);
 			// The raw message and stack only in devMode, to prevent information leakage.
@@ -534,8 +549,13 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 	return { executeCommand, executeBatch, executePipeline, executeStream };
 }
 
-export function createExecutionEngine(deps: ExecutionDeps) {
-	const base = createDirectExecutionEngine(deps);
+export interface ServerExecutionDeps extends ExecutionDeps {
+	/** Whether to record per-call admission/chain state for middleware (defaults to whether any middleware is installed). */
+	admission?: boolean;
+}
+
+export function createExecutionEngine(deps: ServerExecutionDeps) {
+	const base = createDirectExecutionEngine(deps, deps.admission);
 	function executeBatch(request: BatchRequest, context: CommandContext = {}): Promise<BatchResult> {
 		return executeCoreBatch(request, base.executeCommand, requestIdempotencyContext(context), {
 			devMode: deps.devMode,

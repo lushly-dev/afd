@@ -698,4 +698,38 @@ describe('exit criteria: an effect applied once (proposal, "Exit criteria")', ()
 			expect(applied).toBe(effects);
 		}
 	);
+
+	it('keeps the registration-time idempotency declaration if the command object is mutated later', async () => {
+		let calls = 0;
+		const command = defineCommand({
+			name: 'order-charge',
+			description: 'Charges an order',
+			mutation: true,
+			idempotency: 'keyed',
+			input: z.object({}),
+			handler: async () => {
+				calls += 1;
+				return success({ calls });
+			},
+		});
+		const server = runtime({
+			defaultTimeoutMs: null,
+			idempotency: {},
+			commands: [command],
+		});
+		(command as { idempotency?: 'natural' | 'keyed' }).idempotency = undefined;
+		const first = await server.engine.executeCommand(
+			'order-charge',
+			{},
+			{ actor: agent, idempotencyKey: 'snap-k1' }
+		);
+		const second = await server.engine.executeCommand(
+			'order-charge',
+			{},
+			{ actor: agent, idempotencyKey: 'snap-k1' }
+		);
+		expect(first.success).toBe(true);
+		expect(second).toMatchObject({ success: true, data: { calls: 1 } });
+		expect(calls).toBe(1);
+	});
 });
