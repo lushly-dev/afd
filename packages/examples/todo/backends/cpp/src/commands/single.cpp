@@ -269,6 +269,8 @@ afd::CommandDefinition todo_update(std::shared_ptr<TodoStore> store) {
             previous["description"] = existing->description.value_or("");
         }
         if (changes.completed) {
+            summary.push_back(std::string("status to ") +
+                              (*changes.completed ? "completed" : "pending"));
             previous["completed"] = existing->completed;
         }
         if (changes.priority) {
