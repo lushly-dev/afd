@@ -27,9 +27,17 @@ Merged in #5892 (2026-12-25). `scripts/build-site-specimen.mjs` could
 not bundle `specimen-afd` for the site, because the commands had come to import four names its shim lacked.
 The shim is now `scripts/site-specimen-shim.mjs`, and `scripts/build-site-specimen.test.mjs` fails when a
 name is missing or the bundle would need Node. The list filter moved to `src/list-filter.ts` so the site
-can bundle it; `pattern-gates.ts` still exports it. The committed bundle and captures are not regenerated:
-the bundle is from `2.2.0-preview.4` and the captures from `2.2.0-preview.6` (capture
-version 0.9), and a new bundle refuses those captures, so they must be replaced together.
+can bundle it; `pattern-gates.ts` still exports it. That PR did not regenerate the committed bundle and captures:
+the bundle was from `2.2.0-preview.4` and the captures from `2.2.0-preview.6` (capture
+version 0.9), and a new bundle refuses those captures, so they had to be replaced together.
+
+The old bundle and captures were superseded by [#6052](https://github.com/lushly-dev/afd/pull/6052) (merged
+2026-12-26), which rebuilt both together: `specimen-afd` `2.2.0-preview.8`, with captures from bench
+`2.2.0-preview.11` (capture version 0.10, Chromium 159). The page now lists all 52 commands, and
+`scripts/build-site-specimen.test.mjs` fails when the page and the bundle disagree. `scripts/check-site.mjs`
+requires the component and rule files in `site/umbel/pack` to match `site/specimen/pack`, so a refresh that
+changes them must also re-record Umbel's run with `scripts/build-site-umbel.mjs`. Verified on 2026-12-25 with
+`pnpm verify`, and by opening both Specimen pages in Chromium at eight widths and both Umbel pages at three.
 
 ## Bench shell with Vite 8.3.7
 
