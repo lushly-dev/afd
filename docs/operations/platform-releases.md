@@ -138,6 +138,22 @@ release and consumer checks pass. Reject mixed or ambiguous plans and keep norma
   legacy MCP caller has migrated to Streamable HTTP. Keep stdio and Streamable HTTP event streams. Rust has
   no legacy SSE server to remove.
 
+While the hold stands, `pnpm check:tracks` (`scripts/release/scoped-majors.mjs`) refuses every
+breaking fragment added or edited since the merge base with `origin/main`: a `major`, or a Python,
+Botcore, Rust or C++ entry under **Breaking changes**, a pre-1.0 `minor` included, unless every unit
+it names has its window open. Each needs its own record in `scripts/release/scoped-majors.json`,
+and none can land yet: no trusted evidence of the two publications and the freeze decision is
+defined, so no clearance counts. A record on the base may never change. `pnpm check:tracks` lets
+one go only once its npm unit's manifest version reaches the approved major, and the binding below
+refuses every removal until a reviewed change of the gate allows one; a track record never goes.
+Each record holds every version step: an npm record until the owner opens its unit's window for
+that major or its manifest version reaches it, and a track record until a separate release
+decision. The ten pre-decision track fragments on `main` pass unedited. A required base-checkout check
+(`scripts/scoped-major-binding.mjs`) will check the change GitHub holds once `author-gate.yml` and
+`ci-ok.yml` run it, which they do not yet. It refuses every break without a record, an open window
+included, so the change that wires it must settle that difference first
+([#5308](https://github.com/lushly-dev/afd/issues/5308)).
+
 The owner hold and version checks operate independently. A held major fragment or invalid
 window entry blocks new version preparation across units, including both npm routes and
 non-npm tracks. That check alone does not stop existing intents, tags, retries or publication.

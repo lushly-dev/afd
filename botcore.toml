@@ -345,6 +345,21 @@ gate_paths = [
     "scripts/release/major-windows.json",
     "scripts/release/major-windows.mjs",
     "scripts/release-track.mjs",
+    # A repair may not add a scoped major record or widen the approved scope, unbind a record from
+    # its pull request, nor unhook the version hold or the publication guard (#5308).
+    "scripts/release/scoped-majors.json",
+    "scripts/release/scoped-majors.mjs",
+    "scripts/release/scoped-scope.mjs",
+    "scripts/scoped-major-binding.mjs",
+    # What the hold and the binding read: the wiring rule and its YAML reader, the fragment reader,
+    # and the version path the hold guards (#5308).
+    "scripts/release/binding-wiring.mjs",
+    "scripts/ci/check-workflow-yaml.mjs",
+    "scripts/release/control.mjs",
+    "scripts/release-version-pr.mjs",
+    "scripts/release-operations/version.mjs",
+    "scripts/release-control.mjs",
+    "scripts/release-operations/publish.mjs",
     # A unit with no lastMajor is held to the major of its initialVersion here (#4293).
     "scripts/release/inventory.json",
     # From 1.0 a track's breaking entry must be major, and below it major needs a window for 1 (#4292).

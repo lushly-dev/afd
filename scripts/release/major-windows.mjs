@@ -40,6 +40,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import semver from 'semver';
 import { readDistribution } from './control.mjs';
+import { SCOPE, SCOPED_FILE } from './scoped-scope.mjs';
 import { TRACKS } from './tracks.mjs';
 
 /**
@@ -122,7 +123,10 @@ function baselineOf(unit) {
 
 /**
  * Every way the windows file and the pending fragments disagree, as `{ message, suggestion }`.
- * `fragments` is `parseFragments`' result; `today` is a Date, the caller's clock.
+ * `fragments` is `parseFragments`' result; `today` is a Date, the caller's clock. `admitted` is the
+ * set of fragment files scoped admission accepts (scripts/release/scoped-majors.mjs): only
+ * `pnpm check:tracks` passes one, and every release step leaves it empty, so an admitted major
+ * still holds its unit's release.
  */
 export function checkMajorWindows({
 	root,
@@ -130,6 +134,7 @@ export function checkMajorWindows({
 	fragments,
 	today = new Date(),
 	tracks = TRACKS,
+	admitted = new Set(),
 }) {
 	const problems = [];
 	const problem = (message, suggestion) => problems.push({ message, suggestion });
@@ -366,6 +371,7 @@ export function checkMajorWindows({
 		for (const unit of inventory.units) if (!Object.hasOwn(units, unit.id)) pastBaseline(unit);
 
 	for (const fragment of fragments) {
+		if (admitted.has(fragment.file)) continue;
 		for (const { name, type } of fragment.packages) {
 			if (type !== 'major') continue;
 			const unit = inventory.units.find(
@@ -385,6 +391,102 @@ export function checkMajorWindows({
 		}
 	}
 	return problems;
+}
+
+/**
+ * The holds the scoped records in scripts/release/scoped-majors.json keep, as
+ * `{ message, suggestion }`: each record is an admitted breaking change, and while it holds no
+ * version is prepared, for any unit. It reads the records as written, valid or not, and whether or
+ * not their fragments are still there: an unreadable file or record holds, and so does a missing
+ * file once the scope module (scripts/release/scoped-scope.mjs) is in the tree. An npm unit's record
+ * stops holding once the owner opens that unit's window for the major its scope names, or the unit
+ * has shipped it; a track's record holds until a separate release decision, which nothing here
+ * grants.
+ */
+export function recordedHolds({ root, inventory, windows, scope = SCOPE }) {
+	const path = join(root, SCOPED_FILE);
+	const suggestion =
+		"An admitted breaking change is released only by the owner's separate decision: for an npm unit, its major window; for a pre-1.0 track, a release decision not yet made";
+	if (!existsSync(path))
+		return existsSync(join(root, 'scripts/release/scoped-scope.mjs'))
+			? [{ message: `${SCOPED_FILE} is missing, so it holds every version step`, suggestion }]
+			: [];
+	let file;
+	try {
+		file = JSON.parse(readFileSync(path, 'utf8'));
+	} catch {
+		file = null;
+	}
+	if (!isRecord(file) || !Array.isArray(file.admissions))
+		return [
+			{ message: `${SCOPED_FILE} cannot be read, so it holds every version step`, suggestion },
+		];
+	const held = [];
+	for (const record of file.admissions) {
+		const approved =
+			isRecord(record) && Object.hasOwn(scope.units, record.unit) ? scope.units[record.unit] : null;
+		if (!approved || !Number.isInteger(record.issue) || typeof record.fragment !== 'string') {
+			held.push({
+				message: `${SCOPED_FILE} has a record that cannot be read, so it holds every version step`,
+				suggestion,
+			});
+			continue;
+		}
+		if (approved.kind === 'major') {
+			const open =
+				isRecord(windows) && isRecord(windows.units) ? windows.units[record.unit]?.open : undefined;
+			if (isRecord(open) && open.major === approved.major) continue;
+			const unit = inventory?.units?.find((candidate) => candidate.id === record.unit);
+			const current = unit ? unitVersion(root, unit) : null;
+			if (current && semver.major(current) >= approved.major) continue;
+		}
+		held.push({
+			message: `${record.fragment} is the admitted breaking change of #${record.issue} (${record.unit}), held from every release`,
+			suggestion,
+		});
+	}
+	return held;
+}
+
+/**
+ * The version hold: refuse to prepare any version while a major is held or an admitted breaking
+ * change is pending. It reads the windows and every pending fragment with no scoped admission, so
+ * a `major` fragment that reached `main` through scripts/release/scoped-majors.mjs, or a version
+ * raised past a major by hand, stops every version step until the owner opens the unit's window,
+ * and it reads the scoped records (`recordedHolds`), so a pre-1.0 track break admitted there stops
+ * them too. Nothing a candidate branch or a workflow input supplies reaches it: it reads only the
+ * checked-out tree. It does not stop an intent already issued: publication reads
+ * `assertNoUnwindowedMajor` instead.
+ */
+export function assertMajorReleaseHold({ root, inventory, fragments, today = new Date() }) {
+	let windows = null;
+	try {
+		windows = readMajorWindows(root);
+	} catch {
+		// Not JSON: checkMajorWindows names it.
+	}
+	const held = [
+		...checkMajorWindows({ root, inventory, fragments, today }),
+		...recordedHolds({ root, inventory, windows }),
+	];
+	if (held.length)
+		throw new Error(
+			`Release held by the major windows: ${held.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
+		);
+}
+
+/**
+ * The publication guard, independent of the version hold: refuse to plan, publish, recover or tag
+ * a release while any unit's version stands past a major no window admits, or the windows file
+ * cannot be read. A pending fragment, held or not, does not stop an intent already issued, its
+ * tags or its retries: the version it publishes was prepared before the fragment landed.
+ */
+export function assertNoUnwindowedMajor({ root, inventory, today = new Date() }) {
+	const held = checkMajorWindows({ root, inventory, fragments: [], today });
+	if (held.length)
+		throw new Error(
+			`Publication refused by the major windows: ${held.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
+		);
 }
 
 /**
