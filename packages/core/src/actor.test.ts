@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ACTOR_KINDS, isActor, isActorKind, withContextDefaults } from './actor.js';
 import { fixedClock, seededRandom, systemClock, systemRandom } from './clock.js';
 import { createCommandRegistry } from './commands.js';
@@ -69,6 +69,28 @@ describe('withContextDefaults', () => {
 		expect(context.actor).not.toBe(actor);
 		expect(reads).toBe(1);
 		expect('onBehalfOf' in (context.actor ?? {})).toBe(false);
+	});
+
+	it('copies actor fields directly without allocating Object.entries, keeping symbols and extras', () => {
+		const sym = Symbol('actor-tag');
+		const actor = {
+			kind: 'human' as const,
+			id: 'u-1',
+			label: undefined,
+			tenant: 'acme',
+			[sym]: 'kept',
+		};
+		const entriesSpy = vi.spyOn(Object, 'entries');
+		try {
+			const context = withContextDefaults({ actor });
+			expect(entriesSpy).not.toHaveBeenCalled();
+			expect(context.actor).toEqual({ kind: 'human', id: 'u-1', tenant: 'acme', [sym]: 'kept' });
+			expect(context.actor).not.toBe(actor);
+			expect('label' in (context.actor ?? {})).toBe(false);
+			expect((context.actor as unknown as Record<symbol, unknown>)[sym]).toBe('kept');
+		} finally {
+			entriesSpy.mockRestore();
+		}
 	});
 });
 

@@ -231,6 +231,26 @@ describe('DirectClient timeout', () => {
 		expect(isEnforceableTimeout(1)).toBe(true);
 	});
 
+	it('ignores inherited or non-enumerable timeout properties', async () => {
+		const { registry, calls } = createRegistry({
+			'slow-run': async () => {
+				await delay(20);
+				return { success: true, data: 1 };
+			},
+		});
+		const client = createDirectClient(registry);
+
+		const inherited = Object.create({ timeout: 1 }) as CommandContext;
+		const nonEnumerable = Object.defineProperty({}, 'timeout', {
+			value: 1,
+			enumerable: false,
+		}) as CommandContext;
+
+		expect((await client.call('slow-run', {}, inherited)).success).toBe(true);
+		expect((await client.call('slow-run', {}, nonEnumerable)).success).toBe(true);
+		expect(calls.every((call) => call.context?.signal === undefined)).toBe(true);
+	});
+
 	it('returns a failure for a rejection that happens before the deadline', async () => {
 		const { registry } = createRegistry({
 			'broken-run': async () => {

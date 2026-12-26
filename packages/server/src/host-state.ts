@@ -110,6 +110,14 @@ function mint(state: HostState): object {
 }
 
 /**
+ * Patch constant for the common `{ contextState: null }` host state. Passing it to
+ * {@link setHostStateInPlace} on a context with no existing host state reuses a single frozen
+ * token instead of allocating and freezing a new one per call.
+ */
+export const NULL_CONTEXT_STATE: Readonly<HostState> = { contextState: null };
+const NULL_CONTEXT_TOKEN = mint(NULL_CONTEXT_STATE);
+
+/**
  * The host state `context` carries: empty without a token, and `{ forged: true }` for a token
  * this module did not mint (any value under the symbol, `undefined` included).
  */
@@ -120,7 +128,22 @@ export function hostState(context: CommandContext | undefined): Readonly<HostSta
 
 /** A copy of `context` whose host state is its own with `patch` applied (`undefined` removes). */
 export function withHostState<T extends CommandContext>(context: T, patch: Partial<HostState>): T {
-	return { ...context, [HOST]: mint({ ...hostState(context), ...patch }) };
+	const copy = { ...context };
+	setHostStateInPlace(copy, patch);
+	return copy;
+}
+
+/**
+ * Set the host state of a freshly built `context` in place, applying `patch` on top of any host
+ * state it already carries (`EMPTY` when none; forged tokens stay forged). Only call on a context
+ * object this boundary just created, never on a caller's object.
+ */
+export function setHostStateInPlace(context: CommandContext, patch: Partial<HostState>): void {
+	const current = hostState(context);
+	(context as Record<symbol, object>)[HOST] =
+		patch === NULL_CONTEXT_STATE && current === EMPTY
+			? NULL_CONTEXT_TOKEN
+			: mint({ ...current, ...patch });
 }
 
 /**
@@ -129,7 +152,5 @@ export function withHostState<T extends CommandContext>(context: T, patch: Parti
  * (`releaseUpFrontApproval`).
  */
 export function patchHostStateInPlace(context: CommandContext, patch: Partial<HostState>): void {
-	if (HOST in context) {
-		(context as Record<symbol, object>)[HOST] = mint({ ...hostState(context), ...patch });
-	}
+	if (HOST in context) setHostStateInPlace(context, patch);
 }

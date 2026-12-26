@@ -41,17 +41,15 @@ import {
 	type ApproverCall,
 	type ApproverPredicate,
 	approvalKeyInInput,
-	bindApprover,
 	decideApprover,
 } from './approver.js';
 import type { ContextState } from './bootstrap/afd-context.js';
 import { type ContextField, contextFieldValues } from './context-fields.js';
-import { bindContextState } from './context-scope.js';
-import { withHostState } from './host-state.js';
+import { type HostState, NULL_CONTEXT_STATE, setHostStateInPlace } from './host-state.js';
 import type { IdempotencyCaller } from './idempotency-step.js';
 import { liftMetaArgument, metaArgumentKeys } from './meta-argument.js';
 import { withMetaOutputBudget } from './output-budget.js';
-import { bindScopeView, type ScopeView } from './scope-view.js';
+import type { ScopeView } from './scope-view.js';
 import type { RouteOutcome, RunAdmitted, ToolRouter } from './tool-router.js';
 
 /** Which lane received a call: what it can carry differs, the stages do not. */
@@ -211,31 +209,47 @@ export function createAdmission(deps: AdmissionDeps): AdmissionPipeline {
 		const credentials = shallowCopy(callValues.credentials);
 
 		// 4. approver: an approver's call carries its evidence in the request's own `_meta`.
-		const carrier = decideApprover({
-			approver: deps.approver,
-			context: { ...callValues, actor, interface: 'mcp' },
-			actor,
-			credentials,
-			meta: call.meta,
-			tool: call.tool,
-			modern: call.lane === 'mcp',
-		});
+		const carrier = deps.approver
+			? decideApprover({
+					approver: deps.approver,
+					context: { ...callValues, actor, interface: 'mcp' },
+					actor,
+					credentials,
+					meta: call.meta,
+					tool: call.tool,
+					modern: call.lane === 'mcp',
+				})
+			: { kind: 'proceed' as const };
 		if (carrier.kind === 'refuse')
 			return { kind: 'refused', stage: 'approver', error: carrier.error };
 
 		// 5. bind: the values a handler sees, and the host state it cannot.
-		const values5: CommandContext = {
-			...callValues,
-			...(call.signal && { signal: call.signal }),
-			interface: 'mcp',
-		};
-		let context = bindScopeView(
-			state === undefined ? values5 : bindContextState(values5, state),
-			call.view
-		);
+		// callValues is freshly created above, so bind interface, signal and batched host state once.
+		callValues.interface = 'mcp';
+		if (call.signal) callValues.signal = call.signal;
 		const caller = idempotencyCaller(call, credentials);
-		if (caller) context = withHostState(context, { idempotencyCaller: caller });
-		if (carrier.approver) context = bindApprover(context, carrier.approver);
+		const patch: Partial<HostState> = {
+			...(state !== undefined && { contextState: state }),
+			...(call.view !== undefined && { scopeView: call.view }),
+			...(caller !== undefined && { idempotencyCaller: caller }),
+			...(carrier.approver !== undefined && { approver: carrier.approver }),
+		};
+		if (
+			state === null &&
+			call.view === undefined &&
+			caller === undefined &&
+			carrier.approver === undefined
+		) {
+			setHostStateInPlace(callValues, NULL_CONTEXT_STATE);
+		} else if (
+			state !== undefined ||
+			call.view !== undefined ||
+			caller !== undefined ||
+			carrier.approver !== undefined
+		) {
+			setHostStateInPlace(callValues, patch);
+		}
+		let context: CommandContext = callValues;
 		if (call.channels) {
 			context = call.channels(context, { actor, credentials, approver: carrier.approver });
 		}

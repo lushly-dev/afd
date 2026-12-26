@@ -36,19 +36,20 @@ import type {
 } from '@lushly-dev/afd-core';
 import { failure, isExposedTo as isCoreExposedTo, truncateName } from '@lushly-dev/afd-core';
 import { type OutputBudgetAsk, validateOutputBudget } from '@lushly-dev/afd-core/commands';
-import { commandNotAllowed } from '@lushly-dev/afd-core/internal/direct-allow';
+import { commandNotAllowed, directAllows } from '@lushly-dev/afd-core/internal/direct-allow';
 import {
 	createDirectApprovalExchange,
 	directApprovalExchange,
 	publicDirectContext,
 } from '@lushly-dev/afd-core/internal/direct-approval';
-import { bindCommandAllow, filterAllowed, isCommandAllowed } from './command-allow.js';
+import { combineCommandAllow } from './command-allow.js';
 import { type ContextField, checkContextFields } from './context-fields.js';
-import { bindContextState, type ContextState, createContextState } from './context-scope.js';
+import { type ContextState, createContextState } from './context-scope.js';
 import { createDirectExecutionEngine } from './execution.js';
+import { NULL_CONTEXT_STATE, setHostStateInPlace } from './host-state.js';
 import type { IdempotencyStep } from './idempotency-step.js';
 import type { McpToolDefinition } from './meta-tools.js';
-import { bindOutputBudgetAsk, SKIP_OUTPUT_BUDGET } from './output-budget.js';
+import { OUTPUT_BUDGET_ASK, SKIP_OUTPUT_BUDGET } from './output-budget.js';
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import type { ContextConfig, ToolStrategy } from './server-types.js';
 import { resolveMaxValidationIssues } from './validation.js';
@@ -506,10 +507,11 @@ export function createDirectRegistry(
 			name: string,
 			input: unknown = {},
 			context: CommandContext = {},
-			callOptions: DirectExecuteOptions = {}
+			callOptions?: DirectExecuteOptions
 		): Promise<CommandResult<T>> {
-			const { allow } = callOptions;
-			let { activeContext, outputBudget } = callOptions;
+			const allow = callOptions?.allow;
+			let activeContext = callOptions?.activeContext;
+			let outputBudget = callOptions?.outputBudget;
 			if (tools?.routes(name)) {
 				const lifted = tools.liftMetaArgument(name, input, context, activeContext, outputBudget);
 				if (!lifted.ok) return failure(lifted.error);
@@ -522,15 +524,15 @@ export function createDirectRegistry(
 					retryable: false,
 				});
 			}
-			// The predicate rides on the context, under a private symbol, so every command this call
-			// runs (through the router, a batch or a pipeline) is checked by the engine.
-			const allowed = bindCommandAllow(publicDirectContext(context), allow);
-			if (!isCommandAllowed(allowed, name)) {
+			// Combine any carried allow predicate with this call's `allow` option before copying
+			// the context; forged tokens deny every command via `combineCommandAllow`.
+			const combinedAllow = combineCommandAllow(context, allow);
+			if (combinedAllow && !directAllows(combinedAllow, name)) {
 				return failure(commandNotAllowed(name));
 			}
 			if (!exposed.has(name) && registered.has(name) && !tools?.routes(name)) {
-				const available = filterAllowed([...exposed.values()], allowed).map(
-					(command) => command.name
+				const available = [...exposed.keys()].filter(
+					(command) => !combinedAllow || directAllows(combinedAllow, command)
 				);
 				return failure({
 					code: 'COMMAND_NOT_EXPOSED',
@@ -548,11 +550,25 @@ export function createDirectRegistry(
 			const supplied = directApprovalExchange(context);
 			const exchange = supplied ?? createDirectApprovalExchange();
 			try {
-				let scoped = exchange.bind(
-					bindContextState({ ...allowed, interface: iface }, callContextState(activeContext))
+				// Build the call's context once on the common path: exchange.bind makes the copy
+				// (replacing any exchange symbol with this call's exchange), approval is stripped
+				// via publicDirectContext only when present so fast-mode objects stay fast,
+				// interface is set, and host-state changes are batched into one frozen update.
+				const scoped = exchange.bind(
+					Object.hasOwn(context, 'approval') ? publicDirectContext(context) : context
+				);
+				scoped.interface = iface;
+				const state = callContextState(activeContext);
+				setHostStateInPlace(
+					scoped,
+					allow
+						? { commandAllow: combinedAllow, contextState: state }
+						: state
+							? { contextState: state }
+							: NULL_CONTEXT_STATE
 				);
 				if (outputBudget !== undefined) {
-					scoped = bindOutputBudgetAsk(scoped, outputBudget);
+					(scoped as Record<symbol, unknown>)[OUTPUT_BUDGET_ASK] = outputBudget;
 				}
 				if ((context as unknown as Record<symbol, unknown>)[SKIP_OUTPUT_BUDGET]) {
 					Object.defineProperty(scoped, SKIP_OUTPUT_BUDGET, { value: true });
