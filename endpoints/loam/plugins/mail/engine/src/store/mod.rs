@@ -20,6 +20,7 @@ mod proposed_stories;
 mod read;
 mod records;
 mod remove;
+mod replyset_recipients;
 mod replysets;
 mod replysets_list;
 mod replysets_send;
@@ -1144,11 +1145,7 @@ impl Store {
         match self.read_part(message, "header") {
             Ok(block) => Ok(block),
             Err(StoreError::NotFound(_)) => {
-                let meta = self.read_part(message, "metadata")?;
-                let headers =
-                    serde_json::from_slice::<Vec<crate::derive_metadata::MetadataHeader>>(&meta)
-                        .unwrap_or_default();
-                Ok(crate::derive_metadata::metadata_header_block(&headers))
+                Ok(metadata_block(&self.read_part(message, "metadata")?))
             }
             Err(error) => Err(error),
         }
@@ -1342,6 +1339,27 @@ pub(super) fn read_part_readonly_on(
         .ok_or(StoreError::NotFound("part"))?;
     let id = BlobId::from_bytes(&blob).ok_or(StoreError::NotFound("part"))?;
     Ok(log.get(id, READ_LIMIT)?)
+}
+
+/// [`Store::read_header_block`] on `connection` and `log`, without queueing a
+/// damaged blob to be fetched again, for a read inside a transaction.
+fn read_header_block_readonly_on(
+    connection: &Connection,
+    log: &Log,
+    message: MessageId,
+) -> Result<Vec<u8>, StoreError> {
+    match read_part_readonly_on(connection, log, message, "header") {
+        Err(StoreError::NotFound(_)) => read_part_readonly_on(connection, log, message, "metadata")
+            .map(|meta| metadata_block(&meta)),
+        read => read,
+    }
+}
+
+/// The header block a message's Gmail metadata headers make (section 5.5).
+fn metadata_block(metadata: &[u8]) -> Vec<u8> {
+    let headers = serde_json::from_slice::<Vec<crate::derive_metadata::MetadataHeader>>(metadata)
+        .unwrap_or_default();
+    crate::derive_metadata::metadata_header_block(&headers)
 }
 
 /// The time now in milliseconds, for a record that is only informative.

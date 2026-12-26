@@ -6,7 +6,8 @@
 //! message and answers, review the shared text and every difference, and send
 //! the batch under one approval. Each reply's recipient is derived by the
 //! engine from the source message at creation and stored with the reply so
-//! callers cannot set recipients and re-deriving a message cannot change them.
+//! callers cannot set recipients and re-deriving a message cannot change them;
+//! a send checks it against the source message again (`replyset_recipients`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -15,10 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use super::derived::unreadable;
 use super::parts::body_bytes_readonly_on;
+use super::replyset_recipients::recipient;
 use super::senders::own_addresses;
 use super::{AccountId, MessageId, Store, StoreError};
 use crate::derive;
-use crate::drafts::{MOST_SUBJECT, address, unsafe_in_subject};
+use crate::drafts::{MOST_SUBJECT, unsafe_in_subject};
 use crate::log::Log;
 use crate::replysets::source_digest;
 use crate::store::Proposer;
@@ -440,7 +442,7 @@ pub enum ReplySetRefusal {
 }
 
 /// Why a reply set send was refused before anything reached SMTP.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplySetSendRefusal {
     /// No reply set has that id.
     NotFound,
@@ -472,6 +474,9 @@ pub enum ReplySetSendRefusal {
     NothingToSend,
     /// Sending account no longer exists.
     AccountNotFound,
+    /// The source messages of these replies, by id, no longer give the
+    /// recipients stored with them (`RECIPIENT_CHANGED`).
+    RecipientChanged(Vec<i64>),
     /// A part send (`replies`) names this id, which is not an unsent reply
     /// of the set: not one of its replies, or one already sent.
     NotUnsent(i64),
@@ -1007,23 +1012,8 @@ impl Store {
             else {
                 return Ok(Err(SourceRefusal::InvalidSender(msg_id)));
             };
-            // Read the original `From` header from the held header blob so the
-            // local part's case is preserved (RFC 5321); `envelope.sender_address`
-            // is lowercased in full for sender grouping.
-            let raw_from = match self.read_header_block(MessageId(msg_id)) {
-                Ok(raw) if raw.len() <= derive::HEADER_LIMIT => mail_parser::MessageParser::new()
-                    .parse_headers(&raw)
-                    .and_then(|parsed| {
-                        parsed
-                            .from()
-                            .and_then(|from| from.first())
-                            .and_then(|mailbox| mailbox.address())
-                            .map(str::to_string)
-                    }),
-                _ => None,
-            };
-            let candidate = raw_from.as_deref().unwrap_or(&sender_addr);
-            let Some(clean_addr) = address(candidate) else {
+            let block = self.read_header_block(MessageId(msg_id)).ok();
+            let Some(clean_addr) = recipient(block.as_deref(), &sender_addr) else {
                 return Ok(Err(SourceRefusal::InvalidSender(msg_id)));
             };
             if own.contains(&clean_addr.to_ascii_lowercase()) {

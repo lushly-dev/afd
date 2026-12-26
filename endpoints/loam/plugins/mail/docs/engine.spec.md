@@ -131,7 +131,7 @@ Each crate's maintenance history was not read.
 | `tantivy` | 0.27 | MIT | The search index | Built without its default features; with `mmap`, `stopwords`, `stemmer` and `lz4-compression`, as the phase 0 harness was |
 | `sha2` | 0.11 | MIT or Apache-2.0 | The log's file names and a message's identity | The version the `afd` crate uses |
 | `zstd` | 0.14 | BSD-3-Clause | Compressing the log | Builds the zstd C library, as `rusqlite` builds SQLite |
-| `mail-parser` | 1.0.1 | Apache-2.0 or MIT | Parsing messages | The licence is stated on crates.io, which answers the proposal's follow-up |
+| `mail-parser` | 1.0.6 | Apache-2.0 or MIT | Parsing messages | The licence is stated on crates.io, which answers the proposal's follow-up |
 | `ammonia` | 4.2 | MIT or Apache-2.0 | Cleaning HTML for display | Step B4 found that 4.2 depends on `cssparser` and `dtoa-short`, which are MPL-2.0, outside the licence check's allowlist. The owner allowed MPL-2.0 for those two crates by name on 2026-11-12; MPL is file-level copyleft, so their own files stay MPL and nothing else of the engine is touched. The licence check names them as exceptions, so no other crate brings MPL in unnoticed |
 | `html5ever`, `markup5ever_rcdom` | 0.40, 0.40 | MIT or Apache-2.0 | Reading a message's HTML for its evidence ([6.1](#61-what-is-read)) | Added by step B4. The DOM crate is published as unofficial by html5ever's authors; the engine reads with it and builds nothing on it |
 | `async-imap` | 0.12 | MIT or Apache-2.0 | IMAP | Checked by step B3. With `imap-proto` 0.17 it parses `VANISHED`, `HIGHESTMODSEQ`, `MODSEQ` and the `COPYUID` code, and it has `UID EXPUNGE`. It has no call that opens a mailbox with QRESYNC, and it sets aside on a bounded channel, dropping when full, any response its own calls do not expect. So the engine uses it for the connection, the sign-in and the parser, sends its own commands and reads every response itself. `imap-codec` is not needed |
@@ -603,8 +603,8 @@ too. Gmail, where a message is one message with several labels, is checked by st
   version newer than the program fails the start with `STORE_NEWER`.
 - A row in `envelope` records the parser's version. Raising it marks rows stale, and the engine
   recomputes them in the background, oldest last. Step B4 raised it to 2 with the evidence of
-  [6.1](#61-what-is-read), and #5824 raised it to 4 with the corrections of
-  [6.2](#62-hidden-text). Each pass of sync, whether `mail-sync` runs it or a
+  [6.1](#61-what-is-read), #5824 raised it to 4 with the corrections of
+  [6.2](#62-hidden-text), and the update to `mail-parser` 1.0.6 raised it to 5. Each pass of sync, whether `mail-sync` runs it or a
   server does in the background (step B5), derives stale messages again for up to 30 seconds,
   newest first, and `mail-status` counts what is left; `mail-rebuild` derives everything. A
   server also derives them, 200 at a time, whenever it has nothing else to do, whether or not it
@@ -2588,6 +2588,14 @@ from the shared text.
   the held `From` header, `recipient_name`), `replyToDiffers` flag and safe `Re:` subject (UTF-8
   boundary-safe) are derived by the engine from the source message's `From` header (never
   `Reply-To` and never caller input) and stored at creation so re-deriving mail never alters them.
+  A reply set checks its recipients again before it is sent: for each reply a send would send, the
+  preview, the check before the hold and the send's transaction (beside `revision`) read the source
+  message's sender again by the same rule. Where the source can be read and gives another address,
+  or none, all three fail with `RECIPIENT_CHANGED` and `details.replies`, the replies' ids; nothing
+  is sent or changed, and the stored address is never replaced: that reply is made again in a new
+  set, and a part send that leaves it out sends the others. Addresses are compared without regard to
+  case. A source message that is gone, not held or not readable changes nothing. A single draft is
+  not checked so: it keeps the addresses typed into it (`tests/replyset_recipient.rs`).
   Author and creator token names are captured at write time so later token revocation never changes
   a preview under the same `revision`.
 - **Revisions, edits and size bounds:** every change raises `replyset.revision` (including clean
@@ -2630,7 +2638,7 @@ from the shared text.
   with up to 2 sent, fewer to send leave room for more (plugin.spec.md §6). `mail-replyset-send` is person-only, destructive, held for
   approval (`ApprovalPolicy::Required`), exposed to `cli` alone (M18, M29), with a content-free
   summary. Pre-approval middleware and the send transaction both check `revision` (`PREVIEW_CHANGED`)
-  and completeness (`REPLYSET_INCOMPLETE`) before holding or sending. At a terminal the command line
+  completeness (`REPLYSET_INCOMPLETE`) and recipients (`RECIPIENT_CHANGED`) before holding or sending. At a terminal the command line
   fills an omitted `revision` from `mail-replyset-show`, prints the shared text once and every
   recipient (labelling already-sent replies in a `partial` set while excluding them from SMTP) with
   `[matches shared text]` or `[DIFFERS from shared text]` and `Reply-To` warnings. Each unsent
@@ -2976,6 +2984,7 @@ Beside the crate's own codes:
 | `REPLYSET_NOT_FOUND` | No reply set has the id named (step E3) |
 | `REPLYSET_CHANGED` | `mail-replyset-update` names a revision the reply set is no longer at (step E3), or a `createdAt` other than the set's now, whose `details.createdAt` it carries (#4453) |
 | `REPLYSET_INCOMPLETE` | `mail-replyset-send` attempted while one or more replies have no text (step E3) |
+| `RECIPIENT_CHANGED` | A reply set's send or its preview would send a reply whose source message no longer gives the address stored with it; `details.replies` names the replies, which are made again in a new set ([10.3](#103-reply-sets)) |
 | `UNIT_NOT_OPEN` | `mail-replyset-submit` names a unit or claim that is not the reply's current open one (guessed, another reply's, already submitted, edited, linked answers changed, or derived source text changed; step F3) |
 | `UNSUBSCRIBE_NOT_AVAILABLE` | A message has no usable `List-Unsubscribe` / `List-Unsubscribe-Post` header (one-click HTTPS POST or valid `mailto:`); the engine never opens a browser link (step D3) |
 

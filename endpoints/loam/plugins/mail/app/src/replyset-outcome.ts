@@ -97,20 +97,21 @@ export function earlierUnknown(result: Pick<CommandResult<unknown>, 'error'>): b
 
 /**
  * The refusals given for a part send only before any reply is handed over, so the send did not run (the contract, 4).
- * The engine's are returned before `replysets_send.rs` arms its in-flight guard (line 364) and marks a reply `sending`
- * (`store/replysets_send.rs:240`), the store's coming from `begin_replyset_part_send` (`store/replysets_send.rs:139` to
- * 205), mapped to codes in `replysets.rs:392` to 425. Loam's own refusals come before the call runs at all. Every other
- * failure, `STORE_FAILED` (`replysets_send.rs:412`, after deliveries), the provider's (`replysets_send.rs:558` to 568,
+ * The engine's are returned before `SendReplySet::run` (`replysets_send.rs`) arms its in-flight guard and
+ * `begin_replyset_reply_send` marks a reply `sending`, the store's coming from `begin_replyset_part_send` and
+ * `ReplySetDetail::send_refusal` (`store/replysets_send.rs`), mapped to codes by `send_refusal` (`replysets.rs`). Loam's
+ * own refusals come before the call runs at all. Every other failure, `STORE_FAILED` and the provider's (each possible
  * after deliveries) and any code not named here, says nothing of what went.
  */
 const ZERO_DELIVERY: ReadonlySet<string> = new Set([
-	'PERSON_REQUIRED', // replysets_send.rs:309, before the send begins
-	'INVALID_INPUT', // replysets_send.rs:323; store Sent and NothingToSend (store/replysets_send.rs:161, :82), NotUnsent (:75)
-	'REPLYSET_NOT_FOUND', // store/replysets_send.rs:148
-	'WORK_RUNNING', // store/replysets_send.rs:158 (already sending)
-	'PREVIEW_CHANGED', // store/replysets_send.rs:168 and :198 (revision moved), :153 (another set under the id, #4453)
-	'REPLYSET_INCOMPLETE', // store/replysets_send.rs:79
-	'ACCOUNT_NOT_FOUND', // store/replysets_send.rs:189
+	'PERSON_REQUIRED', // `SendReplySet::run`, before the send begins
+	'INVALID_INPUT', // the input's checks; the store's Sent, NothingToSend and NotUnsent
+	'REPLYSET_NOT_FOUND', // the store's NotFound
+	'WORK_RUNNING', // the store's Sending (already sending)
+	'PREVIEW_CHANGED', // the store's Changed (revision moved) and Replaced (another set under the id, #4453)
+	'REPLYSET_INCOMPLETE', // the store's Incomplete
+	'RECIPIENT_CHANGED', // the store's RecipientChanged
+	'ACCOUNT_NOT_FOUND', // the store's AccountNotFound
 	'CALL_NOT_GRANTED', // Loam's gate, before the call runs
 	'MOUNT_PREVIEW_CHANGED', // Loam's gate: the preview changed before the call ran
 	'MOUNT_APPROVAL_UNAVAILABLE', // Loam's gate: the preview could not be shown, so nothing was asked
@@ -123,7 +124,7 @@ const ZERO_DELIVERY: ReadonlySet<string> = new Set([
 /** Whether a failed part send's `result` is a refusal given before anything of it ran (the contract, 4). */
 export function provesNoneSent(result: Pick<CommandResult<unknown>, 'success' | 'error'>): boolean {
 	if (result.success) return false;
-	// Refused for an earlier attempt of unknown outcome, before anything is sent (store/replysets_send.rs:72 and :163).
+	// Refused for an earlier attempt of unknown outcome, before anything is sent (the store's Unknown).
 	return earlierUnknown(result) || ZERO_DELIVERY.has(result.error?.code ?? '');
 }
 
@@ -442,6 +443,23 @@ export function unusablePreview(dating: Dating, at: number, code = 'ANSWER_UNUSA
 	);
 }
 
+/**
+ * A send refused because the source messages of the replies it names (`details.replies`) no longer give the addresses
+ * stored with them: which replies, and that they are made again elsewhere, since a set's recipients never change.
+ */
+function recipientChanged(result: Pick<CommandResult<unknown>, 'error'>): string {
+	const named = (result.error?.details as { replies?: unknown } | undefined)?.replies;
+	const ids = Array.isArray(named)
+		? named.filter((id): id is number => typeof id === 'number')
+		: [];
+	if (ids.length < 2) {
+		const one = ids.length === 1 ? `Reply ${ids[0]}` : 'A reply you chose';
+		return `${one} is no longer addressed to its message's sender: leave it out here, and make it again in a new set`;
+	}
+	const which = repliesNamed(ids).replace('replies', 'Replies');
+	return `${which} are no longer addressed to their messages' senders: leave them out here, and make them again in a new set`;
+}
+
 /** The person's words for a refusal of a reply set's read, change or send. */
 export function explainSet(
 	result: Pick<CommandResult<unknown>, 'error'>,
@@ -454,6 +472,7 @@ export function explainSet(
 			text: 'Some replies you chose have no text yet: write them here, or ask the copilot to write them',
 			offer: 'copilot',
 		};
+	if (code === 'RECIPIENT_CHANGED') return { code, text: recipientChanged(result), offer: 'none' };
 	if (code === 'PREVIEW_TOO_LARGE')
 		return {
 			code,

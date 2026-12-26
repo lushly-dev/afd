@@ -20,8 +20,9 @@ use sha2::{Digest, Sha256};
 /// in place of the plain part. 3: what a sender's history needs (7.1): the
 /// key of the message's own Message-ID and of the one it answers, its
 /// recipients, and when the provider received it. 4: 6.2's closer reading of
-/// styles, and links there that hold only an image.
-pub const PARSER_VERSION: u32 = 4;
+/// styles, and links there that hold only an image. 5: the parser's
+/// update to 1.0.6.
+pub const PARSER_VERSION: u32 = 5;
 
 /// The key of a Message-ID in the thread table: the first 16 bytes of its
 /// SHA-256.

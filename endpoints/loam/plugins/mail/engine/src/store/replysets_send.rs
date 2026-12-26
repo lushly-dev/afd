@@ -6,6 +6,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::replyset_recipients::changed_recipients_on;
 use super::replysets::{
     ReplyRow, ReplySendState, ReplySetDetail, ReplySetSendRefusal, ReplySetState, load_replyset_on,
 };
@@ -132,7 +133,8 @@ impl Store {
     /// With `expected_created_at`, the set must also be the one made then,
     /// checked in the same transaction as the revision (`Replaced`): a set
     /// that took the id after Mail's database file was replaced can be at
-    /// the very revision previewed (#4453).
+    /// the very revision previewed (#4453). Every reply it would send must
+    /// still go to the address its source message gives (`RecipientChanged`).
     ///
     /// # Errors
     /// When the database refuses.
@@ -171,6 +173,12 @@ impl Store {
         }
         if let Some(why) = detail.send_refusal(named) {
             return Ok(Err(why));
+        }
+        // Read in this transaction, beside the revision: mail derived again
+        // since the preview moves no written reply's revision.
+        let changed = changed_recipients_on(&transaction, &self.log, &detail, named)?;
+        if !changed.is_empty() {
+            return Ok(Err(ReplySetSendRefusal::RecipientChanged(changed)));
         }
         let account: Option<AccountRow> = transaction
             .query_row(
