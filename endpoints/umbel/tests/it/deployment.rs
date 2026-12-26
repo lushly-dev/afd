@@ -3651,6 +3651,24 @@ fn store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_share
 
             host1.deregister_shared_instance().unwrap();
             host2.deregister_shared_instance().unwrap();
+            drop((host1, host2));
+
+            // Rotate from the peer. The original workspace remains fenced by state-moved.json.
+            std::fs::write(ws2.path().join("umbel.toml"), &shared_cli_toml).unwrap();
+            let (rotate, result) =
+                run_umbel_json(ws2.path(), &["call", "store-rekey", "hostKeys=true"]);
+            assert!(
+                rotate.status.success() && result["success"] == true,
+                "{result}"
+            );
+            std::fs::write(ws.path().join("umbel.toml"), &shared_toml).unwrap();
+            assert!(ws.path().join("state/state-moved.json").is_file());
+            let restarted = host_with_probe(ws.path());
+            restarted
+                .check_backends_at_start()
+                .expect("restart after host-key rotation");
+            assert!(restarted.workspace().approval_key().unwrap() != orig_approval);
+            restarted.deregister_shared_instance().unwrap();
         },
     );
 }

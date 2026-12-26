@@ -1228,22 +1228,22 @@ pub(crate) fn is_move_receipt_superseded_impl(
     let Some(sealed) = anchors.sealed else {
         return Ok(false);
     };
-    if sealed.superseded_receipts.iter().any(|id| id == move_id) {
+    let receipt_id = format!("move-receipt:{move_id}");
+    if sealed.superseded_receipts.contains(&receipt_id) {
         return Ok(true);
     }
-    if sealed
-        .pending_superseded_receipts
-        .iter()
-        .any(|id| id == move_id)
-        && !sealed.pending_rotated_keys.is_empty()
-        && verify_migrated_keys_in_keyring_map(
-            ctx,
-            &sealed.pending_rotated_keys,
-            "@state anchor `host-keys:sealed` (pending rotation)",
-        )
-        .is_ok()
+    if sealed.pending_rotated_keys.is_empty()
+        || !sealed.pending_superseded_receipts.contains(&receipt_id)
     {
-        return Ok(true);
+        return Ok(false);
     }
-    Ok(false)
+    match verify_migrated_keys_in_keyring_map(
+        ctx,
+        &sealed.pending_rotated_keys,
+        "@state anchor `host-keys:sealed` (pending rotation)",
+    ) {
+        Ok(()) => Ok(true),
+        Err(StoreError::Corrupt(_)) => Ok(false),
+        Err(other) => Err(other),
+    }
 }

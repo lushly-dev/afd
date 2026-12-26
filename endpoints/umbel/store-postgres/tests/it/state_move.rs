@@ -9,12 +9,13 @@ use sha2::Digest as _;
 use umbel_store::StoreError;
 use umbel_store::state::KeyStore as _;
 use umbel_store_postgres::{
-    KEYRING_SCHEMA_VERSION, Keyring, KeyringBackend, MigrationStatus, NAMING_KEY,
-    PgAdminConnection, PgPool, PgStateContext, PostgresKeyring, STATE_SPACE_NAME, SchemaName,
-    TestKeyService, TxAccess, TxMode, begin_read_tx, begin_write_tx, encode_hex, migrate_keyring,
-    migrate_meta, migrate_state,
+    KEYRING_SCHEMA_VERSION, Keyring, MigrationStatus, NAMING_KEY, PgAdminConnection, PgPool,
+    PgStateContext, PostgresKeyring, STATE_SPACE_NAME, SchemaName, TestKeyService, TxAccess,
+    TxMode, begin_read_tx, begin_write_tx, encode_hex, migrate_keyring, migrate_meta,
+    migrate_state,
 };
 use umbel_testkit_pg::PgCluster;
+use zeroize::Zeroizing;
 
 use crate::support::{admin_tcp_config, open_runtime_and_admin, runtime_tcp_config};
 
@@ -22,23 +23,29 @@ fn setup_move_env(
     content: &PgCluster,
     keyring_cluster: &PgCluster,
 ) -> (PgStateContext, PgAdminConnection, PgPool) {
+    let (ctx, admin, kr) =
+        setup_move_with_service(content, keyring_cluster, Arc::new(TestKeyService::new()));
+    (ctx, admin, kr.pool().clone())
+}
+
+fn setup_move_with_service(
+    content: &PgCluster,
+    keyring_cluster: &PgCluster,
+    service: Arc<TestKeyService>,
+) -> (PgStateContext, PgAdminConnection, Arc<PostgresKeyring>) {
     let (content_pool, content_admin) = open_runtime_and_admin(content);
     let (kr_pool, kr_admin) = open_runtime_and_admin(keyring_cluster);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
     let report = migrate_keyring(&kr_admin, keyring_cluster.runtime().user()).expect("migrate kr");
     assert_eq!(report.version, KEYRING_SCHEMA_VERSION);
     let pg_kr = Arc::new(
-        PostgresKeyring::open_verified(
-            &content_pool,
-            kr_pool.clone(),
-            Arc::new(TestKeyService::new()),
-        )
-        .expect("open verified PostgresKeyring"),
+        PostgresKeyring::open_verified(&content_pool, kr_pool, service)
+            .expect("open verified PostgresKeyring"),
     );
     pg_kr
         .bootstrap_root_and_core_keys()
         .expect("bootstrap core keys");
-    let kr = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let kr = Arc::new(Keyring::new(pg_kr.clone()));
     let naming = kr.long_lived_key(NAMING_KEY).expect("naming key");
     let schema = SchemaName::for_space(&naming, STATE_SPACE_NAME);
     migrate_state(&content_admin, &schema, content.runtime().user(), "pg").expect("migrate @state");
@@ -46,7 +53,119 @@ fn setup_move_env(
     ctx.key_admin()
         .initialize_epoch()
         .expect("init @state epoch");
-    (ctx, kr_admin, kr_pool)
+    (ctx, kr_admin, pg_kr)
+}
+
+const MOVE_ID: &str = "move-rotation";
+const NEXT_KEY: [u8; 32] = [0x42; 32];
+
+fn approval_digest(key: &[u8]) -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        "approval".to_owned(),
+        format!("sha256:{}", encode_hex(&sha2::Sha256::digest(key))),
+    )])
+}
+
+struct StagedMove {
+    ctx: PgStateContext,
+    kr: Arc<PostgresKeyring>,
+    admin: PgAdminConnection,
+    service: Arc<TestKeyService>,
+    lock: umbel_store_postgres::HostKeyBootstrapLock,
+    _clusters: [PgCluster; 2],
+}
+
+impl StagedMove {
+    fn new() -> Self {
+        let content = PgCluster::start().unwrap();
+        let keyring = PgCluster::start().unwrap();
+        let service = Arc::new(TestKeyService::new());
+        let (ctx, admin, kr) = setup_move_with_service(&content, &keyring, service.clone());
+        let keys = ctx.key_admin();
+        let (_, token) = keys.reserve_for_state_move(MOVE_ID).unwrap();
+        let pinned = keys.pin_authority_connection().unwrap();
+        let original = [0x31; 32];
+        let current = approval_digest(&original);
+        pinned
+            .state_stores(
+                MOVE_ID,
+                &token,
+                umbel_store::conformance::suite_projection(),
+            )
+            .keys
+            .import_key_for_move("approval", &original, MOVE_ID, &token)
+            .unwrap();
+        keys.record_state_move_receipt(&pinned, MOVE_ID, &token, "sha256:receipt", &current)
+            .unwrap();
+        keys.release_state_move_reservation(MOVE_ID).unwrap();
+        let lock = ctx
+            .deployment_registry()
+            .acquire_host_key_bootstrap_lock()
+            .unwrap();
+        lock.stage_host_key_rotation(&ctx, &current, &approval_digest(&NEXT_KEY))
+            .unwrap();
+        Self {
+            ctx,
+            kr,
+            admin,
+            service,
+            lock,
+            _clusters: [content, keyring],
+        }
+    }
+
+    fn install_next_key(&self) {
+        let replacements = BTreeMap::from([(
+            "host:approval".to_owned(),
+            Zeroizing::new(NEXT_KEY.to_vec()),
+        )]);
+        self.kr
+            .rotate_host_keys_with_replacements_partial(&self.admin, Some(&replacements))
+            .unwrap();
+    }
+}
+
+#[test]
+fn move_receipt_is_superseded_only_once_staged_keys_are_live() {
+    let staged = StagedMove::new();
+    let keys = staged.ctx.key_admin();
+    assert!(!keys.is_move_receipt_superseded(MOVE_ID).unwrap());
+    staged.install_next_key();
+    staged.lock.release();
+    assert!(keys.is_move_receipt_superseded(MOVE_ID).unwrap());
+}
+
+#[test]
+fn move_receipt_supersession_is_specific_and_still_checks_sealed_keys() {
+    let staged = StagedMove::new();
+    staged.install_next_key();
+    staged
+        .lock
+        .finalize_host_key_rotation_and_release(&staged.ctx, &approval_digest(&NEXT_KEY))
+        .unwrap();
+    let keys = staged.ctx.key_admin();
+    assert!(!keys.is_move_receipt_superseded("unrelated").unwrap());
+    assert!(keys.is_move_receipt_superseded(MOVE_ID).unwrap());
+    keys.verify_all_move_receipt_keys().unwrap();
+    // Change the live key without updating the sealed anchor.
+    staged.kr.rotate_host_keys(&staged.admin).unwrap();
+    assert!(matches!(
+        keys.verify_all_move_receipt_keys(),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn move_receipt_pending_key_service_outage_is_returned() {
+    let staged = StagedMove::new();
+    let keys = staged.ctx.key_admin();
+    staged.service.set_unavailable(true);
+    // The cached epoch still authenticates the anchors. Only a pending match needs the live key.
+    assert!(!keys.is_move_receipt_superseded("unrelated").unwrap());
+    assert!(matches!(
+        keys.is_move_receipt_superseded(MOVE_ID),
+        Err(StoreError::Unavailable { retryable: true })
+    ));
 }
 
 #[test]
