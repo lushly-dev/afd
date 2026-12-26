@@ -60,6 +60,24 @@ TEST_CASE("create, get, update, toggle and delete, each naming its undo") {
     CHECK(fixture.run("todo-get", {{"id", id}})["error"]["code"] == "NOT_FOUND");
 }
 
+TEST_CASE("an update names every change, completion included") {
+    Fixture fixture;
+    const std::string id =
+        fixture.run("todo-create", {{"title", "Net the brassicas"}})["data"]["id"];
+
+    CHECK(fixture.run("todo-update", {{"id", id}, {"completed", true}})["reasoning"] ==
+          "Updated status to completed for todo \"Net the brassicas\"");
+    CHECK(fixture.run("todo-update", {{"id", id}, {"completed", false}})["reasoning"] ==
+          "Updated status to pending for todo \"Net the brassicas\"");
+    CHECK(fixture.run("todo-update", {{"id", id},
+                                      {"title", "Net the kale"},
+                                      {"description", "Fine mesh"},
+                                      {"completed", true},
+                                      {"priority", "high"}})["reasoning"] ==
+          "Updated title to \"Net the kale\", description, status to completed, priority to high "
+          "for todo \"Net the kale\"");
+}
+
 TEST_CASE("an update's undo sets an absent description back as empty, which removes it") {
     Fixture fixture;
     const std::string id = fixture.create("Plain");
