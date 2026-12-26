@@ -9,9 +9,11 @@ clears only the merges it ran after, so a merge that landed meanwhile still owes
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Sequence
 from typing import Any
 
 from botcore_factory import lane_machine
+from botcore_factory.adapter import FactoryConfig, matches
 from botcore_factory.cells import build_dir, disk_short, seated
 from botcore_factory.events import is_open
 from botcore_factory.lane_base import (
@@ -35,6 +37,25 @@ NVMRC_BLANK = (
     "NODE_MISSING: the branch leaves .nvmrc blank, where the repository pins its Node: pin a "
     "version number there (such as 26), so the lane validates on it, not the lane host's default"
 )
+
+
+def clear_unconfigured(lane: dict[str, Any], config: FactoryConfig) -> None:
+    """Drop stale coverage debt when no coverage command is configured and none is running."""
+    if not config.coverage and not lane.get("coverage"):
+        for key in ("gateOwed", "mergedSinceCoverage"):
+            if lane.get(key):
+                lane[key] = []
+
+
+def note_merged(
+    lane: dict[str, Any], config: FactoryConfig, pr: int, changed: Sequence[str]
+) -> None:
+    """Record a merged PR against periodic and gate-path coverage when coverage is configured."""
+    if not config.coverage:
+        return
+    lane.setdefault("mergedSinceCoverage", []).append(pr)
+    if any(matches(path, config.gate_paths) for path in changed):
+        lane.setdefault("gateOwed", []).append(pr)
 
 
 class Coverage(StepBase):

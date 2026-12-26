@@ -33,6 +33,13 @@ def summarize(
 ) -> dict[str, Any]:
     """What a run did, from its records: merges, validations, re-runs, wakes and lane-hours."""
     mine = [record for record in history if record.get("runId") == run_id]
+    enqueued_meta = {
+        (r["branch"], r["attempt"]): (r.get("route"), r.get("plan"))
+        for r in history
+        if r.get("kind") == "enqueued"
+        and isinstance(r.get("branch"), str)
+        and type(r.get("attempt")) is int
+    }
     rows = attempts(mine)
     validated = [r for r in mine if r.get("kind") == "validated"]
     merged_rows = [row for row in rows if row.get("outcome") == "merged"]
@@ -76,8 +83,16 @@ def summarize(
             {
                 "number": row["pr"],
                 "branch": row["branch"],
-                "route": row.get("route"),
-                "plan": row.get("plan"),
+                "route": (
+                    row["route"]
+                    if "route" in row
+                    else enqueued_meta.get((row["branch"], row["attempt"]), (None, None))[0]
+                ),
+                "plan": (
+                    row["plan"]
+                    if "plan" in row
+                    else enqueued_meta.get((row["branch"], row["attempt"]), (None, None))[1]
+                ),
             }
             for row in merged_rows
         ],
