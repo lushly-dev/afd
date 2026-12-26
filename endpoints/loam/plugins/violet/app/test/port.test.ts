@@ -22,6 +22,13 @@ import { PINNED_INTERFACE } from './helpers.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
+/**
+ * For two tests that outran Vitest's 5 s default in both ci.yml Node 22 runs of 2026-12-20, one at 9.2 s; off CI they
+ * take under 2 s. Others in this file have timed out there too, on some days. Why that job is slower is not known
+ * (#5372). Drop this once the slowdown is fixed.
+ */
+const SLOW_ON_NODE_22 = { timeout: 30_000 };
+
 async function bootKernel(options?: {
 	grants?: readonly string[];
 	config?: Record<string, unknown>;
@@ -1263,73 +1270,77 @@ describe('cache isolation, store.put failure, grants, metadata, suggestions, and
 		}
 	});
 
-	it('keeps serialized VioletTreeContentV1 well under 1 MiB after 50 overrides on afd-default (Q12)', async () => {
-		const port = createVioletPort();
-		const h = createHandlers(port);
-		const map = new Map<string, unknown>();
-		const store = {
-			async get<T>(key: string) {
-				return map.get(key) as T | undefined;
-			},
-			async put(key: string, value: unknown) {
-				map.set(key, structuredClone(value));
-			},
-			async delete(key: string) {
-				map.delete(key);
-			},
-			async list() {
-				return [...map.entries()].map(([key, value]) => ({ key, value }));
-			},
-		};
-		let tick = 1_700_000_000_000;
-		let seq = 1;
-		const ctx: AppCallContextV1 = {
-			traceId: 'q12-trace',
-			now: () => {
-				tick += 1000;
-				return tick;
-			},
-			random: () => {
-				seq = (seq * 48271) % 2147483647;
-				return seq / 2147483647;
-			},
-			store,
-			config: {},
-			scope: { workspace: 'personal' },
-			client: { call: async () => ({ success: false }) as never },
-		};
-		const doc = 'doc_q12_measure';
-		const manifest = await readAppManifest(ROOT);
-		const afdSeed = manifest.ui?.documents
-			?.find((d) => d.id === 'violet-tree')
-			?.templates?.find((t) => t.id === 'afd-default')?.content;
-		expect(afdSeed).toBeDefined();
-		await store.put(documentContentKey(doc), afdSeed);
-
-		const overrideFn = h['violet-token-override'] as (
-			input: unknown,
-			context: AppCallContextV1
-		) => Promise<{ success: boolean; error?: unknown }>;
-		for (let i = 0; i < 50; i++) {
-			const hex = `#${(16 + i).toString(16).padStart(2, '0')}1820`;
-			const res = await overrideFn(
-				{
-					document: doc,
-					node: 'loam/dark',
-					token: 'color.surface.page',
-					value: hex,
-					reason: `Iteration ${i}`,
+	it(
+		'keeps serialized VioletTreeContentV1 well under 1 MiB after 50 overrides on afd-default (Q12)',
+		SLOW_ON_NODE_22,
+		async () => {
+			const port = createVioletPort();
+			const h = createHandlers(port);
+			const map = new Map<string, unknown>();
+			const store = {
+				async get<T>(key: string) {
+					return map.get(key) as T | undefined;
 				},
-				ctx
-			);
-			expect(res.success, JSON.stringify(res.error)).toBe(true);
+				async put(key: string, value: unknown) {
+					map.set(key, structuredClone(value));
+				},
+				async delete(key: string) {
+					map.delete(key);
+				},
+				async list() {
+					return [...map.entries()].map(([key, value]) => ({ key, value }));
+				},
+			};
+			let tick = 1_700_000_000_000;
+			let seq = 1;
+			const ctx: AppCallContextV1 = {
+				traceId: 'q12-trace',
+				now: () => {
+					tick += 1000;
+					return tick;
+				},
+				random: () => {
+					seq = (seq * 48271) % 2147483647;
+					return seq / 2147483647;
+				},
+				store,
+				config: {},
+				scope: { workspace: 'personal' },
+				client: { call: async () => ({ success: false }) as never },
+			};
+			const doc = 'doc_q12_measure';
+			const manifest = await readAppManifest(ROOT);
+			const afdSeed = manifest.ui?.documents
+				?.find((d) => d.id === 'violet-tree')
+				?.templates?.find((t) => t.id === 'afd-default')?.content;
+			expect(afdSeed).toBeDefined();
+			await store.put(documentContentKey(doc), afdSeed);
+
+			const overrideFn = h['violet-token-override'] as (
+				input: unknown,
+				context: AppCallContextV1
+			) => Promise<{ success: boolean; error?: unknown }>;
+			for (let i = 0; i < 50; i++) {
+				const hex = `#${(16 + i).toString(16).padStart(2, '0')}1820`;
+				const res = await overrideFn(
+					{
+						document: doc,
+						node: 'loam/dark',
+						token: 'color.surface.page',
+						value: hex,
+						reason: `Iteration ${i}`,
+					},
+					ctx
+				);
+				expect(res.success, JSON.stringify(res.error)).toBe(true);
+			}
+			const stored = map.get(documentContentKey(doc));
+			expect(stored).toBeDefined();
+			const bytes = Buffer.byteLength(JSON.stringify(stored), 'utf8');
+			expect(bytes).toBeGreaterThan(10_000);
+			expect(bytes).toBeLessThan(1_048_576);
 		}
-		const stored = map.get(documentContentKey(doc));
-		expect(stored).toBeDefined();
-		const bytes = Buffer.byteLength(JSON.stringify(stored), 'utf8');
-		expect(bytes).toBeGreaterThan(10_000);
-		expect(bytes).toBeLessThan(1_048_576);
-	});
+	);
 
 	it('wires editor-to-inspector selection bus per document and surfaces Checks loader errors instead of healthy', async () => {
 		clearSelectionBus();
@@ -1879,54 +1890,58 @@ describe('constraint audit history and DTCG round-trip (#2329, #2330)', () => {
 		}
 	});
 
-	it('violet-change-preview pages past 200 affected nodes without truncating (#3633)', async () => {
-		const { kernel } = await bootKernel();
-		try {
-			const docBig = await createDoc(kernel, 'blank', 'Big 205 tree');
-			const files: Array<{ name: string; content: string }> = [
-				{
-					name: 'base.tokens.json',
-					content: JSON.stringify({
-						$extensions: { 'dev.lushly.violet': { node: 'base', type: 'root' } },
-						color: { $type: 'color', brand: { $value: '#112233' } },
-					}),
-				},
-			];
-			for (let i = 1; i <= 204; i++) {
-				const id = `leaf-${String(i).padStart(3, '0')}`;
-				files.push({
-					name: `${id}.tokens.json`,
-					content: JSON.stringify({
-						$extensions: { 'dev.lushly.violet': { node: id, parent: 'base', type: 'product' } },
-					}),
+	it(
+		'violet-change-preview pages past 200 affected nodes without truncating (#3633)',
+		SLOW_ON_NODE_22,
+		async () => {
+			const { kernel } = await bootKernel();
+			try {
+				const docBig = await createDoc(kernel, 'blank', 'Big 205 tree');
+				const files: Array<{ name: string; content: string }> = [
+					{
+						name: 'base.tokens.json',
+						content: JSON.stringify({
+							$extensions: { 'dev.lushly.violet': { node: 'base', type: 'root' } },
+							color: { $type: 'color', brand: { $value: '#112233' } },
+						}),
+					},
+				];
+				for (let i = 1; i <= 204; i++) {
+					const id = `leaf-${String(i).padStart(3, '0')}`;
+					files.push({
+						name: `${id}.tokens.json`,
+						content: JSON.stringify({
+							$extensions: { 'dev.lushly.violet': { node: id, parent: 'base', type: 'product' } },
+						}),
+					});
+				}
+				const imported1 = await kernel.call('violet-tree-import', {
+					document: docBig,
+					content: { files: files.slice(0, 200) },
+					replace: true,
 				});
-			}
-			const imported1 = await kernel.call('violet-tree-import', {
-				document: docBig,
-				content: { files: files.slice(0, 200) },
-				replace: true,
-			});
-			expect(imported1.success, JSON.stringify(imported1.error)).toBe(true);
-			const imported2 = await kernel.call('violet-tree-import', {
-				document: docBig,
-				content: { files: files.slice(200) },
-			});
-			expect(imported2.success, JSON.stringify(imported2.error)).toBe(true);
+				expect(imported1.success, JSON.stringify(imported1.error)).toBe(true);
+				const imported2 = await kernel.call('violet-tree-import', {
+					document: docBig,
+					content: { files: files.slice(200) },
+				});
+				expect(imported2.success, JSON.stringify(imported2.error)).toBe(true);
 
-			const preview = await kernel.call<{
-				summary: { changed: number };
-				nodes: Array<{ id: string }>;
-			}>('violet-change-preview', {
-				document: docBig,
-				node: 'base',
-				changes: [{ operation: 'override', token: 'color.brand', value: '#445566' }],
-			});
-			expect(preview.success, JSON.stringify(preview.error)).toBe(true);
-			expect(preview.data?.summary.changed).toBe(205);
-			expect(preview.data?.nodes).toHaveLength(205);
-			expect(preview.data?.nodes.some((n) => n.id === 'leaf-204')).toBe(true);
-		} finally {
-			await kernel.dispose();
+				const preview = await kernel.call<{
+					summary: { changed: number };
+					nodes: Array<{ id: string }>;
+				}>('violet-change-preview', {
+					document: docBig,
+					node: 'base',
+					changes: [{ operation: 'override', token: 'color.brand', value: '#445566' }],
+				});
+				expect(preview.success, JSON.stringify(preview.error)).toBe(true);
+				expect(preview.data?.summary.changed).toBe(205);
+				expect(preview.data?.nodes).toHaveLength(205);
+				expect(preview.data?.nodes.some((n) => n.id === 'leaf-204')).toBe(true);
+			} finally {
+				await kernel.dispose();
+			}
 		}
-	});
+	);
 });
