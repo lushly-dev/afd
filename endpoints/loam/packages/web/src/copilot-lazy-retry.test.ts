@@ -7,32 +7,41 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** A loader whose first `failures` calls reject, as a chunk that did not arrive does. */
 function flakyHost(failures: number) {
 	const started: string[] = [];
-	const listeners = new Map<string, (event: never) => void>();
+	// Every subscription, so one made twice is heard twice.
+	const listeners = new Set<{ session: string; listener: (event: never) => void }>();
 	let loads = 0;
 	const load = async () => {
 		loads += 1;
 		if (loads <= failures) throw new TypeError('Failed to fetch dynamically imported module');
 		return {
-			start(run: { runId: string }) {
+			start(run: { runId: string; session: { id: string } }) {
 				started.push(run.runId);
-				for (const listener of listeners.values()) listener(run.runId as never);
+				for (const { session, listener } of listeners)
+					if (session === run.session.id) listener(run.runId as never);
 			},
 			pick: async () => 'picked',
 			reset: () => listeners.clear(),
 			subscribe(session: string, listener: (event: never) => void) {
-				listeners.set(session, listener);
-				return () => listeners.delete(session);
+				const made = { session, listener };
+				listeners.add(made);
+				return () => listeners.delete(made);
 			},
 		} as never;
 	};
 	return { load, started };
 }
 
-function turn(lazy: ReturnType<typeof lazyCopilot>, runId: string) {
+function turn(
+	lazy: ReturnType<typeof lazyCopilot>,
+	runId: string,
+	session = 'ses_1',
+	signal = new AbortController().signal
+) {
 	const settled: string[] = [];
 	lazy.options.runner?.start({
+		session: { id: session },
 		runId,
-		signal: new AbortController().signal,
+		signal,
 		settle: (outcome: { state: string }) => settled.push(outcome.state),
 	} as never);
 	return settled;
@@ -96,11 +105,104 @@ describe('a copilot chunk that did not load', () => {
 			lazy.options.runner?.reset?.();
 			lazy.panel.subscribe('ses_2', (event) => next.push(event));
 			await tick();
-			turn(lazy, 'rid_1');
+			turn(lazy, 'rid_1', 'ses_2');
 			await tick();
 			expect(started).toEqual(['rid_1']);
 			expect(previous).toEqual([]);
 			expect(next).toEqual(['rid_1']);
 		}
 	);
+
+	/** What the panel's client reads as a run that failed. */
+	const failed = (runId: string, session: string) => ({
+		runId,
+		event: {
+			type: 'RUN_ERROR',
+			runId,
+			threadId: session,
+			message: 'RUN_ERROR',
+		},
+	});
+
+	it('tells the panel whose turn failed, and no other, then gives it the next turn once (#5855)', async () => {
+		const { load, started } = flakyHost(1);
+		const lazy = lazyCopilot({ default: 'local', providers: [LOCAL] }, load);
+		const heard: unknown[] = [];
+		const other: unknown[] = [];
+		const closed: unknown[] = [];
+		lazy.panel.subscribe('ses_1', (event) => heard.push(event));
+		lazy.panel.subscribe('ses_2', (event) => other.push(event));
+		const close = lazy.panel.subscribe('ses_1', (event) => closed.push(event));
+		const settled = turn(lazy, 'rid_1');
+		close();
+		await tick();
+		expect(settled).toEqual(['failed']);
+		expect(heard).toEqual([failed('rid_1', 'ses_1')]);
+		expect(other, 'another session was told').toEqual([]);
+		turn(lazy, 'rid_2');
+		await tick();
+		expect(started).toEqual(['rid_2']);
+		expect(heard).toEqual([failed('rid_1', 'ses_1'), 'rid_2']);
+		expect(other, 'another session heard the next turn').toEqual([]);
+		expect(closed, 'a closed panel was told').toEqual([]);
+	});
+
+	it('tells the panel of each turn whose load failed, once', async () => {
+		const { load } = flakyHost(2);
+		const lazy = lazyCopilot({ default: 'local', providers: [LOCAL] }, load);
+		const heard: unknown[] = [];
+		lazy.panel.subscribe('ses_1', (event) => heard.push(event));
+		for (const runId of ['rid_1', 'rid_2', 'rid_3']) {
+			turn(lazy, runId);
+			await tick();
+		}
+		expect(heard).toEqual([failed('rid_1', 'ses_1'), failed('rid_2', 'ses_1'), 'rid_3']);
+	});
+
+	it('leaves the kernel what an earlier part of the turn had already spent', async () => {
+		const { load } = flakyHost(1);
+		const lazy = lazyCopilot({ default: 'local', providers: [LOCAL] }, load);
+		const settle = vi.fn();
+		lazy.options.runner?.start({
+			session: { id: 'ses_1' },
+			runId: 'rid_1',
+			signal: new AbortController().signal,
+			spent: { usage: { inputTokens: 900, outputTokens: 80 }, rounds: 2 },
+			settle,
+		} as never);
+		await tick();
+		// The kernel reads a `usage` it is given in place of its own, so a zero here would erase the turn's.
+		expect(settle.mock.calls).toEqual([[{ state: 'failed', failure: { code: 'RUN_ERROR' } }]]);
+	});
+
+	it('tells no one of a turn that was stopped while its load failed', async () => {
+		const { load } = flakyHost(1);
+		const lazy = lazyCopilot({ default: 'local', providers: [LOCAL] }, load);
+		const heard: unknown[] = [];
+		lazy.panel.subscribe('ses_1', (event) => heard.push(event));
+		const stop = new AbortController();
+		turn(lazy, 'rid_1', 'ses_1', stop.signal);
+		stop.abort();
+		await tick();
+		expect(heard).toEqual([]);
+	});
+
+	it('tells neither person of a turn whose load fails after the person changed', async () => {
+		const { load } = flakyHost(1);
+		const lazy = lazyCopilot({ default: 'local', providers: [LOCAL] }, load);
+		const previous: unknown[] = [];
+		const next: unknown[] = [];
+		lazy.panel.subscribe('ses_1', (event) => previous.push(event));
+		const stop = new AbortController();
+		turn(lazy, 'rid_1', 'ses_1', stop.signal);
+		// The kernel stops every turn before it resets the runner.
+		stop.abort();
+		lazy.options.runner?.reset?.();
+		lazy.panel.subscribe('ses_2', (event) => next.push(event));
+		await tick();
+		expect([previous, next]).toEqual([[], []]);
+		turn(lazy, 'rid_2', 'ses_2');
+		await tick();
+		expect([previous, next]).toEqual([[], ['rid_2']]);
+	});
 });
