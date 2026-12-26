@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import ts from '@typescript/typescript6';
 import { checkBoundaries } from './check-boundaries.mjs';
 
 function fixture(t) {
@@ -610,4 +612,206 @@ test('oneWay (D109): root package.json, top-level scripts/, and empty/typo roots
 		/scripts\/leak\.mjs: imports \.\.\/endpoints\/loam\/plugins\/violet\/app\/src\/index\.js, into one-way root endpoints\/loam\/plugins\//
 	);
 	assert.match(errors, /oneWay rule endpoints\/loam\/nonexistent\/: path holds no file/);
+});
+
+test('single-walk, single-parse, and host-probe caches avoid duplicate reads per run without going stale', (t) => {
+	const f = fixture(t);
+	f.config.lanes = [
+		{
+			name: 'hosted',
+			state: 'frozen',
+			reason: 'test',
+			packages: ['@x/host'],
+			paths: ['endpoints/loam/packages/host/'],
+		},
+	];
+	f.config.oneWay = [
+		{
+			path: 'endpoints/loam/plugins/',
+			reason: 'D109',
+		},
+	];
+	f.npm('foundations/afd/base', '@x/base');
+	f.npm('foundations/afd/app', '@x/app', { dependencies: { '@x/base': '*' } });
+	f.npm('endpoints/loam/packages/host', '@x/host');
+	f.npm('endpoints/loam/plugins/alpha/app', '@x/plugin-alpha');
+	f.npm('endpoints/loam/packages/kernel', '@lushly-dev/loam-kernel');
+	f.write('endpoints/loam/packages/kernel/src/scope/state.ts', 'export const state = 1;\n');
+	f.write(
+		'endpoints/loam/packages/kernel/src/kernel.ts',
+		"import { state } from './scope/state.js';\nexport const k = state;\n"
+	);
+	f.write('foundations/afd/app/tsconfig.json', {
+		compilerOptions: {
+			moduleResolution: 'bundler',
+			baseUrl: '.',
+			paths: { '@alias/*': ['./src/*'] },
+		},
+	});
+	f.write('foundations/afd/app/src/shared.ts', 'export const value = 1;\n');
+	for (let i = 0; i < 12; i++) {
+		f.write(
+			`foundations/afd/app/src/mod-${i}.ts`,
+			`import { value } from './shared.js';\nimport { value as aliased } from '@alias/shared.js';\nimport 'uninstalled-third-party';\nexport const v${i} = value + aliased;\n`
+		);
+	}
+
+	const fileExistsCounts = new Map();
+	const dirExistsCounts = new Map();
+	const dirReadCounts = new Map();
+	const sourceReadCounts = new Map();
+	const origFileExists = ts.sys.fileExists;
+	const origDirExists = ts.sys.directoryExists;
+	const origReaddirSync = fs.readdirSync;
+	const origReadFileSync = fs.readFileSync;
+	t.mock.method(ts.sys, 'fileExists', (p) => {
+		fileExistsCounts.set(p, (fileExistsCounts.get(p) ?? 0) + 1);
+		return origFileExists(p);
+	});
+	t.mock.method(ts.sys, 'directoryExists', (p) => {
+		dirExistsCounts.set(p, (dirExistsCounts.get(p) ?? 0) + 1);
+		return origDirExists(p);
+	});
+	const readdirMock = t.mock.method(fs, 'readdirSync', (p, ...rest) => {
+		const key = String(p);
+		if (key.startsWith(f.root)) dirReadCounts.set(key, (dirReadCounts.get(key) ?? 0) + 1);
+		return origReaddirSync(p, ...rest);
+	});
+	const readFileMock = t.mock.method(fs, 'readFileSync', (p, ...rest) => {
+		const key = String(p);
+		if (key.startsWith(f.root) && /\.[cm]?[jt]sx?$/.test(key)) {
+			sourceReadCounts.set(key, (sourceReadCounts.get(key) ?? 0) + 1);
+		}
+		return origReadFileSync(p, ...rest);
+	});
+	syncBuiltinESMExports();
+	t.after(() => {
+		readdirMock.mock.restore();
+		readFileMock.mock.restore();
+		syncBuiltinESMExports();
+	});
+
+	assert.deepEqual(f.check().errors, []);
+	assert.ok(fileExistsCounts.size > 0, 'expected ts.sys.fileExists probes to run');
+	assert.ok(dirExistsCounts.size > 0, 'expected ts.sys.directoryExists probes to run');
+	assert.ok(sourceReadCounts.size >= 15, 'expected JS/TS source files to be read');
+
+	const duplicateFileProbes = [...fileExistsCounts.values()].filter((n) => n > 1).length;
+	const duplicateDirProbes = [...dirExistsCounts.values()].filter((n) => n > 1).length;
+	assert.equal(
+		duplicateFileProbes,
+		0,
+		`expected each path to be probed once per run on ts.sys.fileExists, found ${duplicateFileProbes} duplicated paths`
+	);
+	assert.equal(
+		duplicateDirProbes,
+		0,
+		`expected each directory to be probed once per run on ts.sys.directoryExists, found ${duplicateDirProbes} duplicated paths`
+	);
+
+	// Single repository walk: discoveryRoots and checkOneWay must not walk the same directories twice.
+	for (const rel of [
+		'foundations/afd/app/src',
+		'endpoints/loam/packages/host',
+		'endpoints/loam/plugins/alpha/app',
+	]) {
+		assert.equal(
+			dirReadCounts.get(join(f.root, rel)),
+			1,
+			`expected ${rel} to be walked once, got ${dirReadCounts.get(join(f.root, rel))}`
+		);
+	}
+
+	// Single parse per file: unit check, checkLanes, checkOneWay, and checkKernelDomains must share one read/parse.
+	const duplicateSourceReads = [...sourceReadCounts.entries()].filter(([, n]) => n > 1);
+	assert.deepEqual(
+		duplicateSourceReads,
+		[],
+		`expected each JS/TS source file to be read once per run, got duplicates: ${JSON.stringify(duplicateSourceReads)}`
+	);
+
+	// Mutating files and tsconfig after a run must be visible to the next checkBoundaries call.
+	f.write('foundations/afd/app/tsconfig.json', {
+		compilerOptions: {
+			moduleResolution: 'bundler',
+			baseUrl: '.',
+			paths: { '@escape': ['../base/src/index.ts'] },
+		},
+	});
+	f.write('foundations/afd/app/src/mod-0.ts', "import '@escape';\n");
+	assert.match(f.check().errors.join('\n'), /cross-package source\/alias bypass @escape/);
+});
+
+test('single-walk and single-parse caches catch planted violations across every boundary kind and syntax form', (t) => {
+	const f = fixture(t);
+	f.config.lanes = [
+		{
+			name: 'hosted',
+			state: 'frozen',
+			reason: 'test',
+			packages: ['@x/host'],
+			paths: ['endpoints/loam/packages/host/'],
+		},
+	];
+	f.config.oneWay = [
+		{
+			path: 'endpoints/loam/plugins/',
+			reason: 'D109',
+		},
+	];
+	f.npm('foundations/violet/base', '@x/violet');
+	f.npm('foundations/afd/base', '@x/afd', {
+		dependencies: { '@x/violet': '*' },
+	});
+	f.npm('endpoints/loam/packages/host', '@x/host');
+	f.npm('endpoints/loam/plugins/alpha/app', '@x/plugin-alpha');
+	f.npm(
+		'endpoints/loam/plugins/beta/app',
+		'@x/plugin-beta',
+		{},
+		"export * as alpha from '@x/plugin-alpha';\n"
+	);
+	f.npm('endpoints/loam/packages/kernel', '@lushly-dev/loam-kernel');
+	f.write('endpoints/loam/packages/kernel/src/settings/store.ts', 'export const s = 1;\n');
+	f.write('endpoints/loam/packages/kernel/src/late/index.ts', 'export const l = 1;\n');
+	// Exercises cached AST extraction across unit check, lane check, oneWay check, and kernel domains,
+	// including commented dynamic import(), namespace declaration, and type-only vs runtime edges.
+	f.write(
+		'endpoints/loam/packages/kernel/src/kernel.ts',
+		[
+			"import { s } from './settings/store.js';",
+			"import '@x/host';",
+			"import '@x/plugin-alpha';",
+			"export const dyn = () => import /* comment */ ('@x/violet');",
+			"declare namespace Outer.Inner { export * from './late/index.js'; }",
+			'export const k = s;',
+		].join('\n')
+	);
+	f.write('scripts/outside.mjs', "import '../endpoints/loam/plugins/alpha/app/src/index.js';\n");
+
+	const errors = f.check().errors.join('\n');
+	assert.match(errors, /foundation @x\/afd requires foundation @x\/violet/);
+	assert.match(errors, /kernel\.ts: undeclared package import @x\/violet/);
+	assert.match(errors, /kernel\.ts: imports @x\/host, of the lane hosted/);
+	assert.match(errors, /kernel\.ts: imports @x\/plugin-alpha, under one-way root/);
+	assert.match(errors, /beta\/app\/src\/index\.ts: imports @x\/plugin-alpha, of sibling plugin/);
+	assert.match(errors, /scripts\/outside\.mjs: imports .* into one-way root/);
+	assert.match(
+		errors,
+		/kernel\/src\/kernel\.ts: stage-A core may not statically import stage-B domain "settings"/
+	);
+	assert.match(
+		errors,
+		/kernel\/src\/kernel\.ts: core must load "late\/" dynamically, not statically/
+	);
+});
+
+test('non-canonical discoveryRoots with internal // and /./ still match single-walk repoFiles', (t) => {
+	const f = fixture(t);
+	f.config.oneWay = [{ path: 'endpoints/loam/plugins/', reason: 'D109' }];
+	f.config.discoveryRoots = ['foundations//violet', 'foundations/./afd', './endpoints/'];
+	f.npm('foundations/violet/base', '@x/violet');
+	f.npm('foundations/afd/base', '@x/afd', { dependencies: { '@x/violet': '*' } });
+	f.npm('endpoints/loam/plugins/alpha/app', '@x/plugin-alpha');
+	assert.match(f.check().errors.join('\n'), /foundation @x\/afd requires foundation @x\/violet/);
 });

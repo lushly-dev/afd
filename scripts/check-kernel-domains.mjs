@@ -100,18 +100,19 @@ export function domainOf(relPath) {
 	return slashIndex === -1 ? 'core' : clean.slice(0, slashIndex);
 }
 
+const DYNAMIC_IMPORT_RE = /\bimport\s*[/(<]/;
+
 /**
- * Extracts every relative or package-self import/export/dynamic-import/import-type edge in a TS file,
- * tagging each as `typeOnly` and `dynamic`. Under `verbatimModuleSyntax: true`, only top-level
- * `import type` / `export type` and `import('...')` type nodes are erased at runtime; inline
+ * Extracts every relative or package-self import/export/dynamic-import/import-type edge from a parsed
+ * TS `SourceFile`, tagging each as `typeOnly` and `dynamic`. Under `verbatimModuleSyntax: true`, only
+ * top-level `import type` / `export type` and `import('...')` type nodes are erased at runtime; inline
  * `import { type X }` emits a runtime import and is therefore classified as `typeOnly: false`.
  */
-function extractInternalEdges(filePath, text) {
-	const source = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true);
+export function extractInternalEdgesFromSource(source, text = source.text) {
 	const edges = [];
 	const isInternal = (spec) =>
 		spec.startsWith('.') || spec === KERNEL_PACKAGE || spec.startsWith(`${KERNEL_PACKAGE}/`);
-	function visit(node) {
+	function checkStatement(node) {
 		if (
 			ts.isImportDeclaration(node) &&
 			node.moduleSpecifier &&
@@ -132,33 +133,59 @@ function extractInternalEdges(filePath, text) {
 				const typeOnly = Boolean(node.isTypeOnly);
 				edges.push({ spec, typeOnly, dynamic: false });
 			}
-		} else if (
-			ts.isImportTypeNode(node) &&
-			ts.isLiteralTypeNode(node.argument) &&
-			ts.isStringLiteralLike(node.argument.literal)
-		) {
-			const spec = node.argument.literal.text;
-			if (isInternal(spec)) edges.push({ spec, typeOnly: true, dynamic: false });
-		} else if (
-			ts.isCallExpression(node) &&
-			node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-			node.arguments[0] &&
-			ts.isStringLiteralLike(node.arguments[0])
-		) {
-			const spec = node.arguments[0].text;
-			if (isInternal(spec)) edges.push({ spec, typeOnly: false, dynamic: true });
 		}
-		ts.forEachChild(node, visit);
 	}
-	visit(source);
+	if (DYNAMIC_IMPORT_RE.test(text)) {
+		function visit(node) {
+			if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+				checkStatement(node);
+			} else if (
+				ts.isImportTypeNode(node) &&
+				ts.isLiteralTypeNode(node.argument) &&
+				ts.isStringLiteralLike(node.argument.literal)
+			) {
+				const spec = node.argument.literal.text;
+				if (isInternal(spec)) edges.push({ spec, typeOnly: true, dynamic: false });
+			} else if (
+				ts.isCallExpression(node) &&
+				node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+				node.arguments[0] &&
+				ts.isStringLiteralLike(node.arguments[0])
+			) {
+				const spec = node.arguments[0].text;
+				if (isInternal(spec)) edges.push({ spec, typeOnly: false, dynamic: true });
+			}
+			ts.forEachChild(node, visit);
+		}
+		visit(source);
+	} else {
+		// Statement-level scan assumes valid top-level/module-block placement; nested block imports are rejected by TS/Biome.
+		function visitStatements(statements) {
+			for (const node of statements) {
+				if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+					checkStatement(node);
+				} else if (ts.isModuleDeclaration(node)) {
+					let body = node.body;
+					while (body && ts.isModuleDeclaration(body)) body = body.body;
+					if (body && ts.isModuleBlock(body)) visitStatements(body.statements);
+				}
+			}
+		}
+		visitStatements(source.statements);
+	}
 	return edges;
+}
+
+function extractInternalEdges(filePath, text) {
+	const source = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, false);
+	return extractInternalEdgesFromSource(source, text);
 }
 
 /**
  * Checks every non-test `.ts` file in `endpoints/loam/packages/kernel/src/` against `DOMAIN_RULES`
  * and verifies that domain runtime dependencies form a DAG (no cross-domain cycles).
  */
-export function checkKernelDomains(repoRoot, srcSubpath = KERNEL_SRC) {
+export function checkKernelDomains(repoRoot, srcSubpath = KERNEL_SRC, options = {}) {
 	const srcRoot = join(repoRoot, srcSubpath);
 	const errors = [];
 	if (!existsSync(srcRoot)) return { errors, checked: 0 };
@@ -166,6 +193,7 @@ export function checkKernelDomains(repoRoot, srcSubpath = KERNEL_SRC) {
 	const files = walkSourceFiles(srcRoot);
 	const knownDomains = new Set(['core', ...Object.keys(DOMAIN_RULES)]);
 	const runtimeGraph = new Map([...knownDomains].map((d) => [d, new Set()]));
+	const getInternalEdges = options?.getInternalEdges;
 
 	for (const rel of files) {
 		const fromDomain = domainOf(rel);
@@ -174,7 +202,7 @@ export function checkKernelDomains(repoRoot, srcSubpath = KERNEL_SRC) {
 			continue;
 		}
 		const abs = join(srcRoot, rel);
-		const edges = extractInternalEdges(abs, readFileSync(abs, 'utf8'));
+		const edges = getInternalEdges?.(rel) ?? extractInternalEdges(abs, readFileSync(abs, 'utf8'));
 		for (const edge of edges) {
 			if (edge.spec === KERNEL_PACKAGE || edge.spec.startsWith(`${KERNEL_PACKAGE}/`)) {
 				errors.push(
