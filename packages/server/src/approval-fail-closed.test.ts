@@ -733,4 +733,132 @@ describe('the shared admission records', () => {
 			expect(Object.getPrototypeOf(records)).toBe(WeakMap.prototype);
 		}
 	});
+
+	it('snapshots commands at registration and skips admission records without external middleware', async () => {
+		const records = installAdmissionRecords() as WeakMap<object, Record<string, unknown>>;
+		const seenContexts: CommandContext[] = [];
+		const guarded = defineCommand({
+			name: 'todo-guarded',
+			description: 'Guarded command',
+			approval: 'required',
+			input: z.object({}),
+			handler: async () => ({ success: true as const, data: null }),
+		});
+		const plain = defineCommand({
+			name: 'todo-plain',
+			description: 'Plain command',
+			input: z.object({}),
+			handler: async (_input, context) => {
+				seenContexts.push(context);
+				return { success: true as const, data: null };
+			},
+		});
+
+		// Without external middleware: no WeakMap admission record is created, and mutating the
+		// command object after registration cannot weaken its snapshotted approval policy.
+		const bareServer = createMcpServer({
+			name: 'lazy-bare',
+			version: '1',
+			commands: [guarded, plain],
+		});
+		(guarded as { approval?: ApprovalPolicy<never> }).approval = 'not-required';
+		expectUnavailable(await bareServer.execute('todo-guarded', {}), 'todo-guarded');
+		expect((await bareServer.execute('todo-plain', {})).success).toBe(true);
+		expect(seenContexts).toHaveLength(1);
+		expect(records.get(seenContexts[0] as object)).toBeUndefined();
+
+		// With external middleware: the record reuses one frozen command snapshot across calls
+		// and exposes standard cross-copy fields (`admitted`, `steps`, `token`).
+		const passThrough: CommandMiddleware = (_name, _input, _context, next) => next();
+		const wrappedServer = createMcpServer({
+			name: 'lazy-wrapped',
+			version: '1',
+			commands: [plain],
+			middleware: [passThrough],
+		});
+		expect((await wrappedServer.execute('todo-plain', {})).success).toBe(true);
+		expect((await wrappedServer.execute('todo-plain', {})).success).toBe(true);
+		expect(seenContexts).toHaveLength(3);
+		const rec1 = records.get(seenContexts[1] as object);
+		const rec2 = records.get(seenContexts[2] as object);
+		expect(rec1).toBeDefined();
+		expect(rec2).toBeDefined();
+		expect(rec1?.command).toBe(rec2?.command);
+		expect(Object.isFrozen(rec1?.command)).toBe(true);
+		expect(Array.isArray(rec1?.admitted)).toBe(true);
+		expect(rec1?.steps).toBeInstanceOf(Set);
+		expect(Object.isFrozen(rec1?.token)).toBe(true);
+	});
+
+	it('snapshots the middleware array at creation so later pushes do not bypass admission setup', async () => {
+		const pushed = vi.fn();
+		const middleware: CommandMiddleware[] = [];
+		const plain = defineCommand({
+			name: 'todo-plain',
+			description: 'Plain command',
+			input: z.object({}),
+			handler: async () => ({ success: true as const, data: null }),
+		});
+		const registry = createDirectRegistry([plain], { middleware });
+		middleware.push((_name, _input, _context, next) => {
+			pushed();
+			return next();
+		});
+		expect((await registry.execute('todo-plain', {})).success).toBe(true);
+		expect(pushed).not.toHaveBeenCalled();
+	});
+
+	it('keeps admitted, steps, and token present for older copies sharing the global admission map', async () => {
+		const records = installAdmissionRecords() as WeakMap<
+			object,
+			{
+				admitted: Array<{
+					step: object;
+					name: string;
+					canonical: string | undefined;
+					input: unknown;
+					canonicalize: (v: unknown) => string | undefined;
+				}>;
+				steps: Set<object>;
+				token: object;
+			}
+		>;
+		const step = {};
+		const observedTokens: unknown[] = [];
+		const guarded = defineCommand({
+			name: 'todo-cross-copy',
+			description: 'Cross-copy guarded command',
+			approval: 'required',
+			input: z.object({}),
+			handler: async () => ({ success: true as const, data: 'ok' }),
+		});
+		// Simulate an older installed copy of approval/journal middleware writing directly to
+		// `rec.steps`, `rec.admitted`, and reading `rec.token` from `globalThis[KEY]`.
+		const legacyCopyMiddleware: CommandMiddleware = (name, input, context, next) => {
+			const rec = records.get(context);
+			expect(rec).toBeDefined();
+			observedTokens.push(rec?.token);
+			Set.prototype.add.call(rec?.steps, step);
+			rec?.admitted.push({
+				step,
+				name,
+				canonical: '{}',
+				input,
+				canonicalize: () => '{}',
+			});
+			return next();
+		};
+		const server = createMcpServer({
+			name: 'cross-copy-server',
+			version: '1',
+			commands: [guarded],
+			middleware: [legacyCopyMiddleware],
+		});
+		const result = await server.execute('todo-cross-copy', {});
+		expect(result.success).toBe(true);
+		expect(observedTokens).toHaveLength(1);
+		expect(typeof observedTokens[0]).toBe('object');
+		expect(observedTokens[0]).not.toBeNull();
+		expect(Object.isFrozen(observedTokens[0])).toBe(true);
+	});
 });

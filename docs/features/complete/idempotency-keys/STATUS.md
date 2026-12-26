@@ -83,7 +83,7 @@ shared a pull request with the secret-calls work.
   clock (`clock` option), never the call's.
 - The step is not a middleware: `execution.ts` calls it in the innermost link, after the approval
   admission check, and `command-timeout.ts` reads whether it reserved the key (R3) from the
-  engine's admission record. It binds the scope to the principal middleware left (an auth
+  call's deadline state. It binds the scope to the principal middleware left (an auth
   middleware may set the actor), and dates the lease from when the call's chain, and its
   deadline, started. On stdio the lane records only the connection and the server's
   default actor (`IdempotencyCaller`, `kind: 'connection'`), and the step scopes a call to its

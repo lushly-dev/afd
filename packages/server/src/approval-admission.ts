@@ -39,12 +39,10 @@ export interface AdmissionCommand {
 	idempotency?: IdempotencySupport;
 }
 
-/** What the engine knows of a call's idempotency key, for the retry middleware and the deadline. */
+/** What the engine knows of a call's idempotency key, for the retry middleware. */
 interface KeyRecord {
 	/** Whether the call carries a valid key and does not run as a task (R1, S11). */
 	carriesKey: boolean;
-	/** Whether the idempotency step reserved the call's key (R3). */
-	stepActed?: boolean;
 }
 
 /** The canonical JSON of a value, or undefined when it has none. */
@@ -99,13 +97,29 @@ interface Admission {
 }
 
 const KEY = Symbol.for('dev.afd/approval-admission');
-// Captured once, so later changes to WeakMap.prototype do not reach these records.
-const weakGet = WeakMap.prototype.get;
-const weakSet = WeakMap.prototype.set;
-const setAdd = Set.prototype.add;
-const setHas = Set.prototype.has;
-const weakSetAdd = WeakSet.prototype.add;
-const weakSetHas = WeakSet.prototype.has;
+// Captured once, so later changes to prototype methods do not reach these records.
+const { get: weakGet, set: weakSet } = WeakMap.prototype;
+const { add: setAdd, has: setHas } = Set.prototype;
+const { add: weakSetAdd, has: weakSetHas } = WeakSet.prototype;
+
+/**
+ * Snapshot the admission-relevant fields of a command once at registration time so per-call setup
+ * does not reallocate an object per execution and later mutation of the command object cannot
+ * alter the recorded policy or declarations.
+ */
+export function snapshotAdmissionCommand(command: AdmissionCommand): AdmissionCommand {
+	const idempotency = command.idempotency;
+	return Object.freeze({
+		name: command.name,
+		approval: command.approval,
+		confirmPrompt: command.confirmPrompt,
+		secret: command.secret === true,
+		// Always a boolean in this copy's records, so a record from an older copy of the
+		// package, which never sets it, reads as unknown.
+		mutation: command.mutation === true,
+		idempotency: idempotency === 'natural' || idempotency === 'keyed' ? idempotency : undefined,
+	});
+}
 
 /**
  * The shared map on `holder` (`globalThis`) when another copy installed it as this module does,
@@ -147,24 +161,18 @@ function record(context: CommandContext): Admission | undefined {
 	return weakGet.call(RECORDS, context) as Admission | undefined;
 }
 
-/** Record, before any middleware runs, the command this call's `context` runs, not yet admitted. */
-export function beginAdmission(context: CommandContext, command: AdmissionCommand): void {
+/** Record, before any middleware runs, the command snapshot this call's `context` runs. */
+export function beginAdmission(
+	context: CommandContext,
+	command: AdmissionCommand,
+	carriesKey: boolean
+): void {
 	weakSet.call(RECORDS, context, {
-		command: {
-			name: command.name,
-			approval: command.approval,
-			confirmPrompt: command.confirmPrompt,
-			...(command.secret === true && { secret: true }),
-			// Always a boolean in this copy's records, so a record from an older copy of the
-			// package, which never sets it, reads as unknown.
-			mutation: command.mutation === true,
-			...((command.idempotency === 'natural' || command.idempotency === 'keyed') && {
-				idempotency: command.idempotency,
-			}),
-		},
+		command,
 		admitted: [],
 		steps: new Set(),
 		token: Object.freeze({}),
+		key: carriesKey ? { carriesKey: true } : undefined,
 	});
 }
 
@@ -216,9 +224,9 @@ export function markListedGate(context: CommandContext): void {
  * `context`: its command's own policy gates it, or an approval step recorded that its listed
  * policy does.
  */
-export function needsAdmission(context: CommandContext): boolean {
+export function needsAdmission(context: CommandContext, fallback?: AdmissionCommand): boolean {
 	const found = record(context);
-	return found !== undefined && (gates(found.command.approval) || found.listedGate === true);
+	return gates((found?.command ?? fallback)?.approval) || found?.listedGate === true;
 }
 
 /** Whether a declared policy needs an approval step: anything but unset or `'not-required'`. */
@@ -239,9 +247,8 @@ export function takeAdmission(
 	input: unknown
 ): 'admitted' | 'missing' | 'mismatch' {
 	const found = record(context);
-	if (!found) return 'missing';
+	if (!found || found.admitted.length === 0) return found?.taken ? 'mismatch' : 'missing';
 	const admitted = found.admitted;
-	if (admitted.length === 0) return found.taken ? 'mismatch' : 'missing';
 	found.admitted = [];
 	found.taken = true;
 	const fresh = new Set<object>();
@@ -339,21 +346,4 @@ export function liveRepeatDeclaration(
 		...(found.command.idempotency && { idempotency: found.command.idempotency }),
 		carriesKey: found.key?.carriesKey === true,
 	};
-}
-
-/** Record whether the call of `context` carries a key the retry middleware may count. */
-export function recordCallKey(context: CommandContext, carriesKey: boolean): void {
-	const found = record(context);
-	if (found) found.key = { carriesKey };
-}
-
-/** Record that the idempotency step reserved the key of the call of `context` (R3). */
-export function markIdempotencyStepActed(context: CommandContext): void {
-	const found = record(context);
-	if (found) found.key = { carriesKey: found.key?.carriesKey === true, stepActed: true };
-}
-
-/** Whether the idempotency step reserved the key of the call of `context` (R3). */
-export function idempotencyStepActed(context: CommandContext): boolean {
-	return record(context)?.key?.stepActed === true;
 }

@@ -271,6 +271,210 @@ describe('per-command deadlines', () => {
 		);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	it('defers AbortController and AbortSignal.any until context.signal is read and preserves Object.keys', async () => {
+		let keysWithoutSignal: string[] = [];
+		let keysWithSignal: string[] = [];
+		const caller = new AbortController();
+		const abortSpy = vi.spyOn(globalThis, 'AbortController');
+		const anySpy = vi.spyOn(AbortSignal, 'any');
+		try {
+			const { engine: bareEngine } = setup(async (context) => {
+				keysWithoutSignal = Object.keys(context);
+				return success('bare');
+			});
+			expect((await bareEngine.executeCommand('work-run', {}, { timeout: 100 })).success).toBe(
+				true
+			);
+			expect(keysWithoutSignal).not.toContain('signal');
+			expect(abortSpy).not.toHaveBeenCalled();
+
+			const passThrough: CommandMiddleware = (_name, _input, _context, next) => next();
+			const { engine: wrappedEngine } = setup(
+				async (context) => {
+					keysWithSignal = Object.keys(context);
+					return success('wrapped');
+				},
+				[passThrough]
+			);
+			expect(
+				(
+					await wrappedEngine.executeCommand(
+						'work-run',
+						{},
+						{ timeout: 100, signal: caller.signal }
+					)
+				).success
+			).toBe(true);
+			expect(keysWithSignal).toContain('signal');
+			expect(abortSpy).not.toHaveBeenCalled();
+			expect(anySpy).not.toHaveBeenCalled();
+		} finally {
+			abortSpy.mockRestore();
+			anySpy.mockRestore();
+		}
+	});
+
+	it('lazily creates and caches context.signal on first read, including after timeout', async () => {
+		vi.useFakeTimers();
+		const abortSpy = vi.spyOn(globalThis, 'AbortController');
+		try {
+			const entered1 = deferred<void>();
+			const late1 = deferred<CommandResult>();
+			let firstSignal: AbortSignal | undefined;
+			let secondSignal: AbortSignal | undefined;
+			let keysAfterRead: string[] = [];
+			const { engine: readingEngine } = setup(async (context) => {
+				expect(abortSpy).not.toHaveBeenCalled();
+				firstSignal = context.signal;
+				secondSignal = context.signal;
+				keysAfterRead = Object.keys(context);
+				entered1.resolve();
+				return late1.promise;
+			});
+			const run1 = readingEngine.executeCommand('work-run', {}, { timeout: 10 });
+			await entered1.promise;
+			expect(firstSignal).toBeDefined();
+			expect(secondSignal).toBe(firstSignal);
+			expect(keysAfterRead).not.toContain('signal');
+			expect(abortSpy).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(10);
+			expect(firstSignal?.aborted).toBe(true);
+			expect((await run1).error?.code).toBe('TIMEOUT');
+			late1.resolve(success('late'));
+
+			abortSpy.mockClear();
+			const entered2 = deferred<void>();
+			const late2 = deferred<CommandResult>();
+			let capturedContext: CommandContext | undefined;
+			const { engine: unreadEngine } = setup(async (context) => {
+				capturedContext = context;
+				entered2.resolve();
+				return late2.promise;
+			});
+			const run2 = unreadEngine.executeCommand('work-run', {}, { timeout: 10 });
+			await entered2.promise;
+			await vi.advanceTimersByTimeAsync(10);
+			expect((await run2).error?.code).toBe('TIMEOUT');
+			expect(abortSpy).not.toHaveBeenCalled();
+			expect(capturedContext?.signal?.aborted).toBe(true);
+			expect(abortSpy).toHaveBeenCalledTimes(1);
+			late2.resolve(success('late'));
+		} finally {
+			abortSpy.mockRestore();
+		}
+	});
+
+	it('respects context.signal overrides and caller aborts without allocating a deadline AbortController', async () => {
+		vi.useFakeTimers();
+		const custom = new AbortController();
+		const caller = new AbortController();
+		const abortSpy = vi.spyOn(globalThis, 'AbortController');
+		try {
+			// Middleware replaces context.signal with an aborted custom signal without reading first.
+			custom.abort('custom');
+			const handler1 = vi.fn(async () => success('must not run'));
+			const { engine: overrideEngine } = setup(handler1, [
+				(_name, _input, context, next) => {
+					context.signal = custom.signal;
+					expect(context.signal).toBe(custom.signal);
+					return next();
+				},
+			]);
+			const res1 = await overrideEngine.executeCommand('work-run', {}, { timeout: 100 });
+			expect(res1.error?.code).toBe('COMMAND_CANCELLED');
+			expect(handler1).not.toHaveBeenCalled();
+			expect(abortSpy).not.toHaveBeenCalled();
+
+			// Caller aborts while delayed middleware waits; neither middleware nor inner guard reads signal.
+			const entered = deferred<void>();
+			const gate = deferred<void>();
+			const handler2 = vi.fn(async () => success('must not run'));
+			const { engine: cancelEngine } = setup(handler2, [
+				async (_name, _input, _context, next) => {
+					entered.resolve();
+					await gate.promise;
+					return next();
+				},
+			]);
+			const run2 = cancelEngine.executeCommand(
+				'work-run',
+				{},
+				{ timeout: 100, signal: caller.signal }
+			);
+			await entered.promise;
+			caller.abort('caller');
+			gate.resolve();
+			expect((await run2).error?.code).toBe('COMMAND_CANCELLED');
+			expect(handler2).not.toHaveBeenCalled();
+			expect(abortSpy).not.toHaveBeenCalled();
+		} finally {
+			abortSpy.mockRestore();
+		}
+	});
+
+	it('preserves context.signal on derived objects and proxies and defines own property on derived assignment', async () => {
+		vi.useFakeTimers();
+		const late = deferred<CommandResult>();
+		let childSignal: AbortSignal | undefined;
+		let proxySignal: AbortSignal | undefined;
+		let childAssigned: AbortSignal | undefined;
+		let baseAfterChildAssign: AbortSignal | undefined;
+		const custom = new AbortController();
+		const { engine } = setup(async (context) => {
+			const child = Object.create(context) as CommandContext;
+			const proxy = new Proxy(context, {});
+			childSignal = child.signal;
+			proxySignal = proxy.signal;
+			child.signal = custom.signal;
+			childAssigned = child.signal;
+			baseAfterChildAssign = context.signal;
+			return late.promise;
+		});
+		const running = engine.executeCommand('work-run', {}, { timeout: 20 });
+		await vi.advanceTimersByTimeAsync(20);
+		expect((await running).error?.code).toBe('TIMEOUT');
+		expect(childSignal?.aborted).toBe(true);
+		expect(proxySignal).toBe(childSignal);
+		expect(childAssigned).toBe(custom.signal);
+		expect(baseAfterChildAssign).toBe(childSignal);
+		late.resolve(success('late'));
+	});
+
+	it('handles synchronous non-Promise middleware returns without leaking the deadline timer', async () => {
+		vi.useFakeTimers();
+		// Untyped JavaScript middleware returning a plain CommandResult synchronously.
+		const syncRefusal = (() => ({
+			success: false as const,
+			error: { code: 'SYNC_NOPE', message: 'stopped synchronously' },
+		})) as unknown as CommandMiddleware;
+		const { engine: syncEngine } = setup(async () => success('unreachable'), [syncRefusal]);
+		const syncResult = await syncEngine.executeCommand('work-run', {}, { timeout: 50 });
+		expect(syncResult.error?.code).toBe('SYNC_NOPE');
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('honors Object.defineProperty signal replacements in the pre-handler cancellation guard', async () => {
+		vi.useFakeTimers();
+		// Middleware replacing context.signal via Object.defineProperty with an already-aborted signal.
+		const replaced = new AbortController();
+		replaced.abort('defined');
+		const handler = vi.fn(async () => success('must not run'));
+		const { engine: definedEngine } = setup(handler, [
+			(_name, _input, context, next) => {
+				Object.defineProperty(context, 'signal', {
+					value: replaced.signal,
+					configurable: true,
+					writable: true,
+					enumerable: false,
+				});
+				return next();
+			},
+		]);
+		const definedResult = await definedEngine.executeCommand('work-run', {}, { timeout: 50 });
+		expect(definedResult.error?.code).toBe('COMMAND_CANCELLED');
+		expect(handler).not.toHaveBeenCalled();
+	});
 });
 
 describe('remote command deadlines', () => {
