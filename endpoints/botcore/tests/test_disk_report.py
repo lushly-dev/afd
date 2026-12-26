@@ -19,6 +19,14 @@ from botcore.commands.disk import caches, report, scan
 from botcore.commands.disk.git import parse_worktree_list
 from botcore.commands.disk.scan import Processes, busy_reason, compile_pattern
 from botcore.config import DiskConfig
+from tests.disk_repo import (
+    _format_git_config_value,
+    clean_git_env,
+    clone_repo_template,
+    format_git_posix_path,
+    git_posix_path,
+    session_repo_template,
+)
 
 DISK_TOML = """\
 [disk]
@@ -43,6 +51,7 @@ def git(cwd: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        env=clean_git_env(),
     ).stdout
 
 
@@ -64,9 +73,11 @@ def age_worktree(main: Path, worktree: Path) -> None:
                 age(path)
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    main = tmp_path / "main"
+_REPORT_TEMPLATE = pytest.StashKey[Path]()
+
+
+def _build_report_template(root: Path) -> None:
+    main = root / "main"
     main.mkdir()
     git(main, "init", "-q", "-b", "main")
     (main / "botcore.toml").write_text(DISK_TOML, encoding="utf-8")
@@ -75,7 +86,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     (main / "build" / "keep.txt").write_text("tracked", encoding="utf-8")
     git(main, "add", "-f", ".")
     git(main, "commit", "-q", "-m", "init")
-    trees = tmp_path / "trees"
+    trees = root / "trees"
     old = trees / "old"
     fresh = trees / "fresh"
     git(main, "worktree", "add", "-q", "-b", "old", str(old))
@@ -83,6 +94,27 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     for wt in (old, fresh):
         (wt / "dist").mkdir()
         (wt / "dist" / "bundle.js").write_bytes(b"x" * 20000)
+
+
+@pytest.fixture
+def repo(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Path]:
+    template = session_repo_template(
+        request,
+        tmp_path_factory,
+        _REPORT_TEMPLATE,
+        "disk-report-repo",
+        _build_report_template,
+    )
+    clone_repo_template(template, tmp_path)
+    main = tmp_path / "main"
+    trees = tmp_path / "trees"
+    old = trees / "old"
+    fresh = trees / "fresh"
     settings = tmp_path / "disk.toml"
     settings.write_text(f"repos = [{json.dumps(str(main))}]\ncaches = []\n", encoding="utf-8")
     monkeypatch.setenv("BOTCORE_DISK_SETTINGS", str(settings))
@@ -682,3 +714,120 @@ def test_home_and_roots_are_never_aged_folders() -> None:
     assert caches.unsafe_aged_root(Path.home()) is not None
     assert caches.unsafe_aged_root(Path(Path.home().anchor)) is not None
     assert caches.unsafe_aged_root(Path.home() / "some-cache-folder") is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("/tmp/repo/trees/old", "/tmp/repo/trees/old"),
+        (r"C:\Users\runner\trees\old", "C:/Users/runner/trees/old"),
+        (r"\\?\C:\Users\runner\trees\old", "C:/Users/runner/trees/old"),
+        (r"\\?\UNC\server\share\trees\old", "//server/share/trees/old"),
+    ],
+)
+def test_format_git_posix_path_normalizes_windows_and_posix_paths(raw: str, expected: str) -> None:
+    assert format_git_posix_path(raw) == expected
+
+
+def test_format_git_config_value_quotes_whitespace_comments_and_backslashes() -> None:
+    assert _format_git_config_value("C:/simple/origin.git") == "C:/simple/origin.git"
+    assert _format_git_config_value("C:/two  spaces/origin.git") == '"C:/two  spaces/origin.git"'
+    assert _format_git_config_value("C:/tab\there/origin.git") == '"C:/tab\there/origin.git"'
+    assert _format_git_config_value(r"C:\back\origin.git") == r'"C:\\back\\origin.git"'
+    assert _format_git_config_value("C:/a#b/origin.git") == '"C:/a#b/origin.git"'
+
+
+def test_clone_repo_template_rewrites_existing_files_in_place(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows refuses open(..., 'w') on copied hidden .git files; rewrites must open with 'r+'."""
+    template = tmp_path / "template"
+    template.mkdir()
+    _build_report_template(template)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    orig_open = Path.open
+
+    def refuse_w_on_existing(self: Path, mode: str = "r", *args, **kwargs):
+        if "w" in mode and self.exists():
+            raise PermissionError(f"simulated Windows hidden-file refusal on {self}")
+        return orig_open(self, mode, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "open", refuse_w_on_existing)
+        clone_repo_template(template, dest)
+
+    assert git_posix_path(dest / "main" / ".git" / "worktrees" / "old") in (
+        dest / "trees" / "old" / ".git"
+    ).read_text(encoding="utf-8")
+
+
+def test_clone_repo_template_rewrites_relative_gitdir_special_origin_and_preserves_mtimes(
+    tmp_path: Path,
+) -> None:
+    from botcore.commands.disk.git import list_worktrees, verify_checkout
+
+    real_template = tmp_path / "real-template"
+    origin = real_template / "origin.git"
+    origin.mkdir(parents=True)
+    git(origin, "init", "-q", "--bare", "-b", "main")
+    # Register origin through a symlink (POSIX) or raw path so remote.origin.url can differ
+    # from git_posix_path(origin), exercising old_url matching in FETCH_HEAD rewriting.
+    if sys.platform != "win32":
+        template = tmp_path / "linked-template"
+        template.symlink_to(real_template, target_is_directory=True)
+    else:
+        template = real_template
+    main = template / "main"
+    main.mkdir()
+    git(main, "init", "-q", "-b", "main")
+    (main / "a.txt").write_text("hi\n", encoding="utf-8")
+    git(main, "add", "a.txt")
+    git(main, "commit", "-q", "-m", "init")
+    git(main, "remote", "add", "origin", str(template / "origin.git"))
+    git(main, "push", "-q", "-u", "origin", "main")
+    git(main, "fetch", "-q", "origin")
+    wt = template / "trees" / "old"
+    git(main, "worktree", "add", "-q", "-b", "old", str(wt))
+    # Simulate a relative gitdir pointer as written under worktree.useRelativePaths=true.
+    admin = main / ".git" / "worktrees" / "old"
+    rel_gitfile = os.path.relpath(wt / ".git", admin).replace("\\", "/")
+    (admin / "gitdir").write_text(f"{rel_gitfile}\n", encoding="utf-8", newline="\n")
+    age_worktree(main, wt)
+    age(wt / ".git")
+    age(wt)
+    age(admin / "gitdir")
+    age(admin)
+    age(main / ".git" / "FETCH_HEAD")
+
+    # Destination containing consecutive spaces and '#' exercises git-config quoting too.
+    dest = tmp_path / "dest  #1"
+    dest.mkdir()
+    clone_repo_template(template, dest)
+
+    dest_main = dest / "main"
+    dest_wt = dest / "trees" / "old"
+    dest_admin = dest_main / ".git" / "worktrees" / "old"
+    # Check FETCH_HEAD BEFORE running git fetch so the assertion actually tests _rewrite_fetch_head.
+    fetch_head_path = dest_main / ".git" / "FETCH_HEAD"
+    fetch_head = fetch_head_path.read_text(encoding="utf-8")
+    dest_origin_base = git_posix_path(dest / "origin.git").removesuffix(".git")
+    assert dest_origin_base in fetch_head
+    assert str(template) not in fetch_head
+    assert git_posix_path(template) not in fetch_head
+    assert fetch_head_path.stat().st_mtime == pytest.approx(OLD, abs=2)
+
+    common, worktrees = list_worktrees(dest_main)
+    assert {w.path.name for w in worktrees} == {"main", "old"}
+    for entry in worktrees:
+        assert entry.path.resolve().is_relative_to(dest.resolve())
+        assert verify_checkout(entry, common) is None
+    assert (dest_wt / ".git").stat().st_mtime == pytest.approx(OLD, abs=2)
+    assert dest_wt.stat().st_mtime == pytest.approx(OLD, abs=2)
+    assert (dest_admin / "gitdir").stat().st_mtime == pytest.approx(OLD, abs=2)
+    assert dest_admin.stat().st_mtime == pytest.approx(OLD, abs=2)
+    remote_url = git(dest_main, "remote", "get-url", "origin").strip()
+    assert Path(remote_url).resolve() == (dest / "origin.git").resolve()
+    git(dest_main, "fetch", "-q", "origin")

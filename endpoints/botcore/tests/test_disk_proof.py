@@ -16,6 +16,7 @@ import pytest
 from botcore.commands.disk import proof, reclaim, report
 from botcore.commands.disk.git import GitError
 from botcore.commands.disk.scan import Processes
+from tests.disk_repo import clone_repo_template, session_repo_template
 from tests.test_disk_report import age_worktree, git
 
 DISK_TOML = """\
@@ -69,9 +70,11 @@ def quiet() -> proof.Listing:
     return proof.Listing(Processes(method="test"), {os.getpid()})
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    main = tmp_path / "main"
+_PROOF_TEMPLATE = pytest.StashKey[Path]()
+
+
+def _build_proof_template(root: Path) -> None:
+    main = root / "main"
     main.mkdir()
     git(main, "init", "-q", "-b", "main")
     (main / "botcore.toml").write_text(DISK_TOML, encoding="utf-8")
@@ -80,6 +83,24 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     git(main, "add", "botcore.toml", ".gitignore", "tracked.txt")
     git(main, "commit", "-q", "-m", "init")
     git(main, "branch", "origin-main")  # a landing ref that exists
+
+
+@pytest.fixture
+def repo(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Path]:
+    template = session_repo_template(
+        request,
+        tmp_path_factory,
+        _PROOF_TEMPLATE,
+        "disk-proof-repo",
+        _build_proof_template,
+    )
+    clone_repo_template(template, tmp_path)
+    main = tmp_path / "main"
     proofs = tmp_path / "proofs"
     proofs.mkdir()
     settings = tmp_path / "disk.toml"

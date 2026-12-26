@@ -654,3 +654,172 @@ def test_disk_report_aged_keeps_mtime_and_age_days_for_busy_entry(
     assert by_path[busy_entry]["eligible"] is False
     assert by_path[busy_entry]["mtime"] is not None
     assert by_path[busy_entry]["age_days"] is not None
+
+
+def test_repo_fixtures_reuse_session_template_without_repeating_git(tmp_path: Path) -> None:
+    """lushly-dev/afd#6008: repeated `repo` fixture uses copy a session template with zero git
+    spawns while keeping each test's working trees, refs and bare origin isolated."""
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    counts_file = tmp_path / "counts.json"
+    (probe_dir / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (probe_dir / "conftest.py").write_text(
+        f"""\
+import json
+import os
+import subprocess
+from pathlib import Path
+import pytest
+
+_orig_init = subprocess.Popen.__init__
+_phase = None
+_test_name = None
+_counts = {{}}
+
+
+def _is_git(args):
+    if isinstance(args, (list, tuple)) and args:
+        return os.path.basename(str(args[0])).lower() in ("git", "git.exe")
+    return False
+
+
+def _wrapped_init(self, args, *pargs, **kwargs):
+    if _phase == "setup" and _test_name is not None and _is_git(args):
+        _counts[_test_name] = _counts.get(_test_name, 0) + 1
+    return _orig_init(self, args, *pargs, **kwargs)
+
+
+subprocess.Popen.__init__ = _wrapped_init
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    global _phase, _test_name
+    _phase = "setup"
+    _test_name = item.name
+    _counts.setdefault(_test_name, 0)
+    yield
+    _phase = None
+
+
+def pytest_sessionfinish(session):
+    Path({json.dumps(str(counts_file))}).write_text(json.dumps(_counts), encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    (probe_dir / "test_probe_report.py").write_text(
+        """\
+from pathlib import Path
+from botcore.commands.disk.git import list_worktrees, verify_checkout
+from tests.test_disk_report import git, repo  # noqa: F401
+
+
+def test_report_first(repo: dict[str, Path]) -> None:
+    (repo["main"] / "extra.txt").write_text("mutated", encoding="utf-8")
+    git(repo["main"], "add", "extra.txt")
+    git(repo["main"], "commit", "-q", "-m", "mutation")
+    (repo["old"] / "dist" / "bundle.js").unlink()
+    git(repo["main"], "worktree", "lock", "--reason", "mutated", str(repo["fresh"]))
+
+
+def test_report_second(repo: dict[str, Path]) -> None:
+    assert not (repo["main"] / "extra.txt").exists()
+    assert (repo["old"] / "dist" / "bundle.js").exists()
+    common, worktrees = list_worktrees(repo["main"])
+    assert {wt.path.name for wt in worktrees} == {"main", "old", "fresh"}
+    by_name = {wt.path.name: wt for wt in worktrees}
+    assert by_name["fresh"].locked is None
+    for wt in worktrees:
+        assert wt.path.resolve().is_relative_to(repo["tmp"].resolve())
+        assert verify_checkout(wt, common) is None
+""",
+        encoding="utf-8",
+    )
+    (probe_dir / "test_probe_proof.py").write_text(
+        """\
+from pathlib import Path
+from tests.test_disk_proof import repo  # noqa: F401
+from tests.test_disk_report import git
+
+
+def test_proof_first(repo: dict[str, Path]) -> None:
+    (repo["main"] / "tracked.txt").write_text("mutated", encoding="utf-8")
+    git(repo["main"], "branch", "mutated")
+
+
+def test_proof_second(repo: dict[str, Path]) -> None:
+    assert (repo["main"] / "tracked.txt").read_text(encoding="utf-8") == "as committed"
+    branches = git(repo["main"], "branch", "--list").splitlines()
+    assert not any("mutated" in line for line in branches)
+    assert any("origin-main" in line for line in branches)
+""",
+        encoding="utf-8",
+    )
+    (probe_dir / "test_probe_tier2.py").write_text(
+        """\
+import shutil
+from pathlib import Path
+import pytest
+from botcore.commands.disk.git import list_worktrees, verify_checkout
+from tests.test_disk_report import OLD, git
+from tests.test_disk_tier2 import commit, repo  # noqa: F401
+
+
+def test_tier2_first(repo: dict[str, Path]) -> None:
+    commit(repo["main"], "pushed.txt", "mutated", "push mutation")
+    git(repo["main"], "push", "-q", "origin", "main")
+    git(repo["main"], "worktree", "unlock", str(repo["kept"]))
+    shutil.rmtree(repo["done"] / "dist")
+
+
+def test_tier2_second(repo: dict[str, Path]) -> None:
+    assert not (repo["main"] / "pushed.txt").exists()
+    assert (repo["done"] / "dist" / "out.js").exists()
+    assert (repo["done"] / "dist" / "out.js").stat().st_mtime == pytest.approx(OLD, abs=2)
+    git(repo["main"], "fetch", "-q", "origin")
+    origin_log = git(repo["main"], "log", "--format=%s", "origin/main")
+    assert "push mutation" not in origin_log
+    common, worktrees = list_worktrees(repo["main"])
+    by_name = {wt.path.name: wt for wt in worktrees}
+    assert by_name["kept"].locked == "someone else's"
+    assert by_name["done"].admin is not None
+    assert (by_name["done"].admin / "HEAD").stat().st_mtime == pytest.approx(OLD, abs=2)
+    for wt in worktrees:
+        assert wt.path.resolve().is_relative_to(repo["tmp"].resolve())
+        assert verify_checkout(wt, common) is None
+""",
+        encoding="utf-8",
+    )
+
+    botcore_root = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["PYTEST_ADDOPTS"] = ""
+    existing_pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        f"{botcore_root}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else str(botcore_root)
+    )
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-c",
+            str(probe_dir / "pytest.ini"),
+            "-p",
+            "no:cacheprovider",
+            "-q",
+            str(probe_dir),
+        ],
+        cwd=botcore_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    counts = json.loads(counts_file.read_text(encoding="utf-8"))
+    assert counts["test_report_first"] >= 5 and counts["test_report_second"] == 0
+    assert counts["test_proof_first"] >= 4 and counts["test_proof_second"] == 0
+    assert counts["test_tier2_first"] >= 20 and counts["test_tier2_second"] == 0
