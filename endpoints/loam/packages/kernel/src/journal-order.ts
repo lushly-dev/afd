@@ -61,6 +61,12 @@ export const RECORDED_AUTONOMY = Symbol.for('dev.loam/recorded-autonomy');
 /** In a replay, the taint sources the gate read for the call as its entry journaled them (`taint`; #2118). */
 export const RECORDED_TAINT = Symbol.for('dev.loam/recorded-taint');
 
+/**
+ * Set only in a replay, and by it: hands a call's journaled `autonomy` and `taint`, which `turn` has cleared from its
+ * context, to the gate as {@link RECORDED_AUTONOMY} and {@link RECORDED_TAINT} (`testing-running.ts`'s `recordedGate`).
+ */
+export type RecordedGateV1 = (context: CommandContext, autonomy: unknown, taint: unknown) => void;
+
 interface Call {
 	traceId: string;
 	/** The outer call's trace ID, for a nested call. */
@@ -154,7 +160,7 @@ export interface JournalOrder {
 
 export function createJournalOrder(
 	journaled: (command: string, context?: JournalFilterContext) => boolean,
-	replaying: () => boolean,
+	recordedGate: () => RecordedGateV1 | false | undefined,
 	isMutation: (command: string) => boolean = () => false,
 	recorded: (command: string) => boolean = () => false
 ): JournalOrder {
@@ -293,6 +299,13 @@ export function createJournalOrder(
 				suspended(root);
 		},
 		store(traceId, resource) {
+			/** `call` saw `resource`: it follows every write already issued, and a later write follows it. */
+			const sees = (call: ReturnType<typeof rootOf>, refused?: boolean): void => {
+				if (!call || call.done || !call.top || !call.journaled || call.internal) return;
+				if (refused) call.refused = true;
+				for (const write of calls.values()) if (write.wrote.has(resource)) addWait(call, write);
+				call.readFrom.add(resource);
+			};
 			return {
 				wrote() {
 					// A nested write is its top-level call's, whose entry follows it: a notice's action under its act (#1936).
@@ -311,26 +324,12 @@ export function createJournalOrder(
 					// a call a replay answers from its record, as `project-summary-get`, whose place in the journal changes no
 					// replay: a write after it never waits on its summaries' deadline.
 					const call = rootOf(traceId);
-					if (
-						!call ||
-						call.done ||
-						(call.mutation && !refused) ||
-						(call.recorded && call.traceId !== traceId) ||
-						!call.top ||
-						!call.journaled ||
-						call.internal
-					)
-						return;
-					if (refused) call.refused = true;
-					for (const write of calls.values()) if (write.wrote.has(resource)) addWait(call, write);
-					call.readFrom.add(resource);
+					if ((call?.mutation && !refused) || (call?.recorded && call.traceId !== traceId)) return;
+					sees(call, refused);
 				},
 				checked() {
 					const call = calls.get(traceId);
-					if (!call || call.done || !call.top || !call.journaled || call.internal || call.recorded)
-						return;
-					for (const write of calls.values()) if (write.wrote.has(resource)) addWait(call, write);
-					call.readFrom.add(resource);
+					if (!call?.recorded) sees(call);
 				},
 			};
 		},
@@ -364,20 +363,8 @@ export function createJournalOrder(
 			const { autonomy, taint } = fields;
 			for (const field of ['autonomy', 'taint', RECORDED_AUTONOMY, RECORDED_TAINT])
 				delete fields[field];
-			if (replaying()) {
-				// Only top-level `agent` or hosted `mcp` calls (without caller or confirmation) can hold an
-				// enforcement decision (`copilot/enforce.ts`); ignore forged `autonomy` on any other interface (#6164).
-				if (
-					autonomy !== undefined &&
-					context.parent === undefined &&
-					(context.interface === 'agent' || context.interface === 'mcp') &&
-					fields.caller === undefined &&
-					fields.confirmation === undefined
-				) {
-					fields[RECORDED_AUTONOMY] = autonomy;
-				}
-				fields[RECORDED_TAINT] = Array.isArray(taint) ? taint : [];
-			}
+			const gate = recordedGate();
+			if (gate) gate(context, autonomy, taint);
 			const call = typeof context.traceId === 'string' ? calls.get(context.traceId) : undefined;
 			const waits = journaled(name, context);
 			if (call) call.journaled = waits;

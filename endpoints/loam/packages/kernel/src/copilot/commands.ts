@@ -179,7 +179,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			deps.resolve?.(name, context, targets) ?? Promise.resolve(undefined),
 		isMutation: deps.isMutation,
 		isMounted: deps.isMounted,
-		heldBy: (name) => deps.heldBy?.(name),
+		heldBy: (name, call) => deps.heldBy?.(name, call),
 		preflight: (name, context) => deps.preflight?.(name, context),
 		...gateHooksOf(deps),
 		loopExempt: async (id, name, input, context, sources) =>

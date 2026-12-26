@@ -156,7 +156,7 @@ export interface Experiments {
 	replayGate: {
 		experimentOf(instance: string): string | undefined;
 		hold(instance: string, keepReadOnly?: boolean): (() => void) | undefined;
-		readOnly(instance: string): boolean;
+		readOnly(instance: string | undefined): boolean;
 	};
 	/**
 	 * Whether `instance`'s app gate holds it out now: closed, and no dirty tab keeps it loaded (R14). Until the gates are
@@ -1168,7 +1168,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 					deps.regate();
 				};
 			},
-			readOnly: (instance: string) => replayReadOnly.has(instance),
+			readOnly: (instance) => instance !== undefined && replayReadOnly.has(instance),
 		},
 		// Fail closed until the gates are first read: an app with a gate of its own is held out.
 		gated: (instance) => (readOnce ? gatedApps.has(instance) : appGateOf(instance) !== undefined),

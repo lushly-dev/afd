@@ -179,6 +179,12 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 		artifact: idSchema,
 		version: z.number().check(z.int(), z.minimum(1)),
 	});
+	/** `baseline`: the version the owner's review compared the offer with, by `app-version-files` (5.5). */
+	const approveInput = z.strictObject({
+		artifact: idSchema,
+		version: z.number().check(z.int(), z.minimum(1)),
+		baseline: z.optional(z.number().check(z.int(), z.minimum(1))),
+	});
 	const declineInput = z.strictObject({
 		artifact: idSchema,
 		version: z.number().check(z.int(), z.minimum(1)),
@@ -190,11 +196,11 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 		reason: z.string().check(z.minLength(1), z.maxLength(TEAM_LIMITS.reasonChars)),
 	});
 	const listInput = z.strictObject({ state: z.optional(z.enum(TEAM_STATES)) });
-	const targetJson = (more: Record<string, JsonSchema> = {}): JsonSchema =>
+	const targetJson = (more: Record<string, JsonSchema> = {}, required = true): JsonSchema =>
 		({
 			type: 'object',
 			properties: { artifact: ID_JSON, version: VERSION_JSON, ...more },
-			required: ['artifact', 'version', ...Object.keys(more)],
+			required: ['artifact', 'version', ...(required ? Object.keys(more) : [])],
 			additionalProperties: false,
 		}) as JsonSchema;
 
@@ -319,7 +325,8 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 		title: string,
 		description: string,
 		mutation: boolean,
-		decline = false
+		input: unknown = targetInput,
+		jsonSchema = targetJson()
 	): ZodCommandDefinition =>
 		kit.define<typeof declineInput, unknown>({
 			name,
@@ -330,8 +337,8 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 			...(mutation ? { undoable: false } : {}),
 			executionTime: 'fast',
 			expose: EXPOSE,
-			input: (decline ? declineInput : targetInput) as typeof declineInput,
-			jsonSchema: decline ? targetJson({ reason: REASON_JSON }) : targetJson(),
+			input: input as typeof declineInput,
+			jsonSchema,
 			// On the hosted lane `route()` sends it before this runs; the server reads the caller and the record (10.4).
 			handler: (input, context) => {
 				const trust = hosted();
@@ -467,14 +474,17 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 				'app-publish-approve',
 				'Approve a team version',
 				"An owner's approval of a version offered to the team, of its exact digest: every member may then install it",
-				true
+				true,
+				approveInput,
+				targetJson({ baseline: VERSION_JSON }, false)
 			),
 			served(
 				'app-publish-decline',
 				'Decline a team version',
 				"An owner's decline of a version offered to the team, with a reason",
 				true,
-				true
+				declineInput,
+				targetJson({ reason: REASON_JSON })
 			),
 			served(
 				'app-publish-withdraw',

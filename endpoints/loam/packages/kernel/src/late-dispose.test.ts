@@ -71,7 +71,7 @@ const probeBoot = readBoot(probeDeployment()) as BootProjectionV2;
 
 describe('stage B disposed during late load or app load (#1668)', () => {
 	it('installs neither the late parts nor the replay callback, and creates no app host when disposed during loadLate', async () => {
-		const internals: KernelPartsInternals = {};
+		const internals: KernelPartsInternals = { installed: vi.fn() };
 		const appsLoader = vi.fn(async () => ({
 			deployment: probeDeployment(),
 			ports: createFixturePorts({
@@ -100,13 +100,13 @@ describe('stage B disposed during late load or app load (#1668)', () => {
 		const called = await parts.kernel.call('project-list', {});
 		await disposing;
 		expect(disposing).toBeDefined();
-		expect(internals.recordedRun).toBeUndefined();
+		expect(internals.installed).not.toHaveBeenCalled();
 		expect(called.success).toBe(false);
 		expect(appsLoader).not.toHaveBeenCalled();
 		expect(hooks.loadAppsCount).toBe(0);
 		// No late part runs: a reload has no late parts to reload.
 		await expect(parts.resetSession()).resolves.toBeUndefined();
-		expect(internals.recordedRun).toBeUndefined();
+		expect(internals.installed).not.toHaveBeenCalled();
 	});
 
 	it('creates no app host when disposed while readApps (appsLoader) is held', async () => {

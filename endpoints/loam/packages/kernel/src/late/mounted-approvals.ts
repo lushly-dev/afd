@@ -39,6 +39,12 @@ export const PREVIEW_VALUES_MAX = PREVIEW_LIMITS_V1.maxValues;
 export interface MountedApprovalsDeps {
 	apps(): AppsRuntime;
 	replaying(): boolean;
+	/** A person's `app-install` asked again (phase 7 specification, 5.5): its review as it is now. */
+	reviewAgain?(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<{ title: string; prompt: string; preview?: AskedPreviewV1 } | undefined>;
 }
 
 /** The base64url SHA-256 of a value's canonical JSON: 43 characters. */
@@ -166,7 +172,8 @@ export function createMountedApprovals(deps: MountedApprovalsDeps) {
 
 	/**
 	 * 7.2's steps 2 to 6 around a confirmed run: hold, preview again, send, store the outcome (`after`), release. A preview
-	 * that changed is the kernel's own `RESHOW` mark, which no result can carry; nothing ran.
+	 * that changed is the kernel's own `RESHOW` mark, which no result can carry; nothing ran. An install whose review no
+	 * longer says what would change is marked the same way (phase 7 specification, 5.5).
 	 */
 	async function release(
 		name: string,
@@ -179,7 +186,21 @@ export function createMountedApprovals(deps: MountedApprovalsDeps) {
 		const owned = ownerOf(name)?.release;
 		const confirmation = (context as { confirmation?: unknown }).confirmation;
 		if (!owned || deps.replaying() || typeof confirmation !== 'string') {
-			const result = await run();
+			let result = await run();
+			// The version the install would replace changed while its review was open, and nothing was installed: the review
+			// is shown again, or, when it can no longer be asked, the call answers why.
+			if (
+				name === 'app-install' &&
+				result.error?.code === 'APP_LEVELS_CHANGED' &&
+				!deps.replaying()
+			) {
+				const review = await deps.reviewAgain?.(name, input, context);
+				if (review?.preview) {
+					const { title, prompt, preview } = review;
+					return { [RESHOW]: { ...preview, changed: true }, asked: { title, prompt } };
+				}
+				result = await run();
+			}
 			await after(result);
 			return result;
 		}

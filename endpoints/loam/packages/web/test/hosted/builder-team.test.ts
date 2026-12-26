@@ -143,14 +143,16 @@ const serverEntries = () =>
 async function publish(bea: ShellPage, artifact: string, files: Record<string, string | null>) {
 	const read = await must<{ revision: number }>(bea, 'app-draft-read', { artifact });
 	await must(bea, 'app-draft-write', { artifact, expectedRevision: read.revision, files });
-	const checked = await must<{ report: { ok: boolean; refusals: unknown[] } }>(bea, 'app-check', {
-		artifact,
-	});
+	const checked = await must<{
+		report: { ok: boolean; refusals: unknown[]; warnings: Array<{ code: string }> };
+	}>(bea, 'app-check', { artifact });
 	expect(checked.report.ok, JSON.stringify(checked.report.refusals)).toBe(true);
 	return must<{ version: { version: number } }>(bea, 'app-publish', {
 		artifact,
 		revision: read.revision + 1,
 		changelog: 'A list for the team.',
+		// As the builder does: what the check she is shown warns of (D266).
+		levelsChanged: checked.report.warnings.some((each) => each.code === 'APP_LEVELS_CHANGED'),
 	});
 }
 
@@ -263,6 +265,96 @@ describe('P7-B1: team publication on the hosted lane (10.9)', () => {
 				expect(entry.text, entry.command).not.toContain(MARKER);
 			}
 		expect(scanned).toBeGreaterThanOrEqual(6);
+	}, 180_000);
+
+	it('5.5 (D266): Ada’s open review is shown again, with its warning, when another version was approved since', async () => {
+		const [ada, elsewhere] = [
+			await signedIn('ada@acme.example'),
+			await signedIn('ada@acme.example'),
+		];
+		const bea = await signedIn('bea@acme.example');
+		const created = await must<{ artifact: { id: string; files: Record<string, string> } }>(
+			bea,
+			'app-create',
+			{ title: 'Cellar', headless: true }
+		);
+		const artifact = created.artifact.id;
+		const manifest = created.artifact.files['loam-app.toml'] as string;
+		const bare = manifest.replace(/\[app\]\nscope_levels = .*\n/, '');
+		expect(bare).not.toBe(manifest);
+		// Versions 1 and 2 run in projects, and 3 does not.
+		for (const [version, files] of [
+			[1, { 'README.md': 'One.' }],
+			[2, { 'README.md': 'Two.' }],
+			[3, { 'loam-app.toml': bare }],
+		] as const) {
+			await publish(bea, artifact, files);
+			await must(bea, 'app-publish-team', { artifact, version });
+			if (version === 1) await must(ada, 'app-publish-approve', { artifact, version });
+		}
+		await ada.page.evaluate(() => window.dispatchEvent(new Event('online')));
+		await must(ada, 'section-open', { section: 'builder', path: 'team' });
+		const team = ada.page.locator('loam-main loam-builder');
+		const review = team.locator(`#team-review-${`${artifact}/2`.replace(/[^a-z0-9]/gi, '-')}`);
+		await expect.poll(() => review.count(), { timeout: 15_000 }).toBe(1);
+		await review.click();
+		const heading = (text: string) => team.locator('.review h3', { hasText: text });
+		await expect.poll(() => heading('Changes since version 1').count()).toBe(1);
+		const warning = team.locator('.review .finding', { hasText: 'APP_LEVELS_CHANGED' });
+		expect(await warning.count()).toBe(0);
+
+		await must(elsewhere, 'app-publish-approve', { artifact, version: 3, baseline: 1 });
+		await team.locator('#team-do-approve').click();
+		await expect.poll(() => heading('Changes since version 3').count()).toBe(1);
+		expect(await warning.count()).toBe(1);
+		const said = team.locator('.team > .status');
+		await expect.poll(() => said.textContent()).toContain('This version runs in projects too');
+		expect(await said.textContent()).toMatch(/\. If that is right, approve it again\.$/);
+		const state = () =>
+			rows<{ artifact: string; version: number; approval: { state: string } }>('app_team_version')
+				.filter((row) => row.artifact === artifact && row.version === 2)
+				.map((row) => row.approval.state);
+		expect(state()).toEqual(['pending']);
+
+		// Out of date once more, and this time its files cannot be read: that is said, and the old review is gone.
+		await must(elsewhere, 'app-revoke', { artifact, version: 3, reason: 'It left the projects.' });
+		await ada.page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			};
+			const own = Object.getOwnPropertyDescriptor(kernel, 'call');
+			const call = kernel.call.bind(kernel);
+			const page = window as unknown as { back(): void };
+			Object.defineProperty(kernel, 'call', {
+				configurable: true,
+				value(name: string, ...rest: unknown[]) {
+					if (name !== 'app-version-files') return call(name, ...rest);
+					return Promise.resolve({
+						success: false,
+						error: {
+							code: 'UNREACHABLE',
+							message: 'The files did not arrive',
+							suggestion: 'Try again',
+						},
+					});
+				},
+			});
+			page.back = () => {
+				if (own) Object.defineProperty(kernel, 'call', own);
+				else delete (kernel as { call?: unknown }).call;
+			};
+		});
+		await team.locator('#team-do-approve').click();
+		await expect.poll(() => said.textContent()).toContain('The files did not arrive');
+		expect(await said.textContent()).not.toContain('approve it again');
+		expect(await team.locator('.review, #team-do-approve').count()).toBe(0);
+		expect(await review.evaluate((button) => button.matches(':focus'))).toBe(true);
+		expect(state()).toEqual(['pending']);
+		await ada.page.evaluate(() => (window as unknown as { back(): void }).back());
+		await review.click();
+		await expect.poll(() => heading('Changes since version 1').count()).toBe(1);
+		await team.locator('#team-do-approve').click();
+		await expect.poll(state).toEqual(['approved']);
 	}, 180_000);
 });
 

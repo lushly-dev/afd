@@ -68,7 +68,7 @@ import { createScopeMiddleware, type LateScope, sessionActor } from './scope/mid
 import { personalRecordId, personalStore } from './scope/personal.js';
 import { type KernelPrincipalV1, NO_MEMBERS, type PrincipalInputV1 } from './scope/principal.js';
 import type { ScopeV1 } from './scope/records.js';
-import { CALL_MARK, createScopeRuntime, type QueuedTicket } from './scope/runtime.js';
+import { callMarks, createScopeRuntime, type QueuedTicket } from './scope/runtime.js';
 import { registerShellState } from './shell-state.js';
 import type {
 	AppSummary,
@@ -475,7 +475,7 @@ export async function createKernelParts(
 	const isMutation = (name: string) => mutations?.get(name) === true;
 	const order = createJournalOrder(
 		journalsCommand,
-		() => internals.replaying === true,
+		() => internals.recordedGate,
 		isMutation,
 		recordedCommand
 	);
@@ -623,7 +623,7 @@ export async function createKernelParts(
 			}),
 		];
 		const ro = (name: string) =>
-			lateParts?.replayExperimentGate?.readOnly(apps.owners.get(name)?.instance ?? '') === true;
+			lateParts?.replayExperimentGate?.readOnly(apps.owners.get(name)?.instance);
 		mutations = new Map(
 			[...commands, ...bootOnly].map((c) => [c.name, c.mutation === true && !ro(c.name)])
 		);
@@ -805,17 +805,7 @@ export async function createKernelParts(
 		lateParts = parts;
 		// Stage B's catch-up of the bus from the durable journal (phase 5's 9.2): what a crash or a sink error left.
 		void parts.bus.catchUp().catch(() => {});
-		internals.recordedRun = parts.confirmations.recorded;
-		internals.recordedReshow = parts.confirmations.recordedReshow;
-		internals.recordedSuggestion = parts.confirmations.recordedSuggestion;
-		internals.recordTaint = parts.copilot.recordTaint;
-		if (internals.replaying)
-			internals.replayScope = {
-				workspaceApps: scope.workspaceApps,
-				allows: (actor, at) => scope.allows(actor, at),
-				isAppCommand: (name) => apps.owners.has(name),
-				...(parts.replayExperimentGate ? { experimentGate: parts.replayExperimentGate } : {}),
-			};
+		internals.installed?.(parts, scope, () => apps);
 		contextFields = [
 			...KERNEL_CONTEXT_FIELDS,
 			...parts.copilot.contextFields,
@@ -1179,9 +1169,9 @@ export async function createKernelParts(
 					personKey(actor) ?? personOf({ actor: sessionActor(options.auth, clock) })
 				);
 		} catch {}
-		// The requested scope, explicit per call: a surface's or a nested call's, the caller's option, or
-		// the active scope at this moment. No registry or connection holds it (3.2).
-		const asked = callOptions.scope;
+		// The requested scope, explicit per call: a surface's or a nested call's, the caller's option, or the active scope
+		// at this moment. No registry or connection holds it (3.2). A preview runs outside every project (phase 7's 5.5).
+		const asked = callOptions.copy ? 'workspace' : callOptions.scope;
 		scope.seen.set(traceId, {});
 		// On the server (9.5): a nested call's principal from the actor it copied, the one value every path under a request
 		// carries, and only one this kernel minted for that very actor; a `principal` field is never read, so no path can
@@ -1196,10 +1186,9 @@ export async function createKernelParts(
 					: gated && fields === PROVIDER_HOOK_FIELDS
 						? 'hook'
 						: undefined;
-		const context: CommandContext & KernelCallFields & { [CALL_MARK]?: string } = {
+		const context: CommandContext & KernelCallFields = {
 			traceId,
-			// A server's call holds no active scope, so it never moves one (phase 2's 3.3).
-			...(gated ? {} : { [CALL_MARK]: fields.scope || asked ? 'run' : 'active' }),
+			...callMarks(gated, fields.scope || asked, callOptions.copy),
 			...(callOptions.signal !== undefined ? { signal: callOptions.signal } : {}),
 			...owned,
 			...fields,

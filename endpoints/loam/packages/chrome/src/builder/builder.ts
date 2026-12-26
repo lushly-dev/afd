@@ -23,7 +23,6 @@ import type {
 	AppArtifactMetadataV1,
 	AppArtifactSummaryV1,
 	AppCheckFindingV1,
-	AppCheckReportV1,
 	KernelEvent,
 	LoamKernel,
 } from '@lushly-dev/loam-kernel';
@@ -42,6 +41,8 @@ import {
 	copilotOpening,
 	findingWhere,
 	fixMessage,
+	ofLevels,
+	onStage,
 	viewResource,
 } from './words.js';
 
@@ -304,8 +305,8 @@ export class LoamBuilder extends HTMLElement {
 	}
 
 	/** "Ask the builder to fix" (7.2): the panel opens, and the builder session is sent the check's findings. */
-	async #ask(report: AppCheckReportV1): Promise<void> {
-		await (await this.#copilot())?.submit(fixMessage(report));
+	async #ask(text: string): Promise<void> {
+		await (await this.#copilot())?.submit(text);
 	}
 
 	/**
@@ -531,7 +532,7 @@ export class LoamBuilder extends HTMLElement {
 		const manifest = checkedManifest(record.check);
 		const runnable = record.draft === 'checked' && manifest !== null;
 		const resource = viewResource(manifest);
-		if (this.#tab === 'view' && resource === null) this.#tab = 'console';
+		if (this.#tab === 'view' && !resource) this.#tab = 'console';
 		const check = this.#button('Check', () => this.#check());
 		check.id = 'builder-do-check';
 		const run = this.#button(
@@ -600,7 +601,7 @@ export class LoamBuilder extends HTMLElement {
 			this.#renderCheck(record),
 			this.#renderTabs(resource !== null)
 		);
-		if (refocus !== '') this.#head.querySelector<HTMLElement>(`#${refocus}`)?.focus();
+		if (refocus) this.#head.querySelector<HTMLElement>(`#${refocus}`)?.focus();
 		this.#panel.hidden = false;
 		this.#panel.setAttribute('aria-labelledby', `builder-tab-${this.#tab}`);
 		this.#renderPanel(record, manifest);
@@ -624,6 +625,7 @@ export class LoamBuilder extends HTMLElement {
 					...(findingWhere(finding) ? [el('p', { class: 'where' }, findingWhere(finding))] : [])
 				)
 			);
+		const fix = report && fixMessage(report);
 		const rows = report
 			? [...findings('refusal', report.refusals), ...findings('warning', report.warnings)]
 			: [];
@@ -632,9 +634,9 @@ export class LoamBuilder extends HTMLElement {
 			{ class: 'check', 'aria-labelledby': 'builder-check' },
 			el('h3', { id: 'builder-check' }, 'Check'),
 			el('p', { id: 'builder-check-summary' }, checkSummary(record)),
-			...(rows.length > 0 ? [el('ul', { 'aria-label': 'Findings' }, ...rows)] : []),
-			...(report && rows.length > 0 && this.shell?.copilot
-				? [this.#button('Ask the builder to fix', () => this.#ask(report))]
+			...(rows[0] ? [el('ul', { 'aria-label': 'Findings' }, ...rows)] : []),
+			...(fix && this.shell?.copilot
+				? [this.#button('Ask the builder to fix', () => this.#ask(fix))]
 				: [])
 		);
 	}
@@ -818,7 +820,7 @@ export class LoamBuilder extends HTMLElement {
 		const kernel = this.kernel;
 		const title = this.#title.value.trim();
 		if (!kernel) return;
-		if (title === '') {
+		if (!title) {
 			this.#title.setAttribute('aria-invalid', 'true');
 			this.#say('Give the app a title');
 			this.#title.focus();
@@ -864,7 +866,7 @@ export class LoamBuilder extends HTMLElement {
 		const input = this.#changelog;
 		const changelog = input.value.trim();
 		if (!kernel || !record || this.#publishBusy) return;
-		if (changelog === '') {
+		if (!changelog) {
 			input.setAttribute('aria-invalid', 'true');
 			this.#say('Write what changed in this version');
 			input.focus();
@@ -882,6 +884,8 @@ export class LoamBuilder extends HTMLElement {
 				artifact: record.id,
 				revision: record.revision,
 				changelog,
+				// What this window showed, since another may have checked the draft again (D266).
+				levelsChanged: record.check?.warnings.some(ofLevels),
 			})) as Answer<{ version: { version: number } }>;
 		} finally {
 			this.#publishBusy = false;
@@ -889,15 +893,14 @@ export class LoamBuilder extends HTMLElement {
 		if (moved()) return;
 		// A version made, even one that could not then be installed, closes the form: pressing again would make another.
 		const made = answer.data?.version.version ?? answer.error?.details?.version;
-		if (made !== undefined) {
+		if (made) {
 			input.value = '';
 			this.#publishing = false;
 		}
-		this.#say(answer.success ? `Published version ${made} to you` : failed(answer));
+		this.#say(answer.success ? `Published version ${made} to you` : onStage(failed(answer)));
 		await this.#read();
 		// The form closed, its button with it: focus goes back to Publish.
-		if (made !== undefined && !moved())
-			this.#head.querySelector<HTMLElement>('#builder-do-publish')?.focus();
+		if (made && !moved()) this.#head.querySelector<HTMLElement>('#builder-do-publish')?.focus();
 	}
 
 	/** `app-preview` as the person, which confirms it (3.7), of the revision the stage shows (section 6). */
@@ -907,12 +910,12 @@ export class LoamBuilder extends HTMLElement {
 		if (!kernel || !record || record.draft !== 'checked') return;
 		const shown = this.#shown;
 		this.#starting = true;
-		let answer: Answer;
+		let answer: Answer<{ note: string }>;
 		try {
 			answer = (await kernel.call('app-preview', {
 				artifact: record.id,
 				revision: record.revision,
-			})) as Answer;
+			})) as typeof answer;
 		} finally {
 			this.#starting = false;
 		}
@@ -933,7 +936,7 @@ export class LoamBuilder extends HTMLElement {
 		// Trial B). Export keeps its tab, where a download may be under way (11.1).
 		if (this.#tab === 'files') this.#tab = 'view';
 		this.#dropSurface();
-		this.#say(`Running revision ${record.revision}`);
+		this.#say(answer.data?.note as string);
 		this.#renderStage();
 		// An agent's preview that landed while this one opened, its event passed over, replaced it: let it go.
 		this.#recheck();
@@ -1019,10 +1022,7 @@ export async function syncBuilder(shell: LoamShell): Promise<void> {
 		main.dataset.section = 'builder';
 		main.append(builder);
 	}
-	builder.scope = {
-		workspace: state.workspace.id,
-		...(state.scope.project !== undefined ? { project: state.scope.project } : {}),
-	};
+	builder.scope = state.scope as ScopeV1;
 	const moved = builder.dataset.path !== state.path;
 	builder.dataset.path = state.path;
 	await builder.show(state.path);

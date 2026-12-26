@@ -10,6 +10,10 @@ The builder produces sandboxed worker apps (`kind = "view"`, `runtime = "worker"
 2. Focus lands in the **Title** input. Enter a short title (for example, **Shelf**) and press **Enter** or click **Create**.
 3. The shell runs `app-create`, assigns a stable instance id, scaffolds a starter draft (`loam-app.toml`, `src/handlers.js`, `src/view.js`, `README.md`), and opens the builder stage on Revision 1.
 
+The app runs in a project and outside one: the starter says `[app] scope_levels = ["workspace", "project"]`. In a project, the documents it makes are made there, where the others on that project find them. What it keeps in its own store is yours alone, and each project has its own.
+
+**An app you made before apps ran in projects** still runs outside them alone. To let it run in projects, ask the builder. It then starts empty in each project, and what it kept until now is there when you open it outside one.
+
 ## 2. Write the manifest, handlers, and worker view
 
 In a live builder session, describe what you want to the builder copilot (its system preamble includes `loam-sdk`, `loam-builder`, and `loam-design`'s worker-views rules). Behind the scenes, the copilot reads the current draft (`app-draft-read`), inspects available kit elements (`app-kit-list`), and writes changes atomically with `app-draft-write { expectedRevision, files }`.
@@ -87,18 +91,19 @@ Click **Check** (`app-check`). The shell links `src/handlers.js` and `src/view.j
 
 Click **Preview** (`app-preview`). Only a person's direct click or keypress confirms a preview; scripted clicks and agent calls cannot confirm it on your behalf. Pressed from the Files tab, it moves to View (or Console, when the app has no view); from Console, View or Export it keeps the tab you are on.
 
-- The preview runs in its own isolated store namespace (none of your workspace data is exposed), and its handlers execute in a dedicated worker inside a `sandbox="allow-scripts"` frame on the deployment's `sandbox_origin`.
+- The preview runs outside projects, also while one is open. You can try the app in a project once it is published.
+- It has its own isolated store namespace (none of your data is exposed), and its handlers execute in a dedicated worker inside a `sandbox="allow-scripts"` frame on the deployment's `sandbox_origin`.
 - **Console tab:** choose `<instance>-item-add`, type `Oats` into the `name` input field (or toggle **Edit as JSON** to supply `{"name": "Oats"}`), and press **Run**. Confirm the result reports succeeded, then run `<instance>-item-list` and confirm `"Oats"` appears.
 - **View tab:** switch to **View** to confirm your worker view renders on the sandbox origin and reflects the preview state.
 - **Logs:** `app-draft-log-list` returns console output from the worker (such as `Added Oats`) and any renderer refusals.
-- **Files tab:** inspect the draft files read-only. To change one, press **Ask the copilot** beside **Preview** (when the deployment has a copilot): it opens the copilot's panel with focus in its message field, and the copilot works on the app the stage shows. Writing a new revision or leaving the builder automatically ends the running preview.
+- **Files tab:** inspect the draft files read-only. To change one, press **Ask the copilot** beside **Preview** (when the deployment has a copilot): it opens the copilot's panel with focus in its message field, and the copilot works on the app the stage shows. Writing a new revision or leaving the builder ends the running preview.
 
 ## 5. Publish to self
 
 When the preview behaves as expected, publish the checked revision for your own workspace use: press **Publish** beside **Preview**, write what changed in **Changelog**, and press **Publish version** (`app-publish { artifact, revision, changelog }`). Publish stays disabled until the revision passes its check. An agent calls `app-publish` itself; the stage's line under the app's title shows the `artifact` id (`art_…`) and revision it takes.
 
-- `app-publish` installs the immutable version for you alone and binds it to your real workspace store (separate from the preview store).
-- Open the published app or call `<instance>-item-add` and `<instance>-item-list` against the workspace (without `{ copy: 'preview' }`) to verify your real data persists.
+- `app-publish` installs the immutable version for you alone. It keeps your real data apart from the preview's, and apart for each project.
+- Open the published app or call `<instance>-item-add` and `<instance>-item-list` (without `{ copy: 'preview' }`) to verify your real data persists. In a project, both work on that project's data, and documents it makes are made there. Outside one, they work on what it keeps there.
 - Use `app-version-list` to inspect published versions and `app-version-restore` to restore an earlier version into the draft.
 
 ## 6. Export and build locally

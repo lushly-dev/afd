@@ -685,6 +685,7 @@ So a handler reads `context.scope`, the journal keeps it (`spec/journal.md`), an
 | `options.scope: 'workspace'` | The active workspace with no project: what a dual-scope app's workspace list asks for ([7.4](#74-sidebar-header-and-status-bar)) |
 | An app's surface | **The scope its [surface port](#36-a-surfaces-port-d83) was created with,** so a press in flight during a switch stays in the project it was pressed in; or `level: 'workspace'`. A surface given anything else refuses it with `SCOPE_NOT_GRANTED`: an app never chooses a project. Only the chrome creates a surface port, so an embed's scope is the shell's choice, not the app's ([documents specification](../2-documents/spec.md#92-embed)) |
 | A nested call | The outer call's effective scope. A handler's `context.client` takes `{ level: 'workspace' }` and nothing wider |
+| An app made in the builder, in a project | As above, but `level: 'workspace'` is refused too, with `SCOPE_NOT_GRANTED`: it reaches nothing it kept outside the project ([D266](../../decisions.md)) |
 | A view's or a frame's `tools/call` | `_meta["dev.loam/level"]: 'workspace'` is that level. Nothing else in `_meta` is read for scope, and `dev.loam/scope` from a frame is ignored, so the SDK's `level` works in `/view` |
 | MCP `tools/call` | `params._meta["dev.loam/scope"]`, and absent means the workspace with no project ([3.3](#33-over-mcp)) |
 | A journal's replay | The entry's value. An entry with none, written before phase 2, replays as the workspace with no project |

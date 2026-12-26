@@ -55,8 +55,8 @@ export const ARTIFACT_BUNDLES = Object.freeze({
 
 /**
  * The only keys an artifact's manifest may hold (3.7), by table: the plugin's identity, title and domains; the core
- * schema's command keys of 3.7 (mutation derived from `effects`); grants with their reasons; `[view]` and
- * `ui.resources`; and milestone C's (13.5; D229, D230): a kit document type, whose editor is a kit only, and
+ * schema's command keys of 3.7 (mutation derived from `effects`); grants with their reasons; the levels it runs at
+ * (D266); `[view]` and `ui.resources`; and milestone C's (13.5; D229, D230): a kit document type, whose editor is a kit only, and
  * `ui.automations`' triggers and actions. Anything else, and any key a later manifest version adds, is
  * `APP_MANIFEST_KEY_REFUSED` until this list names it.
  */
@@ -66,12 +66,14 @@ export const ARTIFACT_MANIFEST_KEYS = Object.freeze({
 		'protocol',
 		'afd_contract',
 		'plugin',
+		'app',
 		'view',
 		'grants',
 		'commands',
 		'ui',
 	]),
 	plugin: Object.freeze(['id', 'title', 'version', 'description', 'kind', 'domains']),
+	app: Object.freeze(['scope_levels']),
 	view: Object.freeze(['runtime', 'handlers']),
 	ui: Object.freeze(['resources', 'documents', 'automations']),
 	resource: Object.freeze(['uri', 'path', 'title']),
@@ -271,6 +273,16 @@ function manifestFindings(raw: Raw, source: string): AppCheckFindingV1[] {
 	const K = ARTIFACT_MANIFEST_KEYS;
 	keys(raw, K.root, '');
 	keys(raw.plugin, K.plugin, 'plugin.');
+	keys(raw.app, K.app, 'app.');
+	// Without the workspace, what an app kept outside projects would be out of its person's reach (D266).
+	const levels = isTable(raw.app) ? raw.app.scope_levels : undefined;
+	if (Array.isArray(levels) && levels.length > 0 && !levels.includes('workspace'))
+		at(
+			'app.scope_levels',
+			'APP_LEVELS_REFUSED',
+			'An app made in the builder runs outside projects too, so what it keeps there can always be opened (D266)',
+			'Set `scope_levels = ["workspace", "project"]` in `[app]`'
+		);
 	keys(raw.view, K.view, 'view.');
 	keys(raw.ui, K.ui, 'ui.');
 	const resources = isTable(raw.ui) ? listOf(raw.ui.resources) : [];
@@ -790,3 +802,16 @@ export {
 	affordanceWarning,
 	gradeAffordanceCore,
 } from './affordance.js';
+
+/** The warning that says a version runs at other levels than the one it replaces (D266): something to tell, not to fix. */
+export const levelWarning = (
+	message: string,
+	files: Readonly<Record<string, string>>
+): AppCheckFindingV1 => ({
+	code: 'APP_LEVELS_CHANGED',
+	key: 'app.scope_levels',
+	path: 'loam-app.toml',
+	line: keyLine(files['loam-app.toml'] ?? '', 'app.scope_levels'),
+	message,
+	suggestion: 'Nothing needs fixing. Tell the person who uses the app before it is published',
+});

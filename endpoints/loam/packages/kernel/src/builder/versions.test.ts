@@ -574,7 +574,7 @@ describe('P7-A7: publish refuses before it writes, and an installed copy runs fo
 			]);
 		const refused = await kernel.call('groceries-item-add', { name: 'Oats' });
 		expect(refused).toMatchObject({ success: false, error: { code: 'APP_VERSION_NOT_FOUND' } });
-		expect(refused.error?.suggestion).toContain('Reload');
+		expect(refused.error?.suggestion).toContain('publish it again');
 		expect((await store?.list(ARTIFACT_STORE_TABLE))?.data).toEqual([]);
 	});
 

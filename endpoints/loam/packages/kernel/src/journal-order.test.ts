@@ -7,6 +7,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { describe, expect, it } from 'vitest';
 import { createJournalOrder, RECORDED_ANSWER, RECORDED_AUTONOMY } from './journal-order.js';
+import { recordedGate } from './testing-running.js';
 
 const ok: CommandResult = { success: true, data: {} };
 const tick = (ms = 5) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -34,7 +35,7 @@ interface Options {
 function harness(replaying = false) {
 	const order = createJournalOrder(
 		(name) => name !== 'unjournaled',
-		() => replaying
+		() => replaying && recordedGate
 	);
 	const log: string[] = [];
 	async function call(traceId: string, options: Options = {}): Promise<CommandResult> {

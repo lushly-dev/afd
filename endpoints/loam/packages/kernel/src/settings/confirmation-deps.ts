@@ -84,6 +84,11 @@ export interface ConfirmationDeps {
 	/** `decideAccess` on a scope: whether the actor may enter it now, line 0 included. */
 	allows(actor: AccessActorV1, scope: ScopeV1): boolean;
 	/**
+	 * Whether the calling app may be told of a confirmation it raised at `scope`: one made in the builder hears of its
+	 * call's scope alone (D266). Absent: it may.
+	 */
+	mayHear?(context: CommandContext, scope: ScopeV1): boolean;
+	/**
 	 * The re-check on confirm (7.2) past access: why the command's app, or the calling app, can no longer run it here, or
 	 * undefined when both still can: enabled for the project, loaded, and the caller's grants.
 	 */
@@ -182,6 +187,8 @@ export interface ConfirmationDeps {
 		| {
 				grants: Array<{ name: string; reason: string }>;
 				commands: Array<{ name: string; title?: string }>;
+				/** Said after the prompt: that the version runs at other levels than the one before (D266). */
+				note?: string;
 		  }
 		| undefined
 	>;

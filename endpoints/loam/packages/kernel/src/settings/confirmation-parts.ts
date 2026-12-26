@@ -20,6 +20,7 @@ import {
 	stateNow,
 } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
+import { PREVIEW_MARK } from '../scope/runtime.js';
 import { isOutsideAgent, raisingApp } from '../trust-records.js';
 import type { ConfirmationDeps } from './confirmation-deps.js';
 import type { SettingsKit } from './settings.js';
@@ -247,6 +248,14 @@ export const outcomeOf = (result: CommandResult): unknown =>
 		...(result.error !== undefined ? { error: result.error } : {}),
 	});
 
+/**
+ * Whether a confirmed run refused because what the person was told had changed (phase 7 specification, 5.5): nothing ran,
+ * so the same call again asks them again, and never answers from the refusal it stored.
+ */
+export const asksAgain = ({ confirmation }: StoredConfirmation): boolean =>
+	confirmation.command === 'app-publish' &&
+	(confirmation.result as CommandResult | undefined)?.error?.code === 'APP_LEVELS_CHANGED';
+
 /** What makes a schema more than plain fields: the palette's prompt cannot ask for it. */
 const COMPOSED = ['oneOf', 'anyOf', 'allOf', 'not', 'if', '$ref', 'patternProperties'] as const;
 
@@ -385,6 +394,19 @@ export function refusalsOf(fail: Fail) {
 		);
 	return { pending, declined, asking, expired, slotBusy, closedPrompt, noPerson, reshown };
 }
+
+/**
+ * A preview's call that would wait for a confirmation, refused (phase 7 specification, 5.5): what a person confirms runs
+ * later by its name, which is the installed copy's.
+ */
+export const unaskedPreview = (fail: Fail, command: string, call: object) =>
+	PREVIEW_MARK in call
+		? fail(
+				'HUMAN_REQUIRED',
+				`'${command}' needs a person's confirmation, which a preview cannot ask for, so nothing ran`,
+				"Ask the person to run it in the builder, on the preview's console, or publish the app and call it then"
+			)
+		: undefined;
 
 /** Validate a preview payload on `prompt-settle { preview }` (phase 5's 7.2, #3581). */
 export function validPreview(value: unknown): value is AskedPreviewV1 {

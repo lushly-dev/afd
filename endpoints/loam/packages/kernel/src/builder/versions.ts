@@ -22,6 +22,7 @@ import type { AppsRuntime, ArtifactInstallSpecV1 } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import { type AccessActorV1, personOf } from '../scope/access.js';
+import { NOTIFICATION_TABLE, type StoredConfirmation } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import type { TeamVersionV1 } from '../trust-records.js';
@@ -38,6 +39,8 @@ import {
 	type ArtifactTeamCopyV1,
 	artifactVersionRecordId,
 	installId,
+	installKey,
+	runsInProjects,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
 	shownToAgent,
@@ -45,7 +48,7 @@ import {
 	teamVersionKey,
 } from './records.js';
 import { sha256TextDigest } from './redact.js';
-import { createArtifactStore } from './store.js';
+import { artifactScope, createArtifactStore } from './store.js';
 
 /** A version as a read shows it (section 6, amended by step 8): without its files and bundles, which restore and export read. */
 export type AppVersionShownV1 = Omit<AppVersionV1, 'files' | 'bundles'>;
@@ -77,6 +80,9 @@ const SURFACE_OF_INTERFACE: Readonly<Record<string, AppUsageSurfaceV1>> = Object
 	mcp: 'mcp',
 	apps: 'apps',
 });
+
+/** The check's warning that a version runs elsewhere than the one it replaces (D266), and a publish's refusal of it. */
+const LEVELS_CHANGED = 'APP_LEVELS_CHANGED';
 
 /** The changelog's bounds (5.1). */
 const CHANGELOG_MAX = 2_000;
@@ -246,6 +252,21 @@ export function installedManifest(manifest: unknown, instance: string): Manifest
 }
 
 /**
+ * What a person is told when a version runs in projects and the one it replaces does not, or the other way (D266):
+ * undefined while its levels stay, as they do in every update whose maker does not change them. It says only what holds
+ * for every app, one that ran in projects before too. At most 92 characters: the install's question, with the longest
+ * instance id, is held to 200 (`prompt-settle`).
+ */
+export function levelNote(before: unknown, after: unknown): string | undefined {
+	const now = runsInProjects(after);
+	return runsInProjects(before) === now ? undefined : LEVEL_NOTES[now ? 'on' : 'off'];
+}
+const LEVEL_NOTES = {
+	on: 'This version runs in projects too. To see what it kept outside them, open it outside one.',
+	off: 'This version does not run in projects. What it kept in them is not deleted.',
+} as const;
+
+/**
  * An artifact's commands as a copilot is shown them (3.7), which 13.3 grades: each the agent is shown, by its name, the
  * shell's line and its input schema's structural keywords alone, never the author's description or title.
  */
@@ -358,32 +379,96 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			.sort((a, b) => a.version - b.version);
 
 	/**
+	 * {@link levelNote} of `manifest` beside the version `person` has installed, self or team, which a publish or an
+	 * install replaces. With none installed, beside the newest version when `newest` asks for it, else undefined.
+	 */
+	const levelNoteOf = async (
+		artifact: string,
+		person: string,
+		manifest: unknown,
+		newest = false
+	): Promise<string | undefined> => {
+		const row = await store.get<ArtifactInstallV1>(
+			ARTIFACT_INSTALL_TABLE,
+			installId(workspace, artifact, person)
+		);
+		const installed =
+			row &&
+			(row.audience === 'team'
+				? await store.get<ArtifactTeamCopyV1>(
+						TEAM_COPY_TABLE,
+						teamVersionKey(workspace, artifact, row.version)
+					)
+				: await store.get<StoredAppVersionV1>(
+						ARTIFACT_VERSION_TABLE,
+						artifactVersionRecordId(artifact, row.version)
+					));
+		const before = installed ?? (newest ? (await listVersions(artifact)).at(-1) : undefined);
+		return before && levelNote(before.manifest, manifest);
+	};
+
+	/**
 	 * What the apps runtime loads for `person`'s install of `version` (section 10, 3.7): a self version, or a team install's
-	 * copy (10.7), which runs only while the person's install row names that version and audience.
+	 * copy (10.7), which runs only while `mine`, the row that installed it, is still the person's: not another version's,
+	 * and not the same version's installed again (D266).
 	 */
 	const specOf = (
 		version: Pick<StoredAppVersionV1, 'artifact' | 'version' | 'manifest' | 'bundles'>,
 		instance: string,
 		person: string,
-		audience: 'self' | 'team' = 'self'
+		mine: ArtifactInstallV1
 	): ArtifactInstallSpecV1 => {
-		const storeOf = (who: string, scope: ScopeV1 | undefined, now: () => number) =>
+		const storeOf = (
+			who: string,
+			scope: () => ScopeV1 | undefined,
+			now: () => number,
+			stopped?: () => Promise<CommandResult<never> | undefined>
+		) =>
 			createArtifactStore({
 				adapter: store,
 				workspace,
 				artifact: version.artifact,
 				person: who,
 				copy: 'installed',
-				// An artifact holds no project level: its store is the workspace's (phase 2's 4.3).
-				scope: { workspace: scope?.workspace ?? workspace },
+				// Each project's keys are its own, and the workspace's are where they were (D266).
+				scope: () => artifactScope(version.manifest, scope() ?? { workspace }),
 				now,
 				limits: deps.limits,
+				stopped,
 			});
-		// Its stop, read from the store at each call (10.6), so a revocation another tab made, which this kernel has not
-		// heard, refuses here too, and this tab's install drains.
-		const stopIn = async (install: ArtifactInstallV1) => {
-			const stopped = await deps.stopOf?.(install, instance);
-			if (stopped) deps.apps().stopArtifact?.(instance, stopped, false);
+		// The one place that says whether what was made of this install may still be used (D266), by the store, which another
+		// window may have changed (section 10): asked before each of its commands, at each call, store operation and event of
+		// its port, and by a page that still shows a replaced one. Its own version's revocation first, whatever is installed
+		// now (10.6), then whether its install stands, then its stop.
+		const standing = async (): Promise<CommandResult<never> | undefined> => {
+			const install = await store.get<ArtifactInstallV1>(
+				ARTIFACT_INSTALL_TABLE,
+				installId(workspace, version.artifact, person)
+			);
+			const stopped = await deps.stopOf?.(mine, instance);
+			const revoked = stopped?.error?.code === 'APP_VERSION_REVOKED' ? stopped : undefined;
+			// Removed: it leaves main, as it does where it was removed. A replaced one's view stays (5.5).
+			if (!install) {
+				const gone =
+					revoked ??
+					fail(
+						'APP_VERSION_NOT_FOUND',
+						`'${instance}' was removed`,
+						'To use it again, install or publish it again'
+					);
+				deps.apps().stopArtifact?.(instance, version.artifact, gone, false);
+				return gone;
+			}
+			if (installKey(install) !== installKey(mine))
+				return (
+					revoked ??
+					fail(
+						'APP_VERSION_NOT_FOUND',
+						`'${instance}' was installed again in another window, so what this one shows of it is no longer in use`,
+						'Reload the shell, which loads what is installed'
+					)
+				);
+			if (stopped) deps.apps().stopArtifact?.(instance, version.artifact, stopped, false);
 			return stopped;
 		};
 		const spec: ArtifactInstallSpecV1 = {
@@ -395,10 +480,12 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			describe: structuralSchema,
 			// The call's person's namespace (3.7): two people never share one, whoever installed it.
 			storeFor: (context) =>
-				storeOf(kit.personOf(context), (context as { scope?: ScopeV1 }).scope, () =>
-					kit.callNow(context)
+				storeOf(
+					kit.personOf(context),
+					() => (context as { scope?: ScopeV1 }).scope,
+					() => kit.callNow(context)
 				),
-			store: () => storeOf(person, undefined, () => Date.now()),
+			store: (active, stopped) => storeOf(person, active, () => Date.now(), stopped),
 			// Section 10: the owner alone runs a self version, and only while its install stands, which another window's
 			// delete or later version may have changed.
 			async admit(context) {
@@ -408,25 +495,9 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 						`'${instance}' is installed for another person, who alone runs it`,
 						'Build and publish your own app from the builder'
 					);
-				const install = await store.get<ArtifactInstallV1>(
-					ARTIFACT_INSTALL_TABLE,
-					installId(workspace, version.artifact, person)
-				);
-				if (install?.version !== version.version || (install.audience ?? 'self') !== audience)
-					return fail(
-						'APP_VERSION_NOT_FOUND',
-						`Version ${version.version} of '${instance}' is no longer installed: another window deleted it or installed another`,
-						'Reload the shell, which loads what is installed'
-					);
-				return stopIn(install);
+				return standing();
 			},
-			async stopNow() {
-				const install = await store.get<ArtifactInstallV1>(
-					ARTIFACT_INSTALL_TABLE,
-					installId(workspace, version.artifact, person)
-				);
-				return install ? stopIn(install) : undefined;
-			},
+			stopNow: standing,
 			loaded: () => remember(spec),
 		};
 		return spec;
@@ -477,7 +548,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 					teamVersionKey(workspace, row.artifact, row.version)
 				);
 				if (!copy) continue;
-				const spec = specOf(copy, copy.instance, person, 'team');
+				const spec = specOf(copy, copy.instance, person, row);
 				const stopped = await deps.stopOf?.(row, copy.instance);
 				if (stopped) spec.stopped = stopped;
 				specs.push(spec);
@@ -491,7 +562,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				),
 			]);
 			if (!artifact || !version || version.workspace !== workspace) continue;
-			const spec = specOf(version, artifact.instance, person);
+			const spec = specOf(version, artifact.instance, person, row);
 			const stopped = await deps.stopOf?.(row, artifact.instance, version);
 			if (stopped) spec.stopped = stopped;
 			specs.push(spec);
@@ -516,10 +587,63 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 
 	// ─── app-publish ────────────────────────────────────────────────────────────
 
+	/**
+	 * Whether the person was told, before this publish, that the version runs in other places than the one in use (D266):
+	 * by the question an agent's was confirmed by, else as the caller says of what it showed them. Never read from the
+	 * draft's check, which another window may have run again since. Which way it changes follows from the version.
+	 */
+	const toldOf = async (shown: boolean, context: CommandContext): Promise<boolean> => {
+		const { confirmation } = context as { confirmation?: string };
+		const asked =
+			confirmation === undefined
+				? undefined
+				: await store.get<StoredConfirmation>(NOTIFICATION_TABLE, confirmation);
+		if (!asked) return shown;
+		return Object.values(LEVEL_NOTES).some((note) => asked.confirmation?.prompt.endsWith(note));
+	};
+
+	/**
+	 * The refusal of a publish whose person was told another thing than would change now: the version they use changed
+	 * since, or they were never told. The draft's check says it from here, for the page that reads it again.
+	 */
+	const levelsMoved = async (
+		{ row, person }: { row: StoredAppArtifactV1; person: string },
+		shown: boolean,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined> => {
+		const { check } = row;
+		const note = await levelNoteOf(row.id, person, check?.manifest, true);
+		const changes = note !== undefined;
+		if (!check || changes === (await toldOf(shown, context))) return undefined;
+		const { levelWarning } = await import('./check.js');
+		const warnings = check.warnings.filter((each) => each.code !== LEVELS_CHANGED);
+		if (note !== undefined) warnings.push(levelWarning(note, row.files));
+		const updated: StoredAppArtifactV1 = { ...row, check: { ...check, warnings } };
+		const { summary } = await runBatch(store, [
+			{ op: 'remove', table: ARTIFACT_TABLE, id: row.id },
+			{
+				op: 'put',
+				table: ARTIFACT_TABLE,
+				id: row.id,
+				data: updated as unknown as Record<string, unknown>,
+			},
+		]);
+		if (summary.failed > 0) throw new Error(`The store could not update the check of '${row.id}'`);
+		return fail(
+			LEVELS_CHANGED,
+			`The version of '${row.instance}' in use is not the one you were told this one replaces, so nothing was published. ${note?.replace(/\.$/, '') ?? 'This version now runs in the same places as the one in use'}`,
+			`If that is right, publish it again with levelsChanged: ${changes}`,
+			{ levelsChanged: changes }
+		);
+	};
+
+	// `levelsChanged`: whether the person was told that this version runs in other places than the one in use (5.5). An
+	// agent leaves it out, since its person is told as they confirm.
 	const publishInput = z.strictObject({
 		artifact: z.optional(idSchema),
 		revision: z.number().check(z.int(), z.minimum(1)),
 		changelog: z.string().check(z.minLength(1), z.maxLength(CHANGELOG_MAX)),
+		levelsChanged: z.optional(z.boolean()),
 	});
 
 	type PublishPlan =
@@ -621,7 +745,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 		name: 'app-publish',
 		title: 'Publish an app version to yourself',
 		description:
-			'Publish a checked revision as a new immutable version with a changelog, installed for you alone',
+			'Publish a checked revision as a new immutable version with a changelog, installed for you alone. Set levelsChanged when you were told that it runs in other places than the version in use',
 		category: 'builder',
 		mutation: true,
 		undoable: false,
@@ -633,6 +757,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				artifact: ID_JSON,
 				revision: REVISION_JSON,
 				changelog: { type: 'string', minLength: 1, maxLength: CHANGELOG_MAX },
+				levelsChanged: { type: 'boolean' },
 			},
 			['revision', 'changelog']
 		),
@@ -640,6 +765,8 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			deps.serial(async () => {
 				const plan = await validatePublish(input, context);
 				if ('refusal' in plan) return plan.refusal;
+				const moved = await levelsMoved(plan, input.levelsChanged === true, context);
+				if (moved) return moved;
 				const { row, person, changelog, versions, dropped } = plan;
 				const bundles = { ...(row.bundles as { view?: string; handlers?: string }) };
 				const number = (versions.at(-1)?.version ?? 0) + 1;
@@ -674,6 +801,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 					person,
 					version: number,
 					at,
+					...(context.traceId !== undefined ? { installedBy: context.traceId } : {}),
 				};
 				const { summary } = await runBatch(store, [
 					{ op: 'remove', table: ARTIFACT_TABLE, id: row.id },
@@ -703,7 +831,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				if (summary.failed > 0)
 					throw new Error(`The store could not publish version ${number} of '${row.id}'`);
 				// Installed for its owner by this command (section 10), in place of the version they ran before.
-				const spec = specOf(version, row.instance, person);
+				const spec = specOf(version, row.instance, person, install);
 				const installed = deps.apps().installArtifact?.(spec);
 				if (!installed?.success)
 					return fail(
@@ -973,6 +1101,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			appUsageGet,
 		] as unknown as ZodCommandDefinition[],
 		installedFor,
+		levelNoteOf,
 		/** Section 6's refusals before any question is asked of the person (the copilot's preflight). */
 		async preflight(
 			name: string,
@@ -998,15 +1127,17 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			name: string,
 			input: unknown,
 			context: CommandContext
-		): Promise<Pick<PreviewFactsV1, 'grants' | 'commands'> | undefined> {
+		): Promise<(Pick<PreviewFactsV1, 'grants' | 'commands'> & { note?: string }) | undefined> {
 			if (name !== 'app-publish') return undefined;
 			const parsed = publishInput.safeParse(input);
 			if (!parsed.success) return undefined;
 			const plan = await validatePublish(parsed.data, context);
-			const manifest =
-				'row' in plan ? (plan.row.check?.manifest as ManifestV5 | undefined) : undefined;
+			if (!('row' in plan)) return undefined;
+			const manifest = plan.row.check?.manifest as ManifestV5 | undefined;
+			const note = await levelNoteOf(plan.row.id, kit.personOf(context), manifest, true);
 			return (
 				manifest && {
+					...(note !== undefined ? { note } : {}),
 					grants: (manifest.grants ?? []).map((grant) => ({
 						name: grant.name,
 						reason: grant.reason,

@@ -63,7 +63,23 @@ export interface TeamVersionFilesResultV1 {
 	files: Record<string, string>;
 	bundles: { view?: string; handlers?: string };
 	remote: string;
+	/** A pending offer's: the version it is compared with ({@link teamBaselineOf}), whose levels `report` warns of. */
+	baseline?: number;
 }
+
+/**
+ * The version an offer of `artifact` is compared with, for the warning of its levels (D266) and for the owner's view of
+ * its files alike: the app's last approved one by its approval's time, whatever its number, never revoked.
+ */
+export const teamBaselineOf = (
+	versions: readonly TeamVersionV1[],
+	artifact: string
+): TeamVersionV1 | undefined => {
+	const at = (row: TeamVersionV1) => row.approval.at ?? '';
+	return versions
+		.filter((row) => row.artifact === artifact && row.approval.state === 'approved' && !row.revoked)
+		.sort((a, b) => (at(a) === at(b) ? b.version - a.version : at(a) < at(b) ? 1 : -1))[0];
+};
 
 /** The roster the provider holds now: each member's role by person, agents never among them. */
 export type TeamRosterV1 = ReadonlyMap<string, MemberRoleV1>;
@@ -609,12 +625,17 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 	// ─── approve, decline, withdraw ─────────────────────────────────────────────
 
 	const answerInput = z.strictObject({ artifact: idSchema, version: versionSchema });
+	const approveInput = z.strictObject({
+		artifact: idSchema,
+		version: versionSchema,
+		baseline: z.optional(versionSchema),
+	});
 	const declineInput = z.strictObject({
 		artifact: idSchema,
 		version: versionSchema,
 		reason: z.string().check(z.minLength(1), z.maxLength(TEAM_LIMITS.reasonChars)),
 	});
-	const answerJson = (reason: boolean): JsonSchema =>
+	const answerJson = (reason: boolean, baseline = false): JsonSchema =>
 		({
 			type: 'object',
 			properties: {
@@ -623,10 +644,27 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 				...(reason
 					? { reason: { type: 'string', minLength: 1, maxLength: TEAM_LIMITS.reasonChars } }
 					: {}),
+				...(baseline ? { baseline: VERSION_JSON } : {}),
 			},
 			required: ['artifact', 'version', ...(reason ? ['reason'] : [])],
 			additionalProperties: false,
 		}) as JsonSchema;
+
+	const filesOf = (artifact: string, version: number) =>
+		store.get<TeamVersionFilesV1>(TEAM_FILES_TABLE, teamVersionKey(workspace, artifact, version));
+	/** What approving `record` changes of where its app runs, beside version `before` of it (D266): undefined for nothing. */
+	const levelNoteOf = async (
+		record: TeamVersionV1,
+		before: number | undefined
+	): Promise<string | undefined> => {
+		if (before === undefined) return undefined;
+		const [old, held] = await Promise.all([
+			filesOf(record.artifact, before),
+			filesOf(record.artifact, record.version),
+		]);
+		if (!old || !held) return undefined;
+		return (await import('./versions.js')).levelNote(old.manifest, held.manifest);
+	};
 
 	/**
 	 * One transition (10.2, 10.4): the caller, then the record they may see (`APP_VERSION_NOT_FOUND`), then `decide`'s
@@ -640,7 +678,7 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 			record: TeamVersionV1,
 			who: { person: string; owners: number },
 			at: string
-		) => TeamVersionV1 | CommandResult<never>
+		) => TeamVersionV1 | CommandResult<never> | Promise<TeamVersionV1 | CommandResult<never>>
 	): Promise<CommandResult<{ version: TeamVersionV1 }>> => {
 		const invalid = input.reason !== undefined ? badReason(input.reason) : undefined;
 		if (invalid) return Promise.resolve(invalid);
@@ -652,14 +690,14 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 			const record = await recordOf(input.artifact, input.version);
 			if (!record || record.workspace !== workspace || !sees(record, who.person, who.owner))
 				return notFound(input.artifact, input.version);
-			const next = decide(record, who, new Date(kit.callNow(context)).toISOString());
+			const next = await decide(record, who, new Date(kit.callNow(context)).toISOString());
 			if ('success' in next) return next;
 			await write(next);
 			return kit.success({ version: shown(next) });
 		});
 	};
 
-	const appPublishApprove = kit.define<typeof answerInput, { version: TeamVersionV1 }>({
+	const appPublishApprove = kit.define<typeof approveInput, { version: TeamVersionV1 }>({
 		name: 'app-publish-approve',
 		title: 'Approve a team version',
 		description:
@@ -669,10 +707,10 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 		undoable: false,
 		executionTime: 'fast',
 		expose: EXPOSE,
-		input: answerInput,
-		jsonSchema: answerJson(false),
+		input: approveInput,
+		jsonSchema: answerJson(false, true),
 		handler: (input, context) =>
-			transition(input, context, true, (record, who, at) => {
+			transition(input, context, true, async (record, who, at) => {
 				if (record.approval.state !== 'pending' || record.revoked) return notPending(record);
 				// D208: another owner approves where one exists; the only owner may approve their own, recorded as such.
 				const self = record.publishedBy === who.person;
@@ -682,6 +720,18 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 						`You offered version ${record.version} of '${record.instance}', and the workspace has another owner`,
 						'Ask another owner to approve it'
 					);
+				// The review showed its files and its levels beside `baseline`, or beside none (D266). Another owner may have
+				// approved or revoked a version since they opened it, so they would approve a change they never saw.
+				const now = teamBaselineOf(await records(), record.artifact)?.version;
+				if (now !== input.baseline) {
+					const note = await levelNoteOf(record, now);
+					return fail(
+						'APP_LEVELS_CHANGED',
+						`Version ${record.version} of '${record.instance}' is not approved yet: ${now === undefined ? 'no other version is approved any more, so there is none to compare it with' : `the version to compare it with is now ${now}`}${note ? `. ${note.replace(/\.$/, '')}` : ''}`,
+						`Read its files again with app-version-files, then approve it ${now === undefined ? 'without a baseline' : `with baseline ${now}`}`,
+						{ ...(now === undefined ? {} : { baseline: now }) }
+					);
+				}
 				return {
 					...record,
 					approval: {
@@ -864,15 +914,22 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 				)
 			)
 				return notFound(input.artifact, input.version);
-			const held = await store.get<TeamVersionFilesV1>(
-				TEAM_FILES_TABLE,
-				teamVersionKey(workspace, input.artifact, input.version)
-			);
+			const held = await filesOf(input.artifact, input.version);
 			if (!held) return notFound(input.artifact, input.version);
+			const report = structuredClone(held.report);
+			// What an approval would change now (D266), read here and never kept: another approval, or a revocation, changes
+			// what a waiting offer follows.
+			const baseline =
+				record.approval.state === 'pending' && !record.revoked
+					? teamBaselineOf(await records(), input.artifact)
+					: undefined;
+			const note = await levelNoteOf(record, baseline?.version);
+			if (note) report.warnings.push((await import('./check.js')).levelWarning(note, held.files));
 			return kit.success({
+				...(baseline ? { baseline: baseline.version } : {}),
 				version: shown(record),
 				manifest: structuredClone(held.manifest),
-				report: structuredClone(held.report),
+				report,
 				files: { ...held.files },
 				bundles: { ...held.bundles },
 				remote: held.remote,

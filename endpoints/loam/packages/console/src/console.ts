@@ -374,6 +374,17 @@ const template = html<LoamConsole>`
 				<p class="command-flag" ?hidden="${(x) => !x.selected || rowFlag(x.selected) === ''}">
 					${(x) => (x.selected ? rowFlag(x.selected) : '')}
 				</p>
+				<p class="outdated" role="status">${(x) => (x.outdated ? OUTDATED : '')}</p>
+				${when(
+					(x) => x.outdated,
+					html<LoamConsole>`
+						<div class="actions">
+							<violet-button class="show-current" @click="${(x) => x.showCurrent()}"
+								>Show the current command</violet-button
+							>
+						</div>
+					`
+				)}
 				<form
 					class="group"
 					novalidate
@@ -541,6 +552,10 @@ function focusIfLost(element: HTMLElement | null): void {
 	if (activeElement === null || activeElement === body) element?.focus();
 }
 
+/** Said over a form that holds what a person typed for a command whose schema is another now, or that is gone. */
+const OUTDATED =
+	'This command was changed or removed since you typed here. Copy anything you need first.';
+
 export class LoamConsole extends FASTElement {
 	/** Assigned by `loam-mount` before it connects (the surface contract). */
 	declare context: ConsoleContext | undefined;
@@ -557,6 +572,7 @@ export class LoamConsole extends FASTElement {
 	declare filter: string;
 	declare filterStatus: string;
 	declare selected: ConsoleCommand | null;
+	declare outdated: boolean;
 	declare noInput: boolean;
 	declare jsonMode: boolean;
 	declare jsonText: string;
@@ -579,6 +595,8 @@ export class LoamConsole extends FASTElement {
 	#loads = 0;
 	#historySeq = 0;
 	#validationFailed = false;
+	/** Whether a person typed in the form that shows, or loaded an earlier input into it. */
+	#typed = false;
 	#activeWatch = { handleChange: () => this.#syncActive() };
 
 	constructor() {
@@ -595,6 +613,7 @@ export class LoamConsole extends FASTElement {
 		this.filter = '';
 		this.filterStatus = '';
 		this.selected = null;
+		this.outdated = false;
 		this.noInput = false;
 		this.jsonMode = false;
 		this.jsonText = '{}';
@@ -653,6 +672,12 @@ export class LoamConsole extends FASTElement {
 			instance,
 		});
 		if (load !== this.#loads) return;
+		// The commands as last read stay, and the form with them, while it holds something typed.
+		if (!list.success && this.#typed) {
+			this.loading = false;
+			this.loadFailure = asFailure(list.error);
+			return;
+		}
 		let mounted: InstanceReading | null = null;
 		if (appDetail.kind === 'mounted') {
 			const instances = await client.call<{ instances: InstanceReading[] }>('app-instance-list');
@@ -667,8 +692,8 @@ export class LoamConsole extends FASTElement {
 		this.instanceError = asFailure(mounted?.error ?? (mounted ? appDetail.error : undefined));
 		this.commands = readCommands(list.data?.commands);
 		this.#applyFilter();
-		const kept = this.commands.find(({ name }) => name === this.selected?.name);
-		this.#select(kept ?? this.commands[0] ?? null);
+		this.outdated = this.#typed && !this.#keepsForm(this.#current());
+		if (!this.outdated) this.#select(this.#current());
 		void this.#loadAux(load);
 	}
 
@@ -756,19 +781,41 @@ export class LoamConsole extends FASTElement {
 		this.#select(this.commands.find((command) => command.name === name) ?? null);
 	}
 
+	/** The selected command as last read, or the first when it is gone. */
+	#current(): ConsoleCommand | null {
+		const { commands, selected } = this;
+		return commands.find(({ name }) => name === selected?.name) ?? commands[0] ?? null;
+	}
+
+	/** Whether the form that shows is `command`'s: a refresh of the same schema keeps what the person typed. */
+	#keepsForm(command: ConsoleCommand | null): boolean {
+		const { selected } = this;
+		return (
+			selected !== null &&
+			command?.name === selected.name &&
+			JSON.stringify(command.inputSchema) === JSON.stringify(selected.inputSchema)
+		);
+	}
+
+	/** The person has what they typed for a command as it was: the command as it is now, in its place. */
+	showCurrent(): void {
+		this.#clearResult();
+		this.#select(this.#current(), true);
+		void Updates.next().then(() => {
+			const first = this.#views[0] ?? this.#find<VioletButton>('.run');
+			if (this.selected) first?.focus();
+			else this.#find<VioletTextField>('.filter')?.focus();
+		});
+	}
+
 	#select(command: ConsoleCommand | null, forceRebuild = false): void {
 		const previous = this.selected;
+		const keep = !forceRebuild && this.#keepsForm(command);
 		this.selected = command;
-		// A refresh of the same schema keeps what the person typed.
-		if (
-			!forceRebuild &&
-			previous &&
-			command?.name === previous.name &&
-			JSON.stringify(command.inputSchema) === JSON.stringify(previous.inputSchema)
-		) {
-			return;
-		}
+		if (keep) return;
+		this.outdated = false;
 		if (command?.name !== previous?.name) this.#clearResult();
+		this.#typed = false;
 		this.jsonMode = false;
 		this.jsonText = '{}';
 		this.jsonError = '';
@@ -856,8 +903,14 @@ export class LoamConsole extends FASTElement {
 		return true;
 	}
 
+	/** Whether this holds something typed, which its page never throws away without its person. */
+	get typed(): boolean {
+		return this.#typed;
+	}
+
 	/** A "did not run" goes once nothing is in error, and an error goes with its own field's change. */
 	handleEdit(): boolean {
+		this.#typed = true;
 		if (
 			this.#validationFailed &&
 			this.jsonError === '' &&
@@ -882,6 +935,11 @@ export class LoamConsole extends FASTElement {
 		const context = this.context;
 		const command = this.selected;
 		if (!context || !command || this.running) return;
+		if (this.outdated) {
+			this.#refused(`${command.name} did not run: it was changed or removed since you typed here.`);
+			this.#find<VioletButton>('.show-current')?.focus();
+			return;
+		}
 		let inputToSend: Record<string, unknown>;
 		if (this.jsonMode) {
 			const reading = readJsonInput(this.jsonText);
@@ -989,6 +1047,7 @@ export class LoamConsole extends FASTElement {
 		} else {
 			this.#populateForm(entry.input);
 		}
+		this.#typed = true;
 		this.actionStatus = `Loaded ${entry.command} input into form.`;
 		void Updates.next().then(() => {
 			if (this.jsonMode) this.#find<VioletTextArea>('.json-input')?.focus();
@@ -1115,6 +1174,7 @@ for (const name of [
 	'filter',
 	'filterStatus',
 	'selected',
+	'outdated',
 	'noInput',
 	'jsonMode',
 	'jsonText',

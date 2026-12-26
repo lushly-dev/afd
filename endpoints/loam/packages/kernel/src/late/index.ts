@@ -58,7 +58,7 @@ import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import { canonicalJson } from '../trust-records.js';
 import type { AppsLoad } from '../types.js';
 import { type AppliedProjection, applyDeployment } from './apply-deployment.js';
-import { DOCUMENT_KIT } from './command-kit.js';
+import { DOCUMENT_KIT, inputFault } from './command-kit.js';
 import { busLocal, createBus } from './events.js';
 import { wirePagehideSaves } from './pagehide-saves.js';
 import { createLateScope, documentChainOf } from './scope-change.js';
@@ -790,6 +790,7 @@ export async function createLateParts(
 	const released = createMountedApprovals({
 		apps: deps.apps,
 		replaying: () => deps.internals?.replaying === true,
+		reviewAgain: (name, input, call) => builder.installAsk(name, input, call),
 	});
 	const confirmations: Confirmations = released.wrap(
 		createConfirmations({
@@ -839,11 +840,9 @@ export async function createLateParts(
 				return definition ? { definition, json } : undefined;
 			},
 			journaled: (command, context) => deps.journaled?.(command, context) ?? true,
-			inputFault(command, input) {
-				const parsed = z.safeParse(command.inputSchema as z.ZodMiniType, input);
-				return parsed.success ? undefined : (parsed.error.issues[0]?.message ?? 'it is invalid');
-			},
+			inputFault,
 			allows: (actor, scope) => deps.scope.allows(actor, scope),
+			mayHear: builder.mayHear,
 			// The re-check past access (7.2): the command's app still enabled for the project and loaded, and a calling app
 			// still the command's own (an app calls no other app's command in phase 4).
 			served(command, caller, scope, input) {
@@ -1013,6 +1012,7 @@ export async function createLateParts(
 					owner.kind !== 'agent' &&
 					(deps.overlayAnchors?.resolve?.({ kind: owner.kind, id: owner.id }, anchor) ?? false),
 				allows: (actor, scope) => deps.scope.allows(actor, scope),
+				mayHear: builder.mayHear,
 			}),
 			...scoped,
 			createProjectSummaryCommand(deps),

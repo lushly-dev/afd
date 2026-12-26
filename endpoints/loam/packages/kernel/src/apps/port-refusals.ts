@@ -24,6 +24,21 @@ const REFUSE_JSON: JsonSchema = {
 	additionalProperties: false,
 };
 
+/** `app-scope-refuse`'s: `level`, when an app made in the builder asked to leave its project (D266). */
+const scopeInput = z.strictObject({
+	command: z.string().check(z.maxLength(256)),
+	level: z.optional(z.enum(['workspace'])),
+});
+
+/** Why an app made in the builder, running in a project, may not call at the workspace; a preview's refusal too. */
+export const leavesProject = (command: string) =>
+	[
+		'SCOPE_NOT_GRANTED',
+		`This app runs in a project, so it cannot call '${command}' outside it`,
+		'Call it with no level; what the app keeps outside projects is there when it is opened outside one',
+		{ details: { command } },
+	] as const;
+
 /** What the port refuses by a limit (section 11): the view broker's message, an input, and the call rate. */
 const PORT_LIMITS = ['messageBytes', 'inputBytes', 'callsPerSecond'] as const;
 
@@ -117,15 +132,22 @@ export function createPortRefusals(limits?: KernelLimits): AnyZodCommandDefiniti
 				);
 			},
 		}),
-		defineCommandWithSchema<typeof refuseInput, never>({
+		defineCommandWithSchema<typeof scopeInput, never>({
 			name: 'app-scope-refuse',
 			description: 'Refuses a scope an app named, so the refusal reaches the journal',
 			category: 'app',
 			mutation: false,
 			executionTime: 'instant',
-			input: refuseInput,
-			jsonSchema: REFUSE_JSON,
+			input: scopeInput,
+			jsonSchema: {
+				...REFUSE_JSON,
+				properties: {
+					...REFUSE_JSON.properties,
+					level: { type: 'string', enum: ['workspace'] },
+				},
+			},
 			async handler(input) {
+				if (input.level) return kernelFailure(...leavesProject(input.command));
 				return kernelFailure(
 					'SCOPE_NOT_GRANTED',
 					`An app may not choose the scope of '${input.command}'`,

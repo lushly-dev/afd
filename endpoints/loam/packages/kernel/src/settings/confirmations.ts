@@ -31,6 +31,7 @@ import {
 	type AskedFor,
 	type AskedPreviewV1,
 	actsElsewhere,
+	asksAgain,
 	bucketOf,
 	CONFIRMATION_TTL_MS,
 	confirmationHeaderOf,
@@ -53,6 +54,7 @@ import {
 	RAISED,
 	REPLACES,
 	RESHOW,
+	type ReshowV1,
 	refusalsOf,
 	reshowRows,
 	SLOT_KEPT,
@@ -61,6 +63,7 @@ import {
 	summaryOf,
 	TABLE,
 	taskToRun,
+	unaskedPreview,
 	withdrawPending,
 } from './confirmation-parts.js';
 import { createConfirmationRows } from './confirmation-rows.js';
@@ -257,7 +260,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		if (state === 'pending') return pending(live);
 		if (state === 'declined') return refuseAgain(live);
 		// Marked as a stored outcome answered again (phase 5's 5.1): never read as the kernel's own answer.
-		if (state === 'confirmed' && live.confirmation.result !== undefined)
+		if (state === 'confirmed' && live.confirmation.result !== undefined && !asksAgain(live))
 			return markStored(structuredClone(live.confirmation.result) as CommandResult, live.id);
 		return undefined;
 	}
@@ -415,7 +418,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			const early = stale(call.actor, name, caller, scope, input, asker, call, wasClaimed);
 			if (early) return unrun(early);
 			let ran = false;
-			let changed: AskedFor['preview'];
+			let changed: ReshowV1 | undefined;
 			const run = async (): Promise<CommandResult> => {
 				const late = stale(call.actor, name, caller, scope, input, asker, call, wasClaimed);
 				if (late) return late;
@@ -427,8 +430,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 						? await deps.release(name, input, call, asked.preview, next, async () => {})
 						: await next();
 					if (!(RESHOW in released)) return released;
-					changed = released[RESHOW];
-					return reshown(changed);
+					changed = released;
+					return reshown(changed[RESHOW]);
 				} finally {
 					runningSlots.delete(id);
 				}
@@ -438,7 +441,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			// palette fill replaced is closed by now, so the new question replaces nothing (the trust review's B9).
 			if (changed) {
 				delete (call as Record<symbol, unknown>)[REPLACES];
-				return ask(name, input, call, next, { ...asked, preview: changed });
+				const again = { ...asked, ...changed.asked, preview: changed[RESHOW] };
+				return ask(name, input, call, next, again);
 			}
 			return ran ? result : unrun(result);
 		}
@@ -630,6 +634,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				(deps.replaying() && deps.heldBy?.(name) !== undefined
 					? previewReplay.takePreview(id, person, name)
 					: undefined);
+			const { note, ...facts } = (await deps.factsFor?.(name, input, call)) ?? {};
 			const record: StoredConfirmation = {
 				id,
 				workspace: deps.workspace(),
@@ -645,9 +650,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					...enforcedFields(asked.enforced),
 					...(preview ? { preview } : {}),
 					// Phase 7's section 6: an `app-preview`'s grants and commands, which the person reads before confirming.
-					...(await deps.factsFor?.(name, input, call)),
+					...facts,
 					header: headerOf(opener, asked, scope, call),
-					prompt: asked.prompt,
+					prompt: note === undefined ? asked.prompt : `${asked.prompt} ${note}`,
 					title: asked.title,
 					...(asked.danger ? { danger: true } : {}),
 					expiresAt: now + CONFIRMATION_TTL_MS,
@@ -1002,7 +1007,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				(enforced?.ask ? deps.genericAsked?.(askName, enforced) : undefined) ??
 				(await deps.appAsk?.(askName, call, askInput));
 			const asked = declared && enforced ? { ...declared, enforced } : declared;
-			if (asked) {
+			const refused = (asked || enforced?.ask) && unaskedPreview(fail, name, call);
+			if (refused) result = refused;
+			else if (asked) {
 				result = await ask(askName, askInput, context, next, asked);
 			} else if (enforced?.ask) {
 				result = fail(

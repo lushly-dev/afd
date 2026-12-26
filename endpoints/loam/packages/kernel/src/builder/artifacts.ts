@@ -26,6 +26,7 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { type KernelLimits, LIMIT_DEFAULTS, measureJson, utf8Bytes } from '../limits.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { AppSummary } from '../types.js';
 import { createExportCommands } from './export.js';
@@ -58,6 +59,7 @@ import {
 	deriveInstanceId,
 	generateArtifactId,
 	NARROW_GRANTS,
+	STARTER_SCOPE_LEVELS,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
 	starterFiles,
@@ -193,6 +195,12 @@ export interface BuilderParts {
 	previewDefinitionOf(name: string): AnyZodCommandDefinition | undefined;
 	/** A change of person ends every preview (7.2). */
 	endPreviews(): void;
+	/**
+	 * Whether the caller of this call may be told of what was opened or raised at `scope`. An app shipped with Loam or
+	 * connected to it hears of every scope, as it did. One made in the builder, a preview of one too, hears of its own
+	 * call's scope alone (D266). A caller that is none of these, as a preview that ended meanwhile, hears of nothing.
+	 */
+	mayHear(context: CommandContext, scope: ScopeV1 | undefined): boolean;
 	/** The stage's view of a preview, or why not. */
 	previewView: PreviewCommands['previewView'];
 	/** The person left the builder's stage: its preview of `artifact` ends (7.2). */
@@ -585,11 +593,19 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 					id = generateArtifactId(nextRandom);
 				}
 				const now = new Date(kit.callNow(context)).toISOString();
+				// A call recorded before D266 answered no levels: its replay makes the draft it made.
+				const recorded = deps.replaying?.()
+					? deps.internals?.recordedResult?.(context.traceId)
+					: undefined;
+				const workspaceOnly =
+					recorded?.success === true &&
+					(recorded.data as { scopeLevels?: unknown } | undefined)?.scopeLevels === undefined;
 				const files = starterFiles({
 					instance,
 					title,
 					description: input.description,
 					headless: input.headless === true,
+					workspaceOnly,
 				});
 				const stored: StoredAppArtifactV1 = {
 					id,
@@ -608,7 +624,10 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				};
 				await store.create(ARTIFACT_TABLE, stored as never);
 				return kit.success(
-					{ artifact: shownArtifact(stored) },
+					{
+						artifact: shownArtifact(stored),
+						...(workspaceOnly ? {} : { scopeLevels: [...STARTER_SCOPE_LEVELS] }),
+					},
 					{
 						undoCommand: 'app-artifact-delete',
 						undoArgs: { artifact: id, onlyUnversioned: true },
@@ -1141,6 +1160,11 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				const { report, bundles, remote, prompts } = rules.checkArtifact(row.files, port, {
 					kit: kitSource(),
 				});
+				// Its maker reads what a change of levels means before the version is published (D266).
+				const levels = report.ok
+					? await published.levelNoteOf(row.id, person, report.manifest, true)
+					: undefined;
+				if (levels !== undefined) report.warnings.push(rules.levelWarning(levels, row.files));
 				// A passing check grades the draft's prompts (13.3), or reuses the grade its digest still names.
 				let kept = row.affordance;
 				if (prompts) {
@@ -1370,6 +1394,13 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		previewDefinitions: previews.definitions,
 		previewDefinitionOf: previews.definitionOf,
 		endPreviews: previews.endPreviews,
+		mayHear(context, scope) {
+			const { caller, scope: here } = context as { caller?: string; scope?: ScopeV1 };
+			if (caller === undefined || deps.apps().deployed?.(caller)) return true;
+			if (published.installedArtifactOf(caller) === undefined && !previews.holds(caller))
+				return false;
+			return scope?.workspace === here?.workspace && scope?.project === here?.project;
+		},
 		startRefusal: async ({ profile, artifact }, context) => {
 			if (artifact === undefined || profile === undefined)
 				return fail(

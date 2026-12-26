@@ -725,6 +725,100 @@ describe('P2-E13: E11: the console by keyboard', () => {
 		await closeClean(opened);
 	});
 
+	it('keeps what a person typed when its commands cannot be read again, or are other ones now, and says so', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		await openApp(page, 'probe');
+		const console = page.locator('loam-console');
+		/** Read the commands again, answered as `how` says: a failure, `probe-form` with another field, or without it. */
+		const reload = (how: 'fails' | 'changes' | 'goes' | 'is as it was') =>
+			console.evaluate(async (element, how) => {
+				type Client = { call(name: string, ...rest: unknown[]): Promise<unknown> };
+				type Row = { name: string; inputSchema?: { properties?: object } };
+				const surface = element as unknown as {
+					context: { instance: string; client: Client };
+					real?: Client;
+					reload(): Promise<void>;
+				};
+				surface.real ??= surface.context.client;
+				const { real } = surface;
+				const call = async (name: string, ...rest: unknown[]) => {
+					if (name !== 'app-command-list' || how === 'is as it was')
+						return real.call(name, ...rest);
+					if (how === 'fails')
+						return { success: false, error: { code: 'PROBE_LOST', message: 'No list' } };
+					const read = structuredClone(await real.call(name, ...rest)) as {
+						data: { commands: Row[] };
+					};
+					const { commands } = read.data;
+					if (how === 'goes')
+						read.data.commands = commands.filter((each) => each.name !== 'probe-form');
+					for (const each of commands)
+						if (each.name === 'probe-form')
+							each.inputSchema = {
+								...each.inputSchema,
+								properties: { nickname: { type: 'string', title: 'Nickname' } },
+							};
+					return read;
+				};
+				surface.context = { ...surface.context, client: { ...real, call } };
+				await surface.reload();
+			}, how);
+		await choose(page, 'probe-form');
+		const field = console.getByLabel('Name', { exact: false }).first();
+		const line = console.locator('.outdated');
+		const current = console.getByRole('button', { name: 'Show the current command' });
+		await field.fill('Ada');
+
+		await reload('fails');
+		await expect.poll(() => console.locator('[role="alert"]').count()).toBe(1);
+		expect(await field.inputValue()).toBe('Ada');
+		// Nothing is known to have changed, so nothing says so.
+		expect(await line.textContent()).toBe('');
+		await reload('is as it was');
+		await expect.poll(() => console.locator('[role="alert"]').count()).toBe(0);
+		expect(await field.inputValue()).toBe('Ada');
+		expect(await line.textContent()).toBe('');
+
+		for (const how of ['changes', 'goes'] as const) {
+			await reload(how);
+			await expect
+				.poll(() => line.textContent())
+				.toBe(
+					'This command was changed or removed since you typed here. Copy anything you need first.'
+				);
+			expect(await field.inputValue()).toBe('Ada');
+			// It is the form of a command that is no longer so: it runs nothing, and says why.
+			const before = await journalCount(page, 'probe-form');
+			await run(page);
+			await expect
+				.poll(() => resultStatus(page).textContent())
+				.toBe('probe-form did not run: it was changed or removed since you typed here.');
+			expect(await current.evaluate((each) => each.matches(':focus'))).toBe(true);
+			expect(await journalCount(page, 'probe-form')).toBe(before);
+			await surfacesIdle(page);
+			expect(await axe(page)).toEqual([]);
+			// As it was again, it is the form it was.
+			await reload('is as it was');
+			await expect.poll(() => line.textContent()).toBe('');
+			expect(await current.count()).toBe(0);
+			expect(await field.inputValue()).toBe('Ada');
+		}
+
+		await reload('changes');
+		await current.click();
+		const nickname = console.getByLabel('Nickname');
+		await expect.poll(() => nickname.count()).toBe(1);
+		await expect.poll(async () => (await focused(page)).label).toContain('Nickname');
+		expect(await line.textContent()).toBe('');
+		expect(await resultStatus(page).textContent()).toBe('');
+		await reload('goes');
+		// Nothing typed: the first command takes the place of one that is gone, as before.
+		await expect.poll(() => nickname.count()).toBe(0);
+		expect(await current.count()).toBe(0);
+		await closeClean(opened);
+	});
+
 	it('keeps the selection right through a filter of the same length, and Enter still works', async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;

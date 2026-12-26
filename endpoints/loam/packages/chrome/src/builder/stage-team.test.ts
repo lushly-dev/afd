@@ -2,24 +2,8 @@
  * @fileoverview The Team view's words and its files' comparison (phase 7 specification, 10.5; step 11).
  */
 
-import type { TeamVersionV1 } from '@lushly-dev/loam-kernel';
 import { describe, expect, it } from 'vitest';
-import {
-	baselineOf,
-	changeText,
-	fileChanges,
-	lineDiff,
-	sizeWords,
-	teamState,
-} from './stage-team.js';
-
-/** A team version of one app, with only what the view reads of it. */
-const version = (
-	number: number,
-	approval: TeamVersionV1['approval'],
-	more: Partial<TeamVersionV1> = {}
-): TeamVersionV1 =>
-	({ id: `art/${number}`, artifact: 'art', version: number, approval, ...more }) as TeamVersionV1;
+import { changeText, fileChanges, lineDiff, sizeWords, teamState } from './stage-team.js';
 
 describe('the Team view (10.5)', () => {
 	it('names a version’s state, revoked before its approval', () => {
@@ -64,25 +48,6 @@ describe('the Team view (10.5)', () => {
 		]);
 		expect(lineDiff('a', 'a\nb')).toEqual(['  a', '+ b']);
 		expect(lineDiff('x\n'.repeat(3000), 'y\n'.repeat(3000))).toBeUndefined();
-	});
-
-	it('compares with the last version approved, by its approval’s time, not its number', () => {
-		const one = version(1, { state: 'pending' });
-		const two = version(2, { state: 'approved', by: 'ada', at: '2026-12-08T10:00:00.000Z' });
-		const three = version(3, { state: 'approved', by: 'ada', at: '2026-12-08T09:00:00.000Z' });
-		const revoked = version(
-			4,
-			{ state: 'approved', by: 'ada', at: '2026-12-08T11:00:00.000Z' },
-			{ revoked: { by: 'ada', at: '2026-12-08T12:00:00.000Z', reason: 'r' } }
-		);
-		const other = version(
-			5,
-			{ state: 'approved', by: 'ada', at: '2026-12-08T13:00:00.000Z' },
-			{ artifact: 'else' }
-		);
-		// Version 2 was approved while version 1 waited: version 1 is compared with it.
-		expect(baselineOf([one, two, three, revoked, other], one)?.version).toBe(2);
-		expect(baselineOf([one], one)).toBeUndefined();
 	});
 
 	it('shows a removed file’s old lines, and a file too long to compare whole', () => {

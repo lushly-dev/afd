@@ -47,15 +47,24 @@ export function checkSummary(artifact: Pick<AppArtifactMetadataV1, 'check' | 're
 	}`;
 }
 
+/** Whether a finding is the warning that the app now runs in other places (D266). */
+export const ofLevels = (each: { code: string }): boolean => each.code === 'APP_LEVELS_CHANGED';
+
+/** What a refused publish says on the stage, which sends the field a caller is told to send (D266). */
+export const onStage = (text: string): string => text.replace(/ with levels.+/, '');
+
 /**
  * "Ask the builder to fix" (7.2): the message the person sends the builder session about the last check. It names the
  * findings by count and code, the shell's words alone: their messages and places quote the draft (3.7), which the agent
- * reads through the report, a tainted read, never as the person's own text.
+ * reads through the report, a tainted read, never as the person's own text. Empty when there is nothing to fix: a change of
+ * levels is what the person asked for (D266).
  */
 export function fixMessage(report: AppCheckReportV1): string {
-	const codes = [...new Set([...report.refusals, ...report.warnings].map((each) => each.code))];
+	const warnings = report.warnings.filter((each) => !ofLevels(each));
+	const codes = [...new Set([...report.refusals, ...warnings].map((each) => each.code))];
+	if (!codes[0]) return '';
 	return `Fix what the last check of this app found: ${count(report.refusals.length, 'refusal')} and ${count(
-		report.warnings.length,
+		warnings.length,
 		'warning'
 	)} (${codes.join(', ')}). Read the check report, change the draft, then check it again.`;
 }

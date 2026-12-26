@@ -232,11 +232,11 @@ export function createPreviewCommands(deps: PreviewCommandDeps) {
 		return owned;
 	};
 
-	const appPreview = kit.define<typeof previewInput, { instance: string }>({
+	const appPreview = kit.define<typeof previewInput, { instance: string; note: string }>({
 		name: 'app-preview',
 		title: 'Preview an app draft',
 		description:
-			'Open a checked revision of a draft on the console as a worker app, in this session only; a write ends it',
+			'Open a checked revision of a draft on the console as a worker app, in this session only and outside projects; a write ends it. Once published, the app can be tried in a project',
 		category: 'builder',
 		mutation: false,
 		executionTime: 'fast',
@@ -402,6 +402,8 @@ export function createPreviewCommands(deps: PreviewCommandDeps) {
 		endPreviews(): void {
 			loaded?.endAll();
 		},
+		/** Whether an open preview runs as `instance`. */
+		holds: (instance: string): boolean => loaded?.holds(instance) === true,
 		/** A preview's own command's result is the draft's code's output: content from `artifact:<id>` (3.7). */
 		taintOf(name: string): string[] {
 			const artifact = loaded?.artifactOf(name);

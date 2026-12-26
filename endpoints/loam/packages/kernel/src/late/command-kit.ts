@@ -6,7 +6,11 @@
  * gzip on step 9's first build). So every shared function reaches it here.
  */
 
-import { defineCommandWithSchema, success } from '@lushly-dev/afd-server/define';
+import {
+	type AnyZodCommandDefinition,
+	defineCommandWithSchema,
+	success,
+} from '@lushly-dev/afd-server/define';
 import {
 	array,
 	boolean,
@@ -20,11 +24,13 @@ import {
 	number,
 	optional,
 	record,
+	safeParse,
 	strictObject,
 	string,
 	union,
 	unknown,
 	xor,
+	type ZodMiniType,
 } from 'zod/mini';
 import {
 	callNow,
@@ -43,6 +49,15 @@ import { projectNotFound } from '../scope/middleware.js';
 import { CALL_MARK } from '../scope/runtime.js';
 import { notLoaded } from '../scope/scope-commands.js';
 import { scopeKeyOf, storeRecordId } from '../scope/store-id.js';
+
+/** What a command's schema finds wrong with an input, for a confirmation to say, or undefined where it fits. */
+export const inputFault = (
+	command: AnyZodCommandDefinition,
+	input: unknown
+): string | undefined => {
+	const parsed = safeParse(command.inputSchema as ZodMiniType, input);
+	return parsed.success ? undefined : (parsed.error.issues[0]?.message ?? 'it is invalid');
+};
 
 export const DOCUMENT_KIT: DocumentKit = Object.freeze({
 	define: defineCommandWithSchema,

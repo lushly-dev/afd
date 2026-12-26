@@ -17,6 +17,7 @@ import type {
 	AppSummary,
 	KernelEvent,
 	LoamKernel,
+	WorkerViewBroker,
 } from '@lushly-dev/loam-kernel';
 import type { AppContextV1, OverlayAnchorV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { SurfaceHostV1 } from '../editor/editor-frame.js';
@@ -73,6 +74,10 @@ type ScopeOf = { workspace: string; project?: string };
 interface HeldApp {
 	instance: string;
 	port: AppPort;
+	/** The kernel's port, once it is no longer `port`; null when it has none for this page (phase 7 specification, 5.5). */
+	now?: AppPort | null;
+	/** Its version was revoked and is being left, for the one installed. */
+	left?: boolean;
 	registry?: CustomElementRegistry;
 	context?: AppContextV1;
 	activation?: Promise<string | undefined>;
@@ -571,6 +576,7 @@ export class AppSurfaces implements ShellApps {
 		if (!event.success) return;
 		const showing = this.#showing;
 		if (showing === null) return;
+		if (this.#portMoved(showing)) return;
 		if (command === 'app-selection-set') this.#enqueue(() => this.#readSelection(showing));
 		// The showing app's own sections changed: each of its surfaces hears it (phase 4 specification, 3.8).
 		const changed = (event as KernelEvent).settings;
@@ -607,13 +613,13 @@ export class AppSurfaces implements ShellApps {
 	 * Follow the active app; `recreate`, its scope changed under it, so its surfaces are made again. `read`,
 	 * what changed was no command, as an `activate` that threw, so the list is read again.
 	 */
-	async #sync(recreate = false, read = false): Promise<void> {
+	async #sync(recreate: boolean | (() => boolean) = false, read = false): Promise<void> {
 		const list = await (read ? this.#shell.rail.refresh() : this.#shell.rail.fresh());
 		if (this.#stopped()) return;
 		if (!list) {
 			// The scope moved and the list could not be read: what was made in the scope left goes all the
 			// same, and the next read enters the app again.
-			if (recreate || this.#rescoped) {
+			if (recreate === true || this.#rescoped) {
 				this.#leave();
 				this.#showing = null;
 			}
@@ -632,7 +638,8 @@ export class AppSurfaces implements ShellApps {
 		// Whatever event queued this read, a change of scope since the last render makes the kept app again:
 		// an `app-open` or `app-instance-refresh` refused after the middleware moved the scope, or an
 		// `app-open` of the app already showing (7.6).
-		const recreating = (recreate || this.#rescoped) && active !== null;
+		const again = typeof recreate === 'function' ? recreate() : recreate;
+		const recreating = (again || this.#rescoped) && active !== null;
 		if (!changed && !newlyFailed && !recreating) {
 			if (this.#rescoped) this.#leave();
 			return;
@@ -859,12 +866,83 @@ export class AppSurfaces implements ShellApps {
 	}
 
 	#hold(instance: string): HeldApp {
+		const port = this.#kernel.appPort(instance);
 		let held = this.#held.get(instance);
-		if (!held) {
-			held = { instance, port: this.#kernel.appPort(instance) };
+		// An app built here has a new port with each version installed: what was made with the last one's goes with it.
+		if (held?.port !== port) {
+			held = { instance, port };
 			this.#held.set(instance, held);
 		}
 		return held;
+	}
+
+	/**
+	 * Whether the kernel's port of the showing app changed since this was last asked: another version was installed, or it
+	 * was removed or revoked, here or in another window. If so, main follows it.
+	 */
+	#portMoved(instance: string): boolean {
+		const held = this.#held.get(instance);
+		if (!held || this.#showing !== instance) return false;
+		let now: AppPort | null = null;
+		try {
+			now = this.#kernel.appPort(instance);
+		} catch {}
+		if (now === (held.now === undefined ? held.port : held.now)) {
+			// A replaced version that still shows goes once it is revoked, whichever is installed (10.6).
+			if (held.now !== undefined) this.#enqueue(() => this.#leaveRevoked(held));
+			return false;
+		}
+		held.now = now;
+		this.#enqueue(() => this.#followPort(held));
+		return true;
+	}
+
+	async #leaveRevoked(held: HeldApp): Promise<void> {
+		const showing = () => !this.#stopped() && !held.left && this.#held.get(held.instance) === held;
+		if (!showing()) return;
+		const ended = await held.port.stopped?.();
+		if (ended?.error?.code !== 'APP_VERSION_REVOKED' || !showing()) return;
+		// Once: every command that opens the next one asks this again, and would start it over.
+		held.left = true;
+		await this.#sync(true);
+	}
+
+	/**
+	 * What a replaced version shows stays, view or console, since its person may have typed in it (phase 7 specification,
+	 * 5.5), under a bar that opens the version now installed. A console holding nothing typed is made again at once, as
+	 * that version. An app that is no longer open leaves main, as any does; one still opening is opened again, with the
+	 * version now installed.
+	 */
+	async #followPort(held: HeldApp): Promise<void> {
+		const { instance } = held;
+		const main = this.#part<HTMLElement>('main');
+		const token = this.#token;
+		// Read first: a version another window ended leaves the list.
+		const title = this.#summaries.find((app) => app.instance === instance)?.title ?? instance;
+		const here = held.now !== null;
+		// Asked as main is about to be left, so nothing typed while the list was read is lost.
+		await this.#sync(
+			() => main.getAttribute('aria-busy') === 'true' || (here && this.#console()?.typed === false)
+		);
+		if (this.#stopped() || token !== this.#token || this.#held.get(instance) !== held) return;
+		// Its button is for the version before this one, which may have had a view.
+		for (const old of this.#mainElements.filter((each) => each.dataset.replaced === ''))
+			old.remove();
+		this.#mainElements = this.#mainElements.filter((each) => each.isConnected);
+		const bar = this.#create<LoamPartHeader>('loam-part-header');
+		bar.dataset.replaced = '';
+		bar.heading = here
+			? `Another version of ${title} was installed, so this one can no longer save. Copy anything you typed before you open it.`
+			: `${title} was changed in another window, so it can no longer save here. Copy anything you typed before you reload.`;
+		bar.actions = [{ command: '', label: here ? 'Open the installed version' : 'Reload' }];
+		bar.addEventListener(PART_ACTION_EVENT, (event) => {
+			event.stopPropagation();
+			if (here) this.#enqueue(() => this.#sync(true));
+			else this.#shell.ownerDocument.defaultView?.location.reload();
+		});
+		main.prepend(bar);
+		this.#mainElements = [bar, ...this.#mainElements];
+		this.#overlays.announce(bar.heading);
 	}
 
 	/** Runs `activate` once. What it answers is the text a failure shows, in main alone (9.5). */
@@ -1086,7 +1164,15 @@ export class AppSurfaces implements ShellApps {
 			port,
 			// The view's broker is its surface's, so its calls run in the scope it opened in: a boundary (3.6).
 			view: surface.view,
-			worker: surface.worker,
+			// A refused call may be the first this page hears of a version another window replaced.
+			worker: surface.worker && {
+				...surface.worker,
+				call: async (...given) => {
+					const result = await (surface.worker as WorkerViewBroker).call(...given);
+					if (!result.success) this.#portMoved(port.instance);
+					return result;
+				},
+			},
 			scope: this.#surfaceScope,
 			route: this.#state?.path ?? '',
 			source: view.packageViewSource(port),
@@ -1131,6 +1217,7 @@ export class AppSurfaces implements ShellApps {
 		}
 		if (stale()) return;
 		const kernel = this.#kernel;
+		const held = this.#held.get(detail.instance);
 		const mount = this.#create<LoamMount>('loam-mount');
 		mount.configure({
 			registry,
@@ -1141,6 +1228,9 @@ export class AppSurfaces implements ShellApps {
 				instance: detail.instance,
 				client: {
 					call: (name, input, options) => {
+						// Its forms are one version's: what it runs never reaches another (phase 7 specification, 5.5).
+						const refused = held && this.#replacedCall(held, name);
+						if (refused) return Promise.resolve(refused as never);
 						if (name === 'palette-open') {
 							const query = (input as { query?: unknown } | undefined)?.query;
 							if (typeof query === 'string' && query !== '') {
@@ -1160,14 +1250,41 @@ export class AppSurfaces implements ShellApps {
 		main.removeAttribute('aria-busy');
 	}
 
-	/** The console in main re-reads, after a discovery it may not have asked for. */
-	async #reloadConsole(): Promise<void> {
+	/** Why a console of a version made in the builder may not run its `command`: another version has taken its name. */
+	#replacedCall(
+		{ instance, port }: HeldApp,
+		command: string
+	): Awaited<ReturnType<NonNullable<AppPort['stopped']>>> {
+		if (!port.artifact || !port.manifest.commands?.some((each) => each.name === command))
+			return undefined;
+		try {
+			if (this.#kernel.appPort(instance) === port) return undefined;
+		} catch {
+			// None is loaded: the command answers why itself.
+			return undefined;
+		}
+		return {
+			success: false,
+			error: {
+				code: 'APP_VERSION_NOT_FOUND',
+				message: 'Another version of this app was installed, so nothing ran',
+				suggestion: 'Copy anything you typed, then choose "Open the installed version" above',
+			},
+		};
+	}
+
+	/** The console in main, once its mount has made it. */
+	#console(): { reload(): Promise<void>; readonly typed: boolean } | undefined {
 		for (const element of this.#mainElements) {
 			const surface = element.localName === 'loam-mount' ? (element as LoamMount).surface : null;
-			if (surface?.localName === CONSOLE_ELEMENT) {
-				await (surface as unknown as { reload(): Promise<void> }).reload();
-			}
+			if (surface?.localName === CONSOLE_ELEMENT) return surface as never;
 		}
+		return undefined;
+	}
+
+	/** The console in main re-reads, after a discovery it may not have asked for. */
+	async #reloadConsole(): Promise<void> {
+		await this.#console()?.reload();
 	}
 
 	#needsInput(): Map<string, boolean | undefined> {
@@ -1289,7 +1406,10 @@ export class AppSurfaces implements ShellApps {
 		for (const element of [...this.#mainElements, ...this.#inspectorElements, ...parts]) {
 			if (element.localName === 'loam-mount' || element.localName === 'loam-view-frame') {
 				(element as LoamMount | LoamViewFrame).route = state.path;
-			} else if (element.localName === 'loam-part-header') {
+			} else if (
+				element.localName === 'loam-part-header' &&
+				!element.hasAttribute('data-replaced')
+			) {
 				(element as LoamPartHeader).crumbs = crumbsOf(state, showing, title, this.#shell.base);
 			}
 		}

@@ -249,7 +249,7 @@ export interface LateParts {
 	replayExperimentGate?: {
 		experimentOf(instance: string): string | undefined;
 		hold(instance: string, keepReadOnly?: boolean): (() => void) | undefined;
-		readOnly(instance: string): boolean;
+		readOnly(instance: string | undefined): boolean;
 	};
 	/** Migrate legacy `loam.appearance` into `loam.settings` via `setting-set` (3.6; skipped in replay). */
 	migrate(run: (name: string, input: unknown) => Promise<CommandResult>): Promise<void>;

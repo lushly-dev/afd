@@ -65,7 +65,10 @@ import {
 	createReplayStore,
 	createRunningConfirms,
 	hasGatedAutonomy,
+	holdParts,
 	isMutationIn,
+	RECORDED_ANSWERS,
+	recordedGate,
 	shouldCheckDocumentRefusal,
 	spendSuggestionAtSettle,
 } from './testing-running.js';
@@ -774,6 +777,8 @@ export async function replayKernel(
 		},
 		nestedUnrecorded: (parent, name) => nested.unrecorded(parent, name),
 		replaying: true,
+		recordedGate,
+		installed: (...given) => holdParts(internals, ...given),
 		// Whether the deployment was hosted, from the journal's own apply, never the projection replayed against (A5).
 		hostedReplay: ordered.some(
 			(entry) =>
@@ -787,19 +792,7 @@ export async function replayKernel(
 		// An `app-check` entry's grade (13.3) is the model's answer, which a replay reads and never asks again.
 		recordedResult(traceId) {
 			const entry = traceId === undefined ? undefined : byTrace.get(traceId);
-			if (
-				entry?.command === 'shell-open' ||
-				entry?.command === 'account-delete' ||
-				// Phase 7's step 11 (its 10.3): the offer's server answer, after the `offered` mark it writes again.
-				entry?.command === 'app-publish-team' ||
-				// Step 12 (its 10.3): the version an own install resolved, which the replay installs again.
-				entry?.command === 'app-install' ||
-				// Step 13 (its 10.3): the revocation's server answer, which `route()`'s after-answer hook writes again.
-				entry?.command === 'app-revoke' ||
-				// Phase 7's step 17 (its 13.3): a check's grade, which a replay takes instead of asking a model.
-				entry?.command === 'app-check'
-			)
-				return entry.result;
+			if (entry && RECORDED_ANSWERS.has(entry.command)) return entry.result;
 			if (entry?.command === 'palette-run') {
 				const { command, asTask } = (entry.input ?? {}) as { command?: unknown; asTask?: unknown };
 				if (asTask === true || (typeof command === 'string' && command.startsWith('pack:')))
