@@ -214,14 +214,16 @@ describe('the queue job repeats a checkout once, inside its budget', () => {
 		assert.ok(age > cap - 10 && age < cap, `${age} seconds`);
 	});
 
-	it('sets the speed limit far below a normal fetch and well above the slow one', () => {
+	it('sets the speed limit far below a normal fetch and above the speed the first needs', () => {
 		const { WINDOW_SECONDS: seconds, SLOW_BYTES_PER_SECOND: limit } = allow.env;
 		// Long enough that a server's pause is not taken for its speed.
 		assert.ok(Number(seconds) >= 30, `${seconds} seconds`);
 		// The slowest of 215 merge-group fetches on 2026-12-25: 47,019,404 bytes in 9.83 seconds.
-		assert.ok(Number(limit) * 9 < 47_019_404 / 9.83, `${limit} bytes a second`);
-		// The fetch that failed #5891's merge group, over its last half minute.
-		assert.ok(Number(limit) > (2 * (16_024_521 - 11_069_001)) / 30, `${limit} bytes a second`);
+		const bytes = 47_019_404;
+		assert.ok(Number(limit) * 4 < bytes / 9.83, `${limit} bytes a second`);
+		// Any slower than this, and the first attempt's cap ends the same fetch (#6089).
+		const needed = bytes / (first['timeout-minutes'] * 60);
+		assert.ok(Number(limit) > needed, `${limit} bytes a second`);
 	});
 });
 
@@ -312,7 +314,7 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	 */
 	function halting({ base }, { sent = 100_000, keepalive, drip } = {}) {
 		const { path } = upstream(base);
-		writeFileSync(join(path, 'large.bin'), randomBytes(2 ** 22));
+		writeFileSync(join(path, 'large.bin'), randomBytes(2 ** 23));
 		git(path, 'add', '.');
 		git(path, 'commit', '-q', '-m', 'large');
 		let release;
@@ -429,8 +431,8 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 
 	it('refuses, and leaves alone, a fetch still receiving at a normal speed', async (t) => {
 		const folders = scratch(t);
-		// Two megabytes a second, four times the limit.
-		const refs = `0032${'1'.repeat(40)} HEAD\n`.repeat(4000);
+		// Four megabytes a second, four times the limit.
+		const refs = `0032${'1'.repeat(40)} HEAD\n`.repeat(8000);
 		const steady = createHttpServer((_, response) => {
 			response.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' });
 			response.write('001e# service=git-upload-pack\n0000');
@@ -438,7 +440,12 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 			response.on('close', () => clearInterval(drip));
 		});
 		const running = await orphan(t, folders.workspace, steady, 'http');
-		await refuses(folders);
+		// It had read all it received at both looks, so its speed alone is why.
+		await refuses(
+			folders,
+			{ WINDOW_SECONDS: '5' },
+			/^After 5 more seconds:\n(?:.*\n)*git-remote-http .*, 0 bytes unread, /m
+		);
 		assert.ok(running());
 	});
 
@@ -475,8 +482,8 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		assert.deepEqual(readdirSync(folders.workspace), []);
 	});
 
-	/** The speed of the fetch that failed #5891's merge group: 165,000 bytes a second. */
-	const crawl = { drip: 16_500 };
+	/** The speed of the fetch that failed #6088's merge group: 501,533 bytes a second. */
+	const crawl = { drip: 50_153 };
 
 	it('stops a very slow fetch that has read all it received', async (t) => {
 		const folders = scratch(t);

@@ -51,13 +51,14 @@ jobs:
       # see: the first fetch is running, has read all it received, and over a further half minute
       # receives far less than normal. That is judged by bytes and not by the last time any arrived,
       # because GitHub can send keepalives and never the pack (#5815), or a pack so slowly that it
-      # would take minutes (#5899). The limit is about a tenth of the slowest of 215 merge-group
-      # fetches on 2026-12-25 (47 MB in 1.5 to 9.8 seconds), and three times the speed of the one that
-      # failed #5891's group. Anything else fails here: a fetch that ended (a bad ref, a refusal, a
-      # wrong commit, or one that finished within that half minute), one receiving faster than the
-      # limit, one a slow runner is still unpacking (it has data left to read, or has closed its
-      # connection), or one the action itself retried, which it does after at least 10 seconds and so
-      # is too young. A cancelled job stops before this step.
+      # would take minutes (#5899). The limit is above the speed the step needs: a fetch of 47 MB
+      # needs about 780,000 bytes a second to finish in its minute, and one at 501,533 failed a group
+      # instead of being repeated (#6089). It is about a fifth of the slowest of 215 merge-group
+      # fetches on 2026-12-25 (47 MB in 1.5 to 9.8 seconds). Anything else fails here: a fetch that
+      # ended (a bad ref, a refusal, a wrong commit, or one that finished within that half minute),
+      # one receiving faster than the limit, one a slow runner is still unpacking (it has data left to
+      # read, or has closed its connection), or one the action itself retried, which it does after at
+      # least 10 seconds and so is too young. A cancelled job stops before this step.
       # The script names nothing of this job, so another can hold the same one: its first attempt
       # needs the cap, STALL_SECONDS just under that cap, and time left in the job for the window.
       - name: Allow one repeat of a stalled checkout
@@ -66,7 +67,7 @@ jobs:
         env:
           STALL_SECONDS: '55'
           WINDOW_SECONDS: '30'
-          SLOW_BYTES_PER_SECOND: '500000'
+          SLOW_BYTES_PER_SECOND: '1000000'
           DELAY_SECONDS: '10'
         run: |
           workspace=$(realpath "${GITHUB_WORKSPACE:?}")
