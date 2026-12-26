@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ast
+import os
 from collections import defaultdict
 from pathlib import Path
+
+from botcore.utils.walk import DEFAULT_SKIP_DIRS, walk_files
 
 
 def _collect_python_imports(
@@ -18,9 +21,12 @@ def _collect_python_imports(
     all_modules: set[str] = set()
     imports: dict[str, set[str]] = defaultdict(set)
 
-    for py_file in scan_path.rglob("*.py"):
-        if "__pycache__" in str(py_file):
-            continue
+    for py_file in walk_files(
+        scan_path,
+        skip_dirs=DEFAULT_SKIP_DIRS,
+        suffixes=(".py",),
+        case_insensitive=os.name == "nt",
+    ):
         try:
             content = py_file.read_text(encoding="utf-8")
             tree = ast.parse(content)
@@ -125,10 +131,12 @@ def _scan_imports(src_path: Path) -> set[str]:
     """Scan Python files for imported third-party packages."""
     used_imports: set[str] = set()
 
-    for py_file in src_path.rglob("*.py"):
-        if "__pycache__" in str(py_file):
-            continue
-
+    for py_file in walk_files(
+        src_path,
+        skip_dirs=DEFAULT_SKIP_DIRS,
+        suffixes=(".py",),
+        case_insensitive=os.name == "nt",
+    ):
         try:
             content = py_file.read_text(encoding="utf-8")
             tree = ast.parse(content)

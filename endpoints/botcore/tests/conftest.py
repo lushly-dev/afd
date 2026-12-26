@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -337,3 +340,45 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
         for thread in set(threading.enumerate()) - before:
             if not isinstance(thread, threading._DummyThread):  # noqa: SLF001 - cannot be joined
                 thread.join(max(until - time.monotonic(), 0))
+
+
+_SCANDIR_CAPTURE: list[tuple[str, str, list[Path]]] = []
+_SCANDIR_HOOK_INSTALLED = False
+
+
+def _scandir_audit_hook(event: str, args: tuple[Any, ...]) -> None:
+    if event != "os.scandir" or not _SCANDIR_CAPTURE:
+        return
+    raw = args[0]
+    if not isinstance(raw, (str, bytes, os.PathLike)):
+        return
+    try:
+        resolved = str(Path(os.fsdecode(raw)).resolve())
+    except OSError:
+        return
+    for prefix, prefix_sep, bucket in _SCANDIR_CAPTURE:
+        if resolved == prefix or resolved.startswith(prefix_sep):
+            bucket.append(Path(resolved))
+
+
+@pytest.fixture()
+def record_scandirs() -> Callable[[Path], contextlib.AbstractContextManager[list[Path]]]:
+    """Record resolved paths passed to ``os.scandir`` at or under a root directory."""
+    global _SCANDIR_HOOK_INSTALLED
+    if not _SCANDIR_HOOK_INSTALLED:
+        sys.addaudithook(_scandir_audit_hook)
+        _SCANDIR_HOOK_INSTALLED = True
+
+    @contextlib.contextmanager
+    def _capture(root: Path) -> Iterator[list[Path]]:
+        bucket: list[Path] = []
+        prefix = str(root.resolve())
+        prefix_sep = prefix if prefix.endswith(os.sep) else prefix + os.sep
+        entry = (prefix, prefix_sep, bucket)
+        _SCANDIR_CAPTURE.append(entry)
+        try:
+            yield bucket
+        finally:
+            _SCANDIR_CAPTURE.remove(entry)
+
+    return _capture

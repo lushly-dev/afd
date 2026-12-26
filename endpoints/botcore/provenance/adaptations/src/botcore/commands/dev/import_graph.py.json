@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "5ac58a3daa3ddfd4264616b74cb38cdfd97056b84d4847a4ff8754d122ec1919",
+  "current_import_sha256": "5eacf67460b8ab34a9737fd69184b5cb03aeac63b379a40d580693a193008d34",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514)"
+  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Prune skipped directories before descending via shared walk_files helper and avoid tree walks in staged dev_check_size (#6010)"
 }

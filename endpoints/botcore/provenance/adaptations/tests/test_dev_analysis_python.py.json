@@ -2,9 +2,9 @@
   "path": "tests/test_dev_analysis_python.py",
   "upstream_sha256": "ab24d4d6475bc78af48ca4c73aca357f3e4ff9b9d0a84437d24607cac7108633",
   "staged_sha256": "ab24d4d6475bc78af48ca4c73aca357f3e4ff9b9d0a84437d24607cac7108633",
-  "current_import_sha256": "56d7761650b7b72885cd15b43943d7941ca4ee868d3f6e3a2b2446497ab6f07d",
+  "current_import_sha256": "dcc095cdb8a5ec090072688d94b396fe0362a07adce0aa92b4ce0f281b2ae37c",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Prune skipped directories before descending via shared walk_files helper and avoid tree walks in staged dev_check_size (#6010)"
 }

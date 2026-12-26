@@ -9,6 +9,7 @@ from pathlib import Path
 from afd import CommandResult, error, success
 
 from botcore.config import load_config
+from botcore.utils.walk import walk_files
 from botcore.utils.workspace import display_path, find_workspace, resolve_path
 
 # Cross-platform path patterns
@@ -103,6 +104,22 @@ def _matches_glob(path: Path, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(path_str, pattern) for pattern in patterns)
 
 
+def _skip_dirs_from_patterns(patterns: list[str]) -> frozenset[str]:
+    """Extract literal directory names from ``**/<dir>/**`` exclude patterns for early pruning."""
+    skip: set[str] = set()
+    for pattern in patterns:
+        if pattern.startswith("**/") and pattern.endswith("/**"):
+            middle = pattern[3:-3]
+            if (
+                middle
+                and "/" not in middle
+                and "\\" not in middle
+                and not any(ch in middle for ch in "*?[]")
+            ):
+                skip.add(middle)
+    return frozenset(skip)
+
+
 async def dev_check_paths(
     path: str | None = None,
     include_warnings: bool = True,
@@ -117,6 +134,11 @@ async def dev_check_paths(
     Args:
         path: Directory to scan (defaults to workspace src/)
         include_warnings: Include warning-level issues (localhost URLs)
+
+    Note:
+        Directories matching literal ``**/<dir>/**`` exclude patterns are pruned
+        before entering them, so ``skipped`` in the returned data counts only
+        files excluded or allowlisted after the directory walk.
     """
     ws = find_workspace()
     check_path = resolve_path(path, ws)
@@ -142,11 +164,15 @@ async def dev_check_paths(
         "skipped": 0,
     }
 
-    for file_path in check_path.rglob("*"):
-        if not file_path.is_file():
-            continue
+    skip_dirs = _skip_dirs_from_patterns(exclude_patterns)
 
-        if file_path.suffix.lower() not in _CODE_EXTENSIONS:
+    for file_path in walk_files(
+        check_path,
+        skip_dirs=skip_dirs,
+        suffixes=_CODE_EXTENSIONS,
+        case_insensitive=True,
+    ):
+        if not file_path.is_file():
             continue
 
         if _matches_glob(file_path, exclude_patterns):
