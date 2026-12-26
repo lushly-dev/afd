@@ -68,6 +68,8 @@ export class TallyMain extends FASTElement implements LoamSurfaceElementV1 {
 	context?: AppContextV1;
 	declare total: number;
 	#stopListening: (() => void) | undefined;
+	#connected = false;
+	#reading = 0;
 
 	constructor() {
 		super();
@@ -76,19 +78,25 @@ export class TallyMain extends FASTElement implements LoamSurfaceElementV1 {
 
 	override connectedCallback(): void {
 		super.connectedCallback();
+		this.#connected = true;
 		// A command may run from anywhere: the status item, the palette or an agent.
+		this.#stopListening?.();
 		this.#stopListening = onTallyChanged(() => void this.#read());
 		void this.#read();
 	}
 
 	override disconnectedCallback(): void {
+		this.#connected = false;
+		this.#reading++;
 		this.#stopListening?.();
+		this.#stopListening = undefined;
 		super.disconnectedCallback();
 	}
 
 	async #read(): Promise<void> {
+		const turn = ++this.#reading;
 		const result = await this.context?.client.call<Held>('tally-get');
-		if (!result?.success || !result.data) return;
+		if (!this.#connected || turn !== this.#reading || !result?.success || !result.data) return;
 		this.total = result.data.total;
 		await this.context?.client.call('status-item-set', {
 			id: 'total',
@@ -135,6 +143,7 @@ export class TallyHistory extends FASTElement implements LoamSurfaceElementV1 {
 	context?: AppContextV1;
 	declare entries: number[];
 	#stopListening: (() => void) | undefined;
+	#reading = 0;
 
 	constructor() {
 		super();
@@ -143,18 +152,23 @@ export class TallyHistory extends FASTElement implements LoamSurfaceElementV1 {
 
 	override connectedCallback(): void {
 		super.connectedCallback();
+		this.#stopListening?.();
 		this.#stopListening = onTallyChanged(() => void this.#read());
 		void this.#read();
 	}
 
 	override disconnectedCallback(): void {
+		this.#reading++;
 		this.#stopListening?.();
+		this.#stopListening = undefined;
 		super.disconnectedCallback();
 	}
 
 	async #read(): Promise<void> {
+		const turn = ++this.#reading;
 		const result = await this.context?.client.call<Held>('tally-get');
-		if (result?.success && result.data) this.entries = result.data.history;
+		if (turn !== this.#reading || !result?.success || !result.data) return;
+		this.entries = result.data.history;
 	}
 }
 observable(TallyHistory.prototype, 'entries');

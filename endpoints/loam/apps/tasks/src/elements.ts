@@ -4,7 +4,7 @@
  * changes (phase 2 specification, 7.6), so what it shows is always the project it was made in.
  */
 
-import { css, FASTElement, html, observable, ref, when } from '@lushly-dev/fast-element';
+import { css, FASTElement, html, observable, ref, Updates, when } from '@lushly-dev/fast-element';
 import type { AppContextV1, LoamSurfaceElementV1 } from '@lushly-dev/loam-sdk';
 import { onTasksChanged } from './handlers.js';
 
@@ -98,6 +98,9 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 	declare field: TextField;
 	declare rename: TextField;
 	#stopListening: (() => void) | undefined;
+	#reading = 0;
+	#renameTaskId: string | null = null;
+	#renameSyncedTitle = '';
 
 	constructor() {
 		super();
@@ -109,12 +112,15 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 	override connectedCallback(): void {
 		super.connectedCallback();
 		// A command may run from anywhere: the palette, an agent or the list.
+		this.#stopListening?.();
 		this.#stopListening = onTasksChanged(() => void this.#read());
 		void this.#read();
 	}
 
 	override disconnectedCallback(): void {
+		this.#reading++;
 		this.#stopListening?.();
+		this.#stopListening = undefined;
 		super.disconnectedCallback();
 	}
 
@@ -123,16 +129,42 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 	}
 
 	async #read(): Promise<void> {
+		const turn = ++this.#reading;
 		const id = this.selection;
+		if (id === null) {
+			this.task = null;
+			this.#renameTaskId = null;
+			this.#renameSyncedTitle = '';
+			return;
+		}
 		const result = await this.context?.client.call<{ items: Item[] }>('tasks-list');
-		if (id !== this.selection) return;
-		this.task = result?.data?.items.find((item) => item.id === id) ?? null;
-		if (this.rename && this.task) this.rename.value = this.task.title;
+		if (turn !== this.#reading || id !== this.selection) return;
+		const next = result?.success
+			? (result.data?.items.find((item) => item.id === id) ?? null)
+			: null;
+		this.task = next;
+		if (!next) {
+			this.#renameTaskId = null;
+			this.#renameSyncedTitle = '';
+			return;
+		}
+		if (!this.rename) {
+			await Updates.next();
+			if (turn !== this.#reading || id !== this.selection || !this.rename) return;
+		}
+		const unmodified = this.rename.value === this.#renameSyncedTitle;
+		if (this.#renameTaskId !== next.id || unmodified) {
+			if (this.rename.value !== next.title) this.rename.value = next.title;
+			this.#renameTaskId = next.id;
+		}
+		this.#renameSyncedTitle = next.title;
 	}
 
-	async #run(name: string, input: Record<string, string>, said: string): Promise<void> {
+	async #run(name: string, input: Record<string, string>, said: string): Promise<boolean> {
 		const result = await this.context?.client.call(name, input);
-		this.outcome = result?.success ? said : (result?.error?.message ?? 'Tasks is not ready');
+		const ok = Boolean(result?.success);
+		this.outcome = ok ? said : (result?.error?.message ?? 'Tasks is not ready');
+		return ok;
 	}
 
 	async add(): Promise<void> {
@@ -141,14 +173,25 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 			this.outcome = 'Name the task first';
 			return;
 		}
-		await this.#run('tasks-add', { title }, `Added ${title}`);
-		this.field.value = '';
+		if (
+			(await this.#run('tasks-add', { title }, `Added ${title}`)) &&
+			this.field.value.trim() === title
+		) {
+			this.field.value = '';
+		}
 	}
 
 	async renameTask(): Promise<void> {
 		const task = this.task;
-		const title = this.rename.value.trim();
-		if (task && title) await this.#run('tasks-rename', { task: task.id, title }, 'Renamed');
+		const title = this.rename?.value.trim();
+		if (!task || !title) return;
+		if (await this.#run('tasks-rename', { task: task.id, title }, 'Renamed')) {
+			if (this.task?.id === task.id && this.rename && this.rename.value.trim() === title) {
+				this.rename.value = title;
+				this.#renameTaskId = task.id;
+				this.#renameSyncedTitle = title;
+			}
+		}
 	}
 
 	async complete(): Promise<void> {
