@@ -274,6 +274,79 @@ describe('component pack format', () => {
 				);
 			}
 		});
+
+	it('refuses duplicate ordered pairs and duplicate keep ids with DUPLICATE_ID', async () => {
+		const enc = new TextEncoder();
+
+		// Component /patterns duplicate (library, pattern) pair (ascendingPairs)
+		const selectPath = 'data/example/components/example-select.json';
+		const dupPatterns = json(committed.get(selectPath)) as { patterns: unknown[] };
+		dupPatterns.patterns = [dupPatterns.patterns[0], dupPatterns.patterns[0]];
+		expect(
+			checkPack(new Map(committed).set(selectPath, enc.encode(canonicalJson(dupPatterns))), {
+				form: 'committed',
+			}).problems
+		).toEqual([
+			expect.objectContaining({ code: 'DUPLICATE_ID', path: selectPath, at: '/patterns/1' }),
+		]);
+
+		// Pattern /implementations duplicate (kind, tag) pair (ascendingPairs)
+		const patPath = 'data/example/patterns/select.json';
+		const dupImpls = json(committed.get(patPath)) as { implementations: unknown[] };
+		dupImpls.implementations = [dupImpls.implementations[0], dupImpls.implementations[0]];
+		expect(
+			checkPack(new Map(committed).set(patPath, enc.encode(canonicalJson(dupImpls))), {
+				form: 'committed',
+			}).problems
+		).toEqual([
+			expect.objectContaining({
+				code: 'DUPLICATE_ID',
+				path: patPath,
+				at: '/implementations/1',
+			}),
+		]);
+
+		// Component /patterns/0/keep duplicate keep id (uniqueIds)
+		const dupCompKeep = json(committed.get(selectPath)) as {
+			patterns: Array<{ keep: unknown[] }>;
+		};
+		const firstKeep = dupCompKeep.patterns[0]?.keep[0];
+		expect(firstKeep).toBeDefined();
+		dupCompKeep.patterns[0] = {
+			...dupCompKeep.patterns[0],
+			keep: [firstKeep, firstKeep],
+		};
+		expect(
+			checkPack(new Map(committed).set(selectPath, enc.encode(canonicalJson(dupCompKeep))), {
+				form: 'committed',
+			}).problems
+		).toEqual([
+			expect.objectContaining({
+				code: 'DUPLICATE_ID',
+				path: selectPath,
+				at: '/patterns/0/keep/1/id',
+			}),
+		]);
+
+		// Catalog /copies duplicate (pattern, name) pair (ascendingPairs) and copy /keep duplicate id (uniqueIds)
+		const v2 = await readPackFiles(join(root, 'conformance/v2'));
+		const dupCatalog = json(v2.get(LIBRARY)) as { copies: unknown[] };
+		dupCatalog.copies = [dupCatalog.copies[0], dupCatalog.copies[0], ...dupCatalog.copies.slice(1)];
+		expect(
+			checkPack(new Map(v2).set(LIBRARY, enc.encode(canonicalJson(dupCatalog))), {
+				form: 'exported',
+			}).problems
+		).toEqual([expect.objectContaining({ code: 'DUPLICATE_ID', path: LIBRARY, at: '/copies/1' })]);
+
+		const copyPath = 'data/example/patterns/select/compact.json';
+		const dupCopyKeep = json(v2.get(copyPath)) as { keep: unknown[] };
+		dupCopyKeep.keep = [...dupCopyKeep.keep, dupCopyKeep.keep[0]];
+		const committedV2 = new Map([...v2].filter(([path]) => path !== LIBRARY));
+		committedV2.set(copyPath, enc.encode(canonicalJson(dupCopyKeep)));
+		expect(checkPack(committedV2, { form: 'committed' }).problems).toEqual([
+			expect.objectContaining({ code: 'DUPLICATE_ID', path: copyPath, at: '/keep/3/id' }),
+		]);
+	});
 });
 
 describe('canonical bytes and digests', () => {

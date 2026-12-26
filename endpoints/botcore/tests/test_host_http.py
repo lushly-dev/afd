@@ -464,14 +464,27 @@ class _Recorder:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         self.seen: list[dict] = []
+        self.redirect_status = 307
         recorder = self
 
         class Target(BaseHTTPRequestHandler):
-            def do_POST(self):  # noqa: N802
+            def _record(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
                 recorder.seen.append(dict(self.headers))
+                body = b'{"success": true}'
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(b'{"success": true}')
+                self.wfile.write(body)
+
+            def do_POST(self):  # noqa: N802
+                self._record()
+
+            def do_GET(self):  # noqa: N802
+                self._record()
 
             def log_message(self, *args):
                 pass
@@ -480,10 +493,19 @@ class _Recorder:
         target_url = f"http://127.0.0.1:{self.target.server_address[1]}"
 
         class Redirector(BaseHTTPRequestHandler):
-            def do_POST(self):  # noqa: N802
-                self.send_response(307)
+            def _redirect(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                self.send_response(recorder.redirect_status)
                 self.send_header("Location", target_url + self.path)
                 self.end_headers()
+
+            def do_POST(self):  # noqa: N802
+                self._redirect()
+
+            def do_GET(self):  # noqa: N802
+                self._redirect()
 
             def log_message(self, *args):
                 pass
@@ -511,11 +533,24 @@ class _Recorder:
 def test_the_client_never_follows_a_redirect_with_its_token():
     servers = _Recorder()
     try:
-        result = HostClient(servers.url(servers.redirector), "lane", "bct_secret").call("x")
+        client = HostClient(servers.url(servers.redirector), "lane", "bct_secret")
+        for status in (307, 302):
+            servers.redirect_status = status
+            for send in (
+                lambda: client.call("x"),
+                lambda: client.upload(b"x"),
+                client.catalog,
+                lambda: client.docs("guide"),
+            ):
+                result = send()
+                assert servers.seen == []
+                assert result["success"] is False
+                assert result["error"]["code"] == "HOST_UNAVAILABLE"
+                assert f"HTTP {status}" in result["error"]["message"]
+                assert result["error"]["details"]["outcomeKnown"] is False
+                assert "bct_secret" not in json.dumps(result)
     finally:
         servers.close()
-    assert result["error"]["code"] == "HOST_UNAVAILABLE"
-    assert servers.seen == []
 
 
 def test_a_timeout_reports_an_unknown_outcome_and_a_refused_connection_a_known_one():
@@ -1104,13 +1139,17 @@ def test_stdio_mcp_proxy_never_follows_redirects_with_token():
         proxy = StdioMcpProxy(
             HostClient(servers.url(servers.redirector), "lane", "bct_secret_redirect")
         )
-        reply = proxy.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        for status in (307, 302):
+            servers.redirect_status = status
+            reply = proxy.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert servers.seen == []
+            assert reply is not None
+            err = reply["error"]["data"]["error"]
+            assert err["code"] == "HOST_UNAVAILABLE"
+            assert f"HTTP {status}" in err["message"]
+            assert "bct_secret_redirect" not in json.dumps(reply)
     finally:
         servers.close()
-    assert reply is not None
-    assert reply["error"]["data"]["error"]["code"] == "HOST_UNAVAILABLE"
-    assert servers.seen == []
-    assert "bct_secret_redirect" not in json.dumps(reply)
 
 
 def test_stdio_mcp_proxy_modern_discover_and_protocol_errors(live):

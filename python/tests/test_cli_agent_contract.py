@@ -23,7 +23,6 @@ from click.testing import CliRunner
 import afd.cli.main  # noqa: F401
 from afd.cli.agent_contract import (
     EXIT_CODES,
-    FORMAT_ENV,
     CliFailure,
     default_format,
     opted_in,
@@ -43,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def isolated_state(tmp_path, monkeypatch):
     """No saved connection, and no AFD_FORMAT from the environment running the tests."""
     monkeypatch.setattr(_cli_main, "STATE_FILE", tmp_path / ".afd" / "state.json")
-    monkeypatch.delenv(FORMAT_ENV, raising=False)
+    monkeypatch.delenv("AFD_FORMAT", raising=False)
 
 
 # ── The contract's parts ──────────────────────────────────────────────────────
@@ -60,7 +59,7 @@ def isolated_state(tmp_path, monkeypatch):
 )
 def test_afd_format_sets_the_default_and_opts_in(monkeypatch, value, chosen, is_opted_in):
     if value is not None:
-        monkeypatch.setenv(FORMAT_ENV, value)
+        monkeypatch.setenv("AFD_FORMAT", value)
     assert default_format() == chosen
     assert opted_in() is is_opted_in
 
@@ -117,12 +116,12 @@ def test_a_failure_before_the_command_runs_uses_the_format_asked_for(
     monkeypatch, args, env, json_output
 ):
     if env is not None:
-        monkeypatch.setenv(FORMAT_ENV, env)
+        monkeypatch.setenv("AFD_FORMAT", env)
     assert requested_json(args) is json_output
 
 
 def test_batch_exit_codes_with_afd_format(monkeypatch):
-    monkeypatch.setenv(FORMAT_ENV, "json")
+    monkeypatch.setenv("AFD_FORMAT", "json")
     partial = {"success": True, "summary": {"failureCount": 1}}
     unknown = {"success": False, "error": {"code": "OUTCOME_UNKNOWN"}, "summary": {}}
     failed = {"success": False, "error": {"code": "BATCH_ERROR"}, "summary": {}}
@@ -288,7 +287,7 @@ def test_failure_cause_maps_sdk_synthetic_mcp_errors():
 
 
 def invoke(args, fmt=None):
-    env = {FORMAT_ENV: fmt} if fmt else {}
+    env = {"AFD_FORMAT": fmt} if fmt else {}
     return CliRunner().invoke(cli, args, env=env)
 
 
@@ -593,9 +592,9 @@ async def afd(*args, home, fmt="json"):
         USERPROFILE=str(home),
         NO_COLOR="1",
     )
-    env.pop(FORMAT_ENV, None)
+    env.pop("AFD_FORMAT", None)
     if fmt is not None:
-        env[FORMAT_ENV] = fmt
+        env["AFD_FORMAT"] = fmt
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
