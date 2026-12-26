@@ -85,7 +85,7 @@
 		"@types/react-dom": "19.3.0",
 		"@vitest/coverage-v8": "^5.1.2",
 		"better-auth": "1.7.31",
-		"convex": "1.51.0",
+		"convex": "1.52.0",
 		"esbuild": "0.28.2",
 		"jsdom": "^31.2.0",
 		"playwright": "1.65.1",
