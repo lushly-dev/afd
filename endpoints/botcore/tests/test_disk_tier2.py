@@ -11,6 +11,7 @@ import pytest
 
 from botcore.commands.disk import keep, reclaim, report
 from botcore.commands.disk.scan import Processes
+from tests.disk_repo import clone_repo_template, git_posix_path, session_repo_template
 from tests.test_disk_report import age_worktree, git
 
 DISK_TOML = """\
@@ -26,11 +27,15 @@ def commit(cwd: Path, name: str, text: str, message: str) -> None:
     git(cwd, "commit", "-q", "-m", message)
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
-    main = tmp_path / "main"
+_TIER2_TEMPLATE = pytest.StashKey[Path]()
+_TIER2_WORKTREES = ("done", "squashed", "open", "dirty", "envcopy", "kept")
+
+
+def _build_tier2_template(root: Path) -> None:
+    origin = root / "origin.git"
+    origin.mkdir()
+    git(origin, "init", "-q", "--bare", "-b", "main")
+    main = root / "main"
     main.mkdir()
     git(main, "init", "-q", "-b", "main")
     (main / "botcore.toml").write_text(DISK_TOML, encoding="utf-8")
@@ -38,11 +43,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     (main / ".env").write_text("TOKEN=same\n", encoding="utf-8")
     git(main, "add", "botcore.toml", ".gitignore")
     git(main, "commit", "-q", "-m", "init")
-    git(main, "remote", "add", "origin", str(origin))
+    git(main, "remote", "add", "origin", git_posix_path(origin))
     git(main, "push", "-q", "-u", "origin", "main")
-    trees = tmp_path / "trees"
+    trees = root / "trees"
     paths = {}
-    for name in ("done", "squashed", "open", "dirty", "envcopy", "kept"):
+    for name in _TIER2_WORKTREES:
         paths[name] = trees / name
         git(main, "worktree", "add", "-q", "-b", name, str(paths[name]))
         (paths[name] / "dist").mkdir()
@@ -59,6 +64,26 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     git(main, "worktree", "lock", "--reason", "someone else's", str(paths["kept"]))
     for path in paths.values():
         age_worktree(main, path)
+
+
+@pytest.fixture
+def repo(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Path]:
+    template = session_repo_template(
+        request,
+        tmp_path_factory,
+        _TIER2_TEMPLATE,
+        "disk-tier2-repo",
+        _build_tier2_template,
+    )
+    clone_repo_template(template, tmp_path)
+    main = tmp_path / "main"
+    trees = tmp_path / "trees"
+    paths = {name: trees / name for name in _TIER2_WORKTREES}
     settings = tmp_path / "disk.toml"
     settings.write_text(f"repos = [{json.dumps(str(main))}]\ncaches = []\n", encoding="utf-8")
     monkeypatch.setenv("BOTCORE_DISK_SETTINGS", str(settings))
