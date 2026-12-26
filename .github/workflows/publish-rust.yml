@@ -110,11 +110,21 @@ jobs:
       issues: read
     uses: ./.github/workflows/umbel.yml
 
+  # The suites a merge group may have left to their daily run, on this commit (#5962).
+  full-set:
+    name: Full set
+    needs: version
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/full-set.yml
+
   package:
     name: Package and inspect candidate
-    needs: [version, check, check-umbel]
+    needs: [version, check, check-umbel, full-set]
     if: >-
       !cancelled() &&
+      needs.full-set.result == 'success' &&
       needs.version.result == 'success' &&
       ((needs.version.outputs.gate == 'rust' && needs.check.result == 'success') ||
        (needs.version.outputs.gate == 'umbel' && needs.check-umbel.result == 'success'))

@@ -27,6 +27,8 @@ on:
       - 'pnpm-workspace.yaml'
       - '.cargo/config.toml'
       - '.github/actions/playwright-install/**'
+      - 'scripts/moved-tests.mjs'
+      - 'scripts/policy/moved-tests.json'
       - 'foundations/violet/**'
       - 'foundations/specimen/**'
       - 'integrations/specimen-afd-runner/**'
@@ -70,6 +72,8 @@ on:
       - 'pnpm-workspace.yaml'
       - '.cargo/config.toml'
       - '.github/actions/playwright-install/**'
+      - 'scripts/moved-tests.mjs'
+      - 'scripts/policy/moved-tests.json'
       - 'foundations/violet/**'
       - 'foundations/specimen/**'
       - 'integrations/specimen-afd-runner/**'
@@ -92,6 +96,13 @@ on:
   schedule:
     - cron: '17 9 * * *'
   workflow_dispatch:
+  # A release runs the editor walk on its own commit through full-set.yml, whatever the merge queue left out (#5962).
+  workflow_call:
+    inputs:
+      walk_only:
+        description: Run the editor walk and nothing else.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -102,8 +113,9 @@ env:
   CARGO_TERM_COLOR: always
 
 # A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
+# Called from a release, `github.workflow` is the release's name, so the file's own name keeps the groups apart.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: loam.yml-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -128,6 +140,7 @@ jobs:
       run: ${{ steps.run.outputs.run }}
       mounted: ${{ steps.mounted.outputs.run }}
       hosted: ${{ steps.hosted.outputs.run }}
+      walk: ${{ steps.walk.outputs.run }}
     env:
       AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
       AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
@@ -139,9 +152,11 @@ jobs:
       # `theme:check` below scans every `.ts` file of violet-elements' source, specs included, and a
       # spec reaches no dependent, so the path is named: no other workflow runs that check.
       - id: run
-        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-renderer --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --package @lushly-dev/violet-server --path foundations/fast-af/packages/violet-elements/src/ --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
+        if: ${{ !inputs.walk_only }}
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-renderer --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --package @lushly-dev/violet-server --path foundations/fast-af/packages/violet-elements/src/ --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path scripts/moved-tests.mjs --path scripts/policy/moved-tests.json
       # The same packages, and an Umbel or `afd` crate change, which reaches this job and not the ones below.
       - id: mounted
+        if: ${{ !inputs.walk_only }}
         run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-renderer --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/
       # The frozen hosted lane (Loam's D162 and D164): `@lushly-dev/loam-host`, the hosted criterion and the OCI image
       # (`Hosted development profile` and `OCI image`), whose packages and paths architecture.json's `lanes` lists once.
@@ -151,7 +166,16 @@ jobs:
       # identity, an AFD package), or the CLI or anything it imports: the criterion's harness packs apps with `appPack`,
       # whose check runs the theme's token lint (#1780).
       - id: hosted
+        if: ${{ !inputs.walk_only }}
         run: node scripts/affected.mjs gate --lane loam-hosted --package @lushly-dev/loam-cli --path .cargo/config.toml --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path architecture.json
+      # The walk moved to the daily run (#5962). With LIGHT_MERGE_TESTS_STEP_1 on, a pull request and its merge group
+      # run it only for a change to its unit (scripts/policy/moved-tests.json); otherwise it runs as `run` says.
+      - id: walk
+        env:
+          LIGHT: ${{ needs.queue.outputs.is_review == 'true' && vars.LIGHT_MERGE_TESTS_STEP_1 == 'on' && 'on' || 'off' }}
+          TODAY: ${{ steps.run.outputs.run }}
+          WALK_ONLY: ${{ inputs.walk_only }}
+        run: node scripts/moved-tests.mjs walk
 
   loam:
     name: Build, unit and Chromium
@@ -274,12 +298,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The editor area's seeded walk, beside the Chromium suite, which leaves it out: the same gate and build. Its fifteen
+  # The editor area's seeded walk, beside the Chromium suite, which leaves it out: the same build. Its fifteen
   # seeds take 18 to 21 minutes one after another, so three jobs walk about seven minutes of them each (#902).
   walk:
     name: Editor walk, shard ${{ matrix.shard }} of 3
     needs: scope
-    if: needs.scope.outputs.run == 'true'
+    # Not `== 'true'`: a missing answer would skip the walk, and `ci-ok` counts a skipped job as passed.
+    if: needs.scope.outputs.walk != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:

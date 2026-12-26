@@ -1153,7 +1153,7 @@ test('Native publisher workflow contracts preserve events, pins, gates and guard
 		python,
 		/if: github.event_name == 'push' \|\| startsWith\(github.event.release.tag_name, 'python-v'\)/
 	);
-	assert.match(python, /needs: \[version, test\]/);
+	assert.match(python, /needs: \[version, test, full-set\]/);
 	assert.match(python, /uses: \.\/\.github\/workflows\/python.yml/);
 	assert.match(
 		python,
@@ -1174,7 +1174,7 @@ test('Native publisher workflow contracts preserve events, pins, gates and guard
 	assert.match(botcore, /^permissions:\n {2}contents: read\n/m);
 	assert.equal(botcore.match(/id-token: write/g)?.length, 1);
 	assert.ok(botcore.indexOf('id-token: write') > botcore.indexOf('\n  publish:'));
-	assert.match(botcore, /needs: \[version, test\]/);
+	assert.match(botcore, /needs: \[version, test, full-set\]/);
 	assert.match(botcore, /uses: \.\/\.github\/workflows\/botcore.yml/);
 	assert.match(readFileSync('.github/workflows/botcore.yml', 'utf8'), /^ {2}workflow_call:/m);
 	assert.match(
@@ -1295,7 +1295,8 @@ test('Publish Rust workflow isolates cargo package from OIDC and routes each tag
 	assert.match(checkUmbelJob, /uses: \.\/\.github\/workflows\/umbel\.yml/);
 
 	// Packaging compiles and verifies dependencies in a read-only job with no OIDC or environment.
-	assert.match(packageJob, /needs: \[version, check, check-umbel\]/);
+	assert.match(packageJob, /needs: \[version, check, check-umbel, full-set\]/);
+	assert.match(packageJob, /!cancelled\(\) &&\s+needs\.full-set\.result == 'success' &&/);
 	assert.match(
 		packageJob,
 		/needs\.version\.result == 'success' &&\s+\(\(needs\.version\.outputs\.gate == 'rust' && needs\.check\.result == 'success'\) \|\|\s+\(needs\.version\.outputs\.gate == 'umbel' && needs\.check-umbel\.result == 'success'\)\)/
