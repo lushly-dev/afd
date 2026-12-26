@@ -1,7 +1,7 @@
 //! Where the hygiene pack's matches fall and what replaces them (section 8.2, step 2, and
 //! implementation note 9).
 //!
-//! Two passes, both in pack order, give stretches of the original text, and their union is
+//! Three passes, all in pack order, give stretches of the original text, and their union is
 //! masked, so masking covers every byte the first pass covers:
 //!
 //! - **The rewriting pass**, the plugin's masking before #5744, step for step: each pattern runs
@@ -21,8 +21,19 @@
 //!   match there, to its earliest end and on to the quote that closes a quoted value, on its
 //!   own when it ends first; after the last, up to whitespace or one of `"'&,;`, and nothing
 //!   when that text starts with `@` (the end of a URL's user information).
+//! - **The second original-text pass**: the original-text pass again, which may only add
+//!   stretches, so masking never covers less than the first two passes do. It joins a match to
+//!   the stretches it holds as the first does, but masks each of the pattern's own matches
+//!   before the first stretch and after the last, from its start to the earliest end of a match
+//!   from there (its whole end when a later match ends first) and on to the quote that closes a
+//!   quoted value, or else up to whitespace or one of `"'&,;`, up to 8 a side, an empty match
+//!   counted, and after the eighth the rest of that side whole; and the text joined after the
+//!   last stretch runs to the quote that closes the match's value when it is quoted and still
+//!   open (so a password after a token in compact JSON or a query string is masked, and the
+//!   fields between them stay readable).
 //!
-//! Each pass searches the text once for each pattern and walks the stretches forward.
+//! Each pass searches the text once for each pattern and walks the stretches forward, and
+//! the second original-text pass searches a match beside its stretches again for each of its own matches.
 
 use std::collections::BTreeMap;
 
@@ -53,14 +64,9 @@ pub(crate) fn mask(
     patterns: &[(usize, Regex)],
     kinds: &[String],
 ) -> (String, BTreeMap<String, u64>) {
-    // A pattern that does not match the text before the rewriting pass first changes it does not
-    // match the original, and the original-text pass skips it.
-    let mut absent = vec![false; patterns.len()];
-    let rewritten = rewriting_pass(text, patterns, kinds, &mut absent);
-    if absent.iter().all(|&a| a) {
+    let Some(spans) = spans(text, patterns, kinds) else {
         return (text.to_owned(), BTreeMap::new());
-    }
-    let spans = union(rewritten, original_pass(text, patterns, kinds, &absent));
+    };
     let mut out = String::with_capacity(text.len());
     let mut counts = BTreeMap::new();
     let mut at = 0;
@@ -319,12 +325,37 @@ fn input_marks(text: &str, kinds: &[String]) -> Vec<Span> {
     marks
 }
 
-/// The original-text pass.
+/// The stretches to mask, in order, or `None` when no pattern matches the text.
+fn spans(text: &str, patterns: &[(usize, Regex)], kinds: &[String]) -> Option<Vec<Span>> {
+    // A pattern that does not match the text before the rewriting pass first changes it does not
+    // match the original, and the original-text passes skip it.
+    let mut absent = vec![false; patterns.len()];
+    let rewritten = rewriting_pass(text, patterns, kinds, &mut absent);
+    if absent.iter().all(|&a| a) {
+        return None;
+    }
+    let spans = union(
+        rewritten,
+        original_pass(text, patterns, kinds, &absent, join),
+    );
+    // The second original-text pass only adds stretches, so nothing the first two mask is left
+    // in clear.
+    Some(union(
+        spans,
+        original_pass(text, patterns, kinds, &absent, join_more),
+    ))
+}
+
+/// How a match is joined to the stretches it holds: [`join`] or [`join_more`].
+type Join = fn(&str, usize, usize, usize, &Regex, &mut Vec<Span>);
+
+/// The original-text pass, each match joined to the stretches it holds by `join`.
 fn original_pass(
     text: &str,
     patterns: &[(usize, Regex)],
     kinds: &[String],
     absent: &[bool],
+    join: Join,
 ) -> Vec<Span> {
     let mut spans = input_marks(text, kinds);
     for ((kind, regex), &absent) in patterns.iter().zip(absent) {
@@ -455,6 +486,160 @@ fn join(text: &str, start: usize, end: usize, kind: usize, regex: &Regex, held: 
             last.kept = false;
         }
     }
+}
+
+/// As [`join`], for the second original-text pass, but each of the pattern's own matches before
+/// the first stretch and after the last is masked, to its own earliest end, and the text joined
+/// after the last stretch runs to the quote that closes the match's value when it is quoted.
+fn join_more(
+    text: &str,
+    start: usize,
+    end: usize,
+    kind: usize,
+    regex: &Regex,
+    held: &mut Vec<Span>,
+) {
+    let first = &mut held[0];
+    if first.start < start {
+        // It starts inside a stretch, whose pattern took in its start: the stretch runs on to
+        // its end, over any others. A match that starts where a stretch starts is a broader
+        // pattern for the same secret, such as an unterminated key header after a whole key, so
+        // only the text joined after it is taken.
+        if end > first.end {
+            let far = held.iter().map(|s| s.end).fold(end, usize::max);
+            let first = &mut held[0];
+            first.end = far;
+            first.kept = false;
+            held.truncate(1);
+        }
+        return;
+    }
+    // The text joined before the first stretch, back to whitespace or a quote, when
+    // [`own_matches`] gives any in the match's text before it.
+    let mut left = first.start;
+    while left > start {
+        let Some(c) = text[..left].chars().next_back() else {
+            break;
+        };
+        if c.is_whitespace() || c == '"' || c == '\'' {
+            break;
+        }
+        left -= c.len_utf8();
+    }
+    let mut ranges = Vec::new();
+    own_matches(&text[..first.start], regex, start, &mut ranges);
+    if !ranges.is_empty() {
+        ranges.push((left, first.start));
+        // All are masked, joined to each other and to the stretch where they meet it. A mask
+        // whose start is now the match's takes the match's kind.
+        ranges.retain(|(a, b)| a < b);
+        ranges.push((first.start, first.start));
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (a, b) in ranges {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        // The last holds the stretch's start, since every other ends at or before it.
+        if let Some((joined_start, _)) = merged.pop()
+            && joined_start < first.start
+        {
+            first.start = joined_start;
+            first.kind = kind;
+            first.kept = false;
+        }
+        held.splice(
+            0..0,
+            merged.into_iter().map(|(start, end)| Span {
+                start,
+                end,
+                kind,
+                kept: false,
+            }),
+        );
+    }
+    // The text joined after the last, unless it starts with `@`: to the quote that closes the
+    // match's value when it is quoted, or else to whitespace or one of the stops. Then the
+    // pattern's own matches in the rest of the match.
+    let Some(last) = held.last_mut() else {
+        return;
+    };
+    if last.end >= end {
+        return;
+    }
+    let text = &text[..end];
+    if !text[last.end..].starts_with('@') {
+        let run = joined_after(text, start, last.end);
+        if run > 0 {
+            last.end += run;
+            last.kept = false;
+        }
+    }
+    let mut ranges = Vec::new();
+    own_matches(text, regex, last.end, &mut ranges);
+    held.extend(ranges.into_iter().map(|(start, end)| Span {
+        start,
+        end,
+        kind,
+        kept: false,
+    }));
+}
+
+/// How many of a pattern's own matches beside the stretches of one match are looked for, empty
+/// ones included; after that many, the rest of the text is taken whole.
+const OWN_MATCHES: usize = 8;
+
+/// The pattern's own matches in `text` from `at`, in order, each from where it starts to its
+/// earliest end from there, or to its end when another match ends first, and on as
+/// [`joined_after`] says.
+fn own_matches(text: &str, regex: &Regex, mut at: usize, out: &mut Vec<(usize, usize)>) {
+    for _ in 0..OWN_MATCHES {
+        if at >= text.len() {
+            return;
+        }
+        let Some(found) = regex.find_at(text, at) else {
+            return;
+        };
+        let from = found.start();
+        if found.is_empty() {
+            let Some(c) = text[from..].chars().next() else {
+                return;
+            };
+            at = from + c.len_utf8();
+            continue;
+        }
+        let earliest = regex
+            .shortest_match_at(text, from)
+            .filter(|&end| {
+                end > from
+                    && regex
+                        .find_at(&text[..end], from)
+                        .is_some_and(|m| m.start() == from)
+            })
+            .unwrap_or(found.end());
+        let end = earliest + joined_after(text, from, earliest);
+        out.push((from, end));
+        at = end;
+    }
+    if at < text.len() {
+        out.push((at, text.len()));
+    }
+}
+
+/// The length of the text joined after the match `from..to` in `text`: to the quote that closes
+/// a quoted value, or else to whitespace or one of the stops.
+fn joined_after(text: &str, from: usize, to: usize) -> usize {
+    quoted_run(text, from, to).unwrap_or_else(|| stops_run(&text[to..]))
+}
+
+/// The length of the start of `text` up to whitespace or one of the stops.
+fn stops_run(text: &str) -> usize {
+    text.chars()
+        .take_while(|&c| !c.is_whitespace() && !RIGHT_STOPS.contains(&c))
+        .map(char::len_utf8)
+        .sum()
 }
 
 /// When the match `from..to` in `text` holds a value that opens with a quote, after its first `:`
@@ -622,10 +807,8 @@ mod tests {
 
     /// Which bytes of `text` masking leaves in clear.
     fn after_clear(text: &str, patterns: &[(usize, Regex)], kinds: &[String]) -> Vec<bool> {
-        let mut absent = vec![false; patterns.len()];
-        let rewritten = rewriting_pass(text, patterns, kinds, &mut absent);
         let mut clear = vec![true; text.len()];
-        for span in union(rewritten, original_pass(text, patterns, kinds, &absent)) {
+        for span in spans(text, patterns, kinds).unwrap_or_default() {
             assert!(span.start < span.end, "{span:?}");
             if !span.kept {
                 clear[span.start..span.end].fill(false);
@@ -698,6 +881,148 @@ mod tests {
             "TOKEN=sk-api-kkey :passpasswd' =[REDACTED:x]apikey",
             &patterns,
             &kinds,
+        );
+    }
+
+    #[test]
+    fn a_kept_mark_a_mask_takes_in_is_masked() {
+        // A mark one pass keeps and another masks is masked.
+        let (patterns, kinds) = custom(&[("t", "TOK"), ("m", r"t\]\[")]);
+        let (masked, _) = mask("[REDACTED:t]TOK", &patterns, &kinds);
+        assert_eq!(masked, "[REDACTED:t]");
+    }
+
+    /// Which bytes of `text` the rewriting pass and the first original-text pass leave in clear.
+    fn first_passes_clear(text: &str, patterns: &[(usize, Regex)], kinds: &[String]) -> Vec<bool> {
+        let mut absent = vec![false; patterns.len()];
+        let rewritten = rewriting_pass(text, patterns, kinds, &mut absent);
+        let mut clear = vec![true; text.len()];
+        if absent.iter().all(|&a| a) {
+            return clear;
+        }
+        for span in union(
+            rewritten,
+            original_pass(text, patterns, kinds, &absent, join),
+        ) {
+            if !span.kept {
+                clear[span.start..span.end].fill(false);
+            }
+        }
+        clear
+    }
+
+    #[test]
+    fn the_second_original_text_pass_only_adds_masks() {
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let values = [
+            token,
+            "AKIAQWERTYUIOPASDFGH",
+            "Bearer abcdefghijklmnop",
+            "hunter2hunter2",
+            "abc",
+            "",
+            "x",
+            "[REDACTED:jwt]",
+            "[REDACTED:",
+            "-----BEGIN PRIVATE KEY-----",
+            "-----END PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN",
+            "https://x-access-token:",
+            "@h/x",
+            "s3cr3t!",
+        ];
+        let keys = ["password", "token", "pwd", "pin", "x", "url", ""];
+        let seps = ["=", ":", ": ", "", "/"];
+        let quotes = ["\"", "'", ""];
+        let joins = ["&", ",", ";", " ", "\n", ""];
+        let packs = [
+            pack(),
+            custom(&[
+                ("t", "TOK|ghp_[a-z0-9]{36}"),
+                ("m", r"^\S{6,}|x\S*TOK"),
+                ("n", r"\bpin\W+\S+"),
+            ]),
+            custom(&[
+                ("t", "AKIA[A-Z]{16}"),
+                ("a", r"x.*abc|pass\w*=\S+"),
+                ("b", r"abc.*\[|(?m)^.{4}"),
+            ]),
+        ];
+        let mut seed: u64 = 0x5eed_2026;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for (patterns, kinds) in &packs {
+            for _ in 0..20_000 {
+                let mut text = String::new();
+                for _ in 0..1 + next(6) {
+                    let q = quotes[next(quotes.len())];
+                    let k = keys[next(keys.len())];
+                    let s = seps[next(seps.len())];
+                    let v = values[next(values.len())];
+                    let j = joins[next(joins.len())];
+                    text.push_str(&format!("{q}{k}{q}{s}{q}{v}{q}{j}"));
+                }
+                let (first, all) = (
+                    first_passes_clear(&text, patterns, kinds),
+                    after_clear(&text, patterns, kinds),
+                );
+                let left: Vec<usize> = (0..text.len()).filter(|&i| all[i] && !first[i]).collect();
+                assert!(left.is_empty(), "{text:?} leaves {left:?} in clear");
+            }
+        }
+    }
+
+    #[test]
+    fn a_match_beside_a_stretch_runs_to_its_own_earliest_end() {
+        // A later match of the pattern that ends sooner does not end the one that starts first.
+        for (pack, text, secret) in [
+            (
+                [("t", "T{4}"), ("m", r"pass: \w+ \w+ .*|\w+ key.*")],
+                "pass: my key hunter2hunter2 TTTT",
+                "hunter2",
+            ),
+            (
+                [("tok", "TOK"), ("alt", "foo.*secret.*|x")],
+                "foo x secret123 TOK",
+                "secret123",
+            ),
+        ] {
+            let (patterns, kinds) = custom(&pack);
+            assert_covers(text, &patterns, &kinds);
+            let (masked, _) = mask(text, &patterns, &kinds);
+            assert!(!masked.contains(secret), "{text} was masked as {masked}");
+        }
+    }
+
+    #[test]
+    fn every_secret_of_one_match_beside_a_stretch_is_masked() {
+        let (patterns, kinds) = pack();
+        let token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        for text in [
+            format!(r#"{{"password":"hunter2hunter2","secret":"swordfish99","token":"{token}"}}"#),
+            format!("password=hunter2hunter2&secret=swordfish99&token={token}"),
+            format!("token={token}&password=hunter2hunter2&secret=swordfish99&user=bob"),
+        ] {
+            assert_covers(&text, &patterns, &kinds);
+            let (masked, _) = mask(&text, &patterns, &kinds);
+            assert!(
+                !masked.contains("hunter2") && !masked.contains("swordfish"),
+                "{text} was masked as {masked}"
+            );
+        }
+        // After the eighth on one side, the rest of that side is one mask.
+        let text = format!("token={token}{}", "&password=hunter2hunter2".repeat(40));
+        assert_covers(&text, &patterns, &kinds);
+        let (masked, _) = mask(&text, &patterns, &kinds);
+        assert!(!masked.contains("hunter2"), "{masked}");
+        assert_eq!(
+            masked.matches("[REDACTED:credential-assignment]").count(),
+            9,
+            "{masked}"
         );
     }
 

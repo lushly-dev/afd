@@ -13,8 +13,14 @@ async fn a_long_run_of_marks_and_tokens_is_masked_quickly() {
         "ghs_0123456789abcdefghijklmnopqrstuvwxyz-",
         "ghs_1234567_eyJabc.",
         "[REDACTED:",
+        "password=hunter2hunter2&ghp_0123456789abcdefghijklmnopqrstuvwxyz&",
+        "&password=hunter2hunter2",
     ] {
+        // A unit of fields follows one token, so one match holds a long run of them beside it.
         let mut text = String::new();
+        if unit.starts_with('&') {
+            text.push_str("token=ghp_0123456789abcdefghijklmnopqrstuvwxyz");
+        }
         while text.len() < 48 * 1024 {
             text.push_str(unit);
         }
