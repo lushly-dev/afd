@@ -780,6 +780,7 @@ nothing that sends.
 | `UNDO_NOT_POSSIBLE` | "Your provider no longer has some of these messages" | |
 | `PREVIEW_TOO_LARGE` | "This is too long to send as one" | Shorten it |
 | `REPLYSET_INCOMPLETE` | "Some replies have no text yet" | Ask the copilot to write them |
+| `RECIPIENT_CHANGED` | "A reply is no longer addressed to its message's sender"; V9 names the replies (`details.replies`) | Leave them out, send the others, and make them again in a new set |
 | `SIGN_IN_REQUIRED` | "Your provider refused this account's password" | The terminal, where accounts are signed in |
 | `SELECTION_SPANS_ACCOUNTS`, `VALIDATION_ERROR`, any other `INVALID_INPUT` | "Mail couldn't do that" with the engine's message | Nothing: a defect of the app (A-T4, A-T8) |
 | Any other code | "Mail couldn't do that" with the engine's or Loam's message | Retry when `retryable` is true; otherwise nothing |

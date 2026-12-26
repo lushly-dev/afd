@@ -460,8 +460,8 @@ and drops the set's audit:
 It takes `mail-replyset-show`'s input and budget, and **shows only a set the send would send now**:
 it fails, with the send's own error, wherever `mail-replyset-send` fails before its hold (a stale
 `revision`, `PREVIEW_CHANGED`; a set sending, sent or with a reply of unknown outcome, `WORK_RUNNING`,
-`INVALID_INPUT` or `SEND_OUTCOME_UNKNOWN`; a reply with no text, `REPLYSET_INCOMPLETE`; a removed
-account; `PREVIEW_TOO_LARGE`), and on a reply still being handed over (`WORK_RUNNING`), so Loam never
+`INVALID_INPUT` or `SEND_OUTCOME_UNKNOWN`; a reply with no text, `REPLYSET_INCOMPLETE`; a recipient
+its source message no longer gives, `RECIPIENT_CHANGED`; a removed account; `PREVIEW_TOO_LARGE`), and on a reply still being handed over (`WORK_RUNNING`), so Loam never
 asks for a send the engine refuses. Its data is never larger than `mail-replyset-show`'s, which every
 change measures, so every set the send would send reads whole.
 
@@ -773,7 +773,8 @@ text differs from the shared text, so the person reviews the differences before 
 For audit, as the proposal's 4.8 asks:
 
 - **When the set is made:** each reply's recipient, as the engine derived it from the source
-  message then, kept with the reply.
+  message then, kept with the reply. A send checks it against the source message again and never
+  replaces it ([10.3](engine.spec.md#103-reply-sets)).
 - **Every submission,** kept with the reply until the set is removed: the unit id; the inputs it
   was handed (the source message's id and the digest of the source text handed out, each answer's
   id and revision, the instructions' version); the submitter (the actor's kind and token id); when;

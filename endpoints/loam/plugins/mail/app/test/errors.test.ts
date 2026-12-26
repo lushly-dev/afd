@@ -93,6 +93,7 @@ const TABLE: Array<[string, Doing, string, Offer, Record<string, unknown>?, Undo
 	['UNDO_NOT_POSSIBLE', 'undo', 'Your provider no longer has some of these messages', 'none'],
 	['PREVIEW_TOO_LARGE', 'send', 'This is too long to send as one', 'shorten'],
 	['REPLYSET_INCOMPLETE', 'send', 'Some replies have no text yet', 'copilot'],
+	['RECIPIENT_CHANGED', 'send', "A reply is no longer addressed to its message's sender", 'none'],
 	['SIGN_IN_REQUIRED', 'read', "Your provider refused this account's password", 'terminal'],
 	// A defect of the app: the engine's message, and nothing more.
 	['SELECTION_SPANS_ACCOUNTS', 'change', "Mail couldn't do that: The engine said so", 'none'],
@@ -155,6 +156,7 @@ describe('A-T8: errors as the person sees them', () => {
 			'UNDO_NOT_POSSIBLE',
 			'PREVIEW_TOO_LARGE',
 			'REPLYSET_INCOMPLETE',
+			'RECIPIENT_CHANGED',
 			'SIGN_IN_REQUIRED',
 			'SELECTION_SPANS_ACCOUNTS',
 			'VALIDATION_ERROR',

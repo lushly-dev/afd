@@ -130,11 +130,24 @@ describe('Send: a refusal is said before Send (A-T11)', () => {
 			/^Mail said: These replies are too long to send as one: send fewer at a time \(PREVIEW_TOO_LARGE\)$/,
 		],
 		['INVALID_INPUT', /^Mail said: refused \(INVALID_INPUT\)$/],
-	])('%s: said from the preview, Send refused with no call', async (code, words) => {
+		[
+			'RECIPIENT_CHANGED',
+			/^Mail said: Reply 2 is no longer addressed to its message's sender: leave it out here, and make it again in a new set/,
+			{ replyset: 1, replies: [2] },
+		],
+		[
+			'RECIPIENT_CHANGED',
+			/^Mail said: Replies 1 and 2 are no longer addressed to their messages' senders: leave them out here, and make them/,
+			{ replyset: 1, replies: [1, 2] },
+		],
+	])('%s: said from the preview, Send refused with no call', async (code, words, details?) => {
 		const { view, named } = await shown({
 			'mail-replyset-show': [ok(three), ok(three)],
 			'mail-replyset-part-preview': [
-				failed(code, 'refused', { suggestion: 'Run mail-replyset-show.' }),
+				failed(code, 'refused', {
+					suggestion: 'Run mail-replyset-show.',
+					...(details && { details }),
+				}),
 			],
 		});
 		// Two chosen: one reply too large alone is told to be shortened instead (replysets-review, finding 7).

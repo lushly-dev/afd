@@ -17,9 +17,10 @@
 //! It shows only a set the send would send now: it refuses, with the send's
 //! own error, every set `mail-replyset-send` refuses before its hold (its
 //! state, a reply of unknown outcome or with no text, nothing left to send, a
-//! removed account), so Loam never asks the person for a send the engine
-//! refuses. Like `mail-replyset-show`, it holds no time of reading and no live
-//! token lookup, so two reads of an unchanged set are equal in canonical JSON.
+//! recipient its source message no longer gives, a removed account), so Loam
+//! never asks the person for a send the engine refuses. Like
+//! `mail-replyset-show`, it holds no time of reading and no live token lookup,
+//! so two reads of an unchanged set are equal in canonical JSON.
 //! Every value written by mail or by callers sits in a part labelled
 //! `"trust": "content"`.
 //!
@@ -40,7 +41,7 @@ use afd::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::send::{Fence, unsendable};
+use super::send::{Fence, Loaded, unsendable};
 use super::{
     PART_PREVIEW, PREVIEW, SHOW_BUDGET, created_at_parameter, named_replies,
     part_preview_too_large, preview_fits, replies_parameter, replyset_not_found,
@@ -144,19 +145,19 @@ pub(super) fn preview_json(
     })
 }
 
-/// Why the preview refuses `detail`: the send's own refusals, and a reply
+/// Why the preview refuses `loaded`: the send's own refusals, and a reply
 /// still being handed over, which the send's checks leave to its transaction.
 /// That last is defensive: a reply is `sending` only while its set is, which
 /// `unsendable` refuses, and opening the store settles any left over.
 fn refused(
     id: i64,
-    detail: &ReplySetDetail,
-    account: Option<&AccountRow>,
+    loaded: &Loaded,
     expected: Fence,
     named: Option<&[i64]>,
 ) -> Option<CommandError> {
-    unsendable(id, detail, account, expected, named).or_else(|| {
-        detail
+    unsendable(id, loaded, expected, named).or_else(|| {
+        loaded
+            .detail
             .replies
             .iter()
             .any(|r| r.send_state == ReplySendState::Sending)
@@ -212,23 +213,17 @@ impl Preview {
         } else {
             None
         };
-        let loaded = self.engine.with_store(|store| {
-            let Some(detail) = store.replyset(id)? else {
-                return Ok(None);
-            };
-            let accounts = store.accounts()?;
-            let account = accounts.into_iter().find(|a| a.id == detail.set.account);
-            Ok(Some((detail, account)))
-        });
-        let (detail, account) = match loaded {
+        let loaded = self
+            .engine
+            .with_store(|store| Loaded::read(store, id, named.as_deref()));
+        let loaded = match loaded {
             Ok(Some(loaded)) => loaded,
             Ok(None) => return failure(replyset_not_found(id)),
             Err(error) => return failure(store_failure(&error)),
         };
         if let Some(error) = refused(
             id,
-            &detail,
-            account.as_ref(),
+            &loaded,
             Fence {
                 revision: expected_revision,
                 created_at: expected_created_at,
@@ -238,7 +233,7 @@ impl Preview {
         ) {
             return failure(error);
         }
-        let result = preview_json(&detail, account.as_ref(), named.as_deref());
+        let result = preview_json(&loaded.detail, loaded.account.as_ref(), named.as_deref());
         // Never larger than `mail-replyset-show`'s, which `unsendable` has just
         // measured, so this holds for every set the send would send.
         if !fits(&result, budget(&context, SHOW_BUDGET)) || !preview_fits(&result) {

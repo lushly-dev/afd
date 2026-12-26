@@ -29,6 +29,7 @@ use crate::read::{integer, parameter, required};
 use crate::screening::proposer_of;
 use crate::store::{
     AccountRow, ReplyRow, ReplySendState, ReplySetDetail, ReplySetSendRefusal, ReplySetState,
+    Store, StoreError,
 };
 
 /// Bounded timeout for each best-effort IMAP `APPEND` of a sent reply copy.
@@ -87,22 +88,14 @@ fn check_before_hold(engine: &Engine, input: &Value, part: bool) -> Option<Comma
         Ok(made) => made,
         Err(error) => return Some(*error),
     };
-    let (detail, account) = match engine.with_store(|store| {
-        let Some(detail) = store.replyset(id)? else {
-            return Ok(None);
-        };
-        let accounts = store.accounts()?;
-        let account = accounts.into_iter().find(|a| a.id == detail.set.account);
-        Ok(Some((detail, account)))
-    }) {
+    let loaded = match engine.with_store(|store| Loaded::read(store, id, named.as_deref())) {
         Ok(Some(loaded)) => loaded,
         Ok(None) => return Some(replyset_not_found(id)),
         Err(error) => return Some(store_failure(&error)),
     };
     unsendable(
         id,
-        &detail,
-        account.as_ref(),
+        &loaded,
         Fence {
             revision: Some(expected_revision),
             created_at: expected_created_at,
@@ -110,6 +103,38 @@ fn check_before_hold(engine: &Engine, input: &Value, part: bool) -> Option<Comma
         },
         named.as_deref(),
     )
+}
+
+/// What the checks before a send's hold and its preview read, together, of
+/// the set they check.
+pub(super) struct Loaded {
+    pub(super) detail: ReplySetDetail,
+    pub(super) account: Option<AccountRow>,
+    /// The replies to send whose source messages no longer give their
+    /// recipients, by id.
+    changed_recipients: Vec<i64>,
+}
+
+impl Loaded {
+    /// Reads reply set `id` for a send of it, of `named` when given; `None`
+    /// when there is none.
+    pub(super) fn read(
+        store: &Store,
+        id: i64,
+        named: Option<&[i64]>,
+    ) -> Result<Option<Self>, StoreError> {
+        let Some(detail) = store.replyset(id)? else {
+            return Ok(None);
+        };
+        let accounts = store.accounts()?;
+        let account = accounts.into_iter().find(|a| a.id == detail.set.account);
+        let changed_recipients = store.changed_recipients(&detail, named)?;
+        Ok(Some(Self {
+            detail,
+            account,
+            changed_recipients,
+        }))
+    }
 }
 
 /// What a send or its preview names of the set it was previewed on: its
@@ -129,15 +154,16 @@ pub(super) struct Fence {
 /// `createdAt`), its state, `revision` (when `expected` names one), a reply
 /// of unknown outcome, a named reply that is not an unsent reply of the
 /// set (with `named`), a reply to send with no text, nothing left to send, a
+/// reply to send whose recipient its source message no longer gives, a
 /// removed account, or a preview too large to show. Shared with
 /// `mail-replyset-preview`, so Loam never asks for a send the engine refuses.
 pub(super) fn unsendable(
     id: i64,
-    detail: &ReplySetDetail,
-    account: Option<&AccountRow>,
+    loaded: &Loaded,
     expected: Fence,
     named: Option<&[i64]>,
 ) -> Option<CommandError> {
+    let (detail, account) = (&loaded.detail, loaded.account.as_ref());
     // Another set under the id is said as that first, whatever its state, as
     // the send's transaction refuses it.
     if let Some(replaced) = fence_refusal(id, &detail.set, None, expected.created_at, expected.read)
@@ -165,6 +191,13 @@ pub(super) fn unsendable(
     }
     if let Some(why) = detail.send_refusal(named) {
         return Some(send_refusal(id, why));
+    }
+    if !loaded.changed_recipients.is_empty() {
+        let changed = loaded.changed_recipients.clone();
+        return Some(send_refusal(
+            id,
+            ReplySetSendRefusal::RecipientChanged(changed),
+        ));
     }
     if account.is_none() {
         return Some(send_refusal(id, ReplySetSendRefusal::AccountNotFound));

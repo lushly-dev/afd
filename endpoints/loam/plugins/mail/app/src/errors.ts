@@ -151,6 +151,8 @@ export function explain(
 		return said('Your provider no longer has some of these messages', 'none');
 	if (code === 'PREVIEW_TOO_LARGE') return said('This is too long to send as one', 'shorten');
 	if (code === 'REPLYSET_INCOMPLETE') return said('Some replies have no text yet', 'copilot');
+	if (code === 'RECIPIENT_CHANGED')
+		return said("A reply is no longer addressed to its message's sender", 'none');
 	if (code === 'SIGN_IN_REQUIRED')
 		return said("Your provider refused this account's password", 'terminal');
 	// A defect of the app (SELECTION_SPANS_ACCOUNTS, VALIDATION_ERROR, any other INVALID_INPUT), or a code this app

@@ -284,6 +284,35 @@ pub(super) fn replyset_incomplete(id: i64, missing: usize) -> CommandError {
     .with_retryable(false)
 }
 
+/// `RECIPIENT_CHANGED`: the source messages of `replies` no longer give the
+/// addresses stored with them. It names the replies by id alone, never an
+/// address, and nothing is changed: the person makes those replies again.
+fn recipient_changed(id: i64, replies: &[i64]) -> CommandError {
+    let named = replies
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let which = if replies.len() == 1 {
+        format!(
+            "reply {named} of reply set {id} is addressed to someone other than its message's sender as Mail reads it now"
+        )
+    } else {
+        format!(
+            "replies {named} of reply set {id} are addressed to someone other than their messages' senders as Mail reads them now"
+        )
+    };
+    CommandError::new("RECIPIENT_CHANGED", which)
+        .with_suggestion(
+            "Make the replies `details.replies` names again in a new set with mail-replyset-create, then send this set's other replies by naming them in mail-replyset-part-send.",
+        )
+        .with_retryable(false)
+        .with_details(std::collections::HashMap::from([
+            ("replyset".to_string(), json!(id)),
+            ("replies".to_string(), json!(replies)),
+        ]))
+}
+
 fn not_held(message_id: i64) -> CommandError {
     CommandError::new(
         "NOT_HELD",
@@ -457,6 +486,7 @@ pub(super) fn send_refusal(id: i64, why: ReplySetSendRefusal) -> CommandError {
             "the reply set's account no longer exists",
         )
         .with_suggestion("Run `loam-mail mail-account-list` to see the accounts."),
+        ReplySetSendRefusal::RecipientChanged(replies) => recipient_changed(id, &replies),
         ReplySetSendRefusal::NotUnsent(reply) => *invalid(
             format!("`replies` names {reply}, which is not an unsent reply of reply set {id}"),
             NAME_UNSENT,
