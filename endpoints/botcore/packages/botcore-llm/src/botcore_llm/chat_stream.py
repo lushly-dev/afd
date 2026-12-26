@@ -7,12 +7,12 @@ which must return a single CommandResult. ``llm_chat`` collects this stream.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import anyio
 from afd import CommandResult, error, success
 from afd.core.errors import CommandError
 from afd.core.streaming import (
@@ -73,6 +73,35 @@ async def _abort_turn(entry: SessionEntry) -> bool:
     return True
 
 
+async def _stop_turn(entry: SessionEntry, turn: asyncio.Task[Any]) -> None:
+    """Cancel a turn nobody waits for any more and abort it, whatever cancels come meanwhile.
+
+    An MCP server repeats its cancel at every await until the call ends; the shield holds that
+    back. A plain second cancel passes the shield, so the abort runs in a task of its own. Such
+    a cancel is raised once the abort is answered or given up.
+    """
+
+    async def stop() -> None:
+        await asyncio.wait({turn}, timeout=_ABORT_TIMEOUT)
+        if turn.done() and not turn.cancelled():
+            turn.exception()  # Read, so that asyncio does not log it as never retrieved.
+        await _abort_turn(entry)
+
+    turn.cancel()  # Before the first await, so that a turn not yet started never is.
+    stopping = asyncio.create_task(stop())
+    cancelled: asyncio.CancelledError | None = None
+    with anyio.CancelScope(shield=True):
+        while not stopping.done():
+            try:
+                await asyncio.wait({stopping})
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        if stopping.cancelled():  # The event loop is shutting down and cancelled every task.
+            await stop()
+    if cancelled is not None:
+        raise cancelled
+
+
 async def llm_chat_stream(
     session_id: str,
     message: str,
@@ -92,7 +121,8 @@ async def llm_chat_stream(
     ``content``.
 
     Closing the generator early, cancelling its consumer or reaching ``timeout``
-    aborts whatever turn the session is running. When the runtime does not answer that
+    aborts whatever turn the session is running, and waits a few seconds at most for the
+    runtime to answer; a cancellation then goes on as usual. When the runtime does not answer that
     abort after a timeout, the error's ``details`` hold ``turn_may_be_running: True``.
     Without ``timeout``, the Copilot SDK's default of 60 seconds applies.
     """
@@ -219,11 +249,8 @@ async def llm_chat_stream(
         if next_event is not None and not next_event.done():
             next_event.cancel()
         if not turn.done():
-            # The consumer stopped early or was cancelled: stop waiting and abort the turn.
-            turn.cancel()
-            with contextlib.suppress(BaseException):
-                await turn
-            await _abort_turn(entry)
+            # The consumer stopped early or was cancelled.
+            await _stop_turn(entry, turn)
 
 
 def chat_result(chunk: StreamChunk) -> CommandResult[dict] | None:

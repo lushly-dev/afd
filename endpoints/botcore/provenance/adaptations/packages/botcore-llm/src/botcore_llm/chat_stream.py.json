@@ -2,9 +2,9 @@
   "path": "packages/botcore-llm/src/botcore_llm/chat_stream.py",
   "upstream_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
   "staged_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
-  "current_import_sha256": "edf6699f8bb6ec9b3d4625ee41010c2e2e4a525e3362d901323012d77cb7e96d",
+  "current_import_sha256": "f505414a76710db6f42a36313041298dd7bbe18cc74cd25608f700554f776a52",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Stop a chat turn that reaches its timeout (lushly-dev/afd#5738); Bound session destroy and carry the running-turn warning into the task (#5832); Bound agent_start and report an unconfirmed task_cancel (#5881)"
+  "import_reason": "Imported exact frozen staged-input bytes; Stop a chat turn that reaches its timeout (lushly-dev/afd#5738); Bound session destroy and carry the running-turn warning into the task (#5832); Bound agent_start and report an unconfirmed task_cancel (#5881); Send and await a cancelled chat's abort before the cancellation goes on (#5973)"
 }

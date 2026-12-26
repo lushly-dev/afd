@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "aeeb3b051209a989eb4a07eaf3eed44e153833ae3ee7734e7ade4fbd22b27eab",
+  "current_import_sha256": "c75e5f3001de9ff62745216e19223693ef2fe5296873a051e56a8f0c4835fd36",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Suggestions on not-found and state errors (lushly-dev/afd#5863); Bound agent_start and report an unconfirmed task_cancel (#5881)"
+  "import_reason": "Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Suggestions on not-found and state errors (lushly-dev/afd#5863); Bound agent_start and report an unconfirmed task_cancel (#5881); Send and await a cancelled chat's abort before the cancellation goes on (#5973)"
 }

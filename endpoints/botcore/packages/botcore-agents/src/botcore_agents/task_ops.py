@@ -30,8 +30,8 @@ TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({"completed", "failed", "canc
 async def stop_pump(pump: asyncio.Task[None]) -> None:
     """Cancel a chat pump and wait until its turn's abort is answered or given up.
 
-    Several callers may stop one pump, and any of them may itself be cancelled. A second cancel
-    would end the abort before its answer, so the pump gets only one.
+    Several callers may stop one pump, and any of them may itself be cancelled. One cancel is
+    enough: the chat stream finishes its abort before it ends.
     """
     if not pump.done():
         if not pump.cancelling():
