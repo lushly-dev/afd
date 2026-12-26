@@ -411,6 +411,41 @@ def _trim_list_to(section: dict, key: str, depth: int, keep_min: int, over: int)
     return over
 
 
+_NESTED_COMPARE_TARGETS = (
+    (
+        "when_it_runs",
+        ("ungrouped", "multiple_groups", "slow_new_tests", "new_files_without_timing"),
+    ),
+    ("per_merge_budget", ("top_adders",)),
+)
+
+
+def _trim_nested_sections(compare: dict, data: dict, over: int) -> int:
+    for sec_key, sub_keys in _NESTED_COMPARE_TARGETS:
+        for parent, depth in ((compare, 5), (data, 4)):
+            sub = parent.get(sec_key)
+            if isinstance(sub, dict):
+                for sub_key in sub_keys:
+                    over = _trim_list_to(sub, sub_key, depth, 0, over)
+    return over
+
+
+def _trim_nested_exact(compare: dict, data: dict) -> bool:
+    for sec_key, sub_keys in _NESTED_COMPARE_TARGETS:
+        for parent, depth in ((compare, 5), (data, 4)):
+            sub = parent.get(sec_key)
+            if not isinstance(sub, dict):
+                continue
+            for sub_key in sub_keys:
+                if _response_chars(data) <= MAX_RESPONSE_CHARS:
+                    return True
+                while (
+                    _response_chars(data) > MAX_RESPONSE_CHARS and len(sub.get(sub_key) or []) > 0
+                ):
+                    _pop_item(sub, sub_key, depth)
+    return _response_chars(data) <= MAX_RESPONSE_CHARS
+
+
 def fit_compare_response_budget(data: dict) -> None:
     """Keep the combined primary + compare indented JSON strictly under `MAX_RESPONSE_CHARS`
     without re-serializing on every popped item and without dropping warnings."""
@@ -425,9 +460,12 @@ def fit_compare_response_budget(data: dict) -> None:
     for section, depth in ((compare, 4), (data, 3)):
         over = _trim_list_to(section, "not_observed", depth, 0, over)
 
-    # 1b. Trim `costly_and_quiet` lists down to 0 when present (compare first, then primary).
-    for section, depth in ((compare, 4), (data, 3)):
-        over = _trim_list_to(section, "costly_and_quiet", depth, 0, over)
+    # 1b. Trim nested when_it_runs / per_merge_budget lists, costly_and_quiet, and edit-only lists.
+    over = _trim_nested_sections(compare, data, over)
+
+    for key in ("costly_and_quiet", "only_fails_when_edited"):
+        for section, depth in ((compare, 4), (data, 3)):
+            over = _trim_list_to(section, key, depth, 0, over)
 
     # 2. Trim `examples` lists, keeping at least 1 if present.
     for section, depth in ((compare, 4), (data, 3)):
@@ -446,14 +484,17 @@ def fit_compare_response_budget(data: dict) -> None:
 
     # Re-measure once accurately; if still slightly over due to `more` counter digit growth,
     # finish trimming compare rows (even down to 0) before leaving warnings untouched.
-    over = _response_chars(data) - MAX_RESPONSE_CHARS
-    if over <= 0:
+    if _response_chars(data) <= MAX_RESPONSE_CHARS:
+        return
+    if _trim_nested_exact(compare, data):
         return
     for section, key, depth, keep_min in (
         (compare, "not_observed", 4, 0),
         (data, "not_observed", 3, 0),
         (compare, "costly_and_quiet", 4, 0),
         (data, "costly_and_quiet", 3, 0),
+        (compare, "only_fails_when_edited", 4, 0),
+        (data, "only_fails_when_edited", 3, 0),
         (compare, "examples", 4, 0),
         (data, "examples", 3, 1),
         (compare, "rows", 4, 0),

@@ -537,14 +537,19 @@ first, as the limit permits. Each log read is one counted request.
   `partly`, `why` (begins `requests`, `allowance` or `github`) and `reached`: `step` (`lists`,
   `attempts`, `prs`, `jobs` or `logs`), `window_listed` (share of the window listed), `runs`,
   `attempts_left`, `prs_left`, `steps_left`, `failed_summaries_left`,
-  `passed_summaries_left`; a share reads 1.0 only when whole), `requests_used`, `allowance`
-  (`remaining`, `limit`, as last seen),
+  `passed_summaries_left`, `passing_test_logs_left`; a share reads 1.0 only when whole),
+  `requests_used`, `allowance` (`remaining`, `limit`, as last seen),
   `allowance_graphql` (the GraphQL allowance as last seen), `folded` when the fold did or held
   back anything (below: `folded` (the days folded, as `{first, last}` runs of days),
   `lines_before`, `lines_after`, `bytes_before`, `bytes_after`, `error` when the folded record
   could not be written, and `not_folded`, each `why` with its `days` and a `suggestion`) and,
   with a shared folder, `shared` (`path`, `written`, `error`) and `warnings` (the checks known
-  could not be read, so no summary was). `read` means the window is all listed, every pull
+  could not be read, so no summary was). After `ci` finishes runs, pairs and paths, a bounded
+  best-effort pass (at most 25 requests per collection) reads passing CI job logs for
+  `test-files` lines so repositories without Lefthook hook-group steps can also collect
+  per-test-file timing within their GitHub allowance; non-test job names are skipped for 7 days
+  after two empty samples and checked job ids are shared across machines. `read` means the window
+  is all listed, every pull
   request run listed without its number has been looked up, every finished attempt that ran
   has its steps, or is on record as one GitHub no longer gives, every failed
   group step's summary was asked for, and the collection did not stop at a limit; a run still
@@ -576,8 +581,9 @@ first, as the limit permits. Each log read is one counted request.
   `unreadable_jobs` (when a later rebuild sees an expired or unreadable log while keeping the
   previously read names). `test-files` lines (`test-files:<source>:<digest>`): per-test-file
   `[path, seconds or null, outcome (passed, failed, skipped, unknown)]` extracted from CI job
-  logs that `gate-outcome-collect` already fetches (failed jobs and hook-group steps; zero extra
-  GitHub API calls), keeping only validated repo-relative paths and numeric durations. `paths`
+  logs (failed jobs, hook-group steps, and a bounded best-effort passing-job log pass after CI
+  pairing and paths finish, skipping non-test job scopes after sampling), keeping only
+  validated repo-relative paths and numeric durations. `paths`
   lines (`paths:<base>:<head>`): the sorted, bounded (at most
   300) relative repository paths changed between `base` and `head` from GitHub's compare API
   (never file contents or diff hunks), with `status` (`read`, `gone`, `unreadable`) and
@@ -620,7 +626,9 @@ first, as the limit permits. Each log read is one counted request.
   (the pull requests whose parts are left, each with its merge time and the reads of it tried,
   and whether they go before the next listing; no body or comment, and no span is recorded
   while one is left), local-only `pr_states` and
-  `pair_retries` caches, and how the last collection ended.
+  `pair_retries` caches, shared `test_file_logs_checked` and `non_test_job_names` caches
+  (published across machines for passing-job log deduplication), and how the last collection
+  ended.
 - The fold. At the end of each collection, under its lock, every whole UTC day more than 180
   days before today that is wholly collected (every moment of it listed, every earlier attempt
   on record, every attempt that ran with its steps or on record as one GitHub no longer gives)
@@ -665,8 +673,9 @@ first, as the limit permits. Each log read is one counted request.
 
 ## gate_outcome_report(days=7, ending_days_ago=0, compare_ending_days_ago=None, by="workflow",
 ##   where=None, workflow=None, check=None, area=None, test_file=None,
-##   costly_minutes_per_week=None, quiet_min_runs=None, finding_class=None, decision=None,
-##   pull_request=None, due=None, sort="minutes", limit=25)
+##   costly_minutes_per_week=None, quiet_min_runs=None, base=None,
+##   per_merge_budget_minutes=None, slow_new_test_seconds=None, finding_class=None,
+##   decision=None, pull_request=None, due=None, sort="minutes", limit=25)
 Read-only, but for the pull request numbers a comparison keeps (below).
 For the window of `days` whole UTC days whose last is `ending_days_ago` days before
 today (today 25 Nov, `days: 7, ending_days_ago: 2` is 17 to 23 Nov), one row for each workflow,
@@ -693,17 +702,19 @@ historical snapshots.
   `local` rows with `by: check` when `runs` is collected, or with `by: test-file`).
   `workflow`: a workflow by its name or its file. `check`: a check by its id.
   `test_file`: a repository-relative test file path (`by: test-file`).
-  `costly_minutes_per_week` / `quiet_min_runs`: optional overrides for `[gate_outcome]`'s
-  stated defaults (`5.0` min/week, `20` runs) with `by: test-file`.
+  `costly_minutes_per_week` / `quiet_min_runs` / `per_merge_budget_minutes` /
+  `slow_new_test_seconds` / `base`: optional overrides for `[gate_outcome]`'s stated defaults
+  (`5.0` min/week, `20` runs, `15.0` min per-merge budget, `10.0`s slow-new threshold) and
+  base ref with `by: test-file`.
   `sort`: `minutes` (wall time by workflow, step time by check, time per week by test-file;
   the default), `failed` or `runs`, largest first. `limit`: 1 to 75, for each list; `more`
   says how many each left out.
 - Filters go with groupings: `where` and `workflow` with `workflow`; `where`, `workflow` and
   `check` with `check`; `area` with `area`; `finding_class`, `area`, `check`,
   `decision` and `pull_request` with `class`; `check`, `area` and `due` with `decision`;
-  `where`, `workflow`, `check`, `area`, `test_file`, `costly_minutes_per_week` and
-  `quiet_min_runs` with `test-file`. One that does not go with `by` is `INVALID_INPUT`, with
-  those that do.
+  `where`, `workflow`, `check`, `area`, `test_file`, `costly_minutes_per_week`,
+  `quiet_min_runs`, `base`, `per_merge_budget_minutes` and `slow_new_test_seconds` with
+  `test-file`. One that does not go with `by` is `INVALID_INPUT`, with those that do.
 - A row: `workflow` (its name), `file`, `where`, `runs` (finished runs), `passed`, `failed`
   (GitHub's `failure`, `timed_out` and `startup_failure`), `cancelled`, `action_required`,
   `skipped` and, when any, `other` (any other conclusion), each counted apart;
@@ -884,7 +895,14 @@ historical snapshots.
   `unknown`, never silent zeros. `notes` states that the merge queue counts catches only on
   strict proof so "no catch on record" undercounts there, with never having failed shown
   separately. `settings` reports the active limits and whether they came from defaults,
-  `botcore.toml` `[gate_outcome]`, or command overrides.
+  `botcore.toml` `[gate_outcome]`, or command overrides. `only_fails_when_edited` lists test
+  files whose failures on record were always fixed by changing the test (`tests-changed`) and
+  never the source or flaky retries. `when_it_runs` checks that every test file belongs to
+  exactly one configured `[gate_outcome.test_groups]` group (`every-merge`, `daily`, or
+  `before-release`) and flags slow new test files (`>= slow_new_test_seconds`, default `10.0`s)
+  as defaulting to `daily`. `per_merge_budget` evaluates the per-merge run time against
+  `per_merge_budget_minutes` (default `15.0` min), reports when a branch pushes the total over
+  budget, names `top_adders`, and reports `unknown` when timing records are missing.
 - `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:
   `sources.ci` (`read` when every moment of the window was listed and every run that ran has
   its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`
@@ -905,9 +923,11 @@ historical snapshots.
   read; runs of other events left out; the verdict setting; checks that could not be known);
   `more`.
 - Errors: `VALIDATION_ERROR` (a value outside its list or range, with the list),
-  `INVALID_INPUT` (a workflow the record does not know, or a check or an area, with the closest
-  names and how many are known; a filter that does not go with `by`), `NOT_COLLECTED` (no machine's
-  record holds this repository), `NO_WORKSPACE`,
+  `INVALID_INPUT` (a workflow the record does not know, or a check, area, or unresolved
+  `base` ref, with suggestions; a filter that does not go with `by`), `NOT_COLLECTED` (no
+  machine's record holds this repository; `by: test-file` is an exception and succeeds on an
+  empty record with `unknown` counts, a warning, and `when_it_runs` checked from git and
+  `botcore.toml`), `NO_WORKSPACE`,
   `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`.
 
 ## gate_outcome_replay(workflow, days=60, job=None, paths=None, events=None, from_branch=False,

@@ -15,6 +15,7 @@ import { DEFAULT_BASES, resolveScope } from './affected/scope.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const testFiles = [
 	'scripts/bloat-sweeper.test.mjs',
+	'scripts/test-sweep-items-3-5.test.mjs',
 	'scripts/defect-sweep-commands.test.mjs',
 	'scripts/defect-sweep.test.mjs',
 	'scripts/sweep-bugs.test.mjs',

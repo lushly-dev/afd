@@ -789,7 +789,7 @@ class SharedUnavailable(OSError):
 
 SHARED_STATE = (
     "version", "machine", "record_id", "repo", "collected_at", "lists", "ci", "main", "reviews",
-    "runs",
+    "runs", "test_file_logs_checked", "non_test_job_names",
 )  # fmt: skip
 
 

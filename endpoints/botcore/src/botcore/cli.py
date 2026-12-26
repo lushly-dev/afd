@@ -582,6 +582,12 @@ SHAPES: dict[str, CliShape] = {
             "(default 5.0 min/week, with --by test-file)",
             "quiet_min_runs": "Override [gate_outcome] quiet_min_runs "
             "(default 20 runs, with --by test-file)",
+            "base": "Git ref to compare branch test changes against for when-it-runs and "
+            "per-merge budget checks (with --by test-file)",
+            "per_merge_budget_minutes": "Override [gate_outcome] per_merge_budget_minutes "
+            "(default 15.0 min, with --by test-file)",
+            "slow_new_test_seconds": "Override [gate_outcome] slow_new_test_seconds "
+            "(default 10.0s/run, with --by test-file)",
             "finding_class": "The plan's filter for --by class",
             "decision": "The plan's filter for --by class and decision",
             "pull_request": "The plan's filter for --by class",

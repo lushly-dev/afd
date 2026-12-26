@@ -51,7 +51,11 @@ from botcore.commands.gate_outcome.pairs import (
     extract_tested_base,
     runner_digest,
 )
-from botcore.commands.gate_outcome.per_file_extract import build_job_test_files_line
+from botcore.commands.gate_outcome.per_file_extract import (
+    build_job_test_files_line,
+    collect_passing_test_file_logs,
+    passing_test_logs_left_count,
+)
 from botcore.commands.gate_outcome.pull_numbers import PullNumbers
 from botcore.commands.gate_outcome.record import (
     LOCK_FILE,
@@ -1028,6 +1032,7 @@ class Collection:
             "failed_summaries_left": sum(job[4] for _, job in summaries),
             "failed_test_logs_left": len(self.failed_test_logs_left()),
             "passed_summaries_left": sum(not job[4] for _, job in summaries),
+            "passing_test_logs_left": passing_test_logs_left_count(self),
             "paths_left": len(self.paths_left()),
         }
 
@@ -1303,6 +1308,9 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
 
     if ci_whole:
         rebuilt("ci")
+        added_tf = collect_passing_test_file_logs(collection)
+        if added_tf:
+            found["ci"]["added"] = found["ci"].get("added", 0) + added_tf
 
     folded = (
         fold.fold_record(folder, record, known, now, here.machine, hold_days=pending_days)

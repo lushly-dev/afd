@@ -81,6 +81,9 @@ FILTERS = (
     "test_file",
     "costly_minutes_per_week",
     "quiet_min_runs",
+    "base",
+    "per_merge_budget_minutes",
+    "slow_new_test_seconds",
     "finding_class",
     "decision",
     "pull_request",
@@ -100,6 +103,9 @@ GOES_WITH = {
         "test_file",
         "costly_minutes_per_week",
         "quiet_min_runs",
+        "base",
+        "per_merge_budget_minutes",
+        "slow_new_test_seconds",
     ),
 }
 SOURCES = ("ci", "main", "reviews", "runs")
@@ -192,20 +198,31 @@ def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
             f"Pass by: check or by: test-file with where: local, or pass where as one of "
             f"{', '.join(EVENTS)} for by: workflow",
         )
-    for name in ("workflow", "check", "area", "test_file"):
+    for name in ("workflow", "check", "area", "test_file", "base"):
         if filters.get(name) is not None and not isinstance(filters[name], str):
             return _validation(f"{name} must be text", f"Pass {name} as it is written")
-    costly = filters.get("costly_minutes_per_week")
-    if costly is not None and (
-        isinstance(costly, bool)
-        or not isinstance(costly, (int, float))
-        or not math.isfinite(float(costly))
-        or float(costly) <= 0
-    ):
+    base_val = filters.get("base")
+    if isinstance(base_val, str) and (not base_val.strip() or base_val.startswith("-")):
         return _validation(
-            "costly_minutes_per_week must be a positive number",
-            "Pass costly_minutes_per_week greater than 0, for example 5.0",
+            "base must be a non-empty git revision that does not start with '-'",
+            "Pass base as a branch, tag, or commit SHA (for example origin/main), or omit it",
         )
+    for field_name, example in (
+        ("costly_minutes_per_week", "5.0"),
+        ("per_merge_budget_minutes", "15.0"),
+        ("slow_new_test_seconds", "10.0"),
+    ):
+        val = filters.get(field_name)
+        if val is not None and (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(float(val))
+            or float(val) <= 0
+        ):
+            return _validation(
+                f"{field_name} must be a positive number",
+                f"Pass {field_name} greater than 0, for example {example}",
+            )
     quiet_runs = filters.get("quiet_min_runs")
     if quiet_runs is not None and (type(quiet_runs) is not int or quiet_runs < 1):
         return _validation(
@@ -435,6 +452,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     test_file: str | None = None,
     costly_minutes_per_week: float | None = None,
     quiet_min_runs: int | None = None,
+    base: str | None = None,
+    per_merge_budget_minutes: float | None = None,
+    slow_new_test_seconds: float | None = None,
     finding_class: str | None = None,
     decision: str | None = None,
     pull_request: int | None = None,
@@ -481,6 +501,12 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
             `costly_minutes_per_week` threshold (default 5.0 minutes per week).
         quiet_min_runs: With `by: test-file`, override `[gate_outcome]`'s `quiet_min_runs`
             threshold (default 20 runs with no real catch).
+        base: With `by: test-file`, git ref to compare branch test changes against for
+            when-it-runs and per-merge time budget checks (default: default branch ref).
+        per_merge_budget_minutes: With `by: test-file`, override `[gate_outcome]`'s
+            `per_merge_budget_minutes` threshold (default 15.0 minutes).
+        slow_new_test_seconds: With `by: test-file`, override `[gate_outcome]`'s
+            `slow_new_test_seconds` threshold (default 10.0 seconds per run).
         finding_class: With `by: class`, one class (`logic`, `contract`, `parity`, `claim`,
             `security`, `concurrency`, `interface`, `other`): its rows are then by area.
         decision: With `by: class`, the findings of one decision: `check-added`,
@@ -500,6 +526,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
         "test_file": test_file,
         "costly_minutes_per_week": costly_minutes_per_week,
         "quiet_min_runs": quiet_min_runs,
+        "base": base,
+        "per_merge_budget_minutes": per_merge_budget_minutes,
+        "slow_new_test_seconds": slow_new_test_seconds,
         "finding_class": finding_class,
         "decision": decision,
         "pull_request": pull_request,
@@ -539,6 +568,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
         test_file,
         costly_minutes_per_week,
         quiet_min_runs,
+        base,
+        per_merge_budget_minutes,
+        slow_new_test_seconds,
     )
 
 
@@ -740,6 +772,9 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
     test_file: str | None = None,
     costly_minutes_per_week: float | None = None,
     quiet_min_runs: int | None = None,
+    base: str | None = None,
+    per_merge_budget_minutes: float | None = None,
+    slow_new_test_seconds: float | None = None,
 ) -> tuple[dict, str, Window]:
     warnings = list(base_warnings)
     last = now.date() - timedelta(days=ending_days_ago)
@@ -939,6 +974,9 @@ def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
             limit=limit,
             costly_minutes_per_week=costly_minutes_per_week,
             quiet_min_runs=quiet_min_runs,
+            base=base,
+            per_merge_budget_minutes=per_merge_budget_minutes,
+            slow_new_test_seconds=slow_new_test_seconds,
         )
         return data, reasoning, window
     if by == "check":
@@ -1044,6 +1082,9 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
     test_file: str | None = None,
     costly_minutes_per_week: float | None = None,
     quiet_min_runs: int | None = None,
+    base_ref: str | None = None,
+    per_merge_budget_minutes: float | None = None,
+    slow_new_test_seconds: float | None = None,
 ) -> CommandResult[dict]:
     found = workspace_repo()
     if found is None:
@@ -1079,7 +1120,18 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
             refusal = unknown_area(area, areas)
             return error("INVALID_INPUT", refusal["message"], suggestion=refusal["suggestion"])
         area = area.rstrip("/") if area is not None else None
-    if record.empty:
+    if by == "test-file" and base_ref is not None:
+        from botcore.commands.gate_outcome.per_file_schema import branch_test_file_changes
+
+        checked_branch = branch_test_file_changes(root, base_ref)
+        if checked_branch.error is not None:
+            return error(
+                "INVALID_INPUT",
+                checked_branch.error,
+                suggestion="Fetch the ref (git fetch origin) or pass an existing branch, tag, "
+                "or commit SHA via base",
+            )
+    if record.empty and by != "test-file":
         return error(
             "NOT_COLLECTED",
             f"No machine's gate outcome record holds {repo} yet",
@@ -1095,11 +1147,16 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
     verdicts, base_warnings = (
         verdict_workflows(root, record) if by not in ("area", "test-file") else (set(), [])
     )
+    if record.empty and by == "test-file":
+        base_warnings.append(
+            f"No machine's gate outcome record holds {repo} yet: run gate-outcome-collect "
+            "for per-test-file cost and catch history (missing records are reported as unknown)"
+        )
 
     data, reasoning, window = _build_report_window(
         record, root, repo, known, units, verdicts, base_warnings, days, ending_days_ago, by,
         where, wanted, check, area, sort, limit, now, test_file, costly_minutes_per_week,
-        quiet_min_runs,
+        quiet_min_runs, base_ref, per_merge_budget_minutes, slow_new_test_seconds,
     )  # fmt: skip
     if compare_ending_days_ago is not None:
         from botcore.commands.gate_outcome.report_compare import attach_compare
@@ -1107,7 +1164,8 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
         before_data, _, before_window = _build_report_window(
             record, root, repo, known, units, verdicts, base_warnings, days,
             compare_ending_days_ago, by, where, wanted, check, area, sort, limit, now,
-            test_file, costly_minutes_per_week, quiet_min_runs,
+            test_file, costly_minutes_per_week, quiet_min_runs, base_ref,
+            per_merge_budget_minutes, slow_new_test_seconds,
         )  # fmt: skip
         attach_compare(data, before_data, window, before_window, root, repo, here)
         if by == "check":

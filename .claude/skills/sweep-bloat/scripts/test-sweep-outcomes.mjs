@@ -17,6 +17,8 @@ export const MERGE_QUEUE_NOTE =
 	"In the merge queue, a catch is counted only on strict proof, so 'no catch on record' undercounts real catches there; never having failed is shown separately.";
 export const LATER_RUN_SUGGESTION =
 	'Consider moving to a later run (daily or before a release). Report only; never delete automatically.';
+export const EDIT_ONLY_SUGGESTION =
+	'Every recorded failure was fixed by editing the test rather than source; review for brittleness or consider moving to a later run (report only; never deletes automatically).';
 export const LOCAL_RECORD_NOTE =
 	"Reads this machine's local record only; for the shared-folder merged view pass --outcome from `botcore gate-outcome-report --by test-file --json`.";
 
@@ -76,6 +78,7 @@ export const unknownFileOutcome = (status = 'unknown') => ({
 	...nullMap(NULL_KEYS),
 	labels: {},
 	catchStatus: status,
+	onlyFailsWhenEdited: false,
 	costStatus: status,
 	runsStatus: status,
 	mergeQueueRuns: 0,
@@ -246,9 +249,14 @@ function finalizeSummary(byPath, trackedPaths, meta) {
 		areaOf,
 		why,
 		runRecords = 0,
+		pairRecords = 0,
+		samplesByFile = new Map(),
 		reportTruncated = false,
 		reportOmittedRows = 0,
 		reportOmittedCostlyAndQuiet = 0,
+		reportOmittedOnlyFailsWhenEdited = 0,
+		savedWhenItRuns = null,
+		savedPerMergeBudget = null,
 		sourceNote = null,
 	} = meta;
 	const counts = zeroMap([
@@ -260,6 +268,7 @@ function finalizeSummary(byPath, trackedPaths, meta) {
 		'filesWithRealCatch',
 	]);
 	const costlyAndQuiet = [];
+	const onlyFailsWhenEdited = [];
 	for (const path of trackedPaths) {
 		const out = byPath.get(path) ?? unknownFileOutcome();
 		if (out.status === 'unknown') {
@@ -276,6 +285,17 @@ function finalizeSummary(byPath, trackedPaths, meta) {
 		else if (out.realCatches === 0 && out.neverFailed === false)
 			counts.noCatchWithFailuresFiles += 1;
 		else if ((out.realCatches ?? 0) > 0) counts.filesWithRealCatch += 1;
+		if (out.onlyFailsWhenEdited) {
+			onlyFailsWhenEdited.push({
+				path,
+				area: areaOf(path),
+				testsChangedFailures: out.labels?.['tests-changed'] ?? 0,
+				minutesPerWeek: out.minutesPerWeek,
+				runs: out.runs,
+				suggestedAction: 'review-for-brittleness',
+				suggestion: EDIT_ONLY_SUGGESTION,
+			});
+		}
 		if (out.costlyAndQuiet) {
 			costlyAndQuiet.push({
 				path,
@@ -302,6 +322,12 @@ function finalizeSummary(byPath, trackedPaths, meta) {
 			(b.runs ?? 0) - (a.runs ?? 0) ||
 			a.path.localeCompare(b.path)
 	);
+	onlyFailsWhenEdited.sort(
+		(a, b) =>
+			b.testsChangedFailures - a.testsChangedFailures ||
+			(b.minutesPerWeek ?? 0) - (a.minutesPerWeek ?? 0) ||
+			a.path.localeCompare(b.path)
+	);
 	const status =
 		counts.observedFiles === 0 ? 'unknown' : counts.unknownFiles === 0 ? 'observed' : 'partial';
 	return {
@@ -314,14 +340,20 @@ function finalizeSummary(byPath, trackedPaths, meta) {
 		settings: { costlyMinutesPerWeek, quietMinRuns },
 		runRecords,
 		costlyAndQuietStatus: runRecords > 0 ? 'evaluated' : 'unknown',
+		onlyFailsWhenEditedStatus: runRecords > 0 || pairRecords > 0 ? 'evaluated' : 'unknown',
 		reportTruncated,
 		reportOmittedRows,
 		reportOmittedCostlyAndQuiet,
+		reportOmittedOnlyFailsWhenEdited,
+		savedWhenItRuns,
+		savedPerMergeBudget,
 		sourceNote,
 		...counts,
 		mergeQueueNote: MERGE_QUEUE_NOTE,
 		byPath,
 		costlyAndQuiet,
+		onlyFailsWhenEdited,
+		samplesByFile,
 	};
 }
 
@@ -365,6 +397,10 @@ function outcomeFromAccumulator(row, weeks, settings) {
 			labels: row.labels,
 			neverFailed,
 			catchStatus,
+			onlyFailsWhenEdited:
+				(row.labels['tests-changed'] ?? 0) >= 1 &&
+				!row.everOtherPairFailure &&
+				row.failed <= row.pairFailures,
 			costStatus,
 			runsStatus: row.hasRuns ? 'observed' : 'unknown',
 			mergeQueueRuns: row.mergeQueueRuns,
@@ -376,15 +412,39 @@ function outcomeFromAccumulator(row, weeks, settings) {
 
 function summarizeReportPayload(report, trackedPaths, settings, sourceNote) {
 	const merged = new Map();
+	const mergeEntry = (key, entry) => {
+		const prev = merged.get(key);
+		if (!prev) {
+			merged.set(key, entry);
+			return;
+		}
+		merged.set(key, {
+			...prev,
+			...entry,
+			only_fails_when_edited:
+				Boolean(prev.only_fails_when_edited) || Boolean(entry.only_fails_when_edited),
+			labels: { ...(prev.labels ?? {}), ...(entry.labels ?? {}) },
+		});
+	};
+	for (const entry of report.only_fails_when_edited ?? []) {
+		if (!entry?.file) continue;
+		mergeEntry(normalizeRepoPath(entry.file), {
+			...entry,
+			only_fails_when_edited: true,
+			failures: entry.tests_changed_failures ?? 0,
+			labels: { 'tests-changed': entry.tests_changed_failures ?? 0 },
+		});
+	}
 	for (const entry of report.costly_and_quiet ?? []) {
-		if (entry?.file) merged.set(normalizeRepoPath(entry.file), entry);
+		if (entry?.file) mergeEntry(normalizeRepoPath(entry.file), entry);
 	}
 	for (const row of report.rows ?? []) {
-		if (row?.file) merged.set(normalizeRepoPath(row.file), row);
+		if (row?.file) mergeEntry(normalizeRepoPath(row.file), row);
 	}
 	const omittedRows = Number(report.more?.rows ?? 0);
 	const omittedCq = Number(report.more?.costly_and_quiet ?? 0);
-	const reportTruncated = omittedRows > 0 || omittedCq > 0;
+	const omittedEdit = Number(report.more?.only_fails_when_edited ?? 0);
+	const reportTruncated = omittedRows > 0 || omittedCq > 0 || omittedEdit > 0;
 	const missingStatus = reportTruncated ? 'omitted-from-report' : 'unknown';
 	const mapRow = (r) =>
 		makeObservedOutcome(
@@ -402,6 +462,7 @@ function summarizeReportPayload(report, trackedPaths, settings, sourceNote) {
 				labels: r.labels ?? {},
 				neverFailed: r.never_failed ?? null,
 				catchStatus: r.catch_status ?? 'unknown',
+				onlyFailsWhenEdited: Boolean(r.only_fails_when_edited),
 				costStatus: r.cost_status ?? (r.minutes_per_week != null ? 'measured' : 'unknown'),
 				runsStatus: r.runs_status ?? (r.runs != null ? 'observed' : 'unknown'),
 				mergeQueueRuns: r.merge_queue_runs ?? 0,
@@ -418,14 +479,38 @@ function summarizeReportPayload(report, trackedPaths, settings, sourceNote) {
 	const runRecords =
 		Number(report.coverage?.test_files?.run_records ?? 0) ||
 		[...merged.values()].filter((r) => r.runs != null).length;
+	const pairRecords =
+		report.coverage?.test_files?.only_fails_when_edited_status === 'evaluated' ||
+		[...merged.values()].some((r) => (r.failures ?? 0) > 0)
+			? 1
+			: 0;
+	const samplesByFile = new Map();
+	const reportWeeks = (report.window?.days ?? settings.days) / 7;
+	for (const [p, r] of merged) {
+		const denom =
+			typeof r.timed === 'number' && r.timed > 0
+				? r.timed
+				: typeof r.runs === 'number' && r.runs > 0
+					? r.runs
+					: 0;
+		if (typeof r.seconds_per_week === 'number' && denom > 0) {
+			const avgSec = (r.seconds_per_week * reportWeeks) / denom;
+			samplesByFile.set(p, [[Date.now(), avgSec]]);
+		}
+	}
 	return finalizeSummary(byPath, trackedPaths, {
 		...settings,
 		days: report.window?.days ?? settings.days,
 		why: null,
 		runRecords,
+		pairRecords,
+		samplesByFile,
 		reportTruncated,
 		reportOmittedRows: omittedRows,
 		reportOmittedCostlyAndQuiet: omittedCq,
+		reportOmittedOnlyFailsWhenEdited: omittedEdit,
+		savedWhenItRuns: report.when_it_runs ?? null,
+		savedPerMergeBudget: report.per_merge_budget ?? null,
 		sourceNote,
 	});
 }
@@ -472,6 +557,7 @@ export function summarizeTestFileOutcomes(
 			acc.set(path, {
 				hasRuns: false,
 				everFailed: false,
+				everOtherPairFailure: false,
 				...zeroMap([
 					'passed',
 					'failed',
@@ -495,7 +581,10 @@ export function summarizeTestFileOutcomes(
 	const isBadPath = (p) =>
 		typeof p !== 'string' || p.startsWith('/') || p.includes('\\') || p.split('/').includes('..');
 	const everFailed = new Set();
+	const everOtherPairFailure = new Set();
+	const samplesByFile = new Map();
 	let runRecords = 0;
+	let pairRecords = 0;
 
 	for (const line of parsed.testFiles) {
 		if (!ALLOWED_WHERE.has(line.where)) continue;
@@ -521,6 +610,12 @@ export function summarizeTestFileOutcomes(
 				if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0) {
 					row.seconds += seconds;
 					row.timed += 1;
+					const runKey = `${line.source}:${line.run}:${line.attempt}`;
+					if (!samplesByFile.has(path)) samplesByFile.set(path, new Map());
+					const byRun = samplesByFile.get(path);
+					const prev = byRun.get(runKey);
+					if (prev) byRun.set(runKey, [Math.min(prev[0], startedMs), prev[1] + seconds]);
+					else byRun.set(runKey, [startedMs, seconds]);
 				} else row.untimed += 1;
 			}
 		}
@@ -532,6 +627,7 @@ export function summarizeTestFileOutcomes(
 		const failedMs = parseTimeMs(pair.failed_at);
 		if (failedMs === null || failedMs >= endUtc) continue;
 		const inWindow = failedMs >= startUtc;
+		if (inWindow) pairRecords += 1;
 		const isCatch = CATCH_LABELS.has(pair.label);
 		const files = new Set(
 			(Array.isArray(pair.tests_failed) ? pair.tests_failed : [])
@@ -541,6 +637,7 @@ export function summarizeTestFileOutcomes(
 		);
 		for (const path of files) {
 			everFailed.add(path);
+			if (pair.label !== 'tests-changed') everOtherPairFailure.add(path);
 			if (isCatch) {
 				const prev = latestCatches.get(path);
 				if (!prev || failedMs > prev[0]) latestCatches.set(path, [failedMs, pair.failed_at]);
@@ -555,6 +652,7 @@ export function summarizeTestFileOutcomes(
 	}
 	for (const [path, row] of acc) {
 		if (everFailed.has(path)) row.everFailed = true;
+		if (everOtherPairFailure.has(path)) row.everOtherPairFailure = true;
 		if (latestCatches.has(path)) {
 			[row.lastRealCatchMs, row.lastRealCatch] = latestCatches.get(path);
 		}
@@ -565,7 +663,14 @@ export function summarizeTestFileOutcomes(
 			acc.has(path) ? outcomeFromAccumulator(acc.get(path), weeks, settings) : unknownFileOutcome(),
 		])
 	);
-	return finalizeSummary(byPath, trackedPaths, { ...settings, why: null, runRecords, sourceNote });
+	return finalizeSummary(byPath, trackedPaths, {
+		...settings,
+		why: null,
+		runRecords,
+		pairRecords,
+		samplesByFile,
+		sourceNote,
+	});
 }
 
 export function loadTestFileOutcomes(root, trackedPaths, { outcomePath, ...rest } = {}) {

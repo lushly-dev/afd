@@ -8,10 +8,11 @@
  *                             rank oversized files and copied code, name the area to work on;
  *                             --record comments the measurement on the trend issue first
  *   tests [--area <a>] [--top <n>] [--outcome <file>] [--days <n>] [--costly-minutes <n>]
- *         [--quiet-runs <n>] [--json] [--measures-out <file>] [--target <id>]
+ *         [--quiet-runs <n>] [--base <ref>] [--per-merge-budget <n>] [--slow-new-seconds <n>]
+ *         [--pr-check] [--json] [--measures-out <file>] [--target <id>]
  *                             rank test files by size, mock assertions, mock declarations,
- *                             duplicated cases, coverage signals, and gate-outcome cost/catches;
- *                             read-only
+ *                             duplicated cases, coverage signals, gate-outcome cost/catches,
+ *                             when-it-runs groups, and per-merge time budget; read-only
  *   trend                     the measurements the `gh` user recorded, and whether deferral
  *                             is keeping up
  *
@@ -28,7 +29,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { formatTestSweep, measureTests, testAreas, toTestMeasuresDocument } from './test-sweep.mjs';
+import {
+	formatPrCheck,
+	formatTestSweep,
+	measureTests,
+	testAreas,
+	toTestMeasuresDocument,
+} from './test-sweep.mjs';
 
 export const MEASURES_SCHEMA_VERSION = '1.0';
 const MEASURE_IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -73,7 +80,7 @@ const SKIPPED_NAME =
 	/\.(?:test|spec|stories)\.[^.]+$|\.d\.[cm]?ts$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|rs)$/u;
 const MANIFESTS = ['package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod'];
 const USAGE =
-	'Usage: sweep.mjs area | bloat [--area <name>] [--top <n>] [--record] [--measures-out <file>] [--target <id>] | tests [--area <name>] [--top <n>] [--outcome <file>] [--days <n>] [--costly-minutes <n>] [--quiet-runs <n>] [--json] [--measures-out <file>] [--target <id>] | trend';
+	'Usage: sweep.mjs area | bloat [--area <name>] [--top <n>] [--record] [--measures-out <file>] [--target <id>] | tests [--area <name>] [--top <n>] [--outcome <file>] [--days <n>] [--costly-minutes <n>] [--quiet-runs <n>] [--base <ref>] [--per-merge-budget <n>] [--slow-new-seconds <n>] [--pr-check] [--json] [--measures-out <file>] [--target <id>] | trend';
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
@@ -1143,6 +1150,10 @@ export function main(
 				days: { type: 'string' },
 				'costly-minutes': { type: 'string' },
 				'quiet-runs': { type: 'string' },
+				base: { type: 'string' },
+				'per-merge-budget': { type: 'string' },
+				'slow-new-seconds': { type: 'string' },
+				'pr-check': { type: 'boolean' },
 				json: { type: 'boolean' },
 				'measures-out': { type: 'string' },
 				target: { type: 'string' },
@@ -1167,8 +1178,29 @@ export function main(
 		if (quietMinRuns !== undefined && (!Number.isInteger(quietMinRuns) || quietMinRuns < 1)) {
 			throw new Error(`--quiet-runs takes a positive whole number.\n${USAGE}`);
 		}
+		const perMergeBudgetMinutes =
+			values['per-merge-budget'] === undefined ? undefined : Number(values['per-merge-budget']);
+		if (
+			perMergeBudgetMinutes !== undefined &&
+			(!Number.isFinite(perMergeBudgetMinutes) || perMergeBudgetMinutes <= 0)
+		) {
+			throw new Error(`--per-merge-budget takes a positive number.\n${USAGE}`);
+		}
+		const slowNewTestSeconds =
+			values['slow-new-seconds'] === undefined ? undefined : Number(values['slow-new-seconds']);
+		if (
+			slowNewTestSeconds !== undefined &&
+			(!Number.isFinite(slowNewTestSeconds) || slowNewTestSeconds <= 0)
+		) {
+			throw new Error(`--slow-new-seconds takes a positive number.\n${USAGE}`);
+		}
 		if (values.outcome !== undefined && !values.outcome.trim()) {
 			throw new Error(`--outcome takes a non-empty file path.\n${USAGE}`);
+		}
+		if (values.base !== undefined && (!values.base.trim() || values.base.startsWith('-'))) {
+			throw new Error(
+				`--base takes a non-empty git revision that does not start with '-' (for example origin/main).\n${USAGE}`
+			);
 		}
 		requireKnownArea(values.area, testAreas(paths, settings), 'measured test files');
 		const head = run(root, 'git', ['rev-parse', '--short', 'HEAD']).trim();
@@ -1178,6 +1210,9 @@ export function main(
 			days,
 			costlyMinutesPerWeek,
 			quietMinRuns,
+			base: values.base,
+			perMergeBudgetMinutes,
+			slowNewTestSeconds,
 		});
 		if (values['measures-out'] !== undefined) {
 			if (!values['measures-out'].trim()) {
@@ -1189,6 +1224,7 @@ export function main(
 			writeFileSync(outPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
 		}
 		if (values.json) return JSON.stringify(report, null, 2);
+		if (values['pr-check']) return formatPrCheck(report, top);
 		return formatTestSweep(report, settings, top);
 	}
 	const { values } = parseArgs({

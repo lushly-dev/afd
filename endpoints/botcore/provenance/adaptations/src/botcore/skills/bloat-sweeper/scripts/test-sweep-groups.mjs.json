@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/bloat-sweeper/scripts/test-sweep-groups.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e9a387e266c294d3449b0f0268ad1665f1c2cb69d543979ecaaab66ddecade23",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add items 3-5 test-file reporting and passing-job collection (#5971); Add items 3-5 (only-fails-when-edited, when-it-runs, per-merge budget), bounded passing-job collection, and review fixes (lushly-dev/afd#5971); Fix Pass 3 findings (TOML array-of-tables header, 7-day non-test TTL, multi-machine empty-count merge) (lushly-dev/afd#5971); Split test-sweep-groups formatting/saved-report mapping into test-sweep-groups-format.mjs (lushly-dev/afd#5971)"
+}
