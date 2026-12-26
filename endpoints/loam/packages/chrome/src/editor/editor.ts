@@ -732,6 +732,8 @@ export class EditorController implements FrameListener {
 			await kernel.call('document-open', { document: view?.document, group: 'beside' });
 		} else if (act === 'copy') {
 			await this.#shell.copyForAgent({ document: view?.document });
+		} else if (act === 'move') {
+			this.#shell.$emit('loam-move-document', { document: view?.document });
 		} else {
 			// Focus stays on the tab, and follows it into its new group, from wherever the menu was opened.
 			this.#keepFocus(action.group, tab);

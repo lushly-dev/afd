@@ -34,7 +34,16 @@ export interface EditorTabView {
 
 /** What a press asks for: the editor area runs it. */
 export interface EditorGroupAction {
-	action: 'activate' | 'close' | 'pin' | 'unpin' | 'close-others' | 'beside' | 'new-group' | 'copy';
+	action:
+		| 'activate'
+		| 'close'
+		| 'pin'
+		| 'unpin'
+		| 'close-others'
+		| 'beside'
+		| 'new-group'
+		| 'move'
+		| 'copy';
 	tab: string;
 	/** The tab as its menu showed it, for what is chosen there. */
 	view?: EditorTabView;
@@ -48,7 +57,7 @@ export const EDITOR_GROUP_EVENT = 'loam-editor-group-action';
 export const tabName = (tab: EditorTabView): string =>
 	`${tab.title}${tab.preview ? ' (preview)' : ''}${tab.pinned ? ', pinned' : ''}${tab.dirty ? ', unsaved' : ''}`;
 
-type MenuAction = 'pin' | 'close' | 'close-others' | 'beside' | 'new-group' | 'copy';
+type MenuAction = 'pin' | 'close' | 'close-others' | 'beside' | 'new-group' | 'move' | 'copy';
 
 /** An item of a tab's menu whose words never change. */
 const item = (action: MenuAction, words: string) =>
@@ -82,6 +91,7 @@ const template = html<LoamEditorGroup>`
 		${item('close-others', 'Close others')}
 		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="beside" ?hidden="${(x) => x.compact}">Open beside</button>
 		${item('new-group', 'Move to a new group')}
+		${item('move', 'Move to a project')}
 		${item('copy', 'Copy for an agent')}
 	</div>
 `;

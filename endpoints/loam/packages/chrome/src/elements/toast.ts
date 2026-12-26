@@ -8,6 +8,9 @@
  * Phase 4 (its 6.4, 6.6 and 6.7): an app's or an agent's toast leads with its owner line, which the kernel sets and
  * the shell's own never has; a toast with a link offers it; and while the region holds a toast it is an F6 stop. A
  * toast that also landed in the inbox, as a sticky one does, offers "Open inbox", which opens the inbox at it (step 5).
+ *
+ * The page's own toast may have Undo (D265), given by `bindUndo` to the toast it just showed: `toast-show` takes none,
+ * so no app and no agent can put a button that runs a command in front of a person.
  */
 
 import { attr, css, FASTElement, html } from '@lushly-dev/fast-element';
@@ -202,7 +205,8 @@ const toastStyles = [
 			color: inherit;
 			font-weight: var(--violet-weight-semibold);
 		}
-		.inbox {
+		.inbox,
+		.undo {
 			flex: none;
 			min-block-size: var(--violet-size-target-natural);
 			padding-inline: var(--violet-space-inline-tight);
@@ -214,10 +218,12 @@ const toastStyles = [
 			font-weight: var(--violet-weight-semibold);
 			cursor: pointer;
 		}
-		.inbox:hover {
+		.inbox:hover,
+		.undo:hover {
 			background: var(--violet-color-action-secondary-hover);
 		}
 		.inbox:focus-visible,
+		.undo:focus-visible,
 		.link:focus-visible {
 			outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 			outline-offset: var(--violet-shell-size-focus);
@@ -281,6 +287,28 @@ const toastStyles = [
 		}
 	`,
 ];
+
+/**
+ * Give the page's own toast an Undo, and answer what takes it away again. As with `loam-modal`'s `bindAnswer`, what it
+ * runs is held here and never on the element, and only a person's press runs it, once: the toast goes, and `undo` says
+ * what came of it.
+ */
+export function bindUndo(toast: LoamToast, undo: () => void): () => void {
+	const button = toast.ownerDocument.createElement('button');
+	button.className = 'undo';
+	button.type = 'button';
+	button.textContent = 'Undo';
+	let ran = false;
+	button.addEventListener('click', (event) => {
+		if (!event.isTrusted || ran) return;
+		// The button stays until its toast goes, so focus goes on from the toast.
+		ran = true;
+		toast.dismiss();
+		undo();
+	});
+	toast.shadowRoot?.querySelector('.dismiss')?.before(button);
+	return () => button.remove();
+}
 
 export class LoamToast extends FASTElement {
 	declare overlayId: string;

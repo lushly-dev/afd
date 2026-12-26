@@ -4,9 +4,10 @@
  * tabs or without. `Recent`, the last ten by `document-list`; a branch per type the scope allows, whose
  * documents load when it opens, 200 at a time with `Show more`; and `Trash`. It re-reads on every
  * `document-*` event. A press opens a document as a preview, and a second press or Enter keeps it (5.3).
- * Each row's menu: Open beside, Rename, Links and Trash, or Restore in the trash. Rename and Links open a
- * modal dialog of this element's, Links with that document's rows from `document-link-list`, by the person's
- * client, so a link across projects shows to someone who may enter both. Every title is text (D8).
+ * Each row's menu: Open beside, Rename, Move to a project, Links and Trash, or Restore in the trash. Move to a
+ * project asks for `move-document.ts`'s dialog. Rename and Links open a modal dialog of this element's, Links
+ * with that document's rows from `document-link-list`, by the person's client, so a link across projects shows
+ * to someone who may enter both. Every title is text (D8).
  */
 
 import { css, FASTElement, html, observable, Updates } from '@lushly-dev/fast-element';
@@ -424,6 +425,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 				? []
 				: [{ action: 'beside', label: 'Open beside' }]),
 			{ action: 'rename', label: 'Rename' },
+			{ action: 'move', label: 'Move to a project' },
 			{ action: 'links', label: 'Links' },
 			{ action: 'trash', label: 'Trash' },
 		];
@@ -434,29 +436,21 @@ export class LoamDocumentsSidebar extends FASTElement {
 		const kernel = this.kernel;
 		if (shown?.kind !== 'doc' || !kernel) return;
 		const { record } = shown;
-		if (action === 'rename' || action === 'links') {
-			await this.#openDialog(action, record, id);
+		if (action === 'rename' || action === 'links') return this.#openDialog(action, record, id);
+		const target = { document: record.id };
+		if (action === 'move') {
+			this.$emit('loam-move-document', target);
 			return;
 		}
 		const scope = this.#scope;
-		const result =
-			action === 'beside'
-				? await kernel.call('document-open', {
-						document: record.id,
-						group: 'beside',
-						preview: false,
-					})
-				: await kernel.call(action === 'trash' ? 'document-trash' : 'document-restore', {
-						document: record.id,
-					});
+		const beside = action === 'beside';
+		// `trash` and `restore` are named for their commands.
+		const { success, error } = await kernel.call(beside ? 'document-open' : `document-${action}`, {
+			...target,
+			...(beside && { group: 'beside', preview: false }),
+		});
 		if (scope !== this.#scope) return;
-		if (result.success && action !== 'beside') {
-			await this.#say(
-				action === 'trash' ? `${record.title} moved to Trash` : `${record.title} restored`
-			);
-		}
-		if (!result.success) {
-			const error = result.error;
+		if (!success) {
 			void kernel.call('toast-show', {
 				tone: 'danger',
 				durationMs: 30_000,
@@ -466,6 +460,8 @@ export class LoamDocumentsSidebar extends FASTElement {
 						200
 					),
 			});
+		} else if (!beside) {
+			await this.#say(`${record.title} ${action === 'trash' ? 'moved to Trash' : 'restored'}`);
 		}
 	}
 
@@ -478,7 +474,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 		this.#dialogFor = target;
 		this.dialogKind = kind;
 		this.error = '';
-		this.dialogTitle = kind === 'rename' ? `Rename ${record.title}` : `Links of ${record.title}`;
+		this.dialogTitle = `${kind === 'rename' ? 'Rename' : 'Links of'} ${record.title}`;
 		await Updates.next();
 		if (target !== this.#dialogFor) return;
 		if (kind === 'rename') {
