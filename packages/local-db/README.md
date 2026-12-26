@@ -81,6 +81,11 @@ tests written against the memory adapter describe production behavior:
 - **`remove()` of a missing record succeeds.**
 - **Order without `sort` is the backend's:** insertion order in `MemoryAdapter`, ID order in
   `IndexedDbAdapter` and `SqliteAdapter`, the server's in `HttpAdapter`. Pass `sort` when order matters.
+- **A `list()` filter compares string forms**, as `String(field) === String(value)`, so a field
+  holding `['red']` matches `red` and one holding `['a', 'b']` matches `a,b`. An index answers
+  a filter only while the field holds no array (or, in `SqliteAdapter`, object) among the records
+  that match the index's earlier fields. Otherwise the query reads the table. `SqliteAdapter`
+  filters through an index only when its own `indexes` option declares it, a `readOnly` one included.
 - **Table and record names** can be any string except `''`, `.` and `..`, which reject with a
   400 `DataAdapterError` (`code: 'INVALID_NAME'`). `HttpAdapter` sends an unmapped table as one
   percent-encoded path segment, so names like `constructor` or `../admin` stay inside the base

@@ -183,13 +183,13 @@ export class SqliteAdapter implements DataAdapter {
 
 	async list<T>(table: string, params?: QueryParams): Promise<ListResult<T>> {
 		assertValidName('table', table);
-		const paged = params?.limit !== undefined || params?.offset !== undefined;
-		if (paged) {
+		if (params !== undefined) {
 			return this.readTransaction('read a table', (statements) => {
 				const result = queryTable(
 					this.database as DatabaseSync,
 					statements,
 					this.queryCache,
+					this.indexFields,
 					table,
 					params
 				);
@@ -197,14 +197,8 @@ export class SqliteAdapter implements DataAdapter {
 			});
 		}
 		return this.read('read a table', (statements) => {
-			const result = queryTable(
-				this.database as DatabaseSync,
-				statements,
-				this.queryCache,
-				table,
-				params
-			);
-			return { data: result.data as T[], total: result.total };
+			const data = readTable(statements, table);
+			return { data: data as T[], total: data.length };
 		});
 	}
 
@@ -260,7 +254,13 @@ export class SqliteAdapter implements DataAdapter {
 			const database = this.database as DatabaseSync;
 			const results: BatchOperationResult[] = [];
 			for (const [index, operation] of operations.entries()) {
-				const result = runOperation(database, statements, this.queryCache, operation);
+				const result = runOperation(
+					database,
+					statements,
+					this.queryCache,
+					this.indexFields,
+					operation
+				);
 				const readMiss = isReadMiss(operation, result.status);
 				if (result.status >= 400 && !readMiss) {
 					rollback();
@@ -322,6 +322,9 @@ export class SqliteAdapter implements DataAdapter {
 				database.exec('PRAGMA synchronous = FULL');
 				if (this.indexFields.length > 0) ensureIndexes(database, this.indexFields);
 			}
+			database.function(STRING_FORM, { deterministic: true }, (json) =>
+				String(JSON.parse(json as string))
+			);
 			this.statements = prepare(database);
 		} catch (error) {
 			database.close();
@@ -352,8 +355,8 @@ export class SqliteAdapter implements DataAdapter {
 	}
 
 	/**
-	 * Run a multi-statement read (such as paged `list()`) inside a deferred `BEGIN … COMMIT`
-	 * snapshot so `count(*)` and `SELECT … LIMIT` never observe torn state from a concurrent writer.
+	 * Run a multi-statement read (such as `list()` with params) inside a deferred `BEGIN … COMMIT`
+	 * snapshot so its probes, `count(*)` and `SELECT … LIMIT` never observe torn state from a concurrent writer.
 	 */
 	private readTransaction<T>(action: string, work: (statements: Statements) => T): T {
 		const statements = this.open();
@@ -567,13 +570,21 @@ function runOperation(
 	database: DatabaseSync,
 	statements: Statements,
 	queryCache: Map<string, StatementSync>,
+	indexFields: readonly (readonly string[])[],
 	operation: BatchInput
 ): BatchOperationResult {
 	try {
 		const op = normalizeBatchOperation(operation);
 		switch (op.op) {
 			case 'list': {
-				const listed = queryTable(database, statements, queryCache, op.table, op.params);
+				const listed = queryTable(
+					database,
+					statements,
+					queryCache,
+					indexFields,
+					op.table,
+					op.params
+				);
 				return { status: 200, data: listed };
 			}
 			case 'get': {
@@ -613,6 +624,8 @@ function runOperation(
 const RESERVED_QUERY_KEYS = new Set(['limit', 'offset', 'sort', 'order']);
 const MAX_PUSHED_FILTERS = 16;
 const MAX_QUERY_CACHE = 64;
+/** The SQL function that gives a JSON array or object the string form `queryRows` compares. */
+const STRING_FORM = 'localdb_string_form';
 
 function isWellFormedSqlText(text: string): boolean {
 	return text.toWellFormed() === text && !text.includes('\u0000');
@@ -720,7 +733,8 @@ function isCanonicalNumberString(text: string): boolean {
 }
 
 /**
- * Build a SQLite `WHERE` predicate for `String(row[key]) === String(value)` that stays indexable
+ * Build a SQLite `WHERE` predicate for `String(row[key]) === String(value)`, except where
+ * `row[key]` is an array or object ({@link buildAnyFilterPredicate}), that stays indexable
  * on `json_extract(value, path)`. Ordinary strings (not `'true'`, `'false'`, `'null'`,
  * `'undefined'`, numeric strings, or JSON object/array prefixes) use `typeof(json_extract(...))`
  * so SQLite can satisfy `count(*)` from a covering expression index.
@@ -770,6 +784,76 @@ function buildFilterPredicate(
 }
 
 /**
+ * {@link buildFilterPredicate} that also matches an array or object by its string form, as
+ * `queryRows` does: `['red']` is `red`. No index can answer it.
+ */
+function buildAnyFilterPredicate(
+	key: string,
+	value: string | number | boolean
+): { clause: string; params: SQLInputValue[] } {
+	const path = sqlJsonPath(key);
+	const expr = `json_extract(value, ${path})`;
+	const plain = buildFilterPredicate(key, value);
+	return {
+		// `CASE`, since `AND` does not promise its order and text such as '[draft' is not JSON.
+		clause: `(${plain.clause} OR CASE WHEN json_type(value, ${path}) IN ('array', 'object') THEN ${STRING_FORM}(${expr}) = ? END)`,
+		params: [...plain.params, String(value)],
+	};
+}
+
+/**
+ * The filters {@link buildFilterPredicate} may answer: those that lead a declared index, up to the
+ * first whose field holds an array or object in a record that matches the filters before it. That
+ * predicate would miss such a record. Each test is a seek in the index, so a number ends it: SQLite
+ * does not seek a later field past the `IN` that matches the number and its text.
+ */
+function indexableFilters(
+	database: DatabaseSync,
+	cache: Map<string, StatementSync>,
+	indexFields: readonly (readonly string[])[],
+	table: string,
+	filters: ReadonlyMap<string, string | number | boolean>
+): ReadonlySet<string> {
+	const indexable = new Set<string>();
+	for (const fields of indexFields) {
+		const clauses = ['tbl = ?'];
+		const bound: SQLInputValue[] = [table];
+		for (const field of fields) {
+			const value = filters.get(field);
+			// These match several JSON types, through an `OR` that no index can seek.
+			if (value === undefined || /^(true|false|null|undefined)$/.test(String(value))) break;
+			if (!indexable.has(field) && holdsStructured(database, cache, clauses, bound, field)) break;
+			indexable.add(field);
+			if (isCanonicalNumberString(String(value))) break;
+			const plain = buildFilterPredicate(field, value);
+			clauses.push(plain.clause);
+			bound.push(...plain.params);
+		}
+	}
+	return indexable;
+}
+
+/** Whether a record that matches `clauses` holds an array or object in `field`. */
+function holdsStructured(
+	database: DatabaseSync,
+	cache: Map<string, StatementSync>,
+	clauses: readonly string[],
+	bound: readonly SQLInputValue[],
+	field: string
+): boolean {
+	const path = sqlJsonPath(field);
+	const expr = `json_extract(value, ${path})`;
+	// The JSON text of an array starts with '[' and of an object with '{'; '\\' and '|' come next.
+	return [
+		['array', '[', '\\'],
+		['object', '{', '|'],
+	].some(([type, from, to]) => {
+		const sql = `SELECT EXISTS (SELECT 1 FROM records WHERE ${clauses.join(' AND ')} AND ${expr} >= '${from}' AND ${expr} < '${to}' AND json_type(value, ${path}) = '${type}') AS found`;
+		return (cachedStatement(database, cache, sql).get(...bound) as { found: number }).found === 1;
+	});
+}
+
+/**
  * Push filter, sort, limit and offset to SQLite using `json_extract` (which hits any matching
  * expression index) while preserving `queryRows` parity for string-form filters and `localeCompare`
  * string sorting. Falls back to `queryRows` for unpushable parameters or non-numeric sorts.
@@ -778,6 +862,7 @@ function queryTable(
 	database: DatabaseSync,
 	statements: Statements,
 	cache: Map<string, StatementSync>,
+	indexFields: readonly (readonly string[])[],
 	table: string,
 	params?: QueryParams
 ): { data: Row[]; total: number } {
@@ -828,8 +913,11 @@ function queryTable(
 
 	const clauses: string[] = ['tbl = ?'];
 	const bound: SQLInputValue[] = [table];
+	const indexable = indexableFilters(database, cache, indexFields, table, new Map(filters));
 	for (const [key, value] of filters) {
-		const predicate = buildFilterPredicate(key, value);
+		const predicate = indexable.has(key)
+			? buildFilterPredicate(key, value)
+			: buildAnyFilterPredicate(key, value);
 		clauses.push(predicate.clause);
 		bound.push(...predicate.params);
 	}

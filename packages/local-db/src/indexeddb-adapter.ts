@@ -446,12 +446,21 @@ export function createIndexedDbAdapter(options: IndexedDbAdapterOptions): Indexe
 
 // ─── Operations inside one transaction ─────────────────────────────────────────
 
-async function readTable(store: IDBObjectStore, table: string): Promise<Row[]> {
+/** The records `source` names as `queryRows` answers `params` over them. */
+async function readRows(
+	store: IDBObjectStore,
+	source: RowSource,
+	params?: QueryParams
+): Promise<{ data: Row[]; total: number }> {
 	const stored = await settle<StoredRecord[]>(
-		store.index(TABLE_INDEX).getAll(table),
+		store.index(source.name).getAll(source.key),
 		'list a table'
 	);
-	return stored.map((entry) => entry.row);
+	const { rows: data, total } = queryRows(
+		stored.map((entry) => entry.row),
+		params
+	);
+	return { data, total };
 }
 
 async function put(store: IDBObjectStore, table: string, row: Row & { id: string }): Promise<void> {
@@ -617,6 +626,13 @@ async function runOperation(
 
 // ─── IndexedDB index management and query pushdown ─────────────────────────────
 
+/** The records under one exact key of one index. */
+interface RowSource {
+	name: string;
+	/** The table, then for an index on fields a value for each. */
+	key: string | string[];
+}
+
 interface IndexedDbIndexSpec {
 	name: string;
 	fields: readonly string[];
@@ -624,6 +640,8 @@ interface IndexedDbIndexSpec {
 }
 
 const RESERVED_QUERY_KEYS = new Set(['limit', 'offset', 'sort', 'order']);
+/** A comma-separated part that is the string form of a JSON value, or a missing one, that is no IndexedDB key. */
+const UNINDEXED_PART = /(^|,)(true|false|null|undefined|\[object Object]|)(,|$)/;
 const IDB_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
 
 function isSafeNonNegativeInt(value: unknown): value is number {
@@ -634,17 +652,14 @@ function isSafeNonNegativeInt(value: unknown): value is number {
  * Whether a filter value can be matched directly on an IndexedDB index without breaking `queryRows`
  * string-form parity. Ambiguous values (`'true'`, `'false'`, `'null'`, `'undefined'`, numbers and
  * canonical number strings) can match multiple JSON types and therefore stay on the fallback path.
+ * So does a value that could be the string form of an object, or of an array holding `null`, a
+ * boolean or an object: IndexedDB leaves a record with such a field out of the index, so
+ * {@link holdsArray} could not find it. Every other array is a valid key.
  */
 function isUnambiguousIdbFilterValue(value: unknown): value is string {
-	if (typeof value !== 'string') return false;
-	if (value === 'true' || value === 'false' || value === 'null' || value === 'undefined') {
-		return false;
-	}
-	if (value !== '') {
-		const num = Number(value);
-		if (Number.isFinite(num) && String(num) === value) return false;
-	}
-	return true;
+	if (typeof value !== 'string' || UNINDEXED_PART.test(value)) return false;
+	const num = Number(value);
+	return !Number.isFinite(num) || String(num) !== value;
 }
 
 function normalizeIndexedDbIndexes(
@@ -739,8 +754,31 @@ function readCursorPage(
 }
 
 /**
+ * Whether a record that matches the values of `key` before one of its fields holds an array in that
+ * field. `key`, the table and then a value per field, would miss it, while `queryRows` compares its
+ * string form: `['red']` is `red`. Arrays sort after every other key.
+ */
+async function holdsArray(
+	index: IDBIndex,
+	key: readonly string[],
+	keyRange: typeof IDBKeyRange
+): Promise<boolean> {
+	for (let at = 1; at < key.length; at++) {
+		// Up to the first key past every key that starts with these values.
+		const arrays = keyRange.bound(
+			[...key.slice(0, at), []],
+			[...key.slice(0, at - 1), `${key[at - 1]}\u0000`],
+			false,
+			true
+		);
+		if (await settle(index.count(arrays), 'count records')) return true;
+	}
+	return false;
+}
+
+/**
  * Push filter, sort, limit and offset to IndexedDB indexes when a matching index covers the query.
- * Falls back to narrowing via the best matching prefix index, or `readTable` + `queryRows`.
+ * Falls back to narrowing via the best matching prefix index, or the table.
  */
 async function queryStore(
 	store: IDBObjectStore,
@@ -749,27 +787,22 @@ async function queryStore(
 	indexSpecs: readonly IndexedDbIndexSpec[],
 	keyRange: typeof IDBKeyRange | undefined
 ): Promise<{ data: Row[]; total: number }> {
-	if (!params || Object.keys(params).length === 0) {
-		const rows = await readTable(store, table);
-		return { data: rows, total: rows.length };
-	}
-
-	const limit = params.limit;
-	const offset = params.offset;
+	const whole: RowSource = { name: TABLE_INDEX, key: table };
+	const limit = params?.limit;
+	const offset = params?.offset;
 	if (
+		!params ||
 		(limit !== undefined && !isSafeNonNegativeInt(limit)) ||
 		(offset !== undefined && !isSafeNonNegativeInt(offset))
 	) {
-		const rows = await readTable(store, table);
-		const { rows: data, total } = queryRows(rows, params);
-		return { data, total };
+		return readRows(store, whole, params);
 	}
 
-	const allFilters: Array<[string, string | number | boolean]> = [];
+	let filterCount = 0;
 	const keyableFilters = new Map<string, string>();
 	for (const [key, value] of Object.entries(params)) {
 		if (RESERVED_QUERY_KEYS.has(key) || value === undefined) continue;
-		allFilters.push([key, value]);
+		filterCount++;
 		if (isUnambiguousIdbFilterValue(value) && !(key in Object.prototype)) {
 			keyableFilters.set(key, value);
 		}
@@ -778,126 +811,93 @@ async function queryStore(
 	const sort = params.sort;
 	const effectiveOffset = offset ?? 0;
 
-	// Fast path 1: no filters and no sort → use the `table` index cursor. A requested `sort: 'id'` goes
-	// through `queryRows`: IndexedDB orders text by code unit, not as `localeCompare` does.
-	if (allFilters.length === 0 && sort === undefined) {
-		const tableIndex = store.index(TABLE_INDEX);
-		if (limit === undefined && effectiveOffset === 0) {
-			const rows = await readTable(store, table);
-			return { data: rows, total: rows.length };
-		}
-		const total = await settle(tableIndex.count(table), 'count records');
-		const data = await readCursorPage(tableIndex, table, 'next', effectiveOffset, limit);
-		return { data, total };
-	}
-
-	type Candidate = { spec: IndexedDbIndexSpec; prefixValues: string[] };
-	// Each `bestComplete` candidate covers every filter, so the first is as good as any.
-	let bestComplete: Candidate | undefined;
-	let bestNarrow: Candidate | undefined;
-
+	// The index on nothing but filtered fields that answers the most filters: at first the table's, which answers none.
+	let source = whole;
+	let answered = 0;
+	// An index on every filter, then the sort.
+	let sorted: { name: string; key: string[] } | undefined;
 	for (const spec of indexSpecs) {
 		if (!store.indexNames.contains(spec.name)) continue;
-		const prefixValues: string[] = [];
+		const key = [table];
 		for (const field of spec.fields) {
-			const val = keyableFilters.get(field);
-			if (val === undefined) break;
-			prefixValues.push(val);
+			const value = keyableFilters.get(field);
+			if (value === undefined) break;
+			key.push(value);
 		}
-		const matchedCount = prefixValues.length;
-		const allFiltersCovered = matchedCount === allFilters.length;
-		const coversSort =
-			sort !== undefined &&
-			matchedCount === spec.fields.length - 1 &&
-			spec.fields[matchedCount] === sort;
-
-		if (allFiltersCovered && coversSort) {
-			// Full equality + numeric sort pushdown via compound range.
-			bestComplete ??= { spec, prefixValues };
-		} else if (allFiltersCovered && matchedCount === spec.fields.length && sort === undefined) {
-			// Full equality match on exact index key (every matching row is guaranteed in the index).
-			bestComplete ??= { spec, prefixValues };
-		} else if (matchedCount > 0 && matchedCount === spec.fields.length) {
-			// Exact full-key equality index that narrows the candidate set without dropping any row.
-			if (!bestNarrow || matchedCount > bestNarrow.prefixValues.length) {
-				bestNarrow = { spec, prefixValues };
+		const matched = key.length - 1;
+		if (matched === spec.fields.length) {
+			if (matched > answered) {
+				source = { name: spec.name, key };
+				answered = matched;
 			}
+		} else if (
+			matched === filterCount &&
+			matched === spec.fields.length - 1 &&
+			spec.fields[matched] === sort
+		) {
+			sorted ??= { name: spec.name, key };
 		}
 	}
 
-	if (bestComplete) {
-		const index = store.index(bestComplete.spec.name);
-		const prefix: IDBValidKey[] = [table, ...bestComplete.prefixValues];
-		if (sort === undefined) {
-			// Exact equality key lookup.
-			const total = await settle(index.count(prefix), 'count indexed records');
-			const data = await readCursorPage(index, prefix, 'next', effectiveOffset, limit);
+	if (
+		answered > 0 &&
+		(!keyRange || (await holdsArray(store.index(source.name), source.key as string[], keyRange)))
+	) {
+		return readRows(store, whole, params);
+	}
+
+	// Page only where `source` says how many records match. Without a `limit`, reading
+	// every match at once is quicker. A `sort: 'id'` goes through `queryRows`: IndexedDB orders text
+	// by code unit, not as `localeCompare` does.
+	if (
+		answered === filterCount &&
+		(sort === undefined || (sorted && keyRange)) &&
+		limit !== undefined
+	) {
+		const matching = await settle(store.index(source.name).count(source.key), 'count records');
+		if (sort === undefined || !sorted || !keyRange) {
+			const index = store.index(source.name);
+			const data = await readCursorPage(index, source.key, 'next', effectiveOffset, limit);
+			return { data, total: matching };
+		}
+		const index = store.index(sorted.name);
+		const prefix = sorted.key;
+		const descending = params.order === 'desc';
+		// `[-Infinity, Infinity]` covers every finite number and nothing else in IDB key order,
+		// so matching counts prove both (1) no row is missing the sort field and (2) every sort
+		// value is numeric (matching `queryRows`'s `compareSortValues` identically).
+		const highest = [...prefix, Number.POSITIVE_INFINITY];
+		const range = keyRange.bound([...prefix, -Infinity], highest);
+		const total = await settle(index.count(range), 'count indexed records');
+		if (total === matching) {
+			const page = await readCursorPage(
+				index,
+				range,
+				descending ? 'prev' : 'next',
+				effectiveOffset,
+				limit
+			);
+			if (!descending || page.length === 0) return { data: page, total };
+			// A `prev` cursor also reverses the ID order of tied records, so it only finds which values
+			// the page holds. Read all their records, in ID order within each value, for `queryRows` to sort.
+			const keyOf = (row: Row | undefined) => [...prefix, row?.[sort]];
+			const first = keyOf(page[0]);
+			const above = await settle(
+				index.count(keyRange.bound(first, highest, true)),
+				'count records'
+			);
+			const values = keyRange.bound(keyOf(page.at(-1)), first);
+			const rows = await readCursorPage(index, values, 'next', 0, undefined);
+			const { rows: data } = queryRows(rows, {
+				sort,
+				order: 'desc',
+				offset: effectiveOffset - above,
+				limit,
+			});
 			return { data, total };
 		}
-		const descending = params.order === 'desc';
-		// Only an index on exactly the filters, or the table when there are none, says how many rows match.
-		const exact =
-			allFilters.length === 0
-				? { name: TABLE_INDEX, key: table }
-				: bestNarrow?.prefixValues.length === allFilters.length
-					? { name: bestNarrow.spec.name, key: [table, ...bestNarrow.prefixValues] }
-					: undefined;
-		// Without a `limit`, the general path is quicker: it reads every match at once.
-		if (keyRange && exact && limit !== undefined) {
-			// `[-Infinity, Infinity]` covers every finite number and nothing else in IDB key order,
-			// so matching counts prove both (1) no row is missing the sort field and (2) every sort
-			// value is numeric (matching `queryRows`'s `compareSortValues` identically).
-			const highest = [...prefix, Number.POSITIVE_INFINITY];
-			const range = keyRange.bound([...prefix, -Infinity], highest);
-			const total = await settle(index.count(range), 'count indexed records');
-			const matching = await settle(store.index(exact.name).count(exact.key), 'count records');
-			if (total === matching) {
-				const page = await readCursorPage(
-					index,
-					range,
-					descending ? 'prev' : 'next',
-					effectiveOffset,
-					limit
-				);
-				if (!descending || page.length === 0) return { data: page, total };
-				// A `prev` cursor also reverses the ID order of tied records, so it only finds which values
-				// the page holds. Read all their records, in ID order within each value, for `queryRows` to sort.
-				const keyOf = (row: Row | undefined) => [...prefix, row?.[sort]];
-				const first = keyOf(page[0]);
-				const above = await settle(
-					index.count(keyRange.bound(first, highest, true)),
-					'count records'
-				);
-				const values = keyRange.bound(keyOf(page.at(-1)), first);
-				const rows = await readCursorPage(index, values, 'next', 0, undefined);
-				const { rows: data } = queryRows(rows, {
-					sort,
-					order: 'desc',
-					offset: effectiveOffset - above,
-					limit,
-				});
-				return { data, total };
-			}
-		}
-		// Otherwise, such as when a row has no numeric sort value, use the longest exact index, in
-		// `bestNarrow`, or the table.
 	}
 
-	// Exact full-key index narrowing: read only the matching slice (in ID order) instead of the whole table.
-	if (bestNarrow) {
-		const index = store.index(bestNarrow.spec.name);
-		const stored = await settle<StoredRecord[]>(
-			index.getAll([table, ...bestNarrow.prefixValues]),
-			'list indexed records'
-		);
-		const { rows: data, total } = queryRows(
-			stored.map((entry) => entry.row),
-			params
-		);
-		return { data, total };
-	}
-
-	const rows = await readTable(store, table);
-	const { rows: data, total } = queryRows(rows, params);
-	return { data, total };
+	// Otherwise, such as when a row has no numeric sort value, read every record `source` names.
+	return readRows(store, source, params);
 }
