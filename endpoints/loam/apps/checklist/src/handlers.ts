@@ -92,6 +92,24 @@ export function newItemId(random: () => number, taken: ReadonlySet<string>): str
 	return undefined;
 }
 
+/**
+ * One mutation at a time per document, with the read it depends on: two concurrent changes would
+ * otherwise read the same snapshot and let the later write drop the earlier one.
+ */
+const queues = new Map<string, Promise<unknown>>();
+
+function serially<T>(document: string, work: () => Promise<T>): Promise<T> {
+	const previous = queues.get(document) ?? Promise.resolve();
+	const done = previous.then(work);
+	const tail = done
+		.catch(() => {})
+		.finally(() => {
+			if (queues.get(document) === tail) queues.delete(document);
+		});
+	queues.set(document, tail);
+	return done;
+}
+
 /** What every command answers: the items in order, and how many are done. */
 const shown = (checklist: ChecklistV1) => ({
 	items: checklist.items,
@@ -119,54 +137,56 @@ export const handlers = {
 				suggestion: 'Give the item text that is not only spaces',
 			});
 		}
-		const { items } = await read(store, input.document);
-		if (items.length >= MAX_ITEMS) {
-			return failure({
-				code: 'CHECKLIST_FULL',
-				message: `A checklist holds at most ${MAX_ITEMS} items`,
-				suggestion: 'Remove an item with checklist-item-remove, or start another checklist',
-			});
-		}
-		const taken = new Set(items.map(({ id }) => id));
-		// A named id puts back a removed item, as its undo does, and never writes over one that is there.
-		if (input.item !== undefined && taken.has(input.item)) {
-			return failure({
-				code: 'CHECKLIST_ITEM_EXISTS',
-				message: `This checklist already has an item ${input.item}`,
-				suggestion:
-					'Leave out `item` to add a new one; it names a removed item only to undo its removal',
-			});
-		}
-		if (input.item === undefined && !context.random) {
-			return failure({
-				code: 'APP_GRANT_MISSING',
-				message: 'Checklist needs the `random` grant to give a new item its id',
-				suggestion: 'Declare the `random` grant in the manifest',
-			});
-		}
-		const id = input.item ?? newItemId(context.random as () => number, taken);
-		if (id === undefined) {
-			return failure({
-				code: 'CHECKLIST_ITEM_ID_UNAVAILABLE',
-				message: `No free item id was found in ${ID_ATTEMPTS} tries`,
-				suggestion: 'Call checklist-item-add again; a new call draws new ids',
-			});
-		}
-		const item: ChecklistItemV1 = {
-			id,
-			text,
-			done: input.done === true,
-		};
-		const at = Math.min(input.index ?? items.length, items.length);
-		const next = [...items.slice(0, at), item, ...items.slice(at)];
-		const checklist = await write(store, input.document, next, context);
-		return success(
-			{ item, ...shown(checklist) },
-			{
-				undoCommand: 'checklist-item-remove',
-				undoArgs: { document: input.document, item: item.id },
+		return serially(input.document, async () => {
+			const { items } = await read(store, input.document);
+			if (items.length >= MAX_ITEMS) {
+				return failure({
+					code: 'CHECKLIST_FULL',
+					message: `A checklist holds at most ${MAX_ITEMS} items`,
+					suggestion: 'Remove an item with checklist-item-remove, or start another checklist',
+				});
 			}
-		);
+			const taken = new Set(items.map(({ id }) => id));
+			// A named id puts back a removed item, as its undo does, and never writes over one that is there.
+			if (input.item !== undefined && taken.has(input.item)) {
+				return failure({
+					code: 'CHECKLIST_ITEM_EXISTS',
+					message: `This checklist already has an item ${input.item}`,
+					suggestion:
+						'Leave out `item` to add a new one; it names a removed item only to undo its removal',
+				});
+			}
+			if (input.item === undefined && !context.random) {
+				return failure({
+					code: 'APP_GRANT_MISSING',
+					message: 'Checklist needs the `random` grant to give a new item its id',
+					suggestion: 'Declare the `random` grant in the manifest',
+				});
+			}
+			const id = input.item ?? newItemId(context.random as () => number, taken);
+			if (id === undefined) {
+				return failure({
+					code: 'CHECKLIST_ITEM_ID_UNAVAILABLE',
+					message: `No free item id was found in ${ID_ATTEMPTS} tries`,
+					suggestion: 'Call checklist-item-add again; a new call draws new ids',
+				});
+			}
+			const item: ChecklistItemV1 = {
+				id,
+				text,
+				done: input.done === true,
+			};
+			const at = Math.min(input.index ?? items.length, items.length);
+			const next = [...items.slice(0, at), item, ...items.slice(at)];
+			const checklist = await write(store, input.document, next, context);
+			return success(
+				{ item, ...shown(checklist) },
+				{
+					undoCommand: 'checklist-item-remove',
+					undoArgs: { document: input.document, item: item.id },
+				}
+			);
+		});
 	},
 
 	async 'checklist-item-toggle'(
@@ -175,23 +195,25 @@ export const handlers = {
 	) {
 		const { store } = context;
 		if (!store) return failure(STORE_MISSING);
-		const { items } = await read(store, input.document);
-		const found = items.find(({ id }) => id === input.item);
-		if (!found) return notFound(input.item);
-		const item = { ...found, done: !found.done };
-		const checklist = await write(
-			store,
-			input.document,
-			items.map((held) => (held.id === item.id ? item : held)),
-			context
-		);
-		return success(
-			{ item, ...shown(checklist) },
-			{
-				undoCommand: 'checklist-item-toggle',
-				undoArgs: { document: input.document, item: item.id },
-			}
-		);
+		return serially(input.document, async () => {
+			const { items } = await read(store, input.document);
+			const found = items.find(({ id }) => id === input.item);
+			if (!found) return notFound(input.item);
+			const item = { ...found, done: !found.done };
+			const checklist = await write(
+				store,
+				input.document,
+				items.map((held) => (held.id === item.id ? item : held)),
+				context
+			);
+			return success(
+				{ item, ...shown(checklist) },
+				{
+					undoCommand: 'checklist-item-toggle',
+					undoArgs: { document: input.document, item: item.id },
+				}
+			);
+		});
 	},
 
 	async 'checklist-item-remove'(
@@ -200,28 +222,30 @@ export const handlers = {
 	) {
 		const { store } = context;
 		if (!store) return failure(STORE_MISSING);
-		const { items } = await read(store, input.document);
-		const index = items.findIndex(({ id }) => id === input.item);
-		const item = items[index];
-		if (!item) return notFound(input.item);
-		const checklist = await write(
-			store,
-			input.document,
-			items.filter(({ id }) => id !== item.id),
-			context
-		);
-		return success(
-			{ item, ...shown(checklist) },
-			{
-				undoCommand: 'checklist-item-add',
-				undoArgs: {
-					document: input.document,
-					text: item.text,
-					item: item.id,
-					done: item.done,
-					index,
-				},
-			}
-		);
+		return serially(input.document, async () => {
+			const { items } = await read(store, input.document);
+			const index = items.findIndex(({ id }) => id === input.item);
+			const item = items[index];
+			if (!item) return notFound(input.item);
+			const checklist = await write(
+				store,
+				input.document,
+				items.filter(({ id }) => id !== item.id),
+				context
+			);
+			return success(
+				{ item, ...shown(checklist) },
+				{
+					undoCommand: 'checklist-item-add',
+					undoArgs: {
+						document: input.document,
+						text: item.text,
+						item: item.id,
+						done: item.done,
+						index,
+					},
+				}
+			);
+		});
 	},
 };

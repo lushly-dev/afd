@@ -69,10 +69,31 @@ export async function startEditor(): Promise<void> {
 		else delete status.dataset.tone;
 	};
 
-	const refused = (result: CommandResult, what: string): boolean => {
+	// Monotonic sequence guards:
+	// - `appliedList`: highest turn that rendered items; a stale response never reverts the list,
+	//   while a failed read never blocks an earlier in-flight read or mutation from rendering.
+	// - `appliedStatus`: highest turn that updated `#status`; a stale read or mutation response
+	//   never clears or overwrites a newer error or status announcement.
+	// - `latestRead`: newest `checklist-get` started; only the latest read reports a read failure
+	//   so an earlier failed read never flashes an error while a newer read is in flight.
+	let turn = 0;
+	let latestRead = 0;
+	let appliedList = 0;
+	let appliedStatus = 0;
+
+	const reportRefusal = (myTurn: number, result: CommandResult, what: string): boolean => {
 		if (result.success) return false;
-		say(`${what}: ${result.error?.message ?? 'it did not work'}.`, 'danger');
+		if (myTurn >= appliedStatus) {
+			appliedStatus = myTurn;
+			say(`${what}: ${result.error?.message ?? 'it did not work'}.`, 'danger');
+		}
 		return true;
+	};
+
+	const announce = (myTurn: number, text: string): void => {
+		if (myTurn < appliedStatus) return;
+		appliedStatus = myTurn;
+		say(text);
 	};
 
 	const select = (id: string | null) => {
@@ -158,22 +179,34 @@ export async function startEditor(): Promise<void> {
 	}
 
 	async function read(): Promise<void> {
+		const myTurn = ++turn;
+		latestRead = myTurn;
 		const result = await view.client.call<Read>('checklist-get', { document: documentId });
-		if (refused(result, 'Could not read this checklist')) return;
+		if (myTurn < appliedList) return;
+		if (!result.success) {
+			if (myTurn === latestRead) reportRefusal(myTurn, result, 'Could not read this checklist');
+			return;
+		}
+		appliedList = myTurn;
 		render(result.data?.items ?? []);
 	}
 
 	async function run(command: string, item: string): Promise<void> {
+		const myTurn = ++turn;
 		const before = items.find(({ id }) => id === item);
 		const result = await view.client.call<Read & { item: ChecklistItemV1 }>(command, {
 			document: documentId,
 			item,
 		});
 		const what = command === 'checklist-item-remove' ? 'Not removed' : 'Not changed';
-		if (refused(result, what)) return;
-		render(result.data?.items ?? items);
-		if (command === 'checklist-item-remove') say(`Removed ${before?.text ?? 'the item'}.`);
-		else say('');
+		if (reportRefusal(myTurn, result, what)) return;
+		if (myTurn >= appliedList) {
+			appliedList = myTurn;
+			render(result.data?.items ?? items);
+		}
+		if (command === 'checklist-item-remove')
+			announce(myTurn, `Removed ${before?.text ?? 'the item'}.`);
+		else announce(myTurn, '');
 	}
 
 	form.addEventListener('submit', (event) => {
@@ -182,27 +215,33 @@ export async function startEditor(): Promise<void> {
 		if (text === '') {
 			field.setAttribute('aria-invalid', 'true');
 			field.setAttribute('aria-describedby', 'status');
+			appliedStatus = ++turn;
 			say('Write the item first.', 'danger');
 			field.focus();
 			return;
 		}
 		void (async () => {
+			const myTurn = ++turn;
 			const result = await view.client.call<Read & { item: ChecklistItemV1 }>(
 				'checklist-item-add',
 				{ document: documentId, text }
 			);
-			if (refused(result, 'Not added')) return;
+			if (reportRefusal(myTurn, result, 'Not added')) return;
 			field.value = '';
 			field.removeAttribute('aria-invalid');
 			field.removeAttribute('aria-describedby');
-			render(result.data?.items ?? items);
-			say(`Added ${result.data?.item.text ?? text}.`);
+			if (myTurn >= appliedList) {
+				appliedList = myTurn;
+				render(result.data?.items ?? items);
+			}
+			announce(myTurn, `Added ${result.data?.item.text ?? text}.`);
 		})();
 	});
 	field.addEventListener('input', () => {
 		if (field.getAttribute('aria-invalid') !== 'true') return;
 		field.removeAttribute('aria-invalid');
 		field.removeAttribute('aria-describedby');
+		appliedStatus = ++turn;
 		say('');
 	});
 	field.addEventListener('focus', () => select(null));
