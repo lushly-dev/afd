@@ -91,11 +91,13 @@ function integrity(path: string): string {
 /**
  * Wait until the shell's own boot calls are journaled, and answer the journal's head. `ready()` ends at the
  * `loam-stage-b` mark, before stage B imports `loam-project-links`, whose `project-list` is the last call an empty
- * profile's boot journals: it can land, and move `lastProjectedJournalSeq`, between any two later reads (#3617).
+ * profile's boot journals: it can land, and move `lastProjectedJournalSeq`, between any two later reads (#3617). An open
+ * panel reads on after it, so the head must also have stood still for a second.
  * `after` is the head the page before a reload left, so its `project-list` never stands for this page's.
  */
 async function bootJournaled(desktop: Desktop, after = 0): Promise<number> {
 	let head = 0;
+	let last = -1;
 	await desktop.browser.waitUntil(
 		async () => {
 			const urlBooted = await desktop.browser.execute(
@@ -110,8 +112,13 @@ async function bootJournaled(desktop: Desktop, after = 0): Promise<number> {
 					.prepare('SELECT seq, entry FROM journal WHERE seq > ? ORDER BY seq')
 					.all(after) as Array<{ seq: number; entry: string }>;
 				head = rows.at(-1)?.seq ?? after;
-				return rows.some(
-					({ entry }) => (JSON.parse(entry) as { command: string }).command === 'project-list'
+				const still = head === last;
+				last = head;
+				return (
+					still &&
+					rows.some(
+						({ entry }) => (JSON.parse(entry) as { command: string }).command === 'project-list'
+					)
 				);
 			} finally {
 				database.close();
@@ -119,7 +126,9 @@ async function bootJournaled(desktop: Desktop, after = 0): Promise<number> {
 		},
 		{
 			timeout: 30_000,
-			timeoutMsg: "the shell's boot never set urlBooted and journaled its project-list",
+			interval: 1_000,
+			timeoutMsg:
+				"the shell's boot never set urlBooted, journaled its project-list and stopped journaling",
 		}
 	);
 	return head;
@@ -178,7 +187,10 @@ describe('P6-D8: the store file on the desktop (step 11d)', () => {
 		})) as Array<{ command: string; seq: number }>;
 		expect(entries.map((entry) => entry.command)).toEqual(expect.arrayContaining(['layout-set']));
 		const journal = new DatabaseSync(storeFile(desktop.data), { readOnly: true });
-		const journaled = journal.prepare('SELECT count(*) AS n FROM journal').get() as { n: number };
+		// Up to the last entry read: the open panel's own reads may be journaled after it.
+		const journaled = journal
+			.prepare('SELECT count(*) AS n FROM journal WHERE seq <= ?')
+			.get(entries.at(-1)?.seq ?? 0) as { n: number };
 		journal.close();
 		expect(journaled.n).toBe(entries.length);
 		const replayed = await replayKernel(entries as never);

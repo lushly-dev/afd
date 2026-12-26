@@ -213,6 +213,7 @@ describe('the panel’s card words (6.2)', () => {
 			children: FakeEl[];
 			hidden?: boolean;
 			setAttribute(name: string, value: string): void;
+			toggleAttribute(name: string, on: boolean): void;
 			append(...nodes: FakeEl[]): void;
 			replaceChildren(...nodes: FakeEl[]): void;
 		}
@@ -226,6 +227,10 @@ describe('the panel’s card words (6.2)', () => {
 				children: [],
 				setAttribute(name, value) {
 					el.attrs[name] = value;
+				},
+				toggleAttribute(name, on) {
+					if (on) el.attrs[name] = '';
+					else delete el.attrs[name];
 				},
 				append(...nodes) {
 					el.children.push(...nodes);
@@ -286,8 +291,9 @@ describe('the panel’s card words (6.2)', () => {
 			},
 		]);
 		expect(region.hidden).toBe(false);
-		// Failures alone wait on nobody: the region is not named as if they did (phase 8's Trial B).
+		// Failures alone wait on nobody: the region is not named as if they did (phase 8's Trial B), nor given their room.
 		expect(region.attrs['aria-label']).toBe('About this conversation');
+		expect(region.attrs).not.toHaveProperty('data-waits');
 		expect(region.children).toHaveLength(3);
 		expect(region.children.map((c) => c.className)).toEqual([
 			'card unit-failure',

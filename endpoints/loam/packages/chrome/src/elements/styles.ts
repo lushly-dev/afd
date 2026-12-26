@@ -5,12 +5,6 @@
 
 import { css } from '@lushly-dev/fast-element';
 
-/** The focus indicator, on `:focus-visible` only. */
-export const focusRing = css.partial`
-	outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-	outline-offset: var(--violet-space-inline-hairline);
-`;
-
 /** A part host: hidden when not present, focusable for F6 with the ring drawn inside it. */
 export const partHost = css`
 	:host {
@@ -121,21 +115,6 @@ export const quietButton = css`
 			border-color: GrayText;
 			background: ButtonFace;
 		}
-	}
-`;
-
-/** Visually hidden but read by assistive technology. */
-export const visuallyHidden = css`
-	.visually-hidden {
-		position: absolute;
-		inline-size: 1px;
-		block-size: 1px;
-		margin: -1px;
-		padding: 0;
-		overflow: hidden;
-		clip-path: inset(50%);
-		white-space: nowrap;
-		border: 0;
 	}
 `;
 

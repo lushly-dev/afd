@@ -6,6 +6,8 @@
 
 import { saysShellName } from '@lushly-dev/loam-manifest';
 
+export { saysShellName };
+
 /** What an owner line shows when no name of the app's may be shown (6.6). */
 export const UNNAMED_APP = 'an app';
 

@@ -1,0 +1,554 @@
+/**
+ * @fileoverview `loam-agent-log` (#5745): two tabs above the copilot in the panel part, the copilot's own and one for the
+ * agents outside Loam, whose calls it lists as they happen. The copilot needs no such list: its calls show between what it
+ * says. So the two never show at once, and this element hides the copilot's while the other tab is chosen.
+ *
+ * - **It comes forward by itself** when an outside agent starts to work, unless the person writes to the copilot or the
+ *   copilot works. The tab says when a call waits for the person, or runs, whichever tab shows.
+ * - **A line is one call**, changed in place: its title, the app and what it acts on, and how it goes. It opens to what
+ *   finds the call in the journal. One that waits has the question's own card, from the kernel's record (`cards.ts`).
+ * - Every value is set as text. The list is built with the DOM API, by the call's id, so what is open or focused stays.
+ */
+
+import { css, FASTElement, html, observable } from '@lushly-dev/fast-element';
+import '@lushly-dev/violet-elements/approval-card/define';
+import '@lushly-dev/violet-elements/button/define';
+import '@lushly-dev/violet-elements/tab/define';
+import '@lushly-dev/violet-elements/tabs/define';
+import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
+import { renderCards } from '../copilot/cards.js';
+import { deepActiveElement } from '../elements/events.js';
+import {
+	type AgentLineV1,
+	type AgentLog,
+	type AgentLogChangeV1,
+	type AgentLogKernelV1,
+	goesOn,
+} from './log.js';
+
+/** The copilot's own side of the panel, which this element hides while an outside agent's log shows. */
+export interface CopilotSideV1 extends HTMLElement {
+	/** Whether something the person wrote waits in the copilot's side, or it works, so nothing may take its place. */
+	readonly busy?: boolean;
+	/** Whether the copilot's side was asked for before there were tabs. */
+	fronted?: boolean;
+	/** What the copilot's side asks of the tabs. */
+	tabs?: { front(): void; focus(): boolean } | null;
+}
+
+/** How a call goes, in the words its line shows. */
+export function stateWords({ state }: Pick<AgentLineV1, 'state'>): string {
+	switch (state) {
+		case 'started':
+		case 'working':
+			return 'Working';
+		case 'asked':
+			return 'Waiting for you';
+		case 'done':
+			return 'Done';
+		case 'failed':
+			return 'Failed';
+		case 'stopped':
+			return 'Stopped';
+		default:
+			return 'Not run';
+	}
+}
+
+/** The outside tab's name: the agent's own while one works here, and one name for all once there are more. */
+export function tabWords(lines: readonly AgentLineV1[]): string {
+	const names = new Set(lines.map(({ agent }) => agent));
+	return names.size === 1 ? ([...names][0] as string) : 'Outside agents';
+}
+
+/** What the outside tab says beside its name, or nothing. */
+export function markWords(lines: readonly AgentLineV1[]): string {
+	const waiting = lines.filter(({ state }) => state === 'asked').length;
+	return waiting > 0 ? `${waiting} waiting` : lines.some(goesOn) ? 'working' : '';
+}
+
+const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+
+/** How many of the last calls' ends the live region holds: each is heard as it is added, and none as it goes. */
+const SAID_MAX = 10;
+
+const template = html<LoamAgentLog>`
+	<violet-tabs
+		label="Agents"
+		activeid="${(x) => x.shown}"
+		@change="${(x, c) => x.show((c.event as CustomEvent<{ activeid: string }>).detail.activeid)}"
+	>
+		<violet-tab id="copilot">Copilot</violet-tab>
+		<violet-tab id="outside">
+			${(x) => x.name} <span class="mark" ?hidden="${(x) => x.mark === ''}">${(x) => x.mark}</span>
+		</violet-tab>
+	</violet-tabs>
+	<section role="tabpanel" aria-labelledby="outside" ?hidden="${(x) => x.shown !== 'outside'}">
+		<p class="empty" ?hidden="${(x) => !x.empty}">
+			What an agent outside Loam does here shows in this list. To connect one, add Loam to it as an MCP server that
+			runs <code>loam-desktop mcp</code>.
+		</p>
+		<ol
+			class="lines"
+			tabindex="0"
+			aria-label="Calls"
+			?hidden="${(x) => x.empty}"
+			@scroll="${(x) => x.scrolled()}"
+		></ol>
+		<div class="said" role="log"></div>
+	</section>
+`;
+
+const styles = css`
+	:host {
+		display: flex;
+		flex-direction: column;
+		box-sizing: border-box;
+		gap: var(--violet-space-stack-group);
+		padding: var(--violet-space-layout-panel);
+		padding-block-end: 0;
+		font-size: var(--violet-type-body-size);
+		line-height: var(--violet-type-body-line);
+		color: var(--violet-color-text-primary);
+	}
+	:host([hidden]),
+	[hidden] {
+		display: none !important;
+	}
+	/* As the copilot does, the log fills the part, at least its minimum, and its list scrolls. */
+	:host([shown='outside']) {
+		flex: 1 0 var(--violet-shell-size-panel-min);
+		min-block-size: 0;
+		padding-block-end: var(--violet-space-layout-panel);
+	}
+	section {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: var(--violet-space-stack-group);
+		min-block-size: 0;
+	}
+	p,
+	ol,
+	dl,
+	dd {
+		margin: 0;
+		padding: 0;
+	}
+	.mark {
+		margin-inline-start: var(--violet-space-inline-group);
+		color: var(--violet-color-text-secondary);
+		font-weight: var(--violet-type-body-weight);
+	}
+	.empty,
+	.where,
+	.state,
+	dt {
+		color: var(--violet-color-text-secondary);
+	}
+	.lines {
+		flex: 1;
+		min-block-size: 0;
+		overflow-y: auto;
+		list-style: none;
+	}
+	.lines:focus-visible,
+	summary:focus-visible {
+		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
+		outline-offset: calc(-1 * var(--violet-shell-size-focus));
+		border-radius: var(--violet-radius-control);
+	}
+	summary {
+		display: flex;
+		align-items: baseline;
+		gap: var(--violet-space-inline-group);
+		min-block-size: var(--violet-size-target-natural);
+		padding-inline: var(--violet-space-inline-group);
+		align-content: center;
+		box-sizing: border-box;
+		cursor: pointer;
+		list-style: none;
+	}
+	summary::-webkit-details-marker {
+		display: none;
+	}
+	.where {
+		flex: 1;
+		min-inline-size: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	[data-state='failed'] .state {
+		color: var(--violet-color-state-danger-text);
+	}
+	[data-state='asked'] .state {
+		color: var(--violet-color-state-warning-text);
+	}
+	dl {
+		display: grid;
+		grid-template-columns: max-content 1fr;
+		gap: var(--violet-space-stack-tight) var(--violet-space-inline-group);
+		padding: 0 var(--violet-space-inline-group) var(--violet-space-stack-group);
+		overflow-wrap: anywhere;
+	}
+	.question {
+		padding: 0 var(--violet-space-inline-group) var(--violet-space-stack-group);
+	}
+	.card p {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+	.card-title {
+		font-weight: var(--violet-type-label-weight);
+	}
+	.card-input {
+		white-space: pre-wrap;
+		font-family: var(--violet-font-family-mono);
+	}
+	.card-preview {
+		white-space: pre-wrap;
+	}
+	.card-why {
+		color: var(--violet-color-text-secondary);
+	}
+	.said {
+		position: absolute;
+		inline-size: 1px;
+		block-size: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+`;
+
+type Apps = ReadonlyArray<{ instance: string; title: string; app?: string }>;
+
+/** A line's elements, kept for as long as the line is. */
+interface Drawn {
+	item: HTMLElement;
+	what: HTMLElement;
+	where: HTMLElement;
+	state: HTMLElement;
+	facts: HTMLElement;
+	question: HTMLElement;
+	/** The line whose question `question` shows. */
+	asks?: AgentLineV1 | undefined;
+	/** Whether the keyboard's place is in `question`, or was in the button there that a press disabled. */
+	held: boolean;
+}
+
+export class LoamAgentLog extends FASTElement {
+	declare shown: 'copilot' | 'outside';
+	declare name: string;
+	declare mark: string;
+	declare empty: boolean;
+	kernel: AgentLogKernelV1 | null = null;
+	log: AgentLog | null = null;
+	copilot: CopilotSideV1 | null = null;
+	#drawn = new Map<string, Drawn>();
+	#unsubscribe: (() => void) | undefined;
+	/** The apps by instance, for their titles. */
+	#apps: Apps = [];
+	/** The apps whose titles were asked for: a new set for each person. */
+	#titled = new Set<string>();
+	/** Whether the list keeps to its end, where the newest call shows: until the person scrolls up or opens a line. */
+	#atEnd = true;
+	/** How far down the list last was. */
+	#top = 0;
+	/** Whether the lines name their agents, since more than one has worked here. */
+	#several = false;
+	/** A list that does not show has no size and cannot be scrolled, and a question's card grows once it is drawn. */
+	readonly #sized = new ResizeObserver(() => this.#toEnd());
+
+	constructor() {
+		super();
+		this.shown = 'copilot';
+		this.name = '';
+		this.mark = '';
+		this.empty = true;
+	}
+
+	override connectedCallback(): void {
+		super.connectedCallback();
+		const { log, copilot } = this;
+		if (!log || this.#unsubscribe) return;
+		this.#unsubscribe = log.subscribe((change) => this.#changed(change));
+		if (copilot) {
+			copilot.tabs = { front: () => this.show('copilot'), focus: () => this.#focusTab() };
+			copilot.setAttribute('role', 'tabpanel');
+			copilot.setAttribute('aria-label', 'Copilot');
+		}
+		const list = this.#list;
+		if (list) this.#sized.observe(list);
+		for (const { question } of this.#drawn.values()) this.#sized.observe(question);
+		// An agent may have worked before the panel was open.
+		const works = log.lines.length > 0 && !this.#taken && !copilot?.fronted;
+		if (copilot) copilot.fronted = false;
+		this.show(works ? 'outside' : 'copilot');
+		this.#changed({});
+		// Before the first call, so its line has the app's title at once.
+		void this.#titles('').catch(reportError);
+	}
+
+	override disconnectedCallback(): void {
+		super.disconnectedCallback();
+		this.#unsubscribe?.();
+		this.#unsubscribe = undefined;
+		this.#sized.disconnect();
+	}
+
+	/** Show the copilot's side, or the outside agents'. */
+	show(which: string): void {
+		this.shown = which === 'outside' ? 'outside' : 'copilot';
+		this.setAttribute('shown', this.shown);
+		const { copilot } = this;
+		if (!copilot) return;
+		// The message box may hold focus while the person is in the agent's own window: the tab keeps their place.
+		const held = (copilot.getRootNode() as ShadowRoot).activeElement === copilot;
+		copilot.hidden = this.shown === 'outside';
+		if (held && copilot.hidden) this.#focusTab();
+	}
+
+	/** Whether the copilot's side is in use: it works, holds what the person wrote, or has the keyboard. */
+	get #taken(): boolean {
+		const { copilot } = this;
+		if (!copilot) return false;
+		const { activeElement } = copilot.getRootNode() as ShadowRoot;
+		return copilot.busy === true || (this.ownerDocument.hasFocus() && activeElement === copilot);
+	}
+
+	/** The tab of what shows: `aria-selected` follows a frame later. */
+	#focusTab(): boolean {
+		const tab = this.shadowRoot?.querySelector<HTMLElement>(`#${this.shown}`);
+		tab?.focus();
+		return tab != null && this.shadowRoot?.activeElement === tab;
+	}
+
+	#changed({ line, starts }: AgentLogChangeV1): void {
+		const lines = this.log?.lines ?? [];
+		this.empty = lines.length === 0;
+		this.name = tabWords(lines);
+		this.mark = markWords(lines);
+		// An outside agent starts to work, so its tab is shown, unless that takes something from the person.
+		if (starts && !this.#taken) this.show('outside');
+		this.#draw(lines, line);
+		if (!line) {
+			if (this.empty) this.#forget();
+			return;
+		}
+		if (this.shown === 'outside' && (line.state === 'asked' || !goesOn(line))) this.#say(line);
+	}
+
+	/** The next person hears and sees nothing of the last one's. */
+	#forget(): void {
+		this.shadowRoot?.querySelector('.said')?.replaceChildren();
+		this.#apps = [];
+		this.#titled = new Set();
+		this.#atEnd = true;
+		this.#top = 0;
+		// Before the first call, so its line has the app's title at once.
+		void this.#titles('').catch(reportError);
+	}
+
+	/** What a screen reader hears: how a call ended, or that it waits, never each step. Two that end alike are two. */
+	#say(line: AgentLineV1): void {
+		const region = this.shadowRoot?.querySelector('.said');
+		const words = this.ownerDocument.createElement('p');
+		words.textContent = `${line.title}: ${stateWords(line)}`;
+		region?.append(words);
+		if (region && region.childElementCount > SAID_MAX) region.firstElementChild?.remove();
+	}
+
+	get #list(): HTMLElement | null {
+		return this.shadowRoot?.querySelector<HTMLElement>('.lines') ?? null;
+	}
+
+	/** Up is the person's, since only what is new moves the list by itself, and that is down. */
+	scrolled(): void {
+		const list = this.#list;
+		if (!list || list.clientHeight === 0) return;
+		const { scrollTop } = list;
+		if (list.scrollHeight - scrollTop - list.clientHeight < 8) this.#atEnd = true;
+		else if (scrollTop < this.#top) this.#atEnd = false;
+		this.#top = scrollTop;
+	}
+
+	/** A line the person opened or closed: what they read stays where it is, though a call comes. */
+	#toggled(): void {
+		this.#top = Number.POSITIVE_INFINITY;
+		this.scrolled();
+	}
+
+	/** The end of the list, where the newest call is, unless the person reads further up. */
+	#toEnd(): void {
+		const list = this.#list;
+		if (!list || !this.#atEnd) return;
+		list.scrollTop = list.scrollHeight;
+		this.#top = list.scrollTop;
+	}
+
+	/** Draw `changed` alone, or every line when it is absent. */
+	#draw(lines: readonly AgentLineV1[], changed?: AgentLineV1): void {
+		const list = this.#list;
+		if (!list) return;
+		const calls = new Set(lines.map(({ call }) => call));
+		for (const [call, { item, question }] of this.#drawn)
+			if (!calls.has(call)) {
+				const held = item.contains(this.shadowRoot?.activeElement ?? null);
+				item.remove();
+				this.#sized.unobserve(question);
+				this.#drawn.delete(call);
+				if (held) this.#focusTab();
+			}
+		const several = new Set(lines.map(({ agent }) => agent)).size > 1;
+		const all = !changed || several !== this.#several;
+		this.#several = several;
+		for (const line of lines) {
+			let drawn = this.#drawn.get(line.call);
+			if (drawn && !all && line.call !== changed.call) continue;
+			if (!drawn) {
+				drawn = this.#item();
+				this.#drawn.set(line.call, drawn);
+				list.append(drawn.item);
+				this.#sized.observe(drawn.question);
+			}
+			this.#write(drawn, line);
+		}
+		this.#toEnd();
+	}
+
+	#item(): Drawn {
+		const make = (tag: string, name: string, ...children: Node[]): HTMLElement => {
+			const made = this.ownerDocument.createElement(tag);
+			made.className = name;
+			made.append(...children);
+			return made;
+		};
+		const what = make('span', 'what');
+		const where = make('span', 'where');
+		const state = make('span', 'state');
+		const facts = make('dl', 'facts');
+		const question = make('div', 'question');
+		question.hidden = true;
+		const opens = make('details', 'call', make('summary', 'line', what, where, state), facts);
+		opens.addEventListener('toggle', () => this.#toggled());
+		const item = make('li', 'item', opens, question);
+		const drawn: Drawn = { item, what, where, state, facts, question, held: false };
+		question.addEventListener('focusin', () => {
+			drawn.held = true;
+		});
+		question.addEventListener('focusout', ({ target }) => {
+			if (!(target as Element).hasAttribute('disabled')) drawn.held = false;
+		});
+		return drawn;
+	}
+
+	#write(drawn: Drawn, line: AgentLineV1): void {
+		const app = line.instance === undefined ? undefined : ownerTitle(this.#apps, line.instance);
+		const on = line.item ?? line.document;
+		drawn.item.dataset.call = line.call;
+		drawn.item.dataset.state = line.state;
+		drawn.what.textContent = line.title;
+		drawn.where.textContent = [this.#several ? line.agent : undefined, app, on]
+			.filter(Boolean)
+			.join(' · ');
+		drawn.state.textContent = stateWords(line);
+		const facts: Array<[string, string | undefined]> = [
+			['Command', line.command],
+			['Agent', line.agent],
+			['App', app],
+			['On', on],
+			['Task', line.task],
+			['Began', clock.format(line.startedAt)],
+			['Ended', goesOn(line) ? undefined : clock.format(line.at)],
+			['Why', line.code],
+			['Journal id', line.call],
+		];
+		drawn.facts.replaceChildren(
+			...facts.flatMap(([name, value]) => {
+				if (!value) return [];
+				const term = this.ownerDocument.createElement('dt');
+				const said = this.ownerDocument.createElement('dd');
+				term.textContent = name;
+				said.textContent = value;
+				return [term, said];
+			})
+		);
+		const asks = line.state === 'asked' ? line : undefined;
+		if (drawn.asks?.notification !== asks?.notification) {
+			drawn.asks = asks;
+			void this.#ask(drawn);
+		}
+		if (line.instance !== undefined && !this.#apps.some((each) => each.instance === line.instance))
+			void this.#titles(line.instance).catch(reportError);
+	}
+
+	/**
+	 * The question a line waits on, to be answered on the line: the kernel's own record in its own words, as the copilot's
+	 * cards show it, since a line's title may be its app's server's. The last question goes at once, and focus that was in
+	 * it goes to its line, never to a button of the next.
+	 */
+	async #ask(drawn: Drawn): Promise<void> {
+		const { asks, question } = drawn;
+		// A window that is left tells its focused button so, though the keyboard's place stays there.
+		const held = drawn.held || question.contains(this.shadowRoot?.activeElement ?? null);
+		const { kernel } = this;
+		if (!kernel) return;
+		const draw = (notice?: NotificationV1) => {
+			const record = notice?.confirmation;
+			renderCards(
+				question,
+				notice && record
+					? {
+							session: { id: '', taint: [] },
+							turns: [],
+							suggestions: [],
+							confirmations: [
+								{
+									...record,
+									id: notice.id,
+									scope: notice.scope,
+									input: record.input,
+									danger: record.danger === true,
+								},
+							],
+						}
+					: null,
+				kernel,
+				() => void this.#ask(drawn),
+				(instance) => ownerTitle(this.#apps, instance)
+			);
+			this.#toEnd();
+		};
+		draw();
+		drawn.held = false;
+		const at = deepActiveElement(this.ownerDocument);
+		if (held && (!at || at === this.ownerDocument.body))
+			drawn.item.querySelector('summary')?.focus({ preventScroll: true });
+		if (!asks?.notification) return;
+		const read = await kernel.call<{ notifications: NotificationV1[] }>('notification-list', {
+			notification: asks.notification,
+			body: true,
+		});
+		if (drawn.asks === asks) draw(read.success ? read.data?.notifications[0] : undefined);
+	}
+
+	/** Read the apps' titles, once for each app the last read did not have. */
+	async #titles(instance: string): Promise<void> {
+		const titled = this.#titled;
+		if (titled.has(instance)) return;
+		titled.add(instance);
+		const listed = await this.kernel?.call<{ apps?: Apps }>('app-list');
+		if (titled !== this.#titled || !listed?.success || !Array.isArray(listed.data?.apps)) return;
+		this.#apps = listed.data.apps;
+		this.#draw(this.log?.lines ?? []);
+	}
+}
+
+observable(LoamAgentLog.prototype, 'shown');
+observable(LoamAgentLog.prototype, 'name');
+observable(LoamAgentLog.prototype, 'mark');
+observable(LoamAgentLog.prototype, 'empty');
+
+export const AGENT_LOG_DEFINITION = { name: 'loam-agent-log', template, styles };

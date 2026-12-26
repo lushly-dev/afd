@@ -28,6 +28,7 @@ import '@lushly-dev/violet-elements/icon/define';
 import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
 import { registerSystemSparkleIcon } from '@lushly-dev/violet-elements/icons/system-sparkle';
 import type { UIMessage } from '@tanstack/ai-client';
+import type { CopilotSideV1 } from '../agent-log/agent-log.js';
 import { renderCards, type SessionRecordsV1 } from './cards.js';
 import {
 	CopilotConversation,
@@ -134,6 +135,9 @@ const styles = css`
 		display: block;
 		block-size: 100%;
 	}
+	:host([hidden]) {
+		display: none;
+	}
 	.copilot {
 		display: flex;
 		flex-direction: column;
@@ -183,6 +187,12 @@ const styles = css`
 		gap: var(--violet-space-stack-group);
 		max-block-size: 50%;
 		overflow-y: auto;
+	}
+	/* One that waits for the person keeps its room in a low panel, whose body then scrolls: squeezed between the tabs
+	   and the composer, a question had no height at all, so it could not be seen or pressed. */
+	.cards[data-waits] {
+		flex-shrink: 0;
+		max-block-size: max(50%, var(--violet-shell-size-panel-min));
 	}
 	.card p {
 		margin: 0;
@@ -245,6 +255,10 @@ export class LoamCopilotPanel extends FASTElement {
 	kernel: CopilotPanelKernelV1 | null = null;
 	host: CopilotPanelHostV1 | null = null;
 	desktop = false;
+	/** The tabs above this panel where agents outside Loam have one of their own (#5745). */
+	tabs: CopilotSideV1['tabs'] = null;
+	/** Asked for before there were tabs, so the copilot's is the one they start on. */
+	fronted = false;
 	#conversation: CopilotConversation | null = null;
 
 	constructor() {
@@ -255,6 +269,22 @@ export class LoamCopilotPanel extends FASTElement {
 		this.working = false;
 		this.empty = true;
 		this.unavailable = false;
+	}
+
+	/** Whether a message is half written or the copilot works, so no outside agent's log takes this panel's place. */
+	get busy(): boolean {
+		const composer = this.#composer;
+		return this.status === 'streaming' || this.working || (composer?.value ?? '').trim() !== '';
+	}
+
+	/** Show this panel, not the log of an agent outside Loam. */
+	front(): void {
+		if (this.tabs) this.tabs.front();
+		else this.fronted = true;
+	}
+
+	get #composer(): (HTMLElement & { value?: string; textareaEl?: HTMLElement | null }) | null {
+		return this.shadowRoot?.querySelector('.composer') ?? null;
 	}
 
 	/** The session's id, once the first message started one. */
@@ -348,12 +378,12 @@ export class LoamCopilotPanel extends FASTElement {
 
 	/**
 	 * Focus the message field, as the builder's "Ask the copilot" does once the panel is open, and say whether it holds
-	 * focus: until the composer's own field has rendered, there is nothing to focus.
+	 * focus: until the composer's own field has rendered, there is nothing to focus. While an outside agent's log shows,
+	 * focus goes to its tab.
 	 */
 	focusInput(): boolean {
-		const field = this.shadowRoot?.querySelector<HTMLElement & { textareaEl?: HTMLElement | null }>(
-			'.composer'
-		)?.textareaEl;
+		if (this.hidden && this.tabs) return this.tabs.focus();
+		const field = this.#composer?.textareaEl;
 		if (!field) return false;
 		field.focus();
 		return (field.getRootNode() as ShadowRoot).activeElement === field;
