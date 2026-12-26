@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "0826f934b95f9d56235c454a3be3d3ce7b617b124aebbd7efcda5d70f51fcd59",
+  "current_import_sha256": "220cb351b34987bfcc63fca1357bc50f8549b1275aa6660323f05cbc02b6d485",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add per-test-file cost and catch reporting (#5971)"
+  "import_reason": "Add per-test-file cost and catch reporting (#5971); Add items 3-5 test-file reporting and passing-job collection (#5971); Add items 3-5 (only-fails-when-edited, when-it-runs, per-merge budget), bounded passing-job collection, and review fixes (lushly-dev/afd#5971); Fix Pass 3 findings (TOML array-of-tables header, 7-day non-test TTL, multi-machine empty-count merge) (lushly-dev/afd#5971)"
 }

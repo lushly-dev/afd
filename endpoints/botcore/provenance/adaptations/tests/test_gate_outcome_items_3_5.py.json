@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_items_3_5.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8037bf6deab0adc6a0dde7c801fcfc1e79b85e0f54b2122fcb7a88395ee6d02a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add items 3-5 test-file reporting and passing-job collection (#5971); Add items 3-5 (only-fails-when-edited, when-it-runs, per-merge budget), bounded passing-job collection, and review fixes (lushly-dev/afd#5971); Strengthen response budget regression test (lushly-dev/afd#5971); Fix Pass 3 findings (TOML array-of-tables header, 7-day non-test TTL, multi-machine empty-count merge) (lushly-dev/afd#5971)"
+}

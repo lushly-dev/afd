@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "b308484fc0477a04da1973f37f8ddd11b3cfeccd7bc03da8ba5a52adfb3a7ebf",
+  "current_import_sha256": "69ee6d434b69c0e5a0e4718a6fb90d5f205255e7afa7d5a4ebca56a362394c63",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971)"
+  "import_reason": "Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971); Add items 3-5 test-file reporting and passing-job collection (#5971); Add items 3-5 (only-fails-when-edited, when-it-runs, per-merge budget), bounded passing-job collection, and review fixes (lushly-dev/afd#5971)"
 }

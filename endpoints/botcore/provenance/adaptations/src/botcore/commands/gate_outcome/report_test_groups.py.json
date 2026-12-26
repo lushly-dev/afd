@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/report_test_groups.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8cb583f27f339e1737d4f3e002a53c0c66bcc30339bbdaa11c690b1e867a328f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add items 3-5 test-file reporting and passing-job collection (#5971); Add items 3-5 (only-fails-when-edited, when-it-runs, per-merge budget), bounded passing-job collection, and review fixes (lushly-dev/afd#5971)"
+}

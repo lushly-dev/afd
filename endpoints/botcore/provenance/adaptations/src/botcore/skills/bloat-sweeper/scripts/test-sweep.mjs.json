@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f94357e1eedd8857a00d164402a1dd140c057ac9ba1421798b4e6358f5d78da3",
+  "current_import_sha256": "a81f8627008349fa04fc6902197d17738c99bf4221e149ae44acd73ed5b0dbcc",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "bloat-sweeper: add tests mode that ranks test files (#4803); Split test-sweep.mjs's lexical masking, per-language case extraction and assertion, mock and coverage counting into test-sweep-parsers.mjs, pinned by a corpus output fixture, with no change in what it reports (lushly-dev/afd#4911); Paginate open pull requests past the 200-PR CLI limit and decline automatic sweep claims on incomplete PR visibility (lushly-dev/afd#5536); Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971)"
+  "import_reason": "bloat-sweeper: add tests mode that ranks test files (#4803); Split test-sweep.mjs's lexical masking, per-language case extraction and assertion, mock and coverage counting into test-sweep-parsers.mjs, pinned by a corpus output fixture, with no change in what it reports (lushly-dev/afd#4911); Paginate open pull requests past the 200-PR CLI limit and decline automatic sweep claims on incomplete PR visibility (lushly-dev/afd#5536); Add per-test-file cost/catches and costly-and-quiet reporting to gate-outcome-report and test-sweep (lushly-dev/afd#5971); Add per-test-file cost and catch reporting (#5971); Add items 3-5 test-file reporting and passing-job collection (#5971); Add items 3-5 (only-fails-when-edited, when-it-runs, per-merge budget), bounded passing-job collection, and review fixes (lushly-dev/afd#5971); Split test-sweep-groups formatting/saved-report mapping into test-sweep-groups-format.mjs (lushly-dev/afd#5971)"
 }

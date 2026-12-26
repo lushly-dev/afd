@@ -287,6 +287,18 @@ class PRConfig(BaseModel):
 
 DEFAULT_COSTLY_MINUTES_PER_WEEK = 5.0
 DEFAULT_QUIET_MIN_RUNS = 20
+DEFAULT_PER_MERGE_BUDGET_MINUTES = 15.0
+DEFAULT_SLOW_NEW_TEST_SECONDS = 10.0
+TEST_GROUPS = ("every-merge", "daily", "before-release")
+
+
+def _positive_finite(value: object, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a positive number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"{field_name} must be a finite number greater than 0")
+    return number
 
 
 class GateOutcomeConfig(BaseModel):
@@ -304,16 +316,54 @@ class GateOutcomeConfig(BaseModel):
     # zero real catches is listed as a candidate for a later run (never deletion).
     costly_minutes_per_week: float = Field(default=DEFAULT_COSTLY_MINUTES_PER_WEEK)
     quiet_min_runs: int = Field(default=DEFAULT_QUIET_MIN_RUNS, ge=1, strict=True)
+    # Time budget for the per-merge test run (#5971 item 5) and slow-new threshold (#5971 item 4).
+    per_merge_budget_minutes: float = Field(default=DEFAULT_PER_MERGE_BUDGET_MINUTES)
+    slow_new_test_seconds: float = Field(default=DEFAULT_SLOW_NEW_TEST_SECONDS)
+    # When-it-runs test file group patterns (#5971 item 4): keys must be in TEST_GROUPS.
+    test_groups: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("costly_minutes_per_week", mode="before")
     @classmethod
     def _positive_finite_minutes(cls, value: object) -> float:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("costly_minutes_per_week must be a positive number")
-        number = float(value)
-        if not math.isfinite(number) or number <= 0:
-            raise ValueError("costly_minutes_per_week must be a finite number greater than 0")
-        return number
+        return _positive_finite(value, "costly_minutes_per_week")
+
+    @field_validator("per_merge_budget_minutes", mode="before")
+    @classmethod
+    def _positive_finite_budget(cls, value: object) -> float:
+        return _positive_finite(value, "per_merge_budget_minutes")
+
+    @field_validator("slow_new_test_seconds", mode="before")
+    @classmethod
+    def _positive_finite_slow_new(cls, value: object) -> float:
+        return _positive_finite(value, "slow_new_test_seconds")
+
+    @field_validator("test_groups", mode="before")
+    @classmethod
+    def _valid_test_groups(cls, value: object) -> dict[str, list[str]]:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("test_groups must be a table mapping group name to pattern list")
+        cleaned: dict[str, list[str]] = {}
+        for group, patterns in value.items():
+            if group not in TEST_GROUPS:
+                raise ValueError(
+                    f"test_groups key {group!r} must be one of {', '.join(TEST_GROUPS)}"
+                )
+            if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+                raise ValueError(f"test_groups.{group} must be a list of path glob strings")
+            out: list[str] = []
+            for raw in patterns:
+                text = raw.strip()
+                if not text or "\\" in text or text.startswith("/"):
+                    raise ValueError(
+                        f"test_groups.{group} pattern {raw!r} must be a relative forward-slash glob"
+                    )
+                if ".." in text.split("/"):
+                    raise ValueError(f"test_groups.{group} pattern {raw!r} may not contain '..'")
+                out.append(text)
+            cleaned[group] = out
+        return cleaned
 
 
 class LanguageConfig(BaseModel):

@@ -25,6 +25,19 @@ import {
 	openPullRequestsByPath,
 } from './sweep.mjs';
 import {
+	branchTestFileChanges,
+	buildFileRunStats,
+	evaluatePerMergeBudget,
+	evaluateWhenItRuns,
+	loadGateOutcomeGroupSettings,
+} from './test-sweep-groups.mjs';
+import {
+	formatItems3To5Sections,
+	formatPrCheckLines,
+	mapSavedPerMergeBudget,
+	mapSavedWhenItRuns,
+} from './test-sweep-groups-format.mjs';
+import {
 	DEFAULT_COSTLY_MINUTES_PER_WEEK,
 	DEFAULT_QUIET_MIN_RUNS,
 	loadTestFileOutcomes,
@@ -296,6 +309,9 @@ export function measureTests(
 		days = 7,
 		costlyMinutesPerWeek,
 		quietMinRuns,
+		base,
+		perMergeBudgetMinutes,
+		slowNewTestSeconds,
 	} = {}
 ) {
 	const areaOf = areaResolver(paths);
@@ -379,7 +395,51 @@ export function measureTests(
 			.length,
 	};
 
-	const { byPath: _byPath, costlyAndQuiet, ...outcomes } = outcomeSummary;
+	const {
+		byPath: _byPath,
+		costlyAndQuiet,
+		onlyFailsWhenEdited,
+		samplesByFile,
+		savedWhenItRuns,
+		savedPerMergeBudget,
+		...outcomes
+	} = outcomeSummary;
+	const hasThresholdOverrides =
+		perMergeBudgetMinutes !== undefined || slowNewTestSeconds !== undefined;
+	const baseMatchesSaved = (saved) => base === undefined || (saved && saved.base === base);
+	const mappedSavedWir =
+		!hasThresholdOverrides && !area && baseMatchesSaved(savedWhenItRuns)
+			? mapSavedWhenItRuns(savedWhenItRuns)
+			: null;
+	const mappedSavedBudget =
+		!hasThresholdOverrides && !area && baseMatchesSaved(savedPerMergeBudget)
+			? mapSavedPerMergeBudget(savedPerMergeBudget)
+			: null;
+	let whenItRuns = mappedSavedWir;
+	let perMergeBudget = mappedSavedBudget;
+	if (!whenItRuns || !perMergeBudget) {
+		const groupSettings = loadGateOutcomeGroupSettings(root, {
+			perMergeBudgetMinutes,
+			slowNewTestSeconds,
+		});
+		const branch = branchTestFileChanges(root, base, (p) => isTestFile(p, settings));
+		const allCurrentScoped = [
+			...new Set([...areaRanked.map((f) => f.path), ...branch.added.filter(inArea)]),
+		].sort();
+		const runStats = buildFileRunStats(samplesByFile, branch.baseTimeMs);
+		const computed = evaluateWhenItRuns(allCurrentScoped, branch, runStats, groupSettings, areaOf);
+		if (!whenItRuns) whenItRuns = computed.report;
+		if (!perMergeBudget) {
+			perMergeBudget = evaluatePerMergeBudget(
+				allCurrentScoped,
+				computed.fileGroups,
+				branch,
+				runStats,
+				groupSettings,
+				areaOf
+			);
+		}
+	}
 	return {
 		metrics,
 		area: area ?? free?.area ?? null,
@@ -388,6 +448,9 @@ export function measureTests(
 		duplicatedCaseGroups: duplicatedGroups,
 		outcomes,
 		costlyAndQuiet,
+		onlyFailsWhenEdited,
+		whenItRuns,
+		perMergeBudget,
 	};
 }
 
@@ -564,6 +627,11 @@ function formatTestOutcomeSections(report, top) {
 		if (outcomes.reportOmittedCostlyAndQuiet > 0) {
 			omittedParts.push(`${outcomes.reportOmittedCostlyAndQuiet} costly-and-quiet entry(s)`);
 		}
+		if (outcomes.reportOmittedOnlyFailsWhenEdited > 0) {
+			omittedParts.push(
+				`${outcomes.reportOmittedOnlyFailsWhenEdited} only-fails-when-edited entry(s)`
+			);
+		}
 		lines.push(
 			`  note: saved report omitted ${omittedParts.join(' and ')}; files absent from it are marked omitted-from-report`
 		);
@@ -589,5 +657,10 @@ function formatTestOutcomeSections(report, top) {
 		}
 	}
 	lines.push(`  note: ${outcomes.mergeQueueNote}`);
+	lines.push(...formatItems3To5Sections(report, top));
 	return lines;
+}
+
+export function formatPrCheck(report, top = 10) {
+	return formatPrCheckLines(report, top).join('\n').trimStart();
 }

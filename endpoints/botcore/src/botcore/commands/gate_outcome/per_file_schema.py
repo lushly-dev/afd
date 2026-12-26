@@ -14,6 +14,8 @@ import json
 import math
 import re
 import tomllib
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -26,7 +28,10 @@ from botcore.commands.gate_outcome.record import parse_time, repo_path_ok
 from botcore.commands.gate_outcome.units import SKIP, named_test
 from botcore.config import (
     DEFAULT_COSTLY_MINUTES_PER_WEEK,
+    DEFAULT_PER_MERGE_BUDGET_MINUTES,
     DEFAULT_QUIET_MIN_RUNS,
+    DEFAULT_SLOW_NEW_TEST_SECONDS,
+    TEST_GROUPS,
     GateOutcomeConfig,
     config_table,
 )
@@ -207,21 +212,42 @@ def _config_unparsed(top: Path) -> str | None:
     return None
 
 
-def file_cost_thresholds(
+@dataclass(frozen=True)
+class TestFileSettings:
+    """Resolved `[gate_outcome]` settings for items 1–5 (`#5971`)."""
+
+    costly_minutes_per_week: float
+    quiet_min_runs: int
+    per_merge_budget_minutes: float
+    slow_new_test_seconds: float
+    test_groups: dict[str, list[str]]
+    source: str
+    warnings: list[str]
+
+
+def test_file_settings(  # noqa: PLR0913 - settings resolution with optional overrides
     root: Path,
     *,
     costly_minutes_per_week: float | None = None,
     quiet_min_runs: int | None = None,
-) -> tuple[float, int, str, list[str]]:
-    """Resolve costly-and-quiet limits from overrides, `[gate_outcome]` config, or defaults."""
+    per_merge_budget_minutes: float | None = None,
+    slow_new_test_seconds: float | None = None,
+) -> TestFileSettings:
+    """Resolve all per-test-file report settings from overrides, `[gate_outcome]`, or defaults."""
     top = toplevel(root)
     warnings: list[str] = []
-    cfg_cost, cfg_runs, from_config = DEFAULT_COSTLY_MINUTES_PER_WEEK, DEFAULT_QUIET_MIN_RUNS, False
+    cfg_cost = DEFAULT_COSTLY_MINUTES_PER_WEEK
+    cfg_runs = DEFAULT_QUIET_MIN_RUNS
+    cfg_budget = DEFAULT_PER_MERGE_BUDGET_MINUTES
+    cfg_slow_new = DEFAULT_SLOW_NEW_TEST_SECONDS
+    cfg_groups: dict[str, list[str]] = {}
+    from_config = False
     broken = _config_unparsed(top)
     if broken:
         warnings.append(
-            f"{broken} does not parse: using stated defaults for costly-and-quiet limits "
-            f"({cfg_cost} min/week, {cfg_runs} runs)"
+            f"{broken} does not parse: using stated defaults for [gate_outcome] limits "
+            f"({cfg_cost} min/week, {cfg_runs} runs, {cfg_budget} min budget, "
+            f"{cfg_slow_new}s slow-new)"
         )
     else:
         raw_cfg = config_table(top)
@@ -229,22 +255,188 @@ def file_cost_thresholds(
             table = raw_cfg["gate_outcome"]
             try:
                 cfg = GateOutcomeConfig.model_validate(table)
-                cfg_cost, cfg_runs = cfg.costly_minutes_per_week, cfg.quiet_min_runs
-                from_config = isinstance(table, dict) and (
-                    "costly_minutes_per_week" in table or "quiet_min_runs" in table
+                cfg_cost = cfg.costly_minutes_per_week
+                cfg_runs = cfg.quiet_min_runs
+                cfg_budget = cfg.per_merge_budget_minutes
+                cfg_slow_new = cfg.slow_new_test_seconds
+                cfg_groups = {
+                    g: list(cfg.test_groups[g]) for g in TEST_GROUPS if g in cfg.test_groups
+                }
+                from_config = isinstance(table, dict) and any(
+                    k in table
+                    for k in (
+                        "costly_minutes_per_week",
+                        "quiet_min_runs",
+                        "per_merge_budget_minutes",
+                        "slow_new_test_seconds",
+                        "test_groups",
+                    )
                 )
             except ValidationError as exc:
                 first = exc.errors()[0]
                 warnings.append(
                     f"botcore.toml's [gate_outcome] is not valid ({first['msg']}): using stated "
-                    f"defaults ({cfg_cost} min/week, {cfg_runs} runs)"
+                    f"defaults ({cfg_cost} min/week, {cfg_runs} runs, {cfg_budget} min budget, "
+                    f"{cfg_slow_new}s slow-new)"
                 )
-    if costly_minutes_per_week is not None or quiet_min_runs is not None:
-        source = "override"
-    elif from_config:
-        source = "botcore.toml"
-    else:
-        source = "default"
-    final_cost = float(costly_minutes_per_week) if costly_minutes_per_week is not None else cfg_cost
-    final_runs = quiet_min_runs if quiet_min_runs is not None else cfg_runs
-    return final_cost, final_runs, source, warnings
+    has_override = any(
+        v is not None
+        for v in (
+            costly_minutes_per_week,
+            quiet_min_runs,
+            per_merge_budget_minutes,
+            slow_new_test_seconds,
+        )
+    )
+    source = "override" if has_override else ("botcore.toml" if from_config else "default")
+    return TestFileSettings(
+        costly_minutes_per_week=(
+            float(costly_minutes_per_week) if costly_minutes_per_week is not None else cfg_cost
+        ),
+        quiet_min_runs=quiet_min_runs if quiet_min_runs is not None else cfg_runs,
+        per_merge_budget_minutes=(
+            float(per_merge_budget_minutes) if per_merge_budget_minutes is not None else cfg_budget
+        ),
+        slow_new_test_seconds=(
+            float(slow_new_test_seconds) if slow_new_test_seconds is not None else cfg_slow_new
+        ),
+        test_groups=cfg_groups,
+        source=source,
+        warnings=warnings,
+    )
+
+
+def file_cost_thresholds(
+    root: Path,
+    *,
+    costly_minutes_per_week: float | None = None,
+    quiet_min_runs: int | None = None,
+) -> tuple[float, int, str, list[str]]:
+    """Resolve costly-and-quiet limits from overrides, `[gate_outcome]` config, or defaults."""
+    resolved = test_file_settings(
+        root, costly_minutes_per_week=costly_minutes_per_week, quiet_min_runs=quiet_min_runs
+    )
+    return (
+        resolved.costly_minutes_per_week,
+        resolved.quiet_min_runs,
+        resolved.source,
+        resolved.warnings,
+    )
+
+
+@dataclass(frozen=True)
+class BranchTestChanges:
+    """Added and modified test files on the current checkout relative to a base ref."""
+
+    base_ref: str | None
+    base_commit: str | None
+    base_time: datetime | None
+    added: list[str]
+    modified: list[str]
+    deleted: list[str]
+    all_current_files: list[str]
+    error: str | None = None
+
+
+def _resolve_base_commit(
+    root: Path, base_ref: str | None
+) -> tuple[str | None, str | None, str | None]:
+    if base_ref is not None:
+        if not base_ref.strip() or base_ref.startswith("-"):
+            return base_ref, None, f"base ref '{base_ref}' is not a valid git revision"
+        try:
+            commit = git_out(
+                root,
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                f"{base_ref}^{{commit}}",
+                timeout=GIT_SECONDS,
+            ).strip()
+            return base_ref, commit, None
+        except GitError as exc:
+            return base_ref, None, f"base ref '{base_ref}' not found: {exc}"
+    found = default_ref(root)
+    if found is None:
+        return None, None, "the checkout has no default branch"
+    return found[0], found[1], None
+
+
+def branch_test_file_changes(root: Path, base_ref: str | None = None) -> BranchTestChanges:
+    """List test files added/modified/deleted against `base_ref` (or the default landing ref)."""
+    resolved_ref, commit, ref_err = _resolve_base_commit(root, base_ref)
+    if ref_err is not None or commit is None:
+        return BranchTestChanges(resolved_ref, None, None, [], [], [], [], ref_err)
+    try:
+        merge_base = git_out(root, "merge-base", commit, "HEAD", timeout=GIT_SECONDS).strip()
+    except GitError:
+        merge_base = commit
+    base_time: datetime | None = None
+    try:
+        stamp_text = git_out(
+            root, "show", "-s", "--format=%cI", merge_base, timeout=GIT_SECONDS
+        ).strip()
+        base_time = parse_time(stamp_text)
+    except GitError:
+        base_time = None
+
+    added: set[str] = set()
+    modified: set[str] = set()
+    deleted: set[str] = set()
+    try:
+        diff_out = git_out(
+            root, "diff", "--name-status", "-z", "--no-renames", merge_base, timeout=GIT_SECONDS
+        )
+        fields = [f for f in diff_out.split("\0") if f]
+        idx = 0
+        while idx + 1 < len(fields):
+            status, raw_path = fields[idx], fields[idx + 1]
+            idx += 2
+            norm = normalize_repo_path(raw_path)
+            if not _is_tracked_test_file(norm):
+                continue
+            code = status[:1]
+            if code == "A":
+                added.add(norm)
+            elif code == "D":
+                deleted.add(norm)
+            else:
+                modified.add(norm)
+    except GitError as exc:
+        return BranchTestChanges(
+            resolved_ref, merge_base, base_time, [], [], [], [], f"git diff failed: {exc}"
+        )
+
+    try:
+        untracked_out = git_out(
+            root, "ls-files", "--others", "--exclude-standard", "-z", timeout=GIT_SECONDS
+        )
+        for raw_path in untracked_out.split("\0"):
+            if raw_path:
+                norm = normalize_repo_path(raw_path)
+                if _is_tracked_test_file(norm):
+                    added.add(norm)
+    except GitError:
+        pass
+
+    current_set: set[str] = set()
+    try:
+        ls_out = git_out(root, "ls-files", "-z", timeout=GIT_SECONDS)
+        for raw_path in ls_out.split("\0"):
+            if raw_path:
+                norm = normalize_repo_path(raw_path)
+                if _is_tracked_test_file(norm) and (root / norm).exists():
+                    current_set.add(norm)
+    except GitError:
+        pass
+    current_set.update(added)
+    current_set.difference_update(deleted)
+    return BranchTestChanges(
+        base_ref=resolved_ref,
+        base_commit=merge_base,
+        base_time=base_time,
+        added=sorted(added),
+        modified=sorted(modified),
+        deleted=sorted(deleted),
+        all_current_files=sorted(current_set),
+    )

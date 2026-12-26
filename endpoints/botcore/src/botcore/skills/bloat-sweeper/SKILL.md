@@ -7,7 +7,7 @@ description: >
 argument-hint: "[check] [defects | tests] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.5.0
+  version: 1.6.0
   portable: true
 ---
 
@@ -223,6 +223,7 @@ tracked test files it skips.
 
    ```bash
    node <this skill>/scripts/sweep.mjs tests [--area <a>] [--top <n>] [--outcome <file>] [--days <n>]
+   node <this skill>/scripts/sweep.mjs tests --pr-check [--base <ref>]
    node <this skill>/scripts/sweep.mjs tests --json
    node <this skill>/scripts/sweep.mjs tests --measures-out <file>
    ```
@@ -235,12 +236,16 @@ tracked test files it skips.
    available (auto-discovered from this machine's Botcore state folder, or passed via
    `--outcome` from `botcore gate-outcome-report --by test-file --json` for the shared-folder
    merged view), it also reports per-file time per week, runs, real catches, last real catch,
-   and the costly-and-quiet list (files at or above `[gate_outcome] costly_minutes_per_week`,
+   the costly-and-quiet list (files at or above `[gate_outcome] costly_minutes_per_week`,
    default `5.0`, with at least `quiet_min_runs`, default `20`, runs and zero real
-   catches). It suggests moving costly-and-quiet files to a later run (daily or before a
-   release), never deletion, distinguishes never-having-failed from no-catch-on-record
-   (noting that the merge queue undercounts catches), and reports missing records as
-   `unknown`.
+   catches), tests that only fail when edited (`tests-changed` only, never source), the
+   when-it-runs check (each test file in exactly one `[gate_outcome.test_groups]` group:
+   `every-merge`, `daily`, or `before-release`; slow new files `>= slow_new_test_seconds`,
+   default `10.0`s, default to `daily`), and the per-merge time budget
+   (`per_merge_budget_minutes`, default `15.0` min, naming files that added most on the
+   branch). `--pr-check` prints only the when-it-runs and per-merge budget summary. Everything
+   is report-only: nothing blocks a pull request, moves a test, or deletes one; missing records
+   are reported as `unknown`.
 
 2. **`check` only reports:** when run with `check` (`tests check`), print the ranked
    candidates and duplicated-case groups and stop. Edit, fold, delete, and record
