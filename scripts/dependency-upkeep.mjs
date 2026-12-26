@@ -37,7 +37,7 @@ export const ECOSYSTEMS = new Set(['npm_and_yarn', 'uv', 'cargo', 'github_action
 export const REQUIRED_CHECK = 'ci-ok';
 export const FAILING_HOURS = 72;
 export const REVIEW_HOURS = 168;
-export const UNQUEUED_HOURS = 72;
+export const UNQUEUED_HOURS = 24;
 export const REPORT_MARKER = '<!-- dependency-upkeep-report-v1 -->';
 export const REPORT_LABELS = ['type:chore', 'area:ci', 'status:planned', 'execution:integrative'];
 export const RECREATE_COMMAND = '@dependabot recreate';
@@ -415,7 +415,7 @@ const day = (iso) => (iso ? iso.slice(0, 10) : 'unknown');
 export function buildReport({ rows, missing, errors, complete, now, runUrl }) {
 	const lines = [
 		REPORT_MARKER,
-		'Kept by `.github/workflows/dependency-upkeep-weekly.yml` (#5111). Each open Dependabot pull request is listed once: `ci-ok` failing on its current head for at least 72 hours, an update held for review (major, mixed, unknown, or refused by the auto-merge rule) waiting at least 168 hours, or a routine update green for at least 72 hours and still open. The workflow token cannot put a pull request in the merge queue (#5812), so queue one of that last group by hand unless it is queued already or conflicted.',
+		'Kept by `.github/workflows/dependency-upkeep-weekly.yml` (#5111). Each open Dependabot pull request is listed once: `ci-ok` failing on its current head for at least 72 hours, an update held for review (major, mixed, unknown, or refused by the auto-merge rule) waiting at least 168 hours, or a routine update green for at least 24 hours and still open. The workflow token cannot put a pull request in the merge queue (#5812), so queue one of that last group by hand unless it is queued already or conflicted.',
 		'',
 		`- **Read:** ${new Date(now).toISOString()}${runUrl ? ` ([run](${runUrl}))` : ''}`,
 		`- **Read complete:** ${complete ? 'yes' : 'no, so this count is a floor and the report stays open'}`,

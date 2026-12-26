@@ -24,7 +24,6 @@ import {
 	runAutoMerge,
 	runWeekly,
 	supersededBy,
-	UNQUEUED_HOURS,
 	WORKFLOW_BOT,
 } from './dependency-upkeep.mjs';
 
@@ -568,14 +567,15 @@ test('both age boundaries, and PR age never stands in for failure time', () => {
 	assert.match(both.issue.body, /`ci-ok` failing/);
 });
 
-test('a routine update green for 72 hours and still open is reported (#3747, #5812)', () => {
+test('a routine update green for 24 hours and still open is reported (#3747, #5812, #6069)', () => {
 	const plan = (over) =>
 		planWeekly({ prs: [record(1, over)], issues: [], complete: true, now: NOW });
 	const green = (hours) => ({ state: 'passing', since: hoursAgo(hours) });
-	const due = plan({ held: false, check: green(UNQUEUED_HOURS) });
+	const due = plan({ held: false, check: green(24) });
 	assert.equal(due.count, 1);
-	assert.match(due.issue.body, /\| routine, green, still open \(#5812\) \| 2026-12-13 \| 3\.0 \|/);
-	assert.equal(plan({ held: false, check: green(UNQUEUED_HOURS - 0.01) }).count, 0);
+	assert.match(due.issue.body, /a routine update green for at least 24 hours and still open/);
+	assert.match(due.issue.body, /\| routine, green, still open \(#5812\) \| 2026-12-15 \| 1\.0 \|/);
+	assert.equal(plan({ held: false, check: green(23.99) }).count, 0);
 	// A held update keeps its own reason and its own wait.
 	assert.equal(plan({ classification: 'major', check: green(900) }).count, 0);
 	// Asking Dependabot to recreate a conflicted one does not hide it: it may refuse, as on #5265.
