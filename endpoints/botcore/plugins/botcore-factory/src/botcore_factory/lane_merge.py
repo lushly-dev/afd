@@ -55,8 +55,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from botcore_factory import experience, lane_attribution, lane_machine, loam_os
-from botcore_factory.adapter import matches
+from botcore_factory import experience, lane_attribution, lane_coverage, lane_machine, loam_os
 from botcore_factory.body_check import (
     BODY_REFUSED,
     closing_keyword_reason,
@@ -134,6 +133,7 @@ def flaky_note(steps: list[str]) -> str:
 class Merging(Advancing):
     def advance_queue(self) -> None:
         """Move the one entry in the merge step on, or let the next one into it."""
+        lane_coverage.clear_unconfigured(self.lane, self.config)
         merging = self.in_merge_step()
         if merging is not None and merging["state"] == MERGE_QUEUED:
             self.await_queue(merging)  # Only reads: GitHub merges it, whatever the lane owes.
@@ -1491,9 +1491,7 @@ class Merging(Advancing):
                     store_root=self.factory.store.root,
                     at=self.at,
                 )
-        self.lane.setdefault("mergedSinceCoverage", []).append(pr)
-        if any(matches(path, self.config.gate_paths) for path in entry.get("changed", [])):
-            self.lane.setdefault("gateOwed", []).append(pr)
+        lane_coverage.note_merged(self.lane, self.config, pr, entry.get("changed", []))
         self._base = None  # The base moved with the merge.
         self.lane.pop("waitingReadAt", None)
         self.actions.append(f"merged {branch} (PR {pr}){through}")

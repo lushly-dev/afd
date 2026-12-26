@@ -708,3 +708,108 @@ def test_incremental_record_summary_matches_full_scan_preserves_order_and_handle
     assert (
         lane.summarize_run("run-1", "2030-01-03T00:00:00Z", "2030-01-03T01:00:00Z")["merged"] == 0
     )
+
+
+def test_summarize_run_keeps_plan_and_route_across_runs_and_stopped_enqueues(tmp_path):
+    """#5961: summarize_run and report.summarize both keep plan and route when an attempt was
+    enqueued in an earlier run or while the lane was stopped (runId=None), and keep each attempt's
+    own plan and route apart."""
+    from botcore_factory import records, report
+
+    lane = store(tmp_path)
+    seq = [
+        # Attempt 1 enqueued in run-1 and ejected; attempt 2 enqueued in run-1 with a new route,
+        # then merged after restart in run-2.
+        records.make(
+            "enqueued",
+            "2030-01-03T00:01:00Z",
+            "run-1",
+            branch="feat/restarted",
+            attempt=1,
+            head="h1",
+            issues=[1],
+            plan="plan-old",
+            route="old/low",
+            profile="bounded",
+            state="queued",
+            firstEnqueuedAt="2030-01-03T00:01:00Z",
+        ),
+        records.make(
+            "ejected",
+            "2030-01-03T00:02:00Z",
+            "run-1",
+            branch="feat/restarted",
+            attempt=1,
+            cause="final-failed",
+        ),
+        records.make(
+            "enqueued",
+            "2030-01-03T00:03:00Z",
+            "run-1",
+            branch="feat/restarted",
+            attempt=2,
+            head="h2",
+            issues=[1],
+            plan="plan-a",
+            route="sol/high",
+            profile="bounded",
+            state="queued",
+            firstEnqueuedAt="2030-01-03T00:01:00Z",
+        ),
+        records.make("run-stopped", "2030-01-03T00:04:00Z", "run-1", reason="stopped"),
+        # Enqueued while the lane was stopped (runId=None), then merged in run-2.
+        records.make(
+            "enqueued",
+            "2030-01-03T00:05:00Z",
+            None,
+            branch="feat/stopped-enqueue",
+            attempt=1,
+            head="h3",
+            issues=[2],
+            plan="plan-b",
+            route="opus/high",
+            profile="bounded",
+            state="queued",
+            firstEnqueuedAt="2030-01-03T00:05:00Z",
+        ),
+        records.make(
+            "merged",
+            "2030-01-03T00:10:00Z",
+            "run-2",
+            branch="feat/restarted",
+            attempt=2,
+            pr=10,
+        ),
+        records.make(
+            "merged",
+            "2030-01-03T00:11:00Z",
+            "run-2",
+            branch="feat/stopped-enqueue",
+            attempt=1,
+            pr=11,
+        ),
+        records.make("run-stopped", "2030-01-03T00:12:00Z", "run-2", reason="stopped"),
+    ]
+    for rec in seq:
+        lane.append_record(rec)
+
+    expected_prs = [
+        {"number": 10, "branch": "feat/restarted", "route": "sol/high", "plan": "plan-a"},
+        {"number": 11, "branch": "feat/stopped-enqueue", "route": "opus/high", "plan": "plan-b"},
+    ]
+    full = lane.read_records()
+    expected_summary = report.summarize(
+        full, "run-2", "2030-01-03T00:06:00Z", "2030-01-03T00:12:00Z"
+    )
+    actual_summary = lane.summarize_run("run-2", "2030-01-03T00:06:00Z", "2030-01-03T00:12:00Z")
+    assert actual_summary == expected_summary
+    assert actual_summary["prs"] == expected_prs
+
+    # A stale version-3 summary on disk rebuilds automatically and recovers plan and route.
+    stale = json.loads(lane.records_summary_path.read_text(encoding="utf-8"))
+    stale["version"] = 3
+    for bstats in stale["branches"].values():
+        bstats.pop("attempts", None)
+    lane.records_summary_path.write_text(json.dumps(stale), encoding="utf-8")
+    rebuilt = lane.summarize_run("run-2", "2030-01-03T00:06:00Z", "2030-01-03T00:12:00Z")
+    assert rebuilt["prs"] == expected_prs

@@ -1613,3 +1613,38 @@ def test_queue_ref_moved_does_not_swallow_non_head_moved_gateway_error():
     assert not queue_ref_moved(
         GatewayError("REF_NOT_ALLOWED", "cannot delete refs/factory/queue/fix/match-head")
     )
+
+
+@pytest.mark.parametrize("coverage", [["pnpm", "check:all"], None], ids=["set", "unset"])
+def test_a_gate_merge_does_not_stop_later_merges(make_run, coverage):
+    """#5961: without a coverage command, a gate-file merge does not hold later merges."""
+    front, nxt = "feat/export-csv", "fix/retry-backoff"
+    run = make_run("running")
+    run.change_world(outcomes={"changed": {front: ["package.json"]}})
+    actions = run_steps(run, 12, coverage=coverage)
+    assert any(a.startswith(f"merged {front}") for a in actions), actions
+    assert any(a.startswith(f"merged {nxt}") for a in actions), (
+        queue(run),
+        run.state()["lane"].get("gateOwed"),
+        run.state()["lane"].get("paused"),
+    )
+    if coverage is None:
+        assert "coverage passed" not in actions
+        assert not run.state()["lane"].get("gateOwed")
+        assert not run.state()["lane"].get("mergedSinceCoverage")
+    else:
+        assert "coverage passed" in actions
+
+
+def test_a_lane_already_stuck_on_gate_owed_without_coverage_recovers(make_run):
+    """#5961: a lane already stuck with gateOwed and no coverage command recovers by itself."""
+    front = "feat/export-csv"
+    run = make_run("running", lane={"gateOwed": [599], "mergedSinceCoverage": [599]})
+    actions = run_steps(run, 4, coverage=None)
+    assert any(a.startswith(f"merged {front}") for a in actions), (
+        actions,
+        queue(run),
+        run.state()["lane"].get("gateOwed"),
+    )
+    assert run.state()["lane"]["gateOwed"] == []
+    assert run.state()["lane"]["mergedSinceCoverage"] == []

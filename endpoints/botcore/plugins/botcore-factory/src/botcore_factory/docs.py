@@ -264,7 +264,8 @@ own author (its newest own commit's), whatever the host's git identity is; the l
 the base before it are authored so too, since a squashing queue adds `Co-authored-by:` for
 every commit author who is not the pull request's.
 Coverage runs on the base every `lane.coverageEvery` merges and at
-once after a merge touching `gate_paths`, which the front of the queue waits for. After a merge
+once after a merge touching `gate_paths`, which the front of the queue waits for. With no
+`coverage` command configured, no coverage is owed and nothing waits. After a merge
 that advanced without a new validation (either way) the lane watches the check runs and
 workflow runs (`workflow: <name>`) `main_checks` selects on its merge commit; one failing is
 `main-broken`, and checks still unfinished after `lane.checkTimeoutMinutes` are one `lane-error`,

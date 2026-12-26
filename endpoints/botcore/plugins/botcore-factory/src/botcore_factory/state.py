@@ -65,9 +65,9 @@ from botcore_factory.world import Clock, Processes
 DATA_DIR_ENV = "BOTCORE_FACTORY_DATA_DIR"
 APP_NAME = "botcore-factory"
 SCHEMA_VERSION = 1
-#: 2 adds flakyValidations (lushly-dev/afd#2997), 3 flakyReruns (#3313); a summary of another
-#: version is folded again.
-RECORD_SUMMARY_VERSION = 3
+#: 2 adds flakyValidations (lushly-dev/afd#2997), 3 flakyReruns (#3313), 4 attempt plan/route
+#: across runs (lushly-dev/afd#5961); a summary of another version is folded again.
+RECORD_SUMMARY_VERSION = 4
 #: Maximum closed events kept in ``state.json`` (open events are never trimmed).
 MAX_CLOSED_EVENTS = 200
 #: Maximum finished runs kept in ``state.json`` (active/unsummarized runs are never trimmed).
@@ -208,8 +208,12 @@ def _fold_record(summary: dict[str, Any], record: dict[str, Any]) -> None:  # no
         bstats = branches.setdefault(branch, {})
         if kind == "enqueued":
             attempt = record.get("attempt")
-            if isinstance(attempt, int):
+            if type(attempt) is int:
                 bstats["maxAttempt"] = max(bstats.get("maxAttempt", 0), attempt)
+                bstats.setdefault("attempts", {})[str(attempt)] = {
+                    "plan": record.get("plan"),
+                    "route": record.get("route"),
+                }
             at = record.get("at")
             if isinstance(at, str):
                 prev = bstats.get("firstEnqueuedAt")
@@ -274,10 +278,27 @@ def _fold_record(summary: dict[str, Any], record: dict[str, Any]) -> None:  # no
         run["attempts"] = {k: v for k, v in attempts.items() if v.get("outcome") == "merged"}
 
 
+def _attempt_meta(
+    branches: Mapping[str, Any] | None, branch: Any, attempt: Any
+) -> Mapping[str, Any]:
+    if not isinstance(branch, str) or type(attempt) is not int or not isinstance(branches, Mapping):
+        return {}
+    bstats = branches.get(branch)
+    if not isinstance(bstats, Mapping):
+        return {}
+    attempts_meta = bstats.get("attempts")
+    if not isinstance(attempts_meta, Mapping):
+        return {}
+    meta = attempts_meta.get(str(attempt))
+    return meta if isinstance(meta, Mapping) else {}
+
+
 def _build_run_summary(
     run_acc: dict[str, Any] | None,
     started_at: str | None,
     stopped_at: str,
+    *,
+    branches: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     acc = run_acc or _empty_run_accumulator()
     merged_rows = sorted(
@@ -289,6 +310,17 @@ def _build_run_summary(
     hours = 0.0
     if started_at:
         hours = (parse_time(stopped_at) - parse_time(started_at)).total_seconds() / 3600
+    prs = []
+    for row in merged_rows:
+        meta = _attempt_meta(branches, row.get("branch"), row.get("attempt"))
+        prs.append(
+            {
+                "number": row["pr"],
+                "branch": row["branch"],
+                "route": row["route"] if "route" in row else meta.get("route"),
+                "plan": row["plan"] if "plan" in row else meta.get("plan"),
+            }
+        )
     return {
         "hours": round(hours, 2),
         "merged": len(merged_rows),
@@ -304,15 +336,7 @@ def _build_run_summary(
         "ejections": acc["ejections"],
         "excusedEjections": acc["excusedEjections"],
         "foremanWakes": acc["foremanWakes"],
-        "prs": [
-            {
-                "number": row["pr"],
-                "branch": row["branch"],
-                "route": row.get("route"),
-                "plan": row.get("plan"),
-            }
-            for row in merged_rows
-        ],
+        "prs": prs,
     }
 
 
@@ -478,8 +502,13 @@ class StateStore:
         return copy.deepcopy(ejection) if isinstance(ejection, dict) else None
 
     def summarize_run(self, run_id: str, started_at: str | None, stopped_at: str) -> dict[str, Any]:
-        run_acc = self.record_summary()["runs"].get(run_id)
-        return _build_run_summary(run_acc, started_at, stopped_at)
+        summary = self.record_summary()
+        return _build_run_summary(
+            summary["runs"].get(run_id),
+            started_at,
+            stopped_at,
+            branches=summary["branches"],
+        )
 
     def _load_record_summary(self) -> dict[str, Any]:
         try:
