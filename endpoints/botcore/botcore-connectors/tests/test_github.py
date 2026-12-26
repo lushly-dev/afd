@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from unittest.mock import patch
 
 import httpx
 import respx
@@ -11,6 +14,18 @@ from botcore_connectors.config import GitHubConnectorConfig
 from botcore_connectors.github import GITHUB_API_BASE, GitHubConnector
 
 GH = GITHUB_API_BASE
+
+
+@contextmanager
+def _record_sleeps() -> Iterator[list[float]]:
+    """Patch connector backoff sleeps to record their durations without waiting."""
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    with patch("botcore_connectors.base.asyncio.sleep", record):
+        yield waits
 
 
 # ---------------------------------------------------------------------------
@@ -136,9 +151,12 @@ class TestGhApiCallRemap:
                 429, json={"message": "rate limit"}, headers={"Retry-After": "0"}
             )
         )
-        result = await github_connector.gh_api_call("GET", "/repos/a/b")
+        with _record_sleeps() as waits:
+            result = await github_connector.gh_api_call("GET", "/repos/a/b")
         assert result.error is not None
         assert result.error.code == "GITHUB_RATE_LIMITED"
+        assert len(waits) == github_connector.context.max_retries
+        assert all(0.0 <= w <= github_connector.context.jitter_max_seconds for w in waits)
 
     @respx.mock
     async def test_search_rate_limited_remaps(self, github_connector: GitHubConnector) -> None:
@@ -147,10 +165,13 @@ class TestGhApiCallRemap:
                 429, json={"message": "rate limit"}, headers={"Retry-After": "0"}
             )
         )
-        result = await github_connector.gh_api_call("GET", "/search/code", params={"q": "x"})
+        with _record_sleeps() as waits:
+            result = await github_connector.gh_api_call("GET", "/search/code", params={"q": "x"})
         assert result.error is not None
         # Search 429s also remap via GITHUB_ERROR_REMAP
         assert result.error.code == "GITHUB_RATE_LIMITED"
+        assert len(waits) == github_connector.context.max_retries
+        assert all(0.0 <= w <= github_connector.context.jitter_max_seconds for w in waits)
 
     @respx.mock
     async def test_validation_error_remaps(self, github_connector: GitHubConnector) -> None:
@@ -244,27 +265,27 @@ class TestBackoffUsesReset:
     @respx.mock
     async def test_uses_reset_for_429(self, github_connector: GitHubConnector) -> None:
         """When X-RateLimit-Reset is set, backoff should use it for 429."""
-        # Set reset to ~now so backoff is ~0
-        github_connector._api_rate_reset = time.time()
+        reset_at = time.time() + 120
         respx.get(f"{GH}/repos/a/b").mock(
             side_effect=[
                 httpx.Response(
                     429,
                     json={},
-                    headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(time.time())},
+                    headers={"X-RateLimit-Remaining": "20", "X-RateLimit-Reset": str(reset_at)},
                 ),
                 httpx.Response(200, json={"ok": True}),
             ]
         )
-        result = await github_connector.gh_api_call("GET", "/repos/a/b")
-        # Pre-flight won't block because _api_rate_remaining is None initially
-        # But after first 429, backoff should use reset time
+        with _record_sleeps() as waits:
+            result = await github_connector.gh_api_call("GET", "/repos/a/b")
         assert result.success is True
+        assert len(waits) == 1
+        assert 100 <= waits[0] <= 125
 
     @respx.mock
     async def test_search_uses_search_reset(self, github_connector: GitHubConnector) -> None:
         """Search requests should use _search_rate_reset, not _api_rate_reset."""
-        github_connector._search_rate_reset = time.time()
+        search_reset_at = time.time() + 120
         github_connector._api_rate_reset = time.time() + 3600  # far future — must not be used
         respx.get(f"{GH}/search/code").mock(
             side_effect=[
@@ -273,14 +294,17 @@ class TestBackoffUsesReset:
                     json={},
                     headers={
                         "X-RateLimit-Remaining": "0",
-                        "X-RateLimit-Reset": str(time.time()),
+                        "X-RateLimit-Reset": str(search_reset_at),
                     },
                 ),
                 httpx.Response(200, json={"items": [], "total_count": 0}),
             ]
         )
-        result = await github_connector.gh_api_call("GET", "/search/code", params={"q": "test"})
+        with _record_sleeps() as waits:
+            result = await github_connector.gh_api_call("GET", "/search/code", params={"q": "test"})
         assert result.success is True
+        assert len(waits) == 1
+        assert 100 <= waits[0] <= 125
 
     @respx.mock
     async def test_falls_back_to_base_without_reset(
@@ -290,12 +314,16 @@ class TestBackoffUsesReset:
         assert github_connector._api_rate_reset is None
         respx.get(f"{GH}/repos/a/b").mock(
             side_effect=[
-                httpx.Response(429, json={}, headers={"Retry-After": "0"}),
+                httpx.Response(429, json={}),
                 httpx.Response(200, json={"ok": True}),
             ]
         )
-        result = await github_connector.gh_api_call("GET", "/repos/a/b")
+        with _record_sleeps() as waits:
+            result = await github_connector.gh_api_call("GET", "/repos/a/b")
         assert result.success is True
+        assert len(waits) == 1
+        ctx = github_connector.context
+        assert ctx.backoff_factor <= waits[0] <= ctx.backoff_factor + ctx.jitter_max_seconds
 
     @respx.mock
     async def test_network_error_unaffected_by_reset(
@@ -303,14 +331,23 @@ class TestBackoffUsesReset:
     ) -> None:
         """Network errors should use base backoff, not rate-limit reset."""
         github_connector._api_rate_reset = time.time() + 3600  # far future
-        respx.get(f"{GH}/repos/a/b").mock(
-            side_effect=[
-                httpx.ConnectError("refused"),
-                httpx.Response(200, json={"ok": True}),
-            ]
-        )
-        result = await github_connector.gh_api_call("GET", "/repos/a/b")
+        attempts = 0
+
+        def fail_once(_request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                # Simulate a concurrent call exhausting the rate limit while in flight.
+                github_connector._api_rate_remaining = 0
+                raise httpx.ConnectError("refused")
+            return httpx.Response(200, json={"ok": True})
+
+        respx.get(f"{GH}/repos/a/b").mock(side_effect=fail_once)
+        with _record_sleeps() as waits:
+            result = await github_connector.gh_api_call("GET", "/repos/a/b")
         assert result.success is True
+        assert len(waits) == 1
+        assert 1.0 <= waits[0] <= 1.0 + github_connector.context.jitter_max_seconds
 
 
 # ---------------------------------------------------------------------------
