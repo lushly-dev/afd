@@ -1,5 +1,6 @@
-//! The rest of a value joined to a mask is masked with it, before or after it (#5833), while a
-//! URL's host and the next field of compact JSON or a query string stay readable.
+//! The rest of a value joined to a mask is masked with it, before or after it (#5833), and so is
+//! a second secret of the same match after it, while a URL's host and the next field of compact
+//! JSON or a query string stay readable.
 use crate::support;
 use serde_json::json;
 use support::*;
@@ -141,6 +142,48 @@ async fn a_quoted_password_before_a_token_is_masked_to_its_closing_quote() {
         (
             format!("note: it's 'quoted' password: 'hunter2,hunter2';token={TOKEN} and Bob's 'other' text"),
             "note: it's 'quoted' [REDACTED:credential-assignment]'[REDACTED:credential-assignment] and Bob's 'other' text".to_owned(),
+        ),
+    ] {
+        assert_eq!(stored(&text).await, want, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_password_after_a_token_is_masked() {
+    for (text, want) in [
+        (
+            format!(r#"{{"token":"{TOKEN}","password":"{PASSWORD}","name":"bob"}}"#),
+            r#"{"token":"[REDACTED:github-token]","[REDACTED:credential-assignment]","name":"bob"}"#.to_owned(),
+        ),
+        (
+            format!(r#"{{"token":"{TOKEN}","password":"pass,word;x","name":"bob"}}"#),
+            r#"{"token":"[REDACTED:github-token]","[REDACTED:credential-assignment]","name":"bob"}"#.to_owned(),
+        ),
+        (
+            format!("https://h/?token={TOKEN}&password={PASSWORD}&secret=swordfish99&user=bob"),
+            "https://h/?token=[REDACTED:github-token]&[REDACTED:credential-assignment]&[REDACTED:credential-assignment]&user=bob".to_owned(),
+        ),
+    ] {
+        let once = stored(&text).await;
+        assert_eq!(once, want, "{text}");
+        assert_eq!(stored(&once).await, once, "a second pass changed {once}");
+    }
+}
+
+#[tokio::test]
+async fn a_quoted_value_after_a_token_is_masked_to_its_closing_quote() {
+    for (text, want) in [
+        (
+            format!(r#"{{"password":"{TOKEN}/more;rest","region":"eu"}}"#),
+            r#"{"password":"[REDACTED:github-token]","region":"eu"}"#.to_owned(),
+        ),
+        (
+            format!("password: '{TOKEN},more&rest' and more"),
+            "password: '[REDACTED:github-token]' and more".to_owned(),
+        ),
+        (
+            format!(r#"{{"password":"{TOKEN}","region":"eu"}}"#),
+            r#"{"password":"[REDACTED:github-token]","region":"eu"}"#.to_owned(),
         ),
     ] {
         assert_eq!(stored(&text).await, want, "{text}");

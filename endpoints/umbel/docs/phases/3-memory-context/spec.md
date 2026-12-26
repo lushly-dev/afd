@@ -2510,8 +2510,8 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
    `redactions` list summed over them. `credential-assignment` takes a quote between the key and its `:` or
    `=`, as JSON writes it. A subject or tag that masking lengthens past its cap is `MEMORY_INVALID`.
 
-   **Where the masks fall** (`src/mask.rs`, amended by #5744 and #5833). Two passes run the pack in order, and
-   the masks are the union of what they find, so they cover every byte the first pass covers:
+   **Where the masks fall** (`src/mask.rs`, amended by #5744 and #5833). Three passes run the pack in order,
+   and the masks are the union of what they find, so they cover every byte the first pass covers:
    - **The rewriting pass** is the plugin's masking before, step for step: each pattern runs over the text the
      earlier patterns rewrote, a match that holds a `[REDACTED:` mark is kept as it is, and any other match,
      one that cuts into a mark or matches nothing included, is replaced by a mark. Each mark, with the marks it cut into or
@@ -2537,6 +2537,19 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
        `api_key=AKIA…:<rest>` and `password=ghp_…:<rest>` lose their whole value (#5833), `Bearer AKIA….<rest>`
        loses the rest of its token, a tokened git remote keeps its host, and compact JSON and a query string
        keep their next field.
+   - **The second original-text pass** is the original-text pass again, and only adds masks: the union holds
+     every mask the first two passes make, so nothing they mask is left in clear. It joins a match to what it
+     holds as the first does, with more masked beside it:
+     - The pattern's own matches before the first and after the last, each from where it starts to the
+       earliest end of a match from there, or to its whole end when a later match of the pattern ends sooner,
+       and then up to the quote that closes its value when that value is quoted and still open, unescaped and
+       before the line ends, and otherwise up to whitespace or one of `"'&,;`. Up to 8 are looked for on each
+       side, an empty match counted, and after the eighth the rest of that side is one mask. So
+       `token=ghp_…&password=<value>&user=bob` becomes
+       `token=[REDACTED:github-token]&[REDACTED:credential-assignment]&user=bob`, and
+       `{"token":"ghp_…","password":"<value>","name":"bob"}` loses the password and keeps its other fields.
+     - After the last, up to the quote that closes the match's value when it is quoted, still open and closed
+       within the match, so `"password":"ghp_…;<rest>"` loses its whole value.
 
    Overlapping stretches are one mask, of the kind of the one that starts first,
    then the longest, then the kind earlier in the pack. **A count is one mask written**, so matches of
@@ -2544,19 +2557,24 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
    against the text: the envelope's `redactions` is checked for shape only, and results, warnings and events
    report it as written.
 
-   Each pass searches the text once for each pattern and walks the stretches forward. In measurement, against
+   Each pass searches the text once for each pattern and walks the stretches forward, and the second
+   original-text pass searches a match beside its stretches again for each of its own matches. In measurement, against
    the earlier masking with its pack, masking took at most 7.3 ms for 64 KiB and 0.11 s for 1 MiB, and up to
    about 3 times as long on most shapes. It took longer on five, each under 1.2 ms for 64 KiB and growing
    with the text's length: a private key block holding access keys or tokens, 3 to 8 times; a key block
    holding classic GitHub tokens, 4 to 5 times; a run of unclosed `[REDACTED:` marks, about 5 times; a run
-   of closed marks, about 4 times; and a run of bare keys such as `password=`, about 3.5 times. A
+   of closed marks, about 4 times; and a run of bare keys such as `password=`, about 3.5 times. The second
+   original-text pass adds to that: against the masking without it, masking took up to about 2 times as
+   long on most shapes, at most 9.1 ms for 64 KiB and 0.15 s for 1 MiB, and 3.3 to 4.5 times on a match
+   beside a mask that holds a run of its own pattern's matches, such as `token=ghp_…` followed by many
+   `&password=<value>` fields, each under 1.4 ms for 64 KiB and growing with the text's length. A
    pattern's own search can still be slow on some text, so the stateless GitHub token is a pattern of its own
-   (the pack's comment says why): in one pattern, a chain of classic tokens joined by dashes took about 65 ms
-   for 64 KiB, and still does in a pack that copies that pattern, which masks at least what it did before.
-   **Masking again may mask more**: it can change text with a mask joined to other text, so remembering a
-   record's shown text again can write a new record rather than an observation. That a second pass reveals
-   nothing was checked on generated text, not by a test in the suite. The pack is still a net, not a
-   guarantee.
+   (the pack's comment says why): in one pattern, a chain of classic tokens joined by dashes took about 60 ms
+   for 64 KiB in one pass, and a pack that copies that pattern takes that in each of the three passes, about
+   0.18 s, and masks at least what it did before. **Masking again may mask more**: it can change text with a
+   mask joined to other text, so remembering a record's shown text again can write a new record rather than an
+   observation. That a second pass reveals nothing was checked on generated text, not by a test in the suite.
+   The pack is still a net, not a guarantee.
 10. **No `config` grant.** 8.1 lists `config`, but the plugin has no instance configuration (8.11), so the
     manifest does not declare it.
 11. **The `umbel-memory` binary** is in the plugin crate, as `umbel-knowledge` is in its, for `process.rs`,
