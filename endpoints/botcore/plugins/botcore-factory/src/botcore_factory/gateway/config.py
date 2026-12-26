@@ -51,6 +51,9 @@ class Cache(_Model):
     #: Seconds callers share one read of a repository's issues or pull requests (the scans
     #: behind claim-list, gateway-audit and gateway-wait); 0 reads GitHub on every call.
     graphql_seconds: float = Field(default=15, ge=0, alias="graphqlSeconds")
+    #: Seconds between full repository issue scans; between them an expired issue scan reads
+    #: only issues updated since the last scan started (#6096). 0 always runs a full scan.
+    full_scan_seconds: float = Field(default=300, ge=0, alias="fullScanSeconds")
 
 
 WakeKind = Literal[

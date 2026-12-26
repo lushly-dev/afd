@@ -43,6 +43,48 @@ from botcore_factory.gateway.github import (
     MergeMethodNotAllowed,
     UnusableFile,
 )
+from botcore_factory.gateway.github_queries import (
+    BRANCH_PULLS_QUERY as _BRANCH_PULLS_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    DEQUEUE as _DEQUEUE,
+)
+from botcore_factory.gateway.github_queries import (
+    DISABLE_AUTO_MERGE as _DISABLE_AUTO_MERGE,
+)
+from botcore_factory.gateway.github_queries import (
+    ENABLE_AUTO_MERGE as _ENABLE_AUTO_MERGE,
+)
+from botcore_factory.gateway.github_queries import (
+    ENQUEUE as _ENQUEUE,
+)
+from botcore_factory.gateway.github_queries import (
+    INTAKE_PAGE_QUERY as _INTAKE_PAGE_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    ISSUE_QUERY as _ISSUE_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    ISSUE_TYPES as _ISSUE_TYPES,
+)
+from botcore_factory.gateway.github_queries import (
+    ISSUES_QUERY as _ISSUES_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    ISSUES_SINCE_QUERY as _ISSUES_SINCE_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    MARK_READY as _MARK_READY,
+)
+from botcore_factory.gateway.github_queries import (
+    PULL_QUERY as _PULL_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    PULLS_QUERY as _PULLS_QUERY,
+)
+from botcore_factory.gateway.github_queries import (
+    REVERT as _REVERT,
+)
 from botcore_factory.gateway.pull_artifacts import PullArtifactReads
 from botcore_factory.gateway.secrets import STATELESS_GITHUB_TOKEN
 from botcore_factory.labels import ACCEPTED
@@ -423,6 +465,54 @@ class GitHubApp(PullArtifactReads):
             )
             for node in nodes:
                 found[node["number"]] = self._issue_shape(repo, node)
+        return [found[number] for number in sorted(found)]
+
+    def issues_since(self, repo: str, since: str) -> list[dict[str, Any]]:
+        """Every issue (open or closed) GitHub reports as updated at or after ``since``
+        (ISO 8601 UTC timestamp), ordered oldest-updated first so concurrent updates move
+        ahead of the cursor instead of behind it (#6096). Any malformed or incomplete page
+        raises ``GitHubUnavailable`` so ``CachedGitHub`` falls back to a full scan."""
+        found: dict[int, dict[str, Any]] = {}
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        while True:
+            data = self._graphql(
+                _ISSUES_SINCE_QUERY, **_owner_name(repo), since=since, cursor=cursor
+            )
+            connection = (data.get("repository") or {}).get("issues")
+            if not isinstance(connection, dict):
+                raise GitHubUnavailable(f"GitHub did not return an issues connection for {repo}")
+            raw_nodes = connection.get("nodes")
+            page = connection.get("pageInfo")
+            if not isinstance(raw_nodes, list) or not isinstance(page, dict):
+                raise GitHubUnavailable("partial issue scan returned a malformed page")
+            has_next = page.get("hasNextPage")
+            if not isinstance(has_next, bool):
+                raise GitHubUnavailable("partial issue scan omitted pageInfo.hasNextPage")
+            for node in raw_nodes:
+                if (
+                    not isinstance(node, dict)
+                    or type(node.get("number")) is not int
+                    or not isinstance(node.get("state"), str)
+                    or not isinstance(node.get("comments"), dict)
+                    or not isinstance(
+                        (node["comments"].get("pageInfo") or {}).get("hasPreviousPage"), bool
+                    )
+                ):
+                    raise GitHubUnavailable("partial issue scan returned an incomplete issue node")
+                try:
+                    found[node["number"]] = self._issue_shape(repo, node)
+                except (KeyError, TypeError, AttributeError):
+                    raise GitHubUnavailable(
+                        "partial issue scan returned an incomplete issue node"
+                    ) from None
+            if not has_next:
+                break
+            end_cursor = page.get("endCursor")
+            if not isinstance(end_cursor, str) or not end_cursor or end_cursor in seen_cursors:
+                raise GitHubUnavailable("partial issue scan returned an unusable cursor")
+            seen_cursors.add(end_cursor)
+            cursor = end_cursor
         return [found[number] for number in sorted(found)]
 
     def _issue_shape(self, repo: str, node: dict[str, Any]) -> dict[str, Any]:
@@ -1382,116 +1472,3 @@ def _budget(resource: Any) -> dict[str, Any] | None:
         return None
     reset_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(reset))
     return {"remaining": remaining, "limit": limit, "resetAt": reset_at}
-
-
-_COMMENTS = """comments(last: 100) {
-      pageInfo { hasPreviousPage }
-      nodes { databaseId createdAt body author { __typename login } }
-    }"""
-_ISSUE_FIELDS = f"""number state title body createdAt closedAt authorAssociation
-    author {{ __typename login ... on User {{ databaseId }} ... on Bot {{ databaseId }} }}
-    labels(first: 100) {{ nodes {{ name }} }}
-    assignees(first: 20) {{ nodes {{ login }} }}
-    timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {{
-      nodes {{ ... on ClosedEvent {{ createdAt }} }}
-    }}
-    {_COMMENTS}"""
-_PULL_FIELDS = """number state isDraft title body headRefName baseRefName headRefOid mergeable
-    mergeStateStatus mergedAt author { __typename login } autoMergeRequest { enabledAt }
-    isMergeQueueEnabled isInMergeQueue mergeQueueEntry { state position headCommit { oid } }
-    timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-      nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
-    }
-    isCrossRepository
-    labels(first: 100) { nodes { name } }
-    closingIssuesReferences(first: 20) {
-      pageInfo { hasNextPage }
-      nodes { number repository { nameWithOwner } }
-    }"""
-
-#: Only the one-issue read asks who closes it, its type, parent and sub-issues, and when it
-#: was accepted and edited: in a scan they would multiply every page's cost.
-_INTAKE_NODES = """pageInfo { hasPreviousPage startCursor }
-      nodes {
-        __typename
-        ... on LabeledEvent { createdAt label { name } actor { __typename login } }
-        ... on RenamedTitleEvent { createdAt }
-      }"""
-_CLOSED_BY = (
-    """closedByPullRequestsReferences(first: 50, includeClosedPrs: true) {
-      pageInfo { hasNextPage }
-      nodes { number repository { nameWithOwner } }
-    }
-    lastEditedAt
-    intakeEvents: timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
-      {_INTAKE_NODES}
-    }
-    issueType { name }
-    parent { number repository { nameWithOwner } }
-    subIssuesSummary { total }
-    """.replace("{_INTAKE_NODES}", _INTAKE_NODES)
-    + issue_refs.DELETIONS
-)
-#: The intake events before ``$before``, paged back by ``_older_intake_events``.
-_INTAKE_PAGE_QUERY = """query($owner: String!, $name: String!, $number: Int!, $before: String) {
-  repository(owner: $owner, name: $name) {
-    issue(number: $number) {
-      intakeEvents: timelineItems(last: 100, before: $before,
-                                  itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
-        {_INTAKE_NODES}
-      }
-    }
-  }
-}""".replace("{_INTAKE_NODES}", _INTAKE_NODES)
-_ISSUE_TYPES = (
-    "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) "
-    "{ issueTypes(first: 100) { nodes { name isEnabled } } } }"
-)
-_ISSUE_QUERY = (
-    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, "
-    f"name: $name) {{ issue(number: $number) {{ {_ISSUE_FIELDS} {_CLOSED_BY} }} }} }}"
-)
-_ISSUES_QUERY = (
-    "query($owner: String!, $name: String!, $states: [IssueState!], $cursor: String) { "
-    "repository(owner: $owner, name: $name) { issues(first: 50, after: $cursor, states: $states, "
-    f"orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} "
-    f"nodes {{ {_ISSUE_FIELDS} }} }} }} }}"
-)
-_PULL_QUERY = (
-    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, "
-    f"name: $name) {{ pullRequest(number: $number) {{ {_PULL_FIELDS} }} }} }}"
-)
-_PULLS_QUERY = (
-    "query($owner: String!, $name: String!, $states: [PullRequestState!], $cursor: String) { "
-    "repository(owner: $owner, name: $name) { pullRequests(first: 50, after: $cursor, "
-    "states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage "
-    f"endCursor }} nodes {{ {_PULL_FIELDS} }} }} }} }}"
-)
-_BRANCH_PULLS_QUERY = (
-    "query($owner: String!, $name: String!, $branch: String!, $cursor: String) { "
-    "repository(owner: $owner, name: $name) { pullRequests(first: 50, after: $cursor, "
-    "headRefName: $branch, states: [OPEN, CLOSED, MERGED]) { pageInfo { hasNextPage endCursor } "
-    f"nodes {{ {_PULL_FIELDS} }} }} }} }}"
-)
-_ENABLE_AUTO_MERGE = (
-    "mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!, $body: String) { "
-    "enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, "
-    "expectedHeadOid: $head, commitBody: $body}) { clientMutationId } }"
-)
-_DISABLE_AUTO_MERGE = (
-    "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) "
-    "{ clientMutationId } }"
-)
-_MARK_READY = (
-    "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
-    "{ clientMutationId } }"
-)
-_ENQUEUE = (
-    "mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, "
-    "expectedHeadOid: $head}) { mergeQueueEntry { state position } } }"
-)
-_DEQUEUE = "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }"
-_REVERT = (
-    "mutation($id: ID!, $title: String!, $body: String!) { revertPullRequest(input: "
-    "{pullRequestId: $id, title: $title, body: $body}) { revertPullRequest { number } } }"
-)

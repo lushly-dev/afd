@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/github_queries.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "53166d3babf8f0055f72dbe9d4f2f9ae41dc74ead9b2e22d9d02f08066d76b68",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Split GitHubApp GraphQL queries into github_queries.py for file-size cap (#6096)"
+}

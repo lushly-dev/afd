@@ -162,7 +162,12 @@ class Gateway:
         self.scans = (
             inner
             if isinstance(inner, CachedGitHub)
-            else CachedGitHub(inner, config.cache.graphql_seconds)
+            else CachedGitHub(
+                inner,
+                config.cache.graphql_seconds,
+                full_seconds=config.cache.full_scan_seconds,
+                wall_clock=clock,
+            )
         )
         #: The same port, releasing the state lock for a keyed write's calls (#5373).
         self.github = cast(GitHub, OverlapPort.share(github, self.scans, state.lock))
