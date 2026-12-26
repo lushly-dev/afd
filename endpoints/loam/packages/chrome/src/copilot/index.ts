@@ -4,6 +4,8 @@
  */
 
 import type { FASTElement } from '@lushly-dev/fast-element';
+import type { CopilotSideV1 } from '../agent-log/agent-log.js';
+import type { AgentLogKernelV1 } from '../agent-log/log.js';
 import { type LoamDesktopModelEmpty, mountDesktopEmptyModel } from './empty-model.js';
 import {
 	COPILOT_PANEL_DEFINITION,
@@ -26,6 +28,17 @@ export {
 	toolState,
 } from './panel.js';
 
+/** On the desktop, their log beside the copilot's side once its host takes agents from outside Loam (#5745). */
+function besideAgents<T extends CopilotSideV1>(copilot: T, kernel: CopilotPanelKernelV1): T {
+	void (async () => {
+		const { agentLogOf } = await import('../agent-log/log.js');
+		await agentLogOf(kernel as AgentLogKernelV1).served;
+		const { mountAgentLog } = await import('../agent-log/index.js');
+		await mountAgentLog(copilot, kernel as AgentLogKernelV1);
+	})().catch(reportError);
+	return copilot;
+}
+
 type DesktopSetupInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
 /** Define the panel once, and put it in the shell's panel part in place of its empty state. */
@@ -45,7 +58,8 @@ export async function mountCopilotPanel(
 			(() => {
 				void desktopInvoke?.('setup_open', { section: 'models' }).catch(reportError);
 			});
-		return mountDesktopEmptyModel(part, configure);
+		const empty = await mountDesktopEmptyModel(part, configure);
+		return options.desktop ? besideAgents(empty, options.kernel) : empty;
 	}
 	if (!customElements.get(COPILOT_PANEL_DEFINITION.name))
 		await (LoamCopilotPanel as unknown as typeof FASTElement).define(COPILOT_PANEL_DEFINITION);
@@ -56,5 +70,5 @@ export async function mountCopilotPanel(
 	for (const empty of part.querySelectorAll(':scope > loam-empty-state'))
 		empty.setAttribute('hidden', '');
 	part.append(panel);
-	return panel;
+	return options.desktop ? besideAgents(panel, options.kernel) : panel;
 }

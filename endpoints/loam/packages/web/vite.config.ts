@@ -79,6 +79,8 @@ const STAGED_DOMAIN_CHUNKS: ReadonlyArray<readonly [suffix: string, chunkName: s
 	['kernel/dist/inbound/skills.js', 'assets/inbound-skills-[hash].js'],
 	['kernel/dist/activity/feed.js', 'assets/activity-[hash].js'],
 	['chrome/dist/copilot/index.js', 'assets/copilot-panel-[hash].js'],
+	['chrome/dist/agent-log/log.js', 'assets/agent-log-[hash].js'],
+	['chrome/dist/agent-log/index.js', 'assets/agent-log-tabs-[hash].js'],
 ];
 
 /** Use the title bar's mark in tabs, with its own contrasting canvas outside the shell theme. */

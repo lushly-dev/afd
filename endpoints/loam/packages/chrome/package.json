@@ -32,6 +32,10 @@
 		"./copilot": {
 			"types": "./dist/copilot/index.d.ts",
 			"import": "./dist/copilot/index.js"
+		},
+		"./agent-log": {
+			"types": "./dist/agent-log/log.d.ts",
+			"import": "./dist/agent-log/log.js"
 		}
 	},
 	"scripts": {

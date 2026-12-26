@@ -1080,7 +1080,21 @@ Added 2026-12-24 ([#5635](https://github.com/lushly-dev/afd/issues/5635)). Every
 - **It cannot change a call, or hold one up.** Listeners hear after the call's own step. One that throws, or anything wrong in the feed, is reported and leaves the call as it was. Only the person signed in when a call was made hears of it. At most 200 calls that wait, and 200 that go on as tasks, are followed at once.
 - **Where it runs.** `late/activity.ts` watches the two ends of the chain, the first gate and the last, in the `late` chunk. `activity/feed.ts`, a chunk of its own, loads with the first listener, so a page where nobody listens works out nothing. The chunk counts toward `appsMinified`, as an app page is its first listener.
 - **In Loam's own conversation** a call that waits says "Asked you" and one the person turned down "Declined", where both said "Done". Only Loam's own answer says so: a server that answers with one of those codes has failed. A task handed to a specialist says so in words, not as `delegate__pictures__specialist`.
-- **Not here:** the panel that shows an outside agent's log, and the calls of an agent connected to a hosted Loam, which no open page sees.
+- **Not here:** the calls of an agent connected to a hosted Loam, which no open page sees.
+
+#### An outside agent's log (#5745)
+
+Added 2026-12-24 ([#5745](https://github.com/lushly-dev/afd/issues/5745)). On the desktop, which agents outside Loam may work in (phase 6's 10.8), the panel has two tabs: the copilot, and what those agents do, as `kernel.activity` tells it. The copilot's own calls show in its conversation, so it needs no log, and the two never show at once.
+
+- **One line per call,** changed in place: its title, the app and what it acts on, and how it goes in a word or two. It opens to the command, the times and the id its journal entry has. A line never shows what the call was given, except in the question below.
+- **A call that waits** has the question's card on its line, in the kernel's own words and not the line's, whose title may be the app's server's. It is read from the kernel's record as the inbox reads it (`notification-list`), and answered the same way, by a person's own press alone. When the question goes or changes, its card goes at once, and focus that was in it goes to the line, never to a button of the next question.
+- **The tab** has the name the agent gives itself, "Outside agents" when several work or none has yet, and never Loam's or the copilot's. It says when a call waits or runs, whichever tab shows. Before an agent connects, it says how to connect one.
+- **It comes forward by itself** with an agent's first call, and with the next one after five minutes without any, unless the person writes to the copilot, has the keyboard in its side of the panel, or the copilot works. A closed panel stays closed. A message the builder sends the copilot brings the copilot's tab back.
+- **The newest call stays in view** unless the person has scrolled up to read.
+- **A screen reader** hears how each call ended and that one waits, never each step, and only while the tab shows.
+- **What is kept:** the last 200 lines, in this page alone, and none of them once another person signs in.
+- **Where it runs.** `loam-chrome/agent-log` keeps the lines. The desktop's `inbound` chunk loads it before it says it is ready, so the first call is not missed, but waits for it 2 s at most: a log that does not load never keeps an agent out. The tabs are a chunk of their own, which the panel loads once the host has said it serves outside agents. Where it serves none it answers `ready` with `null`, and the panel has no tabs. A browser loads neither.
+- **Not here.** The panel is the open app's part, so beside an app that declares no `ui.surfaces.panel` neither tab can show. [#5767](https://github.com/lushly-dev/afd/issues/5767) moves both to a pane of the shell's own, and adds following there: opening the app an agent works in would close the log today.
 
 ### 9.3 `shell-open` and `ResourceLinkV2` (step 10)
 

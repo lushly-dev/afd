@@ -19,16 +19,21 @@ export interface Parked {
 	body: number;
 }
 
+/** What the shell itself puts in a sidebar or a panel, which stays when an app leaves. */
+const SHELL_OWN = new Set([
+	'loam-empty-state',
+	'loam-documents-sidebar',
+	'loam-copilot-panel',
+	'loam-desktop-model-empty',
+	'loam-agent-log',
+]);
+
 /** Take a part's app elements out, keeping where they were scrolled to; `parked` stays when it has none. */
 export function park(part: HTMLElement, parked: Parked | undefined): Parked | undefined {
 	const body = part.shadowRoot?.querySelector('.body');
 	// Shell content can already be in place when a departing app finishes. Never park it with the app.
 	const elements = [...part.children].filter(
-		(child) =>
-			child.getAttribute('slot') !== 'handle' &&
-			child.localName !== 'loam-empty-state' &&
-			child.localName !== 'loam-documents-sidebar' &&
-			child.localName !== 'loam-copilot-panel'
+		(child) => child.getAttribute('slot') !== 'handle' && !SHELL_OWN.has(child.localName)
 	) as HTMLElement[];
 	if (elements.length === 0) return parked;
 	const scroll = elements.flatMap((element) => scrollOffsets(element));

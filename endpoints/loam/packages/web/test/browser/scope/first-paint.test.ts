@@ -117,8 +117,9 @@ const railOrder = (page: Page) =>
 describe('P2-E1: one first paint', () => {
 	it('P2-E1: the empty shell, hello, hello with tally, and with tasks request the same chunks, byte for byte', async () => {
 		const hello = await packApp('hello');
+		const empty = await serveDist();
 		const sites = [
-			await serveDist(),
+			empty,
 			await serveDeployment({ config: deploymentFile(deploymentEntry('hello', hello)) }),
 			await serveDeployment({
 				config: deploymentFile(
@@ -127,8 +128,14 @@ describe('P2-E1: one first paint', () => {
 				),
 			}),
 		];
-		const measured = [];
-		for (const site of sites) measured.push(await firstPaint(site));
+		// Stage B still runs in every deployment: `late` loads after the mark, on the empty shell too. The page asks for it
+		// a moment after the mark, so its context stays open until it has.
+		const measured = [
+			await firstPaint(empty, '/', undefined, () =>
+				expect.poll(() => empty.log.some(({ path }) => /\/assets\/late-/.test(path))).toBe(true)
+			),
+		];
+		for (const site of sites.slice(1)) measured.push(await firstPaint(site));
 		// Step 5's deep link, into a project that exists, with all of stage B held: the same chunks, and stage
 		// A has entered the project for the first frame (6.2, 6.3).
 		const deep = sites[1] as DeploymentSite;
@@ -220,10 +227,6 @@ describe('P2-E1: one first paint', () => {
 		// `afd-server`, recorded in `budget.mjs`).
 		expect(javascript).toBeLessThanOrEqual(budgetJsMinifiedCeiling());
 		expect(javascript).toBe(budgetRow());
-		// Stage B still runs in every deployment: `late` loads after the mark, on the empty shell too.
-		await expect
-			.poll(() => sites[0]?.log.some(({ path }) => /\/assets\/late-/.test(path)))
-			.toBe(true);
 		for (const site of sites) await site.close();
 	});
 

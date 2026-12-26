@@ -4,17 +4,8 @@
  * The rules in full are the kernel's `apps/trusted-app.test.ts`. Loam's agent then gives its specialist a whole task
  * (#5634), whose calls the conversation shows; `apps/specialists.test.ts` holds that in full.
  */
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { success } from '@lushly-dev/afd-core';
-import { createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
-import { appPack } from '@lushly-dev/loam-cli';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { z } from 'zod';
 import { bundlePage } from '../browser/bundle';
 import {
 	agentCall,
@@ -22,113 +13,22 @@ import {
 	type DeploymentSite,
 	kernelCall,
 	openShell,
-	serveDeployment,
 	setTheme,
 	settle,
 } from '../browser/harness';
 import { scriptTheModel } from '../browser/scripted-model';
+import { servePictures } from './pictures';
 import { untilInstance } from './support';
 
 const POLL = { timeout: 10_000 };
 
-const MANIFEST = `manifest_version = 5
-protocol = 1
-
-[plugin]
-id = "pictures"
-title = "Pictures"
-version = "0.1.0"
-description = "Makes and keeps pictures."
-kind = "mounted"
-domains = ["pictures"]
-
-[mount]
-prefix = "pictures"
-transport = "http"
-
-[[mount.tools]]
-tool = "picture-list"
-effects = ["inspect"]
-
-[[mount.tools]]
-tool = "picture-make"
-effects = ["external", "store-write"]
-sends = false
-
-[[mount.tools]]
-tool = "picture-delete"
-effects = ["store-write"]
-`;
-
-const ran: string[] = [];
-const command = (name: string, extra: { mutation: boolean; destructive?: boolean }) =>
-	defineCommand({
-		name,
-		description: `The app's ${name}`,
-		...extra,
-		expose: { mcp: true, palette: true, agent: true },
-		input: z.object({}),
-		async handler() {
-			ran.push(name);
-			return success({ done: name });
-		},
-	});
-
 let browser: Browser;
-let directory: string;
 let site: DeploymentSite;
+let ran: string[];
 let stop: () => Promise<void>;
 
 beforeAll(async () => {
-	directory = await mkdtemp(join(tmpdir(), 'loam-trusted-'));
-	const app = join(directory, 'app');
-	await mkdir(app);
-	await writeFile(join(app, 'loam-app.toml'), MANIFEST);
-	const out = join(directory, 'package');
-	const packed = await appPack({ dir: app, out });
-	if (!packed.out) throw new Error(JSON.stringify(packed.report.refusals));
-	const handler = createMcpHandler({
-		name: 'loam-trusted-fixture',
-		version: '0.0.0',
-		commands: [
-			command('picture-list', { mutation: false }),
-			command('picture-make', { mutation: true }),
-			command('picture-delete', { mutation: true, destructive: true }),
-		] as never,
-		host: '127.0.0.1',
-		bootstrap: true,
-	});
-	const server = createServer((incoming, outgoing) => void handler(incoming, outgoing));
-	await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-	stop = () =>
-		new Promise((done) => {
-			handler.dispose();
-			server.closeAllConnections();
-			server.close(() => done());
-		});
-	site = await serveDeployment({
-		mounts: true,
-		sandbox: true,
-		config: [
-			'deployment_version = 4',
-			'',
-			'[apps.pictures]',
-			'app = "pictures"',
-			`package = ${JSON.stringify(out)}`,
-			'transport = "http"',
-			'prefix = "pictures"',
-			'audience = "team"',
-			`url = "http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp"`,
-			'',
-			'[copilot]',
-			'default = "test"',
-			'',
-			'[[copilot.providers]]',
-			'id = "test"',
-			'kind = "test"',
-			'model = "scripted"',
-		].join('\n'),
-	});
+	({ site, ran, stop } = await servePictures());
 	await scriptTheModel(site, await bundlePage('scenario-model'), {
 		'give-pictures': [
 			{
@@ -150,9 +50,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await browser?.close();
-	await site?.close();
 	await stop?.();
-	await rm(directory, { recursive: true, force: true });
 });
 
 const code = (answer: unknown) => (answer as { error?: { code?: string } }).error?.code;
