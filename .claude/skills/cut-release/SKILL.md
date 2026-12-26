@@ -44,6 +44,7 @@ The version in `spec/package.json` (the private stub `afd-spec`) is not the cont
 - `pnpm version-track` runs Changesets on the stub alone, in a disposable worktree, and writes to the checkout only what the track owns. It needs `uv` for the locks and the provenance records; `--skip-tools` skips them and prints each command still owed, and `--date YYYY-MM-DD` sets the section's date (default today, UTC). If a lock fails part-way, the version is already written and its fragments are gone, so do not run the step again: the error lists every command still to run, in order.
 - `node scripts/check-versions.mjs --write` sets the Version row of `docs/language-parity.md` and the README's skill pin (`#@lushly-dev/afd-core@<version>`); check its Distribution row by hand.
 - Verify what the registry or tag actually serves. Never retry a successful publication because a response looked stale.
+- Test-cost checkup (report-only; never blocks a release): `uv run --frozen --project endpoints/botcore botcore gate-outcome-report --by test-file --days 30` (report `totals` and `costly_and_quiet`; null means unknown).
 
 ## npm (Changesets)
 

@@ -30,7 +30,10 @@ git rev-list --count HEAD..origin/main      # behind the last fetch
 git diff --name-only origin/main...HEAD
 pnpm verify --list                          # suites this diff triggers; runs nothing
 pnpm changeset status --since origin/main   # read it, don't gate on it
+node .claude/skills/sweep-bloat/scripts/sweep.mjs tests --pr-check  # when-it-runs and per-merge budget; report-only
 ```
+
+Print the `sweep.mjs tests --pr-check` result (when-it-runs check and per-merge time budget). It is report-only: a missing record, a slow GitHub answer or an error in the report never stops or fails a pull request; stop it after two minutes and report that it gave no result.
 
 Stop on unknown dirty files, an in-progress merge (except one of `origin/main`, which `pnpm base:sync` finishes) or rebase, or work that already landed. The queue lands a new commit, so after a merge "0 ahead" is ambiguous; use `start-session`'s content-based landing check, and never open a duplicate PR.
 
@@ -171,6 +174,6 @@ For a cell of the software factory (`docs/features/active/software-factory/`) an
 
 ## Report
 
-A few lines: base (`origin/main` SHA, merged or current); review (passes, findings fixed, dispositions, or why it did not run); docs (changeset and changelog, or why none); gates run and their results, and gates not run with the reason; PR number, head SHA, mergeability and checks; merged or the next action.
+A few lines: base (`origin/main` SHA, merged or current); review (passes, findings fixed, dispositions, or why it did not run); docs (changeset and changelog, or why none); gates run and their results, and gates not run with the reason; the `sweep.mjs tests --pr-check` when-it-runs and per-merge budget output from a run on the final tree (or why it did not produce one, report-only); PR number, head SHA, mergeability and checks; merged or the next action.
 
 End with the owner steps the change now waits on, because nothing else reminds anyone. A merged release PR names the owner's next step from `cut-release`'s Tracks table: the tag to push (`botcore-vX.Y.Z`, `python-vX.Y.Z`, ...), or for npm, enqueueing the version PR. A change a consumer is waiting on that arrives only through a release, such as a bumped canonical Botcore skill that seeded repositories pick up from PyPI, says "needs a release" and names the track. A step that will outlive the session gets a tracker: the open release PR, or an issue.
