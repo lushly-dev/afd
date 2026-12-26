@@ -33,6 +33,7 @@ from botcore.commands.dev.dependencies import (
 from botcore.commands.dev.lockfile import dev_check_lockfile as dev_check_lockfile
 from botcore.config import load_config
 from botcore.utils.runner import run_external_tool, run_python_module
+from botcore.utils.walk import DEFAULT_SKIP_DIRS, walk_files
 from botcore.utils.workspace import (
     display_path,
     find_workspace,
@@ -47,7 +48,7 @@ _LANG_EXTENSIONS: dict[str, list[str]] = {
 }
 
 # Directory names never scanned for size — dependency trees and build output
-_SKIP_DIRS = {"node_modules", "__pycache__", "dist", "build", "target", ".venv", ".git", "coverage"}
+_SKIP_DIRS = DEFAULT_SKIP_DIRS
 
 
 async def dev_check_size(
@@ -77,7 +78,8 @@ async def dev_check_size(
             suggestion="Verify the path exists or omit to use default src/",
         )
 
-    # If staged_only, filter to only staged files
+    # If staged_only, inspect only staged files instead of walking the tree
+    staged_paths: list[Path] | None = None
     if staged_only:
         result = subprocess.run(
             ["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--relative"],
@@ -86,15 +88,20 @@ async def dev_check_size(
             text=True,
         )
         if result.returncode == 0:
-            staged_files = set(
-                str(((ws or Path.cwd()) / f.strip()).resolve())
-                for f in result.stdout.strip().split("\n")
-                if f.strip()
-            )
+            base_dir = ws or Path.cwd()
+            seen: set[Path] = set()
+            staged_paths = []
+            for line in result.stdout.splitlines():
+                entry = line.strip()
+                if not entry:
+                    continue
+                resolved = (base_dir / entry).resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    staged_paths.append(resolved)
+            staged_paths.sort()
         else:
-            staged_files = None  # Fall back to scanning all
-    else:
-        staged_files = None
+            staged_paths = None  # Fall back to scanning all
 
     # Determine which extensions to scan
     lang = (
@@ -115,14 +122,20 @@ async def dev_check_size(
 
     results: dict = {"files_checked": 0, "warnings": [], "errors": [], "ok": []}
 
-    for source_file in check_path.rglob("*"):
+    if staged_paths is not None:
+        candidates = [
+            p
+            for p in staged_paths
+            if p != check_path
+            and p.is_relative_to(check_path)
+            and p.suffix in extensions
+            and not _SKIP_DIRS.intersection(p.relative_to(check_path).parts[:-1])
+        ]
+    else:
+        candidates = walk_files(check_path, skip_dirs=_SKIP_DIRS, suffixes=extensions)
+
+    for source_file in candidates:
         if not source_file.is_file():
-            continue
-        if staged_files is not None and str(source_file) not in staged_files:
-            continue
-        if source_file.suffix not in extensions:
-            continue
-        if any(part in _SKIP_DIRS for part in source_file.parts):
             continue
         if "test_" in source_file.name or ".test." in source_file.name:
             continue

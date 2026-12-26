@@ -7,6 +7,7 @@ listing budget comes from the workspace containing the path, or the default outs
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from afd import CommandResult, error, success
@@ -15,20 +16,28 @@ from afd.core.metadata import Warning as AfdWarning
 from botcore.commands.skill.lint import find_skill_file, lint_skill_dirs, summarize
 from botcore.config import SkillsConfig, load_config
 from botcore.context import current_context
+from botcore.utils.walk import DEFAULT_SKIP_DIRS, walk_files
 from botcore.utils.workspace import find_workspace
 
 
 def _discover_skill_dirs(root: Path) -> list[Path]:
-    """Recursively find all directories containing a SKILL.md or skill.md."""
-    skill_dirs: list[Path] = []
-    if not root.is_dir():
-        return skill_dirs
+    """Recursively find all directories containing a SKILL.md or skill.md.
 
-    for child in sorted(root.rglob("SKILL.md")):
-        skill_dirs.append(child.parent)
-    for child in sorted(root.rglob("skill.md")):
-        if child.parent not in skill_dirs:
-            skill_dirs.append(child.parent)
+    Skips installed, cached, VCS and build-output directories (``DEFAULT_SKIP_DIRS``)
+    before entering them.
+    """
+    if not root.is_dir():
+        return []
+
+    skill_dirs = {
+        child.parent
+        for child in walk_files(
+            root,
+            skip_dirs=DEFAULT_SKIP_DIRS,
+            names=("SKILL.md", "skill.md"),
+            case_insensitive=os.name == "nt",
+        )
+    }
 
     # By name parts, case-sensitively on every system, as the workspace lint orders skills:
     # Windows paths compare case-insensitively.

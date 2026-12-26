@@ -311,3 +311,61 @@ async def test_dep_graph_rust_found(tmp_path) -> None:
 
     data = assert_success(result)
     assert data.get("tool") == "cargo-modules"
+
+
+async def test_python_import_commands_prune_skipped_directories(tmp_path, record_scandirs) -> None:
+    """circular-imports, dep-graph and unused-deps prune skipped dirs before entering them."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "test"\ndependencies = ["requests", "unused-lib"]\n',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.py").write_text("import requests\n", encoding="utf-8")
+    for skipped in ("node_modules/pkg", ".venv/lib", "build/gen", "dist/out", "__pycache__"):
+        (src / skipped).mkdir(parents=True)
+        (src / skipped / "a.py").write_text("import unused_lib\nimport b\n", encoding="utf-8")
+        (src / skipped / "b.py").write_text("import a\n", encoding="utf-8")
+
+    skipped_names = {"node_modules", ".venv", "build", "dist", "__pycache__"}
+
+    with (
+        patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path),
+        record_scandirs(src) as scanned_circ,
+    ):
+        circ = assert_success(await dev_circular_imports(path=str(src), language="python"))
+    assert circ["modules_scanned"] == 1
+    assert src.resolve() in scanned_circ
+    assert not any(skipped_names & set(p.relative_to(src).parts) for p in scanned_circ)
+
+    with (
+        patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path),
+        record_scandirs(src) as scanned_graph,
+    ):
+        graph = assert_success(await dev_dep_graph(path=str(src), language="python"))
+    assert graph["modules"] == ["app"]
+    assert src.resolve() in scanned_graph
+    assert not any(skipped_names & set(p.relative_to(src).parts) for p in scanned_graph)
+
+    with (
+        patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path),
+        record_scandirs(src) as scanned_unused,
+    ):
+        unused = assert_success(await dev_unused_deps(language="python"))
+    assert unused["potentially_unused"] == ["unused_lib"]
+    assert src.resolve() in scanned_unused
+    assert not any(skipped_names & set(p.relative_to(src).parts) for p in scanned_unused)
+
+
+def test_walk_files_case_insensitive_matches_suffixes_and_names(tmp_path) -> None:
+    """case_insensitive=True matches mixed-case suffixes and filenames (for Windows parity)."""
+    from botcore.utils.walk import walk_files
+
+    (tmp_path / "UPPER.PY").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "Skill.md").write_text("# Skill\n", encoding="utf-8")
+    assert walk_files(tmp_path, suffixes=(".py",), case_insensitive=False) == []
+    assert walk_files(tmp_path, suffixes=(".py",), case_insensitive=True) == [tmp_path / "UPPER.PY"]
+    assert walk_files(tmp_path, names=("SKILL.md",), case_insensitive=False) == []
+    assert walk_files(tmp_path, names=("SKILL.md",), case_insensitive=True) == [
+        tmp_path / "Skill.md"
+    ]

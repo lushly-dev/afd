@@ -573,6 +573,35 @@ async def test_mirrored_copy_is_listed_once(tmp_path: Path) -> None:
     assert data["listing"]["characters"] == len("Twelve chars")
 
 
+async def test_skill_lint_spec_prunes_skipped_directories_and_preserves_order(
+    tmp_path: Path, record_scandirs
+) -> None:
+    """skill_lint_spec skips node_modules and build dirs without entering them and keeps order."""
+    root = tmp_path / "skills"
+    _make_valid_skill(root, "alpha")
+    nested = root / "group" / "beta"
+    nested.mkdir(parents=True)
+    (nested / "skill.md").write_text(
+        "---\nname: beta\ndescription: A beta skill.\n---\n\nBody.\n",
+        encoding="utf-8",
+    )
+    _make_valid_skill(root, "zeta")
+    for skipped in ("node_modules/pkg", ".venv/lib", "dist/out", "build/gen"):
+        _make_valid_skill(root / skipped, "ignored")
+
+    with (
+        patch("botcore.commands.skill_lint.find_workspace", return_value=tmp_path),
+        record_scandirs(root) as scanned,
+    ):
+        data = assert_success(await skill_lint_spec(str(root)))
+
+    assert [s["skill"] for s in data["skills"]] == ["alpha", "beta", "zeta"]
+    assert root.resolve() in scanned
+    assert not any(
+        {"node_modules", ".venv", "dist", "build"} & set(p.relative_to(root).parts) for p in scanned
+    )
+
+
 # ── SK020: optional agents/openai.yaml ──────────────────────────────────────
 
 

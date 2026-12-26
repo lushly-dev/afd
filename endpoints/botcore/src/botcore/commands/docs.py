@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from afd import CommandResult, error, success
 
 from botcore.registry import get_client
+from botcore.utils.walk import DEFAULT_SKIP_DIRS, walk_files
 from botcore.utils.workspace import display_path, find_workspace, resolve_path
 
 PIPELINE_DOCS = """# Pipelines
@@ -336,34 +337,18 @@ def _check_link(  # noqa: PLR0913 - one argument per lint input
 
 
 # Directories of installed or generated files, never a repository's own docs.
-_SKIPPED_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".venv",
-        "venv",
-        ".tox",
-        ".nox",
-        "node_modules",
-        "__pycache__",
-        "dist",
-        "build",
-        "target",
-        ".next",
-        ".turbo",
-        "coverage",
-    }
-)
+_SKIPPED_DIRS = DEFAULT_SKIP_DIRS
 
 
 def _markdown_files(path: Path) -> list[Path]:
     """The Markdown files to lint: ``path`` itself, or those under it outside skipped dirs."""
     if path.is_file():
         return [path] if path.suffix.lower() == ".md" else []
-    return sorted(
-        md
-        for md in path.rglob("*.md")
-        if not _SKIPPED_DIRS.intersection(md.relative_to(path).parts[:-1])
+    return walk_files(
+        path,
+        skip_dirs=_SKIPPED_DIRS,
+        suffixes=(".md",),
+        case_insensitive=os.name == "nt",
     )
 
 

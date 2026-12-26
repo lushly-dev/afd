@@ -235,3 +235,53 @@ async def test_check_paths_respects_exclude_patterns(tmp_path) -> None:
     data = assert_success(result)
     # node_modules should be excluded
     assert data["files_checked"] == 0
+
+
+async def test_check_paths_prunes_excluded_directories(tmp_path, record_scandirs) -> None:
+    """dev_check_paths prunes excluded directories before entering them."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.botcore]\npath_check_exclude = ["**/vendor/**"]\n',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "clean.py").write_text("x = 1\n")
+    for excluded in ("node_modules/pkg", ".venv/lib", "dist/out", "build/gen", "vendor/lib"):
+        (src / excluded).mkdir(parents=True)
+        # portability-ok: fixture inside excluded directories that must never be entered
+        (src / excluded / "bad.js").write_text('const p = "/home/admin/data";\n')
+
+    with (
+        patch("botcore.commands.dev.portability.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.portability.DEFAULT_ALLOWLIST_PATTERNS", []),
+        record_scandirs(src) as scanned,
+    ):
+        result = await dev_check_paths(path=str(src))
+
+    data = assert_success(result)
+    assert data["files_checked"] == 1
+    assert src.resolve() in scanned
+    assert not any(
+        {"node_modules", ".venv", "dist", "build", "vendor"} & set(p.relative_to(src).parts)
+        for p in scanned
+    )
+
+
+async def test_check_paths_does_not_prune_backslash_exclude_patterns(tmp_path) -> None:
+    """Backslash-delimited patterns do not match _matches_glob and must not prune dirs early."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.botcore]\npath_check_exclude = ["**\\\\backslash_only\\\\**"]\n',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    (src / "backslash_only").mkdir(parents=True)
+    (src / "backslash_only" / "kept.py").write_text("y = 2\n")
+
+    with (
+        patch("botcore.commands.dev.portability.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.portability.DEFAULT_ALLOWLIST_PATTERNS", []),
+    ):
+        result = await dev_check_paths(path=str(src))
+
+    data = assert_success(result)
+    assert data["files_checked"] == 1

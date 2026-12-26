@@ -197,6 +197,61 @@ async def test_check_size_skips_build_output(tmp_path) -> None:
     assert len(data["errors"]) == 0
 
 
+async def test_check_size_prunes_skipped_dirs_and_staged_only_does_not_walk(
+    tmp_path, record_scandirs
+) -> None:
+    """check_size never enters skipped dirs, and staged_only avoids walking the tree."""
+    src = tmp_path / "src"
+    (src / "b").mkdir(parents=True)
+    (src / "a.py").write_text("x = 1\n" * 10)
+    (src / "b" / "c.py").write_text("x = 1\n" * 10)
+    (src / "z.py").write_text("x = 1\n" * 10)
+    for skipped in ("node_modules/pkg", ".venv/lib", "dist/out", "build/gen", "__pycache__"):
+        (src / skipped).mkdir(parents=True)
+        (src / skipped / "huge.py").write_text("x = 1\n" * 2000)
+
+    with (
+        patch("botcore.commands.dev.quality.find_workspace", return_value=tmp_path),
+        record_scandirs(src) as scanned_all,
+    ):
+        all_result = await dev_check_size(path=str(src), language="python")
+
+    all_data = assert_success(all_result)
+    assert [entry["file"] for entry in all_data["ok"]] == [
+        str(Path("src/a.py")),
+        str(Path("src/b/c.py")),
+        str(Path("src/z.py")),
+    ]
+    assert src.resolve() in scanned_all
+    assert not any(
+        {"node_modules", ".venv", "dist", "build", "__pycache__"} & set(p.relative_to(src).parts)
+        for p in scanned_all
+    )
+
+    # Explicitly targeting a skipped folder checks files under it (relative skip matching).
+    with patch("botcore.commands.dev.quality.find_workspace", return_value=tmp_path):
+        explicit_dist = await dev_check_size(
+            path=str(src / "dist"), language="python", error_threshold=1000
+        )
+    assert_error(explicit_dist, "FILES_TOO_LARGE")
+
+    # staged_only inspects only staged paths without scanning any directory
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "add", "-f", "src/a.py", "src/dist/out/huge.py"], cwd=tmp_path, check=True
+    )
+
+    with (
+        patch("botcore.commands.dev.quality.find_workspace", return_value=tmp_path),
+        record_scandirs(src) as scanned_staged,
+    ):
+        staged_result = await dev_check_size(path=str(src), language="python", staged_only=True)
+
+    staged_data = assert_success(staged_result)
+    assert [entry["file"] for entry in staged_data["ok"]] == [str(Path("src/a.py"))]
+    assert scanned_staged == []
+
+
 async def test_check_deps_npm_dispatch(tmp_path) -> None:
     """dev_check_deps dispatches to npm outdated for TypeScript."""
     (tmp_path / "package.json").write_text('{"name": "test"}')

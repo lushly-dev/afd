@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 from afd.testing import assert_error, assert_success
@@ -483,6 +485,56 @@ async def test_docs_lint_skips_installed_and_generated_directories(tmp_path) -> 
 
     data = assert_success(result)
     assert data["files_checked"] == 1
+
+
+async def test_docs_lint_prunes_skipped_directories_and_preserves_order(
+    tmp_path, record_scandirs
+) -> None:
+    """docs_lint skips node_modules and build trees without entering them and keeps Path order."""
+    docs = tmp_path / "docs"
+    (docs / "b").mkdir(parents=True)
+    (docs / "a.spec.md").write_text("# A\n")
+    (docs / "b" / "c.spec.md").write_text("# C\n")
+    (docs / "z.spec.md").write_text("# Z\n")
+    for skipped in ("node_modules/pkg/lib", ".venv/lib", "dist/out", "build/gen", "target/doc"):
+        (docs / skipped).mkdir(parents=True)
+        (docs / skipped / "ignored.md").write_text("[broken](missing.md)\n")
+
+    with (
+        patch("botcore.commands.docs.find_workspace", return_value=tmp_path),
+        record_scandirs(docs) as scanned,
+    ):
+        result = await docs_lint(path=str(docs))
+
+    data = assert_success(result)
+    assert data["files_checked"] == 3
+    assert [i["file"] for i in data["issues"]] == [
+        str(Path("docs/a.spec.md")),
+        str(Path("docs/b/c.spec.md")),
+        str(Path("docs/z.spec.md")),
+    ]
+    assert docs.resolve() in scanned
+    assert not any(
+        {"node_modules", ".venv", "dist", "build", "target"} & set(p.relative_to(docs).parts)
+        for p in scanned
+    )
+
+
+async def test_docs_lint_matches_md_suffix_case_per_platform(tmp_path) -> None:
+    """Uppercase .MD matches Path.rglob('*.md'): ignored on POSIX, checked on Windows."""
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("# A\n")
+    (docs / "README.MD").write_text("[broken](missing.md)\n")
+
+    with patch("botcore.commands.docs.find_workspace", return_value=tmp_path):
+        result = await docs_lint(path=str(docs))
+
+    if os.name == "nt":
+        assert_error(result, "BROKEN_LINKS")
+    else:
+        data = assert_success(result)
+        assert data["files_checked"] == 1
 
 
 async def test_docs_check_changelog_reads_each_packages_own_changelog(tmp_path) -> None:
