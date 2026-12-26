@@ -69,3 +69,21 @@ test('nothing the bundle takes from Specimen needs Node', () => {
 	const reached = new Set([...reaches(shim), ...reaches(schema)]);
 	assert.deepEqual([...reached], ['zod']);
 });
+
+test('the page puts every command of the committed bundle in one group', async () => {
+	const { createSpecimenCommands } = await import('../site/js/vendor/specimen.js');
+	const { GROUPS } = await import('../site/js/specimen-commands.js');
+	const bundled = createSpecimenCommands({}).map(({ name }) => name);
+	const grouped = GROUPS.flatMap(([, lines]) => Object.keys(lines));
+	assert.deepEqual(grouped.toSorted(), bundled.toSorted(), 'edit site/js/specimen-commands.js');
+	const page = readFileSync(join(scripts, '../site/specimen/index.html'), 'utf8');
+	const counts = [...page.matchAll(/\bdata-command-count\b[^>]*>([^<]*)</gu)].map(([, count]) =>
+		Number(count)
+	);
+	assert.ok(counts.length > 0);
+	assert.deepEqual(
+		[...new Set(counts)],
+		[bundled.length],
+		'the page shows this count before its script runs'
+	);
+});

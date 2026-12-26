@@ -66,8 +66,11 @@ const READINGS = {
 	'plugin-show': (r) =>
 		`It asks for ${count(r.data.grants.items, 'host service')} and gives a reason for each. A deployer reads these before turning it on.`,
 	'app-show': (r) =>
-		`The server listed its tools, and Umbel turned ${count(r.data.mount.tools, 'of them')} into commands under the prefix “${r.data.mount.prefix}”. It asks for no host service at all.`,
-	'skill-list': (r) => `${count(r.data.skills, 'skill')} ships with the bundled plugin, served to a harness as ${r.data.skills[0].uri}.`,
+		`The server listed its tools, and Umbel turned ${r.data.mount.tools.length} of them into commands under the prefix “${r.data.mount.prefix}”. It asks for no host service at all.`,
+	'skill-list': (r) => {
+		const from = (origin) => r.data.skills.filter((skill) => skill.origin === origin).length;
+		return `${count(r.data.skills, 'skill')}: ${from('plugin')} from the bundled plugin and ${from('host')} from Umbel itself. A harness reads each at its own address, such as ${r.data.skills[0].uri}.`;
+	},
 	brief: (r) => `${r.reasoning} The text is one block to put into a session, with every line of library text quoted.`,
 	'brief-source': (r) => `${r.reasoning} The agent passed the page it was writing, and Umbel found the tags in it.`,
 	list: (r) =>
@@ -160,7 +163,7 @@ $('[data-run-foot]').replaceChildren(
 function renderYours() {
 	const scaffold = recorded.run('scaffold');
 	$('[data-yours-scaffold]').textContent = `$ ${scaffold.line}`;
-	$('[data-yours-files]').textContent = `Umbel writes ${count(scaffold.result.data.files, 'file')}: ${scaffold.result.data.files.join(' and ')}.`;
+	$('[data-yours-files]').textContent = `Umbel writes ${count(scaffold.result.data.files, 'file')}: the manifest, ${scaffold.result.data.files[0]}, and a small sample server that yours replaces.`;
 
 	// The manifest as used, with the lines that differ from what the scaffold wrote marked.
 	const before = new Set(recorded.plugin.scaffolded.split('\n'));
@@ -169,7 +172,7 @@ function renderYours() {
 	$('[data-yours-manifest]').replaceChildren(
 		...lines.flatMap((line) => [el('span', { 'data-changed': before.has(line) ? undefined : 'true' }, line), '\n'])
 	);
-	$('[data-yours-edit]').textContent = `${count(changed, 'line')} differ from the scaffold: where the server is, and what it needs in its environment. The rest is as Umbel wrote it.`;
+	$('[data-yours-edit]').textContent = `${count(changed, 'line')} differ from the scaffold: where the server is, and what it needs in its environment. The entry for the scaffold’s sample tool is taken out. The rest is as Umbel wrote it.`;
 
 	$('[data-yours-config]').textContent = recorded.workspace.config.trimEnd();
 

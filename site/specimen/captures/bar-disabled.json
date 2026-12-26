@@ -2,13 +2,13 @@
   "success": true,
   "data": {
     "manifest": {
-      "captureVersion": "0.9",
+      "captureVersion": "0.10",
       "normalizationVersion": "0.2",
       "specimenId": "bar-disabled",
-      "capturedUtc": "2026-11-18T08:51:36.098Z",
+      "capturedUtc": "2026-12-26T00:43:27.573Z",
       "bench": {
         "name": "@lushly-dev/specimen",
-        "version": "2.2.0-preview.6",
+        "version": "2.2.0-preview.11",
         "plugins": []
       },
       "driver": {
@@ -44,14 +44,14 @@
         }
       },
       "source": {
-        "revision": "c9608afb5567484c105ff0aaf3e5797a384aad2b",
-        "digest": "6a55ce6166a4be3a3ceba083fbef59ec7075bbdedc18ea5410d1a4a94c38fb62",
+        "revision": "66b75d9b068e9f0b90d7211411bb10420f76a903",
+        "digest": "cca479e72791ddf58616d06acce15a9e8356a9291e6054443707dbf482ad3938",
         "dirty": true
       },
-      "dependencies": "ef61c60c95341b5bc59c827026abeae03fdb647d5e6987bb9d6f34959cb79f86",
+      "dependencies": "51278fe03f58cf7f6ceba68cf159e66694b3535f6f2461e1f992a165678afb87",
       "browser": {
         "name": "chromium",
-        "version": "156.0.8078.4",
+        "version": "159.0.8154.6",
         "platform": "win32-x64",
         "build": null
       },
@@ -169,7 +169,7 @@
             "border-top-color": "rgb(0, 0, 0)",
             "border-top-style": "none",
             "border-radius": "0px",
-            "outline": "rgb(0, 0, 0) none 3px",
+            "outline": "3px none rgb(0, 0, 0)",
             "outline-width": "3px",
             "outline-color": "rgb(0, 0, 0)",
             "outline-style": "none",
@@ -256,7 +256,7 @@
             "border-top-color": "rgb(23, 18, 15)",
             "border-top-style": "none",
             "border-radius": "0px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -348,7 +348,7 @@
             "border-top-color": "rgba(23, 18, 15, 0.12)",
             "border-top-style": "solid",
             "border-radius": "12px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -433,7 +433,7 @@
             "border-top-color": "rgb(23, 18, 15)",
             "border-top-style": "none",
             "border-radius": "0px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -522,7 +522,7 @@
             "border-top-color": "rgb(23, 18, 15)",
             "border-top-style": "none",
             "border-radius": "0px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -610,7 +610,7 @@
             "border-top-color": "rgba(0, 0, 0, 0)",
             "border-top-style": "solid",
             "border-radius": "8px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -634,7 +634,10 @@
           },
           "accessibility": {
             "role": "button",
-            "name": "Discard"
+            "name": "Discard",
+            "states": {
+              "disabled": true
+            }
           }
         },
         {
@@ -705,7 +708,7 @@
             "border-top-color": "rgba(0, 0, 0, 0)",
             "border-top-style": "solid",
             "border-radius": "8px",
-            "outline": "rgb(255, 250, 240) none 3px",
+            "outline": "3px none rgb(255, 250, 240)",
             "outline-width": "3px",
             "outline-color": "rgb(255, 250, 240)",
             "outline-style": "none",
@@ -729,7 +732,10 @@
           },
           "accessibility": {
             "role": "button",
-            "name": "Save"
+            "name": "Save",
+            "states": {
+              "disabled": true
+            }
           }
         },
         {
@@ -800,7 +806,7 @@
             "border-top-color": "rgba(0, 0, 0, 0)",
             "border-top-style": "solid",
             "border-radius": "8px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -824,7 +830,10 @@
           },
           "accessibility": {
             "role": "button",
-            "name": "Dismiss"
+            "name": "Dismiss",
+            "states": {
+              "disabled": true
+            }
           }
         },
         {
@@ -894,7 +903,7 @@
             "border-top-color": "rgb(23, 18, 15)",
             "border-top-style": "none",
             "border-radius": "0px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",
@@ -984,7 +993,7 @@
             "border-top-color": "rgb(23, 18, 15)",
             "border-top-style": "none",
             "border-radius": "0px",
-            "outline": "rgb(23, 18, 15) none 3px",
+            "outline": "3px none rgb(23, 18, 15)",
             "outline-width": "3px",
             "outline-color": "rgb(23, 18, 15)",
             "outline-style": "none",

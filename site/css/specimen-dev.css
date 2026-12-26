@@ -369,7 +369,7 @@
 
 /* ── Every command ──────────────────────────────────── */
 
-/* Two columns that fill top to bottom, so five groups of uneven length sit level. */
+/* Two columns that fill top to bottom, so groups of uneven length sit level. */
 .command-groups {
 	columns: 2;
 	column-gap: var(--space-8);
@@ -396,20 +396,25 @@
 
 .command-groups dl > div {
 	display: grid;
-	grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr);
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
 	gap: var(--space-4);
 	padding-block: var(--space-3);
 	border-bottom: var(--rule-thin) solid var(--color-line);
 }
 
+/* The mark drops under a long name before the name breaks. */
 .command-groups dt {
+	display: flex;
+	flex-wrap: wrap;
+	align-content: start;
+	align-items: center;
+	gap: var(--space-1) var(--space-2);
 	font: var(--weight-medium) var(--t-code) / 1.7 var(--mono);
 	overflow-wrap: anywhere;
 }
 
 /* A command that writes files says so: it is the one an agent should think twice about. */
 .command-groups dt span {
-	margin-left: var(--space-2);
 	padding: 1px var(--space-1);
 	border: var(--rule-thin) solid var(--accent-human-text);
 	color: var(--accent-human-text);

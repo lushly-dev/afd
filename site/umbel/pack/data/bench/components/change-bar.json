@@ -131,7 +131,7 @@
 			"html": "<change-bar label=\"Save changes\">3 changes to Atlas Dark</change-bar>"
 		}
 	],
-	"format": 1,
+	"format": 2,
 	"gaps": [],
 	"import": "afd-site-bench/change-bar.js",
 	"rules": [

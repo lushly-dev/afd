@@ -253,14 +253,20 @@ description = "The component library this space's agents are briefed on."
 	]);
 	const manifestPath = join(workspace, 'plugins/app/umbel-plugin.toml');
 	const scaffolded = readFileSync(manifestPath, 'utf8');
-	// The two things a person changes: where the server is, and what it needs in its environment.
+	// What a person changes: where the server is, what it needs in its environment, and the entry
+	// for the scaffold's sample tool, which this server does not have.
 	// From plugins/app, four levels up is the repository's root.
-	const edited = scaffolded.replace(
+	const mounted = scaffolded.replace(
 		'command = ["bin/app-mcp"]',
 		`command = ["node", "../../../../${todoServer}"]\n# The example keeps its list in a file beside this manifest.\nenv = { TODO_STORE_TYPE = "file", TODO_STORE_PATH = "todos.json" }`
 	);
-	if (edited === scaffolded)
+	if (mounted === scaffolded)
 		throw new Error('The scaffold no longer writes the command line this script edits.');
+	// The whole entry, to the end of the file: a scaffold that writes anything else stops here.
+	const sample = '[[mount.tools]]\ntool = "app-hello"\neffects = ["inspect"]\nfirst_class = true\n';
+	const edited = mounted.endsWith(sample) ? mounted.slice(0, -sample.length) : mounted;
+	if (edited === mounted)
+		throw new Error('The scaffold no longer writes the sample tool this script takes out.');
 	writeFileSync(manifestPath, edited);
 	const check = run('check', 'umbel plugin check path=plugins/app', [
 		'plugin',
