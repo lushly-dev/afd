@@ -129,7 +129,7 @@ pnpm check    # Lint, build, typecheck and tests with coverage for the packages 
 pnpm verify   # pnpm check, then every area suite your change would trigger in CI
 ```
 
-Pass `pnpm verify` before pushing. It adds browser, Python, Rust and C++ suites to `pnpm check` as needed. Trillium-dispatched sessions on shared machines follow [prepare-pr](.claude/skills/prepare-pr/SKILL.md#full-mode) step 5 instead.
+Pass `pnpm verify` before pushing. It adds browser, Python, Rust and C++ suites to `pnpm check` as needed. Trillium-dispatched sessions on shared machines follow [prepare-pr](.claude/skills/prepare-pr/SKILL.md#full-mode) step 5 instead, which also gives Specimen pull requests a shorter rerun after some syncs.
 
 ### Alfred Quality Bot
 
