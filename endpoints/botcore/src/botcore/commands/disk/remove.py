@@ -70,21 +70,39 @@ def _key(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+def _resolve_target(path: Path, root: Path) -> tuple[str, str]:
+    """Return `(real_parent, name)` when path lies inside root, else raise UnsafePath.
+
+    The parent is resolved, not path itself, so a link at path counts as inside even when it
+    points elsewhere: removing it removes only the link. Any parent traversal (`..`) or bare
+    `.` / `..` target is refused so relative paths cannot escape root.
+    """
+    real_root = _key(os.path.realpath(root))
+    if os.path.dirname(real_root) == real_root:
+        raise UnsafePath(f"refusing a filesystem root as the root: {root}")
+    if ".." in path.parts or os.path.basename(os.path.normpath(str(path))) in ("", ".", ".."):
+        raise UnsafePath(f"refusing path with parent or current-directory traversal: {path}")
+    abs_path = os.path.abspath(path)
+    raw_parent, name = os.path.split(abs_path)
+    if name in ("", ".", ".."):
+        raise UnsafePath(f"refusing path without a target name: {path}")
+    real_parent = os.path.realpath(raw_parent)
+    parent = _key(real_parent)
+    target = os.path.join(parent, name)
+    if _key(target) == real_root:
+        raise UnsafePath(f"{path} is the root itself")
+    if parent != real_root and not parent.startswith(real_root + os.sep):
+        raise UnsafePath(f"{path} is not inside {root}")
+    return real_parent, name
+
+
 def check_inside(path: Path, root: Path) -> None:
     """Raise UnsafePath unless path's parent resolves inside root and path is not root.
 
     The parent is resolved, not path itself, so a link at path counts as inside even when it
     points elsewhere: removing it removes only the link.
     """
-    real_root = _key(os.path.realpath(root))
-    if os.path.dirname(real_root) == real_root:
-        raise UnsafePath(f"refusing a filesystem root as the root: {root}")
-    parent = _key(os.path.realpath(os.path.dirname(os.path.abspath(path))))
-    target = os.path.join(parent, os.path.basename(os.path.normpath(path)))
-    if _key(target) == real_root:
-        raise UnsafePath(f"{path} is the root itself")
-    if parent != real_root and not parent.startswith(real_root + os.sep):
-        raise UnsafePath(f"{path} is not inside {root}")
+    _resolve_target(path, root)
 
 
 def _size(info: os.stat_result) -> int:
@@ -170,9 +188,7 @@ def _remove_dir_at(name: str, parent_fd: int, where: str, device: int, out: Remo
     return True
 
 
-def _remove_by_handle(path: Path, out: Removal) -> None:
-    parent = os.path.realpath(os.path.dirname(os.path.abspath(path)))
-    name = os.path.basename(os.path.normpath(path))
+def _remove_by_handle(parent: str, name: str, path: Path, out: Removal) -> None:
     o_directory: int = getattr(os, "O_DIRECTORY", 0)
     parent_fd = os.open(parent, os.O_RDONLY | o_directory)
     try:
@@ -316,13 +332,13 @@ def _remove_by_path(path: Path, out: Removal) -> None:
 
 def remove_inside(path: Path, root: Path) -> Removal:
     """Delete path (a file, a link or a folder) if it lies inside root. Never follows links."""
-    check_inside(path, root)
+    real_parent, name = _resolve_target(path, root)
     out = Removal(str(path))
     try:
         if HANDLES:
-            _remove_by_handle(path, out)
+            _remove_by_handle(real_parent, name, path, out)
         else:
-            _remove_by_path(path, out)
+            _remove_by_path(Path(real_parent) / name, out)
     except OSError as exc:
         out.fail(str(path), exc)
     return out

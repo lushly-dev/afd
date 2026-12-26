@@ -138,7 +138,8 @@ def recheck_removal(  # noqa: PLR0911, PLR0913 - each is a fact the recheck must
 
 def pin_name(target: Path) -> str:
     """A ref folder for one removal: the worktree's name and the time, git-ref safe."""
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", target.name).strip(".-") or "worktree"
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", target.name)
+    name = re.sub(r"\.{2,}", "-", name).strip(".-") or "worktree"
     return f"{PIN_ROOT}/{name}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}"
 
 

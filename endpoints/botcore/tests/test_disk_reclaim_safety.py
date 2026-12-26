@@ -340,3 +340,278 @@ def test_the_path_walker_also_never_follows_links_or_enters_checkouts(
     assert (outside / "precious").exists()
     assert (root / "dist" / "inner" / ".git").exists()
     assert not (root / "dist" / "built.js").exists() and not removal.complete
+
+
+# ── Single-repo flag still protects every registered repository ─────────────
+
+
+def _init_git_repo(repo_path: Path) -> None:
+    repo_path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_path, check=True)
+    (repo_path / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo_path, check=True)
+
+
+async def test_disk_reclaim_repo_flag_must_not_delete_aged_inside_other_registered_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 1: disk_reclaim(repo=repo_a) must still protect other registered repos."""
+    from botcore.commands.disk.settings import AgedFolder, MachineSettings
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    _init_git_repo(repo_a)
+    _init_git_repo(repo_b)
+
+    scratch = repo_b / "scratch"
+    scratch.mkdir()
+    precious = scratch / "item"
+    precious.write_text("keep", encoding="utf-8")
+
+    # Also verify a linked worktree of repo_b located outside repo_b is protected.
+    wt_b = tmp_path / "linked-wt-b"
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "feat", str(wt_b)], cwd=repo_b, check=True
+    )
+    wt_scratch = wt_b / "scratch"
+    wt_scratch.mkdir()
+    wt_precious = wt_scratch / "item"
+    wt_precious.write_text("keep-wt", encoding="utf-8")
+
+    old = time.time() - 30 * 86400
+    for p in (precious, scratch, wt_precious, wt_scratch):
+        os.utime(p, (old, old))
+
+    settings = MachineSettings(
+        repos=[str(repo_a), str(repo_b)],
+        caches=[],
+        t3_settings="",
+        aged=[
+            AgedFolder(path=str(scratch), max_age_days=0),
+            AgedFolder(path=str(wt_scratch), max_age_days=0),
+        ],
+    )
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    res = await reclaim.disk_reclaim(tier=0, apply=True, repo=str(repo_a))
+    assert res.success
+    assert precious.exists(), "aged rule inside another registered repo was deleted"
+    assert wt_precious.exists(), "aged rule inside another repo's linked worktree was deleted"
+
+
+async def test_disk_reclaim_repo_flag_must_not_prune_pnpm_store_shared_with_other_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 1: a shared pnpm store with clone-or-copy in repo_b must not be pruned via repo_a."""
+    from botcore.commands.disk.settings import MachineSettings
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    _init_git_repo(repo_a)
+    _init_git_repo(repo_b)
+
+    store = tmp_path / "shared-store"
+    store_file = store / "files" / "package.json"
+    store_file.parent.mkdir(parents=True)
+    store_file.write_text('{"name": "pkg"}\n', encoding="utf-8")
+
+    # repo_a hard-links into the shared store; repo_b copies from it (single link).
+    pkg_a = repo_a / "node_modules" / ".pnpm" / "pkg@1.0.0" / "node_modules" / "pkg"
+    pkg_a.mkdir(parents=True)
+    os.link(store_file, pkg_a / "package.json")
+    (repo_a / "node_modules" / ".modules.yaml").write_text(f"storeDir: {store}\n", encoding="utf-8")
+
+    pkg_b = repo_b / "node_modules" / ".pnpm" / "pkg@1.0.0" / "node_modules" / "pkg"
+    pkg_b.mkdir(parents=True)
+    (pkg_b / "package.json").write_text('{"name": "pkg"}\n', encoding="utf-8")
+    (repo_b / "node_modules" / ".modules.yaml").write_text(f"storeDir: {store}\n", encoding="utf-8")
+
+    settings = MachineSettings(repos=[str(repo_a), str(repo_b)], caches=["pnpm"], t3_settings="")
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    res = await reclaim.disk_reclaim(tier=0, apply=False, repo=str(repo_a))
+    assert res.success
+    pnpm_actions = [
+        a for a in res.data["actions"] if a["kind"] == "cache" and a["target"] == "pnpm"
+    ]
+    assert pnpm_actions == [], f"shared pnpm store was planned for prune: {pnpm_actions}"
+
+
+async def test_disk_report_repo_flag_must_not_list_other_registered_repo_worktrees_as_orphans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 1: disk_report(repo=repo_a) must not report repo_b's worktrees as orphans."""
+    from botcore.commands.disk import report
+    from botcore.commands.disk.settings import MachineSettings
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    _init_git_repo(repo_a)
+    _init_git_repo(repo_b)
+
+    wt_root = tmp_path / "worktrees"
+    wt_b = wt_root / "repo_b" / "feat"
+    wt_b.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "feat", str(wt_b)], cwd=repo_b, check=True
+    )
+
+    settings = MachineSettings(
+        repos=[str(repo_a), str(repo_b)],
+        worktree_roots=[str(wt_root)],
+        caches=[],
+        t3_settings="",
+    )
+    monkeypatch.setattr(
+        report, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+
+    res = await report.disk_report(repo=str(repo_a))
+    assert res.success
+    assert res.data["orphans"] == [], f"repo_b worktree reported as orphan: {res.data['orphans']}"
+
+
+async def test_disk_reclaim_plans_both_hardlinked_pnpm_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 3: Run.add must not deduplicate distinct pnpm stores onto one 'cache:pnpm' key."""
+    from botcore.commands.disk.settings import MachineSettings
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    _init_git_repo(repo_a)
+    _init_git_repo(repo_b)
+
+    for repo_path, store_name in ((repo_a, "store1"), (repo_b, "store2")):
+        store = tmp_path / store_name
+        store_file = store / "files" / "package.json"
+        store_file.parent.mkdir(parents=True)
+        store_file.write_text('{"name": "pkg"}\n', encoding="utf-8")
+
+        nm = repo_path / "node_modules"
+        pkg = nm / ".pnpm" / "pkg@1.0.0" / "node_modules" / "pkg"
+        pkg.mkdir(parents=True)
+        os.link(store_file, pkg / "package.json")
+        (nm / ".modules.yaml").write_text(f"storeDir: {store}\n", encoding="utf-8")
+
+    settings = MachineSettings(repos=[str(repo_a), str(repo_b)], caches=["pnpm"], t3_settings="")
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    res = await reclaim.disk_reclaim(tier=0, apply=False)
+    assert res.success
+    pnpm_actions = [
+        a for a in res.data["actions"] if a["kind"] == "cache" and a["target"] == "pnpm"
+    ]
+    assert len(pnpm_actions) == 2, f"expected 2 pnpm stores planned, got {pnpm_actions}"
+
+
+async def test_disk_reclaim_no_registered_repos_still_cleans_aged_under_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When settings.repos is empty, a non-git cwd fallback must not block aged folders."""
+    from botcore.commands.disk.settings import AgedFolder, MachineSettings
+
+    aged_dir = tmp_path / "cache-dir"
+    aged_dir.mkdir()
+    old_file = aged_dir / "old.txt"
+    old_file.write_text("old", encoding="utf-8")
+    old = time.time() - 10 * 86400
+    os.utime(old_file, (old, old))
+    os.utime(aged_dir, (old, old))
+
+    settings = MachineSettings(
+        repos=[],
+        caches=[],
+        t3_settings="",
+        aged=[AgedFolder(path=str(aged_dir), max_age_days=0)],
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    res = await reclaim.disk_reclaim(tier=0, apply=False)
+    assert res.success
+    aged_actions = [a for a in res.data["actions"] if a["kind"] == "aged"]
+    assert len(aged_actions) == 1, (
+        f"expected aged folder under non-git cwd to be planned: {res.data}"
+    )
+
+
+async def test_disk_reclaim_repo_flag_warns_and_skips_aged_when_other_repo_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If another registered repo cannot be listed, --repo warns and skips aged/pnpm actions."""
+    from botcore.commands.disk import report
+    from botcore.commands.disk.settings import AgedFolder, MachineSettings
+
+    repo_a = tmp_path / "repo_a"
+    _init_git_repo(repo_a)
+    broken_repo_b = tmp_path / "broken_repo_b"
+    broken_repo_b.mkdir()  # registered, but not a readable git repo
+
+    # Give repo_a a hard-linked pnpm store so pnpm pruning would run unless blocked.
+    store = tmp_path / "store"
+    store_file = store / "files" / "package.json"
+    store_file.parent.mkdir(parents=True)
+    store_file.write_text('{"name": "pkg"}\n', encoding="utf-8")
+    pkg_a = repo_a / "node_modules" / ".pnpm" / "pkg@1.0.0" / "node_modules" / "pkg"
+    pkg_a.mkdir(parents=True)
+    os.link(store_file, pkg_a / "package.json")
+    (repo_a / "node_modules" / ".modules.yaml").write_text(f"storeDir: {store}\n", encoding="utf-8")
+
+    aged_dir = tmp_path / "linked-wt-b-scratch"
+    aged_dir.mkdir()
+    old_file = aged_dir / "item"
+    old_file.write_text("keep", encoding="utf-8")
+    old = time.time() - 10 * 86400
+    os.utime(old_file, (old, old))
+    os.utime(aged_dir, (old, old))
+
+    settings = MachineSettings(
+        repos=[str(repo_a), str(broken_repo_b)],
+        caches=["pnpm"],
+        t3_settings="",
+        aged=[AgedFolder(path=str(aged_dir), max_age_days=0)],
+    )
+    monkeypatch.setattr(
+        report, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    rep = await report.disk_report(repo=str(repo_a))
+    assert rep.success
+    assert any(str(broken_repo_b) in w for w in rep.data["warnings"]), rep.data["warnings"]
+    assert rep.data["aged"][0]["refused"] is not None
+    assert rep.data["caches"][0]["action"] is None
+    assert str(broken_repo_b) in (rep.data["caches"][0].get("note") or "")
+
+    plan = await reclaim.disk_reclaim(tier=0, apply=False, repo=str(repo_a))
+    assert plan.success
+    assert any(str(broken_repo_b) in w for w in plan.data["warnings"]), plan.data["warnings"]
+    aged_actions = [a for a in plan.data["actions"] if a["kind"] == "aged"]
+    pnpm_actions = [
+        a for a in plan.data["actions"] if a["kind"] == "cache" and a["target"] == "pnpm"
+    ]
+    assert aged_actions == [], (
+        f"aged action planned despite unlisted registered repo: {aged_actions}"
+    )
+    assert pnpm_actions == [], (
+        f"pnpm prune planned despite unlisted registered repo: {pnpm_actions}"
+    )

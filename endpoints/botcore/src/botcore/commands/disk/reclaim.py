@@ -143,9 +143,13 @@ class Run:
     actions: list[Action] = field(default_factory=list)
     seen: set[str] = field(default_factory=set)
     _per_worktree: dict[str, Processes] = field(default_factory=dict)
+    _partial_mtimes: dict[str, float] = field(default_factory=dict)
 
     def add(self, action: Action) -> bool:
-        key = f"{action.kind}:{action.target}"
+        if action.kind == "cache" and action.root:
+            key = f"{action.kind}:{action.target}:{path_key(action.root)}"
+        else:
+            key = f"{action.kind}:{action.target}"
         if key not in self.seen:
             self.seen.add(key)
             self.actions.append(action)
@@ -485,6 +489,28 @@ def _toplevel(folder: Path) -> str:
     )
 
 
+def _strip_outputs_activity(action: Action, run: Run, target: Path) -> float | None:
+    """Newest mtime across a worktree's strip outputs, ignoring only an unchanged partial strip."""
+    outputs = [
+        Path(a.target)
+        for a in run.actions
+        if a.kind == "strip" and a.worktree == action.worktree and a.target_kind != "link"
+    ]
+    if not outputs and action.target_kind != "link":
+        outputs = [target]
+    newest: float | None = None
+    for folder in outputs:
+        built = newest_mtime(folder)
+        if built is None:
+            continue
+        partial_mtime = run._partial_mtimes.get(path_key(folder))
+        if partial_mtime is not None and built == partial_mtime:
+            continue
+        if newest is None or built > newest:
+            newest = built
+    return newest
+
+
 def _recheck_strip(action: Action, run: Run) -> str | None:
     """Why this strip must not happen now, or None."""
     worktree = Path(action.worktree or "")
@@ -518,17 +544,9 @@ def _recheck_strip(action: Action, run: Run) -> str | None:
     if st.operation:
         return f"a {st.operation} started"
     activity = last_activity(worktree, admin, st.changed, [])
-    outputs = [
-        Path(a.target)
-        for a in run.actions
-        if a.kind == "strip" and a.worktree == action.worktree and a.target_kind != "link"
-    ]
-    if not outputs and action.target_kind != "link":
-        outputs = [target]
-    for folder in outputs:
-        built = newest_mtime(folder)
-        if built is not None and (activity is None or built > activity):
-            activity = built
+    built = _strip_outputs_activity(action, run, target)
+    if built is not None and (activity is None or built > activity):
+        activity = built
     if activity is not None and action.due_days is not None:
         idle = time.time() - activity
         if idle < action.due_days * DAY:
@@ -746,6 +764,10 @@ def carry_out(action: Action, run: Run) -> None:
                 action.outcome, action.detail = "skipped", reason
                 return
             _do_remove(action)
+            if action.outcome == "partial":
+                mtime = newest_mtime(Path(action.target))
+                if mtime is not None:
+                    run._partial_mtimes[path_key(action.target)] = mtime
             if action.outcome in ("done", "partial"):
                 _record_strip(action)
         elif action.kind == "aged":
@@ -1130,9 +1152,18 @@ async def run_reclaim(  # noqa: PLR0913 - the command's own arguments, and what 
 
 
 def _protected(data: dict[str, Any], ctx: Context) -> list[Path]:
-    paths = [Path(w["path"]) for r in data["repos"] for w in r.get("worktrees", [])]
+    paths = list(ctx.protected)
+    paths += [Path(w["path"]) for r in data["repos"] for w in r.get("worktrees", [])]
     paths += [Path(r["git_common_dir"]) for r in data["repos"] if r.get("git_common_dir")]
-    return paths + list(ctx.t3_roots)
+    paths += list(ctx.t3_roots)
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for path in paths:
+        key = path_key(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
 
 
 def _refresh_volume(path: str, ctx: Context) -> bool:
@@ -1247,6 +1278,7 @@ def _plan_and_run(run: Run, data: dict[str, Any], pressure: bool, include_restor
 def _idle_after(data: dict[str, Any], run: Run) -> dict[str, Any]:
     """Each repository's idle count once this run's removals are taken off, and its warnings."""
     gone = {path_key(a.target) for a in run.actions if a.kind == "remove" and a.outcome == "done"}
+    initial_repo_warnings = {r["warning"] for r in data["repos"] if r.get("warning")}
     idle, warnings = [], []
     for repo_row in data["repos"]:
         if "idle_worktrees" not in repo_row:
@@ -1264,6 +1296,9 @@ def _idle_after(data: dict[str, Any], run: Run) -> dict[str, Any]:
         )
         if repo_row.get("warning"):
             warnings.append(repo_row["warning"])
+    for warning in data.get("warnings", []):
+        if warning not in initial_repo_warnings:
+            warnings.append(warning)
     return {"idle": idle, "warnings": warnings}
 
 

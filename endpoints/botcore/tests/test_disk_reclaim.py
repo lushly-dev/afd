@@ -381,6 +381,139 @@ def test_a_checkout_inside_a_strip_still_leaves_the_strip_partial(tmp_path: Path
     assert action.outcome == "partial" and "holds a git checkout" in (action.detail or "")
 
 
+async def test_disk_partial_strip_does_not_block_later_strips_in_same_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 4: partial strip bumps its folder mtime; _recheck_strip must not skip later strips."""
+    from botcore.commands.disk.settings import MachineSettings
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
+    (repo_dir / "README.md").write_text("hi\n", encoding="utf-8")
+    (repo_dir / ".gitignore").write_text("packages/*/dist/\n", encoding="utf-8")
+    (repo_dir / "botcore.toml").write_text(
+        '[disk]\nlanding_ref = "main"\nregenerable = ["packages/*/dist"]\n',
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["git", "add", "README.md", ".gitignore", "botcore.toml"], cwd=repo_dir, check=True
+    )
+    subprocess.run(["git", "commit", "-q", "-m", "config"], cwd=repo_dir, check=True)
+
+    wt = tmp_path / "wt"
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "feat", str(wt)], cwd=repo_dir, check=True
+    )
+
+    dist_a = wt / "packages" / "a" / "dist"
+    (dist_a / "nested").mkdir(parents=True)
+    (dist_a / "out.js").write_text("x", encoding="utf-8")
+    (dist_a / "nested" / ".git").write_text("gitdir: /nowhere\n", encoding="utf-8")
+
+    dist_b = wt / "packages" / "b" / "dist"
+    dist_b.mkdir(parents=True)
+    (dist_b / "out.js").write_text("y", encoding="utf-8")
+
+    old = time.time() - 10 * 86400
+    for p in [wt, *wt.rglob("*")]:
+        if p.exists():
+            os.utime(p, (old, old))
+    raw_gitdir = (wt / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip()
+    gitdir = Path(raw_gitdir) if os.path.isabs(raw_gitdir) else (wt / raw_gitdir)
+    for p in [gitdir, *gitdir.rglob("*")]:
+        if p.exists():
+            os.utime(p, (old, old))
+
+    settings = MachineSettings(repos=[str(repo_dir)], strip_after_days=1, caches=[], t3_settings="")
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    res = await reclaim.disk_reclaim(tier=1, apply=True)
+    assert res.success
+    by_target = {
+        Path(a["target"]).resolve(): a for a in res.data["actions"] if a["kind"] == "strip"
+    }
+    assert by_target[dist_a.resolve()]["outcome"] == "partial"
+    assert by_target[dist_b.resolve()]["outcome"] == "done", by_target[dist_b.resolve()]
+
+
+async def test_disk_rebuild_between_strips_stops_later_strip_in_same_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-run rebuild recreating a stripped output must stop later strips in that worktree."""
+    from botcore.commands.disk.settings import MachineSettings
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
+    (repo_dir / "README.md").write_text("hi\n", encoding="utf-8")
+    (repo_dir / ".gitignore").write_text("packages/*/dist/\n", encoding="utf-8")
+    (repo_dir / "botcore.toml").write_text(
+        '[disk]\nlanding_ref = "main"\nregenerable = ["packages/*/dist"]\n',
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["git", "add", "README.md", ".gitignore", "botcore.toml"], cwd=repo_dir, check=True
+    )
+    subprocess.run(["git", "commit", "-q", "-m", "config"], cwd=repo_dir, check=True)
+
+    wt = tmp_path / "wt"
+    subprocess.run(
+        ["git", "worktree", "add", "-q", "-b", "feat", str(wt)], cwd=repo_dir, check=True
+    )
+
+    dist_a = wt / "packages" / "a" / "dist"
+    dist_a.mkdir(parents=True)
+    (dist_a / "out.js").write_text("x", encoding="utf-8")
+
+    dist_b = wt / "packages" / "b" / "dist"
+    dist_b.mkdir(parents=True)
+    (dist_b / "out.js").write_text("y", encoding="utf-8")
+
+    old = time.time() - 10 * 86400
+    for p in [wt, *wt.rglob("*")]:
+        if p.exists():
+            os.utime(p, (old, old))
+    raw_gitdir = (wt / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip()
+    gitdir = Path(raw_gitdir) if os.path.isabs(raw_gitdir) else (wt / raw_gitdir)
+    for p in [gitdir, *gitdir.rglob("*")]:
+        if p.exists():
+            os.utime(p, (old, old))
+
+    real_do_remove = reclaim._do_remove
+
+    def remove_and_rebuild(action: reclaim.Action) -> None:
+        real_do_remove(action)
+        if Path(action.target).resolve() == dist_a.resolve():
+            # Simulate a build recreating packages/a/dist right after it was stripped.
+            dist_a.mkdir(parents=True, exist_ok=True)
+            (dist_a / "rebuilt.js").write_text("fresh", encoding="utf-8")
+
+    settings = MachineSettings(repos=[str(repo_dir)], strip_after_days=1, caches=[], t3_settings="")
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setattr(reclaim, "_do_remove", remove_and_rebuild)
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    res = await reclaim.disk_reclaim(tier=1, apply=True)
+    assert res.success
+    by_target = {
+        Path(a["target"]).resolve(): a for a in res.data["actions"] if a["kind"] == "strip"
+    }
+    assert by_target[dist_a.resolve()]["outcome"] == "done"
+    assert by_target[dist_b.resolve()]["outcome"] == "skipped", by_target[dist_b.resolve()]
+    assert "active" in (by_target[dist_b.resolve()]["detail"] or "")
+    assert (dist_b / "out.js").exists()
+
+
 def test_low_space_pressure_escalates_aged_folders_and_stops_when_recovered(
     repo: dict[str, Path],  # noqa: F811
     state: Path,
@@ -602,6 +735,37 @@ def test_remove_refuses_paths_outside_the_root(tmp_path: Path) -> None:
         remove_inside(root, root)
     with pytest.raises(UnsafePath):
         remove_inside(root / ".." / "wt", root)
+
+
+def test_disk_remove_inside_rejects_relative_parent_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 2: check_inside/remove_inside(Path('..'), root) must not escape root."""
+    from botcore.commands.disk import remove as remove_mod
+
+    sandbox = tmp_path / "sandbox"
+    root = sandbox / "root"
+    deep = root / "a" / "b"
+    deep.mkdir(parents=True)
+    outside = sandbox / "precious.txt"
+    outside.write_text("do not delete", encoding="utf-8")
+
+    monkeypatch.chdir(deep)
+    with pytest.raises(UnsafePath):
+        remove_inside(Path(".."), root)
+    assert outside.exists(), "remove_inside(Path('..'), root) deleted outside root!"
+    assert (root / "a").exists()
+
+    with pytest.raises(UnsafePath):
+        remove_inside(Path("."), root)
+    assert deep.exists()
+
+    # Path-based walker (Windows) must reject relative parent escapes too.
+    monkeypatch.setattr(remove_mod, "HANDLES", False)
+    with pytest.raises(UnsafePath):
+        remove_inside(Path(".."), root)
+    assert outside.exists()
+    assert (root / "a").exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")

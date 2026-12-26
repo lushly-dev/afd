@@ -496,3 +496,161 @@ def test_a_temp_folder_above_home_is_not_a_session_folder(
     monkeypatch.delenv("TEMP", raising=False)
     monkeypatch.delenv("TMP", raising=False)
     assert not setup._session_path(str(Path.home() / ".local" / "bin" / "uv"))
+
+
+async def test_disk_unverified_volume_blocks_aged_planning_and_unclassified_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 6: an unverified watched volume blocks aged planning and unclassified scans."""
+    import time
+
+    from botcore.commands.disk import reclaim
+    from botcore.commands.disk.settings import AgedFolder, MachineSettings, VolumeSettings
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
+    (repo_dir / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo_dir, check=True)
+
+    aged_dir = tmp_path / "aged"
+    aged_dir.mkdir()
+    old_file = aged_dir / "old.txt"
+    old_file.write_text("old", encoding="utf-8")
+    old = time.time() - 10 * 86400
+    os.utime(old_file, (old, old))
+    os.utime(aged_dir, (old, old))
+
+    mount = mount_point(tmp_path)
+    settings = MachineSettings(
+        repos=[str(repo_dir)],
+        caches=[],
+        t3_settings="",
+        volume=[VolumeSettings(mount=str(mount), id="definitely-wrong-volume-id")],
+        aged=[AgedFolder(path=str(aged_dir), max_age_days=0)],
+    )
+    monkeypatch.setattr(
+        report, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setattr(
+        reclaim, "load_machine_settings", lambda: (settings, tmp_path / "disk.toml", True)
+    )
+    monkeypatch.setenv("BOTCORE_DISK_STATE", str(tmp_path / "state"))
+
+    rep = await report.disk_report(unclassified=True)
+    assert rep.success
+    assert rep.data["repos"][0]["blocked"] is not None
+    assert "unclassified" not in rep.data["repos"][0]["worktrees"][0], (
+        "unclassified scanned worktrees of a blocked repo"
+    )
+    assert rep.data["aged"][0]["reclaimable_bytes"] == 0
+
+    plan = await reclaim.disk_reclaim(tier=0, apply=False)
+    assert plan.success
+    aged_actions = [a for a in plan.data["actions"] if a["kind"] == "aged"]
+    assert aged_actions == [], f"unverified volume still planned aged actions: {aged_actions}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_disk_mount_point_resolves_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 7a: scan.mount_point must resolve symlinks instead of walking lexical parents."""
+    vol = tmp_path.resolve() / "vol"
+    target = vol / "dir"
+    target.mkdir(parents=True)
+    link = tmp_path.resolve() / "link"
+    link.symlink_to(target)
+
+    real_ismount = os.path.ismount
+
+    def fake_ismount(p: Path | str) -> bool:
+        path = Path(p)
+        if path in (vol, tmp_path.resolve()):
+            return True
+        return real_ismount(p)
+
+    monkeypatch.setattr(os.path, "ismount", fake_ismount)
+    assert scan.mount_point(link / "sub") == vol
+
+
+def test_disk_newest_mtime_uses_long_path_for_subfolders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fault 7b: scan.newest_mtime must use long_path when scanning subfolders."""
+    import time
+
+    root = tmp_path / "build"
+    sub = root / "nested"
+    sub.mkdir(parents=True)
+    fresh = sub / "fresh.bin"
+    fresh.write_text("new", encoding="utf-8")
+
+    old = time.time() - 10 * 86400
+    now = time.time() - 10
+    os.utime(fresh, (now, now))
+    os.utime(sub, (old, old))
+    os.utime(root, (old, old))
+
+    prefix = "\\\\?\\"
+    seen: list[str] = []
+    real_lstat = os.lstat
+    real_scandir = os.scandir
+
+    def fake_long(p: Path | str) -> str:
+        text = str(p)
+        return text if text.startswith(prefix) else prefix + text
+
+    def fake_lstat(p: Path | str, *args: object, **kwargs: object) -> os.stat_result:
+        text = str(p)
+        if not text.startswith(prefix):
+            raise FileNotFoundError(text)
+        return real_lstat(text.removeprefix(prefix), *args, **kwargs)  # type: ignore[arg-type]
+
+    def fake_scandir(p: Path | str = "."):
+        text = str(p)
+        seen.append(text)
+        if not text.startswith(prefix):
+            raise FileNotFoundError(text)
+        return real_scandir(text.removeprefix(prefix))
+
+    monkeypatch.setattr(scan, "long_path", fake_long)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+
+    found = scan.newest_mtime(root, depth=2)
+    assert found == pytest.approx(now, abs=2.0)
+    assert len(seen) >= 2
+    assert all(p.startswith(prefix) for p in seen)
+
+
+def test_disk_report_aged_keeps_mtime_and_age_days_for_busy_entry(
+    tmp_path: Path,
+) -> None:
+    """Refused aged entries that are busy still report informational mtime/age_days."""
+    import time
+
+    from botcore.commands.disk.settings import AgedFolder, MachineSettings
+
+    base = tmp_path / "aged-root"
+    busy_entry = base / "busy-cache"
+    busy_entry.mkdir(parents=True)
+    old = time.time() - 5 * 86400
+    os.utime(busy_entry, (old, old))
+
+    settings = MachineSettings(
+        repos=[],
+        caches=[],
+        t3_settings="",
+        aged=[AgedFolder(path=f"{base}/*", max_age_days=1)],
+    )
+    procs = Processes(cwds=[str(busy_entry)], ok=True)
+    row = caches.report_aged(settings, time.time(), 1e18, [], procs)[0]
+    by_path = {Path(e["path"]): e for e in row["entries"]}
+    assert by_path[busy_entry]["refused"] is not None
+    assert by_path[busy_entry]["eligible"] is False
+    assert by_path[busy_entry]["mtime"] is not None
+    assert by_path[busy_entry]["age_days"] is not None

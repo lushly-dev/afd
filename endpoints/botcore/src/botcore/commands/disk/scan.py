@@ -82,7 +82,7 @@ def is_file(path: Path) -> bool:
 
 def mount_point(path: Path) -> Path:
     """The mount point holding path, or path's nearest existing ancestor's."""
-    current = Path(os.path.abspath(path))
+    current = Path(os.path.realpath(path))
     while not exists(current) and current.parent != current:
         current = current.parent
     while not os.path.ismount(current) and current.parent != current:
@@ -639,13 +639,13 @@ def newest_mtime(path: Path, depth: int = 1) -> float | None:
         stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
     ):
         return info.st_mtime
-    level = [path]
+    level = [Path(long_path(path))]
     for _ in range(depth):
         below = []
         for folder in level:
             doing("reading", folder)
             try:
-                entries = list(each("reading", folder, os.scandir(folder)))
+                entries = list(each("reading", folder, os.scandir(long_path(folder))))
             except OSError:
                 continue
             for child in entries:
@@ -653,7 +653,7 @@ def newest_mtime(path: Path, depth: int = 1) -> float | None:
                 try:
                     times.append(child.stat(follow_symlinks=False).st_mtime)
                     if not is_link(child) and child.is_dir(follow_symlinks=False):
-                        below.append(Path(child.path))
+                        below.append(Path(long_path(child.path)))
                 except OSError:
                     pass
         level = below
