@@ -11,12 +11,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedTestPeople, TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SERVER_COMMANDS } from '@lushly-dev/loam-kernel/trust-records';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { restrictAcls } from './acl.js';
 import { runBootstrap, withBootstrapProvider } from './bootstrap.js';
 import { type DevProfile, runDev } from './dev.js';
 import { INERT_POLICY } from './headers.js';
-import { createKernelCall, requestOf, runAsPerson, sameOriginJson } from './kernel-call.js';
+import {
+	createKernelCall,
+	requestOf,
+	runAsPerson,
+	SKIP_SNAPSHOT_COMMANDS,
+	sameOriginJson,
+} from './kernel-call.js';
 import { KERNEL_DATABASE, KERNEL_JOURNAL } from './mcp.js';
 import { deploymentFile, fixtureDist, raw } from './test-support.js';
 import { hostedMcpOf } from './testing-only.js';
@@ -350,6 +357,103 @@ describe('6.2: a routed call runs on the server kernel as the person', () => {
 		});
 		expect(answer.status).toBe(200);
 		expect(JSON.parse(answer.body).result.error.code).toBe('OWNER_REQUIRED');
+	});
+
+	it('#5989: skips trust-record-snapshot for automation follow-up commands while keeping it for automation-list, app-version-files and trust mutations', async () => {
+		const { parts } = hostedMcpOf(profile.host).kernel;
+		expect(parts.callAs).toBeDefined();
+		const callAsSpy = vi.spyOn(parts, 'callAs');
+		try {
+			const claimRes = await kernelCall(owner, {
+				command: 'automation-claim',
+				input: { executor: 'exe_0000000000000001', automations: [] },
+				scope: { workspace: 'acme' },
+			});
+			expect(claimRes.status).toBe(200);
+			const claimBody = JSON.parse(claimRes.body) as {
+				result: { success: boolean };
+				generation: string;
+			};
+			expect(claimBody.result.success).toBe(true);
+			expect(claimBody.generation).toBe('');
+
+			const runListRes = await kernelCall(owner, {
+				command: 'automation-run-list',
+				input: {},
+				scope: { workspace: 'acme' },
+			});
+			expect(runListRes.status).toBe(200);
+			const runListBody = JSON.parse(runListRes.body) as {
+				result: { success: boolean };
+				generation: string;
+			};
+			expect(runListBody.result.success).toBe(true);
+			expect(runListBody.generation).toBe('');
+
+			expect(callAsSpy.mock.calls.map(([, command]) => command)).toEqual([
+				'automation-claim',
+				'automation-run-list',
+			]);
+
+			// automation-list stays on the snapshot path so hidden tabs observe cross-device revocations and autonomy tightening.
+			callAsSpy.mockClear();
+			const listRes = await kernelCall(owner, {
+				command: 'automation-list',
+				input: {},
+				scope: { workspace: 'acme' },
+			});
+			expect(listRes.status).toBe(200);
+			const listBody = JSON.parse(listRes.body) as {
+				result: { success: boolean };
+				generation: string;
+			};
+			expect(listBody.result.success).toBe(true);
+			expect(listBody.generation).toMatch(/^sha256:/);
+			expect(callAsSpy.mock.calls.map(([, command]) => command)).toEqual([
+				'automation-list',
+				'trust-record-snapshot',
+			]);
+
+			// app-version-files stays on the snapshot path so owners and publishers observe revocations before installing.
+			callAsSpy.mockClear();
+			const filesRes = await kernelCall(owner, {
+				command: 'app-version-files',
+				input: { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+				scope: { workspace: 'acme' },
+			});
+			expect(filesRes.status).toBe(200);
+			const filesBody = JSON.parse(filesRes.body) as {
+				result: { success: boolean; error?: { code: string } };
+				generation: string;
+			};
+			expect(filesBody.result.error?.code).toBe('APP_VERSION_NOT_FOUND');
+			expect(filesBody.generation).toMatch(/^sha256:/);
+			expect(callAsSpy.mock.calls.map(([, command]) => command)).toEqual([
+				'app-version-files',
+				'trust-record-snapshot',
+			]);
+
+			// Control: a trust-record mutation still rebuilds the snapshot and returns its digest.
+			callAsSpy.mockClear();
+			const mutateRes = await kernelCall(owner, {
+				command: 'autonomy-set',
+				input: { level: 'person', cap: 'ask' },
+				scope: { workspace: 'acme' },
+			});
+			expect(mutateRes.status).toBe(200);
+			const mutateBody = JSON.parse(mutateRes.body) as {
+				result: { success: boolean };
+				generation: string;
+			};
+			expect(mutateBody.result.success).toBe(true);
+			expect(mutateBody.generation).toMatch(/^sha256:/);
+			expect(callAsSpy.mock.calls.map(([, command]) => command)).toEqual([
+				'autonomy-set',
+				'trust-record-snapshot',
+			]);
+		} finally {
+			callAsSpy.mockRestore();
+		}
 	});
 });
 
@@ -705,5 +809,79 @@ describe('6.2 row 3 over stubs: what the session read answers', () => {
 			503,
 			'SERVER_UNAVAILABLE',
 		]);
+	});
+});
+
+describe('6.2 row 6: runAsPerson snapshot skipping (#5989)', () => {
+	const expectedSkipped = [
+		'app-event-append',
+		'automation-claim',
+		'automation-create',
+		'automation-delete',
+		'automation-run-list',
+		'automation-settle',
+	];
+
+	function stubbedRun() {
+		const called: string[] = [];
+		const fakeKernel = {
+			parts: {
+				admitPrincipal: () => ({ id: 'p1' }),
+				retirePrincipal: () => {},
+				callAs: async (_principal: unknown, command: string) => {
+					called.push(command);
+					if (command === 'trust-record-snapshot') {
+						return { success: true, data: { generation: 'sha256:abc' } };
+					}
+					return { success: true, data: { ok: true } };
+				},
+			},
+		};
+		return {
+			called,
+			run: runAsPerson(fakeKernel as never),
+			who: { person: 'usr_1', role: 'owner' as const, digest: '' },
+		};
+	}
+
+	it('skips trust-record-snapshot for the 6 automation follow-up commands and keeps trust-record-snapshot for automation-list', async () => {
+		const { called, run, who } = stubbedRun();
+		for (const command of expectedSkipped) {
+			called.length = 0;
+			const answered = await run(who, command, {}, { workspace: 'acme' });
+			expect(answered.generation, command).toBe('');
+			expect(called, command).toEqual([command]);
+		}
+
+		// automation-list must keep rebuilding the snapshot so hidden tabs detect cross-device changes.
+		called.length = 0;
+		const listed = await run(who, 'automation-list', {}, { workspace: 'acme' });
+		expect(listed.generation).toBe('sha256:abc');
+		expect(called).toEqual(['automation-list', 'trust-record-snapshot']);
+	});
+
+	it('keeps trust-record-snapshot for app-version-files, every other SERVER_COMMANDS entry, and unknown commands', async () => {
+		expect([...SKIP_SNAPSHOT_COMMANDS].sort()).toEqual(expectedSkipped);
+		const { called, run, who } = stubbedRun();
+
+		const expectedWithSnapshot = [
+			...SERVER_COMMANDS.filter(
+				(name) => name !== 'trust-record-snapshot' && !expectedSkipped.includes(name)
+			),
+			'future-new-command',
+		];
+		expect(expectedWithSnapshot).toContain('app-version-files');
+		for (const command of expectedWithSnapshot) {
+			called.length = 0;
+			const answered = await run(who, command, {}, { workspace: 'acme' });
+			expect(answered.generation, command).toBe('sha256:abc');
+			expect(called, command).toEqual([command, 'trust-record-snapshot']);
+		}
+
+		// trust-record-snapshot returns its own generation without invoking itself twice.
+		called.length = 0;
+		const snap = await run(who, 'trust-record-snapshot', {}, { workspace: 'acme' });
+		expect(snap.generation).toBe('sha256:abc');
+		expect(called).toEqual(['trust-record-snapshot']);
 	});
 });

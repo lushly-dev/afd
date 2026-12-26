@@ -9,8 +9,9 @@
  * REQUEST_INVALID`); (3) the session, from the provider with the cookie cache off, always the human (`401`, afd-auth's
  * `UNAUTHORIZED` or `AGENT_CANNOT_SIGN_IN`); (4) the command in `SERVER_COMMANDS` (`404 SERVER_COMMAND_NOT_SERVED`) and the
  * deployment's workspace (`400 REQUEST_INVALID`); (5) the call, through phase 3's principal chain, journaled with the
- * human actor; (6) `200 { result, generation }`, a refusal included, with that person's snapshot digest after it. No CORS
- * header is ever sent.
+ * human actor; (6) `200 { result, generation }`, a refusal included, with that person's snapshot digest after it (or
+ * empty `generation` for commands in `SKIP_SNAPSHOT_COMMANDS` that cannot change trust records). No CORS header is ever
+ * sent.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -173,9 +174,26 @@ export type PersonCall = (
 ) => Promise<ServerCallAnswerV1>;
 
 /**
+ * Commands served by `api/kernel/call` that cannot change any record in `trust-record-snapshot` and are not relied on
+ * to observe cross-device trust changes (#5989). Listed explicitly by name so any newly added command keeps the safe
+ * default of rebuilding the snapshot digest. `automation-list` stays off this list so hidden tabs' 30 s executor wakes
+ * still detect cross-device revocations and autonomy tightening, and `app-version-files` stays off it so owners and
+ * publishers still observe revocations before installing.
+ */
+export const SKIP_SNAPSHOT_COMMANDS: ReadonlySet<string> = new Set([
+	'app-event-append',
+	'automation-claim',
+	'automation-create',
+	'automation-delete',
+	'automation-run-list',
+	'automation-settle',
+]);
+
+/**
  * 6.2's rows 5 and 6 over the open server kernel: a fresh principal for the person, the call through the principal chain
- * on the palette's interface, journaled as the person, then that person's snapshot digest after it, and the principal
- * retired whatever happened. `api/kernel/call` and the `HostModule` seam's `callAs` share it.
+ * on the palette's interface, journaled as the person, then that person's snapshot digest after it (skipped with empty
+ * `generation` for commands in `SKIP_SNAPSHOT_COMMANDS`), and the principal retired whatever happened.
+ * `api/kernel/call` and the `HostModule` seam's `callAs` share it.
  */
 export function runAsPerson(kernel: ServerKernel): PersonCall {
 	const { parts } = kernel;
@@ -198,20 +216,23 @@ export function runAsPerson(kernel: ServerKernel): PersonCall {
 		try {
 			// 5. The call, through the principal chain, journaled as the person.
 			result = await callAs(principal, command, input, scope);
-			// 6. That person's snapshot digest after it. A digest that fails is none: the call's own answer stands, so a
-			// committed write is never reported as one to try again.
-			const snapshot =
-				command === 'trust-record-snapshot'
-					? result
-					: await callAs(
-							principal,
-							'trust-record-snapshot',
-							{},
-							{ workspace: scope.workspace }
-						).catch(() => undefined);
-			generation = snapshot?.success
-				? String((snapshot.data as { generation?: unknown }).generation ?? '')
-				: '';
+			// 6. That person's snapshot digest after it, unless the command cannot change trust records (an empty
+			// generation tells the shell there is nothing to follow up). A digest that fails is none: the call's own
+			// answer stands, so a committed write is never reported as one to try again.
+			if (!SKIP_SNAPSHOT_COMMANDS.has(command)) {
+				const snapshot =
+					command === 'trust-record-snapshot'
+						? result
+						: await callAs(
+								principal,
+								'trust-record-snapshot',
+								{},
+								{ workspace: scope.workspace }
+							).catch(() => undefined);
+				generation = snapshot?.success
+					? String((snapshot.data as { generation?: unknown }).generation ?? '')
+					: '';
+			}
 		} finally {
 			parts.retirePrincipal?.(principal);
 		}
