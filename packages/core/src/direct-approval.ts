@@ -86,8 +86,10 @@ export function takeDirectApproval(context: CommandContext): string | undefined 
 
 /** Public call contexts carry custom string metadata, but cannot carry approval authority. */
 export function publicDirectContext(context: CommandContext): CommandContext {
-	const clean = { ...context };
-	delete clean.approval;
-	delete (clean as Record<symbol, unknown>)[EXCHANGE];
+	const {
+		approval: _approval,
+		[EXCHANGE]: _exchange,
+		...clean
+	} = context as CommandContext & Record<symbol, unknown>;
 	return clean;
 }

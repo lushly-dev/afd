@@ -237,7 +237,15 @@ describe('DirectClient onApprovalNeeded', () => {
 	});
 
 	it('gives each attempt its own timeout signal and an unchanged starting context', async () => {
-		const hook = vi.fn<DirectApprovalHook>(async () => true);
+		const callerContext: CommandContext & { tenant: string } = {
+			timeout: 60_000,
+			tenant: 'A',
+		};
+		const hook = vi.fn<DirectApprovalHook>(async () => {
+			// Mutate the caller's context while waiting; the approved retry must keep the snapshot.
+			callerContext.tenant = 'B';
+			return true;
+		});
 		const clock = fixedClock('2026-10-26T12:00:00Z');
 		const { registry, calls } = gatedRegistry(clock);
 		const client = createDirectClient(registry, {
@@ -252,13 +260,14 @@ describe('DirectClient onApprovalNeeded', () => {
 			],
 		});
 
-		const result = await client.call('todo-delete', { id: 42 }, { timeout: 60_000 });
+		const result = await client.call('todo-delete', { id: 42 }, callerContext);
 
 		expect(result.success).toBe(true);
 		expect(calls.map((call) => call.context.actor)).toEqual([
 			{ kind: 'agent', label: 'Assistant', id: 'user-1' },
 			{ kind: 'agent', label: 'Assistant', id: 'user-1' },
 		]);
+		expect(calls.map((call) => (call.context as { tenant?: string }).tenant)).toEqual(['A', 'A']);
 		const [first, second] = calls.map((call) => call.context.signal);
 		expect(second).toBeInstanceOf(AbortSignal);
 		expect(second).not.toBe(first);

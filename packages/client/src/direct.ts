@@ -39,10 +39,7 @@ import {
 	type OutputBudgetAsk,
 } from '@lushly-dev/afd-core/commands';
 import { commandNotAllowed, directAllows } from '@lushly-dev/afd-core/internal/direct-allow';
-import {
-	createDirectApprovalExchange,
-	publicDirectContext,
-} from '@lushly-dev/afd-core/internal/direct-approval';
+import { createDirectApprovalExchange } from '@lushly-dev/afd-core/internal/direct-approval';
 import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import { askForApproval, declinedApproval, publicApprovalResult } from './direct-approval.js';
 import { runWithTimeout } from './direct-timeout.js';
@@ -245,7 +242,14 @@ export class DirectClient {
 		// (the approval retry too) passes them; the registry applies allow and outputBudget to each
 		// command a meta-tool or grouped tool runs. Without any of them, the registry is called
 		// exactly as before, with no options.
-		const { activeContext, outputBudget, ...callContext } = (context ?? {}) as DirectCallContext;
+		const directContext = context as DirectCallContext | undefined;
+		const activeContext = directContext?.activeContext;
+		const outputBudget = directContext?.outputBudget;
+		const timeout =
+			context && Object.getOwnPropertyDescriptor(context, 'timeout')?.enumerable
+				? directContext?.timeout
+				: undefined;
+		const callerSignal = context?.signal;
 		let budgetAsk: OutputBudgetAsk | undefined;
 		if (outputBudget !== undefined && outputBudget !== null) {
 			if (!isValidOutputBudgetAsk(outputBudget)) {
@@ -261,32 +265,41 @@ export class DirectClient {
 			budgetAsk = outputBudget;
 		}
 		const allow = this.registryAllow;
-		const executeOptions: DirectExecuteOptions | undefined =
-			activeContext === undefined && budgetAsk === undefined && !allow
-				? undefined
-				: {
-						...(activeContext !== undefined && { activeContext }),
-						...(budgetAsk !== undefined && { outputBudget: budgetAsk }),
-						...(allow && { allow }),
-					};
+		let executeOptions: DirectExecuteOptions | undefined;
+		if (activeContext !== undefined || budgetAsk !== undefined || allow) {
+			executeOptions = {};
+			if (activeContext !== undefined) executeOptions.activeContext = activeContext;
+			if (budgetAsk !== undefined) executeOptions.outputBudget = budgetAsk;
+			if (allow) executeOptions.allow = allow;
+		}
 
-		// Build command context. The call's actor, clock and random win over the client's.
-		// Clock and random are only set when configured, so a registry's own defaults
+		// Build command context once per attempt. The call's actor, clock and random win over the
+		// client's. Clock and random are only set when configured, so a registry's own defaults
 		// (createDirectRegistry) still apply.
 		const actor = context?.actor ?? this.options.actor;
-		const commandContext: CommandContext = {
-			...publicDirectContext(callContext),
-			traceId,
-			actor,
-		};
 		const clock = context?.clock ?? this.options.clock;
-		if (clock) commandContext.clock = clock;
 		const random = context?.random ?? this.options.random;
-		if (random) commandContext.random = random;
+		const source = this.options.source;
 
-		// Add source if configured
-		if (this.options.source) {
-			commandContext.source = this.options.source;
+		// Strip call-only options and forged approval without `delete` (which deopts V8 objects to
+		// dictionary mode), and snapshot caller context only when an approval retry could run.
+		let baseContext: CommandContext | undefined = context as CommandContext | undefined;
+		if (baseContext) {
+			if (
+				Object.hasOwn(baseContext, 'activeContext') ||
+				Object.hasOwn(baseContext, 'outputBudget') ||
+				Object.hasOwn(baseContext, 'approval')
+			) {
+				const {
+					activeContext: _activeContext,
+					outputBudget: _outputBudget,
+					approval: _approval,
+					...rest
+				} = baseContext as DirectCallContext;
+				baseContext = rest;
+			} else if (this.options.onApprovalNeeded) {
+				baseContext = { ...baseContext };
+			}
 		}
 
 		// Execute the command (with middleware if configured), enforcing context.timeout per
@@ -294,11 +307,15 @@ export class DirectClient {
 		// (such as auth refining the actor) starts from the same state on the approval retry.
 		const exchange = createDirectApprovalExchange();
 		const attempt = () => {
-			const attemptContext = exchange.bind({
-				...commandContext,
-				actor: { ...actor },
-			});
-			return runWithTimeout<T>(name, callContext.timeout, context?.signal, (signal) => {
+			// exchange.bind makes the single context copy for this attempt and overwrites any
+			// caller-supplied approval exchange symbol with this call's own exchange.
+			const attemptContext = exchange.bind(baseContext ?? {});
+			attemptContext.traceId = traceId;
+			attemptContext.actor = { ...actor };
+			if (clock) attemptContext.clock = clock;
+			if (random) attemptContext.random = random;
+			if (source) attemptContext.source = source;
+			return runWithTimeout<T>(name, timeout, callerSignal, (signal) => {
 				if (signal) attemptContext.signal = signal;
 				return this.execute<T>(name, args, attemptContext, executeOptions);
 			});

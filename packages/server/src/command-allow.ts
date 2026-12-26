@@ -28,6 +28,21 @@ function boundAllow(context: CommandContext | undefined): DirectAllow | undefine
 }
 
 /**
+ * Combine `allow` with any predicate `context` already carries (deny-all for a forged token).
+ * Returns `undefined` when neither is present.
+ */
+export function combineCommandAllow(
+	context: CommandContext | undefined,
+	allow: DirectAllow | undefined
+): DirectAllow | undefined {
+	const carried = boundAllow(context);
+	if (!allow && !carried) return undefined;
+	return allow && carried
+		? (name) => directAllows(carried, name) && directAllows(allow, name)
+		: ((allow ?? carried) as DirectAllow);
+}
+
+/**
  * Return `context` bound to `allow`, combined with any predicate it already carries: both must
  * permit a name. Without either, `context` is returned unchanged.
  */
@@ -35,13 +50,8 @@ export function bindCommandAllow(
 	context: CommandContext,
 	allow: DirectAllow | undefined
 ): CommandContext {
-	const carried = boundAllow(context);
-	if (!allow && !carried) return context;
-	const combined: DirectAllow =
-		allow && carried
-			? (name) => directAllows(carried, name) && directAllows(allow, name)
-			: ((allow ?? carried) as DirectAllow);
-	return withHostState(context, { commandAllow: combined });
+	const combined = combineCommandAllow(context, allow);
+	return combined ? withHostState(context, { commandAllow: combined }) : context;
 }
 
 /** Whether the predicate bound to `context`, if any, permits `name`. */

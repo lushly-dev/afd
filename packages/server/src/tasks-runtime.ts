@@ -29,12 +29,7 @@ import {
 	bindApprovalRelay,
 	withoutApprovalRelay,
 } from './approval-relay.js';
-import {
-	type ApproverCall,
-	type ApproverPredicate,
-	approverCall,
-	bindApprover,
-} from './approver.js';
+import { type ApproverCall, type ApproverPredicate, approverCall } from './approver.js';
 import { confirmationBinding } from './confirmation-gate.js';
 import {
 	type ConfirmationMode,
@@ -42,11 +37,11 @@ import {
 	type HumanRelayGate,
 } from './confirmations.js';
 import type { ContextField } from './context-fields.js';
-import { bindContextState, resolveContextState } from './context-scope.js';
-import { withHostState } from './host-state.js';
+import { resolveContextState } from './context-scope.js';
+import { type HostState, setHostStateInPlace, withHostState } from './host-state.js';
 import type { HumanRelay } from './human-relay.js';
 import { JsonRpcError } from './json-rpc.js';
-import { bindOutputBudgetAsk, OUTPUT_BUDGET_ASK } from './output-budget.js';
+import { OUTPUT_BUDGET_ASK } from './output-budget.js';
 import { type PrincipalCredentials, principalBinding } from './principal-binding.js';
 import {
 	attachRelayDispatchAdmission,
@@ -54,7 +49,7 @@ import {
 	attachRelayValidatedInput,
 } from './relay-evidence.js';
 import type { AnyZodCommandDefinition } from './schema.js';
-import { bindScopeView, type ScopeView, scopeViewOf } from './scope-view.js';
+import { type ScopeView, scopeViewOf } from './scope-view.js';
 import type { TaskDispatch, TaskDispatchMeta } from './task-dispatch.js';
 import type { InputCheck } from './task-input.js';
 import {
@@ -498,31 +493,33 @@ function cloneTaskContext(
 	if (copy.timeout === undefined) {
 		copy.timeout = 0;
 	}
-	let taskContext: CommandContext = {
-		...(copy as CommandContext),
-		signal,
-		reportProgress,
-	};
+	copy.signal = signal;
+	copy.reportProgress = reportProgress;
+	const taskContext = copy as CommandContext;
+	if (Object.hasOwn(context, OUTPUT_BUDGET_ASK)) {
+		(taskContext as Record<symbol, unknown>)[OUTPUT_BUDGET_ASK] = (
+			context as Record<symbol, unknown>
+		)[OUTPUT_BUDGET_ASK];
+	}
+	// The idempotency step never acts on a task run, and the retry middleware counts it as carrying
+	// no key (spec/idempotency.md, S11).
+	const patch: {
+		taskRun: true;
+		scopeView?: ScopeView;
+		contextState?: ReturnType<typeof resolveContextState>;
+		approver?: ApproverCall;
+	} = { taskRun: true };
 	const view = scopeViewOf(context);
 	if (view) {
 		// Routing decides the view first today; this keeps a future route from asking after the answer.
 		view.settle();
-		taskContext = bindScopeView(taskContext, view);
+		patch.scopeView = view;
 	}
 	const state = resolveContextState(context, undefined);
-	if (state !== undefined) taskContext = bindContextState(taskContext, state);
-	if (Object.hasOwn(context, OUTPUT_BUDGET_ASK)) {
-		taskContext = bindOutputBudgetAsk(
-			taskContext,
-			(context as Record<symbol, unknown>)[OUTPUT_BUDGET_ASK]
-		);
-	}
-	if (approver) {
-		taskContext = bindApprover(taskContext, approver);
-	}
-	// The idempotency step never acts on a task run, and the retry middleware counts it as carrying
-	// no key (spec/idempotency.md, S11).
-	return withHostState(taskContext, { taskRun: true });
+	if (state !== undefined) patch.contextState = state;
+	if (approver) patch.approver = approver;
+	setHostStateInPlace(taskContext, patch as Partial<HostState>);
+	return taskContext;
 }
 
 const taskIdParamsSchema = z.object({ taskId: z.string() });

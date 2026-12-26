@@ -59,7 +59,7 @@ import {
 } from './command-routing.js';
 import { applyContextFields, type ContextField } from './context-fields.js';
 import { type ContextState, resolveContextState } from './context-scope.js';
-import { hostState, withHostState } from './host-state.js';
+import { hostState, setHostStateInPlace } from './host-state.js';
 import type { IdempotencyCall, IdempotencyStep } from './idempotency-step.js';
 import { offTape } from './journal-off-tape.js';
 import {
@@ -217,10 +217,8 @@ export function createDirectExecutionEngine(deps: ExecutionDeps) {
 		const step = deps.idempotency;
 		// An atomic batch's guard comes off here, so nothing middleware or the handler runs carries it.
 		const { atomicGuard } = hostState(callerContext);
-		const context = withContextDefaults(
-			atomicGuard ? withHostState(callerContext, { atomicGuard: undefined }) : callerContext,
-			deps.contextDefaults
-		);
+		const context = withContextDefaults(callerContext, deps.contextDefaults);
+		if (atomicGuard) setHostStateInPlace(context, { atomicGuard: undefined });
 		// This dispatch's id (spec/dispatch.md, "The dispatch id"): made here (or by the surface's
 		// own check before this engine, such as an app call's grant), never taken from the caller,
 		// and fixed on this context for every middleware and the handler (I3).

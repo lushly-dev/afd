@@ -68,14 +68,15 @@ export function withContextDefaults(
 	defaults: ContextDefaults = {}
 ): CommandContext & { clock: Clock; random: RandomSource } {
 	const actor = context.actor ?? defaults.actor;
-	return {
+	const copy: CommandContext & { clock: Clock; random: RandomSource } = {
 		...context,
 		clock: context.clock ?? defaults.clock ?? systemClock,
 		random: context.random ?? defaults.random ?? systemRandom,
-		// A copy: middleware may refine `context.actor` in place, and a shared default
-		// object would carry one caller's identity into the next call.
-		...(actor ? { actor: copyActor(actor) } : {}),
 	};
+	// A copy: middleware may refine `context.actor` in place, and a shared default
+	// object would carry one caller's identity into the next call.
+	if (actor) copy.actor = copyActor(actor);
+	return copy;
 }
 
 /**
@@ -85,7 +86,9 @@ export function withContextDefaults(
  */
 function copyActor(actor: Actor): Actor {
 	const { kind, id, label, onBehalfOf, ...copy } = actor as Actor & Record<string, unknown>;
-	for (const [key, value] of Object.entries({ kind, id, label, onBehalfOf }))
-		if (value !== undefined) copy[key] = value;
+	if (kind !== undefined) copy.kind = kind;
+	if (id !== undefined) copy.id = id;
+	if (label !== undefined) copy.label = label;
+	if (onBehalfOf !== undefined) copy.onBehalfOf = onBehalfOf;
 	return copy as unknown as Actor;
 }
