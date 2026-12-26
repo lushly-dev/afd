@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -186,3 +188,119 @@ def test_only_refuses_by_name_what_it_cannot_replay(runner, tmp_path, capfd, fil
     assert captured.err.startswith("package_tests: not supported: ")
     assert named in captured.err
     assert "==" not in captured.out
+
+
+def _concurrent_tree(root: Path, *, beta_fails: bool = False) -> None:
+    """Two sibling packages where alpha waits for beta, forcing reverse completion order."""
+    gate = root / "gate"
+    gate.mkdir()
+    alpha = _package(root / "packages" / "botcore-alpha")
+    (alpha / "src").mkdir()
+    (alpha / "tests" / "test_alpha.py").write_text(
+        "import time\n"
+        "from pathlib import Path\n\n\n"
+        "def test_alpha():\n"
+        f"    marker = Path({str(gate / 'beta.done')!r})\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not marker.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+        "    assert marker.exists(), 'beta did not run concurrently with alpha'\n",
+        encoding="utf-8",
+    )
+    beta = _package(root / "packages" / "botcore-beta")
+    (beta / "src").mkdir()
+    beta_conftest = (
+        "import sys\n"
+        "from pathlib import Path\n\n\n"
+        "def pytest_sessionfinish(session, exitstatus):\n"
+        f"    Path({str(gate / 'beta.done')!r}).write_text('done', encoding='utf-8')\n"
+    )
+    if beta_fails:
+        beta_conftest += (
+            "\n\ndef pytest_configure(config):\n    sys.stderr.write('beta stderr note\\n')\n"
+        )
+        beta_body = "def test_beta():\n    assert False, 'beta boom'\n"
+    else:
+        beta_body = "def test_beta():\n    assert True\n"
+    (beta / "tests" / "conftest.py").write_text(beta_conftest, encoding="utf-8")
+    (beta / "tests" / "test_beta.py").write_text(beta_body, encoding="utf-8")
+    _package(root / "plugins" / "botcore-factory")
+    integration = root / "tests" / "integration"
+    integration.mkdir(parents=True)
+    (integration / "test_scenario.py").write_text(
+        "def test_mocked():\n    assert True\n", encoding="utf-8"
+    )
+
+
+def _sections(out: str) -> list[str]:
+    sections: list[str] = []
+    for line in out.splitlines(keepends=True):
+        if line.startswith("== "):
+            sections.append(line[3:])
+        else:
+            assert sections, f"unexpected output before first header: {line!r}"
+            sections[-1] += line
+    return sections
+
+
+def test_suites_run_concurrently_and_print_in_order(runner, tmp_path, capsys):
+    _concurrent_tree(tmp_path)
+    assert runner.main(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert _run_line(out) == [
+        "== packages/botcore-alpha",
+        "== packages/botcore-beta",
+        "== tests/integration (not live)",
+    ]
+    sections = _sections(out)
+    assert len(sections) == 3
+    for label, section in zip(
+        ("packages/botcore-alpha", "packages/botcore-beta", "tests/integration (not live)"),
+        sections,
+        strict=True,
+    ):
+        assert section.startswith(f"{label}\n")
+        assert "1 passed" in section
+
+
+def test_a_failing_concurrent_suite_shows_output_and_keeps_order(runner, tmp_path, capsys):
+    _concurrent_tree(tmp_path, beta_fails=True)
+    assert runner.main(tmp_path) == 1
+    captured = capsys.readouterr()
+    assert _run_line(captured.out) == [
+        "== packages/botcore-alpha",
+        "== packages/botcore-beta",
+        "== tests/integration (not live)",
+    ]
+    alpha, beta, integration = _sections(captured.out)
+    assert alpha.startswith("packages/botcore-alpha\n") and "1 passed" in alpha
+    assert beta.startswith("packages/botcore-beta\n") and "beta boom" in beta and "1 failed" in beta
+    assert integration.startswith("tests/integration (not live)\n") and "1 passed" in integration
+    assert "beta stderr note" in captured.err
+    assert "Failed: packages/botcore-beta" in captured.err
+    assert "packages/botcore-alpha" not in captured.err
+
+
+def test_header_prints_before_waiting_on_suite(runner, tmp_path, monkeypatch):
+    _tree(tmp_path)
+    header_seen = threading.Event()
+    real_stdout = sys.stdout
+
+    class _WatchStdout:
+        def write(self, text: str) -> int:
+            if "== packages/botcore-one" in text:
+                header_seen.set()
+            return real_stdout.write(text)
+
+        def flush(self) -> None:
+            real_stdout.flush()
+
+    monkeypatch.setattr(sys, "stdout", _WatchStdout())
+
+    def fake_run(command, cwd=None, **kwargs):
+        if cwd is not None and Path(cwd).name == "botcore-one":
+            assert header_seen.wait(timeout=2.0), "header was not printed before waiting"
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner.main(tmp_path) == 0

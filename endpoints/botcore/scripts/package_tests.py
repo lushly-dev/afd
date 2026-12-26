@@ -8,7 +8,8 @@ and an ``OWN_GATE`` entry whose plugin is gone stops the run.
 
 Each package's tests run in their own pytest process, from the package's directory: they all
 live in a ``tests`` package, so one process would import two ``tests.conftest`` modules and
-stop, and each package's own pytest and coverage settings apply. A package whose coverage
+stop, and each package's own pytest and coverage settings apply. In a full run, all suites run
+concurrently and their output is printed in order. A package whose coverage
 settings declare ``fail_under`` runs under coverage, so its floor holds. The packages import
 each other (botcore-agents uses botcore-llm, and its connector tests the botcore-connectors
 plugin), so every ``src`` directory is on the path.
@@ -37,6 +38,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -137,15 +139,53 @@ def replay_run(files: Sequence[str], root: Path = ROOT) -> Run:
     return replace(chosen, args=(*names, *rest, "-rA"))
 
 
+def _pythonpath(root: Path = ROOT) -> str:
+    return os.pathsep.join(str(package / "src") for package in packages(root))
+
+
+def _run_env(coverage_file: Path, pythonpath: str) -> dict[str, str]:
+    return {
+        **os.environ,
+        "PYTHONPATH": pythonpath,
+        "COVERAGE_FILE": str(coverage_file),
+    }
+
+
 def execute(run: Run, coverage_file: Path, root: Path = ROOT) -> int:
     """Runs one pytest process with every sibling's ``src`` on its path; its exit code."""
     print(f"== {run.label}", flush=True)
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join(str(package / "src") for package in packages(root)),
-        "COVERAGE_FILE": str(coverage_file),
-    }
+    env = _run_env(coverage_file, _pythonpath(root))
     return subprocess.run(run.command(), cwd=run.cwd, env=env, check=False).returncode
+
+
+def _run_captured(
+    run: Run, coverage_file: Path, pythonpath: str
+) -> subprocess.CompletedProcess[str]:
+    """Runs one pytest process capturing stdout and stderr for ordered output."""
+    env = _run_env(coverage_file, pythonpath)
+    return subprocess.run(
+        run.command(),
+        cwd=run.cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        errors="backslashreplace",
+        check=False,
+    )
+
+
+def _emit(completed: subprocess.CompletedProcess[str]) -> None:
+    """Prints one suite's captured output without interleaving."""
+    if completed.stdout:
+        sys.stdout.write(completed.stdout)
+        if not completed.stdout.endswith("\n"):
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+    if completed.stderr:
+        sys.stderr.write(completed.stderr)
+        if not completed.stderr.endswith("\n"):
+            sys.stderr.write("\n")
+        sys.stderr.flush()
 
 
 def main(root: Path = ROOT, only: Sequence[str] = ()) -> int:
@@ -162,11 +202,20 @@ def main(root: Path = ROOT, only: Sequence[str] = ()) -> int:
                 print(f"package_tests: not supported: {error}", file=sys.stderr)
                 return NOT_SUPPORTED
             return execute(run, Path(scratch) / ".coverage", root)
-        failed = [
-            run.label
-            for index, run in enumerate(runs(root))
-            if execute(run, Path(scratch) / f".coverage.{index}", root) != 0
-        ]
+        planned = runs(root)
+        pythonpath = _pythonpath(root)
+        failed: list[str] = []
+        with ThreadPoolExecutor(max_workers=max(1, len(planned))) as pool:
+            futures = [
+                pool.submit(_run_captured, run, Path(scratch) / f".coverage.{index}", pythonpath)
+                for index, run in enumerate(planned)
+            ]
+            for run, future in zip(planned, futures, strict=True):
+                print(f"== {run.label}", flush=True)
+                completed = future.result()
+                _emit(completed)
+                if completed.returncode != 0:
+                    failed.append(run.label)
     if failed:
         print(f"Failed: {', '.join(failed)}", file=sys.stderr)
     return 1 if failed else 0
