@@ -102,7 +102,8 @@ const rowOf = ({ document }: LinkRowV1): Row => ({
 
 export class NotesInspector extends FASTElement implements LoamEditorElementV1 {
 	context?: AppContextV1;
-	declare document?: DocumentRefV1;
+	/** Not observable: FAST would call `documentChanged`, the shell's hook, as it is set. */
+	document?: DocumentRefV1;
 	declare links: Row[];
 	declare backlinks: Row[];
 	declare failure: string;
@@ -156,7 +157,6 @@ export class NotesInspector extends FASTElement implements LoamEditorElementV1 {
 		void this.read();
 	}
 }
-observable(NotesInspector.prototype, 'document');
 observable(NotesInspector.prototype, 'links');
 observable(NotesInspector.prototype, 'backlinks');
 observable(NotesInspector.prototype, 'failure');

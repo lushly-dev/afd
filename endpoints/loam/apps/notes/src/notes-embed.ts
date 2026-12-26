@@ -60,10 +60,12 @@ const styles = css`
 
 export class NotesEmbed extends FASTElement implements LoamEditorElementV1 {
 	context?: AppContextV1;
-	declare document?: DocumentRefV1;
+	/** Not observable: FAST would call `documentChanged`, the shell's hook, as it is set. */
+	document?: DocumentRefV1;
 	declare text: string;
 	declare more: boolean;
 	declare embeds: string[];
+	#reading = 0;
 
 	constructor() {
 		super();
@@ -80,10 +82,13 @@ export class NotesEmbed extends FASTElement implements LoamEditorElementV1 {
 	async read(): Promise<void> {
 		const id = this.document?.id;
 		if (!id || !this.context) return;
+		const turn = ++this.#reading;
 		const result = await this.context.client.call<{ text: string; embeds?: string[] }>(
 			'notes-content-get',
 			{ document: id }
 		);
+		// A later change's read may have answered first.
+		if (turn !== this.#reading) return;
 		const text = result.success ? (result.data?.text ?? '') : '';
 		this.text = text.slice(0, EMBED_TEXT_MAX);
 		this.more = text.length > EMBED_TEXT_MAX;
@@ -95,7 +100,6 @@ export class NotesEmbed extends FASTElement implements LoamEditorElementV1 {
 		void this.read();
 	}
 }
-observable(NotesEmbed.prototype, 'document');
 observable(NotesEmbed.prototype, 'text');
 observable(NotesEmbed.prototype, 'more');
 observable(NotesEmbed.prototype, 'embeds');

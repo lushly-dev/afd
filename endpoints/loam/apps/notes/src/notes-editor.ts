@@ -41,6 +41,12 @@ interface NoteContent {
 	embeds: string[];
 }
 
+/** What a read of the note found, and its place among the reads, in the order they began. */
+interface NoteRead {
+	content: NoteContent;
+	turn: number;
+}
+
 /** A failed command as a rejection, with its code and suggestion, so the shell's toast can say them. */
 function refusal(
 	error: { code?: string; message?: string; suggestion?: string } | undefined
@@ -252,7 +258,8 @@ const styles = css`
 
 export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	context?: AppContextV1;
-	declare document?: DocumentRefV1;
+	/** What `document` holds, observed under this name: see there. */
+	declare reference?: DocumentRefV1;
 	declare conflict: boolean;
 	declare status: string;
 	declare area: TextArea;
@@ -277,6 +284,13 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	#theirs = '';
 	/** What the note held when last read or saved, not `#theirs` once a save has replaced that; null when unknown. */
 	#note: NoteContent | null = null;
+	/** Reads of the note begun, and the latest begun of those that have answered. */
+	#begun = 0;
+	#answered = 0;
+	/** The latest begun that failed: an older one's answer does not end what it says. */
+	#failed = 0;
+	/** The latest begun that found text other than the save in flight's: an older one says nothing of a conflict. */
+	#other = 0;
 	#selection = '';
 	/** What a save in flight is writing: its own event's re-read may land before the save returns. */
 	#saving: NoteContent | null = null;
@@ -309,6 +323,18 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		this.titles = {};
 	}
 
+	/**
+	 * Its note, which the template shows. FAST calls `<name>Changed` as an observable is set, and
+	 * `documentChanged` is the shell's hook: observed as `document`, the note was read before the text area existed.
+	 */
+	get document(): DocumentRefV1 | undefined {
+		return this.reference;
+	}
+
+	set document(value: DocumentRefV1 | undefined) {
+		this.reference = value;
+	}
+
 	override connectedCallback(): void {
 		super.connectedCallback();
 		this.#reading ??= this.#read();
@@ -335,35 +361,50 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		return this.area?.shadowRoot?.querySelector('textarea') ?? null;
 	}
 
-	async #content(): Promise<NoteContent | undefined> {
+	async #content(): Promise<NoteRead | undefined> {
 		const id = this.document?.id;
 		if (!id || !this.context) return undefined;
+		const turn = ++this.#begun;
 		const result = await this.context.client.call<{ text: string; embeds?: string[] }>(
 			'notes-content-get',
 			{ document: id }
 		);
 		if (!result.success || typeof result.data?.text !== 'string') {
+			// A later read has said what the note holds.
+			if (turn < this.#answered) return undefined;
+			this.#failed = Math.max(this.#failed, turn);
 			this.status = `This note could not be read: ${result.error?.message ?? 'no answer'}`;
 			this.#failure = { code: result.error?.code, message: this.status };
 			return undefined;
 		}
-		this.status = '';
-		return { text: result.data.text, embeds: result.data.embeds ?? [] };
+		if (turn > this.#failed) this.status = '';
+		return { content: { text: result.data.text, embeds: result.data.embeds ?? [] }, turn };
+	}
+
+	/** The note holds what this read found, unless one begun after it has already answered. */
+	#hold({ content, turn }: NoteRead): boolean {
+		if (turn < this.#answered) return false;
+		this.#answered = turn;
+		this.#note = content;
+		return true;
 	}
 
 	async #read(): Promise<void> {
-		const content = await this.#content();
-		if (content === undefined) return;
+		const read = await this.#content();
+		if (read === undefined) return;
+		const { content } = read;
 		const { text } = content;
 		const first = !this.#loaded;
 		const edited = this.dirty;
 		const embeds = content.embeds.join(' ');
 		const held = this.#note;
-		this.#note = content;
+		const newest = this.#hold(read);
 		if (this.#saving) {
-			this.#meet(content, this.#saving);
+			// An older one too: it may hold text this save has since replaced, which the person has not seen.
+			this.#meet(read, this.#saving);
 			return;
 		}
+		if (!newest) return;
 		// Embeds follow the store while this draft has not changed them.
 		if (first || this.embeds.join(' ') === this.#savedEmbeds) {
 			this.#savedEmbeds = embeds;
@@ -414,10 +455,11 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	}
 
 	/** A re-read while a save runs: it changes no draft, and other text is a conflict the save does not settle. */
-	#meet({ text, embeds }: NoteContent, saving: NoteContent): void {
+	#meet({ content: { text, embeds }, turn }: NoteRead, saving: NoteContent): void {
 		if (text === saving.text && embeds.join(' ') === saving.embeds.join(' ')) return;
 		this.#met = true;
-		if (text === saving.text) return;
+		if (text === saving.text || turn < this.#other) return;
+		this.#other = turn;
 		// The text the save began from: nothing else changed, or the other change was undone.
 		if (text === this.#saved) this.#settle();
 		else if (!this.conflict || text !== this.#theirs) this.#arrive(text);
@@ -533,6 +575,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		const before = this.#savedEmbeds.split(' ');
 		const sent: NoteContent = { text, embeds };
 		this.#saving = sent;
+		this.#other = this.#answered;
 		this.#met = false;
 		let known = true;
 		let note = sent;
@@ -548,7 +591,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			while (this.#met) {
 				this.#met = false;
 				const held = await this.#content();
-				if (held) this.#note = held;
+				if (held) this.#hold(held);
 				known = held !== undefined;
 				await this.#reread();
 				note = this.#note ?? note;
@@ -712,7 +755,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		this.conflict = false;
 	}
 }
-observable(NotesEditor.prototype, 'document');
+observable(NotesEditor.prototype, 'reference');
 observable(NotesEditor.prototype, 'conflict');
 observable(NotesEditor.prototype, 'status');
 observable(NotesEditor.prototype, 'embeds');
