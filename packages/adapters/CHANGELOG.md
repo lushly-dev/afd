@@ -1,5 +1,15 @@
 # @lushly-dev/afd-adapters
 
+## 3.4.0
+
+### Minor Changes
+
+- [#5975](https://github.com/lushly-dev/afd/pull/5975) [`68e2374`](https://github.com/lushly-dev/afd/commit/68e23748c0f5d9026ed443d66a876b8a91dc8f9d) Thanks [@Falkicon](https://github.com/Falkicon)! - Render a result's `sources` and `alternatives` in `WebAdapter.renderCommandResult` after the reasoning section (supporting both `CommandResultInput` and AFD core's `Source` / `Alternative` wire shapes), escaping all values and linking only `http` and `https` source URLs. Added `RenderOptions.links` (default `true`) so callers rendering untrusted results under a no-link policy can keep URLs as escaped text ([#5944](https://github.com/lushly-dev/afd/issues/5944)).
+
+### Patch Changes
+
+- [#5910](https://github.com/lushly-dev/afd/pull/5910) [`76e6922`](https://github.com/lushly-dev/afd/commit/76e692296e9c29e895b02e6aaf3e9fe90bb94677) Thanks [@Falkicon](https://github.com/Falkicon)! - Show a result's `reasoning` in `WebAdapter.renderCommandResult` when the result states no `confidence`. It was left out ([#5763](https://github.com/lushly-dev/afd/issues/5763)).
+
 ## 3.3.0
 
 ### Patch Changes

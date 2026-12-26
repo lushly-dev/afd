@@ -1,5 +1,13 @@
 # @lushly-dev/afd-auth
 
+## 3.4.0
+
+### Patch Changes
+
+- [#5887](https://github.com/lushly-dev/afd/pull/5887) [`47dc1c7`](https://github.com/lushly-dev/afd/commit/47dc1c7a8d9bdc78e87f08a9f0a5873ca6db1ada) Thanks [@Falkicon](https://github.com/Falkicon)! - Name the passkey in what `auth-sign-in` says after a passkey sign-in: its `reasoning`, warnings and errors said `via credentials` and now say `via passkey`, as Python's already did ([#5722](https://github.com/lushly-dev/afd/issues/5722)).
+- Updated dependencies [[`9dd1d70`](https://github.com/lushly-dev/afd/commit/9dd1d706786816e3f7e256ad4a6bc22c85041c69), [`b293aa6`](https://github.com/lushly-dev/afd/commit/b293aa6433acd7c3dda318f8255143eefa5373d8), [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68), [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59), [`5b9767f`](https://github.com/lushly-dev/afd/commit/5b9767f0f8305a3db3e97336e3bcc617ec511954), [`bde68cf`](https://github.com/lushly-dev/afd/commit/bde68cfea4ad3af85c048fa31f914a559d36d6ec), [`5dcf3c8`](https://github.com/lushly-dev/afd/commit/5dcf3c85a265e7b584cefcc47eead3ae8b220333), [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c)]:
+  - @lushly-dev/afd-core@3.4.0
+
 ## 3.3.0
 
 ### Patch Changes
