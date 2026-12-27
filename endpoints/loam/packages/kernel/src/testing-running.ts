@@ -952,3 +952,86 @@ export function createRunningConfirms(deps: RunningConfirmsDeps): RunningConfirm
 		},
 	};
 }
+
+/**
+ * Whether a successful `prompt-settle` entry closed or replaced a suggestion prompt for a later `palette-run` fill on
+ * the same page (#6163). Spending at `prompt-settle` matches live order (before the prompt closes and before the child
+ * runs), so overlapping retries, approval-health reads and second suggestion opens stay in step on replay.
+ */
+export async function spendSuggestionAtSettle(
+	entry: JournalEntry,
+	ordered: readonly JournalEntry[],
+	pageOf: (traceId: string | undefined) => string | undefined,
+	record: KernelPartsInternals['recordedSuggestion']
+): Promise<void> {
+	if (entry.command !== 'prompt-settle' || entry.result.success !== true) return;
+	const settleInput = entry.input as { close?: unknown; reason?: unknown } | undefined;
+	const prompt = settleInput?.close;
+	if (
+		typeof prompt !== 'string' ||
+		(settleInput?.reason !== 'user' && settleInput?.reason !== 'replaced')
+	)
+		return;
+	const page = pageOf(entry.traceId);
+	const fill = ordered.find((candidate) => {
+		if (
+			candidate.seq <= entry.seq ||
+			candidate.command !== 'palette-run' ||
+			pageOf(candidate.traceId) !== page ||
+			candidate.context?.parent !== undefined ||
+			candidate.context?.caller !== undefined ||
+			candidate.contextDigest.interface !== 'palette' ||
+			candidate.actor?.kind === 'agent'
+		)
+			return false;
+		const fillInput = candidate.input as
+			| { command?: unknown; prompt?: unknown; suggestion?: unknown }
+			| undefined;
+		if (
+			typeof fillInput?.command !== 'string' ||
+			fillInput.command.startsWith('pack:') ||
+			fillInput.prompt !== prompt ||
+			fillInput.suggestion !== undefined
+		)
+			return false;
+		return (
+			typeof candidate.traceId === 'string' &&
+			ordered.some(
+				(child) =>
+					child.context?.origin === candidate.traceId &&
+					child.seq > entry.seq &&
+					child.seq < candidate.seq &&
+					pageOf(child.traceId) === page &&
+					child.context?.parent === undefined &&
+					child.context?.caller === undefined &&
+					child.contextDigest.interface === 'palette' &&
+					child.actor?.kind !== 'agent' &&
+					(child.command === fillInput.command ||
+						(child.command === 'task-start' &&
+							((child.input as { command?: unknown } | undefined)?.command === fillInput.command ||
+								child.context?.oversized === true)))
+			)
+		);
+	});
+	if (!fill) return;
+	const command = (fill.input as { command: string }).command;
+	const now = fill.tape?.clock?.[0] ?? (Date.parse(fill.timestamp) || 0);
+	await record?.(prompt, now, fill.actor, command);
+}
+
+/** Clear every replay-only callback from `internals` once `replayKernel` finishes, so a kept kernel goes live. */
+export function clearReplayInternals(internals: KernelPartsInternals): void {
+	internals.replaying = false;
+	delete internals.answerNested;
+	delete internals.nestedUnrecorded;
+	delete internals.actorOf;
+	delete internals.recordedResult;
+	delete internals.drive;
+	delete internals.startPage;
+	delete internals.recordedRun;
+	delete internals.recordedReshow;
+	delete internals.recordedSuggestion;
+	delete internals.recordTaint;
+	delete internals.replayScope;
+	delete internals.events;
+}

@@ -89,6 +89,13 @@ export interface KernelPartsInternals {
 		command: string,
 		previewCommand: string
 	): void;
+	/** Set by the kernel for replay: a suggestion's palette-run fill answered from record (#6163). */
+	recordedSuggestion?(
+		prompt: string,
+		now: number,
+		actor: Actor | undefined,
+		command: string
+	): Promise<void>;
 	/** Set by the kernel for replay: rebuild taint and `copilot-outcome-labels` for a recorded confirmed run, or what a recorded call gave an app, (#3581). */
 	recordTaint?(
 		name: string,

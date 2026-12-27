@@ -1410,7 +1410,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		] as ContextField[],
 		settle: settle as unknown as ZodCommandDefinition,
 		commands: [
-			paletteRun,
+			paletteRun.command,
 			get,
 			withdrawOne,
 			listOwn,
@@ -1427,11 +1427,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			});
 		},
 		recordedReshow: previewReplay.recordReshow,
+		recordedSuggestion: paletteRun.recordedSuggestion,
 		reset() {
 			recordedRuns.clear();
 			previewReplay.clear();
 			replayOrigins.clear();
 			claimedBeforeChange.clear();
+			paletteRun.reset();
 		},
 		chain: serial,
 		async pending(person, match, now) {
