@@ -15,11 +15,45 @@ fn profile() -> Profile<'static> {
     }
 }
 
+/// Ports currently held by live [`Desktop`] setups in this test process.
+static RESERVED_PORTS: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Keeps a picked port out of other setups in this process until its [`Desktop`] drops.
+struct ReservedPort(u16);
+
+impl ReservedPort {
+    fn acquire() -> Self {
+        let mut reserved = RESERVED_PORTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let port = crate::desktop_state::PORTS
+            .rev()
+            .find(|port| {
+                !reserved.contains(port)
+                    && std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
+            })
+            .expect("a free port in desktop_state::PORTS");
+        reserved.insert(port);
+        Self(port)
+    }
+}
+
+impl Drop for ReservedPort {
+    fn drop(&mut self) {
+        let mut reserved = RESERVED_PORTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        reserved.remove(&self.0);
+    }
+}
+
 /// A desktop with the fixture's plugins (`board` and the engine-backed `mail` among them) and its model providers.
 struct Desktop {
     data: tempfile::TempDir,
     services: tempfile::TempDir,
     state: DesktopState,
+    _port: ReservedPort,
 }
 
 impl Desktop {
@@ -31,19 +65,27 @@ impl Desktop {
             crate::connection::ensure_dir_owner_only(&owned).unwrap();
         }
         let mut state = install(data.path(), &golden);
-        // One no engine or other test on this computer listens on.
+        // One no engine or other test on this computer listens on, kept until this desktop drops.
+        let port = ReservedPort::acquire();
         let engine = state.plugins.iter_mut().find_map(|p| p.engine.as_mut());
-        engine.unwrap().port = crate::desktop_state::PORTS
-            .rev()
-            .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-            .unwrap();
+        engine.unwrap().port = port.0;
         let desktop = Self {
             data,
             services,
             state,
+            _port: port,
         };
         desktop.engine_for_this_platform();
         desktop
+    }
+
+    fn engine_port(&self) -> u16 {
+        self.state
+            .plugins
+            .iter()
+            .find_map(|p| p.engine.as_ref())
+            .unwrap()
+            .port
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -593,13 +635,7 @@ fn an_engine_that_can_not_be_confirmed_stopped_is_said_and_holds_nothing_else_ba
     assert!(quiet.engines_may_be_running.is_empty());
 
     // Something still listens on the engine's port.
-    let port = desktop
-        .state
-        .plugins
-        .iter()
-        .find_map(|p| p.engine.as_ref())
-        .unwrap()
-        .port;
+    let port = desktop.engine_port();
     let listening = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     let said = desktop.start();
     assert_eq!(said.mode, StartupMode::Managed);
@@ -674,5 +710,38 @@ fn the_reason_repeats_only_a_plain_short_name_of_the_manifests_own() {
     assert_eq!(
         reason(manifest.replace("\"apps/mail\"", "\"../mail\"").as_bytes()),
         "its manifest breaks a rule this Loam checks"
+    );
+}
+
+#[test]
+fn two_desktop_setups_alive_at_once_do_not_share_an_engine_port() {
+    let first = Desktop::new();
+    let second = Desktop::new();
+    assert_ne!(
+        first.engine_port(),
+        second.engine_port(),
+        "two live setups must not share a port"
+    );
+
+    let barrier = std::sync::Barrier::new(4);
+    let concurrent: Vec<Desktop> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    Desktop::new()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let ports: std::collections::BTreeSet<u16> = std::iter::once(first.engine_port())
+        .chain(std::iter::once(second.engine_port()))
+        .chain(concurrent.iter().map(Desktop::engine_port))
+        .collect();
+    assert_eq!(
+        ports.len(),
+        2 + concurrent.len(),
+        "every live setup must hold a distinct port"
     );
 }
