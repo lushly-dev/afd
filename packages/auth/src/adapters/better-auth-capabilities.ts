@@ -30,9 +30,9 @@ import { deviceLabel, hasWebAuthn, sessionHandle, toDate } from './session-rows.
 
 /**
  * Sessions through Better Auth's `/list-sessions` and `/revoke-*` routes. Handles map to tokens
- * in memory only, refreshed by every list; `forget` drops them, which the adapter does on
- * sign-out and whenever the signed-in user changes, so one person's handles never name another's
- * sessions.
+ * in memory only, refreshed by every list; `forget` drops them on bulk revocation
+ * (`revokeSession('others' | 'all')`), on sign-out, and whenever the signed-in user changes, so
+ * revoked or another person's handles are never replayed.
  */
 export function betterAuthSessions(
 	client: BetterAuthClient,
@@ -75,10 +75,12 @@ export function betterAuthSessions(
 		async revokeSession(target) {
 			if (target === 'all') {
 				await call(() => routes(client.revokeSessions)());
+				forget();
 				return;
 			}
 			if (target === 'others') {
 				await call(() => routes(client.revokeOtherSessions)());
+				forget();
 				return;
 			}
 			// A handle from before this page loaded: list once to learn its token.

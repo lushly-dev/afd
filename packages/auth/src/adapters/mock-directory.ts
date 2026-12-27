@@ -158,7 +158,11 @@ export class MockDirectory {
 			return page.map((member) => this.toMember(member));
 		},
 		invite: async (organizationId, { email, role }) => {
-			this.requireManager(organizationId);
+			const caller = this.requireManager(organizationId);
+			// As Better Auth: only an owner invites an owner.
+			if (role === 'owner' && caller.role !== 'owner') {
+				throw this.fail('YOU_ARE_NOT_ALLOWED_TO_INVITE_USER_WITH_THIS_ROLE');
+			}
 			const invitation: OrganizationInvitation = {
 				id: this.id('invitation'),
 				organizationId,
@@ -185,8 +189,13 @@ export class MockDirectory {
 			invitation.status = 'canceled';
 		},
 		removeMember: async (organizationId, memberId) => {
-			this.requireManager(organizationId);
+			const caller = this.requireManager(organizationId);
 			const member = this.memberById(organizationId, memberId);
+			// Only an owner removes an owner (clearer detail than Better Auth 1.7.31's
+			// YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER).
+			if (member.role === 'owner' && caller.role !== 'owner') {
+				throw this.fail('YOU_ARE_NOT_ALLOWED_TO_DELETE_THIS_MEMBER');
+			}
 			this.checkNotLastOwner(
 				organizationId,
 				member,

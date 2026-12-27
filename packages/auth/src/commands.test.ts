@@ -313,6 +313,42 @@ describe('createAuthCommands', () => {
 			expect(result.error?.suggestion).toBeTruthy();
 		});
 
+		it('fails before signInTimeoutMs with PROVIDER_ERROR when the provider settles on no session during signIn()', async () => {
+			const adapter = createScriptedAdapter();
+			const signIn = findCommand(adapter, 'auth-sign-in', { signInTimeoutMs: 500 });
+			vi.mocked(adapter.signIn).mockImplementation(async () => {
+				adapter.emit(LOADING);
+				adapter.emit(UNAUTHENTICATED);
+				return { kind: 'signed-in' };
+			});
+
+			const result = await signIn.handler({ method: 'credentials', email: 'a@example.com' }, {});
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatchObject({ code: 'PROVIDER_ERROR', retryable: false });
+		});
+
+		it('succeeds when a stale unauthenticated emission during signIn() is followed by the post-sign-in session fetch', async () => {
+			const adapter = createScriptedAdapter();
+			const signIn = findCommand(adapter, 'auth-sign-in', { signInTimeoutMs: 500 });
+			vi.mocked(adapter.signIn).mockImplementation(async () => {
+				// Simulate an unrelated mount or focus refetch settling during a pending signIn().
+				adapter.emit(LOADING);
+				adapter.emit(UNAUTHENTICATED);
+				// Simulate Better Auth's 10 ms post-sign-in signal delay followed by a session fetch
+				// that completes past the provisional grace window.
+				setTimeout(() => adapter.emit(LOADING), 15);
+				setTimeout(() => adapter.emit(signedIn), 130);
+				return { kind: 'signed-in' };
+			});
+
+			const result = await signIn.handler({ method: 'credentials', email: 'a@example.com' }, {});
+
+			expect(result.success).toBe(true);
+			expect(result.data).toBe(signedIn);
+			expect(adapter.listenerCount()).toBe(0);
+		});
+
 		it('returns immediately when the adapter updated its state without emitting', async () => {
 			const adapter = createScriptedAdapter();
 			const signIn = findCommand(adapter, 'auth-sign-in', { signInTimeoutMs: 60_000 });

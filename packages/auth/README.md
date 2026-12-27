@@ -263,7 +263,8 @@ const adapter = new BetterAuthAdapter({ client, initial }); // initial: optional
   the store's `refetch`. Better Auth's `refetch` resolves even when the
   provider did not answer, keeping the stale session, so `refresh()` rejects
   then: `NETWORK_ERROR` for a transport failure, `REFRESH_FAILED` otherwise. A
-  401 is an answer: the session is gone.
+  401 is an answer: the session is gone. `dispose()` unsubscribes from the
+  store and settles any in-flight `refresh()` without updating state.
 - It has all three capabilities. `passkeys` and passkey sign-in need
   `passkeyClient()` and the server's `passkey()` plugin, `organization` needs
   `organizationClient()` and `organization()`; without them the provider
@@ -273,7 +274,7 @@ const adapter = new BetterAuthAdapter({ client, initial }); // initial: optional
   `autoFill: true` checks `PublicKeyCredential.isConditionalMediationAvailable()`
   too. Better Auth's client reports a network failure while verifying an
   assertion as a cancelled ceremony, so `PASSKEY_CANCELLED` can also mean that.
-- Session handles are forgotten on sign-out and whenever the user changes.
+- Session handles are forgotten on sign-out, on bulk revocation (`others` or `all`), and whenever the user changes.
 - `removeMember` takes a membership id; one containing `@` is a `TypeError`.
 - Better Auth lists and accepts invitations only for a verified email.
 

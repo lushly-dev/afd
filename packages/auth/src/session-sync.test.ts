@@ -486,6 +486,24 @@ describe('SessionSync', () => {
 			expect(sync.acquireRefreshLock()).toBe(false);
 			sync.dispose();
 		});
+
+		it('recovers from a corrupted non-JSON refresh lock value in localStorage', async () => {
+			vi.stubGlobal('navigator', {});
+			mockStorage.set('afd-auth-refresh-lock', '{corrupted');
+			const first = new SessionSync({ lockCheckDelayMs: 0 });
+			const second = new SessionSync({ lockCheckDelayMs: 0 });
+
+			expect(first.acquireRefreshLock()).toBe(true);
+			expect(second.acquireRefreshLock()).toBe(false);
+			first.releaseRefreshLock();
+
+			mockStorage.set('afd-auth-refresh-lock', '{corrupted');
+			await expect(first.acquireRefreshLockAsync()).resolves.toBe(true);
+			await expect(second.acquireRefreshLockAsync()).resolves.toBe(false);
+
+			first.dispose();
+			second.dispose();
+		});
 	});
 
 	describe('acquireRefreshLockAsync (localStorage fallback)', () => {

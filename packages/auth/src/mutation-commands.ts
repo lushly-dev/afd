@@ -28,6 +28,15 @@ export interface AuthCommandsOptions {
 }
 
 const DEFAULT_SIGN_IN_TIMEOUT_MS = 10_000;
+/**
+ * How long `watchAuthState` waits before failing on an `unauthenticated`
+ * transition emitted while `adapter.signIn()` was still pending. Providers
+ * such as Better Auth schedule their post-sign-in session refetch after a
+ * short delay (10 ms), so an `unauthenticated` emission during `signIn()` can
+ * belong to an unrelated earlier mount or focus fetch. If `loading` or
+ * `authenticated` arrives within this grace window, the normal wait continues.
+ */
+const PROVISIONAL_UNAUTHENTICATED_GRACE_MS = 100;
 const SESSION_GET_SUGGESTION = 'Call auth-session-get to check whether the session is active';
 
 const signInInput = z.discriminatedUnion('method', [
@@ -281,8 +290,10 @@ function settledSignIn(
 interface AuthStateWatcher {
 	/**
 	 * Resolve with the session once sign-in has produced one: immediately when
-	 * the adapter already reports a new authenticated session, otherwise with
-	 * the next non-loading state it reports, or `null` after `timeoutMs`.
+	 * the adapter already reports a new authenticated session; after a short
+	 * grace period if the adapter settled on `unauthenticated` during sign-in
+	 * and no post-sign-in fetch starts; otherwise with the next non-loading
+	 * state it reports, or `null` after `timeoutMs`.
 	 */
 	settle(before: AuthSessionState, timeoutMs: number): Promise<AuthSessionState | null>;
 	stop(): void;
@@ -290,10 +301,19 @@ interface AuthStateWatcher {
 
 function watchAuthState(adapter: AuthAdapter): AuthStateWatcher {
 	let changed = false;
+	let lastSettled: AuthSessionState | null = null;
 	let onSettled: ((state: AuthSessionState) => void) | null = null;
+	let onLoading: (() => void) | null = null;
+	let stopTimers: (() => void) | null = null;
 	const subscription = adapter.onAuthStateChange((state) => {
 		changed = true;
-		if (state.status !== 'loading' && onSettled) {
+		if (state.status === 'loading') {
+			lastSettled = null;
+			onLoading?.();
+			return;
+		}
+		lastSettled = state;
+		if (onSettled) {
 			const resolve = onSettled;
 			onSettled = null;
 			resolve(state);
@@ -309,19 +329,49 @@ function watchAuthState(adapter: AuthAdapter): AuthStateWatcher {
 			) {
 				return Promise.resolve(current);
 			}
+			const provisional =
+				lastSettled?.status === 'unauthenticated' && current.status === 'unauthenticated'
+					? lastSettled
+					: null;
 			return new Promise((resolve) => {
-				const timer = setTimeout(() => {
+				let graceTimer: ReturnType<typeof setTimeout> | undefined;
+				let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+				const clearTimers = () => {
+					clearTimeout(graceTimer);
+					clearTimeout(timeoutTimer);
+					graceTimer = undefined;
+					timeoutTimer = undefined;
+					onLoading = null;
 					onSettled = null;
+					stopTimers = null;
+				};
+				stopTimers = clearTimers;
+				if (provisional !== null) {
+					graceTimer = setTimeout(
+						() => {
+							clearTimers();
+							resolve(provisional);
+						},
+						Math.min(PROVISIONAL_UNAUTHENTICATED_GRACE_MS, timeoutMs)
+					);
+					onLoading = () => {
+						clearTimeout(graceTimer);
+						graceTimer = undefined;
+						onLoading = null;
+					};
+				}
+				timeoutTimer = setTimeout(() => {
+					clearTimers();
 					resolve(null);
 				}, timeoutMs);
 				onSettled = (state) => {
-					clearTimeout(timer);
+					clearTimers();
 					resolve(state);
 				};
 			});
 		},
 		stop() {
-			onSettled = null;
+			stopTimers?.();
 			subscription.unsubscribe();
 		},
 	};
