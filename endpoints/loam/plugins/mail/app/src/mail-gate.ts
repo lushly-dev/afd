@@ -27,6 +27,7 @@ const READS: ReadonlySet<string> = new Set([
 	'mail-draft-list',
 	'mail-draft-show',
 	'mail-message-open',
+	'mail-message-render',
 	'mail-record-list',
 	'mail-replyset-list',
 	'mail-replyset-part-preview',

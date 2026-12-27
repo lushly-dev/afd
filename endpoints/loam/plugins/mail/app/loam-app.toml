@@ -63,7 +63,8 @@ commands = [
 	"mail-replyset-preview",
 	"mail-sender-screen-batch-show",
 	"mail-replyset-list",
-	# the preview of a part of a reply set's send (E2): the app's alone
+	# a message as its sender laid it out (E5), and the preview of a part of a reply set's send (E2): the app's alone
+	"mail-message-render",
 	"mail-replyset-part-preview",
 	# changing the mailbox, under the policy (F7c) and removing proposals/claims (F7e)
 	"mail-selection-create",

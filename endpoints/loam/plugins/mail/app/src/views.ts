@@ -12,7 +12,7 @@ import { css, html, repeat, when } from '@lushly-dev/fast-element';
 import type { Outcome, Waiting } from './changes.js';
 import type { MailReply } from './elements.js';
 import type { MailboxItem, ThreadRow } from './lists.js';
-import type { MessageView, RecordShown } from './reading.js';
+import { isFramed, type MessageView, type RecordShown } from './reading.js';
 import type { HitRow } from './search.js';
 import type { ShownLink } from './text.js';
 import {
@@ -529,15 +529,36 @@ const openedTemplate = html<MessageView, MailReply>`
 		(m) => !!m.opened?.replyTo,
 		html<MessageView>`<p class="meta">Replies go to: ${(m) => m.opened?.replyTo ?? ''}</p>`
 	)}
-	<p class="message-body" dir="auto">${(m) => m.opened?.text ?? ''}</p>
+	${when(
+		isFramed,
+		html<MessageView, MailReply>`
+			<loam-content-frame
+				class="message-frame"
+				heading="${(m) => `Message from ${m.from}`}"
+				:html="${(m) => m.opened?.html ?? ''}"
+				@loam-content-unavailable="${(m, c) => c.parent.unframed(m.message)}"
+			></loam-content-frame>
+			${repeat((m) => m.opened?.htmlNotes ?? [], html<string>`<p class="meta">${(n) => n}</p>`)}
+		`
+	)}
+	${when((m) => !isFramed(m), html<MessageView>`<p class="message-body" dir="auto">${(m) => m.opened?.text ?? ''}</p>`)}
 	${repeat((m) => m.opened?.notes ?? [], html<string>`<p class="meta">${(n) => n}</p>`)}
 	${when(
-		(m) => !!m.opened?.more,
+		(m) => !!m.opened?.more && !isFramed(m),
 		html<MessageView, MailReply>`<violet-button
 			class="read-more"
 			appearance="secondary"
 			@click="${(m, c) => c.parent.readMessage(m.message, true)}"
 			>Read on</violet-button
+		>`
+	)}
+	${when(
+		(m) => !!m.opened?.html,
+		html<MessageView, MailReply>`<violet-button
+			class="as-text"
+			appearance="quiet"
+			@click="${(m, c) => c.parent.showAsText(m.message, isFramed(m))}"
+			>${(m) => (isFramed(m) ? 'Show as text' : 'Show with its formatting')}</violet-button
 		>`
 	)}
 	${when(
@@ -904,6 +925,15 @@ export const mainStyles = css`
 	.snippet,
 	.target {
 		overflow-wrap: anywhere;
+	}
+	/* A message's own page, light in every theme, so its edge is drawn. */
+	.message-frame {
+		overflow: clip;
+		border: var(--violet-space-inline-hairline) solid var(--violet-color-border-subtle);
+		border-radius: var(--violet-radius-control);
+	}
+	.as-text {
+		justify-self: start;
 	}
 	.message-body {
 		white-space: pre-wrap;

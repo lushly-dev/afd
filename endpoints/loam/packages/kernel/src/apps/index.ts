@@ -211,6 +211,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			manifest,
 			config,
 			packageUrl,
+			...(deployment.sandbox_origin ? { sandboxOrigin: deployment.sandbox_origin } : {}),
 			host,
 			ports,
 			granted,

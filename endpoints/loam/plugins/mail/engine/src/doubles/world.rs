@@ -198,8 +198,36 @@ fn rfc5322(
     .into_bytes()
 }
 
+/// The HTML of message 10 in [`SEED_LOAM_DESKTOP`]: a page as shops send
+/// them, with colours and a picture of its own, and what must do nothing.
+const LAID_OUT: &str = "<html><head><style>.offer { color: #ffffff; background: #7a2048; padding: 16px }\
+.preheader { display: none }</style><script>document.title = 'ran'</script></head>\
+<body bgcolor=\"#f4ece4\"><div class=\"preheader\">Words for the list alone</div>\
+<table width=\"100%\" cellpadding=\"12\"><tr><td class=\"offer\"><h2>Spring seeds are in</h2></td></tr>\
+<tr><td><p>Seed inbox message 10, <b>laid out</b> by its sender.</p>\
+<img src=\"cid:leaf@example.org\" width=\"64\" height=\"64\" alt=\"A leaf\">\
+<img src=\"https://tracker.example.org/open.gif\" alt=\"\">\
+<p><a href=\"https://shop.example.org/seeds\">See the seeds</a></p></td></tr></table></body></html>";
+
+/// An 8 by 8 picture, green.
+const LEAF: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mPQqzXCihiGlgQAlgM3QYr963wAAAAASUVORK5CYII=";
+
+/// Message 10 of [`SEED_LOAM_DESKTOP`]: [`LAID_OUT`] with its picture.
+fn laid_out_message() -> Vec<u8> {
+    format!(
+        "From: Contact 10 <contact10@example.org>\r\nTo: {SEED_USER}\r\n\
+         Message-ID: <inbox-10@example.org>\r\nSubject: Note 10\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/related; boundary=\"page\"\r\n\r\n\
+         --page\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{LAID_OUT}\r\n\
+         --page\r\nContent-Type: image/png\r\nContent-ID: <leaf@example.org>\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{LEAF}\r\n--page--\r\n"
+    )
+    .into_bytes()
+}
+
 /// Populates the scripted IMAP world for [`SEED_MAIL_F_BASE`], or with `stranger` for
-/// [`SEED_LOAM_DESKTOP`], whose message 9 is [`STRANGER_INSTRUCTION`].
+/// [`SEED_LOAM_DESKTOP`], whose message 9 is [`STRANGER_INSTRUCTION`] and whose message 10 is
+/// [`LAID_OUT`].
 ///
 /// Layout matches the scenario headers in `docs/scenarios/`:
 /// - Account 1: `me@example.com`
@@ -251,6 +279,7 @@ fn seed_imap_mail_f_base(imap: &ImapServer, stranger: bool) {
                 "",
                 STRANGER_INSTRUCTION,
             ),
+            10 if stranger => laid_out_message(),
             41 => rfc5322(
                 "Newsletter <news@lists.example.com>",
                 SEED_USER,
