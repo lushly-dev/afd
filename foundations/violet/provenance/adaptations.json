@@ -1605,9 +1605,9 @@
       "path": "foundations/violet/packages/core/src/db/memory-transaction.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "3ec27b1f1afce7d4ee2239329ec9a14e0fc4f8d2126768cc16e8ce0e659422c5",
+      "current_import_sha256": "9b36abc6fdf5baabf4ba08cbcaae2fce82fff41f4b1567bd9fff6cc0d553a782",
       "classification": "afd-authored",
-      "reason": "Unit tests for MemoryDatabase.transaction() snapshot/rollback, concurrency isolation and nesting (#1973)",
+      "reason": "Unit tests for MemoryDatabase.transaction() snapshot/rollback, concurrency isolation and nesting (#1973); #6054: nested, concurrent and left-over transaction work across several databases, one AsyncLocalStorage for all of them and one frame per database in its chain",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1618,9 +1618,9 @@
       "path": "foundations/violet/packages/core/src/db/memory.ts",
       "upstream_path": "packages/core/src/db/memory.ts",
       "upstream_sha256": "f354af4a7f836a06a97f2a27a4f89c68244e5a9aa3a642d3589cd015e9c37588",
-      "current_import_sha256": "1e4053c139dcf076d32c7c26ddbc18b67700ed1b95efc93250d3fc2a32f5c53a",
+      "current_import_sha256": "bd5a15d0bf6bacf9eae437e46311d90a490a5c0843579f93ce53cba9b3d5978a",
       "classification": "adapted",
-      "reason": "The Database type is imported from the native storage module instead of the command registry; A webhook update takes updatedAt from the caller when given (lushly-dev/afd#1324); appendOperation allocates sequences atomically (#1958); transaction() snapshots and restores all mutable collections on error (#1973); appendOperation allocates sequences atomically with O(1) per-node index (#1958); transaction() snapshots, isolates and restores all mutable collections on error (#1973); #3633 (Hosted Violet phase E2): whole-tree paginated violet-change-impact (limit/offset/page, scopeImpactReport, impactsEqual), protected nodes, changes:approve scope separated from write scopes, durable proposals store (Memory/SQLite/Postgres + migration 0008), six violet-proposal-* commands, direct write guards on protected nodes, and hosted command-route/PATCH policy",
+      "reason": "The Database type is imported from the native storage module instead of the command registry; A webhook update takes updatedAt from the caller when given (lushly-dev/afd#1324); appendOperation allocates sequences atomically (#1958); transaction() snapshots and restores all mutable collections on error (#1973); appendOperation allocates sequences atomically with O(1) per-node index (#1958); transaction() snapshots, isolates and restores all mutable collections on error (#1973); #3633 (Hosted Violet phase E2): whole-tree paginated violet-change-impact (limit/offset/page, scopeImpactReport, impactsEqual), protected nodes, changes:approve scope separated from write scopes, durable proposals store (Memory/SQLite/Postgres + migration 0008), six violet-proposal-* commands, direct write guards on protected nodes, and hosted command-route/PATCH policy; #6054: every MemoryDatabase keeps its transaction frames in one shared AsyncLocalStorage, created on first use, since a store per database slowed every later promise on Node 22",
       "candidate": {
         "path": "packages/core/src/db/memory.ts",
         "sha256": "f8cd92e1e659bced4a690009a71ff3c953633fb4b4dc64e150bec8cfc5645c62",
