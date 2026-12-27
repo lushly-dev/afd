@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { normalizeBatchOperation } from './adapter-support.js';
 import { createMemoryAdapter, MemoryAdapter } from './memory-adapter.js';
 import type { BatchOperation, DataAdapter } from './types.js';
 
@@ -262,6 +263,56 @@ describe('MemoryAdapter', () => {
 				{ status: 404, data: null },
 			]);
 			expect(result.summary).toEqual({ total: 2, success: 2, failed: 0 });
+		});
+
+		it('ignores blank or whitespace limit and offset in batch GET paths like other non-integers', async () => {
+			await adapter.create('items', { id: 'a', v: 1 });
+			await adapter.create('items', { id: 'b', v: 2 });
+
+			const result = await adapter.batch([
+				{ method: 'GET', path: '/items?limit=abc' },
+				{ method: 'GET', path: '/items?limit=' },
+				{ method: 'GET', path: '/items?limit=%20' },
+				{ method: 'GET', path: '/items?limit=0' },
+				{ method: 'GET', path: '/items?offset=1&offset=abc' },
+				{ method: 'GET', path: '/items?offset=1&offset=' },
+				{ method: 'GET', path: '/items?offset=1&offset=%20' },
+			]);
+
+			const all = {
+				data: [
+					{ id: 'a', v: 1 },
+					{ id: 'b', v: 2 },
+				],
+				total: 2,
+			};
+			expect(result.summary).toEqual({ total: 7, success: 7, failed: 0 });
+			expect(result.results).toEqual([
+				{ status: 200, data: all },
+				{ status: 200, data: all },
+				{ status: 200, data: all },
+				{ status: 200, data: { data: [], total: 2 } },
+				{ status: 200, data: { data: [{ id: 'b', v: 2 }], total: 2 } },
+				{ status: 200, data: { data: [{ id: 'b', v: 2 }], total: 2 } },
+				{ status: 200, data: { data: [{ id: 'b', v: 2 }], total: 2 } },
+			]);
+			expect(normalizeBatchOperation({ method: 'GET', path: '/items?limit=' })).toEqual({
+				op: 'list',
+				table: 'items',
+			});
+			expect(normalizeBatchOperation({ method: 'GET', path: '/items?offset=' })).toEqual({
+				op: 'list',
+				table: 'items',
+			});
+			expect(normalizeBatchOperation({ method: 'GET', path: '/items?offset=%20' })).toEqual({
+				op: 'list',
+				table: 'items',
+			});
+			expect(normalizeBatchOperation({ method: 'GET', path: '/items?offset=0' })).toEqual({
+				op: 'list',
+				table: 'items',
+				params: { offset: 0 },
+			});
 		});
 
 		it('updates existing records with PATCH and upserts with PUT', async () => {

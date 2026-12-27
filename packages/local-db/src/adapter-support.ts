@@ -176,6 +176,7 @@ function parseBatchSearch(search: string): QueryParams | undefined {
 	const params: QueryParams = {};
 	for (const [key, value] of new URLSearchParams(search)) {
 		if (key === 'limit' || key === 'offset') {
+			if (value.trim() === '') continue;
 			const num = Number(value);
 			if (Number.isSafeInteger(num) && num >= 0) {
 				params[key] = num;

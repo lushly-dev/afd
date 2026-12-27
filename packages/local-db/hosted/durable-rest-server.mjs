@@ -166,8 +166,9 @@ function listRecords(tenant, table, searchParams) {
 }
 
 function numberParam(searchParams, key, fallback) {
-	if (!searchParams.has(key)) return fallback;
-	const value = Number(searchParams.get(key));
+	const raw = searchParams.get(key);
+	if (raw === null) return fallback;
+	const value = raw.trim() === '' ? Number.NaN : Number(raw);
 	if (!Number.isInteger(value) || value < 0) {
 		throw new ServiceError(400, 'INVALID_QUERY', `${key} must be a nonnegative integer`);
 	}
