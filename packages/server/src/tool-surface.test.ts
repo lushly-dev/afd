@@ -99,6 +99,19 @@ const commands = [
 		input: z.object({}),
 		handler: async () => success({}),
 	}),
+	defineCommand({
+		name: 'todo-find',
+		description: 'Find a todo or return null',
+		mutation: false,
+		expose: { mcp: true },
+		input: z.object({ mode: z.enum(['null', 'found', 'invalid']) }),
+		output: z.object({ id: z.string() }).nullable(),
+		handler: async ({ mode }) => {
+			if (mode === 'null') return success(null);
+			if (mode === 'invalid') return success({ id: 123 } as unknown as { id: string });
+			return success({ id: 't1' });
+		},
+	}),
 ];
 
 async function connect(options: Partial<McpHandlerOptions> = {}) {
@@ -227,5 +240,38 @@ describe('MCP tool fields', () => {
 		const tool = (await client.listTools()).tools.find((item) => item.name === 'todo-get');
 		expect(tool?.outputSchema).toBeUndefined();
 		expect(tool?._meta).toMatchObject({ outputSchema: { type: 'object' } });
+	});
+
+	it('accepts null and valid objects for a nullable object outputSchema and rejects wrong objects (#6029)', async () => {
+		const client = await connect();
+		const tools = Object.fromEntries(
+			(await client.listTools()).tools.map((tool) => [tool.name, tool])
+		);
+		const tool = tools['todo-find'];
+		const schema = tool?.outputSchema as {
+			type?: unknown;
+			properties: { data: Record<string, unknown> };
+		};
+		expect(schema?.type).toBe('object');
+		expect(schema?.properties.data.type).toBeUndefined();
+		expect(schema?.properties.data.anyOf).toBeDefined();
+		expect(
+			(tool?._meta?.outputSchema as Record<string, unknown> | undefined)?.type
+		).toBeUndefined();
+
+		const nullResult = await client.callTool({ name: 'todo-find', arguments: { mode: 'null' } });
+		expect(nullResult.isError).toBeFalsy();
+		expect(nullResult.structuredContent).toMatchObject({ success: true, data: null });
+
+		const foundResult = await client.callTool({ name: 'todo-find', arguments: { mode: 'found' } });
+		expect(foundResult.isError).toBeFalsy();
+		expect(foundResult.structuredContent).toMatchObject({
+			success: true,
+			data: { id: 't1' },
+		});
+
+		await expect(
+			client.callTool({ name: 'todo-find', arguments: { mode: 'invalid' } })
+		).rejects.toThrow(/Structured content does not match the tool's output schema/);
 	});
 });

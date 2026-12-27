@@ -4,6 +4,7 @@
 
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Ajv } from '@modelcontextprotocol/client/validators/ajv';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineCommand, getRequiredFields, zodToJsonSchema } from './schema.js';
@@ -77,6 +78,55 @@ describe('input schemas in input mode', () => {
 		expect(create).not.toThrow();
 		expect(create().jsonSchema.properties?.amount).toEqual({ type: 'string' });
 		expect(() => zodToJsonSchema(z.string().transform(Number), { io: 'output' })).toThrow();
+	});
+
+	it('does not add type: object to nullable object output schemas (#6029)', () => {
+		const schema = zodToJsonSchema(z.object({ id: z.string() }).nullable(), { io: 'output' });
+		expect(schema.type).toBeUndefined();
+		expect(schema.anyOf).toBeDefined();
+
+		const validate = new Ajv().compile(schema);
+		expect(validate(null)).toBe(true);
+		expect(validate({ id: 'abc' })).toBe(true);
+		expect(validate({ id: 123 })).toBe(false);
+		expect(validate({})).toBe(false);
+		expect(validate({ id: 'abc', extra: true })).toBe(false);
+		expect(validate('not-an-object')).toBe(false);
+	});
+
+	it('omits outer type for non-object and union output schemas while keeping input schemas typed as object (#6029)', () => {
+		const ajv = new Ajv();
+
+		const nullableArray = zodToJsonSchema(z.array(z.string()).nullable(), { io: 'output' });
+		expect(nullableArray.type).toBeUndefined();
+		const validateArray = ajv.compile(nullableArray);
+		expect(validateArray(null)).toBe(true);
+		expect(validateArray(['x'])).toBe(true);
+		expect(validateArray([1])).toBe(false);
+
+		const unionOutput = zodToJsonSchema(z.union([z.object({ id: z.string() }), z.string()]), {
+			io: 'output',
+		});
+		expect(unionOutput.type).toBeUndefined();
+		const validateUnion = ajv.compile(unionOutput);
+		expect(validateUnion({ id: 'x' })).toBe(true);
+		expect(validateUnion('raw')).toBe(true);
+		expect(validateUnion(null)).toBe(false);
+
+		const anyOutput = zodToJsonSchema(z.any(), { io: 'output' });
+		expect(anyOutput.type).toBeUndefined();
+		const validateAny = ajv.compile(anyOutput);
+		expect(validateAny(null)).toBe(true);
+		expect(validateAny('anything')).toBe(true);
+		expect(validateAny({ id: 'x' })).toBe(true);
+
+		// Input schemas stay typed as object because MCP tools require an object inputSchema.
+		const defaultInput = zodToJsonSchema(z.object({ id: z.string() }).nullable());
+		const explicitInput = zodToJsonSchema(z.object({ id: z.string() }).nullable(), {
+			io: 'input',
+		});
+		expect(defaultInput.type).toBe('object');
+		expect(explicitInput.type).toBe('object');
 	});
 });
 
