@@ -156,6 +156,23 @@ describe('scenario timeout and cancellation', () => {
 		}
 	});
 
+	it('does not time out immediately when scenario timeout exceeds 2^31 - 1 ms', async () => {
+		const handler: CommandHandler = async () => {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			return ok({ done: true });
+		};
+
+		const result = await new InProcessExecutor({ handler }).execute(
+			scenario({
+				timeout: 2_147_483_648,
+				steps: [{ command: 'step-one', expect: { success: true, data: { done: true } } }],
+			})
+		);
+
+		expect(result.outcome).toBe('pass');
+		expect(result.error).toBeUndefined();
+	});
+
 	it('kills a hanging CLI step when the scenario times out', async () => {
 		const executor = new ScenarioExecutor({
 			cliPath: cliFixturePath,

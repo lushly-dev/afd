@@ -13,6 +13,7 @@ import type {
 	CommandResult,
 } from '@lushly-dev/afd-core';
 import { ErrorCodes, failure } from '@lushly-dev/afd-core';
+import { MAX_TIMER_MS } from '@lushly-dev/afd-core/internal/timer';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { canonicalJson } from './approval.js';
 import {
@@ -61,8 +62,6 @@ import {
 	relayPendingListRefusal,
 	relayUrlRequiredError,
 } from './tasks-input-gate.js';
-
-const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export type StopReason = 'cancelled' | 'token-expired' | 'ttl-ended' | 'run-timeout' | 'lost';
 export type StopStage = 'not-started' | 'running' | 'finished';
@@ -930,7 +929,7 @@ export class TaskInputRunner {
 						const waitMs = Math.min(
 							this.options.checkIntervalMs,
 							Math.max(1, nearest - now),
-							MAX_TIMEOUT_MS
+							MAX_TIMER_MS
 						);
 						await this.waitForTickOrSignal(job.running, waitMs);
 						continue;
@@ -1164,7 +1163,7 @@ export class TaskInputRunner {
 				}
 
 				const until = Math.max(1, effectiveExpiresAt - now);
-				const waitMs = Math.min(this.options.checkIntervalMs, until, MAX_TIMEOUT_MS);
+				const waitMs = Math.min(this.options.checkIntervalMs, until, MAX_TIMER_MS);
 				await this.waitForTickOrSignal(job.running, waitMs);
 			}
 		} finally {

@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { killProcessTree } from '@lushly-dev/afd-core/internal/process-tree';
+import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
 import { prepareSpawn } from '@lushly-dev/afd-core/platform';
 import type { StepError } from '../types/report.js';
 import { createStepError } from '../types/report.js';
@@ -33,9 +34,10 @@ export interface CliConfig {
 	env?: Record<string, string>;
 
 	/**
-	 * Default timeout in milliseconds (default: 30000). When it passes, the CLI and the processes
-	 * it started are killed. The error comes within about a second, even if a process that could
-	 * not be killed still holds the output open.
+	 * Default timeout in milliseconds (default: 30000). Values above 2,147,483,647 ms count as
+	 * that maximum. When it passes, the CLI and the processes it started are killed. The error
+	 * comes within about a second, even if a process that could not be killed still holds the
+	 * output open.
 	 */
 	timeout?: number;
 
@@ -49,7 +51,7 @@ export interface CliConfig {
 }
 
 export interface ExecuteOptions {
-	/** Override timeout for this command */
+	/** Override timeout for this command. Values above 2,147,483,647 ms count as that maximum. */
 	timeout?: number;
 
 	/** Additional environment variables */
@@ -273,7 +275,7 @@ export class CliWrapper {
 					reject(timeoutError());
 				}, STOP_GRACE_MS);
 				killProcessTree(proc);
-			}, timeout);
+			}, clampTimerDelay(timeout));
 
 			proc.on('close', (code) => {
 				clearTimeout(timeoutId);
