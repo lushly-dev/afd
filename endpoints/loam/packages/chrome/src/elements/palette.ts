@@ -354,6 +354,8 @@ export class LoamPalette extends FASTElement {
 
 	handleChange(event: CustomEvent<{ value: string }>): void {
 		event.stopPropagation();
+		// A row is run, never kept chosen, so a press on the same one next time is heard too.
+		this.listbox.value = '';
 		if (event.detail?.value) void this.run(event.detail.value);
 	}
 
@@ -362,10 +364,20 @@ export class LoamPalette extends FASTElement {
 		if (name) await this.run(name);
 	}
 
+	/** The row run last, until it ends or the palette closes. */
+	#running: string | null = null;
+
+	/** Run a row: once for a double-click or two Enters, and the row run last is the one whose failure shows. */
 	async run(name: string): Promise<void> {
 		const result = this.results.find((candidate) => candidate.name === name);
-		if (!this.host || !result || result.disabled) return;
-		this.failure = await this.host.run(name);
+		if (!this.host || !result || result.disabled || this.#running === name) return;
+		this.#running = name;
+		try {
+			const failure = await this.host.run(name);
+			if (this.#running === name) this.failure = failure;
+		} finally {
+			if (this.#running === name) this.#running = null;
+		}
 	}
 
 	/** Chromium lets Tab leave a modal dialog, so the palette keeps it inside, as the drawers do. */
@@ -385,6 +397,7 @@ export class LoamPalette extends FASTElement {
 			this.results = [];
 			this.searched = false;
 			this.failure = null;
+			this.#running = null;
 		}
 	}
 

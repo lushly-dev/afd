@@ -26,12 +26,13 @@ interface PaletteShell extends NewHost {
 	readonly kernel: LoamKernel | null;
 	readonly palette: LoamPalette;
 	openTasks?(): Promise<void> | void;
+	copyForAgent(): Promise<void>;
 }
 
 /**
  * A row that is not a plain command: a document to open, a setting to show, what New creates, the inbox, the builder,
- * background tasks, a command run as a background task (Mail step F8e, §9.1), or a command that needs input, which the
- * palette's input prompt asks for (7.1).
+ * background tasks, a line to copy for an agent (D262), a command run as a background task (Mail step F8e, §9.1), or a
+ * command that needs input, which the palette's input prompt asks for (7.1).
  */
 type Row =
 	| { document: string }
@@ -41,6 +42,7 @@ type Row =
 	| { builder: true }
 	| { taskPanel: true }
 	| { task: string }
+	| { copy: true }
 	| { input: string };
 
 /** The "Open inbox" row's name, no command's (a command's name has no colon). */
@@ -49,6 +51,15 @@ const OPEN_INBOX = 'inbox:open';
 const OPEN_BUILDER = 'builder:open';
 /** The "Open background tasks" row's name, no command's (Mail step F8e, §9.1). */
 const OPEN_TASKS = 'tasks:open';
+
+/** The "Copy for an agent" row's name, no command's (D262). */
+const COPY_HERE = 'here:copy';
+
+/** Whether a query asks for "Copy for an agent": its first word at least, never "cop", which starts "copilot" too. */
+const asksCopy = (query: string): boolean => {
+	const wanted = query.trim().toLowerCase();
+	return wanted.length > 3 && 'copy for an agent'.startsWith(wanted);
+};
 
 /** Whether a query asks for the inbox: a part of "Open inbox", or a word for what it holds. */
 const asksInbox = (query: string): boolean => {
@@ -136,15 +147,19 @@ export class ShellPalette {
 
 	/** The rows of the last search that are not commands, by their names. */
 	#rows = new Map<string, Row>();
+	#searches = 0;
 
 	async #search(query: string): Promise<PaletteResult[]> {
 		const kernel = this.#shell.kernel;
+		const search = ++this.#searches;
 		const [result, made] = await Promise.all([
 			kernel?.call<{ items: PaletteItem[] }>('palette-search', { query, limit: 20 }),
 			/^\s*new\b/i.test(query) && kernel
 				? import('../new/new-menu.js').then(({ readNew }) => readNew(kernel))
 				: undefined,
 		]);
+		// The palette shows no rows but the last search's, so an earlier one that ends late leaves them as they are.
+		if (search !== this.#searches) return [];
 		this.#rows = new Map();
 		// `new note` lists New's items whose titles hold the rest of the query.
 		const rest = query
@@ -153,8 +168,9 @@ export class ShellPalette {
 			.toLowerCase();
 		const rows: PaletteResult[] = (made?.items ?? [])
 			.filter((item) => item.title.toLowerCase().includes(rest))
-			.map((item, index) => {
-				const name = `new:${index}`;
+			.map((item) => {
+				// The same in every search, so a row on its way out never makes another.
+				const name = `new:${item.kind === 'creator' ? `${item.instance}:${item.command}` : `${item.type}:${item.template}`}`;
 				this.#rows.set(name, { item });
 				return {
 					name,
@@ -172,6 +188,15 @@ export class ShellPalette {
 				name: OPEN_INBOX,
 				title: 'Open inbox',
 				description: 'Your notices, and what is waiting for you',
+				disabled: false,
+			});
+		}
+		if (asksCopy(query)) {
+			this.#rows.set(COPY_HERE, { copy: true });
+			rows.unshift({
+				name: COPY_HERE,
+				title: 'Copy for an agent',
+				description: 'One line to paste, which tells an agent what is open here and how to find it',
 				disabled: false,
 			});
 		}
@@ -286,6 +311,12 @@ export class ShellPalette {
 		const kernel = this.#shell.kernel;
 		if (!kernel) return null;
 		const row = this.#rows.get(name);
+		if (row && 'copy' in row) {
+			const copied = this.#shell.copyForAgent();
+			await kernel.call('palette-close');
+			await copied;
+			return null;
+		}
 		if (row && 'item' in row) {
 			// Before anything is waited for: it is made as whoever chose it.
 			const call = kernel.personCall();

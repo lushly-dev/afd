@@ -616,7 +616,11 @@ export class LoamProjectReview extends FASTElement {
 			),
 			...(part.documents === 0 && !part.ready
 				? this.#askOf('Ask the copilot to start it', `ask:${part.id}`, startOf(part.title))
-				: [])
+				: []),
+			this.#button('Copy for an agent', `copy:${part.id}`, () => {
+				const { project, shell } = this.host ?? {};
+				void shell?.copyForAgent({ project: project?.slug, part: part.id });
+			})
 		);
 	}
 

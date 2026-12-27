@@ -125,7 +125,7 @@ const mainWithApp = css`
  * Start-page entries use the rail's buttons, names, state and events. Style their parts here
  * with the surfaces chunk so an empty shell loads neither the layout nor any app code.
  */
-const chooser = css`
+const shellWithApps = css`
 	.chooser h2 {
 		margin-block: var(--violet-space-layout-page) var(--violet-space-stack-group);
 		font-size: var(--violet-type-label-size);
@@ -192,6 +192,21 @@ const chooser = css`
 			border-color: GrayText;
 			color: GrayText;
 		}
+	}
+	/* Toasts sit beside the agents' pane, whose message box they would cover, as far as the window has room, and in the corner
+	   while it is closed. */
+	loam-agents {
+		anchor-name: --loam-agents;
+	}
+	loam-toast-region {
+		inset-inline-end: calc(
+			var(--violet-space-inline-group) +
+				clamp(
+					0px,
+					anchor(--loam-agents start, 0px),
+					96vw - min(92vw, var(--violet-shell-size-main-min))
+				)
+		);
 	}
 `;
 
@@ -398,12 +413,12 @@ export class AppSurfaces implements ShellApps {
 			throw new Error('AppSurfaces.start() requires loam-main in loam-shell shadowRoot');
 		}
 		main.$fastController.addStyles(mainWithApp);
-		shell.$fastController.addStyles(chooser);
+		shell.$fastController.addStyles(shellWithApps);
 		const launcher = main.querySelector<HTMLElement>('.chooser');
 		if (launcher) launcher.hidden = false;
 		this.#cleanup.push(() => {
 			if (launcher) launcher.hidden = true;
-			shell.$fastController.removeStyles(chooser);
+			shell.$fastController.removeStyles(shellWithApps);
 			main.$fastController.removeStyles(mainWithApp);
 		});
 		this.#overlays.attach();
