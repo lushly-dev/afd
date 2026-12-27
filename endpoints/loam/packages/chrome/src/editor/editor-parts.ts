@@ -150,14 +150,8 @@ export const same = (one?: ScopeOf, other?: ScopeOf): boolean => keyOf(one) === 
 /** A tab's record, or why `document-get` gave none. */
 export type RecordRead = DocumentRecordV1 | { code: string; message: string; suggestion?: string };
 
-/** Main, or the panel when a maximized panel has made main inert, as the `sections` chunk does. */
-export function focusMain(shell: LoamShell, main: HTMLElement): void {
-	const target = main.inert ? shell.shadowRoot?.querySelector<HTMLElement>('loam-panel') : main;
-	if (!target) return;
-	target.setAttribute('tabindex', '-1');
-	target.addEventListener('blur', () => target.removeAttribute('tabindex'), { once: true });
-	target.focus();
-}
+/** Main, or the panel when a maximized panel has made main inert, shared through first paint. */
+export { focusMain } from '../elements/events.js';
 
 /** The chunk's elements, defined, for a fixture that renders them on their own. */
 export const defineEditorElements = (): Promise<unknown> => define();

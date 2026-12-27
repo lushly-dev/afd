@@ -3,6 +3,8 @@
  * `loam-action` event, and `loam-shell` turns it into a command.
  */
 
+import { focusPart, tabbables } from './focus.js';
+
 /** A part the person opens and closes: an app's three, and the agents' pane, which is the shell's (#5767). */
 export type ShellPart = 'sidebar' | 'inspector' | 'panel' | 'agents';
 
@@ -148,4 +150,100 @@ export function openContextMenu(
 	win.addEventListener('pointerdown', stop, CAPTURE);
 	win.addEventListener('keydown', onKey, CAPTURE);
 	win.addEventListener('blur', stop);
+}
+
+/** Cancel any deferred `openContextMenu` waiting on pointer release for `menu`. */
+export function cancelContextMenu(menu: HTMLElement | null | undefined): void {
+	if (menu) pendingContextMenus.get(menu)?.();
+}
+
+/** Focus `element` if it is connected, visible, and actually accepts focus. */
+function tryFocus(element: HTMLElement | null | undefined): boolean {
+	if (!element?.isConnected || element.checkVisibility?.({ checkVisibilityCSS: true }) === false)
+		return false;
+	element.focus();
+	const active = deepActiveElement(element.ownerDocument);
+	return active === element || (active !== null && element.matches(':focus-within'));
+}
+
+/** Walk the composed tree from `node` to find an enclosing top-layer modal `<dialog>`. */
+function enclosingModal(node: Node | null): HTMLDialogElement | null {
+	let current: Node | null = node;
+	while (current) {
+		const el = current as Partial<HTMLDialogElement>;
+		if (el.localName === 'dialog' && el.matches?.(':modal')) return el as HTMLDialogElement;
+		current =
+			(current as Partial<Element>).assignedSlot ??
+			current.parentNode ??
+			(current as Partial<ShadowRoot>).host ??
+			null;
+	}
+	return null;
+}
+
+/** Focus `main`, or `panel` when a maximized panel has made `main` inert. */
+export function focusMain(
+	shell: { readonly shadowRoot: ShadowRoot | null },
+	main: HTMLElement
+): void {
+	const target = main.inert ? shell.shadowRoot?.querySelector<HTMLElement>('loam-panel') : main;
+	if (target) focusPart(target);
+}
+
+/** Focus an enclosing modal's control, else the active section's heading in `loam-main`, else `main`/`panel`. */
+function focusSectionHeading(doc: Document, menu: HTMLElement): void {
+	const modal = enclosingModal(menu);
+	if (modal) {
+		const first = typeof HTMLElement === 'function' ? tabbables(modal)[0] : undefined;
+		if (first) first.focus();
+		else focusPart(modal);
+		return;
+	}
+	const shell = doc.querySelector('loam-shell');
+	const main = shell?.shadowRoot?.querySelector<HTMLElement>('loam-main');
+	if (!shell || !main) return;
+	if (!main.inert) {
+		for (const child of main.children) {
+			const section = child as HTMLElement & { focusHeading?: () => void };
+			if (
+				section.hidden ||
+				typeof section.focusHeading !== 'function' ||
+				section.checkVisibility?.({ checkVisibilityCSS: true }) === false
+			)
+				continue;
+			section.focusHeading();
+			const active = deepActiveElement(doc);
+			if (active && active !== doc.body && active !== doc.documentElement) return;
+		}
+	}
+	focusMain(shell, main);
+}
+
+/**
+ * Close a `popover="auto"` context menu and return focus (#6137). Always hides an open popover. With
+ * `onlyIfLost`, focus moves only when it is still in `menu` or nowhere, never stealing it from a control or
+ * another menu the person moved to. Tries each candidate in order, skipping gone, hidden, disabled, or inert
+ * ones, then falls back to an enclosing modal or the active section's heading (or `main`).
+ */
+export function closeContextMenu(
+	menu: HTMLElement,
+	candidates: Iterable<HTMLElement | null | undefined>,
+	onlyIfLost = false
+): void {
+	if (!onlyIfLost || !menu.isConnected) pendingContextMenus.get(menu)?.();
+	const doc = menu.ownerDocument;
+	const active = onlyIfLost ? deepActiveElement(doc) : null;
+	const lost =
+		!onlyIfLost ||
+		active === null ||
+		active === doc.body ||
+		active === doc.documentElement ||
+		menu.contains(active) ||
+		menu.matches(':focus-within');
+	if (menu.matches(':popover-open')) menu.hidePopover();
+	if (!lost) return;
+	for (const candidate of candidates) {
+		if (tryFocus(candidate)) return;
+	}
+	focusSectionHeading(doc, menu);
 }

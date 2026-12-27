@@ -111,7 +111,7 @@ export function trapTab(event: KeyboardEvent, container: Node): void {
 export function focusPart(element: HTMLElement): void {
 	element.setAttribute('tabindex', '-1');
 	const clear = (event: Event) => {
-		if (event instanceof KeyboardEvent && event.key !== 'Tab') return;
+		if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Tab') return;
 		element.removeAttribute('tabindex');
 		element.removeEventListener('keydown', clear);
 		element.removeEventListener('blur', clear);
@@ -119,4 +119,5 @@ export function focusPart(element: HTMLElement): void {
 	element.addEventListener('keydown', clear);
 	element.addEventListener('blur', clear);
 	element.focus();
+	if (element.ownerDocument && active(element.ownerDocument) !== element) clear(new Event('blur'));
 }

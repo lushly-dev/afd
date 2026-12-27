@@ -18,7 +18,7 @@
 
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 import { edgeMark } from '../elements/edge-mark.js';
-import { openContextMenu } from '../elements/events.js';
+import { closeContextMenu, openContextMenu } from '../elements/events.js';
 import '@lushly-dev/violet-elements/tree/define';
 import type { VioletTree } from '@lushly-dev/violet-elements/tree';
 import type { VioletTreeItem } from '@lushly-dev/violet-elements/tree-item';
@@ -266,6 +266,8 @@ export class LoamTree extends FASTElement {
 	readonly expanded = new Set<string>();
 	#viaKey = false;
 	#menuFor: string | null = null;
+	#menuParent: string | undefined;
+	#menuIndex = -1;
 	#rendering = false;
 
 	constructor() {
@@ -336,9 +338,15 @@ export class LoamTree extends FASTElement {
 		});
 		this.#menu.addEventListener('keydown', (event) => this.#menuKey(event));
 		this.#menu.addEventListener('toggle', (event) => {
-			if ((event as ToggleEvent).newState === 'closed') this.#menuClosed();
+			if ((event as ToggleEvent).newState === 'closed' && this.#menuFor !== null)
+				this.#closeMenu(true);
 		});
 		this.#render();
+	}
+
+	override disconnectedCallback(): void {
+		if (this.#menuFor !== null) this.#closeMenu(true);
+		super.disconnectedCallback();
 	}
 
 	busyChanged(): void {
@@ -567,6 +575,13 @@ export class LoamTree extends FASTElement {
 			if (actions.length === 0) return false;
 			const doc = this.ownerDocument;
 			this.#menuFor = id;
+			const item = this.#item(id);
+			this.#menuParent = item?.dataset.parent;
+			this.#menuIndex = item
+				? this.#visible()
+						.filter((row) => row.dataset.parent === this.#menuParent)
+						.indexOf(item)
+				: -1;
 			const label = `Actions for ${this.#find(id)?.title ?? ''}`;
 			this.menuLabel = label;
 			this.#menu.setAttribute('aria-label', label);
@@ -617,36 +632,38 @@ export class LoamTree extends FASTElement {
 			case 'Escape':
 				this.#closeMenu();
 				break;
-			case 'Tab': {
+			case 'Tab':
 				// APG's menu: Tab closes it and moves on, from the row it opened on, so focus leaves the tree in
-				// the Tab order rather than landing on the page.
-				const id = this.#menuFor;
-				this.#menuFor = null;
-				this.#menu.hidePopover();
-				if (id !== null) this.#item(id)?.focus();
-				return;
-			}
+				// the Tab order rather than landing on the page. If fallback left the tree, keep focus there.
+				this.#closeMenu();
+				if (this.tree.matches(':focus-within')) return;
+				break;
 			default:
 				return;
 		}
 		event.preventDefault();
 	}
 
-	/** Close the menu; focus goes back to its row. */
-	#closeMenu(): void {
+	/** Close the menu; focus returns to its row, the nearest sibling or parent row, any visible row, or the section heading. */
+	#closeMenu(onlyIfLost = false): void {
 		const id = this.#menuFor;
+		const parent = this.#menuParent;
+		const at = this.#menuIndex;
 		this.#menuFor = null;
-		if (this.#menu.matches(':popover-open')) this.#menu.hidePopover();
-		if (id !== null) this.#item(id)?.focus();
-	}
-
-	/** A light dismiss: focus that was in the menu goes back to its row. */
-	#menuClosed(): void {
-		const id = this.#menuFor;
-		if (id === null) return;
-		this.#menuFor = null;
-		const active = this.shadowRoot?.activeElement;
-		if (!active || this.#menu.contains(active)) this.#item(id)?.focus();
+		this.#menuParent = undefined;
+		this.#menuIndex = -1;
+		const rows = this.#visible();
+		const siblings = rows.filter((row) => row.dataset.parent === parent);
+		closeContextMenu(
+			this.#menu,
+			[
+				id ? this.#item(id) : null,
+				siblings[Math.min(at, siblings.length - 1)],
+				parent ? this.#item(parent) : null,
+				...rows,
+			],
+			onlyIfLost
+		);
 	}
 }
 attr(LoamTree.prototype, 'label');
