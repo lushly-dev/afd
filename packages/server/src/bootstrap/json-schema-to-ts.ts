@@ -57,17 +57,35 @@ function objectType(schema: Schema, indent: string, depth: number): string {
 	const required = new Set(Array.isArray(schema.required) ? schema.required : []);
 	const inner = `${indent}\t`;
 	const lines: string[] = [];
+	const propertyTypes: string[] = [];
+	let hasOptionalProperty = false;
 	for (const [key, value] of Object.entries(properties)) {
 		const name = IDENTIFIER.test(key) ? key : JSON.stringify(key);
 		const optional = required.has(key) ? '' : '?';
+		if (optional) hasOptionalProperty = true;
 		const description = isRecord(value) ? value.description : undefined;
-		lines.push(
-			`${comment(description, inner)}${inner}${name}${optional}: ${toType(value, inner, depth + 1)};`
-		);
+		const type = toType(value, inner, depth + 1);
+		propertyTypes.push(type);
+		lines.push(`${comment(description, inner)}${inner}${name}${optional}: ${type};`);
 	}
 	const extra = schema.additionalProperties;
 	if (isRecord(extra)) {
-		lines.push(`${inner}[key: string]: ${toType(extra, inner, depth + 1)};`);
+		const extraType = toType(extra, inner, depth + 1);
+		if (propertyTypes.length > 0 && extraType !== 'unknown') {
+			const members = [extraType, ...propertyTypes];
+			if (hasOptionalProperty) members.push('undefined');
+			const indexType = union(members, ' | ');
+			const note =
+				indexType !== extraType
+					? comment(
+							`Extra keys have type ${extraType}; the index signature also covers the named fields.`,
+							inner
+						)
+					: '';
+			lines.push(`${note}${inner}[key: string]: ${indexType};`);
+		} else {
+			lines.push(`${inner}[key: string]: ${extraType};`);
+		}
 	} else if (extra === true) {
 		lines.push(`${inner}[key: string]: unknown;`);
 	}
