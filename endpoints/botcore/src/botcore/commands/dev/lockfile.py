@@ -20,7 +20,8 @@ async def dev_check_lockfile(
     manifest file change, which usually indicates accidental drift from
     running install commands.
 
-    Warning-only: always returns success, but includes a warning message.
+    Drift is reported as a warning in a successful result; missing workspace
+    or git failures return an error.
     """
     ws = find_workspace()
     if not ws:
@@ -59,17 +60,25 @@ async def dev_check_lockfile(
         ],
     }
 
-    # Get staged files
-    result = subprocess.run(
-        ["git", "diff", "--cached", "--name-only"],
-        cwd=ws,
-        capture_output=True,
-        text=True,
-    )
+    # Get staged files relative to the workspace (which may sit inside a larger repo)
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--relative"],
+            cwd=ws,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return error(
+            "TOOL_EXECUTION_ERROR",
+            str(exc),
+            suggestion="Verify git is installed and accessible",
+        )
     if result.returncode != 0:
-        return success(
-            data={"checked": False, "reason": "git diff failed"},
-            reasoning="Could not check staged files",
+        return error(
+            "GIT_DIFF_FAILED",
+            result.stderr.strip() or "git diff failed",
+            suggestion="Run from within a valid Git repository with git available",
         )
 
     staged = set(result.stdout.strip().split("\n")) if result.stdout.strip() else set()

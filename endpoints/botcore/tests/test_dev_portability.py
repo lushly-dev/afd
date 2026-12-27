@@ -29,6 +29,21 @@ def test_matches_glob_multiple_patterns() -> None:
     assert _matches_glob(Path("project/src/app.js"), patterns) is False
 
 
+def test_matches_glob_single_star_does_not_cross_directories() -> None:
+    """Single '*' matches within one path segment, not across '/'."""
+    assert _matches_glob(Path("src/test_runner/app.py"), ["**/test_*.py"]) is False
+    assert _matches_glob(Path("src/test_runner/test_app.py"), ["**/test_*.py"]) is True
+    assert _matches_glob(Path("test_app.py"), ["**/test_*.py"]) is True
+    assert _matches_glob(Path("tests/helper.py"), ["**/tests/**"]) is True
+
+
+def test_matches_glob_bare_pattern_matches_nested_filename() -> None:
+    """Patterns without a slash match the file name at any depth."""
+    assert _matches_glob(Path("src/deep/x.gen.py"), ["*.gen.py"]) is True
+    assert _matches_glob(Path("x.gen.py"), ["*.gen.py"]) is True
+    assert _matches_glob(Path("src/deep/x.py"), ["*.gen.py"]) is False
+
+
 # ── dev_check_paths ──────────────────────────────────────────────────────
 
 
@@ -285,3 +300,39 @@ async def test_check_paths_does_not_prune_backslash_exclude_patterns(tmp_path) -
 
     data = assert_success(result)
     assert data["files_checked"] == 1
+
+
+async def test_dev_check_paths_handles_build_parent_test_dir_and_raw_strings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """dev_check_paths scans repos under /build/, src/test_*/, and raw/r\" lines (#6035)."""
+    from botcore.commands.dev import portability
+
+    ws = tmp_path / "build" / "myrepo"
+    src = ws / "src" / "test_runner"
+    src.mkdir(parents=True)
+    (ws / ".git").mkdir()
+    # portability-ok: fixture containing a raw Windows path that dev_check_paths must flag
+    (src / "app.py").write_text('DATA = r"C:\\Users\\admin\\secret"\n', encoding="utf-8")
+
+    monkeypatch.setattr(portability, "find_workspace", lambda _p=None: ws)
+    res = await portability.dev_check_paths(path="src")
+    assert_error(res, "HARDCODED_PATHS_FOUND")
+
+
+async def test_check_paths_ignores_regex_escapes_in_raw_strings(tmp_path: Path) -> None:
+    """Raw string regex escapes like r'\\d\\d:\\d\\d' are not flagged as Windows drives."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "clock.py").write_text(
+        'import re\nre.match(r"\\d\\d:\\d\\d", "12:34")\n', encoding="utf-8"
+    )
+
+    with (
+        patch("botcore.commands.dev.portability.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.portability.DEFAULT_ALLOWLIST_PATTERNS", []),
+    ):
+        result = await dev_check_paths(path=str(src))
+
+    data = assert_success(result)
+    assert data["errors"] == []

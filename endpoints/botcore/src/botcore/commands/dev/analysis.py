@@ -33,6 +33,53 @@ from botcore.utils.runner import run_external_tool
 from botcore.utils.workspace import find_workspace, resolve_language, resolve_path
 
 
+def _external_tool_failure(
+    result: dict | None,
+    *,
+    tool: str,
+    check_label: str,
+    install_hint: str,
+    error_code: str,
+    failure_suggestion: str,
+) -> CommandResult[dict] | None:
+    """Return a CommandResult error if an external tool could not run or failed."""
+    if result is None:
+        return error(
+            "TOOL_UNAVAILABLE",
+            f"{tool} not available — cannot run {check_label}",
+            suggestion=f"Install with: {install_hint}",
+        )
+    if not result.get("success"):
+        code = "TOOL_UNAVAILABLE" if result.get("failure_kind") == "unavailable" else error_code
+        msg = result.get("error") or result.get("output") or f"{tool} {check_label} failed"
+        return error(code, msg, suggestion=failure_suggestion)
+    return None
+
+
+def _is_knip_findings(result: dict) -> bool:
+    """Return True when knip exited non-zero because it found dead code, not a tool crash."""
+    if result.get("failure_kind") in ("unavailable", "error"):
+        return False
+    output = (result.get("output") or "").strip()
+    stderr = (result.get("error") or "").lower()
+    if not output:
+        return False
+    return "npm err!" not in stderr and "could not determine executable" not in stderr
+
+
+def _is_cargo_udeps_findings(result: dict) -> bool:
+    """Return True when cargo-udeps exited non-zero with unused-deps output, not a tool error."""
+    if result.get("failure_kind") in ("unavailable", "error"):
+        return False
+    output = (result.get("output") or "").strip()
+    stderr = (result.get("error") or "").lower()
+    if not output:
+        return False
+    if "unused dependencies" in output.lower():
+        return True
+    return "error:" not in stderr and "no such " not in stderr
+
+
 async def dev_dead_code(
     path: str | None = None,
     min_confidence: int = 80,
@@ -73,11 +120,17 @@ async def dev_dead_code(
             install_hint="npm i -D knip",
             cwd=ws,
         )
-        if result is None:
-            return success(
-                data={"path": scan_path, "issues": [], "count": 0, "skipped": True},
-                reasoning="knip not available — skipped TypeScript dead code check",
+        if result is None or (not result.get("success") and not _is_knip_findings(result)):
+            failure = _external_tool_failure(
+                result,
+                tool="knip",
+                check_label="TypeScript dead code check",
+                install_hint="npm i -D knip",
+                error_code="DEAD_CODE_CHECK_FAILED",
+                failure_suggestion="Install knip (npm i -D knip) or fix tool errors and re-run",
             )
+            assert failure is not None
+            return failure
         return success(
             data={"path": scan_path, "raw_output": result.get("output", ""), "tool": "knip"},
             reasoning="TypeScript dead code check via knip",
@@ -90,26 +143,47 @@ async def dev_dead_code(
             install_hint="cargo install cargo-udeps",
             cwd=ws,
         )
-        if result is None:
-            return success(
-                data={"path": scan_path, "issues": [], "count": 0, "skipped": True},
-                reasoning="cargo-udeps not available — skipped Rust dead code check",
+        if result is None or (not result.get("success") and not _is_cargo_udeps_findings(result)):
+            stderr_lower = ((result or {}).get("error") or "").lower()
+            if result is not None and "no such " in stderr_lower and "udeps" in stderr_lower:
+                return error(
+                    "TOOL_UNAVAILABLE",
+                    result.get("error") or "cargo-udeps is not installed",
+                    suggestion="Install with: cargo install cargo-udeps",
+                )
+            failure = _external_tool_failure(
+                result,
+                tool="cargo-udeps",
+                check_label="Rust dead code check",
+                install_hint="cargo install cargo-udeps",
+                error_code="DEAD_CODE_CHECK_FAILED",
+                failure_suggestion="Install cargo-udeps with a nightly toolchain "
+                "(cargo install cargo-udeps) or fix build errors and re-run",
             )
+            assert failure is not None
+            return failure
         return success(
             data={"path": scan_path, "raw_output": result.get("output", ""), "tool": "cargo-udeps"},
             reasoning="Rust dead code check via cargo-udeps",
         )
 
     # Default: Python via vulture
-    proc = subprocess.run(
-        [sys.executable, "-m", "vulture", scan_path, f"--min-confidence={min_confidence}"],
-        capture_output=True,
-        text=True,
-        cwd=ws,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "vulture", scan_path, f"--min-confidence={min_confidence}"],
+            capture_output=True,
+            text=True,
+            cwd=ws,
+        )
+    except OSError as exc:
+        return error(
+            "TOOL_EXECUTION_ERROR",
+            str(exc),
+            suggestion="Verify Python and vulture are installed and accessible",
+        )
 
     issues: list[dict[str, Any]] = []
-    for line in proc.stdout.strip().splitlines():
+    for line in (proc.stdout or "").strip().splitlines():
         if not line:
             continue
         parts = line.split(":", 2)
@@ -121,6 +195,23 @@ async def dev_dead_code(
                     "message": parts[2].strip(),
                 }
             )
+
+    # Vulture exits 0 (no dead code), 3 (dead code found), 1 (invalid input / missing module),
+    # 2 (invalid CLI arguments). Fail closed on any tool error.
+    if proc.returncode not in (0, 3) or (proc.returncode == 3 and not issues):
+        stderr = (proc.stderr or "").strip()
+        stdout = (proc.stdout or "").strip()
+        if "no module named" in stderr.lower():
+            return error(
+                "TOOL_UNAVAILABLE",
+                stderr or "vulture is not installed",
+                suggestion="Install vulture (pip install vulture) and re-run",
+            )
+        return error(
+            "DEAD_CODE_CHECK_FAILED",
+            stderr or stdout or f"vulture failed with exit code {proc.returncode}",
+            suggestion="Verify the target path exists and contains valid Python code, then re-run",
+        )
 
     result_data: dict = {
         "path": scan_path,
@@ -191,9 +282,10 @@ async def dev_circular_imports(
             cwd=ws,
         )
         if result is None:
-            return success(
-                data={"path": path or ".", "cycles": [], "cycle_count": 0, "skipped": True},
-                reasoning="madge not available — skipped TypeScript circular dependency check",
+            return error(
+                "TOOL_UNAVAILABLE",
+                "madge not available — cannot run TypeScript circular dependency check",
+                suggestion="Install with: npm i -D madge",
             )
         output = result.get("output", "")
         # Fail closed on empty scans: madge reports "Processed N files", and
@@ -217,6 +309,19 @@ async def dev_circular_imports(
                 f"Found {len(cycles)} circular dependenc"
                 f"{'y' if len(cycles) == 1 else 'ies'}: {cycle_summary}",
                 suggestion="Break cycles by restructuring imports",
+            )
+        if not result.get("success") and not cycles:
+            code = (
+                "TOOL_UNAVAILABLE"
+                if result.get("failure_kind") == "unavailable"
+                else "CIRCULAR_IMPORTS_FAILED"
+            )
+            msg = result.get("error") or output or "madge failed to check circular dependencies"
+            return error(
+                code,
+                msg,
+                suggestion="Install madge (npm i -D madge) and verify the target path "
+                "and TypeScript configuration",
             )
         return success(
             data={

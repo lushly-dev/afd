@@ -178,21 +178,29 @@ async def _check_python_coverage(
     ws: Path,
     coverage_paths: list[str],
 ) -> dict | None:
-    """Run pytest --cov and return coverage data, or None on failure."""
+    """Run pytest --cov into an isolated report dir and return coverage data."""
     cov_args = [f"--cov={p}" for p in coverage_paths]
-    await run_python_module(
-        "pytest",
-        [*cov_args, "--cov-report=json", "-q", "--tb=no"],
-        cwd=ws,
-    )
-    coverage_file = ws / "coverage.json"
-    if not coverage_file.exists():
-        return None
-    try:
-        data = json.loads(coverage_file.read_text())
-        return {"coverage": data.get("totals", {}).get("percent_covered", 0)}
-    except Exception:
-        return None
+    with tempfile.TemporaryDirectory(prefix="botcore-pytest-cov-") as report_dir:
+        report_file = Path(report_dir) / "coverage.json"
+        result = await run_python_module(
+            "pytest",
+            [*cov_args, f"--cov-report=json:{report_file}", "-q", "--tb=no"],
+            cwd=ws,
+        )
+        if not isinstance(result, dict):
+            return {"error": "run_failed"}
+        if not result.get("success"):
+            if result.get("failure_kind") == "unavailable":
+                return None
+            return {"error": "run_failed"}
+        data = _load_json_safe(report_file)
+        if not isinstance(data, dict):
+            return {"error": "no_metrics"}
+        totals = data.get("totals")
+        pct = _valid_pct(totals.get("percent_covered")) if isinstance(totals, dict) else None
+        if pct is None:
+            return {"error": "no_metrics"}
+        return {"coverage": pct}
 
 
 def _valid_pct(value: object) -> float | None:
@@ -470,13 +478,8 @@ async def dev_check_coverage(language: str | None = None) -> CommandResult[dict]
     else:
         # Default: Python coverage
         cov = await _check_python_coverage(ws, coverage_paths)
-        if cov is None:
-            cov_source = ",".join(coverage_paths)
-            return error(
-                "NO_COVERAGE_DATA",
-                "No coverage.json found. Run pytest with --cov first.",
-                suggestion=f"Run 'pytest --cov={cov_source} --cov-report=json'",
-            )
+        if cov is None or "error" in cov:
+            return _coverage_tool_error("Python", "pip install pytest pytest-cov", cov)
         total_coverage = cov.get("coverage", 0)
 
     config_source = "config" if threshold != 80 else "default"

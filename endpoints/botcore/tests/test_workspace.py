@@ -135,3 +135,34 @@ def test_display_path_inside_and_outside_workspace(tmp_path) -> None:
     outside = (tmp_path / "other" / "b.py").resolve()
     assert display_path(outside, ws) == str(outside)
     assert display_path(outside, None) == str(outside)
+
+
+def test_workspace_resolve_language_walkup_and_detect_package_prefix(tmp_path: Path) -> None:
+    """resolve_language walks up parent dirs; detect_package rejects sibling prefixes (#6035)."""
+    from botcore.utils.workspace import detect_package
+
+    ws = tmp_path / "app"
+    rs = ws / "crates" / "core" / "src" / "lib.rs"
+    rs.parent.mkdir(parents=True)
+    (ws / "crates" / "core" / "Cargo.toml").write_text(
+        '[package]\nname = "core"\n', encoding="utf-8"
+    )
+    rs.write_text("fn main() {}\n", encoding="utf-8")
+    assert resolve_language(rs, BotCoreConfig(), ws) == "rust"
+
+    sibling = tmp_path / "app-other"
+    sibling.mkdir()
+    (sibling / "package.json").write_text('{"name": "outsider"}', encoding="utf-8")
+    other_file = sibling / "index.ts"
+    other_file.write_text("", encoding="utf-8")
+    assert detect_package(other_file, ws) is None
+
+
+def test_resolve_language_root_marker_does_not_override_config_language(tmp_path: Path) -> None:
+    """A workspace root Cargo.toml does not override explicit config.language for src/."""
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "maturin"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "maturin"\n', encoding="utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    assert resolve_language(src, BotCoreConfig(language="python"), tmp_path) == "python"
+    assert resolve_language(src, BotCoreConfig(language=None), tmp_path) == "rust"

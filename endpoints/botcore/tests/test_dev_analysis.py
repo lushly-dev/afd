@@ -19,7 +19,7 @@ _RUN_TOOL = f"{_MOD}.run_external_tool"
 
 
 async def test_dead_code_ts_tool_not_found(tmp_path) -> None:
-    """dev_dead_code skips with warning when knip not found for TypeScript."""
+    """dev_dead_code fails with a suggestion when knip is unavailable (#6035)."""
     (tmp_path / "package.json").write_text('{"name": "test"}')
 
     with (
@@ -29,8 +29,8 @@ async def test_dead_code_ts_tool_not_found(tmp_path) -> None:
         mock_tool.return_value = None
         result = await dev_dead_code(language="typescript")
 
-    data = assert_success(result)
-    assert data.get("skipped") is True
+    err = assert_error(result, "TOOL_UNAVAILABLE")
+    assert err.suggestion
 
 
 async def test_dead_code_ts_runs_knip(tmp_path) -> None:
@@ -139,7 +139,7 @@ async def test_circular_imports_ts_zero_files_is_an_error(tmp_path) -> None:
 
 
 async def test_circular_imports_ts_tool_not_found(tmp_path) -> None:
-    """dev_circular_imports skips when madge not found."""
+    """dev_circular_imports fails with a suggestion when madge is unavailable (#6035)."""
     (tmp_path / "package.json").write_text('{"name": "test"}')
 
     with (
@@ -149,8 +149,8 @@ async def test_circular_imports_ts_tool_not_found(tmp_path) -> None:
         mock_tool.return_value = None
         result = await dev_circular_imports(language="typescript")
 
-    data = assert_success(result)
-    assert data.get("skipped") is True
+    err = assert_error(result, "TOOL_UNAVAILABLE")
+    assert err.suggestion
 
 
 async def test_unused_deps_ts_runs_depcheck(tmp_path) -> None:
@@ -206,3 +206,122 @@ async def test_dep_graph_rust_tool_not_found(tmp_path) -> None:
 
     data = assert_success(result)
     assert data.get("skipped") is True
+
+
+async def test_dead_code_ts_tool_failure_errors(tmp_path) -> None:
+    """dev_dead_code fails with a suggestion when knip fails (#6035)."""
+    (tmp_path / "package.json").write_text('{"name": "test"}')
+
+    with (
+        patch(_FIND_WS, return_value=tmp_path),
+        patch(_RUN_TOOL, new_callable=AsyncMock) as mock_tool,
+    ):
+        mock_tool.return_value = {
+            "success": False,
+            "output": "",
+            "error": "knip crashed",
+            "failure_kind": "failed",
+        }
+        result = await dev_dead_code(language="typescript")
+
+    err = assert_error(result, "DEAD_CODE_CHECK_FAILED")
+    assert err.suggestion
+
+
+async def test_dead_code_rust_tool_failure_errors(tmp_path) -> None:
+    """dev_dead_code fails with a suggestion when cargo-udeps errors or is missing (#6035)."""
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "test"')
+
+    with (
+        patch(_FIND_WS, return_value=tmp_path),
+        patch(_RUN_TOOL, new_callable=AsyncMock) as mock_tool,
+    ):
+        mock_tool.return_value = {
+            "success": False,
+            "output": "",
+            "error": "error: toolchain 'nightly' is not installed",
+            "failure_kind": "failed",
+        }
+        result = await dev_dead_code(language="rust")
+
+    err = assert_error(result, "DEAD_CODE_CHECK_FAILED")
+    assert err.suggestion
+
+    with (
+        patch(_FIND_WS, return_value=tmp_path),
+        patch(_RUN_TOOL, new_callable=AsyncMock) as mock_tool,
+    ):
+        mock_tool.return_value = {
+            "success": False,
+            "output": "",
+            "error": "error: no such command: `udeps`",
+            "failure_kind": "failed",
+        }
+        missing = await dev_dead_code(language="rust")
+
+    missing_err = assert_error(missing, "TOOL_UNAVAILABLE")
+    assert missing_err.suggestion
+
+
+async def test_dead_code_ts_exit_1_with_findings_preserves_raw_output(tmp_path) -> None:
+    """knip exit 1 with findings on stdout returns raw_output even when stderr has npm warnings."""
+    (tmp_path / "package.json").write_text('{"name": "test"}')
+
+    with (
+        patch(_FIND_WS, return_value=tmp_path),
+        patch(_RUN_TOOL, new_callable=AsyncMock) as mock_tool,
+    ):
+        mock_tool.return_value = {
+            "success": False,
+            "output": "Unused files (1)\nsrc/orphan.ts\n",
+            "error": "npm warn exec The following package was not found and will be installed",
+            "failure_kind": "failed",
+        }
+        result = await dev_dead_code(language="typescript")
+
+    data = assert_success(result)
+    assert data["tool"] == "knip"
+    assert "src/orphan.ts" in data["raw_output"]
+
+
+async def test_dead_code_rust_exit_1_with_findings_preserves_raw_output(tmp_path) -> None:
+    """cargo-udeps exit 1 with findings on stdout returns raw_output despite Cargo stderr."""
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "test"')
+
+    with (
+        patch(_FIND_WS, return_value=tmp_path),
+        patch(_RUN_TOOL, new_callable=AsyncMock) as mock_tool,
+    ):
+        mock_tool.return_value = {
+            "success": False,
+            "output": (
+                'unused dependencies:\n`mycrate v0.1.0`\n└─── dependencies\n     └─── "serde"\n'
+            ),
+            "error": "    Checking mycrate v0.1.0\n    Finished dev [unoptimized] target(s)\n",
+            "failure_kind": "failed",
+        }
+        result = await dev_dead_code(language="rust")
+
+    data = assert_success(result)
+    assert data["tool"] == "cargo-udeps"
+    assert "serde" in data["raw_output"]
+
+
+async def test_circular_imports_ts_tool_failure_errors(tmp_path) -> None:
+    """dev_circular_imports fails with a suggestion when madge fails without cycles (#6035)."""
+    (tmp_path / "package.json").write_text('{"name": "test"}')
+
+    with (
+        patch(_FIND_WS, return_value=tmp_path),
+        patch(_RUN_TOOL, new_callable=AsyncMock) as mock_tool,
+    ):
+        mock_tool.return_value = {
+            "success": False,
+            "output": "",
+            "error": "npm ERR! could not determine executable to run",
+            "failure_kind": "failed",
+        }
+        result = await dev_circular_imports(language="typescript")
+
+    err = assert_error(result, "CIRCULAR_IMPORTS_FAILED")
+    assert err.suggestion

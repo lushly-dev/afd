@@ -10,6 +10,69 @@ from pathlib import Path
 from botcore.utils.walk import DEFAULT_SKIP_DIRS, walk_files
 
 
+def _resolve_from_import(
+    module_name: str,
+    is_package: bool,
+    node: ast.ImportFrom,
+) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """Resolve an ``ImportFrom`` node into (direct_targets, candidate_submodules, bare_relative).
+
+    ``direct_targets`` are definitely module targets (absolute or relative named
+    modules). ``candidate_submodules`` are ``target.alias`` paths kept only when
+    present in the scanned module set. ``bare_relative`` holds ``(base_pkg,
+    candidate_submodule)`` pairs from ``from . import NAME``: if
+    ``candidate_submodule`` is a scanned module it is targeted directly,
+    otherwise the import references an attribute in ``base_pkg/__init__.py`` and
+    targets ``base_pkg``.
+    """
+    direct: list[str] = []
+    candidates: list[str] = []
+    bare_relative: list[tuple[str, str]] = []
+
+    if node.level == 0:
+        if not node.module:
+            return direct, candidates, bare_relative
+        if node.module != module_name:
+            direct.append(node.module)
+        for alias in node.names:
+            if alias.name != "*":
+                sub = f"{node.module}.{alias.name}"
+                if sub != module_name:
+                    candidates.append(sub)
+        return direct, candidates, bare_relative
+
+    if is_package:
+        pkg_parts = [] if module_name == "__init__" else module_name.split(".")
+    else:
+        pkg_parts = module_name.split(".")[:-1]
+
+    up = node.level - 1
+    if up > len(pkg_parts):
+        return direct, candidates, bare_relative
+    base_parts = pkg_parts[: len(pkg_parts) - up]
+    base_pkg = ".".join(base_parts)
+
+    if node.module:
+        target = ".".join([*base_parts, node.module])
+        if target and target != module_name:
+            direct.append(target)
+        for alias in node.names:
+            if alias.name != "*":
+                sub = f"{target}.{alias.name}" if target else alias.name
+                if sub != module_name:
+                    candidates.append(sub)
+    else:
+        for alias in node.names:
+            if alias.name == "*":
+                if base_pkg and base_pkg != module_name:
+                    direct.append(base_pkg)
+                continue
+            target = ".".join([*base_parts, alias.name])
+            bare_relative.append((base_pkg, target))
+
+    return direct, candidates, bare_relative
+
+
 def _collect_python_imports(
     scan_path: Path,
 ) -> tuple[set[str], dict[str, set[str]]]:
@@ -20,6 +83,8 @@ def _collect_python_imports(
     """
     all_modules: set[str] = set()
     imports: dict[str, set[str]] = defaultdict(set)
+    candidate_submodules: dict[str, set[str]] = defaultdict(set)
+    bare_relatives: dict[str, list[tuple[str, str]]] = defaultdict(list)
 
     for py_file in walk_files(
         scan_path,
@@ -34,6 +99,7 @@ def _collect_python_imports(
             continue
         try:
             rel_path = py_file.relative_to(scan_path)
+            is_package = rel_path.name == "__init__.py"
             module_name = str(rel_path.with_suffix("")).replace("/", ".").replace("\\", ".")
             if module_name.endswith(".__init__"):
                 module_name = module_name[:-9]
@@ -47,8 +113,23 @@ def _collect_python_imports(
                     if alias.name != module_name:
                         imports[module_name].add(alias.name)
             elif isinstance(node, ast.ImportFrom):
-                if node.module and node.level == 0 and node.module != module_name:
-                    imports[module_name].add(node.module)
+                direct, candidates, bare_rel = _resolve_from_import(module_name, is_package, node)
+                imports[module_name].update(direct)
+                candidate_submodules[module_name].update(candidates)
+                bare_relatives[module_name].extend(bare_rel)
+
+    for mod, mod_candidates in candidate_submodules.items():
+        for sub in mod_candidates:
+            if sub in all_modules:
+                imports[mod].add(sub)
+
+    for mod, rel_pairs in bare_relatives.items():
+        for base_pkg, target in rel_pairs:
+            if target in all_modules:
+                if target != mod:
+                    imports[mod].add(target)
+            elif base_pkg and base_pkg != mod:
+                imports[mod].add(base_pkg)
 
     return all_modules, imports
 

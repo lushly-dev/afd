@@ -502,14 +502,27 @@ async def docs_check_changelog() -> CommandResult[dict]:
             suggestion="Run from within a Git repository",
         )
 
-    result = subprocess.run(
-        ["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only"],
-        cwd=ws,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--relative"],
+            cwd=ws,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return error(
+            "TOOL_EXECUTION_ERROR",
+            str(exc),
+            suggestion="Verify git is installed and accessible",
+        )
+    if result.returncode != 0:
+        return error(
+            "GIT_DIFF_FAILED",
+            (result.stderr or "").strip() or "git diff failed",
+            suggestion="Run from within a valid Git repository with git available",
+        )
 
-    staged_files = result.stdout.strip().splitlines() if result.returncode == 0 else []
+    staged_files = result.stdout.strip().splitlines()
     staged = set(staged_files)
 
     # Count pending changeset files

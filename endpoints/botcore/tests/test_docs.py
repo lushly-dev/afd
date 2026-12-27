@@ -170,7 +170,15 @@ async def test_docs_check_changelog_no_workspace() -> None:
 
 async def test_docs_check_changelog_no_file(tmp_path) -> None:
     """docs_check_changelog succeeds when no CHANGELOG.md exists."""
-    with patch("botcore.commands.docs.find_workspace", return_value=tmp_path):
+    import subprocess
+
+    with (
+        patch("botcore.commands.docs.find_workspace", return_value=tmp_path),
+        patch(
+            "botcore.commands.docs.subprocess.run",
+            return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
+        ),
+    ):
         result = await docs_check_changelog()
 
     data = assert_success(result)

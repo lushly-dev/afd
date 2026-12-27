@@ -2,9 +2,9 @@
   "path": "tests/test_dev_portability.py",
   "upstream_sha256": "0a86d3c81a5edab3e4107dabbd6b7f4726c8ba8a039616a2c7cff88a50b461fd",
   "staged_sha256": "0a86d3c81a5edab3e4107dabbd6b7f4726c8ba8a039616a2c7cff88a50b461fd",
-  "current_import_sha256": "415790e32579dd665e4eceec5e529c293562fe3d22c0b2f70d25460b72e8eb05",
+  "current_import_sha256": "b461db9f6b7612fbc90932dc75a556cdb332b83a372c2db9281d2a1e4288e8d2",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Make the diff-scoped quality gate pass on main: portability markers, lint scope, format decision (lushly-dev/afd#513); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Prune skipped directories before descending via shared walk_files helper and avoid tree walks in staged dev_check_size (#6010)"
+  "import_reason": "Imported exact frozen staged-input bytes; Make the diff-scoped quality gate pass on main: portability markers, lint scope, format decision (lushly-dev/afd#513); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Prune skipped directories before descending via shared walk_files helper and avoid tree walks in staged dev_check_size (#6010); Fix fail-open checks, nested workspace git paths, relative imports, staged deps, and workspace/spec/dev-lint lookups (lushly-dev/afd#6035)"
 }

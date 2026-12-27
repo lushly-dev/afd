@@ -45,25 +45,33 @@ async def _lint_single_language(
         )
 
     if linter == "ruff":
-        args = ["check", "."]
+        target = f"packages/{package}" if package else "."
+        args = ["check", target]
         if fix:
             args.append("--fix")
         result = await run_python_module("ruff", args, cwd=ws)
-        fix_cmd = "ruff check . --fix"
+        fix_cmd = f"ruff check {target} --fix"
     elif linter == "biome":
-        args = ["npx", "biome", "check", "."]
+        target = f"packages/{package}" if package else "."
+        args = ["npx", "biome", "check", target]
         if fix:
             args.append("--write")
         result = await run_command(args, cwd=ws)
-        fix_cmd = "npx biome check . --write"
+        fix_cmd = f"npx biome check {target} --write"
     elif linter == "clippy":
         args = ["cargo", "clippy"]
+        if package:
+            args.extend(["-p", package])
         if fix:
             args.extend(["--fix", "--allow-dirty"])
         result = await run_command(args, cwd=ws)
-        fix_cmd = "cargo clippy --fix"
+        fix_cmd = f"cargo clippy -p {package} --fix" if package else "cargo clippy --fix"
     else:
-        return error("UNKNOWN_LINTER", f"Unknown linter: {linter}")
+        return error(
+            "UNKNOWN_LINTER",
+            f"Unknown linter: {linter}",
+            suggestion="Use a supported linter: ruff, biome, or clippy",
+        )
 
     infrastructure = _infrastructure_failure(result)
     if infrastructure is not None:
@@ -114,7 +122,11 @@ async def _test_single_language(
         result = await run_command(args, cwd=ws)
         run_cmd = "cargo test"
     else:
-        return error("UNKNOWN_TEST_RUNNER", f"Unknown test runner: {test_runner}")
+        return error(
+            "UNKNOWN_TEST_RUNNER",
+            f"Unknown test runner: {test_runner}",
+            suggestion="Use a supported test runner: pytest, vitest, or cargo-test",
+        )
 
     infrastructure = _infrastructure_failure(result)
     if infrastructure is not None:
@@ -268,7 +280,7 @@ async def dev_lint(
             language_override=language,
         )
         if ws
-        else config.language
+        else (language or config.language)
     )
 
     if not lang:
@@ -312,7 +324,7 @@ async def dev_test(
             language_override=language,
         )
         if ws
-        else config.language
+        else (language or config.language)
     )
 
     if not lang:
@@ -352,7 +364,7 @@ async def dev_build(
             language_override=language,
         )
         if ws
-        else config.language
+        else (language or config.language)
     )
 
     if not lang:

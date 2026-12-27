@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import fnmatch
+import functools
+import os
 import re
 from pathlib import Path
 
@@ -15,9 +16,10 @@ from botcore.utils.workspace import display_path, find_workspace, resolve_path
 # Cross-platform path patterns
 PATH_PATTERNS = {
     "windows_drive": {
-        # Lookbehind keeps mid-word colons like `DTSTAMP:\d` or `User:\n` from matching —
-        # a real drive letter is a single letter, not the tail of an identifier.
-        "pattern": re.compile(r'(?<![A-Za-z0-9_])["\']?[A-Za-z]:\\[^"\']*["\']?'),
+        # Lookbehind keeps mid-word colons like `DTSTAMP:\d`, `User:\n`, and
+        # regex escapes like `\d:\d` from matching — a real drive letter is a
+        # standalone letter, not the tail of an identifier or escape sequence.
+        "pattern": re.compile(r'(?<![A-Za-z0-9_\\])["\']?[A-Za-z]:\\[^"\']*["\']?'),
         # portability-ok: the finding's description names the shape it reports
         "description": "Windows absolute path (D:\\...)",
         "severity": "error",
@@ -98,10 +100,69 @@ _CODE_EXTENSIONS = {
 }
 
 
+@functools.lru_cache(maxsize=256)
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a POSIX-style glob pattern to a regex where '*' does not cross '/'."""
+    i = 0
+    n = len(pattern)
+    parts: list[str] = ["^"]
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    parts.append("(?:.+/)?")
+                    i += 3
+                    continue
+                parts.append(".*")
+                i += 2
+                continue
+            parts.append("[^/]*")
+            i += 1
+        elif ch == "?":
+            parts.append("[^/]")
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                parts.append(re.escape(ch))
+                i += 1
+            else:
+                stuff = pattern[i + 1 : j].replace("\\", "\\\\")
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                elif stuff.startswith("^"):
+                    stuff = "\\" + stuff
+                parts.append(f"(?!/)([{stuff}])")
+                i = j + 1
+        else:
+            parts.append(re.escape(ch))
+            i += 1
+    parts.append("$")
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    return re.compile("".join(parts), flags)
+
+
 def _matches_glob(path: Path, patterns: list[str]) -> bool:
-    """Check if path matches any glob pattern."""
+    """Check if path matches any glob pattern.
+
+    Patterns without a path separator match the file name at any depth;
+    patterns containing ``/`` match the full POSIX-formatted path with ``*``
+    confined to a single segment.
+    """
     path_str = str(path).replace("\\", "/")
-    return any(fnmatch.fnmatch(path_str, pattern) for pattern in patterns)
+    name = path.name
+    for pattern in patterns:
+        target = name if ("/" not in pattern and "\\" not in pattern) else path_str
+        if _glob_to_regex(pattern).match(target) is not None:
+            return True
+    return False
 
 
 def _skip_dirs_from_patterns(patterns: list[str]) -> frozenset[str]:
@@ -165,6 +226,7 @@ async def dev_check_paths(
     }
 
     skip_dirs = _skip_dirs_from_patterns(exclude_patterns)
+    resolved_ws = ws.resolve() if ws is not None else None
 
     for file_path in walk_files(
         check_path,
@@ -175,11 +237,18 @@ async def dev_check_paths(
         if not file_path.is_file():
             continue
 
-        if _matches_glob(file_path, exclude_patterns):
+        if resolved_ws is not None and file_path.is_relative_to(resolved_ws):
+            match_path = file_path.relative_to(resolved_ws)
+        elif file_path.is_relative_to(check_path):
+            match_path = file_path.relative_to(check_path)
+        else:
+            match_path = file_path
+
+        if _matches_glob(match_path, exclude_patterns):
             results["skipped"] += 1
             continue
 
-        if _matches_glob(file_path, allowlist_patterns):
+        if _matches_glob(match_path, allowlist_patterns):
             results["skipped"] += 1
             continue
 
@@ -196,7 +265,7 @@ async def dev_check_paths(
             if stripped.startswith("#") or stripped.startswith("//"):
                 continue
 
-            if "re.compile(" in line or "r'" in line or 'r"' in line:
+            if "re.compile(" in line:
                 continue
 
             for pattern_name, pattern_info in PATH_PATTERNS.items():

@@ -2,9 +2,9 @@
   "path": "tests/test_dev_analysis_python.py",
   "upstream_sha256": "ab24d4d6475bc78af48ca4c73aca357f3e4ff9b9d0a84437d24607cac7108633",
   "staged_sha256": "ab24d4d6475bc78af48ca4c73aca357f3e4ff9b9d0a84437d24607cac7108633",
-  "current_import_sha256": "dcc095cdb8a5ec090072688d94b396fe0362a07adce0aa92b4ce0f281b2ae37c",
+  "current_import_sha256": "aec50e62be8b2c7ed22740239423a124dadfa7ce1eba9ce3caf872026ec5fab5",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Prune skipped directories before descending via shared walk_files helper and avoid tree walks in staged dev_check_size (#6010)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Prune skipped directories before descending via shared walk_files helper and avoid tree walks in staged dev_check_size (#6010); Fix fail-open checks, nested workspace git paths, relative imports, staged deps, and workspace/spec/dev-lint lookups (lushly-dev/afd#6035)"
 }
