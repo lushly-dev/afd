@@ -14,12 +14,16 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::error::PluginError;
-use super::files::{DirFiles, ListLimits, PluginFiles};
+use super::files::{DirFiles, ListLimits, PluginFiles, join_path, listed_paths};
 
 /// At most this many files in one skill (the Skills extension's limit).
 pub const MAX_SKILL_FILES: usize = 512;
 /// At most this many bytes in one skill (the Skills extension's limit).
 pub const MAX_SKILL_BYTES: u64 = 16 * 1024 * 1024;
+const LIMITS: ListLimits = ListLimits {
+    entries: MAX_SKILL_FILES,
+    bytes: MAX_SKILL_BYTES,
+};
 
 /// The file `skill-export` writes beside a skill's files; a skill cannot ship one of its own.
 pub(crate) const ORIGIN_FILE: &str = ".umbel-origin.json";
@@ -125,11 +129,7 @@ pub(crate) fn read_skill(
     path: &str,
 ) -> Result<(Vec<SkillFile>, Value), String> {
     let unreadable = |problem: String| format!("cannot be read: {problem}");
-    let limits = ListLimits {
-        entries: MAX_SKILL_FILES,
-        bytes: MAX_SKILL_BYTES,
-    };
-    let listed = files.list(path, limits)?.names;
+    let listed = files.list(path, LIMITS)?.names;
     if !listed.iter().any(|file| file == "SKILL.md") {
         return Err("has no SKILL.md".to_owned());
     }
@@ -138,13 +138,12 @@ pub(crate) fn read_skill(
             "ships a file named {ORIGIN_FILE}, which `skill-export` writes itself"
         ));
     }
-    let base = path.trim_end_matches('/');
     let mut skill = Skill::new(name);
     let mut loaded = Vec::with_capacity(listed.len());
     let mut left = MAX_SKILL_BYTES;
     for file in &listed {
         let bytes = files
-            .read_up_to(&format!("{base}/{file}"), left)
+            .read_up_to(&join_path(path, file), left)
             .map_err(unreadable)?;
         left -= bytes.len() as u64;
         skill = skill.with_file(file.clone(), bytes.clone());
@@ -175,7 +174,8 @@ pub(crate) fn read_skill(
 
 /// Check the skill directory `dir`: it holds `SKILL.md` with valid frontmatter whose name is the
 /// directory's name, no symlink leaves it or links back to a directory that leads to it, and it is
-/// within the limits.
+/// within the limits. Loading checks a plugin's own skill from the plugin's root instead, where a
+/// link may lead elsewhere in the plugin.
 ///
 /// # Errors
 /// `SKILL_INVALID` naming the skill's path.
@@ -189,12 +189,31 @@ pub fn check_skill(dir: &Path) -> Result<SkillReport, PluginError> {
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_owned();
-    let (loaded, _) = read_skill(&files, &name, ".")
-        .map_err(|problem| PluginError::skill_invalid(&label, problem))?;
+    check_skill_files(&files, ".", &label, &name)
+}
+
+/// The rules of [`check_skill`] over the skill at `root` (`.` for the whole of `files`) in any
+/// [`PluginFiles`]. Loading, `plugin-check` and the doctor all check a plugin's own skill through
+/// [`read_skill`] with `files` the plugin's, so they accept the same links.
+pub(crate) fn check_skill_files(
+    files: &dyn PluginFiles,
+    root: &str,
+    label: &str,
+    name: &str,
+) -> Result<SkillReport, PluginError> {
+    let (loaded, _) = read_skill(files, name, root)
+        .map_err(|problem| PluginError::skill_invalid(label, problem))?;
     Ok(SkillReport {
         files: loaded.len(),
         bytes: loaded.iter().map(|file| file.bytes.len() as u64).sum(),
     })
+}
+
+/// What a copy of the skill at `root` of `files` needs to load, as paths of `files`: the files it
+/// lists, as [`read_skill`] reads them. Anything a link reaches outside the skill folder is only
+/// counted, not listed, so it is not copied.
+pub(crate) fn skill_paths(files: &dyn PluginFiles, root: &str) -> Result<Vec<String>, String> {
+    listed_paths(files, root, LIMITS)
 }
 
 /// The origin file `skill-export` writes beside a skill: where the copy came from, so a harness
