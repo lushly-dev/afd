@@ -18,7 +18,12 @@ from afd.server.bootstrap import (
 )
 from afd.server.bootstrap.afd_docs import AfdDocsInput
 from afd.server.bootstrap.afd_help import AfdHelpInput
-from afd.server.bootstrap.afd_schema import AfdSchemaInput
+from afd.server.bootstrap.afd_schema import (
+    AfdSchemaInput,
+    _command_type_name,
+    _render_named_typescript_type,
+    _schema_to_typescript,
+)
 from afd.server.decorators import command_to_definition, define_command
 
 
@@ -251,6 +256,44 @@ class TestAfdHelp:
 
         assert result.success is True
         assert result.data.filtered is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_format", ["FULL", "yaml", ""])
+    async def test_unknown_format_returns_validation_error(self, bad_format):
+        """afd-help rejects formats outside brief and full with VALIDATION_ERROR (#6076)."""
+        commands = create_sample_commands()
+        cmd = create_afd_help_command(lambda: commands)
+
+        assert cmd.input_schema["properties"]["format"]["enum"] == ["brief", "full"]
+
+        result = await cmd.handler({"format": bad_format}, None)
+
+        assert result.success is False
+        assert result.error is not None
+        assert result.error.code == "VALIDATION_ERROR"
+        assert result.error.suggestion
+        assert result.error.details["errors"][0]["path"] == "format"
+
+    @pytest.mark.asyncio
+    async def test_empty_filter_lists_all_as_unfiltered(self):
+        """Empty filter matches TypeScript !!input.filter and reports filtered=False (#6076)."""
+        commands = create_sample_commands()
+        cmd = create_afd_help_command(lambda: commands)
+
+        empty = await cmd.handler({"filter": ""}, None)
+        assert empty.success is True
+        assert empty.data.filtered is False
+        assert empty.data.total == 3
+        assert empty.reasoning == "Listing 3 available commands"
+
+        unfiltered = await cmd.handler({"filter": None}, None)
+        assert unfiltered.success is True
+        assert unfiltered.data.filtered is False
+
+        matched = await cmd.handler({"filter": "todo"}, None)
+        assert matched.success is True
+        assert matched.data.filtered is True
+        assert matched.data.total == 2
 
 
 # ============================================================================
@@ -554,6 +597,342 @@ class TestAfdSchema:
 
         assert result.success is True
         assert result.data.format == "json"
+
+    # The same cases as TypeScript where the shapes agree:
+    # packages/server/src/bootstrap/json-schema-to-ts.test.ts (#6076, #6073).
+    def test_ts_primitives_literals_unions_and_intersections(self):
+        assert _schema_to_typescript({"type": "string"}) == "string"
+        assert _schema_to_typescript({"type": "number"}) == "number"
+        assert _schema_to_typescript({"type": "integer"}) == "number"
+        assert _schema_to_typescript({"type": "boolean"}) == "boolean"
+        assert _schema_to_typescript({"type": "null"}) == "null"
+        assert _schema_to_typescript({"type": ["string", "null"]}) == "string | null"
+        assert (
+            _schema_to_typescript({"type": ["array", "null"], "items": {"type": "string"}})
+            == "Array<string> | null"
+        )
+
+        # JSON literals rather than Python repr() (#6076).
+        assert _schema_to_typescript({"const": True}) == "true"
+        assert _schema_to_typescript({"const": False}) == "false"
+        assert _schema_to_typescript({"const": None}) == "null"
+        assert _schema_to_typescript({"const": 3}) == "3"
+        assert _schema_to_typescript({"type": "string", "enum": ["a", "b"]}) == '"a" | "b"'
+        assert _schema_to_typescript({"enum": [True, False]}) == "true | false"
+        assert _schema_to_typescript({"enum": [None, "a"]}) == 'null | "a"'
+        assert _schema_to_typescript({"enum": [1, True]}) == "1 | true"
+
+        # Unions, intersections and parenthesizing (#6076).
+        assert (
+            _schema_to_typescript({"anyOf": [{"type": "string"}, {"type": "number"}]})
+            == "string | number"
+        )
+        assert _schema_to_typescript({"oneOf": [{"const": "x"}, {"const": "x"}]}) == '"x"'
+        assert (
+            _schema_to_typescript(
+                {
+                    "allOf": [
+                        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        {"type": "string"},
+                    ]
+                }
+            )
+            == "(string | null) & string"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "properties": {"a": {"type": "string"}},
+                            "required": ["a"],
+                        },
+                        {
+                            "type": "object",
+                            "properties": {"b": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+                        },
+                    ]
+                }
+            )
+            == "{\n\ta: string;\n} & {\n\tb?: string | null;\n}"
+        )
+        assert (
+            _schema_to_typescript(
+                {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "number"}]}}
+            )
+            == "Array<string | number>"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "anyOf": [
+                        {"type": "array", "items": {"type": "string"}},
+                        {"enum": ["a", "b"]},
+                    ]
+                }
+            )
+            == 'Array<string> | ("a" | "b")'
+        )
+        assert (
+            _schema_to_typescript({"anyOf": [{"const": 'a|"b&'}, {"type": "number"}]})
+            == '"a|\\"b&" | number'
+        )
+
+    def test_ts_arrays_objects_quoted_keys_and_extra_keys(self):
+        assert _schema_to_typescript({"type": "array"}) == "unknown[]"
+        assert _schema_to_typescript({"type": "array", "items": False}) == "Array<never>"
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "properties": {
+                        "first-name": {
+                            "type": "string",
+                            "description": "Given */ name\nline two",
+                        },
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["first-name"],
+                    "additionalProperties": {"type": "number"},
+                }
+            )
+            == '{\n\t/** Given *\\/ name line two */\n\t"first-name": string;\n\ttags?: Array<string>;\n\t/** Extra keys have type number; the index signature also covers the named fields. */\n\t[key: string]: number | string | Array<string> | undefined;\n}'
+        )
+        assert (
+            _schema_to_typescript({"type": "object", "additionalProperties": True})
+            == "{\n\t[key: string]: unknown;\n}"
+        )
+        assert (
+            _schema_to_typescript({"type": "object", "properties": {}}) == "Record<string, never>"
+        )
+        assert (
+            _schema_to_typescript({"properties": {"a": {"type": "string"}}})
+            == "{\n\ta?: string;\n}"
+        )
+
+        # #6073 rule: widen typed additionalProperties only when needed.
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                    "additionalProperties": {"type": "number"},
+                }
+            )
+            == "{\n\tname: string;\n\t/** Extra keys have type number; the index signature also covers the named fields. */\n\t[key: string]: number | string;\n}"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "properties": {"count": {"type": "number"}},
+                    "additionalProperties": {"type": "number"},
+                }
+            )
+            == "{\n\tcount?: number;\n\t/** Extra keys have type number; the index signature also covers the named fields. */\n\t[key: string]: number | undefined;\n}"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "properties": {"count": {"type": "number"}},
+                    "required": ["count"],
+                    "additionalProperties": {"type": "number"},
+                }
+            )
+            == "{\n\tcount: number;\n\t[key: string]: number;\n}"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                    "additionalProperties": {},
+                }
+            )
+            == "{\n\tname: string;\n\t[key: string]: unknown;\n}"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "additionalProperties": {"type": "number"},
+                }
+            )
+            == "{\n\t[key: string]: number;\n}"
+        )
+        assert (
+            _schema_to_typescript(
+                {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "nested": {
+                            "type": "object",
+                            "properties": {"label": {"type": "string"}},
+                            "required": ["label"],
+                            "additionalProperties": {"type": "number"},
+                        },
+                    },
+                    "required": ["name", "nested"],
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "score": {"type": "number", "description": "Score */ value"},
+                        },
+                        "required": ["score"],
+                    },
+                }
+            )
+            == "{\n\tname: string;\n\tnested: {\n\t\tlabel: string;\n\t\t/** Extra keys have type number; the index signature also covers the named fields. */\n\t\t[key: string]: number | string;\n\t};\n\t/** Extra keys have type { /** Score *\\/ value *\\/ score: number; }; the index signature also covers the named fields. */\n\t[key: string]: {\n\t\t/** Score *\\/ value */\n\t\tscore: number;\n\t} | string | {\n\t\tlabel: string;\n\t\t/** Extra keys have type number; the index signature also covers the named fields. */\n\t\t[key: string]: number | string;\n\t};\n}"
+        )
+
+    def test_ts_fallbacks_depth_limit_and_type_names(self):
+        assert _schema_to_typescript({"$ref": "#/definitions/Node"}) == "unknown"
+        assert _schema_to_typescript({}) == "unknown"
+        assert _schema_to_typescript(True) == "unknown"
+        assert _schema_to_typescript(False) == "never"
+        assert _schema_to_typescript("string") == "unknown"  # type: ignore[arg-type]
+
+        deep: dict[str, object] = {"type": "string"}
+        for _ in range(40):
+            deep = {"type": "array", "items": deep}
+        assert "unknown" in _schema_to_typescript(deep)
+
+        assert _command_type_name("todo-create") == "TodoCreate"
+        assert _command_type_name("todo_create") == "TodoCreate"
+        assert _command_type_name("3d-render") == "_3dRender"
+        assert _command_type_name("--") == "Command"
+
+        enum_object = {"type": "object", "enum": [{"a": 1}, {"b": 2}]}
+        assert (
+            _render_named_typescript_type("ChoiceInput", enum_object)
+            == 'export type ChoiceInput = {"a":1} | {"b":2};'
+        )
+
+    @pytest.mark.asyncio
+    async def test_afd_schema_typescript_end_to_end_edge_cases(self):
+        """End-to-end afd-schema format=typescript covers #6076 cases."""
+        schema = {
+            "type": "object",
+            "properties": {
+                "done": {"type": "boolean"},
+                "due": {"type": "string"},
+                "due-date": {"type": "string"},
+                "flag": {"const": True},
+                "empty": {"const": None},
+                "toggle": {"enum": [True, False]},
+                "nullable": {"enum": [None, "a"]},
+                "narrowed": {
+                    "allOf": [
+                        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                        {"type": "string"},
+                    ]
+                },
+            },
+            "required": [
+                "done",
+                "due",
+                "due-date",
+                "flag",
+                "empty",
+                "toggle",
+                "nullable",
+                "narrowed",
+            ],
+            "additionalProperties": {"type": "number"},
+        }
+        command = CommandDefinition(
+            name="task-update",
+            description="Update task",
+            handler=sample_handler,
+            input_schema=schema,
+        )
+        cmd = create_afd_schema_command(lambda: [command])
+        result = await cmd.handler({"format": "typescript"}, None)
+
+        assert result.success is True
+        ts = result.data.schemas[0].typescript
+        assert ts == (
+            "export interface TaskUpdateInput {\n"
+            "\tdone: boolean;\n"
+            "\tdue: string;\n"
+            '\t"due-date": string;\n'
+            "\tflag: true;\n"
+            "\tempty: null;\n"
+            "\ttoggle: true | false;\n"
+            '\tnullable: null | "a";\n'
+            "\tnarrowed: (string | null) & string;\n"
+            "\t/** Extra keys have type number; the index signature also covers the named fields. */\n"
+            "\t[key: string]: number | boolean | string | true | null | (true | false)"
+            ' | (null | "a") | ((string | null) & string);\n'
+            "}\n"
+            "export type TaskUpdateOutput = unknown;"
+        )
+
+    @pytest.mark.asyncio
+    async def test_afd_schema_typescript_parameter_object_stays_open(self):
+        """Parameter-only object fields stay open instead of emitting Record<string, never>."""
+        command = CommandDefinition(
+            name="todo-create",
+            description="Create",
+            handler=sample_handler,
+            parameters=[
+                CommandParameter(
+                    name="meta",
+                    type="object",
+                    description="Extra metadata",
+                    required=True,
+                ),
+            ],
+        )
+        cmd = create_afd_schema_command(lambda: [command])
+        result = await cmd.handler({"format": "typescript"}, None)
+
+        assert result.success is True
+        assert result.data.schemas[0].typescript == (
+            "export interface TodoCreateInput {\n"
+            "\t/** Extra metadata */\n"
+            "\tmeta: {\n"
+            "\t\t[key: string]: unknown;\n"
+            "\t};\n"
+            "}\n"
+            "export type TodoCreateOutput = unknown;"
+        )
+
+    @pytest.mark.asyncio
+    async def test_afd_schema_typescript_disambiguates_colliding_type_names(self):
+        """Commands with colliding normalized names get numeric suffixes, as in TypeScript."""
+        commands = [
+            CommandDefinition(
+                name="todo-create",
+                description="Create",
+                handler=sample_handler,
+                input_schema={"type": "object"},
+            ),
+            CommandDefinition(
+                name="todo_create",
+                description="Create too",
+                handler=sample_handler,
+                input_schema={"type": "object"},
+            ),
+        ]
+        cmd = create_afd_schema_command(lambda: commands)
+        result = await cmd.handler({"format": "typescript"}, None)
+
+        assert result.success is True
+        first, second = result.data.schemas
+        assert first.typescript == (
+            "export type TodoCreateInput = Record<string, never>;\n"
+            "export type TodoCreateOutput = unknown;"
+        )
+        assert second.typescript == (
+            "export type TodoCreateInput2 = Record<string, never>;\n"
+            "export type TodoCreateOutput2 = unknown;"
+        )
 
 
 # ============================================================================
