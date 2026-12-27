@@ -149,7 +149,7 @@ TEST_CASE("a timeout keeps the caller's cancellation") {
     CHECK(result.error->code == "COMMAND_CANCELLED");
 }
 
-TEST_CASE("a pipe step with a timeout keeps the pipeline's deadline") {
+TEST_CASE("call and pipe signal cancellation on the selected clock") {
     Fixture fixture;
     bool observed = false;
     REQUIRE_FALSE(fixture.registry
@@ -164,15 +164,32 @@ TEST_CASE("a pipe step with a timeout keeps the pipeline's deadline") {
                               },
                       })
                       .has_value());
-    const auto client = fixture.client();
     afd::CommandContext context;
     context.timeout_ms = 1000;
-    const auto result = client.pipe(afd::Json::parse(R"({"steps":[{"command":"todo-watch"}],
-        "options":{"timeoutMs":100}})"),
-                                    context);
-    // The step's own 1000ms timeout has not passed, but the pipeline's 100ms deadline has.
+    const auto raw = afd::Json::parse(R"({"steps":[{"command":"todo-watch"}],
+        "options":{"timeoutMs":100}})");
+    const auto check_pipeline = [&](const afd::PipelineResult& result) {
+        // The step's 1000ms timeout has not passed, but the pipeline's 100ms deadline has.
+        CHECK(observed);
+        CHECK(result.steps.size() == 1);
+        CHECK((!result.steps.empty() && result.steps[0].error &&
+               result.steps[0].error->code == "PIPELINE_TIMEOUT"));
+        observed = false;
+    };
+    check_pipeline(fixture.client().pipe(raw, context));
+
+    const afd::DirectClient client(fixture.registry);
+    context.clock = fixture.clock;
+    check_pipeline(client.pipe(raw, context));
+    const auto request = afd::parse_pipeline_request(raw);
+    REQUIRE(request.has_value());
+    check_pipeline(client.pipe(*request, context));
+
+    context.timeout_ms = 100;
+    const auto call = client.call("todo-watch", afd::Json::object(), context);
     CHECK(observed);
-    CHECK(result.steps[0].error->code == "PIPELINE_TIMEOUT");
+    CHECK_FALSE(call.success);
+    CHECK((call.error && call.error->code == "TIMEOUT"));
 }
 
 TEST_CASE("client middleware wraps the registry") {

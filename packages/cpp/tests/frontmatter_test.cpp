@@ -535,4 +535,19 @@ TEST_CASE("frontmatter names the SKILL.md line of a repeated key") {
           "duplicate key 'a' in skill frontmatter (line 3)");
 }
 
+TEST_CASE("an escaped line break preserves preceding spaces and subsequent empty lines") {
+    const std::string doc = "---\n"
+                            "joined: \"hello   \\\n  world\"\n"
+                            "one: \"hello\\\n\n  world\"\n"
+                            "spaces: \"hello   \\\n\n  world\"\n"
+                            "two: \"hello\\\n\n\n  world\"\n"
+                            "---\n";
+    const auto parsed = parse_skill_frontmatter(doc);
+    REQUIRE(parsed.has_value());
+    CHECK((*parsed)["joined"] == "hello   world");
+    CHECK((*parsed)["one"] == "hello\nworld");
+    CHECK((*parsed)["spaces"] == "hello   \nworld");
+    CHECK((*parsed)["two"] == "hello\n\nworld");
+}
+
 } // namespace frontmatter_test

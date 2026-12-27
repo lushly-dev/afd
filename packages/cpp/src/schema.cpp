@@ -122,9 +122,14 @@ const Json& resource_of(const Json& base, const Json& schema) {
     return base;
 }
 
-// Follows $ref until a schema without one. Returns nullptr on a broken or cyclic chain. `base`
+// Visit the starting schema (empty pointer) and each target. A broken or cyclic chain or
+// a visitor returning false stops the walk and returns nullptr. `base`
 // is the resource of `schema` on entry and is left as the resource of the schema returned.
-const Json* follow_refs(const Json*& base, const Json& schema) {
+template <typename Visit>
+const Json* walk_refs(const Json*& base, const Json& schema, Visit visit) {
+    if (!visit(*base, schema, std::string{})) {
+        return nullptr;
+    }
     const Json* current = &schema;
     for (int hops = 0; hops < max_ref_chain; ++hops) {
         if (!current->is_object()) {
@@ -138,12 +143,18 @@ const Json* follow_refs(const Json*& base, const Json& schema) {
         if (!ref->is_string()) {
             return nullptr;
         }
-        current = resolve_pointer(*base, ref->get_ref<const std::string&>());
-        if (current == nullptr) {
+        const auto& pointer = ref->get_ref<const std::string&>();
+        current = resolve_pointer(*base, pointer);
+        if (current == nullptr || !visit(*base, *current, pointer)) {
             return nullptr;
         }
     }
     return nullptr;
+}
+
+const Json* follow_refs(const Json*& base, const Json& schema) {
+    return walk_refs(base, schema,
+                     [](const Json&, const Json&, const std::string&) { return true; });
 }
 
 bool is_non_negative_integer(const Json& value) {
@@ -264,8 +275,8 @@ bool check_schema_map(const Json& root, const Json& map, const std::string& path
     return true;
 }
 
-bool check_schema(const Json& outer, const Json& schema, const std::string& path, int depth,
-                  std::string& error, VisitedRefs& visited) {
+bool check_keywords(const Json& outer, const Json& schema, const std::string& path, int depth,
+                    std::string& error, VisitedRefs& visited) {
     const Json& root = resource_of(outer, schema);
     if (depth > max_schema_depth) {
         error = schema_path(path) + ": schema is nested deeper than " +
@@ -369,18 +380,29 @@ bool check_schema(const Json& outer, const Json& schema, const std::string& path
                         "' is not '#', '#/$defs/<name>' or '#/definitions/<name>'";
                 return false;
             }
-            const Json* base = &root;
-            const Json* target = follow_refs(base, schema);
-            if (target == nullptr) {
-                error = schema_path(here) + ": reference '" + ref + "' does not resolve";
-                return false;
-            }
-            if (visited.insert(target).second &&
-                !check_schema(*base, *target, ref.size() > 2 ? ref.substr(2) : std::string(),
-                              depth + 1, error, visited)) {
-                return false;
-            }
         }
+    }
+    return true;
+}
+
+bool check_schema(const Json& root, const Json& schema, const std::string& path, int depth,
+                  std::string& error, VisitedRefs& visited) {
+    const Json* base = &root;
+    const auto check_target = [&](const Json& resource, const Json& target,
+                                  const std::string& ref) {
+        if (ref.empty()) {
+            return check_keywords(resource, target, path, depth, error, visited);
+        }
+        return !visited.insert(&target).second ||
+               check_keywords(resource, target, ref.size() > 2 ? ref.substr(2) : std::string(),
+                              depth + 1, error, visited);
+    };
+    if (!walk_refs(base, schema, check_target)) {
+        if (error.empty()) {
+            error = schema_path(join_pointer(path, "$ref")) + ": reference '" +
+                    schema["$ref"].get_ref<const std::string&>() + "' does not resolve";
+        }
+        return false;
     }
     return true;
 }
@@ -450,22 +472,19 @@ std::size_t code_points(const std::string& text) {
     return count;
 }
 
-// A property's default: on the property itself (which may sit beside a $ref, as in
-// {"$ref": "#/definitions/Priority", "default": "medium"}), else on the schema it references.
+// The nearest default wins, including one beside an intermediate $ref.
 const Json* default_of(const Json& root, const Json& property) {
-    if (property.is_object()) {
-        if (const auto own = property.find("default"); own != property.end()) {
-            return &*own;
-        }
-    }
+    const Json* fallback = nullptr;
     const Json* base = &root;
-    const Json* resolved = follow_refs(base, property);
-    if (resolved != nullptr && resolved->is_object()) {
-        if (const auto inherited = resolved->find("default"); inherited != resolved->end()) {
-            return &*inherited;
+    walk_refs(base, property, [&](const Json&, const Json& schema, const std::string&) {
+        const auto it = schema.find("default");
+        if (it == schema.end()) {
+            return true;
         }
-    }
-    return nullptr;
+        fallback = &*it;
+        return false;
+    });
+    return fallback;
 }
 
 // Deep-copies a JSON value using an explicit heap stack so pass-through schema branches

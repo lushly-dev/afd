@@ -2,6 +2,7 @@
 #include "afd/afd.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -380,4 +381,21 @@ TEST_CASE("typed execute_pipeline snapshots request before running callbacks (#1
     CHECK(result.steps[0].status == afd::StepStatus::success);
     CHECK(result.steps[1].status == afd::StepStatus::success);
     CHECK(result.data == afd::Json{{"from", 42}});
+}
+
+TEST_CASE("JSON pipeline rejects non-finite timeouts before dispatch") {
+    for (double timeout :
+         {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        CAPTURE(timeout);
+        Calls calls;
+        const afd::Json raw{{"steps", afd::Json::array({{{"command", "echo-run"}}})},
+                            {"options", {{"timeoutMs", timeout}}}};
+        CHECK_FALSE(afd::parse_pipeline_request(raw).has_value());
+        CHECK_FALSE(afd::is_pipeline_request(raw));
+        const auto result = afd::execute_pipeline(raw, recorder(calls));
+        CHECK(calls.names.empty());
+        REQUIRE(result.steps.size() == 1);
+        CHECK((!result.steps.empty() && result.steps[0].error &&
+               result.steps[0].error->code == "INVALID_PIPELINE_REQUEST"));
+    }
 }
