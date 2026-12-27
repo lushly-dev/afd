@@ -19,6 +19,7 @@ from afd.server.bootstrap import (
 from afd.server.bootstrap.afd_docs import AfdDocsInput
 from afd.server.bootstrap.afd_help import AfdHelpInput
 from afd.server.bootstrap.afd_schema import AfdSchemaInput
+from afd.server.decorators import command_to_definition, define_command
 
 
 # Test helper to create sample commands
@@ -373,6 +374,36 @@ class TestAfdDocs:
 
         _, rows = result.data.markdown.split("|------|------|----------|-------------|\n")
         assert rows == f"{row}\n\n---\n"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("types", "row"),
+        [
+            (["number", "null"], r"| count | number \| null | Yes | Maximum items |"),
+            (["null", "number"], r"| count | null \| number | Yes | Maximum items |"),
+        ],
+    )
+    async def test_docs_write_multi_type_parameters_in_schema_order(self, types, row):
+        @define_command(
+            name="todo-list",
+            description="List todos",
+            input_schema={
+                "type": "object",
+                "properties": {"count": {"type": types, "description": "Maximum items"}},
+                "required": ["count"],
+            },
+        )
+        async def todo_list(input, context=None):
+            return success({})
+
+        command = command_to_definition(todo_list)
+        assert command is not None
+        cmd = create_afd_docs_command(lambda: [command])
+
+        result = await cmd.handler({}, None)
+
+        _, rows = result.data.markdown.split("|------|------|----------|-------------|\n")
+        assert rows.splitlines()[:2] == [row, ""]
 
     @pytest.mark.asyncio
     async def test_docs_include_mutation_info(self):

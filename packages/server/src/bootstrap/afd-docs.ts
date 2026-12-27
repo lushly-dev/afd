@@ -41,6 +41,14 @@ function tableCell(value: unknown): string {
 }
 
 /**
+ * Format a parameter's `type` for the Markdown table, joining JSON Schema type arrays in schema
+ * order with ` | ` before `tableCell` escapes each `|`.
+ */
+function formatType(type: unknown): string {
+	return Array.isArray(type) ? type.map((item) => String(item)).join(' | ') : String(type);
+}
+
+/**
  * Create the afd-docs bootstrap command.
  *
  * Documents only MCP-exposed commands. Parameters come from `parameters`, or from
@@ -131,7 +139,7 @@ export function createAfdDocsCommand(
 						for (const param of parameters) {
 							const required = param.required ? 'Yes' : 'No';
 							lines.push(
-								`| ${tableCell(param.name)} | ${tableCell(param.type)} | ${required} | ${tableCell(param.description || '')} |`
+								`| ${tableCell(param.name)} | ${tableCell(formatType(param.type))} | ${required} | ${tableCell(param.description || '')} |`
 							);
 						}
 						lines.push('');

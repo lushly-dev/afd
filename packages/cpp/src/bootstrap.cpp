@@ -223,12 +223,13 @@ std::vector<Parameter> parameters_of(const Json& schema) {
                 if (type->is_string()) {
                     parameter.type = type->get<std::string>();
                 } else if (type->is_array()) {
-                    // A template literal joins an array with commas.
+                    // Join multi-type schemas with ` | ` in schema order.
                     std::string joined;
                     for (std::size_t i = 0; i < type->size(); ++i) {
                         const auto& item = (*type)[i];
-                        joined += (i > 0 ? "," : "") + (item.is_string() ? item.get<std::string>()
-                                                                         : wire::serialize(item));
+                        const std::string part =
+                            item.is_string() ? item.get<std::string>() : wire::serialize(item);
+                        joined += (i > 0 ? " | " : "") + part;
                     }
                     parameter.type = joined;
                 }
