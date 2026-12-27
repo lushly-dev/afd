@@ -32,6 +32,7 @@ import {
 	parseServerContract,
 	validateCommandName,
 } from '@lushly-dev/afd-core';
+import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
 import {
 	InsufficientScopeError,
 	SdkHttpError,
@@ -100,9 +101,6 @@ const SUPPORTED_TRANSPORTS: ReadonlySet<string> = new Set<McpTransportType>([
 	'http',
 	'direct',
 ]);
-
-/** Node timers fire immediately for delays above 2^31 - 1 ms. */
-const MAX_TIMER_MS = 2_147_483_647;
 
 export { SERVER_DEADLINE_MARGIN_MS };
 
@@ -510,7 +508,7 @@ export class McpClient extends McpClientEventEmitter {
 					throw this.markTaskPollFailure(new RequestTimeoutError('tools/call', totalTimeoutMs));
 				}
 
-				const waitMs = Math.min(pollIntervalMs, remainingBeforeWait, MAX_TIMER_MS);
+				const waitMs = clampTimerDelay(Math.min(pollIntervalMs, remainingBeforeWait));
 				await new Promise<void>((resolve) => {
 					const timer = setTimeout(() => {
 						signal.removeEventListener('abort', onAbort);
@@ -652,7 +650,7 @@ export class McpClient extends McpClientEventEmitter {
 												finish({ kind: 'timeout' });
 												return;
 											}
-											timer = setTimeout(armDeadlineTimer, Math.min(left, MAX_TIMER_MS));
+											timer = setTimeout(armDeadlineTimer, clampTimerDelay(left));
 										};
 										armDeadlineTimer();
 										handlerPromise.then(
@@ -1038,13 +1036,10 @@ export class McpClient extends McpClientEventEmitter {
 		const timeoutId =
 			timeoutMs === undefined
 				? undefined
-				: setTimeout(
-						() => {
-							abort.timedOut = true;
-							controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
-						},
-						Math.min(timeoutMs, MAX_TIMER_MS)
-					);
+				: setTimeout(() => {
+						abort.timedOut = true;
+						controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
+					}, clampTimerDelay(timeoutMs));
 		this.activeStreams.add(controller);
 
 		try {
@@ -1179,12 +1174,9 @@ export class McpClient extends McpClientEventEmitter {
 		const transport = this.transport;
 		const controller = new AbortController();
 		const timeoutMs = options?.timeout ?? this.config.timeout;
-		const timeout = setTimeout(
-			() => {
-				controller.abort(new RequestTimeoutError(method, timeoutMs));
-			},
-			Math.min(timeoutMs, MAX_TIMER_MS)
-		);
+		const timeout = setTimeout(() => {
+			controller.abort(new RequestTimeoutError(method, timeoutMs));
+		}, clampTimerDelay(timeoutMs));
 		this.pendingRequests.set(request.id, { controller, timeout, method });
 
 		try {
@@ -1307,7 +1299,7 @@ export class McpClient extends McpClientEventEmitter {
 		this.connectionController = controller;
 		const timeout = setTimeout(() => {
 			controller.abort(new Error(`Connection timed out after ${this.config.timeout}ms`));
-		}, this.config.timeout);
+		}, clampTimerDelay(this.config.timeout));
 
 		try {
 			await transport.connect(controller.signal);

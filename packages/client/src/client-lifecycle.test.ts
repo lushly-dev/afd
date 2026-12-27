@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { CommandContext, CommandResult, McpRequest } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpClient } from './client.js';
@@ -457,4 +459,47 @@ describe('McpClient with transport: direct', () => {
 		]);
 		await client.disconnect();
 	});
+});
+
+describe('McpClient connect timeout bounds', () => {
+	const cleanups: Array<() => unknown> = [];
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0)) await cleanup();
+	});
+
+	// 2_147_483_647 is the control: the largest delay a timer takes.
+	for (const timeout of [2_147_483_647, 3_000_000_000]) {
+		it(`connects to a server that answers in 50 ms with timeout ${timeout}`, async () => {
+			const http = createServer(async (req, res) => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				if (req.method === 'GET') return res.writeHead(200).end('ok');
+				let body = '';
+				for await (const chunk of req) body += chunk;
+				const { id, method } = JSON.parse(body);
+				const result =
+					method === 'initialize'
+						? {
+								protocolVersion: '2024-11-05',
+								serverInfo: { name: 't', version: '1' },
+								capabilities: {},
+							}
+						: { tools: [] };
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+			});
+			await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+			cleanups.push(() => {
+				http.closeAllConnections();
+				http.close();
+			});
+			const client = new McpClient({
+				url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/message`,
+				transport: 'http',
+				timeout,
+			});
+			client.on('error', () => {});
+			cleanups.push(() => client.disconnect());
+			await expect(client.connect()).resolves.toMatchObject({ serverInfo: { name: 't' } });
+		});
+	}
 });

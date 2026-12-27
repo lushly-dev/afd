@@ -31,6 +31,7 @@ import {
 import type { CommandExecutor } from './pipeline-executor.js';
 import { isBatchRequest } from './request-validation.js';
 import type { CommandResult } from './result.js';
+import { clampTimerDelay } from './timer.js';
 
 /** Failures of a forward entry that may still have taken effect, whether or not a key was sent. */
 const UNCERTAIN_CODES = ['BATCH_TIMEOUT', 'COMMAND_CANCELLED'];
@@ -98,7 +99,9 @@ export async function executeAtomicBatch(
 	const { commands } = request;
 	const batchOptions = request.options ?? {};
 	const deadline =
-		batchOptions.timeout === undefined ? undefined : startTime + batchOptions.timeout;
+		batchOptions.timeout === undefined
+			? undefined
+			: startTime + clampTimerDelay(batchOptions.timeout);
 	const callerSignal = context.signal instanceof AbortSignal ? context.signal : undefined;
 	const batchTraceId =
 		typeof context.traceId === 'string' && context.traceId.length > 0
@@ -161,7 +164,7 @@ export async function executeAtomicBatch(
 				onTimeout();
 				controller.abort();
 				resolve({ success: false, error: timeoutError });
-			}, remainingMs);
+			}, clampTimerDelay(remainingMs));
 		});
 		try {
 			const settled = await Promise.race([execution, expiry]);
@@ -187,7 +190,7 @@ export async function executeAtomicBatch(
 			timer = setTimeout(() => {
 				expired = true;
 				resolve(onExpired());
-			}, remainingMs);
+			}, clampTimerDelay(remainingMs));
 		});
 		try {
 			const settled = await Promise.race([task, expiry]);
@@ -284,7 +287,7 @@ export async function executeAtomicBatch(
 		if (!ended || deadline === undefined) return ended;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const expiry = new Promise<void>((resolve) => {
-			timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+			timer = setTimeout(resolve, clampTimerDelay(deadline - performance.now()));
 		});
 		await Promise.race([ended, expiry]);
 		clearTimeout(timer);

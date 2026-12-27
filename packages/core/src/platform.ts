@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from './process-tree.js';
+import { clampTimerDelay } from './timer.js';
 import { prepareSpawn } from './windows-spawn.js';
 
 export type { PreparedSpawn, PrepareSpawnOptions } from './windows-spawn.js';
@@ -61,6 +62,7 @@ export interface ExecOptions {
 	 * Timeout in milliseconds. When it passes, the process and the processes it started are
 	 * killed and the result has `errorCode` `TIMEOUT`. The result comes within about a second,
 	 * even if a process that could not be killed still holds the output open.
+	 * Values above 2,147,483,647 ms count as that maximum.
 	 */
 	timeout?: number;
 	/** Enable debug logging of commands (default: false) */
@@ -224,7 +226,7 @@ export function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResu
 				timeoutId = setTimeout(() => {
 					timedOut = true;
 					stop();
-				}, options.timeout);
+				}, clampTimerDelay(options.timeout));
 			}
 
 			spawned.stdout?.on('data', (data: Buffer) => stdout.write(data));

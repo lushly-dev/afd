@@ -117,6 +117,18 @@ describe('exec', () => {
 		expect(result.errorCode).toBe(ExecErrorCode.TIMEOUT);
 	});
 
+	// 2_147_483_647 is the control: the largest delay a timer takes.
+	for (const timeout of [2_147_483_647, 3_000_000_000]) {
+		it(`finishes a 50 ms command inside timeout ${timeout}`, async () => {
+			const script = "setTimeout(() => console.log('done'), 50)";
+			const result = await exec([process.execPath, '-e', script], { timeout });
+
+			expect(result.errorCode).toBeUndefined();
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toBe('done');
+		});
+	}
+
 	it('kills a process whose stdout exceeds maxOutputBytes', async () => {
 		// Writes forever: without the bound, memory would grow until the timeout.
 		const script = "setInterval(() => process.stdout.write('x'.repeat(65536)), 1)";

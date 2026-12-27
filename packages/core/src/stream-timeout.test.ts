@@ -159,4 +159,18 @@ describe('core executeStream timeout', () => {
 
 		expect(vi.getTimerCount()).toBe(0);
 	});
+
+	// 2_147_483_647 is the control: the largest delay a timer takes.
+	for (const timeout of [2_147_483_647, 3_000_000_000]) {
+		it(`stream: a 50 ms command finishes inside timeout ${timeout}`, async () => {
+			const slow = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				return success('done');
+			};
+			const chunks = [];
+			for await (const chunk of executeStream('item-get', {}, slow, {}, { timeout }))
+				chunks.push(chunk);
+			expect(chunks.at(-1)).toMatchObject({ type: 'complete' });
+		});
+	}
 });

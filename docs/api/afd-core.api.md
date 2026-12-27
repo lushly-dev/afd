@@ -1281,6 +1281,13 @@ export function withUndoIdempotencyKey(context: CommandContext, index: number): 
 export function killProcessTree(child: ChildProcess): void;
 ```
 
+## `./internal/timer`
+
+```ts
+export const MAX_TIMER_MS: 2147483647;
+export function clampTimerDelay(ms: number): number;
+```
+
 ## `./journal-file`
 
 ```ts

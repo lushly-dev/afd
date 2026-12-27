@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BatchRequest } from './batch.js';
-import { executeAtomicBatch } from './batch-atomic.js';
+import { executeAtomicBatch, executeBatch } from './batch-atomic.js';
 import type { AtomicBatchReservation, ExecutorOptions } from './command-execution.js';
 import type { CommandContext } from './commands.js';
 import type { CommandError } from './errors.js';
@@ -321,6 +321,60 @@ describe('executeAtomicBatch with an entry that another call is still running (A
 		expect((await pending).error).toMatchObject({
 			code: 'IDEMPOTENCY_IN_PROGRESS',
 			retryable: true,
+		});
+	});
+});
+
+describe('executeAtomicBatch timeout bounds', () => {
+	// 2_147_483_647 is the control: the largest delay a timer takes.
+	for (const timeout of [2_147_483_647, 3_000_000_000]) {
+		it(`atomic batch: a 50 ms command finishes inside timeout ${timeout}`, async () => {
+			const slow = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				return success('done');
+			};
+			const result = await executeBatch(
+				{ commands: [{ command: 'item-get', input: {} }], options: { timeout, atomic: true } },
+				slow,
+				{},
+				{ validateCommand: async () => undefined }
+			);
+			expect(result.results[0]?.result).toMatchObject({ success: true, data: 'done' });
+		});
+	}
+
+	it('atomic batch: endHold waits for settle when timeout exceeds 2^31 - 1 ms', async () => {
+		let settleFinished = false;
+		const { reservation } = hold({
+			settle: async () => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				settleFinished = true;
+			},
+		});
+		const result = await executeAtomicBatch(
+			batch(['credit'], 3_000_000_000),
+			async () => success('done'),
+			{},
+			options({ reserveBatch: async () => reservation })
+		);
+		expect(result.results[0]?.result).toMatchObject({ success: true, data: 'done' });
+		expect(settleFinished).toBe(true);
+	});
+
+	it('atomic batch: a short timeout still expires when a command runs past it', async () => {
+		const slow = async () => {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			return success('done');
+		};
+		const result = await executeBatch(
+			{ commands: [{ command: 'item-get', input: {} }], options: { timeout: 20, atomic: true } },
+			slow,
+			{},
+			{ validateCommand: async () => undefined }
+		);
+		expect(result.results[0]?.result).toMatchObject({
+			success: false,
+			error: { code: 'BATCH_TIMEOUT' },
 		});
 	});
 });
