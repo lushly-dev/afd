@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, NamedTuple, TypedDict, TypeGuard
 
 from afd import CommandResult, error, success
 
@@ -132,12 +132,20 @@ def _map_review(raw: dict[str, Any]) -> ReviewResult:
     )
 
 
+def _has_created_id(data: Any, key: str) -> TypeGuard[dict[str, Any]]:
+    """Whether *data* is a mapping with a positive integer identifier under *key*."""
+    if not isinstance(data, dict):
+        return False
+    value = data.get(key)
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _without_details(
     result: CommandResult[dict[str, Any]], done: str
 ) -> CommandResult[dict[str, Any]]:
-    """The result of a write that GitHub accepted with a JSON ``null`` body."""
+    """The result of a write that GitHub accepted without returning the created item."""
     note = f"{done}, but GitHub returned no details; check there before sending it again"
-    return result.model_copy(update={"reasoning": note})
+    return result.model_copy(update={"data": None, "reasoning": note})
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +237,7 @@ def _build_issue_commands(
         result = await connector.gh_api_call("POST", f"/repos/{resolved}/issues", json=payload)
         if result.error is not None:
             return result
-        if result.data is None:
+        if not _has_created_id(result.data, "number"):
             return _without_details(result, f"Created issue in {resolved}")
 
         return success(
@@ -300,7 +308,7 @@ def _build_issue_commands(
         )
         if result.error is not None:
             return result
-        if result.data is None:
+        if not _has_created_id(result.data, "id"):
             return _without_details(result, f"Commented on {resolved}#{issue_number}")
 
         return success(
@@ -346,7 +354,7 @@ def _build_pr_commands(
         result = await connector.gh_api_call("POST", f"/repos/{resolved}/pulls", json=payload)
         if result.error is not None:
             return result
-        if result.data is None:
+        if not _has_created_id(result.data, "number"):
             return _without_details(result, f"Created PR in {resolved}")
 
         return success(
@@ -414,7 +422,7 @@ def _build_pr_commands(
         )
         if result.error is not None:
             return result
-        if result.data is None:
+        if not _has_created_id(result.data, "id"):
             return _without_details(result, f"Reviewed PR {resolved}#{pr_number}")
 
         return success(

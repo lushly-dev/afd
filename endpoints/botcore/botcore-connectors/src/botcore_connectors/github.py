@@ -17,6 +17,7 @@ from botcore_connectors.errors import (
     GITHUB_ERROR_REMAP,
     github_rate_limited,
     github_search_rate_limited,
+    github_write_redirected,
 )
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,11 @@ class GitHubConnector(ConnectorBase):
             return False
 
         return True
+
+    def _write_redirect_error(
+        self, status_code: int, location: str | None
+    ) -> CommandResult[dict[str, Any]]:
+        return github_write_redirected(status_code, location)
 
     # -- _send override: capture X-RateLimit-* headers -------------------------
 

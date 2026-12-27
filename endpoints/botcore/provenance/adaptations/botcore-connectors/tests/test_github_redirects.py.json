@@ -1,0 +1,11 @@
+{
+  "path": "botcore-connectors/tests/test_github_redirects.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "d829e4c83517a0631669dcf18e82d180fe96194a11f599edd2bb8ddad417201a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Fail redirected writes without repeating, follow same-origin read redirects only, and require created IDs on accepted GitHub writes (#6030)"
+}

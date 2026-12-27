@@ -22,6 +22,8 @@ from botcore_connectors.errors import (
     map_status_to_error,
     network_error,
     outcome_unknown,
+    redirect_error,
+    write_redirected,
 )
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,11 @@ _MAX_NETWORK_RETRIES = 2
 
 # Sending one of these twice can do the work twice.
 _UNREPEATABLE_METHODS = frozenset({"POST", "PATCH"})
+
+# Only safe read methods may follow redirects, and only within the connector base URL.
+_SAFE_REDIRECT_METHODS = frozenset({"GET", "HEAD"})
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 5
 
 # Failures raised before any of the request was sent.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -75,6 +82,7 @@ class ConnectorBase:
             self._client = httpx.AsyncClient(
                 base_url=self.context.base_url,
                 timeout=self.context.timeout_seconds,
+                follow_redirects=False,
             )
         return self._client
 
@@ -165,7 +173,9 @@ class ConnectorBase:
         did not act on it; otherwise the result is ``OUTCOME_UNKNOWN``.
         """
         ctx = self.context
-        repeatable = method.upper() not in _UNREPEATABLE_METHODS
+        method_upper = method.upper()
+        repeatable = method_upper not in _UNREPEATABLE_METHODS
+        can_follow_redirects = method_upper in _SAFE_REDIRECT_METHODS
         last_result: CommandResult[dict[str, Any]] | None = None
         network_failures = 0
 
@@ -174,8 +184,54 @@ class ConnectorBase:
             await self._semaphore.acquire()
             self._schedule_release()
 
+            req_path = path
             try:
-                response = await self._send(method, path, json, params, headers)
+                response = await self._send(method, req_path, json, params, headers)
+                redirects = 0
+                while 300 <= response.status_code < 400:
+                    location = _resolve_redirect_location(response, self.context.base_url, req_path)
+                    if response.status_code not in _REDIRECT_STATUS_CODES:
+                        return redirect_error(
+                            response.status_code,
+                            "unsupported 3xx status",
+                            location=location,
+                        )
+                    if not can_follow_redirects:
+                        if response.status_code == 303:
+                            detail = (
+                                f"HTTP 303 redirect to {location}"
+                                if location
+                                else "HTTP 303 redirect"
+                            )
+                            return outcome_unknown(detail)
+                        return self._write_redirect_error(response.status_code, location)
+                    if location is None:
+                        return redirect_error(
+                            response.status_code,
+                            "missing or invalid Location header",
+                        )
+                    target = httpx.URL(location)
+                    if not _is_within_base_url(self.context.base_url, target):
+                        return redirect_error(
+                            response.status_code,
+                            "redirect target is outside the connector base URL",
+                            location=location,
+                        )
+                    redirects += 1
+                    if redirects > _MAX_REDIRECTS:
+                        return redirect_error(
+                            response.status_code,
+                            f"exceeded {_MAX_REDIRECTS} redirects",
+                            location=location,
+                        )
+                    req_path = str(target)
+                    await self._semaphore.acquire()
+                    self._schedule_release()
+                    response = await self._send(method, req_path, None, None, headers)
+            except (httpx.InvalidURL, UnicodeError) as exc:
+                if not repeatable:
+                    return outcome_unknown(f"Invalid redirect URL in response: {exc}")
+                return redirect_error(None, f"invalid redirect URL: {exc}")
             except (
                 httpx.TimeoutException,
                 httpx.NetworkError,
@@ -190,7 +246,7 @@ class ConnectorBase:
                 await self._backoff(attempt, path=path, network=True)
                 continue
 
-            if response.status_code < 400:
+            if 200 <= response.status_code < 300:
                 return _success_from_response(response)
 
             last_result = _error_from_response(response)
@@ -206,7 +262,7 @@ class ConnectorBase:
                 retry_after = _parse_retry_after(response)
                 await self._backoff(
                     attempt,
-                    path=path,
+                    path=req_path,
                     status=response.status_code,
                     retry_after_seconds=retry_after,
                 )
@@ -214,6 +270,12 @@ class ConnectorBase:
         # All retries exhausted.
         assert last_result is not None  # noqa: S101
         return last_result
+
+    def _write_redirect_error(
+        self, status_code: int, location: str | None
+    ) -> CommandResult[dict[str, Any]]:
+        """Error returned when a non-read request receives a 3xx redirect."""
+        return write_redirected(status_code, location)
 
     async def _send(
         self,
@@ -258,6 +320,50 @@ class ConnectorBase:
 
 
 # -- helpers (module-level, stateless) ----------------------------------------
+
+
+def _resolve_redirect_location(
+    response: httpx.Response,
+    base_url: str,
+    request_path: str,
+) -> str | None:
+    """Resolve the response's ``Location`` header to an absolute HTTP(S) URL, or None."""
+    raw = response.headers.get("location")
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or "\\" in cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return None
+    try:
+        origin = response.request.url
+    except RuntimeError:
+        origin = httpx.URL(base_url).join(request_path)
+    try:
+        resolved = origin.join(cleaned)
+    except httpx.InvalidURL:
+        return None
+    if resolved.scheme not in ("http", "https") or not resolved.host:
+        return None
+    return str(resolved.copy_with(fragment=None))
+
+
+def _is_within_base_url(base_url: str, target: httpx.URL) -> bool:
+    """Whether *target* stays within *base_url* (same scheme, host, port, and path prefix)."""
+    base = httpx.URL(base_url)
+    if target.userinfo:
+        return False
+    if target.scheme != base.scheme or target.host != base.host or target.port != base.port:
+        return False
+    if "\\" in target.path or any(segment in ("..", ".") for segment in target.path.split("/")):
+        return False
+    base_path = base.path.rstrip("/")
+    if base_path:
+        raw_base = base.raw_path.split(b"?", 1)[0].rstrip(b"/")
+        raw_target = target.raw_path.split(b"?", 1)[0]
+        if raw_target != raw_base and not raw_target.startswith(raw_base + b"/"):
+            return False
+        return target.path == base_path or target.path.startswith(f"{base_path}/")
+    return True
 
 
 def _success_from_response(response: httpx.Response) -> CommandResult[dict[str, Any]]:
