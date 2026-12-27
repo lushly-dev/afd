@@ -801,6 +801,12 @@ export async function createKernelParts(
 		internals.recordedRun = parts.confirmations.recorded;
 		internals.recordedReshow = parts.confirmations.recordedReshow;
 		internals.recordTaint = parts.copilot.recordTaint;
+		if (internals.replaying) {
+			internals.replayScope = {
+				workspaceApps: scope.workspaceApps,
+				allows: (actor, at) => scope.allows(actor, at),
+			};
+		}
 		contextFields = [
 			...KERNEL_CONTEXT_FIELDS,
 			...parts.copilot.contextFields,

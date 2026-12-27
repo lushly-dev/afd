@@ -8,8 +8,90 @@
 
 import type { JournalEntry } from '@lushly-dev/afd-core';
 import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
+import type { KernelPartsInternals } from './replay-internals.js';
+import type { AccessActorV1, MembershipV1 } from './scope/access.js';
+import type { KernelPrincipalV1, PrincipalInputV1 } from './scope/principal.js';
+import type { ScopeV1 } from './scope/records.js';
 
-type Row = { id: string; confirmation?: Record<string, unknown> } & Record<string, unknown>;
+/** Wraps a `DataAdapter` for replay so `testing-running` can observe `list(table)` without altering live stores (#6038). */
+export function createReplayStore(
+	store: DataAdapter,
+	getAfterList: () => ((table: string) => Promise<void>) | undefined
+): DataAdapter {
+	return new Proxy(store, {
+		get(target, prop) {
+			if (prop === 'list') {
+				return async (...args: Parameters<DataAdapter['list']>) => {
+					const result = await target.list(...args);
+					const hook = getAfterList();
+					if (hook) await hook(args[0]);
+					return result;
+				};
+			}
+			const value = Reflect.get(target, prop, target);
+			return typeof value === 'function' ? value.bind(target) : value;
+		},
+	});
+}
+
+/** Wraps `internals.replayScope` so principal-gated replays admit and retire a minted principal around `allows` (#6038). */
+export function createReplayScope(
+	raw: KernelPartsInternals['replayScope'],
+	options: {
+		gate?: string;
+		membership?: MembershipV1;
+		admitPrincipal?: (input: PrincipalInputV1) => KernelPrincipalV1;
+		retirePrincipal?: (principal: KernelPrincipalV1) => void;
+	}
+): KernelPartsInternals['replayScope'] {
+	if (!raw) return undefined;
+	if (options.gate !== 'principal' || !options.admitPrincipal) return raw;
+	return {
+		workspaceApps: raw.workspaceApps,
+		allows: (actor: AccessActorV1, at) => {
+			let principal: KernelPrincipalV1 | undefined;
+			if (actor?.kind === 'human' && actor.id) {
+				principal = options.admitPrincipal?.({
+					actor: { kind: 'human', id: actor.id },
+					person: actor.id,
+					role: options.membership?.members.get(actor.id) ?? null,
+					digest: options.membership?.digest ?? '',
+				});
+			} else if (
+				actor?.kind === 'agent' &&
+				actor.id === 'copilot' &&
+				typeof actor.onBehalfOf === 'string'
+			) {
+				const person = actor.onBehalfOf;
+				principal = options.admitPrincipal?.({
+					actor: { kind: 'agent', id: 'copilot', onBehalfOf: person },
+					person,
+					role: options.membership?.members.get(person) ?? null,
+					digest: options.membership?.digest ?? '',
+					copilot: true,
+				});
+			}
+			if (!principal) return raw.allows(actor, at);
+			try {
+				return raw.allows(principal.actor, at);
+			} finally {
+				options.retirePrincipal?.(principal);
+			}
+		},
+	};
+}
+
+type Row = {
+	id: string;
+	person?: string;
+	workspace?: string;
+	kind?: string;
+	source?: string;
+	scope?: ScopeV1;
+	readAt?: number;
+	cslot?: unknown;
+	confirmation?: Record<string, unknown>;
+} & Record<string, unknown>;
 
 export interface RunningConfirmsDeps {
 	entries: readonly JournalEntry[];
@@ -23,6 +105,10 @@ export interface RunningConfirmsDeps {
 	page(entry: JournalEntry): unknown;
 	/** The entry's place in the order its page's calls began. */
 	order(entry: JournalEntry): number;
+	/** Runs once after a `store.list(table)` call during replay, for two-step group confirmation overlaps (#6038). */
+	onAfterList?(hook: ((table: string) => Promise<void>) | undefined): void;
+	/** Live scope cache and access check, set once stage B loads (#6038). */
+	replayScope?(): KernelPartsInternals['replayScope'];
 }
 
 export interface RunningConfirms {
@@ -71,6 +157,9 @@ const begun = ({ timestamp }: JournalEntry): number => Date.parse(timestamp) || 
 const ended = (entry: JournalEntry): number =>
 	(entry.tape?.truncated ? undefined : entry.tape?.clock.at(-1)) ??
 	begun(entry) + (entry.durationMs ?? 0);
+/** Wall-clock end of the entry, including time spent waiting after its last clock reading to journal (#6038). */
+const finished = (entry: JournalEntry): number =>
+	Math.max(ended(entry), begun(entry) + (entry.durationMs ?? 0));
 
 /** How the question stood for one action: its state, when not the replay's own, and whether a confirm held it. */
 interface Held {
@@ -250,28 +339,615 @@ export function createRunningConfirms(deps: RunningConfirmsDeps): RunningConfirm
 			...(held.claim ? { claim: `replay:${entry.traceId ?? ''}` } : {}),
 		});
 		return async () => {
-			// What the action itself wrote stays, as that the person has read it.
+			// What the action itself wrote stays, as that the person has read it — unless an overlapping later
+			// `notification-read` had already marked this notice read live, so this action skipped writing `readAt`
+			// and journaled ahead of it (#6038).
 			const { claim: _claim, ...left } = (await read(id)) ?? row;
 			const confirmation = { ...left.confirmation };
 			if (confirmation.state === as) confirmation.state = state;
+			if (
+				stored &&
+				stored.readAt === undefined &&
+				left.readAt !== undefined &&
+				(await readMarkedByLater(entry, stored))
+			) {
+				delete left.readAt;
+			}
 			await write(id, stored ? ({ ...left, confirmation } as Row) : undefined);
+		};
+	};
+
+	/** Whether `entry` (`confirmation-list`) ran while a confirm held `id` (#6038 case 1). */
+	const heldForList = (entry: JournalEntry, id: string): boolean => {
+		const made = runs.get(id) ?? [];
+		const run = made.find(({ seq }) => seq > entry.seq) ?? made.at(-1);
+		if (!run || page(entry) !== page(run)) return false;
+		const act = byTrace.get(run.context?.origin as string);
+		const settled = settles.get(id)?.find((each) => each.entry.seq > run.seq);
+		if (entry.seq > (act ?? run).seq || ended(entry) < begun(act ?? run)) return false;
+		// In a group confirm, a later item cannot be claimed before the previous item's run ended.
+		if (act?.command === 'confirmation-group-act') {
+			const prev = deps.entries.findLast(
+				({ context, seq }) =>
+					seq < run.seq && context?.origin === act.traceId && context?.parent === undefined
+			);
+			if (prev && ended(entry) < ended(prev)) return false;
+		}
+		const settledIn = settled !== undefined && (!act || settled.entry.seq < act.seq);
+		if (entry.seq > run.seq && !settledIn && run.result.error?.code === INDIVIDUAL) return false;
+		if (settled && entry.seq > settled.entry.seq) return false;
+		// Past `run` starting, the live confirm had already claimed the question, whatever the entry says.
+		if (entry.seq > run.seq || order(entry) > order(run) || begun(entry) > begun(run)) return true;
+		// Overlapping `[begun(act), begun(run)]`: the list may have read before or after the claim.
+		const listed = (
+			entry.result.data as { confirmations?: ReadonlyArray<{ notification?: unknown }> }
+		)?.confirmations;
+		return !Array.isArray(listed) || !listed.some((each) => each?.notification === id);
+	};
+
+	/** Holds questions being confirmed while an app runs `confirmation-list` (#6038 case 1). */
+	const holdForList = async (entry: JournalEntry): Promise<Array<() => Promise<void>>> => {
+		const releases: Array<() => Promise<void>> = [];
+		for (const id of runs.keys()) {
+			if (!heldForList(entry, id)) continue;
+			const stored = await read(id);
+			if (!stored?.confirmation) continue;
+			await write(id, { ...stored, claim: `replay:${entry.traceId ?? ''}` });
+			releases.push(async () => write(id, stored));
+		}
+		return releases;
+	};
+
+	const personOf = (entry: JournalEntry): string =>
+		entry.actor?.kind === 'human'
+			? (entry.actor.id ?? 'local')
+			: entry.actor?.kind === 'agent'
+				? (entry.actor.onBehalfOf ?? 'local')
+				: 'local';
+	const workspaceOf = (entry: JournalEntry): string | undefined =>
+		(entry.context?.scope as { workspace?: string } | undefined)?.workspace;
+	const humanOf = (entry: JournalEntry): boolean =>
+		entry.actor?.kind !== 'agent' &&
+		entry.context?.caller === undefined &&
+		entry.contextDigest.interface === 'palette';
+	const isPendingConfirm = (row: Row, at: number): boolean =>
+		row.kind === 'confirmation' &&
+		row.confirmation?.state === 'pending' &&
+		(typeof row.confirmation.expiresAt !== 'number' || at < row.confirmation.expiresAt);
+	const canMark = (
+		entry: JournalEntry,
+		row: Row,
+		allows: ((actor: AccessActorV1, scope: ScopeV1) => boolean) | undefined
+	): boolean => {
+		const workspace = workspaceOf(entry);
+		if (workspace !== undefined && row.workspace !== workspace) return false;
+		if (allows && row.scope && !allows(entry.actor as AccessActorV1, row.scope)) return false;
+		const given = (entry.input ?? {}) as {
+			notification?: unknown;
+			all?: unknown;
+			source?: unknown;
+		};
+		const at = entry.tape?.clock?.[0] ?? begun(entry);
+		const human = humanOf(entry);
+		if (typeof given.notification === 'string') {
+			return row.id === given.notification && (human || !isPendingConfirm(row, at));
+		}
+		if (given.all !== true) return false;
+		return (
+			!row.id.startsWith('sntf_') &&
+			(given.source === undefined || row.source === given.source) &&
+			(human || !isPendingConfirm(row, at))
+		);
+	};
+
+	/**
+	 * Whether an overlapping later `notification-read` marked `row` read live (so a held action that saw it
+	 * already read skipped writing `readAt` and journaled ahead of the read, #6038).
+	 */
+	const readMarkedByLater = async (entry: JournalEntry, row: Row): Promise<boolean> => {
+		const person = row.person;
+		if (typeof person !== 'string') return false;
+		const allows = deps.replayScope?.()?.allows;
+		const laterReads = deps.entries.filter((other) => {
+			if (
+				other.command !== 'notification-read' ||
+				other.seq <= entry.seq ||
+				other.context?.parent !== undefined ||
+				other.result.success !== true ||
+				page(other) !== page(entry) ||
+				personOf(other) !== person
+			)
+				return false;
+			const otherRead = (other.result.data as { read?: unknown } | undefined)?.read;
+			return (
+				typeof otherRead === 'number' &&
+				otherRead > 0 &&
+				begun(other) <= finished(entry) &&
+				finished(other) >= begun(entry) &&
+				canMark(other, row, allows)
+			);
+		});
+		if (laterReads.length === 0) return false;
+		for (const other of laterReads) {
+			if ((other.input as { notification?: unknown } | undefined)?.notification === row.id)
+				return true;
+		}
+		const allUnread = (await store.list<Row>(table, { person } as never)).data.filter(
+			(each) =>
+				each.id !== row.id &&
+				each.person === person &&
+				each.readAt === undefined &&
+				each.cslot === undefined &&
+				/^(?:ntf|sntf)_/.test(each.id)
+		);
+		return laterReads.some((other) => {
+			const otherRead = (other.result.data as { read: number }).read;
+			const otherAvailable = allUnread.filter((each) => canMark(other, each, allows)).length;
+			return otherRead > otherAvailable;
+		});
+	};
+
+	/**
+	 * Temporarily marks unread notices accounted for by overlapping later `notification-read` entries so
+	 * `entry` marks the same subset it marked live, restoring them right after (#6038 case 2).
+	 */
+	const holdForRead = async (entry: JournalEntry): Promise<Array<() => Promise<void>>> => {
+		const recordedRead = (entry.result.data as { read?: unknown } | undefined)?.read;
+		if (typeof recordedRead !== 'number' || !Number.isInteger(recordedRead) || recordedRead < 0)
+			return [];
+		const person = personOf(entry);
+		const workspace = workspaceOf(entry);
+		const allows = deps.replayScope?.()?.allows;
+		const unread = (await store.list<Row>(table, { person } as never)).data.filter(
+			(row) =>
+				row.person === person &&
+				(workspace === undefined || row.workspace === workspace) &&
+				row.readAt === undefined &&
+				row.cslot === undefined &&
+				/^(?:ntf|sntf)_/.test(row.id) &&
+				canMark(entry, row, allows)
+		);
+		let deficit = unread.length - recordedRead;
+		if (deficit <= 0) return [];
+		const overlapping = deps.entries.filter((other) => {
+			if (
+				other.command !== 'notification-read' ||
+				other.seq <= entry.seq ||
+				other.context?.parent !== undefined ||
+				other.result.success !== true ||
+				page(other) !== page(entry) ||
+				personOf(other) !== person
+			)
+				return false;
+			const otherRead = (other.result.data as { read?: unknown } | undefined)?.read;
+			return (
+				typeof otherRead === 'number' &&
+				otherRead > 0 &&
+				begun(other) <= finished(entry) &&
+				finished(other) >= begun(entry)
+			);
+		});
+		const laterActs = deps.entries.filter((other) => {
+			if (
+				other.command !== 'notification-act' ||
+				other.seq <= entry.seq ||
+				other.context?.parent !== undefined ||
+				other.result.success !== true ||
+				page(other) !== page(entry) ||
+				personOf(other) !== person ||
+				begun(other) > finished(entry) ||
+				finished(other) < begun(entry)
+			)
+				return false;
+			const id = (other.input as { notification?: unknown } | undefined)?.notification;
+			if (typeof id !== 'string') return false;
+			const held = heldAt(other, id);
+			return held !== undefined && held.state !== 'pending';
+		});
+		if (overlapping.length === 0 && laterActs.length === 0) return [];
+		const picked = new Map<string, Row>();
+		// Pass 1: exact named `notification-read({ notification })` entries that marked 1 notice, plus overlapping
+		// later `notification-act` entries after a confirmed run whose live call marked that notice read (#6038).
+		for (const other of overlapping) {
+			if (deficit <= 0) break;
+			const given = (other.input ?? {}) as { notification?: unknown };
+			if (typeof given.notification !== 'string') continue;
+			const row = unread.find(
+				(each) =>
+					each.id === given.notification && !picked.has(each.id) && canMark(other, each, allows)
+			);
+			if (row) {
+				picked.set(row.id, row);
+				deficit--;
+			}
+		}
+		for (const other of laterActs) {
+			if (deficit <= 0) break;
+			const id = (other.input as { notification: string }).notification;
+			if (picked.has(id)) continue;
+			const row = unread.find((each) => each.id === id);
+			if (row) {
+				picked.set(row.id, row);
+				deficit--;
+			}
+		}
+		// Pass 2: bulk `notification-read({ all: true })` entries (source-filtered first so they don't starve).
+		// When a subsequent `notification-list` on this page observed each notice's write-once `readAt`, match
+		// notices to the overlapping bulk read whose clock stamped them so live/replay store enumeration differences
+		// (e.g. IndexedDbAdapter ID order vs MemoryAdapter insertion order) reconstruct identical timestamps (#6038).
+		const observedReadAt = new Map<string, number>();
+		for (const later of deps.entries) {
+			if (
+				later.seq <= entry.seq ||
+				later.command !== 'notification-list' ||
+				later.result.success !== true ||
+				page(later) !== page(entry)
+			)
+				continue;
+			const list = (
+				later.result.data as
+					| { notifications?: ReadonlyArray<{ id?: unknown; readAt?: unknown }> }
+					| undefined
+			)?.notifications;
+			if (!Array.isArray(list)) continue;
+			for (const item of list) {
+				if (
+					typeof item?.id === 'string' &&
+					typeof item.readAt === 'number' &&
+					!observedReadAt.has(item.id)
+				)
+					observedReadAt.set(item.id, item.readAt);
+			}
+		}
+		const clocksOf = (each: JournalEntry): Set<number> => {
+			const clocks = each.tape?.clock;
+			return new Set(clocks && clocks.length > 0 ? clocks : [begun(each)]);
+		};
+		const entryClocks = clocksOf(entry);
+		const bulk = overlapping
+			.filter((other) => (other.input as { all?: unknown } | undefined)?.all === true)
+			.sort((a, b) => {
+				const aFiltered =
+					(a.input as { source?: unknown } | undefined)?.source !== undefined ? 0 : 1;
+				const bFiltered =
+					(b.input as { source?: unknown } | undefined)?.source !== undefined ? 0 : 1;
+				return aFiltered - bFiltered;
+			})
+			.map((other) => ({
+				other,
+				clocks: clocksOf(other),
+				remaining: (other.result.data as { read: number }).read,
+			}));
+		// Sub-pass 2a: rows whose observed `readAt` matches `other`'s clock (and not `entry`'s).
+		if (observedReadAt.size > 0) {
+			for (const slot of bulk) {
+				if (deficit <= 0) break;
+				for (const row of unread) {
+					if (deficit <= 0 || slot.remaining <= 0) break;
+					if (picked.has(row.id) || !canMark(slot.other, row, allows)) continue;
+					const seen = observedReadAt.get(row.id);
+					if (seen === undefined || !slot.clocks.has(seen) || entryClocks.has(seen)) continue;
+					picked.set(row.id, row);
+					deficit--;
+					slot.remaining--;
+				}
+			}
+		}
+		// Sub-pass 2b: avoid rows whose observed `readAt` matches `entry`'s clock (and not `other`'s); pick tail-first.
+		for (const slot of bulk) {
+			if (deficit <= 0) break;
+			for (let i = unread.length - 1; i >= 0 && deficit > 0 && slot.remaining > 0; i--) {
+				const row = unread[i] as Row;
+				if (picked.has(row.id) || !canMark(slot.other, row, allows)) continue;
+				const seen = observedReadAt.get(row.id);
+				if (seen !== undefined && entryClocks.has(seen) && !slot.clocks.has(seen)) continue;
+				picked.set(row.id, row);
+				deficit--;
+				slot.remaining--;
+			}
+		}
+		// Sub-pass 2c: fallback for any remaining deficit (e.g. same-millisecond timestamps).
+		for (const slot of bulk) {
+			if (deficit <= 0) break;
+			for (let i = unread.length - 1; i >= 0 && deficit > 0 && slot.remaining > 0; i--) {
+				const row = unread[i] as Row;
+				if (picked.has(row.id) || !canMark(slot.other, row, allows)) continue;
+				picked.set(row.id, row);
+				deficit--;
+				slot.remaining--;
+			}
+		}
+		if (deficit > 0) return [];
+		const releases: Array<() => Promise<void>> = [];
+		for (const [id, row] of picked) {
+			await write(id, { ...row, readAt: 1 });
+			releases.push(async () => write(id, row));
+		}
+		return releases;
+	};
+
+	/**
+	 * Restores `overrides.enabled` on `workspaceApps` (never `trusted`) for one instance (called app or calling app)
+	 * of an in-flight confirmed run switched off while that run was already executing (#6038 case 3).
+	 */
+	const holdInstanceEnabled = (
+		entry: JournalEntry,
+		confirmation: string,
+		instance: string
+	): (() => Promise<void>) | undefined => {
+		const workspaceApps = deps.replayScope?.()?.workspaceApps;
+		const current = workspaceApps?.get(instance);
+		if (!workspaceApps || !current || current.overrides.enabled !== false) return undefined;
+		// Walk back through `workspace-app-set` entries touching `enabled` for `instance` on this page to the
+		// transition that actually switched it off (skipping repeated no-op `enabled: false` calls).
+		let transition: JournalEntry | undefined;
+		for (let i = deps.entries.length - 1; i >= 0; i--) {
+			const candidate = deps.entries[i] as JournalEntry;
+			if (candidate.seq >= entry.seq || page(candidate) !== page(entry)) continue;
+			if (candidate.command !== 'workspace-app-set' || candidate.result.success !== true) continue;
+			const given = candidate.input as { instance?: unknown; enabled?: unknown } | undefined;
+			if (given?.instance !== instance || given.enabled === undefined) continue;
+			if (given.enabled !== false) break;
+			transition = candidate;
+			const prev = (candidate.result.undoArgs as { enabled?: unknown } | undefined)?.enabled;
+			if (prev !== false) break;
+		}
+		if (!transition) return undefined;
+		const prev = (transition.result.undoArgs as { enabled?: unknown } | undefined)?.enabled;
+		if (prev === false) return undefined;
+
+		let overlapping = false;
+		if (confirmation.startsWith('ntf_') || confirmation.startsWith('sntf_')) {
+			const origin = entry.context?.origin;
+			if (typeof origin !== 'string') return undefined;
+			const act = byTrace.get(origin);
+			const validAct =
+				!act ||
+				(act.seq > entry.seq &&
+					page(act) === page(entry) &&
+					order(act) < order(entry) &&
+					confirms(act, confirmation));
+			overlapping =
+				validAct &&
+				order(entry) < order(transition) &&
+				begun(entry) <= finished(transition) &&
+				finished(entry) >= begun(transition);
+		} else if (confirmation.startsWith('cnf_')) {
+			const opened = deps.entries.find(
+				(each) =>
+					each.seq < entry.seq &&
+					page(each) === page(entry) &&
+					each.command === 'prompt-settle' &&
+					each.result.success === true &&
+					(each.input as { open?: { id?: unknown } } | undefined)?.open?.id === confirmation
+			);
+			const overlayId = (opened?.result.data as { overlay?: { overlayId?: unknown } } | undefined)
+				?.overlay?.overlayId;
+			const dismiss =
+				opened && typeof overlayId === 'string'
+					? deps.entries.find(
+							(each) =>
+								each.seq > opened.seq &&
+								each.seq < entry.seq &&
+								page(each) === page(entry) &&
+								each.command === 'overlay-dismiss' &&
+								each.result.success === true &&
+								humanOf(each) &&
+								(each.input as { overlayId?: unknown; result?: unknown } | undefined)?.overlayId ===
+									overlayId &&
+								(each.input as { result?: unknown } | undefined)?.result === 'confirm'
+						)
+					: undefined;
+			overlapping =
+				dismiss !== undefined &&
+				transition.seq > dismiss.seq &&
+				order(entry) < order(transition) &&
+				order(dismiss) < order(transition) &&
+				finished(entry) >= begun(transition);
+		}
+		if (!overlapping) return undefined;
+
+		const { enabled: _dropped, ...restOverrides } = current.overrides;
+		const restored = {
+			...current,
+			overrides: prev === true ? { ...restOverrides, enabled: true } : restOverrides,
+		};
+		workspaceApps.put(restored);
+		return async () => {
+			workspaceApps.put(current);
+		};
+	};
+
+	const holdAppEnabled = (entry: JournalEntry): Array<() => Promise<void>> => {
+		// Pre-dispatch refusals in `confirmations.ts` carry `replay: 'recorded'`, and middleware refusals before
+		// `confirmedRun` ran settle `declined` via `prompt-settle`. Never infer refusal from the error code alone,
+		// since a running handler may legitimately forward `APP_DISABLED` or `CONFIRMATION_DECLINED`.
+		if (entry.context?.replay === 'recorded') return [];
+		const confirmation = entry.context?.confirmation;
+		if (typeof confirmation !== 'string') return [];
+		const settled = settles.get(confirmation)?.find((each) => each.entry.seq > entry.seq);
+		if (settled?.state === 'declined') return [];
+		const targets = new Set<string>();
+		if (typeof entry.context?.instance === 'string') targets.add(entry.context.instance);
+		if (typeof entry.context?.caller === 'string') targets.add(entry.context.caller);
+		const releases: Array<() => Promise<void>> = [];
+		for (const instance of targets) {
+			const release = holdInstanceEnabled(entry, confirmation, instance);
+			if (release) releases.push(release);
+		}
+		return releases;
+	};
+
+	/**
+	 * Two-step hold for a `confirmation-group-act` whose first question was confirmed or declined on its own
+	 * between the group's planning check and `host.answer(first)` (#6038 case 4).
+	 */
+	const holdGroupFirstRace = async (
+		entry: JournalEntry
+	): Promise<(() => Promise<void>) | undefined> => {
+		if (
+			entry.command !== 'confirmation-group-act' ||
+			(entry.input as Given | undefined)?.answer !== 'confirm' ||
+			!deps.onAfterList
+		)
+			return undefined;
+		const results = (
+			entry.result.data as
+				| {
+						results?: ReadonlyArray<{
+							confirmation?: unknown;
+							state?: unknown;
+							error?: { code?: string };
+						}>;
+				  }
+				| undefined
+		)?.results;
+		if (
+			!Array.isArray(results) ||
+			results.length !== 1 ||
+			results[0]?.state !== 'failed' ||
+			results[0]?.error?.code !== 'CONFIRMATION_GROUP_CHANGED' ||
+			typeof results[0]?.confirmation !== 'string'
+		)
+			return undefined;
+		const firstId = results[0].confirmation;
+		if (!namedBy(entry).includes(firstId)) return undefined;
+		if (
+			deps.entries.some(
+				(each) => each.context?.origin === entry.traceId && each.context?.parent === undefined
+			)
+		)
+			return undefined;
+		// Require evidence that group planning could precede the individual claim/settlement: the group began
+		// before the individual confirmed run (or standalone decline) began, and overlapped it in time.
+		const otherRuns = (runs.get(firstId) ?? []).filter(
+			(run) => run.context?.origin !== entry.traceId && page(run) === page(entry)
+		);
+		const overlappingConfirm = otherRuns.some((run) => {
+			const act = byTrace.get(run.context?.origin as string);
+			const target = act ?? run;
+			return (
+				order(entry) < order(run) && begun(entry) <= begun(run) && finished(entry) >= begun(target)
+			);
+		});
+		const overlappingDecline =
+			!overlappingConfirm &&
+			deps.entries.some((other) => {
+				if (
+					other.command !== 'notification-act' ||
+					other.context?.parent !== undefined ||
+					other.result.success !== true ||
+					page(other) !== page(entry) ||
+					other.traceId === entry.traceId
+				)
+					return false;
+				const given = (other.input ?? {}) as Given;
+				const state = (other.result.data as { state?: unknown } | undefined)?.state;
+				return (
+					given.notification === firstId &&
+					given.answer === 'decline' &&
+					state === 'declined' &&
+					order(entry) < order(other) &&
+					begun(entry) <= begun(other) &&
+					finished(entry) >= begun(other)
+				);
+			});
+		if (!overlappingConfirm && !overlappingDecline) return undefined;
+		const stored = await read(firstId);
+		const row = stored ?? (deps.hidden(firstId) as Row | undefined);
+		if (!row?.confirmation) return undefined;
+		// Keep `firstId` pending & unclaimed during the planning `list(table)` check.
+		if (!stored || row.confirmation.state !== 'pending' || row.claim !== undefined) {
+			const { claim: _claim, ...clean } = row;
+			await write(firstId, {
+				...clean,
+				confirmation: { ...clean.confirmation, state: 'pending' },
+			});
+		}
+		deps.onAfterList(async (listedTable) => {
+			if (listedTable !== table) return;
+			deps.onAfterList?.(undefined);
+			if (stored?.confirmation && stored.confirmation.state !== 'pending') {
+				await write(firstId, stored);
+				return;
+			}
+			const currentRow = (await read(firstId)) ?? row;
+			if (!currentRow.confirmation) return;
+			await write(firstId, {
+				...currentRow,
+				confirmation: { ...currentRow.confirmation, state: 'pending' },
+				claim: `replay:${entry.traceId ?? ''}`,
+			});
+		});
+		return async () => {
+			deps.onAfterList?.(undefined);
+			if (stored && stored.readAt === undefined) {
+				const after = await read(firstId);
+				if (after?.readAt !== undefined && !(await readMarkedByLater(entry, stored))) {
+					await write(firstId, { ...stored, readAt: after.readAt });
+					return;
+				}
+			}
+			await write(firstId, stored);
 		};
 	};
 
 	return {
 		async during(entry, replay) {
-			// A nested call is answered from its record, and one that was refused found no claim.
-			if (!entry || entry.context?.parent !== undefined || entry.result.success !== true)
-				return replay();
+			// A nested call is answered from its record.
+			if (!entry || entry.context?.parent !== undefined) return replay();
 			const letGo: Array<() => Promise<void>> = [];
 			try {
-				for (const id of namedBy(entry)) {
-					const release = await hold(entry, id);
-					if (release) letGo.push(release);
+				letGo.push(...holdAppEnabled(entry));
+				// A refused action found no claim (or could not have marked notices read).
+				if (entry.result.success === true) {
+					if (entry.command === 'confirmation-list') {
+						letGo.push(...(await holdForList(entry)));
+					} else if (entry.command === 'notification-read') {
+						letGo.push(...(await holdForRead(entry)));
+					} else if (entry.command === 'prompt-settle') {
+						const settle = (
+							entry.input as { settle?: { id?: unknown; state?: unknown } } | undefined
+						)?.settle;
+						const settleId = settle?.id;
+						if (typeof settleId === 'string') {
+							const before = await read(settleId);
+							const settledView =
+								before?.confirmation && settle?.state === 'confirmed'
+									? {
+											...before,
+											confirmation: { ...before.confirmation, state: 'confirmed' },
+										}
+									: before;
+							if (
+								before &&
+								before.readAt === undefined &&
+								settledView &&
+								(await readMarkedByLater(entry, settledView))
+							) {
+								letGo.push(async () => {
+									const after = await read(settleId);
+									if (!after || after.readAt === undefined) return;
+									const { readAt: _dropped, ...unread } = after;
+									await write(settleId, unread as Row);
+								});
+							}
+						}
+					} else {
+						const groupFirst = await holdGroupFirstRace(entry);
+						if (groupFirst) {
+							letGo.push(groupFirst);
+						} else {
+							for (const id of namedBy(entry)) {
+								const release = await hold(entry, id);
+								if (release) letGo.push(release);
+							}
+						}
+					}
 				}
 				return await replay();
 			} finally {
-				for (const release of letGo) await release();
+				for (let i = letGo.length - 1; i >= 0; i--) await letGo[i]?.();
 			}
 		},
 	};

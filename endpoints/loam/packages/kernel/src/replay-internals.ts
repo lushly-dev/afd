@@ -12,6 +12,8 @@ import {
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NestedRerunV1 } from './journal-order.js';
+import type { AccessActorV1 } from './scope/access.js';
+import type { ScopeV1, WorkspaceAppV1 } from './scope/records.js';
 
 /** Finish a re-run nested call on an early return, forwarding `result` to `rerun.done` (#2325). */
 export function finishRerun<T>(
@@ -94,4 +96,12 @@ export interface KernelPartsInternals {
 		context: CommandContext,
 		result: CommandResult
 	): Promise<void>;
+	/** Set by the kernel for replay: live scope reads and temporary `enabled` restore for an in-flight confirmed run (#6038). */
+	replayScope?: {
+		workspaceApps: {
+			get(id: string): WorkspaceAppV1 | undefined;
+			put(record: WorkspaceAppV1): void;
+		};
+		allows(actor: AccessActorV1, scope: ScopeV1): boolean;
+	};
 }
