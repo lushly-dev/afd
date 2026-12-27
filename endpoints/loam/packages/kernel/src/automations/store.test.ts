@@ -24,6 +24,7 @@ import {
 import { AutomationRefusal, createAutomationStore } from './store.js';
 
 const ADA = 'ada';
+const APP_EVENT_HEAD = 'app_event_head';
 const WRITE: AutomationWriteV1 = {
 	trigger: { app: 'groceries', event: 'groceries.item-added' },
 	action: { instance: 'counter', command: 'counter-add' },
@@ -265,6 +266,53 @@ describe('P7-C2: automations claim, settle and runs (13.2)', () => {
 			failing: [],
 			retryAt: 2 + AUTOMATION_LIMITS.leaseMs,
 		});
+	});
+
+	it('P7-C2 (#5991): a check says whether a claim has anything to do, and writes nothing', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(41));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		const ask = async (now: number, person = ADA) => {
+			const before = JSON.stringify(await store.list(AUTOMATION_STATE_TABLE));
+			const runs = (await store.list(AUTOMATION_RUN_TABLE)).data.length;
+			const { pending, retryAt, claims } = await automations.claimRound(
+				person,
+				{ executor: 'exe_a', automations: [], check: [id] },
+				now
+			);
+			expect(claims).toEqual([]);
+			expect(JSON.stringify(await store.list(AUTOMATION_STATE_TABLE))).toBe(before);
+			expect((await store.list(AUTOMATION_RUN_TABLE)).data).toHaveLength(runs);
+			return { pending, retryAt };
+		};
+		const claim = (now: number) =>
+			automations.claimRound(ADA, { executor: 'exe_a', automations: [id] }, now);
+		expect(await ask(1)).toEqual({ pending: false, retryAt: undefined });
+		await publish(store);
+		expect(await ask(1)).toEqual({ pending: true, retryAt: undefined });
+		// Another person's question about it says nothing.
+		expect(await ask(1, 'bea')).toEqual({ pending: false, retryAt: undefined });
+		// A live lease is asked about again once it lapses, and then a claim ends its run, though no event is new.
+		expect((await claim(1)).claims).toHaveLength(1);
+		const lapse = 1 + AUTOMATION_LIMITS.leaseMs;
+		expect(await ask(2)).toEqual({ pending: false, retryAt: lapse });
+		expect(await ask(lapse)).toEqual({ pending: true, retryAt: undefined });
+		await claim(lapse);
+		expect(await ask(lapse)).toEqual({ pending: false, retryAt: undefined });
+		// A run ended but still marked open, as a store from before #5990 holds.
+		const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		const [run] = await automations.runs(ADA);
+		const open = { run: run?.id as string, seq: 1, leaseUntil: lapse * 9 };
+		await store.update(AUTOMATION_STATE_TABLE, id, { ...state, open });
+		expect(await ask(lapse)).toEqual({ pending: true, retryAt: undefined });
+		await claim(lapse);
+		// Events pruned unseen are a claim's to report.
+		await store.update(APP_EVENT_HEAD, `personal\u0000${ADA}`, { oldest: 5 });
+		expect(await ask(lapse)).toEqual({ pending: true, retryAt: undefined });
+		// Turned off, nothing of it waits.
+		await automations.claimRound(ADA, { executor: 'exe_a', automations: [], disable: [id] }, lapse);
+		await publish(store);
+		expect(await ask(lapse)).toEqual({ pending: false, retryAt: undefined });
 	});
 
 	it('P7-C2: names an automation its claim turned off, when a lapsed run is the fifth failure', async () => {

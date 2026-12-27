@@ -38,6 +38,11 @@ export interface AutomationExecutorOptions {
 	/** Undefined when the list could not be read (the hosted lane's transport), so the poll keeps going. */
 	list(person: string): Promise<AutomationV1[] | undefined>;
 	claim(person: string, input: AutomationClaimInputV1): Promise<AutomationClaimRoundV1>;
+	/** Whether a claim has anything to do, writing nothing; no `pending` from a server that cannot say (#5991). */
+	check(
+		person: string,
+		input: AutomationClaimInputV1
+	): Promise<{ pending: boolean | undefined; retryAt?: number }>;
 	settle(person: string, input: AutomationSettleInputV1): Promise<AutomationSettledV1 | undefined>;
 	hosted(): boolean;
 	assemble(
@@ -79,6 +84,28 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 	let lockCheck: Promise<void> | undefined;
 	let halted = false;
 	let pending = false;
+	/**
+	 * Whether the next round reads revocations though nothing waits, so an idle automation is turned off for one (#5991): at
+	 * start, once told of one or shown again, and until each automation it found is off. A claim reads them either way.
+	 */
+	let unread = true;
+	/** The person and automations of the last read, so one made since, or whose app has loaded since, is read for. */
+	let readFor: string | undefined;
+	/** The last pass's automations whose app this tab ran. */
+	let ran: AutomationV1[] = [];
+	/**
+	 * Automations found to turn off while this tab ran their app, until the list shows each off: read for though the app
+	 * has stopped since. One whose app had stopped before is left on: the person's other device may run a good version.
+	 */
+	let found: string[] = [];
+	/** The read a shown tab makes at once, for `idle`. */
+	let looking: Promise<void> | undefined;
+	const ready = () =>
+		deps
+			.apps()
+			.summaries()
+			.filter((app) => app.state === 'ready')
+			.map((app) => app.instance);
 	let running: Promise<void> | undefined;
 	let poll: ReturnType<typeof setTimeout> | undefined;
 
@@ -89,10 +116,32 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 	const channel =
 		typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : undefined;
 	if (channel) {
-		channel.onmessage = () => wake();
+		channel.onmessage = (event) => wake(event.data === 'revoked');
 		// Outside a page (Node), the channel never holds the process open.
 		(channel as { unref?(): void }).unref?.();
 	}
+
+	// A tab shown again has every tab read revocations, so one whose message was lost is corrected then (#5991).
+	const page = (globalThis as { document?: EventTarget & { visibilityState?: string } }).document;
+	const shown = () => {
+		if (page?.visibilityState !== 'visible') return;
+		looking = look()
+			.catch(() => {})
+			.finally(() => {
+				looking = undefined;
+				if (!halted) announce(true);
+			});
+	};
+	/** Read for what this tab runs now, from its own store alone: the refresh a shown tab makes stops a revoked app. */
+	async function look(): Promise<void> {
+		const person = lockedPerson;
+		const running = ready();
+		const here = ran.filter((each) => running.includes(each.action.instance));
+		if (person === undefined || here.length === 0) return;
+		const known = await revocation(person, here);
+		if (known && person === lockedPerson) found = [...new Set([...found, ...known.disable])];
+	}
+	page?.addEventListener?.('visibilitychange', shown);
 
 	// The election: per-person Web Lock (#4711), so two people in one profile never block each other.
 	const locks = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
@@ -102,6 +151,8 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 		lockRelease?.();
 		lockRelease = undefined;
 		leader = false;
+		ran = [];
+		found = [];
 	}
 	function ensureLock(person: string | undefined): void {
 		if (halted || person === lockedPerson) return;
@@ -155,8 +206,15 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 	}
 	ensureLock(deps.person());
 
-	function wake(): void {
+	/** Tell the profile's other tabs that events were written here, or, here too, to read revocations again. */
+	function announce(revoked?: boolean): void {
+		if (revoked) wake(true);
+		channel?.postMessage(revoked ? 'revoked' : 'published');
+	}
+
+	function wake(revoked?: boolean): void {
 		if (halted) return;
+		if (revoked) unread = true;
 		ensureLock(deps.person());
 		pending = true;
 		running ??= loop().finally(() => {
@@ -292,26 +350,53 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 		const automations = listed.filter((each) => each.enabled);
 		schedule(automations.length > 0, retryNotice ? deps.now() + CALL_MS : undefined);
 		if (automations.length === 0) return;
-		const loaded = new Set(
-			deps
-				.apps()
-				.summaries()
-				.filter((app) => app.state === 'ready')
-				.map((app) => app.instance)
-		);
+		const loaded = new Set(ready());
 		const here = automations.filter((each) => loaded.has(each.action.instance));
-		if (here.length === 0) return;
+		const watched = automations.filter(
+			({ id, action }) => loaded.has(action.instance) || found.includes(id)
+		);
+		ran = here;
+		if (watched.length === 0) return;
 		const byId = new Map(here.map((each) => [each.id, each]));
+		const ids = [...byId.keys()];
+		const reader = [person, ...watched.map((each) => each.id)].join();
+		// With no channel, nothing tells this tab of another's revocation: it reads them each wake.
+		let read = !channel || readFor !== reader;
 		for (let round = 0; round < ROUNDS && !halted; round++) {
+			if (!read && !unread) {
+				if (ids.length === 0) return;
+				const asked = await options.check(person, { executor, automations: [], check: ids });
+				if (asked.retryAt !== undefined) schedule(true, asked.retryAt);
+				// Only a plain no stops here: a server that does not know the question gets the claim it always had.
+				if (asked.pending === false) return;
+				// Told of a revocation, or an app stopped, while the server answered: a new pass lists and takes what runs again.
+				const running = ready();
+				if (unread || here.some((each) => !running.includes(each.action.instance))) {
+					pending = true;
+					return;
+				}
+			}
+			// Cleared before the read, so a revocation told of during it is read for next.
+			unread = false;
 			// Read each round: a version revoked during a round's runs is read before the next claims (section 10).
-			const read = await revocation(person, here);
+			const known = await revocation(person, watched);
 			// Claims nothing it cannot vouch for, and reads again soon on every lane.
-			if (read === undefined) return schedule(true, deps.now() + CALL_MS);
-			const { revoked, disable } = read;
+			if (known === undefined) {
+				unread = true;
+				return schedule(true, deps.now() + CALL_MS);
+			}
+			// Told of one during the read, which may have missed it: that wake's pass lists and reads again before claiming.
+			if (unread) return;
+			readFor = reader;
+			const { revoked, disable } = known;
+			found = disable;
+			// Until the list shows each of these off: a claim that failed, or a write that lost, is tried again.
+			if (disable.length > 0) unread = true;
+			else if (ids.length === 0) return;
 			const claimedAt = deps.now();
 			const { claims, failing, more, retryAt } = await options.claim(person, {
 				executor,
-				automations: here.filter((each) => !disable.includes(each.id)).map((each) => each.id),
+				automations: ids.filter((id) => !disable.includes(id)),
 				...(revoked.length > 0 ? { revoked } : {}),
 				...(disable.length > 0 ? { disable } : {}),
 			});
@@ -319,9 +404,11 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 			// A live lease another executor holds: a wake once it lapses ends that run and claims on.
 			if (retryAt !== undefined) schedule(true, retryAt);
 			if (claims.length === 0) {
-				if (more) continue;
+				read = more === true;
+				if (read) continue;
 				return;
 			}
+			read = false;
 			for (const claim of claims) {
 				const automation = byId.get(claim.automation);
 				// The rest's leases lapse unrun, never called once another executor may have ended them (13.2's lease):
@@ -475,7 +562,7 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 				? pollWake
 				: Math.min(leaseWake, pollWake ?? Number.POSITIVE_INFINITY);
 		if (ms === undefined) return;
-		poll = setTimeout(wake, ms);
+		poll = setTimeout(() => wake(), ms);
 		(poll as { unref?(): void }).unref?.();
 	}
 
@@ -484,20 +571,18 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 		halted = true;
 		if (poll !== undefined) clearTimeout(poll);
 		channel?.close();
+		page?.removeEventListener?.('visibilitychange', shown);
 		releaseLock();
 		ended();
 	}
 
 	return {
 		wake,
-		/** Tell the profile's other tabs that events were written here. */
-		announce(): void {
-			channel?.postMessage('published');
-		},
+		announce,
 		/** Resolves once nothing is claimed or running (the scenario runner's wait). */
 		async idle(): Promise<void> {
 			if (lockCheck) await lockCheck;
-			while (running) await running;
+			while (looking || running) await (looking ?? running);
 		},
 		stop,
 		/** Resolves once it has stopped. */
