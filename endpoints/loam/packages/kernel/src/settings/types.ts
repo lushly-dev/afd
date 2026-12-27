@@ -37,6 +37,8 @@ export interface SettingsKit
 		'define' | 'success' | 'kernelFailure' | 'z' | 'callNow' | 'archivedRefusal'
 	> {
 	personKey(actor: AccessActorV1): string | undefined;
+	/** What a command answers while a part of it cannot load. */
+	notLoaded: DocumentKit['notLoaded'];
 }
 
 export interface SettingsDeps {

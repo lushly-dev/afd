@@ -12,6 +12,7 @@ import type { OverlayStore } from '../overlays/store.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
 import type { StoredConfirmation } from './confirmation-parts.js';
+import type { Experiments } from './experiments.js';
 
 export interface ExperimentHostDeps {
 	store: DataAdapter;
@@ -65,6 +66,36 @@ export function isManifestTypeGated(
 ): boolean {
 	const owner = manifestTypeOwner(apps, type);
 	return owner !== undefined && experiments?.ready() === true && experiments.gated(owner);
+}
+
+/** What settling the experiments reads of the kernel and of the shell's wiring. */
+export interface ExperimentSettleDeps {
+	internals?: { readonly replaying?: boolean | undefined } | undefined;
+	disposed?: (() => boolean) | undefined;
+	runBoot(name: string, input: unknown): Promise<unknown>;
+	experiments(): Pick<Experiments, 'settleChanges'> | undefined;
+	/** Whether a server holds the person's experiments. */
+	served(): boolean;
+}
+
+/** The removed experiments' enablements, deleted by boot's journaled settle, and changed ones told; never in a replay. */
+export function experimentSettler(deps: ExperimentSettleDeps) {
+	let settling: Promise<void> = Promise.resolve();
+	return (postRefresh = false): Promise<void> => {
+		const run = settling.then(async () => {
+			const experiments = deps.experiments();
+			if (deps.internals?.replaying === true || !experiments || deps.disposed?.()) return;
+			// On a hosted browser, the server owns `experiment-enablement` and person experiments; never drop or
+			// rewrite them locally (phase 5, 10.1.3).
+			if (deps.served() && !postRefresh) return;
+			const changed = await experiments.settleChanges(
+				postRefresh ? { postRefresh: true } : undefined
+			);
+			if (changed && !deps.disposed?.()) await deps.runBoot('experiment-settle', changed);
+		});
+		settling = run.catch(() => undefined);
+		return run;
+	};
 }
 
 export function experimentHost(deps: ExperimentHostDeps) {

@@ -3,37 +3,29 @@
  * `task-cancel`, and `BOOT_ONLY` `task-settle`. Keeps the upstream id strictly private to the store, enforces caller
  * ownership (§6.2), decision order (§6.3), bounds & retention (§6.4), polling cache & unreadability (§6.5), and
  * journals `task-settle` once per task at its first terminal or `unreadable` state so `events.ts` projects
- * `mount-mutated` for mutation tasks and nothing for reads.
+ * `mount-mutated` for mutation tasks and nothing for reads. What the first four run is `task-runs.ts`, loaded with the
+ * first of them, or once a mounted app is open; the rows are `task-rows.ts`, which a boot settles by itself.
  */
 
 import {
 	type CommandContext,
 	type CommandResult,
-	failure,
 	type JsonSchema,
 	success,
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import { runBatch } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { MountedTaskHostV1 } from '../apps-runtime.js';
-import { INTERNAL_COMMANDS, SHELL_EXPOSE } from '../commands.js';
-import type { KernelFieldContext } from '../context-fields.js';
-import { kernelFailure } from '../errors.js';
-import { type AccessActorV1, personOf } from '../scope/access.js';
-import { archivedRefusal, canOpen, disabledRefusal } from '../scope/main-state.js';
+import { SHELL_EXPOSE } from '../commands.js';
 import type { ScopeV1 } from '../scope/records.js';
-import type { McpTaskInfo, McpTaskStatus } from '../types.js';
+import type { McpTaskStatus } from '../types.js';
 import { DOCUMENT_KIT } from './command-kit.js';
 import type { LateCommandDeps } from './index.js';
+import { onDemand } from './on-demand.js';
+import { createTaskRows, TASK_TABLE } from './task-rows.js';
+import type { TaskRuns } from './task-runs.js';
 
-export const TASK_TABLE = 'task';
-export const TASK_STARTING_TIMEOUT_MS = 60_000;
-export const TASK_RETENTION_MS = 24 * 60 * 60 * 1000;
-export const TASK_MAX_RUNNING_PER_INSTANCE = 8;
-export const TASK_MAX_PER_PERSON = 32;
-export const TASK_STATUS_MESSAGE_MAX = 256;
-export const TASK_LIST_DEFAULT_LIMIT = 50;
+export { TASK_TABLE };
 export const TASK_LIST_MAX_LIMIT = 100;
 
 export type KernelTaskState = 'starting' | McpTaskStatus | 'unreadable';
@@ -89,14 +81,23 @@ export interface TaskPreflightSuccess {
 	taskState?: string;
 }
 
+export type TaskPreflight = TaskPreflightSuccess | { ok: false; result: CommandResult<never> };
+
 export interface TasksRuntime {
+	/** The four a caller may run, and `task-settle`, which only the kernel's own boot does. */
 	readonly commands: readonly ZodCommandDefinition[];
-	readonly settleCommand: ZodCommandDefinition;
-	/** Steps 1–4 of spec §6.3, shared with `copilot/enforce.ts` so nothing confirms before eligibility. */
-	preflight(
-		input: unknown,
+	/** Load what they run before it is asked for, where a mounted app may start a task. */
+	begin(): void;
+	/**
+	 * Why `command` cannot run yet, asked before an approval or a suggestion of it is used up; undefined at once where
+	 * nothing is waited for: they are here, or it needs none of them.
+	 */
+	unready(
+		command: string,
 		context: CommandContext
-	): Promise<TaskPreflightSuccess | { ok: false; result: CommandResult<never> }>;
+	): Promise<CommandResult<never> | undefined> | undefined;
+	/** Steps 1–4 of spec §6.3, shared with `copilot/enforce.ts` so nothing confirms before eligibility. */
+	preflight(input: unknown, context: CommandContext): Promise<TaskPreflight>;
 	/** Refusal-only preflight for `palette-run { command, asTask: true }` before opening the form. */
 	preflightCommand(
 		command: string,
@@ -111,148 +112,12 @@ export interface TasksRuntime {
 	reconcile(now?: number): Promise<void>;
 }
 
-const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
-const TASK_ID_RE = /^tsk_[a-z2-7]{26}$/;
-const CURSOR_RE = /^v1\.(\d+)\.(tsk_[a-z2-7]{26})$/;
-const SPECIALIST_TOOLS = Symbol.for('dev.loam/specialist-tools');
-const MCP_TASK_STATUSES: ReadonlySet<string> = new Set([
-	'working',
-	'input_required',
-	'completed',
-	'failed',
-	'cancelled',
-]);
-const isMcpTaskStatus = (value: unknown): value is McpTaskStatus =>
-	typeof value === 'string' && MCP_TASK_STATUSES.has(value);
-
-/** Generate `tsk_` + 26 lowercase base32 characters from 130 cryptographic random bits (spec §6.1). */
-export function generateTaskId(): string {
-	const bytes = new Uint8Array(17);
-	crypto.getRandomValues(bytes);
-	let bits = 0;
-	let value = 0;
-	let out = '';
-	for (let i = 0; i < bytes.length && out.length < 26; i++) {
-		value = (value << 8) | (bytes[i] as number);
-		bits += 8;
-		while (bits >= 5 && out.length < 26) {
-			bits -= 5;
-			out += BASE32_ALPHABET[(value >>> bits) & 31];
-		}
-	}
-	return `tsk_${out}`;
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const isRunning = (state: KernelTaskState): boolean =>
-	state === 'starting' || state === 'working' || state === 'input_required';
-
-const isFinished = (state: KernelTaskState): boolean =>
-	state === 'completed' || state === 'failed' || state === 'cancelled';
-
-const isSettledState = (state: KernelTaskState): boolean =>
-	isFinished(state) || state === 'unreadable';
-
-function cutStatusMessage(message: unknown): string | undefined {
-	if (typeof message !== 'string' || message.length === 0) return undefined;
-	return message.slice(0, TASK_STATUS_MESSAGE_MAX);
-}
-
-function publicTask(row: StoredTaskV1): TaskRecordV1 {
-	return {
-		id: row.id,
-		instance: row.instance,
-		command: row.command,
-		state: row.state,
-		...(row.statusMessage !== undefined ? { statusMessage: row.statusMessage } : {}),
-		startedBy: row.startedBy,
-		createdAt: row.createdAt,
-		lastReadAt: row.lastReadAt,
-		...(row.finishedAt !== undefined ? { finishedAt: row.finishedAt } : {}),
-		expiresAt: row.expiresAt,
-		...(row.pollIntervalMs !== undefined ? { pollIntervalMs: row.pollIntervalMs } : {}),
-		cancelRequested: row.cancelRequested,
-	};
-}
-
-/** Byte-identical `NOT_FOUND` for unknown id, dropped record, or another caller's task (spec §6.2, §6.7). */
-function taskNotFound(): CommandResult<never> {
-	return kernelFailure(
-		'NOT_FOUND',
-		'No such task for this caller',
-		"Use task-list to see your tasks. For work you did not start, read its command's task_state command, which the command list shows",
-		{ retryable: false, recovery: { kind: 'call', command: 'task-list' } }
-	);
-}
-
-function taskNotSupported(command: string): CommandResult<never> {
-	return kernelFailure(
-		'HOST_LOAM_TASK_NOT_SUPPORTED',
-		`'${command}' cannot run as a task here`,
-		`Call ${command} directly`,
-		{ retryable: false }
-	);
-}
-
-function taskUnreadable(taskState: string | undefined): CommandResult<never> {
-	const suggestion = taskState
-		? `Read ${taskState} for whether the work runs now and how its latest run ended, before starting it again with task-start`
-		: "Read the app's own state for whether the work runs now and how its latest run ended, before starting it again with task-start";
-	return kernelFailure(
-		'HOST_LOAM_TASK_UNREADABLE',
-		'Loam can no longer read this task, and never saw it finish',
-		suggestion,
-		{ retryable: false }
-	);
-}
-
-function resultGoneWarning(taskState: string | undefined) {
-	return {
-		code: 'HOST_LOAM_TASK_RESULT_GONE',
-		message: taskState
-			? `The instance no longer keeps this task's result; read ${taskState} for whether the work runs now and how its latest run ended`
-			: "The instance no longer keeps this task's result; read the app's own state for current state",
-	};
-}
-
-function startedByOf(context: CommandContext): string {
-	const caller = (context as KernelFieldContext).caller;
-	if (typeof caller === 'string' && caller.length > 0) return `app:${caller}`;
-	if (context.actor?.kind === 'agent') return `agent:${context.actor.id}`;
-	return 'person';
-}
-
-function isPersonAtShell(context: CommandContext): boolean {
-	const caller = (context as KernelFieldContext).caller;
-	return caller === undefined && context.actor?.kind !== 'agent';
-}
-
-function validCreateTaskInfo(info: McpTaskInfo | undefined): info is McpTaskInfo {
-	if (!info || typeof info !== 'object') return false;
-	if (typeof info.taskId !== 'string' || info.taskId.length < 1 || info.taskId.length > 128)
-		return false;
-	if (typeof info.ttlMs !== 'number' || !Number.isSafeInteger(info.ttlMs) || info.ttlMs < 0)
-		return false;
-	return true;
-}
-
-/** When the server says it drops a task, from the time it made it (or `createdAt`); undefined with no usable `ttlMs`. */
-function expiryOf(
-	state: { ttlMs?: unknown; createdAt?: unknown } | undefined,
-	createdAt: number
-): number | undefined {
-	if (typeof state?.ttlMs !== 'number' || !Number.isSafeInteger(state.ttlMs) || state.ttlMs < 0)
-		return undefined;
-	const made = typeof state.createdAt === 'string' ? Date.parse(state.createdAt) : Number.NaN;
-	return (Number.isFinite(made) ? made : createdAt) + state.ttlMs;
-}
-
 const taskStartInput = z.strictObject({
 	command: z.string().check(z.minLength(1), z.maxLength(128)),
 	input: z.optional(z.record(z.string(), z.unknown())),
 });
+
+export type TaskStartInput = z.infer<typeof taskStartInput>;
 
 const TASK_START_JSON: JsonSchema = {
 	type: 'object',
@@ -272,6 +137,8 @@ const taskRefInput = z.strictObject({
 	task: z.string().check(z.minLength(1), z.maxLength(128)),
 });
 
+export type TaskRefInput = z.infer<typeof taskRefInput>;
+
 const TASK_REF_JSON: JsonSchema = {
 	type: 'object',
 	properties: {
@@ -288,6 +155,8 @@ const taskListInput = z.strictObject({
 	limit: z.optional(z.int().check(z.minimum(1), z.maximum(TASK_LIST_MAX_LIMIT))),
 	cursor: z.optional(z.string().check(z.maxLength(128))),
 });
+
+export type TaskListInput = z.infer<typeof taskListInput>;
 
 const TASK_LIST_JSON: JsonSchema = {
 	type: 'object',
@@ -343,288 +212,45 @@ export interface CreateTasksDeps {
 }
 
 export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRuntime {
-	const { store, scope } = deps;
-	const workspaceId = () => scope.workspace.id;
-	const nowOf = (context?: CommandContext): number =>
-		context ? DOCUMENT_KIT.callNow(context) : (deps.clock?.now() ?? Date.now());
-	const replaying = () => deps.internals?.replaying === true;
-
-	const putTask = async (row: StoredTaskV1): Promise<void> => {
-		const { summary } = await runBatch(store, [
-			{ op: 'remove', table: TASK_TABLE, id: row.id },
-			{
-				op: 'put',
-				table: TASK_TABLE,
-				id: row.id,
-				data: row as unknown as Record<string, unknown>,
-			},
-		]);
-		if (summary.failed > 0) throw new Error(`Could not persist task '${row.id}'`);
+	const rows = createTaskRows(deps);
+	/** One for the kernel, whose locks every call shares. */
+	const runtime = onDemand(deps, async () => {
+		const { createTaskRuns } = await import('./task-runs.js');
+		return createTaskRuns({ deps, definitionOf }, rows);
+	});
+	/** Why a call cannot use them, or undefined once they are here. `opens`: see `OnDemand`. */
+	const unready = async (
+		context: CommandContext,
+		opens: boolean
+	): Promise<CommandResult<never> | undefined> =>
+		(await runtime.wait(context, opens)) ??
+		(runtime.made ? undefined : DOCUMENT_KIT.notLoaded(context, 'Background tasks'));
+	/** What `use` answers once they are here, or `refused` where the call may not go on. */
+	const using = async <T>(
+		context: CommandContext,
+		use: (runs: TaskRuns) => Promise<T>,
+		refused: (refusal: CommandResult<never>) => T,
+		opens = false
+	): Promise<T> => {
+		const refusal = runtime.made ? undefined : await unready(context, opens);
+		return refusal ? refused(refusal) : use(runtime.made as TaskRuns);
 	};
+	const run = (
+		context: CommandContext,
+		use: (runs: TaskRuns) => Promise<CommandResult<unknown>>
+	): Promise<CommandResult<unknown>> => using(context, use, (refusal) => refusal);
 
-	const deleteTask = async (id: string): Promise<void> => {
-		await store.remove(TASK_TABLE, id).catch(() => {});
-	};
-
-	const allWorkspaceTasks = async (): Promise<StoredTaskV1[]> => {
-		const ws = workspaceId();
-		const listed = await store.list<StoredTaskV1>(TASK_TABLE);
-		return listed.data.filter((row) => row.workspace === ws && TASK_ID_RE.test(row.id));
-	};
-
-	const taskStateFor = (instance: string, command: string): string | undefined =>
-		deps.apps().taskHost?.(instance)?.taskInfo(command).taskState ??
-		deps.apps().owners.get(command)?.taskState;
-
-	/** Per-person and per-task-id mutexes (lock order: person -> task, never reversed). */
-	const personLocks = new Map<string, Promise<void>>();
-	const taskLocks = new Map<string, Promise<void>>();
-
-	async function withLock<T>(
-		locks: Map<string, Promise<void>>,
-		key: string,
-		fn: () => Promise<T>
-	): Promise<T> {
-		const prev = locks.get(key) ?? Promise.resolve();
-		let release!: () => void;
-		const next = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const chained = prev.then(() => next);
-		locks.set(key, chained);
-		await prev;
-		try {
-			return await fn();
-		} finally {
-			release();
-			if (locks.get(key) === chained) locks.delete(key);
-		}
-	}
-
-	/** Journal `task-settle` once per record when it first reaches a terminal or `unreadable` state (spec §6.5). */
-	async function settleOnce(row: StoredTaskV1): Promise<StoredTaskV1> {
-		if (row.settled === true || !isSettledState(row.state)) return row;
-		const settledRow: StoredTaskV1 = { ...row, settled: true };
-		await putTask(settledRow);
-		if (!replaying()) {
-			await deps.runBoot('task-settle', {
-				task: settledRow.id,
-				instance: settledRow.instance,
-				command: settledRow.command,
-				state: settledRow.state,
-				mutation: settledRow.mutation,
-				scope: settledRow.scope,
-			});
-		}
-		return settledRow;
-	}
-
-	/** Settle a task Loam can no longer read, and say so. */
-	async function endUnreadable(row: StoredTaskV1, now: number, taskState: string | undefined) {
-		await settleOnce({ ...row, state: 'unreadable', lastReadAt: now });
-		return taskUnreadable(taskState);
-	}
-
-	/**
-	 * Reconcile one row against `now` (caller MUST hold `taskLocks` for `row.id`):
-	 * - past `expiresAt` -> deleted (`undefined`)
-	 * - `starting` older than 60 s -> `unreadable` + settled
-	 * - running past `upstreamExpiresAt` -> `unreadable` + settled
-	 */
-	async function reconcileLocked(
-		row: StoredTaskV1,
-		now: number
-	): Promise<StoredTaskV1 | undefined> {
-		if (now >= row.expiresAt) {
-			await deleteTask(row.id);
-			return undefined;
-		}
-		if (row.state === 'starting' && now - row.createdAt >= TASK_STARTING_TIMEOUT_MS) {
-			const next: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-			return settleOnce(next);
-		}
-		if (
-			isRunning(row.state) &&
-			row.upstreamExpiresAt !== undefined &&
-			now >= row.upstreamExpiresAt
-		) {
-			const next: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-			return settleOnce(next);
-		}
-		return row;
-	}
-
-	async function reconcileById(id: string, now: number): Promise<StoredTaskV1 | undefined> {
-		return withLock(taskLocks, id, async () => {
-			const current = await store.get<StoredTaskV1>(TASK_TABLE, id);
-			if (!current || current.workspace !== workspaceId()) return undefined;
-			return reconcileLocked(current, now);
-		});
-	}
-
-	async function reconcileAll(now?: number): Promise<void> {
-		const rows = await allWorkspaceTasks();
-		if (rows.length === 0) return;
-		const at = now ?? nowOf();
-		for (const row of rows) {
-			await reconcileById(row.id, at);
-		}
-	}
-
-	/** Ownership & live access check (spec §6.2). */
-	function canCallerAccess(row: StoredTaskV1, context: CommandContext): boolean {
-		const person = personOf(context as { actor?: AccessActorV1 });
-		if (row.person !== person) return false;
-		if (!isPersonAtShell(context) && row.startedBy !== startedByOf(context)) return false;
-		const specialistTools = (context as unknown as Record<symbol, unknown>)[SPECIALIST_TOOLS] as
-			| ReadonlySet<string>
-			| undefined;
-		if (specialistTools !== undefined && !specialistTools.has(row.command)) return false;
-		if (!scope.allows(context.actor as AccessActorV1, row.scope)) return false;
-		const host = deps.apps().taskHost?.(row.instance);
-		if (!host) return false;
-		return host.canReadScope(row.scope, context.actor);
-	}
-
-	/** Steps 1–4 of spec §6.3. Shared by `copilot/enforce.ts` and `task-start`. */
-	async function preflight(
-		rawInput: unknown,
-		context: CommandContext
-	): Promise<TaskPreflightSuccess | { ok: false; result: CommandResult<never> }> {
-		const arg = isRecord(rawInput) ? rawInput : {};
-		const commandName = typeof arg.command === 'string' ? arg.command : '';
-		const cmdInput = isRecord(arg.input) ? arg.input : {};
-		const apps = deps.apps();
-		const owner = apps.owners.get(commandName);
-		const definition = definitionOf(commandName);
-		const caller = (context as KernelFieldContext).caller;
-
-		// Step 1: Command exists and is exposed to caller's interface.
-		if (INTERNAL_COMMANDS.includes(commandName)) {
-			if (caller === undefined && deps.registryLookupRefusal) {
-				const iface = context.interface === 'agent' ? 'agent' : 'palette';
-				const ref = await deps.registryLookupRefusal(iface, commandName);
-				if (ref) return { ok: false, result: ref };
-			}
-			return {
-				ok: false,
-				result: kernelFailure(
-					'COMMAND_NOT_FOUND',
-					`Command '${commandName}' not found`,
-					'List available commands first'
-				),
-			};
-		}
-		if (caller === undefined) {
-			const iface = context.interface === 'agent' ? 'agent' : 'palette';
-			if (deps.registryLookupRefusal) {
-				const ref = await deps.registryLookupRefusal(iface, commandName);
-				if (ref) return { ok: false, result: ref };
-			} else {
-				if (!definition) {
-					return {
-						ok: false,
-						result: kernelFailure(
-							'COMMAND_NOT_FOUND',
-							`Command '${commandName}' not found`,
-							'List available commands first'
-						),
-					};
-				}
-				if (iface === 'agent' && definition.expose?.agent === false) {
-					return {
-						ok: false,
-						result: failure({
-							code: 'COMMAND_NOT_EXPOSED',
-							message: `Command '${commandName}' is not exposed to agent`,
-							suggestion: 'Check the command exposure settings',
-							retryable: false,
-							recovery: { kind: 'external' },
-						}),
-					};
-				}
-				if (iface === 'palette' && definition.expose?.palette === false) {
-					return {
-						ok: false,
-						result: failure({
-							code: 'COMMAND_NOT_EXPOSED',
-							message: `Command '${commandName}' is not exposed to palette`,
-							suggestion: 'Check the command exposure settings',
-							retryable: false,
-							recovery: { kind: 'external' },
-						}),
-					};
-				}
-			}
-		} else if (!definition) {
-			return {
-				ok: false,
-				result: kernelFailure(
-					'COMMAND_NOT_FOUND',
-					`Command '${commandName}' not found`,
-					'List available commands first'
-				),
-			};
-		}
-		// Shell command, worker app, native or view app -> HOST_LOAM_TASK_NOT_SUPPORTED.
-		if (!owner?.recorded) {
-			return { ok: false, result: taskNotSupported(commandName) };
-		}
-
-		// Step 2: Caller's grants (app [[calls]] grant + expose.apps; specialist tools checked in delegations.ts).
-		if (typeof caller === 'string') {
-			const granted = owner.apps === true && apps.callsGranted?.(caller, commandName) === true;
-			if (!granted) {
-				return {
-					ok: false,
-					result: kernelFailure(
-						'CALL_NOT_GRANTED',
-						`App '${caller}' is not granted to call '${commandName}'`,
-						`Declare '${commandName}' under [[calls]] in ${caller}'s manifest and expose it to apps`
-					),
-				};
-			}
-		}
-
-		// Step 3: Scope, enablement, archive and mapped space pin.
-		const callScope: ScopeV1 = (context as KernelFieldContext).scope ?? {
-			workspace: workspaceId(),
-		};
-		if (!scope.allows(context.actor as AccessActorV1, callScope)) {
-			return { ok: false, result: DOCUMENT_KIT.projectNotFound() };
-		}
-		const disabled = disabledRefusal(scope, owner.instance);
-		if (disabled) return { ok: false, result: disabled };
-		const host = apps.taskHost?.(owner.instance);
-		if (!host) return { ok: false, result: taskNotSupported(commandName) };
-		const scoped = host.checkScopeAndPin(commandName, cmdInput, context);
-		if (!scoped.ok) return scoped;
-		const openRefusal = canOpen(apps, scope, owner.instance, callScope.project);
-		if (openRefusal) return { ok: false, result: openRefusal };
-		const info = host.taskInfo(commandName);
-		if (callScope.project !== undefined && info.mutation) {
-			const proj = scope.projects.get(callScope.project);
-			if (proj?.status === 'archived') {
-				return { ok: false, result: archivedRefusal(proj) };
-			}
-		}
-
-		// Step 4: Whether it can be a task.
-		if (!info.eligible) {
-			return { ok: false, result: taskNotSupported(commandName) };
-		}
-
-		return {
-			ok: true,
-			command: commandName,
-			input: cmdInput,
-			pinnedInput: scoped.input,
-			instance: owner.instance,
-			host,
-			mutation: info.mutation,
-			...(info.taskState !== undefined ? { taskState: info.taskState } : {}),
-		};
-	}
+	const preflight = (
+		input: unknown,
+		context: CommandContext,
+		opens?: boolean
+	): Promise<TaskPreflight> =>
+		using<TaskPreflight>(
+			context,
+			(runs) => runs.preflight(input, context),
+			(result) => ({ ok: false, result }),
+			opens
+		);
 
 	const taskStart = DOCUMENT_KIT.define<typeof taskStartInput, unknown>({
 		name: 'task-start',
@@ -636,166 +262,7 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		expose: SHELL_EXPOSE,
 		input: taskStartInput,
 		jsonSchema: TASK_START_JSON,
-		async handler(input, context) {
-			const pre = await preflight(input, context);
-			if (!pre.ok) return pre.result;
-			const now = nowOf(context);
-			const person = personOf(context as { actor?: AccessActorV1 });
-			const startedBy = startedByOf(context);
-			const callScope: ScopeV1 = (context as KernelFieldContext).scope ?? {
-				workspace: workspaceId(),
-			};
-
-			// Steps 6 & 7: Bounds (spec §6.4) + write `starting` record under per-person lock BEFORE `callToolAsTask`.
-			const reserved = await withLock(
-				personLocks,
-				person,
-				async (): Promise<
-					{ ok: true; id: string } | { ok: false; result: CommandResult<never> }
-				> => {
-					const all = await allWorkspaceTasks();
-					const mine: StoredTaskV1[] = [];
-					for (const row of all) {
-						if (row.person !== person) continue;
-						const kept = await reconcileById(row.id, now);
-						if (kept) mine.push(kept);
-					}
-					const runningOnInstance = mine.filter(
-						(row) => row.instance === pre.instance && isRunning(row.state)
-					);
-					if (runningOnInstance.length >= TASK_MAX_RUNNING_PER_INSTANCE) {
-						return {
-							ok: false,
-							result: kernelFailure(
-								'RATE_LIMITED',
-								`At most ${TASK_MAX_RUNNING_PER_INSTANCE} running tasks per person on '${pre.instance}'`,
-								'Use task-list, and wait for one to finish',
-								{ retryable: true }
-							),
-						};
-					}
-					if (mine.length >= TASK_MAX_PER_PERSON) {
-						const evictable = mine
-							.filter((row) => !isRunning(row.state))
-							.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-						const oldest = evictable[0];
-						if (!oldest) {
-							return {
-								ok: false,
-								result: kernelFailure(
-									'RATE_LIMITED',
-									`At most ${TASK_MAX_PER_PERSON} tasks per person in this workspace`,
-									'Use task-list, and wait for one to finish',
-									{ retryable: true }
-								),
-							};
-						}
-						await withLock(taskLocks, oldest.id, () => deleteTask(oldest.id));
-					}
-
-					const id = generateTaskId();
-					const starting: StoredTaskV1 = {
-						id,
-						workspace: workspaceId(),
-						scope: { ...callScope },
-						person,
-						startedBy,
-						instance: pre.instance,
-						command: pre.command,
-						mutation: pre.mutation,
-						state: 'starting',
-						createdAt: now,
-						lastReadAt: now,
-						expiresAt: now + TASK_RETENTION_MS,
-						cancelRequested: false,
-					};
-					try {
-						await putTask(starting);
-					} catch {
-						return {
-							ok: false,
-							result: failure({
-								code: 'INTERNAL_ERROR',
-								message: 'Could not write the task record before starting the task',
-								suggestion: 'Try again; nothing was sent to the instance',
-								retryable: true,
-							}),
-						};
-					}
-					return { ok: true, id };
-				}
-			);
-			if (!reserved.ok) return reserved.result;
-			const { id } = reserved;
-
-			const dropUnsettledStarting = async (): Promise<void> => {
-				await withLock(taskLocks, id, async () => {
-					const current = await store.get<StoredTaskV1>(TASK_TABLE, id);
-					if (current && current.settled !== true) await deleteTask(id);
-				});
-			};
-
-			const started = await pre.host.startTask(pre.command, pre.pinnedInput, context);
-			if (!started.ok) {
-				await dropUnsettledStarting();
-				return started.result;
-			}
-			if (started.kind === 'inline') {
-				await dropUnsettledStarting();
-				if (!started.result.success) return started.result;
-				return success({ result: started.result });
-			}
-
-			const info = started.task;
-			if (!validCreateTaskInfo(info)) {
-				const rawId = (info as { taskId?: unknown } | undefined)?.taskId;
-				if (typeof rawId === 'string' && rawId.length > 0 && rawId.length <= 128) {
-					await pre.host.cancelTask(rawId).catch(() => {});
-				}
-				await dropUnsettledStarting();
-				return kernelFailure(
-					'MOUNT_RESULT_INVALID',
-					'The server returned a malformed task handle',
-					"Report this to the server's owner"
-				);
-			}
-
-			return withLock(taskLocks, id, async () => {
-				const current = await store.get<StoredTaskV1>(TASK_TABLE, id);
-				if (current?.state !== 'starting' || current.settled === true) {
-					await pre.host.cancelTask(info.taskId).catch(() => {});
-					return taskUnreadable(pre.taskState);
-				}
-				const afterNow = nowOf(context);
-				const createdMs = info.createdAt ? Date.parse(info.createdAt) : Number.NaN;
-				const baseCreated = Number.isFinite(createdMs) ? createdMs : afterNow;
-				const statusMessage = cutStatusMessage(info.statusMessage);
-				const working: StoredTaskV1 = {
-					...current,
-					upstream: info.taskId,
-					state: 'working',
-					lastReadAt: afterNow,
-					upstreamExpiresAt: baseCreated + info.ttlMs,
-					...(statusMessage !== undefined ? { statusMessage } : {}),
-					...(typeof info.pollIntervalMs === 'number' && info.pollIntervalMs > 0
-						? { pollIntervalMs: info.pollIntervalMs }
-						: {}),
-				};
-				try {
-					await putTask(working);
-				} catch {
-					await pre.host.cancelTask(info.taskId).catch(() => {});
-					await deleteTask(id);
-					return failure({
-						code: 'INTERNAL_ERROR',
-						message: 'Could not save the started task record, so the upstream task was cancelled',
-						suggestion: 'Try starting the task again',
-						retryable: true,
-					});
-				}
-				return success({ task: publicTask(working) });
-			});
-		},
+		handler: (input, context) => run(context, (runs) => runs.start(input, context)),
 	});
 
 	const taskGet = DOCUMENT_KIT.define<typeof taskRefInput, unknown>({
@@ -808,123 +275,7 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		expose: SHELL_EXPOSE,
 		input: taskRefInput,
 		jsonSchema: TASK_REF_JSON,
-		async handler(input, context) {
-			if (!TASK_ID_RE.test(input.task)) return taskNotFound();
-			return withLock(taskLocks, input.task, async () => {
-				const raw = await store.get<StoredTaskV1>(TASK_TABLE, input.task);
-				if (!raw || raw.workspace !== workspaceId()) return taskNotFound();
-				const now = nowOf(context);
-				const row = await reconcileLocked(raw, now);
-				if (!row) return taskNotFound();
-				if (!canCallerAccess(row, context)) return taskNotFound();
-				const taskState = taskStateFor(row.instance, row.command);
-
-				// Case 1: starting (< 60 s, reconciled above).
-				if (row.state === 'starting') {
-					return success({ task: publicTask(row) });
-				}
-				// Case 4: unreadable (or running past upstreamExpiresAt, reconciled above).
-				if (row.state === 'unreadable') {
-					return taskUnreadable(taskState);
-				}
-				// Case 3: finished and past upstreamExpiresAt.
-				if (
-					isFinished(row.state) &&
-					row.upstreamExpiresAt !== undefined &&
-					now >= row.upstreamExpiresAt
-				) {
-					if (row.state === 'completed' || row.state === 'failed') {
-						return success({ task: publicTask(row) }, { warnings: [resultGoneWarning(taskState)] });
-					}
-					return success({ task: publicTask(row) });
-				}
-				// Case 2: running and read less than pollIntervalMs ago.
-				if (
-					isRunning(row.state) &&
-					row.pollIntervalMs !== undefined &&
-					row.pollIntervalMs > 0 &&
-					now - row.lastReadAt < row.pollIntervalMs
-				) {
-					return success({ task: publicTask(row) });
-				}
-
-				// Otherwise send getTask (10 s deadline).
-				const host = deps.apps().taskHost?.(row.instance);
-				if (!host || !row.upstream) {
-					const next: StoredTaskV1 = { ...row, state: 'unreadable', lastReadAt: now };
-					await settleOnce(next);
-					return taskUnreadable(taskState);
-				}
-				const got = await host.getTask(row.upstream, context.signal);
-				if (!got.ok) {
-					if (got.unknown) {
-						if (isFinished(row.state)) {
-							const tightened: StoredTaskV1 = {
-								...row,
-								lastReadAt: now,
-								upstreamExpiresAt:
-									row.upstreamExpiresAt !== undefined ? Math.min(row.upstreamExpiresAt, now) : now,
-							};
-							await putTask(tightened);
-							if (row.state === 'completed' || row.state === 'failed') {
-								return success(
-									{ task: publicTask(tightened) },
-									{ warnings: [resultGoneWarning(taskState)] }
-								);
-							}
-							return success({ task: publicTask(tightened) });
-						}
-						return endUnreadable(row, now, taskState);
-					}
-					return got.result;
-				}
-
-				const { state, parsedResult } = got;
-				const statusMessage = cutStatusMessage(state.statusMessage);
-				const finishedNow = isFinished(state.status);
-				const finishedAt = finishedNow ? (row.finishedAt ?? now) : row.finishedAt;
-				let upstreamExpiresAt = row.upstreamExpiresAt;
-				const candidate = expiryOf(state, row.createdAt);
-				if (candidate !== undefined) {
-					if (finishedNow) {
-						upstreamExpiresAt =
-							upstreamExpiresAt !== undefined ? Math.min(upstreamExpiresAt, candidate) : candidate;
-					} else if (upstreamExpiresAt === undefined) {
-						upstreamExpiresAt = candidate;
-					}
-				}
-				let next: StoredTaskV1 = {
-					...row,
-					state: state.status,
-					...(statusMessage !== undefined ? { statusMessage } : {}),
-					lastReadAt: now,
-					...(finishedAt !== undefined ? { finishedAt } : {}),
-					...(upstreamExpiresAt !== undefined ? { upstreamExpiresAt } : {}),
-					...(typeof state.pollIntervalMs === 'number' && state.pollIntervalMs > 0
-						? { pollIntervalMs: state.pollIntervalMs }
-						: {}),
-				};
-				if (finishedNow) {
-					next = await settleOnce(next);
-				} else {
-					await putTask(next);
-				}
-
-				if (state.status === 'input_required') {
-					return success(
-						{ task: publicTask(next) },
-						{
-							reasoning: 'This task is waiting on a question Loam cannot answer',
-							suggestions: ['Cancel it with task-cancel'],
-						}
-					);
-				}
-				if (state.status === 'completed' || state.status === 'failed') {
-					return success({ task: publicTask(next), result: parsedResult });
-				}
-				return success({ task: publicTask(next) });
-			});
-		},
+		handler: (input, context) => run(context, (runs) => runs.get(input, context)),
 	});
 
 	const taskList = DOCUMENT_KIT.define<typeof taskListInput, unknown>({
@@ -937,49 +288,15 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		input: taskListInput,
 		jsonSchema: TASK_LIST_JSON,
 		async handler(input, context) {
-			let cursorAt: number | undefined;
-			let cursorId: string | undefined;
-			if (input.cursor !== undefined) {
-				const match = CURSOR_RE.exec(input.cursor);
-				if (!match) {
-					return kernelFailure(
-						'VALIDATION_ERROR',
-						'Invalid task-list cursor',
-						'Pass the nextCursor returned by a previous task-list call'
-					);
+			// With none the caller may see, a page that never starts one loads no more, and nothing says others have any.
+			if (input.cursor === undefined) {
+				const all = await rows.allWorkspaceTasks();
+				if (!all.some((row) => rows.canCallerAccess(row, context))) {
+					if (all.length > 0) await rows.reconcile(DOCUMENT_KIT.callNow(context));
+					return success({ tasks: [] });
 				}
-				cursorAt = Number(match[1]);
-				cursorId = match[2];
 			}
-			const now = nowOf(context);
-			const rows = await allWorkspaceTasks();
-			const visible: StoredTaskV1[] = [];
-			for (const raw of rows) {
-				const row = await reconcileById(raw.id, now);
-				if (!row) continue;
-				if (!canCallerAccess(row, context)) continue;
-				if (input.instance !== undefined && row.instance !== input.instance) continue;
-				if (input.command !== undefined && row.command !== input.command) continue;
-				if (input.state === 'running' && !isRunning(row.state)) continue;
-				if (input.state === 'finished' && !isFinished(row.state)) continue;
-				if (input.state === 'unreadable' && row.state !== 'unreadable') continue;
-				visible.push(row);
-			}
-			visible.sort((a, b) => b.createdAt - a.createdAt || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
-			const afterCursor =
-				cursorAt !== undefined && cursorId !== undefined
-					? visible.filter(
-							(row) => row.createdAt < cursorAt || (row.createdAt === cursorAt && row.id < cursorId)
-						)
-					: visible;
-			const limit = input.limit ?? TASK_LIST_DEFAULT_LIMIT;
-			const page = afterCursor.slice(0, limit);
-			const hasMore = afterCursor.length > limit;
-			const last = page.at(-1);
-			return success({
-				tasks: page.map(publicTask),
-				...(hasMore && last ? { nextCursor: `v1.${last.createdAt}.${last.id}` } : {}),
-			});
+			return run(context, (runs) => runs.list(input, context));
 		},
 	});
 
@@ -992,73 +309,7 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		expose: SHELL_EXPOSE,
 		input: taskRefInput,
 		jsonSchema: TASK_REF_JSON,
-		async handler(input, context) {
-			if (!TASK_ID_RE.test(input.task)) return taskNotFound();
-			return withLock(taskLocks, input.task, async () => {
-				const raw = await store.get<StoredTaskV1>(TASK_TABLE, input.task);
-				if (!raw || raw.workspace !== workspaceId()) return taskNotFound();
-				const now = nowOf(context);
-				const row = await reconcileLocked(raw, now);
-				if (!row) return taskNotFound();
-				if (!canCallerAccess(row, context)) return taskNotFound();
-				const taskState = taskStateFor(row.instance, row.command);
-
-				if (row.state === 'unreadable') return taskUnreadable(taskState);
-				if (isFinished(row.state)) return success({ task: publicTask(row) });
-				if (row.state === 'starting') {
-					return success(
-						{ task: publicTask(row) },
-						{
-							suggestions: [
-								'This task is still starting; call task-cancel again once it is working',
-							],
-						}
-					);
-				}
-				if (!row.upstream) {
-					return endUnreadable(row, now, taskState);
-				}
-
-				const host = deps.apps().taskHost?.(row.instance);
-				if (!host) {
-					return endUnreadable(row, now, taskState);
-				}
-				const cancelled = await host.cancelTask(row.upstream, context.signal);
-				if (!cancelled.ok) {
-					if (cancelled.unknown) {
-						return endUnreadable(row, now, taskState);
-					}
-					return cancelled.result;
-				}
-
-				const returned = cancelled.state;
-				const nextStatus = isMcpTaskStatus(returned?.status) ? returned.status : row.state;
-				const statusMessage = cutStatusMessage(returned?.statusMessage) ?? row.statusMessage;
-				const endedNow = isFinished(nextStatus);
-				const finishedAt = endedNow ? (row.finishedAt ?? now) : row.finishedAt;
-				let upstreamExpiresAt = row.upstreamExpiresAt;
-				const candidate = expiryOf(returned, row.createdAt);
-				if (endedNow && candidate !== undefined) {
-					upstreamExpiresAt =
-						upstreamExpiresAt !== undefined ? Math.min(upstreamExpiresAt, candidate) : candidate;
-				}
-				let next: StoredTaskV1 = {
-					...row,
-					cancelRequested: true,
-					state: nextStatus,
-					...(statusMessage !== undefined ? { statusMessage } : {}),
-					lastReadAt: now,
-					...(finishedAt !== undefined ? { finishedAt } : {}),
-					...(upstreamExpiresAt !== undefined ? { upstreamExpiresAt } : {}),
-				};
-				if (endedNow) {
-					next = await settleOnce(next);
-				} else {
-					await putTask(next);
-				}
-				return success({ task: publicTask(next) });
-			});
-		},
+		handler: (input, context) => run(context, (runs) => runs.cancel(input, context)),
 	});
 
 	const settleCommand = DOCUMENT_KIT.define<typeof taskSettleInput, unknown>({
@@ -1080,32 +331,30 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		},
 	});
 
-	async function cancelPreflight(
-		rawInput: unknown,
-		context: CommandContext
-	): Promise<CommandResult<never> | undefined> {
-		const id = isRecord(rawInput) && typeof rawInput.task === 'string' ? rawInput.task : '';
-		if (!TASK_ID_RE.test(id)) return taskNotFound();
-		const now = nowOf(context);
-		const row = await reconcileById(id, now);
-		if (!row || row.workspace !== workspaceId() || !canCallerAccess(row, context)) {
-			return taskNotFound();
-		}
-		if (row.state === 'unreadable') {
-			return taskUnreadable(taskStateFor(row.instance, row.command));
-		}
-		return undefined;
-	}
-
 	return {
-		commands: [taskStart, taskGet, taskList, taskCancel] as unknown as ZodCommandDefinition[],
-		settleCommand: settleCommand as unknown as ZodCommandDefinition,
-		preflight,
+		commands: [
+			taskStart,
+			taskGet,
+			taskList,
+			taskCancel,
+			settleCommand,
+		] as unknown as ZodCommandDefinition[],
+		begin() {
+			if (deps.apps().mountedInstances().length > 0) runtime.begin();
+		},
+		unready: (command, context) =>
+			runtime.made || !command.startsWith('task-') ? undefined : unready(context, false),
+		preflight: (input, context) => preflight(input, context),
 		async preflightCommand(command, context) {
-			const pre = await preflight({ command, input: {} }, context);
+			const pre = await preflight({ command, input: {} }, context, true);
 			return pre.ok ? undefined : pre.result;
 		},
-		cancelPreflight,
-		reconcile: reconcileAll,
+		cancelPreflight: (input, context) =>
+			using<CommandResult<never> | undefined>(
+				context,
+				(runs) => runs.cancelPreflight(input, context),
+				(refusal) => refusal
+			),
+		reconcile: rows.reconcile,
 	};
 }

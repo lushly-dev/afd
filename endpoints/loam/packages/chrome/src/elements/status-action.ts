@@ -1,12 +1,12 @@
 /**
  * @fileoverview `loam-status-action`: a status item with a command (phase 1 specification, 9.3), a
  * button that shows the same muted label and value `loam-status-item` does. A press is an event, and
- * the shell runs the command.
+ * the shell runs the command. A chunk of its own, loaded as the first app with such an item opens
+ * (`apps/status-items.ts`).
  */
 
 import { attr, css, FASTElement, html } from '@lushly-dev/fast-element';
-
-export const STATUS_ACTION_EVENT = 'loam-status-action';
+import { STATUS_ACTION_EVENT } from '../apps/status-items.js';
 
 const template = html<LoamStatusAction>`
 	<button
@@ -136,3 +136,15 @@ export const statusActionDefinition = {
 	template,
 	styles,
 } as const;
+
+let defined: Promise<unknown> | null = null;
+
+/** Define it once; a definition that failed is tried again when next asked for. */
+export async function defineStatusAction(): Promise<void> {
+	if (customElements.get(statusActionDefinition.name)) return;
+	defined ??= LoamStatusAction.define(statusActionDefinition).catch((cause) => {
+		defined = null;
+		throw cause;
+	});
+	await defined;
+}

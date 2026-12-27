@@ -5,7 +5,6 @@ import { LoamModal, modalDefinition } from '../elements/modal.js';
 import { LoamMount } from '../elements/mount.js';
 import { defineNotice } from '../elements/notice-loader.js';
 import { LoamPartHeader, partHeaderDefinition } from '../elements/part-header.js';
-import { LoamStatusAction, statusActionDefinition } from '../elements/status-action.js';
 import {
 	LoamToast,
 	LoamToastRegion,
@@ -19,7 +18,6 @@ export const APP_ELEMENTS: readonly string[] = Object.freeze([
 	'loam-mount',
 	listDefinition.name,
 	partHeaderDefinition.name,
-	statusActionDefinition.name,
 	toastRegionDefinition.name,
 	toastDefinition.name,
 	modalDefinition.name,
@@ -37,7 +35,6 @@ export function defineAppElements(): Promise<void> {
 		for (const [type, definition] of [
 			[LoamList, listDefinition],
 			[LoamPartHeader, partHeaderDefinition],
-			[LoamStatusAction, statusActionDefinition],
 			[LoamToastRegion, toastRegionDefinition],
 			[LoamToast, toastDefinition],
 			[LoamModal, modalDefinition],

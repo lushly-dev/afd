@@ -21,6 +21,23 @@ import type {
 } from './confirmation-parts.js';
 import type { SettingsKit } from './settings.js';
 
+/** A part of the shell's commands, loaded when first needed (made by `late/on-demand.ts`). */
+export interface OnDemand<T> {
+	/** What the part made, once it is here: the same for every call. */
+	readonly made: T | undefined;
+	/** Whether calls are waiting for it. */
+	readonly loading: boolean;
+	/** Start loading it. A load that fails, or takes too long, is started again when next asked for. */
+	begin(): void;
+	/**
+	 * Wait for it to load, to fail or to take too long: `made` says which. Whoever waited is asked here, as they go on,
+	 * whether they are still wanted, and answered a refusal where not: the workspace closed, the call was stopped, or
+	 * somebody else is here. `opens`, said by every caller: whether it shows something where the person is, so not once
+	 * they went to another project. An approval or a suggestion that ran out is refused as it is claimed.
+	 */
+	wait(context: CommandContext, opens: boolean): Promise<CommandResult<never> | undefined>;
+}
+
 export interface ConfirmationDeps {
 	store: DataAdapter;
 	workspace(): string;
@@ -188,6 +205,16 @@ export interface ConfirmationDeps {
 		command: string,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/**
+	 * Why `command` cannot run yet, where it is a task's and what those run is not here: asked before an approval or a
+	 * suggestion of it is used up. Undefined at once where nothing is waited for.
+	 */
+	taskUnready?(
+		command: string,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined> | undefined;
+	/** A part loaded when first needed (`late/on-demand.ts`). */
+	onDemand<T>(load: () => Promise<T>): OnDemand<T>;
 	/** Phase 5's agent pack palette prompt commands (9.6): human-confirmed prompt sent via `copilot-message-send`. */
 	packCommand?(
 		qualifiedId: string,
@@ -204,7 +231,7 @@ export interface ConfirmationDeps {
 		| undefined;
 	/** Check whether a copilot provider is configured before closing a pack prompt or starting a session (9.6). */
 	checkPackPromptProvider?(): CommandResult<never> | undefined;
-	/** Replay-only lookup of a recorded pack `palette-run` open result so offline replay stays in step. */
+	/** A replay's record of a `palette-run` of a pack command, or one that opens a task's prompt, so it stays in step. */
 	recordedResult?(traceId: string | undefined): CommandResult | undefined;
 	/** Send a rendered pack command prompt via `copilot-message-send` (9.6, T42). */
 	runPackPrompt?(

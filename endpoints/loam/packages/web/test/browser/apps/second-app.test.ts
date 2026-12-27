@@ -86,6 +86,50 @@ describe('P2-E13: E5: a second app lands with no shell change', () => {
 		await site.close();
 	});
 
+	it('shows its status item before its button loads, then keeps the focus and the name through a new value', async () => {
+		const site = await serveDeployment({
+			config: deploymentFile(deploymentEntry('tally', await packApp('tally'))),
+		});
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(/\/assets\/status-action-[^/]*\.js$/, async (route) => {
+			await held;
+			await route.continue();
+		});
+		await openApp(page, 'tally');
+		const item = page.locator('loam-statusbar [data-status-item="total"]');
+		await expect.poll(() => item.textContent()).toBe('0');
+		expect(await item.evaluate((element) => element.localName)).toBe('loam-status-item');
+		// The app works, and the text follows it, while the button is still on its way.
+		await page.locator('tally-main violet-button.add').click();
+		await expect.poll(() => item.textContent()).toBe('1');
+		expect(await item.evaluate((element) => element.localName)).toBe('loam-status-item');
+
+		release();
+		const button = (value: number) =>
+			page.locator('loam-statusbar').getByRole('button', { name: `Total ${value}`, exact: true });
+		await expect.poll(() => button(1).count()).toBe(1);
+		await button(1).focus();
+		const focusedItem = await item.elementHandle();
+		await page.keyboard.press('Enter');
+		await expect.poll(() => button(2).count()).toBe(1);
+		// Changed from elsewhere too: the button the person is on stays the one they are on.
+		await page.locator('tally-main violet-button.add').evaluate((add: HTMLElement) => add.click());
+		await expect.poll(() => button(3).count()).toBe(1);
+		expect((await focused(page)).hosts).toContain('loam-status-action');
+		expect(await item.evaluate((element, before) => element === before, focusedItem)).toBe(true);
+		await page.keyboard.press('Enter');
+		await expect.poll(() => button(4).count()).toBe(1);
+		expect(opened.errors).toEqual([]);
+		expect(opened.violations).toEqual([]);
+		await opened.context.close();
+		await site.close();
+	});
+
 	it('requests the same bytes before first paint with and without it', async () => {
 		const hello = await packApp('hello');
 		const firstPaintBytes = async (site: DeploymentSite) => {

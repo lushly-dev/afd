@@ -8,7 +8,7 @@ export { LoamList, type LoamListFailure, type LoamListItem } from '../elements/l
 export { LoamModal } from '../elements/modal.js';
 export { LoamMount, type MountOptions } from '../elements/mount.js';
 export { LoamPartHeader, type PartHeaderAction } from '../elements/part-header.js';
-export { LoamStatusAction } from '../elements/status-action.js';
+export type { LoamStatusAction } from '../elements/status-action.js';
 export { LoamToast, LoamToastRegion, type ToastTone } from '../elements/toast.js';
 export { actionButton } from './action-styles.js';
 export { APP_ELEMENTS, defineAppElements } from './define-elements.js';

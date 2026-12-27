@@ -12,6 +12,7 @@ import type { ScopeV1 } from '../scope/records.js';
 import { boundedText, strictJson, textJson } from './command-shapes.js';
 import { type Fail, promptSchemaOf, REPLACES } from './confirmation-parts.js';
 import type { ConfirmationDeps } from './confirmations.js';
+import type { PackRunShared } from './pack-run.js';
 
 /** Phase 5's suggestion records (its 6.1), as "Run it" reads and runs them: a person's own, live, once. */
 export interface SuggestionReader {
@@ -43,6 +44,20 @@ export interface PaletteRunShared {
 	ran: Map<string, CommandResult>;
 }
 
+/** The run's own journal sequence is its entry's, never this call's: a replay answers without it. */
+const withoutSeq = (result: CommandResult): CommandResult => {
+	const { 'dev.loam/seq': _seq, ...metadata } = (result.metadata ?? {}) as Record<string, unknown>;
+	return { ...result, metadata } as CommandResult;
+};
+
+export interface PaletteRunInput {
+	command: string;
+	prompt?: string | undefined;
+	input?: unknown;
+	suggestion?: string | undefined;
+	asTask?: boolean | undefined;
+}
+
 export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShared) {
 	const { kit, overlays } = deps;
 	const { z } = kit;
@@ -57,31 +72,28 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 	});
 	/** The input prompts opened for a suggestion (phase 5's 6.1), by overlay: their fill runs the record, once. */
 	const suggested = new Map<string, Awaited<ReturnType<SuggestionReader['suggestion']>> & {}>();
-	/** Rendered pack command confirmations awaiting explicit human approval before `copilot-message-send` (9.6). */
-	const packConfirm = new Map<string, { text: string; scope: ScopeV1 }>();
+	/** An agent pack's confirmations, by overlay: kept here, whatever becomes of the part that reads them. */
+	const packConfirm: PackRunShared['packConfirm'] = new Map();
+	/** An agent pack's prompt commands, loaded with the first one run. */
+	const packs = deps.onDemand(async () => {
+		const { createPackRun } = await import('./pack-run.js');
+		return createPackRun(deps, {
+			fail,
+			scopeOf,
+			consumed,
+			dead,
+			notOpen,
+			withoutSeq,
+			packConfirm,
+			busy,
+			opensFor,
+			openPackPrompt,
+		});
+	});
 	/** Input prompts opened with "Run as a task" (Mail step F8e, §9.1): their fill dispatches `task-start`. */
 	const taskPrompts = new Set<string>();
 	/** The prompts of suggestions spent or expired (the re-checks' B1, I2): no later fill of one runs anything. */
 	const dead = new Set<string>();
-
-	const EMPTY_SCHEMA = { type: 'object', properties: {} } as const;
-	const openPackPrompt = (
-		command: string,
-		title: string,
-		body: string,
-		schema: PromptInputV1['schema'],
-		confirmLabel: string,
-		scope: ScopeV1
-	) =>
-		overlays.open(
-			{ kind: 'shell', id: 'shell' },
-			'prompt',
-			{ title: title.slice(0, 80), body, schema, confirmLabel } as PromptInputV1,
-			{ for: { command, kind: 'input', scope } }
-		);
-	const prunePackConfirm = () => {
-		for (const id of [...packConfirm.keys()]) if (!overlays.get(id)) packConfirm.delete(id);
-	};
 
 	const notOpen = (prompt: string) =>
 		fail(
@@ -89,6 +101,66 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			`No input prompt '${prompt}' is open for this command`,
 			'Open it again with palette-run { command }'
 		);
+
+	/** A prompt opened, or refused for the one already open: journaled in the order it happened. */
+	const opened = (context: CommandContext) =>
+		deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+	const busy = (context: CommandContext) => {
+		deps.recordOrder?.(context.traceId, 'record:overlay')?.read(true);
+		return fail(
+			'OVERLAY_MODAL_BUSY',
+			'A modal or a prompt is already open',
+			'Answer or close it, then try again',
+			{ retryable: true }
+		);
+	};
+
+	const opensFor: PackRunShared['opensFor'] = (prompt, command) => {
+		const asked = overlays.forOf(prompt);
+		return (
+			overlays.get(prompt)?.kind === 'prompt' &&
+			overlays.ownerOf(prompt)?.kind === 'shell' &&
+			asked?.kind === 'input' &&
+			asked.command === command &&
+			!consumed.has(prompt) &&
+			!dead.has(prompt)
+		);
+	};
+	const openPackPrompt: PackRunShared['openPackPrompt'] = (
+		context,
+		command,
+		scope,
+		title = command,
+		body = '',
+		schema = { type: 'object', properties: {} },
+		confirmLabel = 'Send to copilot'
+	) => {
+		opened(context);
+		return overlays.open(
+			{ kind: 'shell', id: 'shell' },
+			'prompt',
+			{ title: title.slice(0, 80), body, schema, confirmLabel } as PromptInputV1,
+			{ for: { command, kind: 'input', scope } }
+		);
+	};
+	/**
+	 * A pack command as `told`, its record, says it went: a replay needs neither its part nor its pack, whose prompt it
+	 * opens with the command's name alone. Undefined where the record does not fit what is open, so it runs and differs.
+	 */
+	const replayPack = (
+		{ command, prompt }: PaletteRunInput,
+		context: CommandContext,
+		told: CommandResult
+	): CommandResult<unknown> | undefined => {
+		if (told.error)
+			return told.error.code === 'OVERLAY_MODAL_BUSY'
+				? undefined
+				: { success: false, error: told.error };
+		if (prompt === undefined ? overlays.modalOpen() : !opensFor(prompt, command)) return undefined;
+		const scope = (prompt && overlays.forOf(prompt)?.scope) || scopeOf(context);
+		if (prompt !== undefined) overlays.close(prompt, 'confirm', 'replaced');
+		return kit.success({ prompt: openPackPrompt(context, command, scope) });
+	};
 
 	return kit.define<typeof runInput, unknown>({
 		name: 'palette-run',
@@ -132,11 +204,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					dead.add(input.prompt);
 					await deps.suggestions?.ran(spent as never, kit.callNow(context), spent.person);
 				}
-				const { 'dev.loam/seq': _seq, ...metadata } = (replayed.metadata ?? {}) as Record<
-					string,
-					unknown
-				>;
-				return { ...replayed, metadata } as CommandResult;
+				return withoutSeq(replayed);
 			}
 			if (input.suggestion !== undefined && input.prompt !== undefined) {
 				return fail(
@@ -160,193 +228,21 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 				);
 			}
 			// Phase 5's agent pack palette prompt commands (9.6, T42): parameter entry (if any) -> rendered-text confirmation -> `copilot-message-send`.
-			if (input.command.startsWith('pack:')) {
-				if (input.suggestion !== undefined) {
-					return fail(
-						'VALIDATION_ERROR',
-						'Pack palette commands cannot be run as copilot suggestions',
-						'Run the pack command from the palette directly'
-					);
-				}
-				const currentScope = scopeOf(context);
-				if (input.prompt === undefined) {
-					if (input.input !== undefined) {
-						return fail(
-							'VALIDATION_ERROR',
-							'input fills an open prompt, which prompt names',
-							'Open the prompt with palette-run { command } first'
-						);
-					}
-					// Online & offline replay: open the deterministic redacted shell prompt overlay so subsequent `overlay-list` / `prompt-settle` stay in step.
-					if (deps.replaying() && deps.recordedResult?.(traceId)?.success === true) {
-						if (overlays.modalOpen()) {
-							return fail(
-								'OVERLAY_MODAL_BUSY',
-								'A modal or a prompt is already open',
-								'Answer or close it, then try again',
-								{ retryable: true }
-							);
-						}
-						const prompt = openPackPrompt(
-							input.command,
-							input.command,
-							'',
-							EMPTY_SCHEMA,
-							'Send to copilot',
-							currentScope
-						);
-						return kit.success({ prompt });
-					}
-					const packCmd = deps.packCommand?.(input.command, currentScope);
-					if (!packCmd) {
-						return fail(
-							'COMMAND_NOT_FOUND',
-							`'${input.command}' is not an agent pack command available here`,
-							'Search the palette with palette-search'
-						);
-					}
-					if (overlays.modalOpen()) {
-						return fail(
-							'OVERLAY_MODAL_BUSY',
-							'A modal or a prompt is already open',
-							'Answer or close it, then try again',
-							{ retryable: true }
-						);
-					}
-					if (!packCmd.hasParameters) {
-						const rendered = packCmd.render({});
-						if (!rendered.ok) {
-							return fail(
-								'VALIDATION_ERROR',
-								`The input does not fit '${input.command}': ${rendered.message}`,
-								'Fix the pack command template'
-							);
-						}
-						const prompt = openPackPrompt(
-							input.command,
-							packCmd.title,
-							`${packCmd.description}\n\nSends to copilot:\n${rendered.text}`,
-							EMPTY_SCHEMA,
-							'Send to copilot',
-							currentScope
-						);
-						packConfirm.set(prompt.overlayId, { text: rendered.text, scope: currentScope });
-						prunePackConfirm();
-						return kit.success({ prompt });
-					}
-					const prompt = openPackPrompt(
-						input.command,
-						packCmd.title,
-						`${packCmd.description}\n\nTemplate:\n${packCmd.template}`,
-						packCmd.schema,
-						'Review message',
-						currentScope
-					);
-					packConfirm.delete(prompt.overlayId);
-					prunePackConfirm();
-					return kit.success({ prompt });
-				}
-				const held = overlays.get(input.prompt);
-				const asked = overlays.forOf(input.prompt);
-				const packScope = asked?.scope ?? currentScope;
-				const packCmd = deps.packCommand?.(input.command, packScope);
-				const validShellPrompt =
-					held?.kind === 'prompt' &&
-					overlays.ownerOf(input.prompt)?.kind === 'shell' &&
-					asked?.kind === 'input' &&
-					asked.command === input.command &&
-					!consumed.has(input.prompt) &&
-					!dead.has(input.prompt);
-				const pending = packConfirm.get(input.prompt);
-				// Online & offline replay of step 2 (parameter entry -> rendered-text confirmation overlay):
-				// `within(input)` redacts user prompt input and replay has no live copilot provider, so replay
-				// mirrors the recorded transition deterministically.
-				if (
-					validShellPrompt &&
-					!pending &&
-					deps.replaying() &&
-					deps.recordedResult?.(traceId)?.success === true
-				) {
-					overlays.close(input.prompt, 'confirm', 'replaced');
-					const prompt = openPackPrompt(
-						input.command,
-						input.command,
-						'',
-						EMPTY_SCHEMA,
-						'Send to copilot',
-						packScope
-					);
-					return kit.success({ prompt });
-				}
-				if (!validShellPrompt || !packCmd || !deps.runPackPrompt) {
-					return notOpen(input.prompt);
-				}
-				if (!pending) {
-					// Step 2 for parameterized pack commands: render exact substituted prompt and require explicit human confirmation BEFORE calling copilot-message-send (T42).
-					const rendered = packCmd.render(input.input ?? {});
-					if (!rendered.ok) {
-						(context as { replay?: string }).replay = 'recorded';
-						return fail(
-							'VALIDATION_ERROR',
-							`The input does not fit '${input.command}': ${rendered.message}`,
-							'Correct the input in the prompt, then send it again',
-							{ details: { overlay: input.prompt } }
-						);
-					}
-					const providerMissing = deps.checkPackPromptProvider?.();
-					if (providerMissing) {
-						(context as { replay?: string }).replay = 'recorded';
-						return providerMissing;
-					}
-					overlays.close(input.prompt, 'confirm', 'replaced');
-					const prompt = openPackPrompt(
-						input.command,
-						packCmd.title,
-						`${packCmd.description}\n\nSends to copilot:\n${rendered.text}`,
-						EMPTY_SCHEMA,
-						'Send to copilot',
-						packScope
-					);
-					packConfirm.set(prompt.overlayId, { text: rendered.text, scope: packScope });
-					prunePackConfirm();
-					return kit.success({ prompt });
-				}
-				if (input.input !== undefined && JSON.stringify(input.input) !== '{}') {
-					(context as { replay?: string }).replay = 'recorded';
-					return fail(
-						'VALIDATION_ERROR',
-						'This confirmation sends the rendered message as shown',
-						'Confirm without extra input, or cancel to change parameters'
-					);
-				}
-				const providerMissing = deps.checkPackPromptProvider?.();
-				if (providerMissing) {
-					(context as { replay?: string }).replay = 'recorded';
-					return providerMissing;
-				}
-				const promptId = input.prompt;
-				consumed.add(promptId);
-				packConfirm.delete(promptId);
-				dead.add(promptId);
-				const fields: Record<string | symbol, unknown> = {
-					origin: traceId,
-					...(context.actor !== undefined ? { actor: context.actor } : {}),
-					scope: pending.scope,
-				};
-				let result: CommandResult;
-				try {
-					const closed = await deps.runBoot('prompt-settle', { close: promptId, reason: 'user' });
-					if (!closed.success) return closed;
-					result = await deps.runPackPrompt(pending.text, pending.scope, fields);
-				} finally {
-					consumed.delete(promptId);
-				}
-				const { 'dev.loam/seq': _seq, ...metadata } = (result.metadata ?? {}) as Record<
-					string,
-					unknown
-				>;
-				return { ...result, metadata } as CommandResult;
+			const ofPack = input.command.startsWith('pack:');
+			// Kept for a pack command and a task's prompt, which a replay may have no pack, part or server for.
+			const told = deps.replaying() ? deps.recordedResult?.(traceId) : undefined;
+			if (told?.error?.code === 'OVERLAY_MODAL_BUSY' && overlays.modalOpen()) return busy(context);
+			const again = told && ofPack ? replayPack(input, context, told) : undefined;
+			if (again) return again;
+			// One made while the first pack command's part loads runs after that command, as it was made.
+			if (!packs.made && (ofPack || packs.loading)) {
+				const refused = await packs.wait(context, input.prompt === undefined);
+				if (refused) return refused;
 			}
+			if (ofPack)
+				return (
+					packs.made?.(input, context, traceId) ?? kit.notLoaded(context, 'Agent pack commands')
+				);
 			const listed = deps.paletteCommand(input.command);
 			const definition = listed?.definition;
 			// "Run it" (phase 5's 6.1): the prompt is filled from the kernel's suggestion record, never the runtime's events.
@@ -386,18 +282,14 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					);
 				}
 				// Preflight task eligibility (tasks/spec.md §6.3 steps 1–4) BEFORE opening the input form.
-				if (input.asTask && deps.taskPreflight) {
+				if (input.asTask && deps.taskPreflight && !told?.success) {
 					const refused = await deps.taskPreflight(input.command, context);
-					if (refused) return refused;
+					if (refused) {
+						(context as { replay?: string }).replay = 'recorded';
+						return refused;
+					}
 				}
-				if (overlays.modalOpen()) {
-					return fail(
-						'OVERLAY_MODAL_BUSY',
-						'A modal or a prompt is already open',
-						'Answer or close it, then try again',
-						{ retryable: true }
-					);
-				}
+				if (overlays.modalOpen()) return busy(context);
 				const schema = promptSchemaOf(listed?.json);
 				if (record) {
 					// The input shown whole (the review's B11): with plain fields, they start from it and the person may change
@@ -427,6 +319,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 						} as PromptInputV1,
 						{ for: { command: definition.name, kind: 'input', scope: record.scope } }
 					);
+					opened(context);
 					suggested.set(prompt.overlayId, {
 						...record,
 						...(schema ? {} : { fixed: true }),
@@ -454,25 +347,20 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					// The scope it opened in, which its fill runs in whatever is active then (blocker 10).
 					{ for: { command: definition.name, kind: 'input', scope: scopeOf(context) } }
 				);
+				opened(context);
 				if (input.asTask) {
 					taskPrompts.add(prompt.overlayId);
 					for (const id of [...taskPrompts]) if (!overlays.get(id)) taskPrompts.delete(id);
 				}
 				return kit.success({ prompt });
 			}
-			const held = overlays.get(input.prompt);
-			const asked = overlays.forOf(input.prompt);
-			if (
-				held?.kind !== 'prompt' ||
-				overlays.ownerOf(input.prompt)?.kind !== 'shell' ||
-				asked?.kind !== 'input' ||
-				asked.command !== input.command ||
-				consumed.has(input.prompt) ||
-				dead.has(input.prompt) ||
-				!definition
-			) {
-				return notOpen(input.prompt);
-			}
+			const asTask = suggested.get(input.prompt)?.asTask === true || taskPrompts.has(input.prompt);
+			const dispatchName = asTask ? 'task-start' : input.command;
+			// Before the suggestion is spent or the prompt answered, so one that cannot run yet is there to run again.
+			const unready = deps.taskUnready?.(dispatchName, context);
+			const notYet = unready && (await unready);
+			if (notYet) return notYet;
+			if (!opensFor(input.prompt, input.command) || !definition) return notOpen(input.prompt);
 			// A suggestion's prompt with no fields runs the record's input as shown, and nothing else (phase 5's 6.1).
 			const from = suggested.get(input.prompt) as
 				| (NonNullable<typeof record> & { fixed?: true })
@@ -499,8 +387,6 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			// fill ends, so a prompt a refusal left open can be filled again.
 			const promptId = input.prompt;
 			consumed.add(promptId);
-			const asTask = from?.asTask === true || taskPrompts.has(promptId);
-			const dispatchName = asTask ? 'task-start' : input.command;
 			const dispatchInput = asTask ? { command: input.command, input: runs ?? {} } : (runs ?? {});
 			// A target the journal does not record leaves no entry to replay: this call's own outcome is replayed instead,
 			// answered from its record (blocker 11).
@@ -516,7 +402,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 				origin: traceId,
 				...(context.actor !== undefined ? { actor: context.actor } : {}),
 				// The scope the prompt opened in, whatever is active now (blocker 10).
-				scope: asked.scope ?? scopeOf(context),
+				scope: overlays.forOf(input.prompt)?.scope ?? scopeOf(context),
 			};
 			let result: CommandResult;
 			try {
@@ -548,12 +434,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 				consumed.delete(promptId);
 				if (!overlays.get(promptId)) taskPrompts.delete(promptId);
 			}
-			// The run's own journal sequence is its entry's, never this call's: a replay answers without it.
-			const { 'dev.loam/seq': _seq, ...metadata } = (result.metadata ?? {}) as Record<
-				string,
-				unknown
-			>;
-			return { ...result, metadata } as CommandResult;
+			return withoutSeq(result);
 		},
 	});
 }

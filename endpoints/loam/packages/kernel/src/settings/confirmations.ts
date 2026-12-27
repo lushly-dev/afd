@@ -7,7 +7,6 @@
 import type { Actor, CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ConfirmationRecordV1, NotificationV1, OverlayRefV1 } from '@lushly-dev/loam-sdk';
-import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { Opener } from '../overlays/commands.js';
@@ -61,8 +60,10 @@ import {
 	stateNow,
 	summaryOf,
 	TABLE,
+	taskToRun,
 	withdrawPending,
 } from './confirmation-parts.js';
+import { createConfirmationRows } from './confirmation-rows.js';
 import { createPaletteRun } from './palette-run.js';
 
 export type { ConfirmationDeps, Confirmations } from './confirmation-deps.js';
@@ -111,43 +112,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			: { workspace: scope.workspace, project: scope.project };
 	};
 
-	/** The person's confirmations in this workspace, from the inbox's table (10.1). */
-	async function rowsOf(person: string): Promise<StoredConfirmation[]> {
-		const listed = await store.list<StoredConfirmation>(TABLE, { person } as never);
-		return listed.data.filter(
-			(row) =>
-				row.person === person &&
-				row.workspace === deps.workspace() &&
-				row.kind === 'confirmation' &&
-				ID.test(row.id) &&
-				typeof row.ckey === 'string' &&
-				typeof row.cbucket === 'string'
-		);
-	}
-
-	const readOrder = (ctx: CommandContext) => {
-		if (ctx.traceId !== undefined) deps.recordOrder?.(ctx.traceId, 'record:confirmation')?.read();
-	};
-	const wroteOrder = (ctx: CommandContext) => {
-		if (ctx.traceId !== undefined) deps.recordOrder?.(ctx.traceId, 'record:confirmation')?.wrote();
-	};
-
-	const putRow = (row: { id: string }): TypedBatchOperation => ({
-		op: 'put',
-		table: TABLE,
-		id: row.id,
-		data: row as unknown as Record<string, unknown>,
-	});
-	async function batchConfirm(ops: readonly TypedBatchOperation[], id: string): Promise<void> {
-		const { summary } = await runBatch(store, ops);
-		if (summary.failed > 0) throw new Error(`The store could not write the confirmation '${id}'`);
-	}
-
-	/** A row put back whole, in one batch: a `put` merges, so a field the write drops (`claim`) would survive it. */
-	async function putBack(row: StoredConfirmation, ctx?: CommandContext): Promise<void> {
-		if (ctx) wroteOrder(ctx);
-		await batchConfirm([{ op: 'remove', table: TABLE, id: row.id }, putRow(row)], row.id);
-	}
+	const { rowsOf, readOrder, wroteOrder, putRow, batchConfirm, putBack } =
+		createConfirmationRows(deps);
 
 	const serial = createPersonSerial();
 	const SERVER_PRUNE_MS = 24 * 60 * 60 * 1000;
@@ -1093,7 +1059,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			const bound =
 				ended.state === 'declined' ||
 				(ran !== undefined &&
-					ran.command === row?.confirmation.command &&
+					ran.command === (row?.ctask ? 'task-start' : row?.confirmation.command) &&
 					JSON.stringify(ran.outcome) === JSON.stringify(jsonOf(ended.result)));
 			const allowed =
 				row !== undefined &&
@@ -1166,8 +1132,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			);
 		}
 		const person = notice.person;
-		const now = kit.callNow(context);
+		let now = kit.callNow(context);
 		deps.noteInbox(context);
+		// Before it is claimed, so an approval of what cannot run yet stays, to be given again.
+		const task = given === 'confirm' ? taskToRun(notice, now) : undefined;
+		const notYet = task && (await deps.taskUnready?.(task, context));
+		if (notYet) return notYet;
 		// A replay's run for this act ran at its own entry; this act answers from the row it wrote (improvement 15).
 		if (context.traceId !== undefined) ran.delete(context.traceId);
 		/**
@@ -1178,6 +1148,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			person,
 			async (): Promise<{ done: CommandResult } | { claimed: StoredConfirmation }> => {
 				const row = (await rowsOf(person)).find((each) => each.id === notice.id);
+				// It may have expired since. Read again even where nothing was waited for, so a replay reads as many.
+				if (task) now = kit.callNow(context);
 				if (!row) {
 					return {
 						done: fail(

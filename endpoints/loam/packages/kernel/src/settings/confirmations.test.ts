@@ -42,8 +42,9 @@ import { noteBus } from './confirmation-parts.js';
 import {
 	bucketOf,
 	CONFIRMATION_TTL_MS,
+	type ConfirmationDeps,
 	clientOpener,
-	createConfirmations,
+	createConfirmations as confirmationsOf,
 	DECLINE_WINDOW_MS,
 	ownedBy,
 	PENDING_LIMIT,
@@ -52,6 +53,13 @@ import {
 	REPLACES,
 	SLOT_KEPT,
 } from './confirmations.js';
+
+/** As a kernel makes them; no test here runs a part that loads when first needed. */
+const createConfirmations = (deps: Omit<ConfirmationDeps, 'onDemand'>) =>
+	confirmationsOf({
+		onDemand: () => ({ made: undefined, loading: false, begin() {}, wait: async () => undefined }),
+		...deps,
+	});
 
 const kernels: LoamKernel[] = [];
 afterEach(async () => {
