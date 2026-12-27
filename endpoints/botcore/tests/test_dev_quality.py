@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -526,3 +527,66 @@ async def test_check_coverage_rust_reads_stdout_percentage(tmp_path) -> None:
 
     assert_error(result, "COVERAGE_TOO_LOW")
     assert "74.2%" in result.error.message or "74.3%" in result.error.message
+
+
+async def test_dev_check_coverage_python_ignores_stale_json_on_failed_pytest(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Python dev_check_coverage ignores stale coverage.json when pytest fails (#6035)."""
+    from botcore.commands.dev import quality
+    from botcore.config import BotCoreConfig
+
+    (tmp_path / "coverage.json").write_text(
+        json.dumps({"totals": {"percent_covered": 95.0}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(quality, "find_workspace", lambda _p=None: tmp_path)
+    monkeypatch.setattr(quality, "load_config", lambda **_kw: BotCoreConfig(language="python"))
+    monkeypatch.setattr(
+        quality,
+        "run_python_module",
+        AsyncMock(return_value={"success": False, "output": "", "error": "1 failed"}),
+    )
+
+    res = await quality.dev_check_coverage(language="python")
+    err = assert_error(res, "NO_COVERAGE_DATA")
+    assert err.suggestion
+
+
+async def test_dev_check_coverage_python_ignores_stale_json_when_pytest_writes_no_report(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A stale workspace coverage.json cannot pass a Python run that writes no new report."""
+    from botcore.commands.dev import quality
+    from botcore.config import BotCoreConfig
+
+    (tmp_path / "coverage.json").write_text(
+        json.dumps({"totals": {"percent_covered": 95.0}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(quality, "find_workspace", lambda _p=None: tmp_path)
+    monkeypatch.setattr(quality, "load_config", lambda **_kw: BotCoreConfig(language="python"))
+    monkeypatch.setattr(
+        quality,
+        "run_python_module",
+        AsyncMock(return_value={"success": True, "output": "", "error": None}),
+    )
+
+    res = await quality.dev_check_coverage(language="python")
+    err = assert_error(res, "NO_COVERAGE_DATA")
+    assert err.suggestion
+
+
+async def test_dev_check_lockfile_fails_when_git_diff_fails(tmp_path: Path, monkeypatch) -> None:
+    """dev_check_lockfile fails closed with a suggestion when git diff fails (#6035)."""
+    from botcore.commands.dev import lockfile
+
+    monkeypatch.setattr(lockfile, "find_workspace", lambda _p=None: tmp_path)
+    with patch(
+        "botcore.commands.dev.lockfile.subprocess.run",
+        return_value=subprocess.CompletedProcess(
+            args=[], returncode=128, stdout="", stderr="fatal: not a git repository"
+        ),
+    ):
+        res = await lockfile.dev_check_lockfile(language="python")
+
+    err = assert_error(res, "GIT_DIFF_FAILED")
+    assert err.suggestion

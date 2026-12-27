@@ -2,9 +2,9 @@
   "path": "src/botcore/commands/spec.py",
   "upstream_sha256": "d05e3188ff2e9be82a5453957b38aec49117146337eaf3e601f5aff4360c38d4",
   "staged_sha256": "d05e3188ff2e9be82a5453957b38aec49117146337eaf3e601f5aff4360c38d4",
-  "current_import_sha256": "d05e3188ff2e9be82a5453957b38aec49117146337eaf3e601f5aff4360c38d4",
+  "current_import_sha256": "838f7643a26e599e2ddb854b0330f6a2d7f490ae4a78e53eb7d279fee361ba5d",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
-  "import_classification": "unchanged-staged",
-  "import_reason": "Imported exact frozen staged-input bytes"
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Fix fail-open checks, nested workspace git paths, relative imports, staged deps, and workspace/spec/dev-lint lookups (lushly-dev/afd#6035)"
 }

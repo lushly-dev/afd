@@ -60,6 +60,16 @@ proposal: {proposal_path}
 """
 
 
+def _resolve_spec_path(path: str) -> Path:
+    """Resolve a spec path against the workspace when relative."""
+    spec_path = Path(path)
+    if not spec_path.is_absolute():
+        ws = find_workspace()
+        if ws:
+            spec_path = ws / spec_path
+    return spec_path
+
+
 async def spec_create(path: str, template: str = "proposal") -> CommandResult[dict]:
     """Create a new spec from template.
 
@@ -114,7 +124,7 @@ async def spec_create(path: str, template: str = "proposal") -> CommandResult[di
 
 async def spec_status(path: str) -> CommandResult[dict]:
     """Get spec status from frontmatter."""
-    spec_path = Path(path)
+    spec_path = _resolve_spec_path(path)
 
     if not spec_path.exists():
         return error(
@@ -140,12 +150,7 @@ async def spec_status(path: str) -> CommandResult[dict]:
 
 async def spec_delete(path: str) -> CommandResult[dict]:
     """Delete a spec file created on disk."""
-    spec_path = Path(path)
-
-    if not spec_path.is_absolute():
-        ws = find_workspace()
-        if ws:
-            spec_path = ws / spec_path
+    spec_path = _resolve_spec_path(path)
 
     if not spec_path.exists():
         return error(
@@ -177,7 +182,7 @@ async def spec_delete(path: str) -> CommandResult[dict]:
 
 async def spec_validate(path: str) -> CommandResult[dict]:
     """Validate spec structure."""
-    spec_path = Path(path)
+    spec_path = _resolve_spec_path(path)
 
     if not spec_path.exists():
         return error(

@@ -110,3 +110,22 @@ async def test_spec_validate_issues(tmp_path) -> None:
     data = assert_success(result)
     assert data["valid"] is False
     assert len(data["issues"]) > 0
+
+
+async def test_spec_status_and_validate_resolve_against_workspace(tmp_path, monkeypatch) -> None:
+    """spec_status and spec_validate resolve relative paths against find_workspace() (#6035)."""
+    from botcore.commands import spec
+
+    ws = tmp_path / "ws"
+    (ws / ".git").mkdir(parents=True)
+    other_cwd = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+    monkeypatch.setattr(spec, "find_workspace", lambda _p=None: ws)
+
+    created = await spec.spec_create("docs/my-feature")
+    assert_success(created)
+    status = await spec.spec_status("docs/my-feature.md")
+    assert assert_success(status)["status"] == "Draft"
+    validated = await spec.spec_validate("docs/my-feature.md")
+    assert_success(validated)

@@ -181,10 +181,15 @@ def detect_package(file_path: Path, workspace: Path) -> str | None:
     workspace = workspace.resolve()
     current = file_path.parent if file_path.is_file() else file_path
 
-    while current != workspace.parent and str(current).startswith(str(workspace)):
+    if not current.is_relative_to(workspace):
+        return None
+
+    while True:
         name = _read_package_name(current)
         if name:
             return name
+        if current == workspace or current == current.parent:
+            break
         current = current.parent
 
     return None
@@ -239,12 +244,27 @@ def resolve_language(
             if pkg_lang:
                 return pkg_lang
 
-        # 4. Marker-based walk-up from path
+        # 4. Marker-based walk-up from path strictly below workspace root
+        # (a root marker must not override an explicit config.language)
         # Use parent for files (existing or not — check suffix as fallback)
-        walk_from = path.parent if (path.is_file() or path.suffix) else path
-        detected = detect_language(walk_from)
-        if detected:
-            return detected
+        resolved_path = path.resolve()
+        resolved_ws = workspace.resolve()
+        current = (
+            resolved_path.parent
+            if (resolved_path.is_file() or resolved_path.suffix)
+            else resolved_path
+        )
+        while current != resolved_ws:
+            detected = detect_language(current)
+            if detected:
+                return detected
+            if current == current.parent or not current.is_relative_to(resolved_ws):
+                break
+            current = current.parent
 
-    # 5. Primary language fallback
-    return config.language
+    # 5. Primary language fallback, then workspace root marker if unconfigured
+    if config.language:
+        return config.language
+    if path:
+        return detect_language(workspace.resolve())
+    return None

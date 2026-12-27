@@ -142,7 +142,7 @@ async def test_dead_code_python_no_issues(tmp_path) -> None:
 
 
 async def test_dead_code_rust_tool_not_found(tmp_path) -> None:
-    """dev_dead_code skips when cargo-udeps not found for Rust."""
+    """dev_dead_code fails with a suggestion when cargo-udeps is unavailable (#6035)."""
     with (
         patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path),
         patch("botcore.commands.dev.analysis.run_external_tool", new_callable=AsyncMock) as mock,
@@ -150,8 +150,8 @@ async def test_dead_code_rust_tool_not_found(tmp_path) -> None:
         mock.return_value = None
         result = await dev_dead_code(language="rust")
 
-    data = assert_success(result)
-    assert data.get("skipped") is True
+    err = assert_error(result, "TOOL_UNAVAILABLE")
+    assert err.suggestion
 
 
 # ── dev_circular_imports (Python path) ───────────────────────────────────
@@ -369,3 +369,96 @@ def test_walk_files_case_insensitive_matches_suffixes_and_names(tmp_path) -> Non
     assert walk_files(tmp_path, names=("SKILL.md",), case_insensitive=True) == [
         tmp_path / "Skill.md"
     ]
+
+
+async def test_dev_python_import_graph_and_dead_code_and_ts_madge(tmp_path, monkeypatch) -> None:
+    """Python import graph resolves relative imports; failed vulture fails closed (#6035)."""
+    from unittest.mock import MagicMock
+
+    from botcore.commands.dev import analysis
+
+    src = tmp_path / "src"
+    pkg = src / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a.py").write_text("from .b import y\n", encoding="utf-8")
+    (pkg / "b.py").write_text("from .a import x\n", encoding="utf-8")
+
+    monkeypatch.setattr(analysis, "find_workspace", lambda _p=None: tmp_path)
+    circ = await analysis.dev_circular_imports(path=str(src), language="python")
+    assert_error(circ, "CIRCULAR_IMPORTS")
+
+    fake_proc = MagicMock(returncode=1, stdout="", stderr="No module named vulture")
+    with patch("subprocess.run", return_value=fake_proc):
+        dc = await analysis.dev_dead_code(path=str(src), language="python")
+    err = assert_error(dc, "TOOL_UNAVAILABLE")
+    assert err.suggestion
+
+
+async def test_circular_imports_python_relative_bare_and_parent_imports(tmp_path) -> None:
+    """Resolves `from . import b` and `from ..a import x` cycles across subpackages (#6035)."""
+    src = tmp_path / "src"
+    pkg = src / "pkg"
+    sub = pkg / "sub"
+    sub.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "a.py").write_text("from .sub import c\n", encoding="utf-8")
+    (sub / "c.py").write_text("from .. import a\n", encoding="utf-8")
+
+    with patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path):
+        result = await dev_circular_imports(path=str(src), language="python")
+
+    assert_error(result, "CIRCULAR_IMPORTS")
+
+
+async def test_circular_imports_python_relative_attribute_import_from_init(tmp_path) -> None:
+    """`from . import NAME` for an __init__.py attribute targets the package, catching cycles."""
+    src = tmp_path / "src"
+    pkg = src / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("VERSION = '1.0'\nfrom .a import f\n", encoding="utf-8")
+    (pkg / "a.py").write_text("from . import VERSION\ndef f(): return VERSION\n", encoding="utf-8")
+
+    with patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path):
+        circ = await dev_circular_imports(path=str(src), language="python")
+        graph = await dev_dep_graph(path=str(src), language="python")
+
+    assert_error(circ, "CIRCULAR_IMPORTS")
+    graph_data = assert_success(graph)
+    assert graph_data["graph"]["pkg.a"] == ["pkg"]
+
+
+async def test_dead_code_python_vulture_exit_codes(tmp_path) -> None:
+    """Vulture exit 3 with issues succeeds with findings; exit 1/2 fails closed (#6035)."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "app.py").write_text("def unused(): pass\n", encoding="utf-8")
+
+    with (
+        patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.analysis.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[],
+            returncode=3,
+            stdout=f"{src / 'app.py'}:1: unused function 'unused' (60% confidence)\n",
+            stderr="",
+        )
+        found = await dev_dead_code(path=str(src), language="python")
+    data = assert_success(found)
+    assert data["count"] == 1
+
+    with (
+        patch("botcore.commands.dev.analysis.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.analysis.subprocess.run") as mock_run,
+    ):
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[],
+            returncode=2,
+            stdout="",
+            stderr="vulture: error: unrecognized arguments",
+        )
+        failed = await dev_dead_code(path=str(src), language="python")
+    err = assert_error(failed, "DEAD_CODE_CHECK_FAILED")
+    assert err.suggestion

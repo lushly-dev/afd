@@ -268,3 +268,67 @@ async def test_dev_skill_lint_passes(tmp_path) -> None:
     data = assert_success(result)
     assert data["passed"] == 1
     assert data["errors"] == 0
+
+
+async def test_dev_core_honors_language_override_without_workspace() -> None:
+    """dev_lint, dev_test, and dev_build honor explicit language when ws is None (#6035)."""
+    from botcore.config import BotCoreConfig
+
+    with (
+        patch("botcore.commands.dev.core.find_workspace", return_value=None),
+        patch("botcore.commands.dev.core.load_config", return_value=BotCoreConfig(language=None)),
+        patch("botcore.commands.dev.core.run_python_module", new_callable=AsyncMock) as mock_py,
+        patch("botcore.commands.dev.core.run_command", new_callable=AsyncMock) as mock_cmd,
+    ):
+        mock_py.return_value = {"success": True, "output": "", "error": None}
+        mock_cmd.return_value = {"success": True, "output": "", "error": None}
+
+        assert_success(await dev_lint(language="python"))
+        assert mock_py.call_args[0][0] == "ruff"
+
+        assert_success(await dev_test(language="python"))
+        assert mock_py.call_args[0][0] == "pytest"
+
+        assert_success(await dev_build(language="rust"))
+        assert mock_cmd.call_args[0][0] == ["cargo", "build"]
+
+
+async def test_dev_lint_passes_package_to_linter(tmp_path) -> None:
+    """dev_lint scopes ruff, biome, and clippy to the requested package (#6035)."""
+    with (
+        patch("botcore.commands.dev.core.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.core.run_python_module", new_callable=AsyncMock) as mock_py,
+        patch("botcore.commands.dev.core.run_command", new_callable=AsyncMock) as mock_cmd,
+    ):
+        mock_py.return_value = {"success": True, "output": "", "error": None}
+        mock_cmd.return_value = {"success": True, "output": "", "error": None}
+
+        assert_success(await dev_lint(language="python", package="core"))
+        assert mock_py.call_args[0] == ("ruff", ["check", "packages/core"])
+
+        assert_success(await dev_lint(language="typescript", package="core"))
+        assert mock_cmd.call_args[0][0] == ["npx", "biome", "check", "packages/core"]
+
+        assert_success(await dev_lint(language="rust", package="core"))
+        assert mock_cmd.call_args[0][0] == ["cargo", "clippy", "-p", "core"]
+
+
+async def test_dev_unknown_linter_and_test_runner_include_suggestions(tmp_path) -> None:
+    """UNKNOWN_LINTER and UNKNOWN_TEST_RUNNER return actionable suggestions."""
+    from botcore.config import BotCoreConfig, LanguageConfig
+
+    cfg = BotCoreConfig(
+        language="python",
+        language_config={
+            "python": LanguageConfig(linter="bogus-lint", test_runner="bogus-test"),
+        },
+    )
+    with (
+        patch("botcore.commands.dev.core.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.dev.core.load_config", return_value=cfg),
+    ):
+        lint_err = assert_error(await dev_lint(language="python"), "UNKNOWN_LINTER")
+        test_err = assert_error(await dev_test(language="python"), "UNKNOWN_TEST_RUNNER")
+
+    assert lint_err.suggestion
+    assert test_err.suggestion

@@ -586,6 +586,56 @@ async def test_docs_check_changelog_suggests_changesets_in_an_npm_repository(tmp
     assert "changeset_create" not in result.suggestions[0]
 
 
+async def test_nested_workspace_docs_check_changelog_and_dev_check_lockfile(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """docs_check_changelog and dev_check_lockfile pass --relative in nested workspaces (#6035)."""
+    from botcore.commands import docs
+    from botcore.commands.dev import lockfile
+
+    repo = tmp_path / "mono"
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+    sub = repo / "endpoints" / "sub"
+    (sub / "src").mkdir(parents=True)
+    (sub / "pyproject.toml").write_text('[project]\nname = "sub"\n', encoding="utf-8")
+    (sub / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+    (sub / "uv.lock").write_text("v1\n", encoding="utf-8")
+    (sub / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init sub"], cwd=repo, check=True)
+
+    (sub / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (sub / "CHANGELOG.md").write_text("# Changelog\n- fix\n", encoding="utf-8")
+    (sub / "uv.lock").write_text("v2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+
+    monkeypatch.setattr(docs, "find_workspace", lambda _p=None: sub)
+    cl_res = await docs.docs_check_changelog()
+    assert assert_success(cl_res)["needs_update"] is False
+
+    monkeypatch.setattr(lockfile, "find_workspace", lambda _p=None: sub)
+    lf_res = await lockfile.dev_check_lockfile(language="python")
+    assert assert_success(lf_res)["drift"] is True
+
+
+async def test_docs_check_changelog_fails_when_git_diff_fails(tmp_path: Path) -> None:
+    """docs_check_changelog fails closed with a suggestion when git diff fails."""
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+
+    with patch("botcore.commands.docs.find_workspace", return_value=tmp_path):
+        result = await docs_check_changelog()
+
+    err = assert_error(result, "GIT_DIFF_FAILED")
+    assert err.suggestion
+
+
 async def test_docs_check_agents_sees_new_packages_skills_workflows_and_commands(tmp_path) -> None:
     """Structure in any language counts, and editing a package's manifest does not."""
     (tmp_path / "AGENTS.md").write_text("# Agents\n")

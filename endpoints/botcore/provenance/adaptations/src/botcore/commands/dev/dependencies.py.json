@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "0f5d6a2b4007452ab1c04f312a10bd6f5f482b05a5e3ac787e720f3d4da449df",
+  "current_import_sha256": "b02386aa9a2874f128d59a43eab2ecabc9b5042829676fb4425eefda24106250",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Format Botcore, add mypy type checking and py.typed marker (#1757); Fix fail-open checks, nested workspace git paths, relative imports, staged deps, and workspace/spec/dev-lint lookups (lushly-dev/afd#6035)"
 }

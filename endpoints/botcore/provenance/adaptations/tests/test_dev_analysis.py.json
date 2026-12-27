@@ -2,9 +2,9 @@
   "path": "tests/test_dev_analysis.py",
   "upstream_sha256": "8147da08d3043c7b7f8bba73c942fb50377173ae86b864c364c5237acf445508",
   "staged_sha256": "8147da08d3043c7b7f8bba73c942fb50377173ae86b864c364c5237acf445508",
-  "current_import_sha256": "8147da08d3043c7b7f8bba73c942fb50377173ae86b864c364c5237acf445508",
+  "current_import_sha256": "fe7b3d732526c50fa2cd67ce7dcaa1651647bcad27dfe523547d18b6535cb2cb",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
-  "import_classification": "unchanged-staged",
-  "import_reason": "Imported exact frozen staged-input bytes"
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Fix fail-open checks, nested workspace git paths, relative imports, staged deps, and workspace/spec/dev-lint lookups (lushly-dev/afd#6035)"
 }
