@@ -789,6 +789,43 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 		expect(events.find((event) => event.command === 'shell-open')?.mountedUi).toBeNull();
 	});
 
+	it('P5-B3: an open refused as its person left keeps the next person’s slot (#6171)', async () => {
+		const { mountedMailfix } = await import('../../scenarios/mailfix-mount.js');
+		seeded = await p5Base({
+			provider: false,
+			mailfix: mountedMailfix({ resources: lane() }),
+			mailfixEntry: { views: true },
+		});
+		const { kernel } = seeded;
+		const store = seeded.store as NonNullable<SeededKernel['store']>;
+		await kernel.call('scope-set', { project: null });
+		const gate = Promise.withResolvers<void>();
+		const reached = Promise.withResolvers<void>();
+		const get = store.get.bind(store);
+		store.get = async <T>(table: string, id: string) => {
+			if (id === 'doc_held') {
+				reached.resolve();
+				await gate.promise;
+			}
+			return get<T>(table, id);
+		};
+		const opening = open(seeded, { kind: 'document', document: 'doc_held', scope: WS });
+		await reached.promise;
+		await kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'olu@example.com',
+			password: 'x',
+		});
+		await kernel.call('scope-set', { project: 'atlas' });
+		const events: KernelEvent[] = [];
+		kernel.subscribe((event) => events.push(event));
+		expect((await open(seeded, viewOf('ui://mailfix/thread', ATLAS))).success).toBe(true);
+		events.length = 0;
+		gate.resolve();
+		expect((await opening).success).toBe(false);
+		expect(events.find((event) => event.command === 'shell-open')).not.toHaveProperty('mountedUi');
+	});
+
 	it('P5-B3: the slot reads no URI its instance does not list, gates each message and bounds its reads', async () => {
 		const { mountedMailfix } = await import('../../scenarios/mailfix-mount.js');
 		seeded = await p5Base({

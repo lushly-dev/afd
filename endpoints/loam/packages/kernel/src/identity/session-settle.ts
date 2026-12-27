@@ -315,6 +315,13 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			state.user.id === decided
 		);
 	};
+	/** Whether a call in this page is stamped as a person the shell is not settled for (I1). */
+	const notDecided = (call: CommandContext & { actor?: AccessActorV1 }): boolean =>
+		kit.marked(call) &&
+		decided !== undefined &&
+		!deps.internals?.actorOf?.(call.traceId) &&
+		(kit.personKey(call.actor) ?? null) !== decided &&
+		!(kit.personKey(call.actor) === undefined && expiredOnly());
 	/** The person the last settle queued names, so two changes to them make one call (4.4). */
 	let target: string | null | undefined;
 	/**
@@ -803,6 +810,13 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 	let signedIn: string | undefined;
 	/** That read, while it runs: `settleFirst` waits on it. */
 	let reading: Promise<void> | undefined;
+	// The same question of a call in this page that has waited since (#6171). A replay answers it from its entry.
+	deps.scope.left = (call) =>
+		!replaying() &&
+		kit.marked(call) &&
+		((kit.personKey(call.actor) ?? null) !== current() || notDecided(call))
+			? kit.sessionChanged()
+			: undefined;
 	const parts: SessionSettle = {
 		command,
 		copied,
@@ -842,16 +856,7 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			if (actor && kit.personKey(actor) !== signedIn) return kit.sessionChanged();
 			// A person's or an agent's call in this page, stamped as a person the shell is not settled for: the
 			// change is on its way, and nothing runs as one person on another's state (I1).
-			if (
-				!name.startsWith('auth-') &&
-				kit.marked(call) &&
-				decided !== undefined &&
-				!deps.internals?.actorOf?.(call.traceId) &&
-				(kit.personKey(call.actor) ?? null) !== decided &&
-				!(kit.personKey(call.actor) === undefined && expiredOnly())
-			) {
-				return kit.sessionChanged();
-			}
+			if (!name.startsWith('auth-') && notDecided(call)) return kit.sessionChanged();
 			return undefined;
 		},
 		settleFirst(name, call) {

@@ -413,6 +413,7 @@ export async function createLateParts(
 			lateScope,
 			check: documents,
 			drafts,
+			shellPerson,
 			isTypeGated: (type) => isManifestTypeGated(deps.apps(), experiments, type),
 			// The active tab's owner and type, which a binding's `when` reads (phase 4 specification, 8.1).
 			...(deps.keybindings ? { editorHeld: (held) => deps.keybindings?.setEditor(held) } : {}),
@@ -912,7 +913,7 @@ export async function createLateParts(
 			...deps,
 			drafts,
 			documentTable: DOCUMENT_TABLE,
-			closeTabs: (instance, context) => editorParts.closeApp(instance, context),
+			closeTabs: editorParts.closeApp,
 			person: () => shellPerson() ?? (provider ? undefined : 'local'),
 			now: () => deps.clock?.now() ?? Date.now(),
 			confirmations,

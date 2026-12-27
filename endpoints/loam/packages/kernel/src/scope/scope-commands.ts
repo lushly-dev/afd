@@ -687,12 +687,12 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				deps.store !== undefined &&
 				(context.interface === 'agent' || context.actor?.kind === 'agent')
 			) {
-				const hidden = await canOpenInboxTarget(
-					{ store: deps.store, scope, apps: deps.apps },
-					path,
-					context,
-					{ requireConfirmation: false }
-				);
+				const hidden =
+					(await canOpenInboxTarget({ store: deps.store, scope, apps: deps.apps }, path, context, {
+						requireConfirmation: false,
+					})) ??
+					// Its person may have left while the row was read (#6171).
+					scope.left?.(context);
 				if (hidden) return hidden;
 			}
 			const previous = state.main().section;

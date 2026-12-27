@@ -176,14 +176,15 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		// A server's call (no mark) holds no active scope, so it moves none: `project-archive` over MCP
 		// archives, and a person's scope stays where they put it (3.3).
 		if (!(context as { [CALL_MARK]?: string })[CALL_MARK]) return undefined;
+		// The command may have waited since it was checked: the screen is its own person's to move, no one else's (#6171).
+		const gone = reason !== 'actor' && scope.left?.(context);
+		if (gone) return gone;
 		// From the persisted record, not memory: stage A may hold the URL's project, or the workspace in place
 		// of a project it refused, in memory alone (6.3). A replay has no URL and starts from the record, so
 		// the switch is computed from what both hold, and stage B's `scope-set` replays the same (10).
 		const recorded = state.scopeProject();
-		const from: ScopeV1 =
-			recorded === null
-				? { workspace: scope.active().workspace }
-				: { workspace: scope.active().workspace, project: recorded };
+		const { workspace } = scope.active();
+		const from: ScopeV1 = recorded === null ? { workspace } : { workspace, project: recorded };
 		if (sameScope(from, to)) {
 			scope.setActive(to);
 			return undefined;
