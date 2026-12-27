@@ -882,3 +882,168 @@ async def test_seed_stale_retired_mirror(
     assert assert_success(result)["retired"] == []
     assert (agent_dir / "write-tests").exists() is not removed
     assert (agent_dir / "manage-git").exists()
+
+
+async def test_skill_seed_update_handles_symlinked_skill_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: skill_seed(update=True) unlinks symlinked skill dirs (and
+    symlinked .agent/skills mirrors) without touching the link target."""
+    from botcore.commands.skill import seed
+
+    ws = tmp_path / "ws"
+    (ws / ".git").mkdir(parents=True)
+    (ws / "pyproject.toml").write_text(
+        "[project]\nname = 'test'\nversion = '0.1.0'\n\n"
+        "[tool.botcore.skills]\nagent_skills = true\n",
+        encoding="utf-8",
+    )
+    shared = tmp_path / "shared" / "demo"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: v1\nmetadata:\n"
+        "  source: custom\n  version: 1.0.0\n---\n# v1\n",
+        encoding="utf-8",
+    )
+
+    installed = ws / ".claude" / "skills" / "demo"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(shared, target_is_directory=True)
+
+    mirror = ws / ".agent" / "skills" / "demo"
+    mirror.parent.mkdir(parents=True)
+    mirror.symlink_to(shared, target_is_directory=True)
+
+    plugin_dir = tmp_path / "custom" / "skills"
+    (plugin_dir / "demo").mkdir(parents=True)
+    (plugin_dir / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: v2\nmetadata:\n  version: 2.0.0\n---\n# v2\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(seed, "find_workspace", lambda _p=None: ws)
+    res = await seed.skill_seed(update=True, plugin_dirs=[plugin_dir])
+    assert res.success, res
+    assert not installed.is_symlink()
+    assert not mirror.is_symlink()
+    assert "# v2" in (installed / "SKILL.md").read_text(encoding="utf-8")
+    assert "# v2" in (mirror / "SKILL.md").read_text(encoding="utf-8")
+    assert "v1" in (shared / "SKILL.md").read_text(encoding="utf-8")
+
+
+async def test_skill_seed_handles_broken_symlink_in_target_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: seeding over a broken symlink removes the link and writes the copy."""
+    from botcore.commands.skill import seed
+
+    ws = tmp_path / "ws"
+    (ws / ".git").mkdir(parents=True)
+    installed = ws / ".claude" / "skills" / "demo"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(tmp_path / "does-not-exist", target_is_directory=True)
+
+    plugin_dir = tmp_path / "custom" / "skills"
+    (plugin_dir / "demo").mkdir(parents=True)
+    (plugin_dir / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: v2\nmetadata:\n  version: 2.0.0\n---\n# v2\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(seed, "find_workspace", lambda _p=None: ws)
+    res = await seed.skill_seed(update=False, plugin_dirs=[plugin_dir])
+    assert res.success, res
+    assert not installed.is_symlink()
+    assert "# v2" in (installed / "SKILL.md").read_text(encoding="utf-8")
+
+
+async def test_skill_seed_skips_mirror_when_agent_skills_matches_skills_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: when .agent/skills symlinks to .claude/skills (or source_dir is
+    already .agent/skills), mirroring skips self-copy instead of deleting the seeded skill."""
+    from botcore.commands.skill import seed
+
+    plugin_dir = tmp_path / "custom" / "skills"
+    (plugin_dir / "demo").mkdir(parents=True)
+    (plugin_dir / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: v2\nmetadata:\n  version: 2.0.0\n---\n# v2\n",
+        encoding="utf-8",
+    )
+
+    # Case 1: .agent/skills is a symlink pointing to .claude/skills
+    ws1 = tmp_path / "ws-linked"
+    (ws1 / ".git").mkdir(parents=True)
+    (ws1 / ".claude" / "skills").mkdir(parents=True)
+    (ws1 / ".agent").mkdir(parents=True)
+    (ws1 / ".agent" / "skills").symlink_to(ws1 / ".claude" / "skills", target_is_directory=True)
+    (ws1 / "pyproject.toml").write_text(
+        "[project]\nname = 'test'\nversion = '0.1.0'\n\n"
+        "[tool.botcore.skills]\nagent_skills = true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(seed, "find_workspace", lambda _p=None: ws1)
+    crashed1 = False
+    try:
+        res1 = await seed.skill_seed(update=True, plugin_dirs=[plugin_dir])
+    except OSError:
+        crashed1 = True
+        res1 = None
+    assert not crashed1 and res1 is not None and res1.success, res1
+    assert "# v2" in (ws1 / ".claude" / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+    # Case 2: source_dir = ".agent/skills" with agent_skills = true
+    ws2 = tmp_path / "ws-same"
+    (ws2 / ".git").mkdir(parents=True)
+    (ws2 / "pyproject.toml").write_text(
+        "[project]\nname = 'test'\nversion = '0.1.0'\n\n"
+        '[tool.botcore.skills]\nsource_dir = ".agent/skills"\nagent_skills = true\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(seed, "find_workspace", lambda _p=None: ws2)
+    crashed2 = False
+    try:
+        res2 = await seed.skill_seed(update=True, plugin_dirs=[plugin_dir])
+    except OSError:
+        crashed2 = True
+        res2 = None
+    assert not crashed2 and res2 is not None and res2.success, res2
+    assert "# v2" in (ws2 / ".agent" / "skills" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_remove_skill_dir_handles_windows_reparse_point_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: on Windows, a directory junction (reparse point with
+    is_symlink() == False) is removed via rmdir without calling shutil.rmtree."""
+    import sys
+    from types import SimpleNamespace
+
+    from botcore.commands.skill import seed
+
+    junction = tmp_path / "junction-skill"
+    junction.mkdir()
+    real_lstat = Path.lstat
+    removed_with_rmdir: list[Path] = []
+    called_rmtree: list[Path] = []
+
+    def fake_lstat(self: Path):
+        real = real_lstat(self)
+        if self == junction:
+            return SimpleNamespace(st_mode=real.st_mode, st_file_attributes=0x400)
+        return real
+
+    def fake_rmdir(self: Path) -> None:
+        removed_with_rmdir.append(self)
+
+    def fake_rmtree(path: Path) -> None:
+        called_rmtree.append(path)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    monkeypatch.setattr(Path, "rmdir", fake_rmdir)
+    monkeypatch.setattr(seed.shutil, "rmtree", fake_rmtree)
+
+    seed._remove_skill_dir(junction)
+    assert removed_with_rmdir == [junction]
+    assert called_rmtree == []

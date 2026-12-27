@@ -22,6 +22,7 @@ a change is unknown, never a miss.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -345,8 +346,12 @@ def checkout_root(days: int, repo: str | None) -> Path | CommandResult[dict]:
             f"days must be between 1 and {MAX_DAYS}",
             "Pass the number of days to report, for example 30",
         )
-    root = Path(repo).expanduser() if repo else find_workspace()
-    if root is None or not root.is_dir():
+    try:
+        root = Path(os.path.abspath(Path(repo).expanduser())) if repo else find_workspace()
+        is_dir = root is not None and root.is_dir()
+    except (OSError, ValueError):
+        root, is_dir = None, False
+    if root is None or not is_dir:
         return _fail(
             "NO_WORKSPACE",
             f"No repository checkout at {repo}" if repo else "Not inside a repository checkout",

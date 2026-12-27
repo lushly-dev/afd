@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import shutil
+import stat
+import sys
 from pathlib import Path
 
 from afd import CommandResult, error, success
@@ -127,21 +129,25 @@ async def skill_seed(
     if skills_config.agent_skills and not dry_run:
         agent_dir = ws / ".agent" / "skills"
         agent_dir.mkdir(parents=True, exist_ok=True)
-        # Retired mirrors go even when the primary copy is already gone.
-        stale = [
-            name
-            for name in sorted(RETIRED_SKILLS - set(available))
-            if seed_manages_retired(name, skills_config.include, skills_config.skip)
-        ]
-        _remove_botcore_owned(agent_dir, [m["from"] for m in migrated] + stale)
-        for name in seeded + updated:
-            src = skills_dir / name
-            dst = agent_dir / name
-            if src.is_dir():
-                if dst.exists():
-                    shutil.rmtree(dst)
-                shutil.copytree(src, dst)
-                agent_mirrored += 1
+        same_dir = skills_dir.exists() and agent_dir.resolve() == skills_dir.resolve()
+        if not same_dir:
+            # Retired mirrors go even when the primary copy is already gone.
+            stale = [
+                name
+                for name in sorted(RETIRED_SKILLS - set(available))
+                if seed_manages_retired(name, skills_config.include, skills_config.skip)
+            ]
+            _remove_botcore_owned(agent_dir, [m["from"] for m in migrated] + stale)
+            for name in seeded + updated:
+                src = skills_dir / name
+                dst = agent_dir / name
+                if src.is_dir():
+                    if not _is_link(dst) and dst.exists() and dst.resolve() == src.resolve():
+                        continue
+                    if _is_link(dst) or dst.exists():
+                        _remove_skill_dir(dst)
+                    shutil.copytree(src, dst)
+                    agent_mirrored += 1
 
     return success(
         data={
@@ -254,10 +260,25 @@ def _remove_botcore_owned(skills_dir: Path, names: list[str]) -> None:
             _remove_skill_dir(path)
 
 
+def _is_link(path: Path) -> bool:
+    """Return True for symlinks, and on Windows for directory junctions/reparse points."""
+    if path.is_symlink():
+        return True
+    if sys.platform == "win32":
+        try:
+            attrs = path.lstat().st_file_attributes  # type: ignore[attr-defined]
+        except (OSError, AttributeError):
+            return False
+        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    return False
+
+
 def _remove_skill_dir(path: Path) -> None:
-    """Remove a skill directory; for a symlink, remove only the link."""
+    """Remove a skill directory; for a symlink or Windows junction, remove only the link."""
     if path.is_symlink():
         path.unlink()
+    elif _is_link(path):
+        path.rmdir()
     else:
         shutil.rmtree(path)
 
@@ -267,8 +288,8 @@ def _copy_skill(source_path: Path, target_path: Path, source_name: str) -> None:
 
     Any top-level ownership fields in the copy move under ``metadata:``.
     """
-    if target_path.exists():
-        shutil.rmtree(target_path)
+    if _is_link(target_path) or target_path.exists():
+        _remove_skill_dir(target_path)
     shutil.copytree(source_path, target_path)
 
     # Record ownership under metadata:

@@ -590,3 +590,31 @@ def test_update_skill_source_remove(tmp_path: Path) -> None:
     assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == (
         "---\nname: test\ndescription: Test.\n---\n\nBody.\n"
     )
+
+
+def test_split_frontmatter_handles_invalid_yaml_date() -> None:
+    """lushly-dev/afd#6034: an impossible YAML date (ValueError) returns (None, content)."""
+    from botcore.commands.skill.frontmatter import split_frontmatter
+
+    bad_date = "---\nname: demo\ndescription: hi\nupdated: 2026-02-30\n---\nBody\n"
+    assert split_frontmatter(bad_date) == (None, bad_date)
+
+
+def test_frontmatter_handles_utf8_bom(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: a leading UTF-8 BOM is accepted by manifest readers and source edits."""
+    bom_dir = tmp_path / "bom"
+    bom_dir.mkdir()
+    content = (
+        "\ufeff---\nname: bom-skill\ndescription: Valid.\nmetadata:\n  source: botcore\n---\nBody\n"
+    )
+    (bom_dir / "SKILL.md").write_text(content, encoding="utf-8")
+
+    manifest = read_skill_manifest(bom_dir)
+    assert manifest is not None
+    assert manifest.name == "bom-skill"
+    assert manifest.source == "botcore"
+
+    updated = set_frontmatter_source(content, "local")
+    assert updated is not None
+    reparsed, _ = parse_frontmatter(updated)
+    assert reparsed.source == "local"

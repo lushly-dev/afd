@@ -400,8 +400,6 @@ def _skill_usage_report_sync(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915 
         if skill is not None and name != wanted(event.project):
             continue
         named.append((key, event, moment))
-        if event.path != TYPED:
-            tool_loads.setdefault((*key, event.thread), []).append(moment)
     if skill is not None and skill not in known_skills:
         return _unknown("skill", skill, known_skills)
 
@@ -416,6 +414,17 @@ def _skill_usage_report_sync(  # noqa: C901, PLR0911, PLR0912, PLR0913, PLR0915 
             if any(since <= moment < until for moment, _, identifier in loads
                    if identifier in marked):  # fmt: skip
                 audit_sessions.add(session)
+
+    # Only tool loads that will actually be counted in this window suppress a preceding
+    # typed request; an out-of-window or audited tool load must not leave a zero-load row.
+    for key, event, moment in named:
+        if (
+            event.path != TYPED
+            and (*key, event.thread) not in authored
+            and event.id not in audited
+            and since <= moment < until
+        ):
+            tool_loads.setdefault((*key, event.thread), []).append(moment)
 
     rows: dict[tuple[str, str], Row] = {}
     users: set[str] = set()

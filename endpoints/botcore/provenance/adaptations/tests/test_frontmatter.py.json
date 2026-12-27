@@ -2,9 +2,9 @@
   "path": "tests/test_frontmatter.py",
   "upstream_sha256": "fc17eb52ea1131b58ad61680b7e019926d23af0caa0bb2bb86c00b3838fe6e18",
   "staged_sha256": "fc17eb52ea1131b58ad61680b7e019926d23af0caa0bb2bb86c00b3838fe6e18",
-  "current_import_sha256": "361edc9ee4690d8da0b043048dd25f7fd4c7984958812eb0be5bb2a6ab018916",
+  "current_import_sha256": "b2d836bb87f3c41f34ff5bbcacb1d9a3f284f331daeea6c0ea7b0b503d1eed16",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Expect the nine bundled skills that remain"
+  "import_reason": "Expect the nine bundled skills that remain; Fix six skill and skill-usage faults (lushly-dev/afd#6034)"
 }

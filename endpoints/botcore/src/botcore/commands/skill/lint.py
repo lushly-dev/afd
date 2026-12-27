@@ -81,12 +81,16 @@ SUPPORTED_FIELDS = frozenset(
     }
 )
 
-# SK019 mirrors listingCharacters in AFD's scripts/skill-profiles.mjs. Only an unquoted
-# YAML 1.2 boolean disables listing; PyYAML would also read yes/on as true.
+# SK019 mirrors listingCharacters in AFD's scripts/skill-profiles.mjs, additionally
+# tolerating a leading UTF-8 BOM, CRLF line endings and trailing spaces on `---` delimiters
+# for user-authored skills outside this repository. Only an unquoted YAML 1.2 boolean
+# disables listing; PyYAML would also read yes/on as true.
 _LISTING_DISABLED_RE = re.compile(
-    r"^disable-model-invocation:[ \t]+(?:true|True|TRUE)(?:[ \t]+#.*)?[ \t]*$", re.MULTILINE
+    r"^disable-model-invocation:[ \t]+(?:true|True|TRUE)(?:[ \t]+#.*)?[ \t]*\r?$", re.MULTILINE
 )
-_LISTING_FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---(?:\n|$)", re.DOTALL)
+_LISTING_FRONTMATTER_RE = re.compile(
+    r"^\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", re.DOTALL
+)
 _HTML_COMMENT_RE = re.compile(r"^<!--.*-->$")
 
 
@@ -274,7 +278,7 @@ def _check_openai_manifest(skill_dir: Path) -> list[Issue]:
 
     try:
         parsed = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as exc:
         return [_issue("SK020", "error", f"agents/openai.yaml is not valid YAML: {exc}")]
 
     if not isinstance(parsed, dict):
@@ -383,6 +387,7 @@ def listing_characters(text: str, fm: dict | None) -> int:
     ``description`` plus ``when_to_use``; 0 with ``disable-model-invocation: true``; a
     missing or empty description is listed by the body's first paragraph.
     """
+    text = text.removeprefix("\ufeff")
     frontmatter = _LISTING_FRONTMATTER_RE.match(text)
     if frontmatter and _LISTING_DISABLED_RE.search(frontmatter.group(1)):
         return 0

@@ -576,8 +576,8 @@ def read(
     family = _Family(threads, _parents(connection))
     children = [
         thread_id
-        for thread_id in threads
-        if thread_id.startswith((DELEGATED_PREFIX, *SUBAGENT_PREFIXES))
+        for thread_id, thread in threads.items()
+        if thread_id.startswith((DELEGATED_PREFIX, *SUBAGENT_PREFIXES)) and not thread.remote_parent
     ]
     if children and not any(family.parent(thread_id) for thread_id in children):
         # every subagent would become a session of its own, and every share would shrink
