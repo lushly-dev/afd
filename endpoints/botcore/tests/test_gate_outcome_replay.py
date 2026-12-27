@@ -3302,3 +3302,396 @@ def test_reg_48_target_outcome_matches_lefthook_group_step_prefix() -> None:
         "ci.yml / check / Quality gate",
     )
     assert outcome == "failed"
+
+
+def _init_plain_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+
+def test_gate_outcome_decision_tracker_respects_prior_trigger_events(tmp_path: Path) -> None:
+    """#6033 (5): DecisionTracker skips merge_group runs for pull_request-only workflows."""
+    from datetime import UTC
+
+    from botcore.commands.gate_outcome import report_decisions
+    from botcore.commands.gate_outcome.decisions import Decisions, Entry
+    from botcore.commands.gate_outcome.record import Record
+
+    repo = tmp_path / "repo"
+    _init_plain_repo(repo)
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "docs.yml").write_text(
+        "name: Docs\non:\n  pull_request:\njobs:\n  lint:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add docs workflow"], cwd=repo, check=True)
+    before_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    # Retire docs.yml in a second commit so `before_sha` is commit~1
+    (wf_dir / "docs.yml").unlink()
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "retire docs workflow"], cwd=repo, check=True)
+    tip_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    day_now = datetime.now(UTC)
+    decided = (day_now - timedelta(days=2)).strftime("%Y-%m-%d")
+    after = (day_now - timedelta(days=1)).strftime("%Y-%m-%dT12:00:00Z")
+
+    entry = Entry(
+        data={
+            "id": "dec-docs",
+            "format": 2,
+            "kind": "retired",
+            "date": decided,
+            "target": {"workflow": "docs.yml"},
+            "reason": "test",
+        }
+    )
+    rec = Record(
+        runs={
+            "run:1:1": {
+                "id": "run:1:1",
+                "run": 1,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "pull_request",
+                "head": before_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+            "run:2:1": {
+                "id": "run:2:1",
+                "run": 2,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "merge_group",
+                "head": before_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+        }
+    )
+    decs = Decisions(ref="main", commit=tip_sha, entries=[entry])
+    tracker = report_decisions.DecisionTracker(repo, rec, None, decs, day_now)
+    row: dict = {"id": "dec-docs", "kind": "retired", "target": {"workflow": "docs.yml"}}
+    tracker.enrich(entry, row)
+    assert row["since"]["runs_skipped"] == 1, row["since"]
+
+
+def test_gate_outcome_decision_tracker_respects_prior_events_for_narrowed_and_dispatch(
+    tmp_path: Path,
+) -> None:
+    """#6033 (5): trigger-narrowed and workflow_dispatch-only retired respect prior events."""
+    from datetime import UTC
+
+    from botcore.commands.gate_outcome import report_decisions
+    from botcore.commands.gate_outcome.decisions import Decisions, Entry
+    from botcore.commands.gate_outcome.record import Record
+
+    repo = tmp_path / "repo"
+    _init_plain_repo(repo)
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "pr_only.yml").write_text(
+        "name: PR Only\non:\n  pull_request:\n    paths:\n      - 'packages/**'\n"
+        "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    (wf_dir / "manual.yml").write_text(
+        "name: Manual\non:\n  workflow_dispatch:\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add workflows"], cwd=repo, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    day_now = datetime.now(UTC)
+    decided = (day_now - timedelta(days=2)).strftime("%Y-%m-%d")
+    after = (day_now - timedelta(days=1)).strftime("%Y-%m-%dT12:00:00Z")
+
+    # Narrow pr_only.yml and retire manual.yml alongside their decision files.
+    dec_dir = repo / "scripts" / "policy" / "gate-decisions"
+    dec_dir.mkdir(parents=True)
+    (wf_dir / "pr_only.yml").write_text(
+        "name: PR Only\non:\n  pull_request:\n    paths:\n      - 'packages/a/**'\n"
+        "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    (wf_dir / "manual.yml").unlink()
+    (dec_dir / "dec-pr-only.json").write_text("{}\n", encoding="utf-8")
+    (dec_dir / "dec-manual.json").write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "narrow and retire"], cwd=repo, check=True)
+    tip_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    head_sha = sha(501)
+    narrow_entry = Entry(
+        data={
+            "id": "dec-pr-only",
+            "format": 2,
+            "kind": "trigger-narrowed",
+            "date": decided,
+            "target": {"workflow": "pr_only.yml"},
+            "reason": "test",
+        }
+    )
+    manual_entry = Entry(
+        data={
+            "id": "dec-manual",
+            "format": 2,
+            "kind": "retired",
+            "date": decided,
+            "target": {"workflow": "manual.yml"},
+            "reason": "test",
+        }
+    )
+    rec = Record(
+        runs={
+            "run:10:1": {
+                "id": "run:10:1",
+                "run": 10,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "pull_request",
+                "base": base_sha,
+                "head": head_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+            "run:11:1": {
+                "id": "run:11:1",
+                "run": 11,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "merge_group",
+                "base": base_sha,
+                "head": head_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "failure",
+            },
+        },
+        paths={
+            f"paths:{base_sha}:{head_sha}": {
+                "id": f"paths:{base_sha}:{head_sha}",
+                "status": "read",
+                "files": ["packages/b/x.py"],
+                "truncated": False,
+            }
+        },
+    )
+    decs = Decisions(ref="main", commit=tip_sha, entries=[narrow_entry, manual_entry])
+    tracker = report_decisions.DecisionTracker(repo, rec, None, decs, day_now)
+
+    narrow_row: dict = {
+        "id": "dec-pr-only",
+        "kind": "trigger-narrowed",
+        "target": {"workflow": "pr_only.yml"},
+    }
+    tracker.enrich(narrow_entry, narrow_row)
+    assert narrow_row["since"]["runs_skipped"] == 1, narrow_row["since"]
+    assert narrow_row["failures_elsewhere"] == 0, narrow_row
+
+    manual_row: dict = {
+        "id": "dec-manual",
+        "kind": "retired",
+        "target": {"workflow": "manual.yml"},
+    }
+    tracker.enrich(manual_entry, manual_row)
+    assert manual_row["since"]["runs_skipped"] == 0, manual_row["since"]
+
+
+def test_gate_outcome_decision_tracker_retired_display_name_job(tmp_path: Path) -> None:
+    """#6033 (5): a retired job targeted by display name uses its pre-retirement if: events."""
+    from datetime import UTC
+
+    from botcore.commands.gate_outcome import report_decisions
+    from botcore.commands.gate_outcome.decisions import Decisions, Entry
+    from botcore.commands.gate_outcome.record import Record
+
+    repo = tmp_path / "repo"
+    _init_plain_repo(repo)
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "mixed.yml").write_text(
+        "name: Mixed\non:\n  pull_request:\n  merge_group:\n"
+        "jobs:\n  pr_lint:\n    name: PR Lint\n    if: github.event_name == 'pull_request'\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add workflow"], cwd=repo, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    dec_dir = repo / "scripts" / "policy" / "gate-decisions"
+    dec_dir.mkdir(parents=True)
+    (wf_dir / "mixed.yml").unlink()
+    (dec_dir / "dec-pr-lint.json").write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "retire job"], cwd=repo, check=True)
+    tip_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    day_now = datetime.now(UTC)
+    decided = (day_now - timedelta(days=2)).strftime("%Y-%m-%d")
+    after = (day_now - timedelta(days=1)).strftime("%Y-%m-%dT12:00:00Z")
+
+    job_entry = Entry(
+        data={
+            "id": "dec-pr-lint",
+            "format": 2,
+            "kind": "retired",
+            "date": decided,
+            "target": {"workflow": "mixed.yml", "job": "PR Lint"},
+            "reason": "test",
+        }
+    )
+    rec = Record(
+        runs={
+            "run:20:1": {
+                "id": "run:20:1",
+                "run": 20,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "pull_request",
+                "head": base_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+            "run:21:1": {
+                "id": "run:21:1",
+                "run": 21,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "merge_group",
+                "head": base_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+        }
+    )
+    decs = Decisions(ref="main", commit=tip_sha, entries=[job_entry])
+    tracker = report_decisions.DecisionTracker(repo, rec, None, decs, day_now)
+    job_row: dict = {
+        "id": "dec-pr-lint",
+        "kind": "retired",
+        "target": {"workflow": "mixed.yml", "job": "PR Lint"},
+    }
+    tracker.enrich(job_entry, job_row)
+    assert job_row["since"]["runs_skipped"] == 1, job_row["since"]
+
+
+def test_gate_outcome_decision_tracker_late_moved_to_daily(tmp_path: Path) -> None:
+    """#6033 (5): a late moved-to-daily decision on a schedule-only prior workflow keeps savings."""
+    from datetime import UTC
+
+    from botcore.commands.gate_outcome import report_decisions
+    from botcore.commands.gate_outcome.decisions import Decisions, Entry
+    from botcore.commands.gate_outcome.record import Record
+
+    repo = tmp_path / "repo"
+    _init_plain_repo(repo)
+    wf_dir = repo / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "daily.yml").write_text(
+        "name: Daily\non:\n  schedule:\n    - cron: '0 6 * * *'\n"
+        "jobs:\n  nightly:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add schedule workflow"], cwd=repo, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    dec_dir = repo / "scripts" / "policy" / "gate-decisions"
+    dec_dir.mkdir(parents=True)
+    (dec_dir / "dec-late-daily.json").write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "record late decision"], cwd=repo, check=True)
+    tip_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    day_now = datetime.now(UTC)
+    decided = (day_now - timedelta(days=2)).strftime("%Y-%m-%d")
+    after = (day_now - timedelta(days=1)).strftime("%Y-%m-%dT12:00:00Z")
+
+    daily_entry = Entry(
+        data={
+            "id": "dec-late-daily",
+            "format": 2,
+            "kind": "moved-to-daily",
+            "date": decided,
+            "target": {"workflow": "daily.yml"},
+            "reason": "test",
+        }
+    )
+    rec = Record(
+        runs={
+            "run:22:1": {
+                "id": "run:22:1",
+                "run": 22,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "pull_request",
+                "head": base_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+            "run:23:1": {
+                "id": "run:23:1",
+                "run": 23,
+                "attempt": 1,
+                "workflow": ".github/workflows/ci.yml",
+                "name": "CI",
+                "event": "merge_group",
+                "head": base_sha,
+                "created": after,
+                "started": after,
+                "updated": after,
+                "status": "completed",
+                "conclusion": "success",
+            },
+        }
+    )
+    decs = Decisions(ref="main", commit=tip_sha, entries=[daily_entry])
+    tracker = report_decisions.DecisionTracker(repo, rec, None, decs, day_now)
+    daily_row: dict = {
+        "id": "dec-late-daily",
+        "kind": "moved-to-daily",
+        "target": {"workflow": "daily.yml"},
+    }
+    tracker.enrich(daily_entry, daily_row)
+    assert daily_row["since"]["runs_skipped"] == 2, daily_row["since"]

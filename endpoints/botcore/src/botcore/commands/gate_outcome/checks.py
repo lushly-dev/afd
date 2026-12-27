@@ -581,6 +581,7 @@ def expand(matrix: object) -> list[dict] | None:
             return None
         legs = [leg for leg in legs if not all(leg.get(k) == v for k, v in entry.items())]
     own = [dict(leg) for leg in legs]  # each leg's values from the lists, which none overwrites
+    added: list[dict] = []  # legs created by `include`, never merged by later `include` entries
     for entry in include:
         if not isinstance(entry, dict) or any(_dynamic(v) for v in entry.values()):
             return None
@@ -590,9 +591,8 @@ def expand(matrix: object) -> list[dict] | None:
                 leg.update({k: v for k, v in entry.items() if k not in values_of})
                 fitted = True
         if not fitted:
-            legs.append(dict(entry))
-            own.append(dict(entry))
-    return legs
+            added.append(dict(entry))
+    return legs + added
 
 
 def _dynamic(value: object) -> bool:

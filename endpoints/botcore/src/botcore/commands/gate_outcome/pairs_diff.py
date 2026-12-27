@@ -270,20 +270,100 @@ def _detect_one_file_weakening(patch: str) -> set[str]:
     return found
 
 
+def _unquote_git_path(raw: str) -> str:
+    """Decode a git C-quoted path if wrapped in double quotes, else return it unchanged."""
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':  # noqa: PLR2004
+        out = bytearray()
+        inner = raw[1:-1]
+        idx = 0
+        escapes = {
+            "a": 7,
+            "b": 8,
+            "t": 9,
+            "n": 10,
+            "v": 11,
+            "f": 12,
+            "r": 13,
+            '"': ord('"'),
+            "\\": ord("\\"),
+        }
+        while idx < len(inner):
+            ch = inner[idx]
+            if ch == "\\" and idx + 1 < len(inner):
+                nxt = inner[idx + 1]
+                if nxt in escapes:
+                    out.append(escapes[nxt])
+                    idx += 2
+                    continue
+                if idx + 3 < len(inner) and all(c in "01234567" for c in inner[idx + 1 : idx + 4]):
+                    out.append(int(inner[idx + 1 : idx + 4], 8))
+                    idx += 4
+                    continue
+            out.extend(ch.encode("utf-8"))
+            idx += 1
+        return out.decode("utf-8", errors="replace")
+    return raw
+
+
+def _parse_diff_git_b_path(line: str) -> str:
+    """Extract the destination path from a `diff --git <a_path> <b_path>` header line."""
+    rest = line[len("diff --git ") :]
+    if len(rest) >= 5 and len(rest) % 2 == 1:  # noqa: PLR2004
+        mid = len(rest) // 2
+        if (
+            rest[mid] == " "
+            and rest.startswith("a/")
+            and rest[mid + 1 :].startswith("b/")
+            and rest[2:mid] == rest[mid + 3 :]
+        ):
+            return normalize_repo_path(rest[2:mid])
+    if rest.endswith('"'):
+        pos = len(rest) - 2
+        while pos >= 0:
+            if rest[pos] == '"':
+                slashes = 0
+                scan = pos - 1
+                while scan >= 0 and rest[scan] == "\\":
+                    slashes += 1
+                    scan -= 1
+                if slashes % 2 == 0:
+                    return normalize_repo_path(_unquote_git_path(rest[pos:]).removeprefix("b/"))
+            pos -= 1
+    _, sep, after = rest.rpartition(" b/")
+    if sep:
+        return normalize_repo_path(after)
+    parts = line.split(" ")
+    raw_b = parts[-1] if len(parts) >= 4 else ""  # noqa: PLR2004
+    return normalize_repo_path(raw_b.removeprefix("b/"))
+
+
 def split_unified_diff_by_file(diff_text: str) -> list[tuple[str, str]]:
     """Split a multi-file `git diff` into `(path, file_patch)` pairs."""
     chunks: list[tuple[str, str]] = []
     current_path: str | None = None
+    in_header = False
     buf: list[str] = []
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             if current_path is not None:
                 chunks.append((current_path, "\n".join(buf)))
-            parts = line.split(" ")
-            raw_b = parts[-1] if len(parts) >= 4 else ""  # noqa: PLR2004
-            current_path = normalize_repo_path(raw_b.removeprefix("b/"))
+            current_path = _parse_diff_git_b_path(line)
+            in_header = True
             buf = [line]
         elif current_path is not None:
+            if in_header:
+                if line.startswith("@@ "):
+                    in_header = False
+                elif line.startswith("rename to "):
+                    current_path = normalize_repo_path(_unquote_git_path(line[10:]))
+                elif line.startswith("copy to "):
+                    current_path = normalize_repo_path(_unquote_git_path(line[8:]))
+                elif line.startswith("+++ "):
+                    target = line[4:].rstrip("\t")
+                    if target != "/dev/null":
+                        current_path = normalize_repo_path(
+                            _unquote_git_path(target).removeprefix("b/")
+                        )
             buf.append(line)
     if current_path is not None:
         chunks.append((current_path, "\n".join(buf)))
@@ -300,7 +380,7 @@ def detect_test_weakening(patches: list[str], removed_test_files: int = 0) -> li
     if removed_test_files > 0:
         found.add("deleted")
     for patch in patches:
-        if "diff --git " in patch:
+        if any(line.startswith("diff --git ") for line in patch.splitlines()):
             for _path, file_patch in split_unified_diff_by_file(patch):
                 found.update(_detect_one_file_weakening(file_patch))
         else:
@@ -602,11 +682,11 @@ def _parse_name_status(text: str) -> list[tuple[str, str, str | None]]:
             continue
         code = parts[0][0].upper()
         if code in ("R", "C") and len(parts) >= 3:  # noqa: PLR2004
-            prev = normalize_repo_path(parts[1])
-            path = normalize_repo_path(parts[2])
+            prev = normalize_repo_path(_unquote_git_path(parts[1]))
+            path = normalize_repo_path(_unquote_git_path(parts[2]))
             entries.append((code, path, prev))
         else:
-            entries.append((code, normalize_repo_path(parts[1]), None))
+            entries.append((code, normalize_repo_path(_unquote_git_path(parts[1])), None))
     return entries
 
 

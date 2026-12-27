@@ -1138,3 +1138,32 @@ def test_ambiguous_hook_output_never_records_a_pass(log: str) -> None:
 def test_indented_headers_are_command_output(header: str, row: str) -> None:
     log = f"{STAMP}   {header}\n{STAMP} {row}"
     assert summary.read_steps(log, [("lint",)]) == [summary.Read("no-summary", [])]
+
+
+def test_gate_outcome_checks_expand_does_not_merge_include_only_entries() -> None:
+    """#6033 (4): checks.expand does not merge later include entries into include-created legs."""
+    matrix = {
+        "include": [
+            {"os": "ubuntu-latest", "suite": "unit"},
+            {"os": "ubuntu-latest", "extra": "nightly"},
+        ]
+    }
+    assert checks.expand(matrix) == [
+        {"os": "ubuntu-latest", "suite": "unit"},
+        {"os": "ubuntu-latest", "extra": "nightly"},
+    ]
+
+    # Unmatched include entries beside base keys also stay separate, while matching ones augment.
+    mixed = {
+        "os": ["ubuntu-latest"],
+        "include": [
+            {"os": "ubuntu-latest", "flag": "a"},
+            {"os": "windows-latest", "suite": "unit"},
+            {"os": "windows-latest", "extra": "nightly"},
+        ],
+    }
+    assert checks.expand(mixed) == [
+        {"os": "ubuntu-latest", "flag": "a"},
+        {"os": "windows-latest", "suite": "unit"},
+        {"os": "windows-latest", "extra": "nightly"},
+    ]

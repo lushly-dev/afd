@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -1792,3 +1793,159 @@ def test_finding_49_windowed_rebuild_respects_rebuild_start_on_pass_1(bench: Ben
     new_calls = bench.github.calls[calls_before:]
     assert any(f"/compare/{h_new_a}...{h_new_b}" in c for c in new_calls)
     assert not any(f"/compare/{h_old_a}...{h_old_b}" in c for c in new_calls)
+
+
+def _init_plain_git_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+
+def test_gate_outcome_detect_test_weakening_handles_diff_git_literal_and_spaced_paths(
+    tmp_path: Path,
+) -> None:
+    """#6033 (2): detect_test_weakening handles patches quoting 'diff --git ' & spaced paths."""
+    patch_with_literal = (
+        "@@ -1,4 +1,1 @@\n"
+        "-def test_parses_diff():\n"
+        '-    sample = "diff --git a/x b/x"\n'
+        "-    assert parse(sample) == 1\n"
+        "+pass\n"
+    )
+    assert set(pairs_diff.detect_test_weakening([patch_with_literal])) == {"deleted", "loosened"}
+
+    repo = tmp_path / "repo"
+    _init_plain_git_repo(repo)
+    test_file = repo / "tests" / "my test.py"
+    test_file.parent.mkdir()
+    test_file.write_text("def test_one():\n    assert 1 == 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add test"], cwd=repo, check=True)
+    c1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    test_file.write_text("pass\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "delete test"], cwd=repo, check=True)
+    c2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    facts = pairs_diff.compute_diff_facts(repo, None, c1, c2, None, "ci.yml", None, [])
+    assert "deleted" in facts.test_changes
+    assert "loosened" in facts.test_changes
+
+    # Renamed test file whose path contains spaces also resolves its new path accurately.
+    body = "".join(f"x{i} = {i}\n" for i in range(20))
+    old_file = repo / "tests" / "old test.py"
+    old_file.write_text(body + "def test_two():\n    assert 2 == 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add old test"], cwd=repo, check=True)
+    c3 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    old_file.unlink()
+    (repo / "tests" / "new test.py").write_text(
+        body + "def test_two():\n    pass\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "rename and loosen"], cwd=repo, check=True)
+    c4 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    rename_facts = pairs_diff.compute_diff_facts(repo, None, c3, c4, None, "ci.yml", None, [])
+    assert "loosened" in rename_facts.test_changes
+
+
+def test_gate_outcome_detect_test_weakening_handles_quoted_non_ascii_path(tmp_path: Path) -> None:
+    """#6033 (2): git C-quoted non-ASCII test paths are unquoted in name-status and diff."""
+    repo = tmp_path / "repo"
+    _init_plain_git_repo(repo)
+    non_ascii = repo / "tests" / "test_caf\u00e9.py"
+    non_ascii.parent.mkdir()
+    non_ascii.write_text("def test_cafe():\n    assert 3 == 3\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add cafe test"], cwd=repo, check=True)
+    c1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    non_ascii.write_text("pass\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "delete cafe test"], cwd=repo, check=True)
+    c2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    cafe_facts = pairs_diff.compute_diff_facts(repo, None, c1, c2, None, "ci.yml", None, [])
+    assert "deleted" in cafe_facts.test_changes
+    assert "loosened" in cafe_facts.test_changes
+
+
+def test_gate_outcome_check_tests_in_passing_log_matches_spaced_pytest_param_ids() -> None:
+    """#6033 (3): _PYTEST_PASS_* / _PYTEST_SKIP_* match parametrized IDs containing spaces."""
+    from botcore.commands.gate_outcome import pairs_schema
+
+    _status, _total, names = pairs_schema.extract_ci_failing_tests(
+        "FAILED tests/test_x.py::test_y[hello world] - AssertionError"
+    )
+    assert names == ["tests/test_x.py::test_y[hello world]"]
+    assert (
+        pairs_schema.check_tests_in_passing_log(
+            "tests/test_x.py::test_y[hello world] PASSED", names
+        )
+        == "passed"
+    )
+    assert (
+        pairs_schema.check_tests_in_passing_log(
+            "tests/test_x.py::test_y[hello world] SKIPPED", names
+        )
+        == "skipped"
+    )
+    assert (
+        pairs_schema.check_tests_in_passing_log(
+            "PASSED tests/test_x.py::test_y[hello world]", names
+        )
+        == "passed"
+    )
+    assert (
+        pairs_schema.check_tests_in_passing_log(
+            "SKIPPED [1] tests/test_x.py::test_y[hello world] - optional", names
+        )
+        == "skipped"
+    )
+    assert (
+        pairs_schema.check_tests_in_passing_log(
+            "XFAIL tests/test_x.py::test_y[hello world] - expected", names
+        )
+        == "skipped"
+    )
+
+
+def test_gate_outcome_check_tests_in_passing_log_no_backtracking() -> None:
+    """#6033 (3): _PYTEST_NODE matches long pytest names in linear time without backtracking."""
+    import time
+
+    from botcore.commands.gate_outcome import pairs_schema
+
+    probe = "tests/test_x.py::" + "a" * 24
+    t0 = time.monotonic()
+    assert pairs_schema.check_tests_in_passing_log(f"{probe} PASSED", [probe]) == "passed"
+    assert time.monotonic() - t0 < 0.25  # noqa: PLR2004
+
+    long_name = "tests/test_x.py::" + "a" * 60 + "[hello world]"
+    t1 = time.monotonic()
+    assert pairs_schema.check_tests_in_passing_log(f"{long_name} PASSED", [long_name]) == "passed"
+    assert time.monotonic() - t1 < 0.25  # noqa: PLR2004
+
+
+def test_gate_outcome_is_kept_test_name_no_backtracking() -> None:
+    """#6033 (3): _PYTEST_ID rejects malformed long pytest names in linear time."""
+    import time
+
+    from botcore.commands.gate_outcome import pairs_schema
+
+    probe = "tests/test_x.py::" + "a" * 24 + " trailing"
+    t0 = time.monotonic()
+    assert pairs_schema.is_kept_test_name(probe) is False
+    assert time.monotonic() - t0 < 0.25  # noqa: PLR2004
+
+    long_bad = "tests/test_x.py::" + "a" * 60 + " trailing"
+    t1 = time.monotonic()
+    assert pairs_schema.is_kept_test_name(long_bad) is False
+    assert time.monotonic() - t1 < 0.25  # noqa: PLR2004

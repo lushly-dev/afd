@@ -79,3 +79,115 @@ def test_a_gh_that_never_asks_is_never_given_the_flag(monkeypatch: pytest.Monkey
     assert answer.text == LOG.decode()
     assert len(gh.calls) == 1
     assert "--allow-escape-sequences" not in gh.calls[0]
+
+
+def test_gate_outcome_github_allowance_stop_persists_across_subsequent_calls() -> None:
+    """#6033 (1): _allowance_due must not mark checked_at before check_allowance succeeds."""
+    gh = github.GitHub("o/r", limit=100)
+    calls: list[str] = []
+
+    def fake_request(endpoint: str, query: str | None = None) -> github.Answer:
+        calls.append(endpoint)
+        gh.used += 1
+        if endpoint == "rate_limit":
+            return github.Answer(
+                200,
+                {"resources": {"core": {"remaining": 2500, "limit": 5000}}},
+                "",
+            )
+        return github.Answer(200, {"workflow_runs": []}, "")
+
+    gh._request = fake_request  # type: ignore[method-assign]
+
+    with pytest.raises(github.Stop, match="allowance"):
+        gh.get("pulls")
+    with pytest.raises(github.Stop, match="allowance"):
+        gh.get("actions/runs")
+    assert "actions/runs" not in calls
+
+
+def test_gate_outcome_github_graphql_allowance_stop_persists_across_subsequent_calls() -> None:
+    """#6033 (1): graphql_checked_at is only recorded after check_allowance('graphql') succeeds."""
+    gh = github.GitHub("o/r", limit=100)
+    calls: list[str] = []
+
+    def fake_request(endpoint: str, query: str | None = None) -> github.Answer:
+        calls.append(endpoint)
+        gh.used += 1
+        if endpoint == "rate_limit":
+            return github.Answer(
+                200,
+                {
+                    "resources": {
+                        "core": {"remaining": 4000, "limit": 5000},
+                        "graphql": {"remaining": 2500, "limit": 5000},
+                    }
+                },
+                "",
+            )
+        return github.Answer(200, {"data": {"ok": True}}, "")
+
+    gh._request = fake_request  # type: ignore[method-assign]
+
+    with pytest.raises(github.Stop, match="allowance"):
+        gh.graphql("query { viewer { login } }")
+    with pytest.raises(github.Stop, match="allowance"):
+        gh.graphql("query { viewer { login } }")
+    assert "graphql" not in calls
+
+
+@pytest.mark.parametrize(
+    ("method", "rate_answer"),
+    [
+        ("get", github.Answer(429, None, "API rate limit exceeded (HTTP 429)")),
+        ("log", github.Answer(403, None, "API rate limit exceeded (HTTP 403)")),
+        ("graphql_http", github.Answer(403, None, "API rate limit exceeded (HTTP 403)")),
+        (
+            "graphql_err",
+            github.Answer(200, {"errors": [{"type": "RATE_LIMITED"}]}, ""),
+        ),
+    ],
+)
+def test_gate_outcome_github_mid_window_rate_limit_rechecks_allowance(
+    method: str, rate_answer: github.Answer
+) -> None:
+    """#6033 (1): a 403/429 or GraphQL RATE_LIMITED response clears the allowance watermark."""
+    gh = github.GitHub("o/r", limit=100)
+    calls: list[str] = []
+    rate_limit_checks = 0
+
+    def fake_request(endpoint: str, query: str | None = None) -> github.Answer:
+        nonlocal rate_limit_checks
+        calls.append(endpoint)
+        gh.used += 1
+        if endpoint == "rate_limit":
+            rate_limit_checks += 1
+            remaining = 4000 if rate_limit_checks == 1 else 2500
+            return github.Answer(
+                200,
+                {
+                    "resources": {
+                        "core": {"remaining": remaining, "limit": 5000},
+                        "graphql": {"remaining": remaining, "limit": 5000},
+                    }
+                },
+                "",
+            )
+        return rate_answer
+
+    gh._request = fake_request  # type: ignore[method-assign]
+
+    def invoke() -> object:
+        if method == "get":
+            return gh.get("pulls")
+        if method == "log":
+            return gh.log(42)
+        return gh.graphql("query { viewer { login } }")
+
+    with pytest.raises(github.Stop, match="allowance"):
+        invoke()
+    calls_after_first = len(calls)
+    with pytest.raises(github.Stop, match="allowance"):
+        invoke()
+    assert rate_limit_checks == 2  # noqa: PLR2004
+    assert calls[calls_after_first:] == ["rate_limit"]

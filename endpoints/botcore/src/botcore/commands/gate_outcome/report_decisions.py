@@ -49,6 +49,7 @@ from botcore.commands.gate_outcome.record import Record, parse_time
 from botcore.commands.gate_outcome.replay import (
     JobMatcher,
     WorkflowTrigger,
+    _effective_job_events,
     _job_failed_in_attempt,
     _job_ran_in_attempt,
     _resolve_job,
@@ -309,10 +310,15 @@ def _git_show(root: Path, ref: str, path: str) -> str | None:
 def _workflow_before_decision(
     root: Path | None, default_commit: str | None, entry: Entry, wf_file: str
 ) -> WorkflowTrigger | None:
-    """Read `wf_file` right before `entry.id.json` landed on the default branch, if in git."""
+    """Read `wf_file` right before `entry.id.json` landed on the default branch, if in git.
+
+    For `retired` entries without a committed decision file (or where the workflow was removed
+    in a different commit), falls back to the commit that deleted `wf_file`.
+    """
     if root is None or default_commit is None:
         return None
     decision_path = f"{DECISIONS_FOLDER}/{entry.id}.json"
+    text: str | None = None
     try:
         added = git_out(
             root,
@@ -327,11 +333,73 @@ def _workflow_before_decision(
             timeout=_GIT_SECONDS,
         ).strip()
     except GitError:
-        return None
-    if not added:
-        return None
-    text = _git_show(root, f"{added}^1", f"{WORKFLOWS}{wf_file}")
+        added = ""
+    if added:
+        text = _git_show(root, f"{added}^1", f"{WORKFLOWS}{wf_file}")
+    if text is None and entry.kind == "retired":
+        try:
+            deleted = git_out(
+                root,
+                "log",
+                "-m",
+                "--first-parent",
+                "--diff-filter=D",
+                "-n",
+                "1",
+                "--format=%H",
+                default_commit,
+                "--",
+                f"{WORKFLOWS}{wf_file}",
+                timeout=_GIT_SECONDS,
+            ).strip()
+        except GitError:
+            deleted = ""
+        if deleted:
+            text = _git_show(root, f"{deleted}^1", f"{WORKFLOWS}{wf_file}")
     return parse_workflow_trigger(text)
+
+
+def _trigger_path_events(
+    trigger: WorkflowTrigger, job_matcher: JobMatcher | None
+) -> frozenset[str]:
+    events = trigger.events
+    if job_matcher is not None:
+        job_key: str | None = None
+        if job_matcher.yaml_id is not None and job_matcher.yaml_id in trigger.jobs:
+            job_key = job_matcher.yaml_id
+        else:
+            matched = [
+                jid
+                for jid, (display, _cond) in trigger.jobs.items()
+                if display in job_matcher.display_names
+            ]
+            if len(matched) == 1:
+                job_key = matched[0]
+        if job_key is not None:
+            eff = _effective_job_events(trigger, job_key)
+            if eff is not None:
+                events = eff
+    return events & _PATH_EVENTS
+
+
+def _eligible_path_events(
+    prior_trigger: WorkflowTrigger | None,
+    cur_trigger: WorkflowTrigger | None,
+    job_matcher: JobMatcher | None,
+    *,
+    may_lack_removed_events: bool = False,
+) -> frozenset[str]:
+    """Path-gated events (`pull_request`, `merge_group`) this target could have run on
+    before the decision, from the pre-decision workflow YAML when available."""
+    if prior_trigger is not None:
+        path_events = _trigger_path_events(prior_trigger, job_matcher)
+        if path_events or not may_lack_removed_events:
+            return path_events
+    if cur_trigger is not None:
+        path_events = _trigger_path_events(cur_trigger, job_matcher)
+        if path_events or not may_lack_removed_events:
+            return path_events
+    return _PATH_EVENTS
 
 
 def _target_outcome_in_run(
@@ -617,21 +685,22 @@ class DecisionTracker:
         has_negation = bool(new_paths) and len(pos_only) < len(new_paths or [])
         if not has_prior and not has_negation:
             return
+        eligible_events = _eligible_path_events(prior_trigger, cur_trigger, job_matcher)
 
         # (event, head) pairs where `wf_file` actually ran gated jobs (not queue-only skips)
         wf_ran_keys: set[tuple[str, str]] = set()
         for _c, run in target_runs:
-            if run["event"] not in _PATH_EVENTS or not run.get("head"):
+            if run["event"] not in eligible_events or not run.get("head"):
                 continue
             if run["event"] == "merge_group":
                 if merge_group_gated_ran(run, self.record, cur_trigger) is False:
                     continue
             wf_ran_keys.add((run["event"], run["head"]))
 
-        # All distinct (event, head) pairs observed on PR/merge_group in the post-decision window
+        # All distinct (event, head) pairs observed on eligible events in the post-decision window
         seen_changes: dict[tuple[str, str], list[dict]] = {}
         for _c, run in window_runs:
-            if run["event"] in _PATH_EVENTS and run.get("head"):
+            if run["event"] in eligible_events and run.get("head"):
                 seen_changes.setdefault((run["event"], run["head"]), []).append(run)
 
         skipped_count = 0
@@ -687,10 +756,17 @@ class DecisionTracker:
         window_runs: list[tuple[datetime, dict]],
         mean_sec: float,
     ) -> None:
+        prior_trigger = _workflow_before_decision(self.root, self.decisions.commit, entry, wf_file)
+        eligible_events = _eligible_path_events(
+            prior_trigger,
+            cur_trigger,
+            job_matcher,
+            may_lack_removed_events=entry.kind == "moved-to-daily",
+        )
         wf_ran_keys: set[tuple[str, str]] = set()
         seen_changes: dict[tuple[str, str], list[dict]] = {}
         for _c, run in window_runs:
-            if run["event"] not in _PATH_EVENTS or not run.get("head"):
+            if run["event"] not in eligible_events or not run.get("head"):
                 continue
             key = (run["event"], run["head"])
             seen_changes.setdefault(key, []).append(run)
@@ -710,7 +786,6 @@ class DecisionTracker:
                         and any(_job_ran_in_attempt(steps, shape, p) for p in places)
                     ):
                         wf_ran_keys.add(key)
-        prior_trigger = _workflow_before_decision(self.root, self.decisions.commit, entry, wf_file)
         filter_trigger = prior_trigger if prior_trigger is not None else cur_trigger
         pre_paths = filter_trigger.paths if filter_trigger is not None else None
         pre_ignore = filter_trigger.paths_ignore if filter_trigger is not None else None
