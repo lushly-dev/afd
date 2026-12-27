@@ -11,6 +11,7 @@ import { type ClosedProjectsV1, closedTo } from './project-closed.js';
 import type { ProjectWorkDeps, ProjectWorkInput } from './project-work.js';
 import { byText, folded, type ProjectPersonV1, searchWork } from './project-work-search.js';
 import type { ProjectV1 } from './records.js';
+import { scopeKeyOf } from './store-id.js';
 import { DOCUMENT_TABLE } from './tables.js';
 
 /** The last document made or changed in a project: which, by whom (a person's id), and when. */
@@ -25,8 +26,10 @@ export interface ProjectLatestV1 {
 }
 
 /** A project, and the work in it. Who may open it is left to `project-get`: a list of them may be longer than an answer. */
-export interface ProjectWorkV1 extends Omit<ProjectV1, 'access'> {
+export interface ProjectWorkV1 extends Omit<ProjectV1, 'access' | 'parts'> {
 	access: Pick<ProjectV1['access'], 'mode'>;
+	/** How many parts it is made of, and how many of them are ready: `project-review-get` tells of each. Absent with none. */
+	parts?: { ready: number; total: number };
 	/** Null while it holds no document. */
 	latest: ProjectLatestV1 | null;
 	/** The ids of who made or last changed one of its documents, the latest first, 200 at most. */
@@ -56,7 +59,7 @@ const PAGE = 200;
 /** The most of a person's name an answer gives, in characters. */
 const NAME = 200;
 /** The most an answer weighs: under the least an owner can have the journal keep of an entry, 256 KiB (section 11). */
-const ANSWER_BYTES = 192 * 1024;
+export const ANSWER_BYTES = 192 * 1024;
 /** Of which the names of what is closed to the caller take this much at most. */
 const CLOSED_BYTES = 48 * 1024;
 
@@ -67,8 +70,78 @@ const CLOSED_BYTES = 48 * 1024;
  */
 const GIVEN_BY = Symbol.for('loam.kit-given-by');
 
+/** Mark `context` with who wrote the titles of `records`, each of which its answer gives. */
+export function giveTitlesOf(
+	context: CommandContext,
+	records: readonly (Pick<DocumentRecordV1, 'writers'> | undefined)[]
+): void {
+	(context as unknown as Record<symbol, unknown>)[GIVEN_BY] = records.map(
+		(record) => record?.writers?.title
+	);
+}
+
+/** What is said with an answer that names people while the team could not be read whole. */
+export const UNNAMED = {
+	warnings: [
+		{
+			code: 'PROJECT_PEOPLE_UNNAMED',
+			message: 'The team could not be read, so a person without a name may still be in it',
+			severity: 'info' as const,
+		},
+	],
+};
+
+/** A document as the last work on it is told of; null for none. */
+export const latestOf = (record: DocumentRecordV1 | undefined): ProjectLatestV1 | null =>
+	record
+		? {
+				document: record.id,
+				title: record.title,
+				type: record.type,
+				at: record.updatedAt,
+				by: record.updatedBy,
+				made: record.updatedAt === record.createdAt,
+			}
+		: null;
+
+/** The active documents, of `project` alone where it is given, the latest first. */
+export async function workIn(
+	{ scope, store, recordOrder }: ProjectWorkDeps,
+	{ traceId }: CommandContext,
+	project?: string
+): Promise<DocumentRecordV1[]> {
+	const workspace = scope.workspace.id;
+	recordOrder?.(traceId, 'record:document')?.read();
+	const { data } = await store.list<DocumentRecordV1>(DOCUMENT_TABLE, {
+		workspace,
+		status: 'active',
+		...(project === undefined ? {} : { scopeKey: scopeKeyOf({ workspace, project }) }),
+	});
+	return data
+		.filter(
+			(record) =>
+				record.workspace === workspace &&
+				record.status === 'active' &&
+				(project === undefined || record.scope.project === project)
+		)
+		.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1));
+}
+
+/** `documents` by the project each is in. */
+function byProject(documents: readonly DocumentRecordV1[]): Map<string, DocumentRecordV1[]> {
+	const held = new Map<string, DocumentRecordV1[]>();
+	for (const record of documents) {
+		const { project } = record.scope;
+		if (project === undefined) continue;
+		const rows = held.get(project);
+		if (rows) rows.push(record);
+		else held.set(project, [record]);
+	}
+	return held;
+}
+
 /** The members' names by id, and whether the whole team was read: a name is worth less than the list. */
-async function namesOf(
+export async function namesOf(
 	deps: ProjectWorkDeps,
 	context: CommandContext
 ): Promise<{ names: Map<string, string>; whole: boolean }> {
@@ -99,7 +172,7 @@ async function namesOf(
 }
 
 /** Who made or last changed the documents, by when each last did. */
-function peopleOn(documents: readonly DocumentRecordV1[]): string[] {
+export function peopleOn(documents: readonly DocumentRecordV1[]): string[] {
 	const last = new Map<string, number>();
 	for (const { createdBy, createdAt, updatedBy, updatedAt } of documents)
 		for (const [id, at] of [
@@ -132,28 +205,14 @@ export async function workList(
 	input: ProjectWorkInput,
 	context: CommandContext
 ): Promise<CommandResult<ProjectWorkListV1>> {
-	const { scope, store } = deps;
+	const { scope } = deps;
 	const workspace = scope.workspace.id;
 	const status = input.status ?? 'active';
 	// First, since the team may take its time: each record is read, and holds its place in the journal, only after.
 	const { names, whole } = await namesOf(deps, context);
-	deps.recordOrder?.(context.traceId, 'record:document')?.read();
-	const documents = (
-		await store.list<DocumentRecordV1>(DOCUMENT_TABLE, { workspace, status: 'active' })
-	).data
-		.filter((record) => record.workspace === workspace && record.status === 'active')
-		.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1));
-	const held = new Map<string, DocumentRecordV1[]>();
-	for (const record of documents) {
-		const { project } = record.scope;
-		if (project === undefined) continue;
-		const rows = held.get(project);
-		if (rows) rows.push(record);
-		else held.set(project, [record]);
-	}
+	const held = byProject(await workIn(deps, context));
 	// After the last wait, so what the caller may open is decided on what is true as the rows are made.
 	deps.recordOrder?.(context.traceId, 'record:project')?.read();
-	const writers = new Map<string, string | undefined>();
 	const all = scope.projects
 		.all()
 		.filter(
@@ -163,21 +222,14 @@ export async function workList(
 		)
 		.map((project): ProjectWorkV1 => {
 			const work = held.get(project.id) ?? [];
-			const [last] = work;
-			if (last) writers.set(project.id, last.writers?.title);
+			const { parts, ...said } = project;
 			return {
-				...project,
+				...said,
 				access: { mode: project.access.mode },
-				latest: last
-					? {
-							document: last.id,
-							title: last.title,
-							type: last.type,
-							at: last.updatedAt,
-							by: last.updatedBy,
-							made: last.updatedAt === last.createdAt,
-						}
-					: null,
+				...(parts?.length
+					? { parts: { ready: parts.filter(({ ready }) => ready).length, total: parts.length } }
+					: {}),
+				latest: latestOf(work[0]),
 				people: peopleOn(work),
 				documents: work.length,
 			};
@@ -224,21 +276,9 @@ export async function workList(
 		if (room < 0) break;
 		closed.names.push(name);
 	}
-	(context as unknown as Record<symbol, unknown>)[GIVEN_BY] = projects.map(({ id }) =>
-		writers.get(id)
+	giveTitlesOf(
+		context,
+		projects.map(({ id }) => held.get(id)?.[0])
 	);
-	return success(
-		answer(),
-		whole
-			? {}
-			: {
-					warnings: [
-						{
-							code: 'PROJECT_PEOPLE_UNNAMED',
-							message: 'The team could not be read, so a person without a name may still be in it',
-							severity: 'info',
-						},
-					],
-				}
-	);
+	return success(answer(), whole ? {} : UNNAMED);
 }

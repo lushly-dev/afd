@@ -295,11 +295,21 @@ describe('P2-D3: types and the registry', () => {
 	});
 
 	it('keeps the late-documents chunk to type imports, so it parts no first-paint chunk (DOCUMENT_KIT)', () => {
-		const source = readFileSync(new URL('./documents.ts', import.meta.url), 'utf8');
-		const imports = source.match(/^import\s[^;]*;/gm) ?? [];
-		expect(imports.length).toBeGreaterThan(0);
-		expect(imports.filter((statement) => !/^import type\s/.test(statement))).toEqual([]);
-		expect(source).not.toMatch(/\bimport\s*\(|^export\s[^;]*\sfrom\s/m);
+		// What exports and imports loads with the first of them, and is held to the same.
+		for (const [file, loaded] of [
+			['./documents.ts', ["import('./document-envelope.js')"]],
+			['./document-envelope.ts', []],
+		] as const) {
+			const source = readFileSync(new URL(file, import.meta.url), 'utf8');
+			const imports = source.match(/^import\s[^;]*;/gm) ?? [];
+			expect(imports.length, file).toBeGreaterThan(0);
+			expect(
+				imports.filter((statement) => !/^import type\s/.test(statement)),
+				file
+			).toEqual([]);
+			expect(source.match(/\bimport\s*\([^)]*\)/g) ?? [], file).toEqual(loaded);
+			expect(source, file).not.toMatch(/^export\s[^;]*\sfrom\s/m);
+		}
 	});
 
 	it('leaves a disabled instance out of the registry until it is enabled again', async () => {

@@ -15,7 +15,7 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import type { DocumentCheck, RegisteredTypeV1 } from '../documents/document-types.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
-import type { ScopeV1 } from '../scope/records.js';
+import type { ProjectV1, ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ResourceLinkV2 } from '../types.js';
 
@@ -111,6 +111,20 @@ function projectTextRefusal(
 	return undefined;
 }
 
+/** `project-update`'s refusal of a change to the project's parts, by its own check. */
+async function partsRefusal(
+	project: ProjectV1,
+	arg: Record<string, unknown>,
+	archivedRefusal: ShellPreflightKit['docKit']['archivedRefusal']
+): Promise<CommandResult<never> | undefined> {
+	if (!Array.isArray(arg.parts)) return undefined;
+	if (project.status === 'archived') return archivedRefusal(project);
+	const { changedParts } = await import('../scope/project-parts.js');
+	let made = 0;
+	const changed = changedParts(project.parts ?? [], arg as never, () => `${++made}`);
+	return 'success' in changed ? changed : undefined;
+}
+
 /** Shell commands naming one project in `input.project` that refuse missing or restricted targets. */
 const PROJECT_PREFLIGHT = new Set([
 	'project-update',
@@ -118,6 +132,7 @@ const PROJECT_PREFLIGHT = new Set([
 	'project-restore',
 	'project-get',
 	'project-summary-get',
+	'project-review-get',
 ]);
 
 /** Shell document commands whose first resource check is `documents.find(input.document, name, context)`. */
@@ -325,11 +340,24 @@ export async function runShellPreflight(
 				);
 	};
 
+	/** As `documents.ts`'s own says it, and in the same place of the journal's order. */
+	const partRefusal = (at: ScopeV1, part: unknown): CommandResult<never> | undefined => {
+		const { parts } = scope.projects.get(at.project ?? '') ?? {};
+		if (typeof part !== 'string' || parts?.some((held) => held.id === part)) return undefined;
+		documents.order(context, 'record:project')?.read(true);
+		return kernelFailure(
+			'PROJECT_PART_NOT_FOUND',
+			"The document's project has no such part",
+			"Call project-get for the project's parts"
+		);
+	};
+
 	if (PROJECT_PREFLIGHT.has(name)) {
 		const found = typeof arg.project === 'string' ? scope.project(arg.project) : undefined;
 		const refusal =
 			found && scope.allows(actor, { workspace: ws, project: found.id })
-				? projectTextRefusal(arg, kernelFailure)
+				? (projectTextRefusal(arg, kernelFailure) ??
+					(await partsRefusal(found, arg, archivedRefusal)))
 				: projectNotFound();
 		// A refusal is this call's answer, which a replay gives by checking again, so it keeps its place, as one in the
 		// handler does (#5769). `project-get`'s read is its handler's too (#2117).
@@ -341,6 +369,7 @@ export async function runShellPreflight(
 	if (DOC_FIND_PREFLIGHT.has(name)) {
 		const rec = await documents.find(arg.document, name, context);
 		if ('success' in rec) return rec;
+		if (name === 'document-update') return partRefusal(rec.scope, arg.part);
 		if (name === 'document-export') {
 			const type = typeOf(rec.type);
 			if ('success' in type) return type;
@@ -428,7 +457,7 @@ export async function runShellPreflight(
 				'List its templates with document-type-list'
 			);
 		}
-		return undefined;
+		return name === 'document-create' ? partRefusal(at, arg.part) : undefined;
 	}
 
 	if (name === 'document-list') {

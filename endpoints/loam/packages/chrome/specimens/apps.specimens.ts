@@ -633,6 +633,24 @@ const workOf = (projects: unknown[]) => ({
 	teamRead: true,
 	closed: projects.length > 0 ? { names: ['Falcon'], total: 1 } : { names: [], total: 0 },
 });
+/** Where a project stands, as its home reads it: of the parts given, the first two with that page of two people. */
+const reviewOf = (project: unknown, parts: Array<{ title: string; ready: boolean }> = []) => ({
+	project,
+	parts: parts.map((part, at) => {
+		const [work] = at < 2 ? workOf([project]).projects : [];
+		return {
+			id: `prt_${at}`,
+			...part,
+			latest: work?.latest ?? null,
+			people: work?.people ?? [],
+			documents: work?.documents ?? 0,
+		};
+	}),
+	documents: [],
+	total: 0,
+	people: SECTION_PEOPLE.map(({ id, name }) => ({ id, name })),
+	teamRead: true,
+});
 const ATLAS_SCOPE = { workspace: 'personal', project: 'prj_atlas' };
 /** A home's rows: an app with counts, an app whose text is markup rendered as text, one that timed out, one trimmed. */
 const SECTION_SUMMARIES = [
@@ -707,16 +725,18 @@ const section =
 						? { success: true, data: { projects, total: projects.length } }
 						: name === 'project-work-list'
 							? { success: true, data: workOf(projects) }
-							: name === 'project-summary-get'
-								? { success: true, data: { project: projects[0], summaries } }
-								: {
-										success: false,
-										error: {
-											code: 'PROJECT_SLUG_UNAVAILABLE',
-											message: "That slug can't be used. Choose another",
-											suggestion: 'Choose another slug; a slug cannot change once created',
+							: name === 'project-review-get'
+								? { success: true, data: reviewOf(projects[0]) }
+								: name === 'project-summary-get'
+									? { success: true, data: { project: projects[0], summaries } }
+									: {
+											success: false,
+											error: {
+												code: 'PROJECT_SLUG_UNAVAILABLE',
+												message: "That slug can't be used. Choose another",
+												suggestion: 'Choose another slug; a slug cannot change once created',
+											},
 										},
-									},
 		} as never;
 		element.base = 'https://loam.example/';
 		wrapper.append(element);
@@ -752,7 +772,13 @@ export const [ProjectsSectionEmpty, ProjectsSectionEmptyCompact] = both(
 );
 export const [ProjectsSectionHome, ProjectsSectionHomeCompact] = both(
 	'loam-projects-section',
-	section('home', SECTION_PROJECTS),
+	section('home', SECTION_PROJECTS, undefined, SECTION_SUMMARIES, {
+		'project-review-get': reviewOf(SECTION_PROJECTS[0], [
+			{ title: 'The brief', ready: true },
+			{ title: 'The home page', ready: false },
+			{ title: 'Photographs', ready: false },
+		]),
+	}),
 	SECTION_BOX
 );
 

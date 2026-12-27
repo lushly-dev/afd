@@ -450,6 +450,7 @@ export interface DocumentRecordV1 {
 	scopeKey: string;            // `w` or `p:<project>`, for `queryRows`
 	owner: string;               // the actor's id, or 'local'
 	tags: string[];              // at most 20, each 1 to 40
+	part?: string | null;        // the part of its project it is in; in none, or one the project no longer has, no part (#5769)
 	status: 'active' | 'archived' | 'trashed';
 	trashedAt: number | null;
 	contentVersion: number;      // the type's, when written last
@@ -495,11 +496,11 @@ All `SHELL_EXPOSE`, late commands, unless a row says otherwise. Every one that n
 | --- | --- | --- | --- |
 | `document-type-list` | query | `{ all?: boolean }` | `{ types: DocumentTypeV1[] }`, those the active scope allows, or every type with `all` |
 | `new-list` | query | `{}` | `{ items: NewItemV1[] }`, [section 7](#7-new) |
-| `document-create` | mutation | `{ type; template?; title?; project?: string \| null }`. `project` defaults to the call's scope; a named project runs `decideAccess` first, and an archived one is `PROJECT_ARCHIVED`; a type not made at that level is `DOCUMENT_SCOPE_UNSUPPORTED` | `DocumentRecordV1`, with `undoCommand: 'document-trash'` |
+| `document-create` | mutation | `{ type; template?; title?; project?: string \| null; part? }`. `project` defaults to the call's scope; a named project runs `decideAccess` first, and an archived one is `PROJECT_ARCHIVED`; a type not made at that level is `DOCUMENT_SCOPE_UNSUPPORTED`; a `part` the project does not have is `PROJECT_PART_NOT_FOUND`, and an app may give none | `DocumentRecordV1`, with `undoCommand: 'document-trash'` |
 | `document-get` | query | `{ document }` | `DocumentRecordV1` |
 | `document-list` | query | `{ type?; status?: 'active' \| 'archived' \| 'trashed'; project?: string \| null \| 'all'; tag?; query?: string (1 to 200); sort?: 'recent' \| 'title'; limit?: 1 to 200; offset? }`. Default: active, in the active scope, recent, 50 | `{ documents: DocumentRecordV1[], total }`, only what `decideAccess` allows. `query` matches the title, case-folded. `project: 'all'` spans the projects the actor may enter |
 | `document-rename` | mutation | `{ document; title }` | The record. Undo restores |
-| `document-update` | mutation | `{ document; tags?; status?: 'active' \| 'archived' }` | The record. Undo restores |
+| `document-update` | mutation | `{ document; tags?; part?: string \| null; status?: 'active' \| 'archived' }`. A `part` its project does not have is `PROJECT_PART_NOT_FOUND`; a call that changes only the part leaves `updatedAt` and `updatedBy`; an app may not change it, and no command tells one of it | The record. Undo restores, with no part where the project no longer had the one it was in, and is refused whole once that part has been taken out since |
 | `document-move` | mutation | `{ document; project: string \| null }` | The record. Undo moves back, unless its type is not made where it was. Refused with `EDITOR_TAB_DIRTY` while a tab of it holds an unsaved change, in any scope's editor record; its tabs in the scope it leaves then close (amended by step 10, Status deviation 16) |
 | `document-trash` | mutation | `{ document }` | The record. Undo: `document-restore`. Refused with `EDITOR_TAB_DIRTY` while a tab of it holds an unsaved change, in any scope's editor record, its suggestion naming `editor-close { tab, discard: true }`, which saves the person's editor first, while the tab is open; checked in the same step as its tabs close, as `app-switch` closes a surface, none of them unsaved (amended by step 10, Status deviation 16) |
 | `document-restore` | mutation | `{ document }` | The record. Undo: `document-trash` |
@@ -784,7 +785,7 @@ With no tab open: `h1` `Documents`, a filter field (`document-list`'s `query`), 
 
 ### 8.3 In a project
 
-The [project's home](../2-scope-projects/spec.md#77-project-summary) ends with a `Documents` card, by the shell, not an app's summary: per type, the count and the 5 most recent, from `document-list`. So `project-summary` "shows a project's documents by type", with no plugin writing a summary for it.
+The [project's home](../2-scope-projects/spec.md#77-project-summary) ends with a `Documents` card, by the shell, not an app's summary: per type, the count and the 5 most recent, from `document-list`. Once the project lists its parts, they say what is in it and the card is not shown ([#5769](https://github.com/lushly-dev/afd/issues/5769)). So `project-summary` "shows a project's documents by type", with no plugin writing a summary for it.
 
 ## 9. References
 

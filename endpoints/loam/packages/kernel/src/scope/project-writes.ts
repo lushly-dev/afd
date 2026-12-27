@@ -9,8 +9,10 @@ import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
 import { personOf } from './access.js';
+import { archivedRefusal } from './main-state.js';
 import { projectNotFound } from './middleware.js';
 import { teamListed } from './owners.js';
+import { changedParts, type ProjectPartChangeV1 } from './project-parts.js';
 import { PROJECT_TABLE, type ProjectAccessV1, type ProjectV1 } from './records.js';
 import {
 	ASK_OWNER,
@@ -32,9 +34,9 @@ const OWNER_MEMBERS = "Only an owner or the project's creator can change who is 
 /** Agent ids, and the agent interface's names, that a project's members never hold: persons only (7.3). */
 const NOT_A_PERSON = /^(agt_|shell-agent$|signed-out$)/;
 
-/** `prj_` and ten base-36 characters from the command's random, so a replay reproduces it (4). */
-const projectId = (context: CommandContext): string =>
-	`prj_${`${(context.random?.next() ?? Math.random()).toString(36).slice(2)}0000000000`.slice(0, 10)}`;
+/** `prj_` or `prt_`, and ten base-36 characters from the command's random, so a replay reproduces it (4). */
+const newId = (kind: 'prj' | 'prt', context: CommandContext): string =>
+	`${kind}_${`${(context.random?.next() ?? Math.random()).toString(36).slice(2)}0000000000`.slice(0, 10)}`;
 
 /** The fields a person writes; `null` clears one that may be absent. */
 interface ProjectFields {
@@ -228,7 +230,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			const at = now(context);
 			const actor = writerOf(context);
 			const project: ProjectV1 = {
-				id: projectId(context),
+				id: newId('prj', context),
 				workspace: workspaceId,
 				slug,
 				name: input.name,
@@ -252,7 +254,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 		},
 
 		async update(
-			input: ProjectFields & { project: string },
+			input: ProjectFields & { project: string; parts?: ProjectPartChangeV1[] },
 			context: CommandContext
 		): Promise<CommandResult<ProjectV1>> {
 			const agent = agentRefusal(context, input.access !== undefined);
@@ -292,8 +294,14 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			}
 			const refused = checkFields(input, context, selfExempt);
 			if (refused) return refused;
-			const { project: _ref, ...given } = input;
-			const changes = { ...given, ...texts(input) };
+			const { project: _ref, parts: asked, ...given } = input;
+			// Its parts are its work, which an archived project keeps as it is; its name and its people are not.
+			if (asked && project.status === 'archived') return archivedRefusal(project);
+			const made = asked
+				? changedParts(project.parts ?? [], { ...input, parts: asked }, () => newId('prt', context))
+				: undefined;
+			if (made && 'success' in made) return made;
+			const changes = { ...given, ...texts(input), ...(made ? { parts: made.parts } : {}) };
 			// A field given as undefined is one not given, as in the store.
 			for (const key of Object.keys(changes) as Array<keyof typeof changes>)
 				if (changes[key] === undefined) delete changes[key];
@@ -307,11 +315,32 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			await stores.putProject(next, () =>
 				deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
 			);
+			const some = (count = 0) => (count === 1 ? 'A part' : `${count} parts`);
+			const missing = [
+				...(made?.gone
+					? [
+							`${some(made.gone)} had been taken out meanwhile, so nothing of ${made.gone === 1 ? 'it' : 'them'} changed`,
+						]
+					: []),
+				...(made?.unplaced
+					? [
+							`${some(made.unplaced)} could not go after one that is not there: one the project had stays where it was, and a new one is last`,
+						]
+					: []),
+			].map((message) => ({
+				code: 'PROJECT_PART_NOT_FOUND',
+				message,
+				severity: 'info' as const,
+			}));
 			const undoArgs: Record<string, unknown> = { project: project.id };
 			for (const key of Object.keys(changes) as Array<keyof typeof changes>) {
-				undoArgs[key] = project[key] ?? null;
+				undoArgs[key] = key === 'parts' ? made?.undo : (project[key] ?? null);
 			}
-			return success(next, { undoCommand: 'project-update', undoArgs });
+			return success(next, {
+				undoCommand: 'project-update',
+				undoArgs,
+				...(missing.length > 0 ? { warnings: missing } : {}),
+			});
 		},
 	};
 }

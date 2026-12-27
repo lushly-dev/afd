@@ -61,6 +61,7 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'project-restore': { project: PROJECT },
 	'project-summary-get': { project: PROJECT },
 	'project-work-list': { query: 'vault', status: 'all' },
+	'project-review-get': { project: PROJECT },
 	'workspace-get': {},
 	'workspace-app-list': {},
 	'workspace-app-set': { instance: 'solo', title: 'Solo two' },

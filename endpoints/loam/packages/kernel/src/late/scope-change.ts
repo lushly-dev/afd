@@ -120,7 +120,7 @@ const AT_CALL_SCOPE =
  * scope rather than the workspace's, so a `workspace: false` agent member can read its own project's record
  * whether called at that project's scope or over MCP with the default workspace scope.
  */
-const NAMED_PROJECT_READ = /^(project-get|project-summary-get)$/;
+const NAMED_PROJECT_READ = /^project-(summary-|review-)?get$/;
 
 /**
  * A chained call's document chain (documents specification, Status, deviation 18), for the confirmations gate (phase 4's
@@ -273,7 +273,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 
 	/**
 	 * Line 4 for an `agt_` actor (3.3, 8.3; the review's B1; #2782): an app's command, `scope-get`, and a shell command
-	 * acting at the call's scope are decided at that scope; `project-get` and `project-summary-get` at the project
+	 * acting at the call's scope are decided at that scope; `project-get`, `project-summary-get` and `project-review-get` at the project
 	 * `input.project` names; every other shell command at the workspace's. Undefined when it is no agent member or the
 	 * command is the kernel's own, or when its person is no member and line 0 refuses the command itself.
 	 */

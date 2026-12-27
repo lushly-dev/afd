@@ -93,6 +93,71 @@ describe('LoamCopilotPanel.refresh() concurrent app-list lookup (#3579)', () => 
 		expect(titleOf?.('mailfix')).toBe('Mailfix');
 	});
 
+	it('goes on in a conversation of the same project, and puts away another’s unless it is at work or being written in (#5769)', async () => {
+		let start: ((project: string) => void) | undefined;
+		let state = 'done';
+		const answers: Record<string, () => unknown> = {
+			'copilot-session-start': () =>
+				new Promise((resolve) => {
+					start = (project) =>
+						resolve({ success: true, data: { session: { id: 'cps_1', scope: { project } } } });
+				}),
+			'copilot-session-get': () => ({
+				success: true,
+				data: {
+					session: { id: 'cps_1', taint: [] },
+					turns: [{ seq: 1, state }],
+					confirmations: [],
+					suggestions: [],
+				},
+			}),
+		};
+		const offline = { success: false, error: { code: 'OFFLINE', message: 'No answer' } };
+		const kernel = {
+			call: vi.fn(async (name: string) => (await answers[name]?.()) ?? offline),
+		};
+		const composer = { value: '' };
+		const parts: Record<string, unknown> = { '.composer': composer, '.cards': {} };
+		const panel = Object.assign(new LoamCopilotPanel(), {
+			kernel: kernel as never,
+			getRootNode: () => ({}),
+		});
+		Object.defineProperty(panel, 'shadowRoot', {
+			value: { querySelector: (what: string) => parts[what] ?? null },
+		});
+		const wanted = () => true;
+		expect(await panel.at('prj_shop', wanted)).toBe('');
+		// Its session is still starting, so which project it is in is not known yet.
+		const sent = panel.submit('Hello');
+		await vi.waitFor(() => expect(start).toBeDefined());
+		const asked = panel.at('prj_other', wanted);
+		start?.('prj_shop');
+		expect(await asked).toBe('working');
+		await sent;
+		await vi.waitFor(() => expect(panel.status).toBe('ready'));
+		// At work, or waiting for the person's answer, whose card is in this conversation.
+		for (state of ['running', 'waiting']) {
+			await panel.refresh();
+			expect(await panel.at('prj_other', wanted)).toBe('working');
+		}
+		state = 'done';
+		await panel.refresh();
+		// What is half written is for this conversation, though it says word for word what is asked.
+		composer.value = 'Suggest the parts';
+		expect(await panel.at('prj_other', wanted)).toBe('writing');
+		composer.value = '';
+		expect(await panel.at('prj_shop', wanted)).toBe('');
+		// Asked from a page the person has left, it stays.
+		expect(await panel.at('prj_other', () => false)).toBe('');
+		expect(panel.session).toBe('cps_1');
+		expect(await panel.at('prj_other', wanted)).toBe('');
+		expect(panel.session).toBeNull();
+		// The next person sees nothing of what this one was writing.
+		composer.value = 'Start the launch nobody knows of';
+		panel.reset();
+		expect(composer.value).toBe('');
+	});
+
 	it('ignores a pre-reset in-flight app-list resolution after reset() on the same kernel', async () => {
 		renderCardsMock.mockReset();
 
@@ -195,18 +260,19 @@ function boundPanel(holdStarts = false) {
 			return { success: true, data: {} };
 		}),
 	};
+	const composer = { value: '' };
 	const panel = new LoamCopilotPanel();
 	panel.kernel = kernel as never;
 	panel.host = { subscribe: () => () => {}, expectRun: () => {} } as never;
 	Object.defineProperty(panel, 'shadowRoot', {
-		value: { querySelector: () => null },
+		value: { querySelector: (what: string) => (what === '.composer' ? composer : null) },
 		configurable: true,
 	});
 	const shown = { builder: 'A' as string | undefined };
 	(panel as unknown as { getRootNode(): unknown }).getRootNode = () => ({
 		host: { dataset: shown },
 	});
-	return { panel, shown, starts, sends, stops, release, startRelease };
+	return { panel, composer, shown, starts, sends, stops, release, startRelease };
 }
 
 describe('LoamCopilotPanel while a turn runs on between streams (phase 8 Trial B)', () => {
@@ -258,18 +324,20 @@ describe('LoamCopilotPanel while a turn runs on between streams (phase 8 Trial B
 
 describe('LoamCopilotPanel bound to the builder (phase 7, section 8)', () => {
 	it('sends a message only to the session of the artifact the builder shows, across a slow stop and a second rebinding', async () => {
-		const { panel, shown, starts, sends, stops, release } = boundPanel();
+		const { panel, composer, shown, starts, sends, stops, release } = boundPanel();
 		void panel.submit('one');
 		await vi.waitFor(() => expect(sends).toHaveLength(1));
 		shown.builder = 'B';
 		const two = panel.submit('two');
 		await vi.waitFor(() => expect(stops).toHaveLength(1));
+		composer.value = 'What the person types meanwhile';
 		shown.builder = 'C';
 		void panel.submit('three');
 		await vi.waitFor(() => expect(sends).toHaveLength(2));
 		for (const each of release) each();
 		// B's message waited across C's rebinding: it is no one's, and the panel stays on C's session.
 		await two;
+		expect(composer.value).toBe('What the person types meanwhile');
 		expect(panel.session).toBe('cps_C');
 		expect(starts).toEqual([
 			{ profile: 'builder', artifact: 'A' },

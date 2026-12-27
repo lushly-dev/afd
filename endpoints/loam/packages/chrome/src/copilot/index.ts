@@ -17,7 +17,7 @@ import {
 export { requestShellReload } from '../elements/reload-guard.js';
 export { type ConversationViewV1, CopilotConversation } from './conversation.js';
 export { LoamDesktopModelEmpty, mountDesktopEmptyModel } from './empty-model.js';
-export { focusCopilot } from './focus.js';
+export { askCopilot, focusCopilot } from './focus.js';
 export {
 	type CopilotPanelHostV1,
 	type CopilotPanelKernelV1,

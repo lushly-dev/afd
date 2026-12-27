@@ -743,6 +743,8 @@ export interface DocumentRecordV1 {
 	binding: BindingV1;
 	/** 0, raised when it moves between projects; the collaboration service reads it. */
 	epoch: number;
+	/** The part of its project it is in. One the project does not have, as after a move, is none. */
+	part?: string | null;
 	createdAt: number;
 	updatedAt: number;
 	createdBy: string;

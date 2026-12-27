@@ -132,6 +132,7 @@ export async function createLateParts(
 			createIdentityCommands,
 			createMemberCommands,
 			createPersona,
+			createProjectReviewCommand,
 			HUMAN_COMMANDS,
 			MEMBERSHIP_CHANGING_COMMANDS,
 			OWNER_COMMANDS,
@@ -1016,6 +1017,7 @@ export async function createLateParts(
 			...scoped,
 			createProjectSummaryCommand(deps),
 			createProjectWorkCommand(deps, LIST_KIT),
+			createProjectReviewCommand(deps, LIST_KIT),
 			...createDocumentCommands(
 				{
 					...deps,

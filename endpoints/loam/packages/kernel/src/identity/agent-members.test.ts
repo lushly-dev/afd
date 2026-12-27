@@ -624,9 +624,11 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 				expect(got.success, JSON.stringify(got.error)).toBe(true);
 				expect(got.data).toMatchObject({ id: ATLAS, slug: 'atlas' });
 			}
-			const summary = await asAgentMember(made, 'project-summary-get', { project: 'atlas' }, scope);
-			expect(summary.success, JSON.stringify(summary.error)).toBe(true);
-			expect(summary.data).toMatchObject({ project: { id: ATLAS, slug: 'atlas' } });
+			for (const name of ['project-summary-get', 'project-review-get']) {
+				const read = await asAgentMember(made, name, { project: 'atlas' }, scope);
+				expect(read.success, `${name}: ${JSON.stringify(read.error)}`).toBe(true);
+				expect(read.data).toMatchObject({ project: { id: ATLAS, slug: 'atlas' } });
+			}
 		}
 		// `scope-get` succeeds at Atlas's scope and refuses workspace scope or another project.
 		const scopeOk = await asAgentMember(made, 'scope-get', {}, at());
@@ -641,9 +643,10 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 			expect((await asAgentMember(made, 'project-get', { project }, at())).error?.code).toBe(
 				'PROJECT_NOT_FOUND'
 			);
-			expect(
-				(await asAgentMember(made, 'project-summary-get', { project }, at())).error?.code
-			).toBe('PROJECT_NOT_FOUND');
+			for (const name of ['project-summary-get', 'project-review-get'])
+				expect((await asAgentMember(made, name, { project }, at())).error?.code, name).toBe(
+					'PROJECT_NOT_FOUND'
+				);
 		}
 		// Restricted project the sponsor (Bea) cannot enter is still refused even when listed in the agent's access.
 		expect(

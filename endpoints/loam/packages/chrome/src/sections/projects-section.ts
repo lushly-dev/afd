@@ -2,7 +2,8 @@
  * @fileoverview `loam-projects-section` (phase 2 specification, 7.7), in the `sections` chunk: main's
  * projects section. At workspace level, the list: `h1` Projects, the hub (`project-hub.ts`), which finds and groups the
  * projects and says who last worked on each, and `New project`'s inline form, whose refusal shows beside its field. In a project, its home: the name, what it is for and who for, its status and
- * access, Edit, Archive or Restore, then one card per app with a summary, from `project-summary-get`.
+ * access, Edit, Archive or Restore, where it stands (`project-review.ts`), then one card per app with a summary, from
+ * `project-summary-get`.
  *
  * Trust (13, architecture section 7): the shell never reads an app's resources, only what each summary
  * returns, which the kernel read by hand. Every text here is a binding, never markup, and every link is
@@ -23,6 +24,7 @@ import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/text-field/define';
 import '@lushly-dev/violet-elements/progress/define';
 import type { VioletTextField } from '@lushly-dev/violet-elements/text-field';
+import type { LoamShell } from '../elements/shell.js';
 import { ONE_OFFS } from '../new/one-offs.js';
 import { oneOffs, PURPOSE, sayWhy } from '../new/shared-project.js';
 import { type ProjectLookup, resourceLinkUrl } from '../resource-link.js';
@@ -40,6 +42,7 @@ import {
 } from './cards.js';
 import { changesDocuments } from './dom.js';
 import type { HubChoices, HubHost, LoamProjectHub } from './project-hub.js';
+import type { LoamProjectReview, ReviewHost } from './project-review.js';
 import { styles } from './section-styles.js';
 
 const SLUG_HELP =
@@ -210,10 +213,13 @@ const home = html<LoamProjectsSection>`
 		</div>
 		<p class="failure action-error" role="alert" ?hidden="${(x) => !x.actionError}">${(x) => x.actionError}</p>
 	</header>
-	${when(
-		(x) => Boolean(x.project?.purpose),
-		html<LoamProjectsSection>`<p class="purpose" dir="auto">${(x) => x.project?.purpose}</p>`
-	)}
+	${when((x) => x.formOpen, editForm)}
+	<loam-project-review data-ref="review">
+		${when(
+			(x) => Boolean(x.project?.purpose),
+			html<LoamProjectsSection>`<p class="purpose" dir="auto">${(x) => x.project?.purpose}</p>`
+		)}
+	</loam-project-review>
 	<dl class="facts">
 		<div><dt>Customer</dt><dd dir="auto">${(x) => x.project?.customer ?? "None: the team's own work"}</dd></div>
 		<div><dt>Status</dt><dd>${(x) => (x.project?.status === 'archived' ? 'Archived: it refuses changes until it is restored' : 'Active')}</dd></div>
@@ -223,7 +229,6 @@ const home = html<LoamProjectsSection>`
 		</div>
 	</dl>
 	<p class="all"><a href="${(x) => x.allUrl}">All projects</a></p>
-	${when((x) => x.formOpen, editForm)}
 	${when(
 		(x) => !x.loaded,
 		// Indeterminate (`value=""`); its label is the visible text and the bar's name, so reduced motion,
@@ -231,7 +236,7 @@ const home = html<LoamProjectsSection>`
 		html<LoamProjectsSection>`<violet-progress label="Loading the summaries…" value=""></violet-progress>`
 	)}
 	${when(
-		(x) => x.loaded && x.cards.length === 0,
+		(x) => x.loaded && x.cards.length === 0 && x.parts === 0,
 		html<LoamProjectsSection>`<p class="empty">No app summarizes this project yet</p>`
 	)}
 	<div class="cards" data-ref="cards"></div>
@@ -252,6 +257,8 @@ type Status = 'project-archive' | 'project-restore';
 
 export class LoamProjectsSection extends FASTElement {
 	kernel: LoamKernel | null = null;
+	/** The shell around it, whose copilot a project's home may ask. */
+	shell: LoamShell | null = null;
 	/** The deployment's root, absolute, for the URLs the scheme formats (6.2). */
 	base = '';
 	declare workspace: string;
@@ -263,6 +270,8 @@ export class LoamProjectsSection extends FASTElement {
 	declare cards: CardView[];
 	/** The home's `Documents` card, the shell's, not an app's summary (documents specification, 8.3). */
 	declare documents: DocumentsCardView | null;
+	/** How many parts the home's project is made of: with some, they say what is in it, in place of that card. */
+	declare parts: number;
 	declare loaded: boolean;
 	/** Whether there is no project for the person to open. */
 	declare empty: boolean;
@@ -331,6 +340,7 @@ export class LoamProjectsSection extends FASTElement {
 		this.project = null;
 		this.cards = [];
 		this.documents = null;
+		this.parts = 0;
 		this.loaded = false;
 		this.empty = false;
 		this.failure = '';
@@ -375,6 +385,7 @@ export class LoamProjectsSection extends FASTElement {
 			this.#left();
 			this.cards = [];
 			this.documents = null;
+			this.parts = 0;
 			this.loaded = false;
 			this.#announce = view === 'home';
 			this.#focusing = focusing;
@@ -404,6 +415,9 @@ export class LoamProjectsSection extends FASTElement {
 					this.formOpen = true;
 				}
 			} else if (this.project) {
+				// Beside the summaries, any of which may take its whole deadline.
+				const review = this.#review().then((element) => element?.read());
+				review.catch(() => {});
 				const listed = await kernel.call<{ projects: ProjectV1[] }>('project-list', {
 					status: 'all',
 				});
@@ -419,8 +433,11 @@ export class LoamProjectsSection extends FASTElement {
 				} else {
 					this.cards = [];
 				}
-				const documents = await this.#readDocuments(kernel, this.project);
+				const parts = (await review) ?? this.parts;
 				if (read !== this.#reads) return;
+				const documents = parts > 0 ? null : await this.#readDocuments(kernel, this.project);
+				if (read !== this.#reads) return;
+				this.parts = parts;
 				this.documents = documents;
 			}
 			this.failure = '';
@@ -468,6 +485,17 @@ export class LoamProjectsSection extends FASTElement {
 		const hub = this.isConnected ? this.#ref<LoamProjectHub>('hub') : null;
 		if (hub && this.kernel) hub.host = this as HubHost;
 		return hub;
+	}
+
+	/** The home's review, once its chunk has loaded; none once the person has left the home. */
+	async #review(): Promise<LoamProjectReview | null> {
+		const { defineReview } = await import('./project-review.js');
+		await defineReview();
+		await Updates.next();
+		// Outside the page, as the hub's above.
+		const review = this.isConnected ? this.#ref<LoamProjectReview>('review') : null;
+		if (review && this.kernel) review.host = this as ReviewHost;
+		return review;
 	}
 
 	/**
@@ -554,13 +582,15 @@ export class LoamProjectsSection extends FASTElement {
 		if (this.#announce && this.loaded && this.view === 'home') this.#sayCount();
 	}
 
-	/** Say how many summaries the home shows, once per home, unless something else is being said. */
+	/** Say how many parts are ready, or how many summaries the home shows, once per home, unless something else is being said. */
 	#sayCount(): void {
 		this.#announce = false;
 		this.#focusing = false;
 		const count = this.cards.length;
 		if (!this.status && !this.failure)
-			this.status = count === 1 ? '1 summary' : `${numberOf(count)} summaries`;
+			this.status =
+				this.#ref<LoamProjectReview>('review')?.summary ||
+				(count === 1 ? '1 summary' : `${numberOf(count)} summaries`);
 	}
 
 	#lookup(): ProjectLookup {
@@ -594,6 +624,8 @@ export class LoamProjectsSection extends FASTElement {
 	}
 
 	#heard(event: KernelEvent): void {
+		// A call that raised or ended a question for the person, which may itself have failed.
+		if (event.inbox && this.view === 'home') this.#readSoon();
 		// From anyone: a project changed, an app was enabled or disabled, or the actor changed.
 		if (!event.success || !event.mutation) return;
 		// What an action said goes with the actor that made it: a signed-out person sees no restricted name (T3),
@@ -609,18 +641,14 @@ export class LoamProjectsSection extends FASTElement {
 			// form they type in, and not the line, which may name a project now closed to them.
 			this.status = this.#carried = '';
 		}
-		// A home's documents card follows every document's change too (documents specification, 8.3).
-		if (
-			event.actorChanged ||
-			/^(project-|workspace-app-set$|auth-)/.test(event.command) ||
-			(this.view === 'home' && event.command.startsWith('document-'))
-		)
+		if (event.actorChanged || /^(project-|workspace-app-set$|auth-)/.test(event.command))
 			void this.read();
-		// The list says who last worked on what, as they work. A hosted page's new copy of the server's projects may leave
-		// out one closed to the person.
+		// Both views say who last worked on what, as they work, and a home what waits for the person. A hosted page's new
+		// copy of the server's projects may leave out one closed to them.
 		else if (
 			event.command === 'trust-record-settle' ||
-			(this.view === 'list' && changesDocuments(event))
+			changesDocuments(event) ||
+			(this.view === 'home' && event.command.startsWith('notification-'))
 		)
 			this.#readSoon();
 	}
@@ -636,6 +664,7 @@ export class LoamProjectsSection extends FASTElement {
 	/** Another list, home or person: nothing of the last one's form, its words or what was said stays. */
 	#left(): void {
 		this.#moved();
+		this.#ref<LoamProjectReview>('review')?.forget?.();
 		// Blank as well as closed, since the empty list may open the form again before it is gone.
 		for (const key of FIELDS) {
 			const field = this[`${key}Field`];
@@ -877,6 +906,7 @@ observable(LoamProjectsSection.prototype, 'view');
 observable(LoamProjectsSection.prototype, 'project');
 observable(LoamProjectsSection.prototype, 'cards');
 observable(LoamProjectsSection.prototype, 'documents');
+observable(LoamProjectsSection.prototype, 'parts');
 observable(LoamProjectsSection.prototype, 'loaded');
 observable(LoamProjectsSection.prototype, 'empty');
 observable(LoamProjectsSection.prototype, 'formOpen');

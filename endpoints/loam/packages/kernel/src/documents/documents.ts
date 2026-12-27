@@ -18,6 +18,7 @@ import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { CallOptions } from '../types.js';
+import type { DocumentEnvelopeV1, ImportedDocumentV1 } from './document-envelope.js';
 import type { DocumentCheck, RegisteredTypeV1 } from './document-types.js';
 import type { KitContentHooks } from './kit-content.js';
 
@@ -58,16 +59,6 @@ export interface DocumentCommandDeps {
 	): Promise<CommandResult<T>>;
 }
 
-/** The export envelope (4.1). */
-export interface DocumentEnvelopeV1 {
-	loam_document: 1;
-	type: string;
-	content_version: number;
-	title: string;
-	tags: string[];
-	content: unknown;
-}
-
 const DAY_MS = 86_400_000;
 
 /** A mutation with an undo. */
@@ -102,7 +93,6 @@ export function createDocumentCommands(
 		stampOf,
 		sameScope,
 		table: DOCUMENT_TABLE,
-		markOversized,
 		contentBytes,
 	} = kit;
 	// Destructured, so the minifier names each once: a property access keeps its name.
@@ -151,6 +141,7 @@ export function createDocumentCommands(
 		template: optional(id),
 		title: optional(string()),
 		project,
+		part: optional(id),
 		// The New menu's: `loam.new.recent` keeps its type and template first (7), which `late` writes.
 		recent: optional(boolean()),
 	});
@@ -169,6 +160,7 @@ export function createDocumentCommands(
 		document: id,
 		tags: optional(array(string())),
 		status: optional(choice(['active', 'archived'])),
+		part: optional(nullable(id)),
 	});
 	const moveInput = strictObject({ document: id, project: nullable(id) });
 	const importInput = strictObject({
@@ -234,6 +226,29 @@ export function createDocumentCommands(
 	function archived(at: ScopeV1): CommandResult<never> | undefined {
 		const held = at.project === undefined ? undefined : scope.projects.get(at.project);
 		return held?.status === 'archived' ? archivedRefusal(held) : undefined;
+	}
+
+	/** Whether the project of `at` has the part (scope and projects specification, 4.3). */
+	const hasPart = (at: ScopeV1, part: string | null | undefined): boolean =>
+		scope.projects.get(at.project ?? '')?.parts?.some((held) => held.id === part) === true;
+
+	/** A part the project of `at` does not have; a refusal, or undefined. */
+	function partRefusal(
+		at: ScopeV1,
+		part: string | null | undefined,
+		context: CommandContext
+	): CommandResult<never> | undefined {
+		if (part === undefined) return undefined;
+		// Refused or not, it keeps its place: a replay after a write that takes the part out, or the one the document was in,
+		// would answer otherwise.
+		check.order(context, 'record:project')?.read(true);
+		return part === null || hasPart(at, part)
+			? undefined
+			: kernelFailure(
+					'PROJECT_PART_NOT_FOUND',
+					"The document's project has no such part",
+					"Call project-get for the project's parts"
+				);
 	}
 
 	/** The registered type `id`, or `DOCUMENT_TYPE_UNAVAILABLE`: its plugin is refused, failed, disabled or gone. */
@@ -314,7 +329,10 @@ export function createDocumentCommands(
 		const next: DocumentRecordV1 = {
 			...record,
 			...changes,
-			...stampOf(record, changes, context),
+			// Putting a document in a part is no work on the document: who changed it last, and when, stay.
+			...(changes.part !== undefined && Object.keys(changes).length === 1
+				? {}
+				: stampOf(record, changes, context)),
 		};
 		await check.put(next, [], context.traceId);
 		return success(next, { undoCommand: undo.command, undoArgs: undo.args });
@@ -323,6 +341,29 @@ export function createDocumentCommands(
 	/** The common opening of a shell mutation naming a document: 4.2's check. */
 	const found = (document: string, name: string, context: CommandContext) =>
 		check.find(document, name, context);
+
+	/** What exports and imports, in a chunk of its own: a page seldom does either. */
+	const envelopes = async (context: CommandContext) => {
+		try {
+			const { documentEnvelopes } = await import('./document-envelope.js');
+			return documentEnvelopes(shared);
+		} catch {
+			return kit.notLoaded(context, 'What exports and imports documents');
+		}
+	};
+	const shared = {
+		deps,
+		kit,
+		target,
+		archived,
+		typeOf,
+		levelRefusal,
+		titleRefusal,
+		tagsRefusal,
+		recordOf,
+		isRefusal,
+		invalid,
+	};
 
 	const typeList = defineCommandWithSchema<typeof typeListInput, { types: unknown[] }>({
 		name: 'document-type-list',
@@ -348,7 +389,7 @@ export function createDocumentCommands(
 		name: 'document-create',
 		title: 'Create a document',
 		description:
-			"Create a document of a type from one of its templates, in the call's scope or a named project",
+			"Create a document of a type from one of its templates, in the call's scope or a named project, and in one of its parts",
 		...UNDOABLE,
 		input: createInput,
 		jsonSchema: object(
@@ -357,6 +398,7 @@ export function createDocumentCommands(
 				template: ID_JSON,
 				title: STRING,
 				project: PROJECT_JSON,
+				part: ID_JSON,
 				recent: { type: 'boolean' },
 			},
 			['type']
@@ -384,9 +426,10 @@ export function createDocumentCommands(
 				);
 			}
 			const title = input.title ?? template.title;
-			const bad = titleRefusal(title);
+			const bad = partRefusal(at, input.part, context) ?? titleRefusal(title);
 			if (bad) return bad;
 			const record = recordOf(type, at, title, [], context);
+			if (input.part) record.part = input.part;
 			const undo = { undoCommand: 'document-trash', undoArgs: { document: record.id } };
 			// A kit type's content is the shell's own row, revision 0 and empty, written with the record (13.1).
 			if (type.kit && deps.kit) {
@@ -565,7 +608,8 @@ export function createDocumentCommands(
 	const update = defineCommandWithSchema<typeof updateInput, DocumentRecordV1>({
 		name: 'document-update',
 		title: 'Update a document',
-		description: "Change a document's tags, or archive or unarchive it",
+		description:
+			"Change a document's tags, put it in a part of its project or in none, or archive or unarchive it",
 		...UNDOABLE,
 		input: updateInput,
 		jsonSchema: object(
@@ -573,6 +617,7 @@ export function createDocumentCommands(
 				document: ID_JSON,
 				tags: { type: 'array', items: STRING },
 				status: { type: 'string', enum: ['active', 'archived'] },
+				part: PROJECT_JSON,
 			},
 			['document']
 		),
@@ -581,10 +626,15 @@ export function createDocumentCommands(
 			check.serial(input.document, async () => {
 				const record = await found(input.document, 'document-update', context);
 				if (isRefusal(record)) return record;
-				const bad = input.tags === undefined ? undefined : tagsRefusal(input.tags);
+				const bad =
+					partRefusal(record.scope, input.part, context) ??
+					(input.tags === undefined ? undefined : tagsRefusal(input.tags));
 				if (bad) return bad;
 				const { document: _document, ...changes } = input;
 				const args: Record<string, unknown> = { document: record.id };
+				// One its project does not have, as after a move, is none, and none is what an undo puts back.
+				if (changes.part !== undefined)
+					args.part = hasPart(record.scope, record.part) ? record.part : null;
 				if (changes.tags !== undefined) args.tags = record.tags;
 				if (changes.status !== undefined) args.status = record.status;
 				return change(record, changes, context, { command: 'document-update', args });
@@ -714,63 +764,12 @@ export function createDocumentCommands(
 		input: documentInput,
 		jsonSchema: DOCUMENT_JSON,
 		async handler(input, context) {
-			const record = await check.find(input.document, 'document-export', context);
-			if (isRefusal(record)) return record;
-			const type = typeOf(record.type);
-			if (isRefusal(type)) return type;
-			const command = type.declared.export_command;
-			// A kit type's content is the shell's row, read whole into the envelope (phase 7 specification, 13.1).
-			const kit = type.kit && (await deps.kit?.exported(record, context));
-			if (command === undefined && kit === undefined) {
-				return kernelFailure(
-					'DOCUMENT_EXPORT_UNAVAILABLE',
-					`The type '${type.id}' declares no export command, and the shell never reads content`,
-					`Ask the owner of '${type.instance}' to declare export_command`
-				);
-			}
-			// A nested query at the document's scope, journaled under this call (11.1).
-			const exported =
-				kit !== undefined
-					? success({ content: kit })
-					: await deps.run<{ content?: unknown }>(
-							context.interface === 'agent' || context.interface === 'apps'
-								? context.interface
-								: 'palette',
-							command as string,
-							{ document: record.id },
-							{},
-							{
-								parent: context.traceId ?? '',
-								scope: record.scope,
-								...(context.actor ? { actor: context.actor } : {}),
-							}
-						);
-			if (!exported.success) return exported as CommandResult<never>;
-			const data = exported.data as { content?: unknown } | undefined;
-			if (data === null || typeof data !== 'object' || !('content' in data)) {
-				return kernelFailure(
-					'HANDLER_RESULT_INVALID',
-					`'${command}' did not return { content }`,
-					`Report this to the owner of the app '${type.instance}'`
-				);
-			}
-			return success({
-				loam_document: 1,
-				type: record.type,
-				content_version: record.contentVersion,
-				title: record.title,
-				tags: record.tags,
-				content: data.content,
-			});
+			const made = await envelopes(context);
+			return isRefusal(made) ? made : made.exported(input.document, context);
 		},
 	});
 
-	const importCommand = defineCommandWithSchema<
-		typeof importInput,
-		DocumentRecordV1 & {
-			next: { command: string; input: { document: string; content: unknown }; scope: ScopeV1 };
-		}
-	>({
+	const importCommand = defineCommandWithSchema<typeof importInput, ImportedDocumentV1>({
 		name: 'document-import',
 		title: 'Import a document',
 		description:
@@ -782,84 +781,8 @@ export function createDocumentCommands(
 			['type', 'envelope']
 		),
 		async handler(input, context) {
-			const bound = check.inputBytes();
-			if (new TextEncoder().encode(JSON.stringify(input.envelope) ?? '').length > bound) {
-				// The kernel's own bound, so its own marks (4.4): journaled without the envelope.
-				markOversized(scope, context);
-				return kernelFailure(
-					'DOCUMENT_CONTENT_TOO_LARGE',
-					`The envelope is over ${bound} bytes of JSON`,
-					'Import a smaller document; a type whose documents grow past that waits for collaboration'
-				);
-			}
-			const envelope = input.envelope as Partial<DocumentEnvelopeV1> | null;
-			if (
-				envelope === null ||
-				typeof envelope !== 'object' ||
-				envelope.loam_document !== 1 ||
-				typeof envelope.content_version !== 'number' ||
-				!('content' in envelope)
-			) {
-				return invalid(
-					'The envelope is not a document export: it needs loam_document 1, content_version and content',
-					'Pass what document-export answered'
-				);
-			}
-			const at = target(input.project, context);
-			if (isRefusal(at)) return at;
-			const type = typeOf(input.type);
-			if (isRefusal(type)) return type;
-			// The envelope names its type, and it is this one (4.1).
-			if (envelope.type !== type.id) {
-				return kernelFailure(
-					'DOCUMENT_TYPE_MISMATCH',
-					`The envelope holds a '${String(envelope.type).slice(0, 64)}', not a '${type.id}'`,
-					'Import it as the type it was exported from'
-				);
-			}
-			if (envelope.content_version > type.contentVersion) {
-				return kernelFailure(
-					'DOCUMENT_IMPORT_VERSION_NEWER',
-					`The envelope's content is version ${envelope.content_version}, newer than this app's ${type.contentVersion}`,
-					`Update the app '${type.instance}', then import it again`
-				);
-			}
-			const command = type.declared.import_command;
-			if (command === undefined && !type.kit) {
-				return kernelFailure(
-					'DOCUMENT_IMPORT_UNAVAILABLE',
-					`The type '${type.id}' declares no import command`,
-					`Ask the owner of '${type.instance}' to declare import_command`
-				);
-			}
-			const refused = archived(at) ?? levelRefusal(type, at) ?? check.opens(type, at);
-			if (refused) return refused;
-			const title =
-				input.title ?? (typeof envelope.title === 'string' ? envelope.title : type.title);
-			const tags = Array.isArray(envelope.tags)
-				? envelope.tags.filter((tag) => typeof tag === 'string')
-				: [];
-			const bad = titleRefusal(title) ?? tagsRefusal(tags);
-			if (bad) return bad;
-			// The record alone: a nested mutation is refused (D68), so the type's import command is the next call.
-			const record = recordOf(type, at, title, tags, context);
-			const undo = { undoCommand: 'document-trash', undoArgs: { document: record.id } };
-			// A kit type's content is the shell's: checked, and written with the record, with no next call (13.1).
-			if (command === undefined) {
-				const row = (deps.kit as KitContentHooks).imported(record, type, envelope.content, context);
-				if (isRefusal(row)) return row;
-				await check.put(record, [row], context.traceId);
-				return success(record as DocumentRecordV1 & { next: never }, undo);
-			}
-			await check.put(record, [], context.traceId);
-			return success(
-				{
-					...record,
-					// With its scope, since it may be another than this call's.
-					next: { command, input: { document: record.id, content: envelope.content }, scope: at },
-				},
-				undo
-			);
+			const made = await envelopes(context);
+			return isRefusal(made) ? made : made.imported(input, context);
 		},
 	});
 
@@ -950,7 +873,40 @@ export function createDocumentCommands(
 		exportCommand,
 		importCommand,
 		expire,
-	] as unknown as ZodCommandDefinition[];
+	].map((command) => withoutPart(command as unknown as ZodCommandDefinition, kernelFailure));
+}
+
+/**
+ * `command` for an app, which is not told what part a document is in, since that would tell it which ones belong together
+ * (4.3): nothing it is answered says so, and it may not choose one.
+ */
+function withoutPart(
+	command: ZodCommandDefinition,
+	kernelFailure: DocumentKit['kernelFailure']
+): ZodCommandDefinition {
+	const strip = ({ part: _part, ...shown }: Record<string, unknown>) => shown;
+	return {
+		...command,
+		async handler(input: unknown, context: CommandContext) {
+			const app = (context as CommandContext & KernelFieldContext).caller !== undefined;
+			if (app && (input as { part?: unknown }).part !== undefined)
+				return kernelFailure(
+					'VALIDATION_ERROR',
+					'An app cannot choose the part of a project a document is in',
+					'Call it without part'
+				);
+			const result = await command.handler(input as never, context);
+			const data = result.data as { documents?: unknown } | null | undefined;
+			if (!app || typeof data !== 'object' || data === null) return result;
+			const { documents } = data;
+			return {
+				...result,
+				data: Array.isArray(documents)
+					? { ...data, documents: documents.map(strip) }
+					: strip(data as Record<string, unknown>),
+			};
+		},
+	} as ZodCommandDefinition;
 }
 
 /**
