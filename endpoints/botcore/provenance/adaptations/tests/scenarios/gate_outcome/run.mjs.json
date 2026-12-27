@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "7e18194b68641d7cf17d8130ea8f52482c902cb52c991a8e29fdd648a202c049",
+  "current_import_sha256": "29b9b21c07661fde6bc76f43868448a63be988f6bc83081e449487576515d822",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482)"
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Run up to four gate outcome scenarios concurrently in isolated directories while preserving output order, inline _to_dict in harness.py to avoid importing botcore.cli, and add regression tests (lushly-dev/afd#6005); Run up to four gate outcome scenarios concurrently with per-scenario error isolation and GATE_OUTCOME_HARNESS override, inline _to_dict in harness.py, and add cross-platform regression tests (lushly-dev/afd#6005); Run up to four gate outcome scenarios concurrently with per-scenario error isolation and resolved GATE_OUTCOME_HARNESS override, inline _to_dict in harness.py, and add cross-platform regression tests (lushly-dev/afd#6005)"
 }

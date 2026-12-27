@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import world
@@ -241,6 +242,13 @@ class Recorded:
         }
 
 
+def _to_dict(result: Any) -> Any:
+    """Serialize an AFD CommandResult without importing botcore.cli."""
+    if hasattr(result, "model_dump"):
+        return result.model_dump(mode="json", exclude_none=True)
+    return result
+
+
 def call(command: str, arguments: dict, run_dir: Path) -> dict:
     os.environ.update({
         "BOTCORE_GATE_OUTCOME_STATE": str(run_dir / "state"),
@@ -256,7 +264,6 @@ def call(command: str, arguments: dict, run_dir: Path) -> dict:
     })  # fmt: skip
     from afd import error
 
-    from botcore.cli import _to_dict
     from botcore.commands.gate_outcome import (
         gate_outcome_collect,
         gate_outcome_replay,
