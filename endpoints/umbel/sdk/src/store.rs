@@ -6,7 +6,7 @@
 //! [`CallContext::spaces`](crate::CallContext::spaces). [`Cx::in_space`] binds one space after
 //! the same check, so a multi-space handler writes `cx.in_space("beta")?.index_search(&query)`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,6 +151,19 @@ macro_rules! reads {
             ) -> Result<BTreeSet<String>, HostError> {
                 self.guard(space)?;
                 self.services()?.doc_exists(space, ids)
+            }
+            /// Grant `documents`: metadata of whichever of `ids` exist and are readable, keyed by
+            /// exact document id, without loading bodies.
+            ///
+            /// # Errors
+            /// See [`DocumentServices::doc_metas`](crate::DocumentServices::doc_metas).
+            pub fn doc_metas(
+                &self,
+                space: &str,
+                ids: &[String],
+            ) -> Result<BTreeMap<String, DocMeta>, HostError> {
+                self.guard(space)?;
+                self.services()?.doc_metas(space, ids)
             }
             /// Grant `documents`: readable documents, ordered by id.
             ///
@@ -674,6 +687,15 @@ impl SpaceCx<'_> {
     /// See [`Cx::doc_exists`].
     pub fn doc_exists(&self, ids: &[String]) -> Result<BTreeSet<String>, HostError> {
         self.cx.doc_exists(&self.space, ids)
+    }
+
+    /// Grant `documents`: metadata of whichever of `ids` exist and are readable, without loading
+    /// bodies.
+    ///
+    /// # Errors
+    /// See [`Cx::doc_metas`].
+    pub fn doc_metas(&self, ids: &[String]) -> Result<BTreeMap<String, DocMeta>, HostError> {
+        self.cx.doc_metas(&self.space, ids)
     }
 
     /// Grant `documents`: readable documents.

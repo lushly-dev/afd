@@ -96,6 +96,16 @@ fn documents(env: &Env<'_>) -> CaseResult {
             oracle.docs.clone(),
             &format!("{name}: documents_exist"),
         )?;
+        let metas = s
+            .stores
+            .documents
+            .documents_meta(&all_ids, &reader)
+            .ctx("documents_meta")?;
+        ensure_eq(
+            metas.keys().cloned().collect::<BTreeSet<_>>(),
+            oracle.docs.clone(),
+            &format!("{name}: documents_meta"),
+        )?;
         let mut by_collection = ListQuery::all(50);
         by_collection.collection = Some("runbooks".to_owned());
         let expected: Vec<String> = oracle
@@ -460,6 +470,15 @@ fn nobody(env: &Env<'_>) -> CaseResult {
             .is_empty(),
         "documents",
     )?;
+    let all_ids: Vec<String> = s.fixture.documents.iter().map(|d| d.id.clone()).collect();
+    ensure(
+        s.stores
+            .documents
+            .documents_meta(&all_ids, &reader)
+            .ctx("documents_meta")?
+            .is_empty(),
+        "documents_meta",
+    )?;
     ensure(
         s.stores
             .documents
@@ -501,6 +520,17 @@ fn derivation(env: &Env<'_>) -> CaseResult {
         page.items.len(),
         40,
         "a derivation read lists every document",
+    )?;
+    let all_ids: Vec<String> = s.fixture.documents.iter().map(|d| d.id.clone()).collect();
+    let all_metas = s
+        .stores
+        .documents
+        .documents_meta(&all_ids, &ReaderFilter::derivation())
+        .ctx("documents_meta")?;
+    ensure_eq(
+        all_metas.len(),
+        40,
+        "a derivation read returns metadata for every document",
     )?;
     let changes = s
         .stores

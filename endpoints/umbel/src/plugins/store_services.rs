@@ -6,7 +6,7 @@
 //! Compiled plugins are trusted code (owner decision 1 of 2026-11-01): these gates are API
 //! discipline and a declaration to the deployer, not a sandbox.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -344,6 +344,18 @@ impl CallServices {
         stores
             .documents
             .documents_exist(ids, &filter)
+            .map_err(host_error)
+    }
+
+    pub(super) fn svc_doc_metas(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, DocMeta>> {
+        let (stores, filter) = self.reading("documents", space)?;
+        stores
+            .documents
+            .documents_meta(ids, &filter)
             .map_err(host_error)
     }
 

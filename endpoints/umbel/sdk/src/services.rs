@@ -13,7 +13,7 @@
 //! implements their parts, never by hand. The frozen [`HostServices`](crate::HostServices) trait
 //! implements every family through blanket impls, for implementors that have not moved yet.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -207,6 +207,20 @@ pub trait DocumentServices {
     /// # Errors
     /// As [`DocumentServices::doc_get`], and [`HostError::Invalid`] for too many ids.
     fn doc_exists(&self, _space: &str, _ids: &[String]) -> Result<BTreeSet<String>, HostError> {
+        not_granted("documents")
+    }
+
+    /// Grant `documents`: metadata of whichever of `ids` (at most
+    /// [`umbel_store::MAX_DOC_META_LOOKUP`]) exist and are readable under the caller's reader
+    /// filter, keyed by exact document id, without loading document bodies.
+    ///
+    /// # Errors
+    /// As [`DocumentServices::doc_get`], and [`HostError::Invalid`] for too many ids.
+    fn doc_metas(
+        &self,
+        _space: &str,
+        _ids: &[String],
+    ) -> Result<BTreeMap<String, DocMeta>, HostError> {
         not_granted("documents")
     }
 

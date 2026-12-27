@@ -32,7 +32,7 @@ use umbel_sdk::{Cx, HostError, Outcome, failure, success};
 use umbel_store::{ChangeKind, ChunkHit, DocMeta, IndexFilters, IndexQuery};
 
 use crate::budget::fit_count;
-use crate::doc::{label, meta};
+use crate::doc::{label, metas};
 use crate::expand;
 use crate::fail;
 use crate::locator;
@@ -361,25 +361,38 @@ fn search_space<V: View + ?Sized>(
         .collect();
     scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
-    for (doc, raw, score, chunks) in scored {
-        if result.ranked.len() >= request.limit {
-            break;
-        }
+    if !scored.is_empty() {
         // The document store's own filter, and the store's current state: an index that is behind
-        // may still hold a document that was deleted or that the caller may no longer read.
-        let Some(current) = meta(cx, space, &doc).map_err(|error| fail::host(&error))? else {
-            continue;
-        };
-        result.ranked.push(Ranked {
-            space: space.to_owned(),
-            doc,
-            matched: true,
-            raw,
-            score,
-            shown: score,
-            chunks,
-            meta: current,
-        });
+        // may still hold a document that was deleted or that the caller may no longer read. Look
+        // up the top `limit` candidates by exact id in one query; only fall back to the tail if
+        // stale deleted or unreadable candidates left fewer than `limit` hits.
+        let split_at = scored.len().min(request.limit);
+        let tail = scored.split_off(split_at);
+        for batch in [scored, tail] {
+            if batch.is_empty() || result.ranked.len() >= request.limit {
+                break;
+            }
+            let ids: Vec<String> = batch.iter().map(|(doc, _, _, _)| doc.clone()).collect();
+            let mut batch_metas = metas(cx, space, &ids).map_err(|error| fail::host(&error))?;
+            for (doc, raw, score, chunks) in batch {
+                if result.ranked.len() >= request.limit {
+                    break;
+                }
+                let Some(current) = batch_metas.remove(&doc) else {
+                    continue;
+                };
+                result.ranked.push(Ranked {
+                    space: space.to_owned(),
+                    doc,
+                    matched: true,
+                    raw,
+                    score,
+                    shown: score,
+                    chunks,
+                    meta: current,
+                });
+            }
+        }
     }
     if request.expand && graph_applied.is_some_and(|graph| graph > 0) {
         expand_into(
@@ -430,12 +443,18 @@ fn expand_into<V: View + ?Sized>(
             item.shown = item.score;
         }
     }
+    let candidate_neighbors: Vec<String> = shares
+        .keys()
+        .filter(|doc| !present.contains(*doc))
+        .cloned()
+        .collect();
+    let mut neighbor_metas = metas(cx, space, &candidate_neighbors).map_err(host)?;
     let named = request.filters.doc_type.as_deref();
     for (doc, share) in &shares {
         if present.contains(doc) {
             continue;
         }
-        let Some(current) = meta(cx, space, doc).map_err(host)? else {
+        let Some(current) = neighbor_metas.remove(doc) else {
             continue;
         };
         if label(&current.status) == "deprecated" && !wants_deprecated {

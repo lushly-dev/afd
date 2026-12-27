@@ -1082,6 +1082,17 @@ impl DocumentServices for EvalHost {
             .map_err(map_store_err)
     }
 
+    fn doc_metas(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, DocMeta>, HostError> {
+        self.space(space)?
+            .documents
+            .documents_meta(ids, &self.reader)
+            .map_err(map_store_err)
+    }
+
     fn doc_list(&self, space: &str, query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
         self.space(space)?
             .documents
