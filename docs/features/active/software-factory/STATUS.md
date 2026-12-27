@@ -549,6 +549,12 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Linux foreman calls (#5803), 2026-12-27
+
+The Linux lane host switched its T3 Code default to `session` at 17:30 UTC.
+The fleet runbook now shows how a foreman selects its role on each call, including
+the first call after a webhook wake. Lane and runner configuration stayed the same.
+
 #### Recovering an attachment after restart (#5089), merged in #5098 on 2026-12-13
 
 The isolated attachment journal binds one existing registration to the trusted launch

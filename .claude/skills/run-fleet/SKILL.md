@@ -6,7 +6,7 @@ description: >
   Use when running the backlog, or starting, resuming or closing out a fleet.
 metadata:
   source: afd
-  version: 0.1.2
+  version: 0.1.3
   portable: true
 ---
 
@@ -17,6 +17,8 @@ Three parts, and you are the third ([software factory](../../../docs/features/ac
 - **The lane** (`botcore-factory`, detached on the lane host) alone validates a fleet branch, pushes it, opens its PR and merges serially, letting a validated, up-to-date branch merge past one still validating.
 - **A cell** is one agent, one package of issues, one worktree. It implements, gets its review, runs `prepare-pr lane` (which records the review and enqueues) and ends its turn.
 - **The foreman** (you) starts cells, resumes an ejected one and asks the owner for decisions. You keep no state and write no status updates: state is `lane-status`, so any fresh session can pick a run up.
+
+On the Linux lane host, T3 Code starts each session with the `session` role. For every foreman call to `factory` or `factory-gateway`, including the first `lane-status` on wake, prefix the entire `uv run` command with `~/.local/bin/gateway-as foreman` ([Linux example](references/runbook.md#host-notes)).
 
 One foreman per lane. Pass your thread id as `session` to `cell-register`, `lane-wait`, `dial-set`, `ejection-excuse`, `gate-allow`, `lane-drop` and `lane-prioritize`; it holds the lane while you work and wait. The call that takes the lane returns `foremanToken`: keep it for `foreman-handoff`, which refuses a live lease without it, and never pass it on or read another session's thread for its token (no later call returns it again). Take the lane first with `lane-wait {"consumer": "foreman", "timeout_ms": 0, "session": "<your thread id>"}`, so a refused first command never loses the token. `gate-allow` and `ejection-excuse` need it: they refuse a call that names no session, or one made while no session holds the lane (`FOREMAN_REQUIRED`). `FOREMAN_BUSY` means another session holds it (`lane-status` shows `foreman`): stop and tell the owner, never work around it, and never hand the lane over yourself. A session that has ended frees the lane once its last `lane-wait` times out and its lease runs out; a lease that ran out frees with `foreman-handoff {"session": "<its id>"}`. A live one frees only with its token; the owner's way without it (`"owner": true`) needs a person to confirm in an MCP client, and no MCP server serves the factory host yet, so until one does the owner waits for the lease to run out. `FOREMAN_STALE` means a newer session has taken the lane from yours since your brief: your brief is out of date, so act on nothing and report. An interactive foreman that took the lane from the webhook wake's bound thread hands it back with `foreman-handoff {"session": "<your thread id>", "to": "<the webhook thread's id>", "token": "<your foremanToken>"}`, so the next wake is accepted.
 
