@@ -269,6 +269,8 @@ through `elicitInput` and `McpClient.callWithUndo`. These options are specific t
 
 Skill frontmatter: all four refuse a literal byte order mark anywhere outside a quoted scalar, as YAML 1.2 does, and drop one that starts a line outside the document ([#4082](https://github.com/lushly-dev/afd/issues/4082), [#4118](https://github.com/lushly-dev/afd/issues/4118)). A library that refuses one first gives its own reason.
 
+`afd-schema` (`format: "typescript"`): TypeScript ([#6073](https://github.com/lushly-dev/afd/issues/6073)), Python ([#6076](https://github.com/lushly-dev/afd/issues/6076)) and C++ ([#6219](https://github.com/lushly-dev/afd/issues/6219)) widen an object's `[key: string]` index signature, unless the extra-key type is `unknown`, to include every named property's type (plus `undefined` when any named property is optional) and add a JSDoc note naming the narrower extra-key type when widening occurs. Rust (`packages/rust/src/bootstrap/afd_schema.rs`) differs: legacy parameter commands emit flat `interface <Name>Input` definitions with `Record<string, unknown>` for object parameters and no `additionalProperties` handling, while whole-schema commands (`register_with_schema`) fall back to `// Input JSON Schema: ...` with `type <Name>Input = unknown;`.
+
 ### Clients and tooling
 
 <!-- generated:capabilities:parity.clients-tooling:start -->

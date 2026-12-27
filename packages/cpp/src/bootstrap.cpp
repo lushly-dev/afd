@@ -529,18 +529,44 @@ std::string object_type(const Json& schema, const std::string& indent, int depth
         required_it != schema.end() && required_it->is_array() ? *required_it : Json::array();
     const std::string inner = indent + "\t";
     std::vector<std::string> lines;
+    std::vector<std::string> property_types;
+    bool has_optional_property = false;
     for (const auto& [key, value] : properties.items()) {
         const std::string name = is_identifier(key) ? key : wire::serialize(Json(key));
         const bool is_required =
             std::find(required.begin(), required.end(), Json(key)) != required.end();
+        if (!is_required) {
+            has_optional_property = true;
+        }
         const Json description =
             value.is_object() && value.contains("description") ? value["description"] : Json();
+        const std::string type = to_type(value, inner, depth + 1);
+        property_types.push_back(type);
         lines.push_back(comment(description, inner) + inner + name + (is_required ? "" : "?") +
-                        ": " + to_type(value, inner, depth + 1) + ";");
+                        ": " + type + ";");
     }
     if (const auto extra = schema.find("additionalProperties"); extra != schema.end()) {
         if (extra->is_object()) {
-            lines.push_back(inner + "[key: string]: " + to_type(*extra, inner, depth + 1) + ";");
+            const std::string extra_type = to_type(*extra, inner, depth + 1);
+            if (!property_types.empty() && extra_type != "unknown") {
+                std::vector<std::string> members;
+                members.reserve(property_types.size() + (has_optional_property ? 2 : 1));
+                members.push_back(extra_type);
+                members.insert(members.end(), property_types.begin(), property_types.end());
+                if (has_optional_property) {
+                    members.push_back("undefined");
+                }
+                const std::string index_type = join_types(members, " | ");
+                const std::string note =
+                    index_type != extra_type
+                        ? comment(Json("Extra keys have type " + extra_type +
+                                       "; the index signature also covers the named fields."),
+                                  inner)
+                        : std::string();
+                lines.push_back(note + inner + "[key: string]: " + index_type + ";");
+            } else {
+                lines.push_back(inner + "[key: string]: " + extra_type + ";");
+            }
         } else if (extra->is_boolean() && extra->get<bool>()) {
             lines.push_back(inner + "[key: string]: unknown;");
         }
