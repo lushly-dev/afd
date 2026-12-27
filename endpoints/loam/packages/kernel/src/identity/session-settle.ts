@@ -27,6 +27,7 @@ import type { IdentityCommands } from './identity-commands.js';
 import { OWNER_COMMANDS } from './member-commands.js';
 import type { Persona } from './persona.js';
 
+export { createProjectReviewCommand } from '../scope/project-review.js';
 export { type AgentMembers, createAgentMembers } from './agent-members.js';
 export {
 	createIdentityCommands,

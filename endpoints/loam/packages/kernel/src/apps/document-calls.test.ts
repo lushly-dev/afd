@@ -673,6 +673,46 @@ describe('cross-app document lifecycle under [[calls]].documents (#882)', () => 
 		);
 	});
 
+	it('#5769: says to an app nothing of the part a document is in, and lets it choose none', async () => {
+		const { kernel } = await boot();
+		await kernel.call('app-open', { instance: 'driver' });
+		await kernel.call('project-create', { name: 'Atlas' });
+		await kernel.call('scope-set', { project: 'atlas' });
+		const outlined = await kernel.call<ProjectV1>('project-update', {
+			project: 'atlas',
+			parts: [{ title: 'Logo' }],
+		});
+		const part = outlined.data?.parts?.[0]?.id as string;
+		const made = await kernel.call<DocumentRecordV1>('document-create', { type: 'probe', part });
+		const document = made.data?.id as string;
+		expect(made.data?.part).toBe(part);
+		const driver = kernel.appPort('driver');
+		for (const [command, input] of [
+			['document-get', { document }],
+			['document-list', {}],
+			['document-rename', { document, title: 'Renamed' }],
+			['document-update', { document, tags: ['mark'] }],
+			['document-trash', { document }],
+			['document-restore', { document }],
+		] as const) {
+			const answer = await driver.call(command, input);
+			expect(answer.success, `${command}: ${JSON.stringify(answer.error)}`).toBe(true);
+			expect(JSON.stringify(answer), command).toContain(document);
+			expect(JSON.stringify(answer), command).not.toMatch(/"part"|prt_/);
+		}
+		for (const [command, input] of [
+			['document-update', { document, part: null }],
+			['document-update', { document, part }],
+			['document-create', { type: 'probe', part }],
+		] as const)
+			expect((await driver.call(command, input)).error?.code).toBe('VALIDATION_ERROR');
+		expect((await kernel.call('document-get', { document })).data).toMatchObject({
+			title: 'Renamed',
+			tags: ['mark'],
+			part,
+		});
+	});
+
 	it('enforces zero-oracle CALL_NOT_GRANTED for ungranted callers, ungranted types, self-owned types, and disabled callees', async () => {
 		const { kernel } = await boot({
 			probeExpose: true,

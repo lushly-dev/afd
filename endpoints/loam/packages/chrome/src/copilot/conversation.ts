@@ -56,11 +56,19 @@ export interface ConversationViewV1 {
 	notice(text: string, unavailable?: boolean): void;
 }
 
+/** What the conversation reads of the session it started. */
+interface SessionStartV1 {
+	id: string;
+	scope?: { project?: string };
+}
+
 type TextPart = { type: string; content?: string };
 
 export class CopilotConversation {
 	/** The session's id, once the first message started one. */
 	session: string | null = null;
+	/** The project it began in, and stays in, or none. */
+	project: string | undefined;
 	/** The latest turn this conversation sent, from 1; 0 before the first. */
 	get turn(): number {
 		return this.#turn;
@@ -73,7 +81,7 @@ export class CopilotConversation {
 	#sending: Promise<number | undefined> | null = null;
 	/** The session's start while it is awaited. */
 	#starting: Promise<
-		Awaited<ReturnType<CopilotPanelKernelV1['call']>> & { data?: { session: { id: string } } }
+		Awaited<ReturnType<CopilotPanelKernelV1['call']>> & { data?: { session: SessionStartV1 } }
 	> | null = null;
 	#detach: (() => void) | null = null;
 	readonly #desktop: boolean;
@@ -107,7 +115,7 @@ export class CopilotConversation {
 		if (!this.session) {
 			// Two messages before the session exists share its one start, and both are sent on it (step 9's review).
 			this.#starting ??= this.kernel
-				.call<{ session: { id: string } }>(
+				.call<{ session: SessionStartV1 }>(
 					'copilot-session-start',
 					artifact === null ? {} : { profile: 'builder', artifact }
 				)
@@ -122,6 +130,7 @@ export class CopilotConversation {
 			}
 			if (!this.session) {
 				this.session = started.data.session.id;
+				this.project = started.data.session.scope?.project;
 				this.#client = this.#clientFor(this.session);
 			}
 		}
@@ -133,6 +142,13 @@ export class CopilotConversation {
 		} catch {
 			// The notice already says why.
 		}
+	}
+
+	/** The conversation's project once a session that is starting has started, and whether its first message goes then. */
+	async begun(): Promise<{ project: string | undefined; sending: boolean } | null> {
+		const sending = this.session === null && this.#starting !== null;
+		await this.#starting;
+		return this.session === null ? null : { project: this.project, sending };
 	}
 
 	stop(): void {

@@ -70,7 +70,7 @@ export const UNAPPLIED = 'unapplied';
 /** A project's slug: the URL and what a deployment names (4.3). */
 export const PROJECT_SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
-/** A project as an app sees it: no members, no one who wrote it (5), and nothing of its customer or purpose (#5769). */
+/** A project as an app sees it: no members, no one who wrote it (5), and nothing of its customer, purpose or parts (#5769). */
 export function forApp(project: ProjectV1) {
 	const {
 		access: _a,
@@ -79,6 +79,7 @@ export function forApp(project: ProjectV1) {
 		updatedBy: _u,
 		customer: _for,
 		purpose: _why,
+		parts: _of,
 		...shown
 	} = project;
 	return shown;
@@ -111,15 +112,21 @@ export const slugOf = (name: string): string =>
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-+|-+$/g, '');
 
+/** A mutation with an undo. */
+const UNDOABLE = { mutation: true, undoable: true } as const;
+/** A closed object's JSON Schema, as Zod Mini's `strictObject` writes it. */
+const object = (properties: Record<string, JsonSchema>, required?: string[]): JsonSchema =>
+	({
+		type: 'object',
+		properties,
+		...(required ? { required } : {}),
+		additionalProperties: false,
+	}) as JsonSchema;
+
 const ref = z.string().check(z.minLength(1), z.maxLength(128));
 const REF_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 128 };
 const projectInput = z.strictObject({ project: ref });
-const PROJECT_INPUT_JSON: JsonSchema = {
-	type: 'object',
-	properties: { project: REF_JSON },
-	required: ['project'],
-	additionalProperties: false,
-};
+const PROJECT_INPUT_JSON: JsonSchema = object({ project: REF_JSON }, ['project']);
 const OR_NULL = (type: string): JsonSchema => ({ type: [type, 'null'] }) as unknown as JsonSchema;
 const CUSTOMER = "Who it is for, 1 to 80 characters; null for the team's own";
 const PURPOSE = 'What it is for, in a sentence of 1 to 280 characters; null for none';
@@ -135,21 +142,14 @@ const access = z.union([
 ]);
 const ACCESS_JSON = {
 	anyOf: [
-		{
-			type: 'object',
-			properties: { mode: { type: 'string', const: 'workspace' } },
-			required: ['mode'],
-			additionalProperties: false,
-		},
-		{
-			type: 'object',
-			properties: {
+		object({ mode: { type: 'string', const: 'workspace' } }, ['mode']),
+		object(
+			{
 				mode: { type: 'string', const: 'restricted' },
 				members: { type: 'array', items: { type: 'string' } },
 			},
-			required: ['mode', 'members'],
-			additionalProperties: false,
-		},
+			['mode', 'members']
+		),
 	],
 } as unknown as JsonSchema;
 const createInput = z.strictObject({
@@ -160,6 +160,42 @@ const createInput = z.strictObject({
 	customer: orNull(CUSTOMER),
 	purpose: orNull(PURPOSE),
 });
+/** `scope/project-parts.ts`'s limits, written out: this chunk does not hold it. */
+const PART_CHANGES_MOST = 48;
+const PARTS =
+	'What to change of its parts. An entry with an id changes that part, or takes it out with remove: true; ' +
+	'one with only a title adds a part. after, the id of another part or null for first, puts it there';
+const PART_ID = '^prt_[a-z0-9]{10}$';
+const partId = z.string().check(z.regex(new RegExp(PART_ID)));
+const partsInput = z
+	.optional(
+		z
+			.array(
+				z.strictObject({
+					id: z.optional(partId),
+					title: z.optional(z.string()),
+					ready: z.optional(z.boolean()),
+					after: z.optional(z.nullable(partId)),
+					remove: z.optional(z.boolean()),
+				})
+			)
+			.check(z.maxLength(PART_CHANGES_MOST))
+	)
+	.check(z.describe(PARTS));
+const PARTS_JSON = {
+	type: 'array',
+	maxItems: PART_CHANGES_MOST,
+	description: PARTS,
+	items: object({
+		id: { type: 'string', pattern: PART_ID },
+		title: { type: 'string' },
+		ready: { type: 'boolean' },
+		after: {
+			anyOf: [{ type: 'string', pattern: PART_ID }, { type: 'null' }],
+		} as unknown as JsonSchema,
+		remove: { type: 'boolean' },
+	}),
+} as unknown as JsonSchema;
 const updateInput = z.strictObject({
 	project: ref,
 	name: z.optional(z.string()),
@@ -167,6 +203,7 @@ const updateInput = z.strictObject({
 	access: z.optional(access),
 	customer: orNull(CUSTOMER),
 	purpose: orNull(PURPOSE),
+	parts: partsInput,
 });
 const PROJECT_SORTS = ['created', 'updated', 'name', 'customer'] as const;
 /** What `project-list` and `project-work-list` are both asked. */
@@ -276,9 +313,8 @@ const RECORD_JSON = (values: object): JsonSchema =>
 		additionalProperties: values,
 	}) as unknown as JsonSchema;
 const ONE_OF = (values: string[]): JsonSchema => ({ type: 'string', enum: values });
-const ENTRY_JSON: JsonSchema = {
-	type: 'object',
-	properties: {
+const ENTRY_JSON: JsonSchema = object(
+	{
 		instance: STRING,
 		app: STRING,
 		package: STRING,
@@ -301,13 +337,20 @@ const ENTRY_JSON: JsonSchema = {
 		expose: RECORD_JSON(BOOLEAN),
 		commands: RECORD_JSON({}),
 	},
-	required: ['instance', 'app', 'package'],
-	additionalProperties: false,
-};
+	['instance', 'app', 'package']
+);
 
 export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinition[] {
 	const { scope, state, stores, lateScope } = deps;
 	const workspaceId = scope.workspace.id;
+	/** Every definition here is the `project` category's, a query and instant unless it says otherwise. */
+	const define: typeof defineCommandWithSchema = (definition) =>
+		defineCommandWithSchema({
+			category: 'project',
+			mutation: false,
+			executionTime: 'instant',
+			...definition,
+		});
 
 	/** The project `ref` names, if the call's actor may enter it; else undefined, missing or refused alike. */
 	const named = (ref: string, context: CommandContext): ProjectV1 | undefined => {
@@ -381,18 +424,14 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		return next;
 	};
 
-	const projectCreate = defineCommandWithSchema<typeof createInput, ProjectV1>({
+	const projectCreate = define<typeof createInput, ProjectV1>({
 		name: 'project-create',
 		title: 'Create a project',
 		description: 'Create a project in the workspace: its name, who it is for and what it is for',
-		category: 'project',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...UNDOABLE,
 		input: createInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: object(
+			{
 				name: STRING,
 				slug: STRING,
 				icon: STRING,
@@ -400,30 +439,22 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				customer: CUSTOMER_JSON,
 				purpose: PURPOSE_JSON,
 			},
-			required: ['name'],
-			additionalProperties: false,
-		},
+			['name']
+		),
 		async handler(input, context) {
 			return written(context, (writes) => writes.create(input, context));
 		},
 	});
 
-	const projectList = defineCommandWithSchema<
+	const projectList = define<
 		typeof listInput,
 		{ projects: unknown[]; total: number; customers?: ProjectCustomerV1[] }
 	>({
 		name: 'project-list',
 		description:
 			'List or search the projects you can open, active by default, with how many each customer has',
-		category: 'project',
-		mutation: false,
-		executionTime: 'instant',
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { ...LIST_JSON, sort: { type: 'string', enum: [...PROJECT_SORTS] } },
-			additionalProperties: false,
-		},
+		jsonSchema: object({ ...LIST_JSON, sort: { type: 'string', enum: [...PROJECT_SORTS] } }),
 		async handler(input, context) {
 			deps.recordOrder?.(context.traceId, 'record:project')?.read();
 			const status = input.status ?? 'active';
@@ -456,12 +487,9 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const projectGet = defineCommandWithSchema<typeof projectInput, unknown>({
+	const projectGet = define<typeof projectInput, unknown>({
 		name: 'project-get',
 		description: 'Get one project by its id or slug',
-		category: 'project',
-		mutation: false,
-		executionTime: 'instant',
 		input: projectInput,
 		jsonSchema: PROJECT_INPUT_JSON,
 		async handler(input, context) {
@@ -471,45 +499,35 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const projectUpdate = defineCommandWithSchema<typeof updateInput, ProjectV1>({
+	const projectUpdate = define<typeof updateInput, ProjectV1>({
 		name: 'project-update',
 		title: 'Change a project',
 		description:
-			"Change a project's name, customer, purpose, icon or access; its slug, and so its URL, stay",
-		category: 'project',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+			"Change a project's name, customer, purpose, parts, icon or access; its slug, and so its URL, stay",
+		...UNDOABLE,
 		input: updateInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: object(
+			{
 				project: REF_JSON,
 				name: STRING,
 				icon: STRING,
 				access: ACCESS_JSON,
 				customer: CUSTOMER_JSON,
 				purpose: PURPOSE_JSON,
+				parts: PARTS_JSON,
 			},
-			required: ['project'],
-			additionalProperties: false,
-		},
+			['project']
+		),
 		async handler(input, context) {
 			return written(context, (writes) => writes.update(input, context));
 		},
 	});
 
-	const projectArchive = defineCommandWithSchema<
-		typeof projectInput,
-		{ project: ProjectV1; scope: ScopeV1 }
-	>({
+	const projectArchive = define<typeof projectInput, { project: ProjectV1; scope: ScopeV1 }>({
 		name: 'project-archive',
 		title: 'Archive a project',
 		description: 'Archive a project: it leaves the switcher and refuses changes; reads stay',
-		category: 'project',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...UNDOABLE,
 		input: projectInput,
 		jsonSchema: PROJECT_INPUT_JSON,
 		handler: (input, context) =>
@@ -532,14 +550,11 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			}),
 	});
 
-	const projectRestore = defineCommandWithSchema<typeof projectInput, { project: ProjectV1 }>({
+	const projectRestore = define<typeof projectInput, { project: ProjectV1 }>({
 		name: 'project-restore',
 		title: 'Restore a project',
 		description: 'Restore an archived project, so it can change again',
-		category: 'project',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...UNDOABLE,
 		input: projectInput,
 		jsonSchema: PROJECT_INPUT_JSON,
 		handler: (input, context) =>
@@ -553,7 +568,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			}),
 	});
 
-	const scopeSet = defineCommandWithSchema<
+	const scopeSet = define<
 		typeof scopeSetInput,
 		{ scope: ScopeV1; previous: string | null; active: string | null; app: 'kept' | 'left' }
 	>({
@@ -561,19 +576,15 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		title: 'Switch project',
 		description: 'Change the active project, or leave projects with null',
 		category: 'scope',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...UNDOABLE,
 		input: scopeSetInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: object(
+			{
 				project: { anyOf: [REF_JSON, { type: 'null' }] } as JsonSchema,
 				app: { anyOf: [REF_JSON, { type: 'null' }] } as JsonSchema,
 			},
-			required: ['project'],
-			additionalProperties: false,
-		},
+			['project']
+		),
 		async handler(input, context) {
 			let to: ScopeV1 = { workspace: workspaceId };
 			if (input.project !== null) {
@@ -626,21 +637,16 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const sectionOpen = defineCommandWithSchema<
-		typeof sectionInput,
-		{ section: string; previous: string | null }
-	>({
+	const sectionOpen = define<typeof sectionInput, { section: string; previous: string | null }>({
 		name: 'section-open',
 		title: 'Open a section',
 		description:
 			'Show the projects, documents, account, settings, inbox or builder section in main; the active app closes. For settings, target names a section or a key: loam.appearance.theme; for the inbox, path names a notice; for the builder, an artifact',
 		category: 'section',
 		mutation: true,
-		executionTime: 'instant',
 		input: sectionInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: object(
+			{
 				section: {
 					type: 'string',
 					enum: ['projects', 'documents', 'account', 'settings', 'inbox', 'builder'],
@@ -648,9 +654,8 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				path: STRING,
 				target: { type: 'string', minLength: 1, maxLength: 256 },
 			},
-			required: ['section'],
-			additionalProperties: false,
-		},
+			['section']
+		),
 		async handler(input, context) {
 			let path = input.path ?? '';
 			if (input.target !== undefined) {
@@ -699,21 +704,14 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const appRouteSet = defineCommandWithSchema<typeof routeInput, { path: string }>({
+	const appRouteSet = define<typeof routeInput, { path: string }>({
 		name: 'app-route-set',
 		title: "Set an app's route",
 		description: "Set the active app's route, the rest of its URL",
 		category: 'app',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...UNDOABLE,
 		input: routeInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { instance: REF_JSON, path: STRING },
-			required: ['instance', 'path'],
-			additionalProperties: false,
-		},
+		jsonSchema: object({ instance: REF_JSON, path: STRING }, ['instance', 'path']),
 		async handler(input, context) {
 			const { path } = input;
 			const refused = routeRefusal(path);
@@ -738,15 +736,10 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const workspaceGet = defineCommandWithSchema<
-		typeof emptyInput,
-		WorkspaceV1 | Pick<WorkspaceV1, 'id' | 'name'>
-	>({
+	const workspaceGet = define<typeof emptyInput, WorkspaceV1 | Pick<WorkspaceV1, 'id' | 'name'>>({
 		name: 'workspace-get',
 		description: "Get the workspace: its id, its name and the deployment's generation",
 		category: 'workspace',
-		mutation: false,
-		executionTime: 'instant',
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler(_input, context) {
@@ -771,12 +764,10 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const workspaceAppList = defineCommandWithSchema<typeof emptyInput, { apps: WorkspaceAppV1[] }>({
+	const workspaceAppList = define<typeof emptyInput, { apps: WorkspaceAppV1[] }>({
 		name: 'workspace-app-list',
 		description: "List the workspace's app records: the deployer's keys, and what a person changed",
 		category: 'workspace',
-		mutation: false,
-		executionTime: 'instant',
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler() {
@@ -787,29 +778,26 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const workspaceAppSet = defineCommandWithSchema<typeof appSetInput, WorkspaceAppV1>({
+	const workspaceAppSet = define<typeof appSetInput, WorkspaceAppV1>({
 		name: 'workspace-app-set',
 		title: 'Change an app in the workspace',
 		description:
 			'Enable or disable an app, trust it with agents, or change its order or title; it takes effect at once',
 		category: 'workspace',
-		mutation: true,
-		undoable: true,
+		...UNDOABLE,
 		// Enabling a mounted instance waits for its discovery (4.1).
 		executionTime: 'slow',
 		input: appSetInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: object(
+			{
 				instance: REF_JSON,
 				enabled: OR_NULL('boolean'),
 				trusted: OR_NULL('boolean'),
 				order: OR_NULL('number'),
 				title: OR_NULL('string'),
 			},
-			required: ['instance'],
-			additionalProperties: false,
-		},
+			['instance']
+		),
 		async handler(input, context) {
 			// An owner command (7.4, D73's consequence), on the membership read again before it (7.6).
 			if (!ownerOf(context)) {
@@ -877,7 +865,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		},
 	});
 
-	const deploymentApply = defineCommandWithSchema<
+	const deploymentApply = define<
 		typeof applyInput,
 		{ added: number; changed: number; unlisted: number }
 	>({
@@ -885,30 +873,17 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		description: "Boot's own: keep a new deployment's entries in the workspace store",
 		category: 'workspace',
 		mutation: true,
-		executionTime: 'instant',
 		input: applyInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: object(
+			{
 				generation: STRING,
-				workspace: {
-					type: 'object',
-					properties: { id: STRING, name: STRING },
-					required: ['id', 'name'],
-					additionalProperties: false,
-				},
+				workspace: object({ id: STRING, name: STRING }, ['id', 'name']),
 				entries: { type: 'array', items: ENTRY_JSON },
-				host: {
-					type: 'object',
-					properties: { kind: { type: 'string', enum: [...HOST_KINDS] } },
-					required: ['kind'],
-					additionalProperties: false,
-				},
+				host: object({ kind: { type: 'string', enum: [...HOST_KINDS] } }, ['kind']),
 				hostedRoutingVersion: { type: 'integer', minimum: 1 },
 			},
-			required: ['generation', 'workspace', 'entries'],
-			additionalProperties: false,
-		},
+			['generation', 'workspace', 'entries']
+		),
 		async handler(input, context) {
 			if (input.workspace.id !== workspaceId) {
 				return failure({
@@ -929,15 +904,11 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	 * disabled one or an instance that no longer lists the project, is no app. Journaled, so a replay
 	 * reproduces it; run only when there is one, so most boots journal nothing.
 	 */
-	const appSettle = defineCommandWithSchema<
-		typeof emptyInput,
-		{ left: string | null; code: string | null }
-	>({
+	const appSettle = define<typeof emptyInput, { left: string | null; code: string | null }>({
 		name: 'app-settle',
 		description: "Boot's own: an active app that cannot open in the recorded scope is none",
 		category: 'app',
 		mutation: true,
-		executionTime: 'instant',
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler() {

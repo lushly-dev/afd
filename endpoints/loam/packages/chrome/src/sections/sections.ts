@@ -162,6 +162,7 @@ async function sync(shell: LoamShell): Promise<void> {
 	if (!section) {
 		section = shell.ownerDocument.createElement(NAME) as LoamProjectsSection;
 		section.kernel = kernel;
+		section.shell = shell;
 		section.base = shell.base;
 		if (!main.dataset.sectionReady) {
 			main.dataset.sectionReady = '';

@@ -120,6 +120,7 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	'new-list',
 	'project-summary-get',
 	'project-work-list',
+	'project-review-get',
 	// Phase 5's step 10 (D170): what changed since a cursor, as `loam-inbound` may read it.
 	'event-list',
 	// And `shell-open`, governed by the agent's autonomy, default `act` (D170).
@@ -217,7 +218,7 @@ const shellServed: ReadonlySet<string> = new Set(DESKTOP_MCP_COMMANDS);
 export function servedCommands(commands: InboundCommandsV1): AnyZodCommandDefinition[] {
 	return [
 		...commands.shell.filter((command) => shellServed.has(command.name)),
-		...commands.apps.filter((command) => command.expose?.mcp === true),
+		...commands.apps.filter((command) => command.expose?.mcp),
 		...(rulesOf(commands)?.shown(commands.mounted) ?? []),
 	];
 }

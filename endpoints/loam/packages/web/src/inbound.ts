@@ -57,13 +57,10 @@ export async function startInbound(
 			commands: () => parts.inboundCommands(),
 		},
 		{
-			skills: loaded
-				? {
-						enabled: hostSkills !== false,
-						...loaded,
-						appPort: (i) => parts.kernel.appPort(i),
-					}
-				: { enabled: hostSkills !== false },
+			skills: {
+				enabled: hostSkills !== false,
+				...(loaded && { ...loaded, appPort: (i) => parts.kernel.appPort(i) }),
+			},
 		}
 	);
 	const reply = (id: number, message: InboundResponseV1) =>

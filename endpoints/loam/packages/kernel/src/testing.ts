@@ -1,3 +1,5 @@
+export { changedParts } from './scope/project-parts.js';
+
 /**
  * @fileoverview The kernel's test kit, `@lushly-dev/loam-kernel/testing` (phase 0 specification,
  * 6.4, 6.7 and 8.2; phase 1 specification, 7.6): `replayKernel`, `diffJournals`, the sessions, the

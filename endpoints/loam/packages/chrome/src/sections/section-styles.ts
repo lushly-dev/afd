@@ -9,9 +9,14 @@ export const styles = css`
 		font-size: var(--violet-type-body-size);
 		line-height: var(--violet-type-body-line);
 	}
-	/* The form in it shows before the hub's chunk is here. */
-	loam-project-hub:not(:defined) {
+	/* What they hold shows before their chunks are here. */
+	:is(loam-project-hub, loam-project-review):not(:defined) {
 		display: block;
+	}
+	.purpose {
+		font-size: var(--violet-type-heading-section-size);
+		line-height: var(--violet-type-heading-section-line);
+		font-weight: var(--violet-type-heading-section-weight);
 	}
 	.section {
 		display: grid;

@@ -52,6 +52,7 @@ export const SHELL_COMMAND_NAMES = [
 	'project-restore',
 	'project-summary-get',
 	'project-work-list',
+	'project-review-get',
 	'workspace-get',
 	'workspace-app-list',
 	'workspace-app-set',

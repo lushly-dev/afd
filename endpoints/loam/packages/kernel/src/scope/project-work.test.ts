@@ -166,6 +166,21 @@ describe('the work in each project', () => {
 		expect(report.diverged).toBe(false);
 	});
 
+	it('counts the parts of a project that has some, and says nothing of them for one that has none', async () => {
+		const made = await team();
+		const shop = await project(made, { name: 'Shop' });
+		await project(made, { name: 'Vault' });
+		await made.kernel.call('project-update', {
+			project: shop.project,
+			parts: [{ title: 'Logo', ready: true }, { title: 'Film' }],
+		});
+		const { projects } = await work(made);
+		const parts = Object.fromEntries(projects.map((each) => [each.name, each.parts]));
+		expect(parts).toEqual({ Shop: { ready: 1, total: 2 }, Vault: undefined });
+		// As a journal written before a project had parts has it, which a replay of it answers alike.
+		expect(projects.find(({ name }) => name === 'Vault')).not.toHaveProperty('parts');
+	});
+
 	it('leaves out what is archived or in the trash', async () => {
 		const made = await team();
 		const shop = await project(made, { name: 'Shop' });

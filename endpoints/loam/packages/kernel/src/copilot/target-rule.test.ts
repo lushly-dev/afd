@@ -136,6 +136,7 @@ const ACTS_ON_ATLAS: Record<string, (w: Workspace) => Promise<Record<string, unk
 	'project-get': async () => ({ project: 'atlas' }),
 	'project-get, by id': async (w) => ({ project: w.projects.atlas.id }),
 	'project-summary-get': async () => ({ project: 'atlas' }),
+	'project-review-get': async () => ({ project: 'atlas' }),
 	'project-work-list': async () => ({}),
 	'project-update': async () => ({ project: 'atlas', name: 'Renamed' }),
 	'project-archive': async () => ({ project: 'atlas' }),

@@ -33,12 +33,15 @@ import type { personOf } from './access.js';
 import type { archivedRefusal, setMain } from './main-state.js';
 import type { projectNotFound } from './middleware.js';
 import type { ScopeRuntime } from './runtime.js';
+import type { notLoaded } from './scope-commands.js';
 import type { scopeKeyOf, storeRecordId } from './store-id.js';
 
 export interface DocumentKit {
 	readonly define: typeof defineCommandWithSchema;
 	readonly success: typeof success;
 	readonly kernelFailure: typeof kernelFailure;
+	/** A command whose own chunk did not load. */
+	readonly notLoaded: typeof notLoaded;
 	readonly personOf: typeof personOf;
 	readonly projectNotFound: typeof projectNotFound;
 	readonly archivedRefusal: typeof archivedRefusal;

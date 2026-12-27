@@ -41,12 +41,14 @@ import type { DocumentKit } from '../scope/command-kit.js';
 import { archivedRefusal, setMain } from '../scope/main-state.js';
 import { projectNotFound } from '../scope/middleware.js';
 import { CALL_MARK } from '../scope/runtime.js';
+import { notLoaded } from '../scope/scope-commands.js';
 import { scopeKeyOf, storeRecordId } from '../scope/store-id.js';
 
 export const DOCUMENT_KIT: DocumentKit = Object.freeze({
 	define: defineCommandWithSchema,
 	success,
 	kernelFailure,
+	notLoaded,
 	personOf,
 	projectNotFound,
 	archivedRefusal,

@@ -278,6 +278,35 @@ export class LoamCopilotPanel extends FASTElement {
 		return this.status === 'streaming' || this.working || (composer?.value ?? '').trim() !== '';
 	}
 
+	/**
+	 * Put `text` in the message box, for the person to change and send (#5769), and say whether it is there: a message half
+	 * written stays as it is. Undefined until the composer's own field has rendered.
+	 */
+	draft(text: string): boolean | undefined {
+		const composer = this.#composer;
+		if (!composer?.textareaEl) return undefined;
+		if ((composer.value ?? '').trim() !== '') return composer.value === text;
+		composer.value = text;
+		return true;
+	}
+
+	/**
+	 * Have the next message be one of `project` (#5769), while `wanted` says so. A conversation stays in the project it began
+	 * in, so one begun elsewhere is put away for a new one, as for another of the builder's artifacts. Answers what keeps it:
+	 * the copilot works in it or waits there for the person's answer, or a message for it is half written.
+	 */
+	async at(
+		project: string | undefined,
+		wanted: () => boolean
+	): Promise<'working' | 'writing' | ''> {
+		const begun = await this.#conversation?.begun();
+		if (!begun || begun.project === project || !wanted()) return '';
+		if (begun.sending || this.status === 'streaming' || this.#live) return 'working';
+		if (this.busy) return 'writing';
+		this.#forget();
+		return '';
+	}
+
 	/** Show this panel, not the log of an agent outside Loam. */
 	front(): void {
 		if (this.tabs) this.tabs.front();
@@ -356,7 +385,7 @@ export class LoamCopilotPanel extends FASTElement {
 				// A later rebinding, a change of person or of the builder's artifact while the turn stopped: this message is
 				// no one's now.
 				if (mine !== this.#binding || this.#shown() !== bound) return;
-				this.reset();
+				this.#forget();
 				this.#binding = mine;
 			}
 		} else {
@@ -392,6 +421,8 @@ export class LoamCopilotPanel extends FASTElement {
 
 	#reads = 0;
 	#polls = 0;
+	/** Whether the latest turn runs or waits for the person's answer, while it is still read. */
+	#live = false;
 	/** The turn the allowance is for. */
 	#polled = 0;
 	/** The one pending read: a new one replaces it, so reads never pile up. */
@@ -478,19 +509,28 @@ export class LoamCopilotPanel extends FASTElement {
 		const waiting = records?.confirmations.some((card) => card.state === 'pending') === true;
 		const live = last?.state === 'waiting' || last?.state === 'running' || waiting;
 		// For as long as a confirmation may wait, 10 minutes, and a little past (N3): an answer in the inbox shows here.
-		if (live && this.#polls < 330) {
+		this.#live = live && this.#polls < 330;
+		if (this.#live) {
 			this.#polls += 1;
 			clearTimeout(this.#timer);
 			this.#timer = setTimeout(() => void this.refresh(), 2_000);
 		} else this.working = false;
 	}
 
-	/** Forget the session and its thread, as a change of person does: the next person never sees it (3.2). */
+	/** Forget the session, its thread and a message half written, as a change of person does: the next never sees them (3.2). */
 	reset(): void {
+		const composer = this.#composer;
+		if (composer) composer.value = '';
+		this.#forget();
+	}
+
+	/** Forget the session and its thread, and keep what the person is writing. */
+	#forget(): void {
 		this.#binding += 1;
 		this.#conversation?.reset();
 		this.#reads += 1;
 		this.#polls = 0;
+		this.#live = false;
 		this.#polled = 0;
 		this.#apps = undefined;
 		this.#triedApps = false;

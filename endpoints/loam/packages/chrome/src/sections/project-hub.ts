@@ -240,7 +240,13 @@ export class LoamProjectHub extends FASTElement {
 		// A search's count, still to be said, would replace that the project was made; one asked for since is said.
 		if (host.choices === choices) clearTimeout(this.#saying);
 		if (!this.#work.some(({ id }) => id === made.id))
-			this.#work.push({ ...made, latest: null, people: [], documents: 0 });
+			this.#work.push({
+				// One just made has no parts.
+				...(made as Omit<ProjectV1, 'parts'>),
+				latest: null,
+				people: [],
+				documents: 0,
+			});
 		this.held = this.#work.length + this.#closed.total;
 		const row = () =>
 			this.shadowRoot?.querySelector<HTMLElement>(`a[data-project="${CSS.escape(made.id)}"]`);
@@ -293,6 +299,11 @@ export class LoamProjectHub extends FASTElement {
 		const people = project.people.map((id) => this.#nameOf(id) ?? this.#nameless());
 		const shown = people.slice(0, 3);
 		const more = people.length - shown.length;
+		const { parts } = project;
+		const state =
+			project.status === 'archived'
+				? 'Archived'
+				: parts && `${numberOf(parts.ready)} of ${numberOf(parts.total)} ready`;
 		return el(
 			'li',
 			{},
@@ -311,7 +322,7 @@ export class LoamProjectHub extends FASTElement {
 				),
 				el('p', { dir: 'auto' }, this.#lineOf(project, words))
 			),
-			project.status === 'archived' ? el('span', { class: 'state' }, 'Archived') : '',
+			state ? el('span', { class: 'state' }, state) : '',
 			people.length > 0
 				? el(
 						'span',

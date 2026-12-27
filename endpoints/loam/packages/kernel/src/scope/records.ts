@@ -82,6 +82,8 @@ export interface ProjectV1 {
 	customer?: string | null;
 	/** What it is for, in a sentence of 1 to 280 characters (#5769). */
 	purpose?: string | null;
+	/** What it is made of, in the order people work through it, 24 at most (#5769). */
+	parts?: ProjectPartV1[];
 	status: 'active' | 'archived';
 	access: ProjectAccessV1;
 	/** Raised when `access` changes. Unused until the collaboration service (D46). */
@@ -90,6 +92,16 @@ export interface ProjectV1 {
 	updatedAt: number;
 	createdBy: string;
 	updatedBy: string;
+}
+
+/** One part of a project, such as a logo or a home page (#5769). A document says which part it is in. */
+export interface ProjectPartV1 {
+	/** `prt_` and ten characters. */
+	id: string;
+	/** 1 to 80 characters. */
+	title: string;
+	/** Whether a person or an agent said it is done. */
+	ready: boolean;
 }
 
 /** What the active scope changed from and to, in one call (phase 2 specification, 11.1). */

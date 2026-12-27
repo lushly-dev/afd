@@ -328,8 +328,8 @@ export function createTaint(deps: TaintDeps): Taint {
 			...(deps.appWordsOf?.(name, input, data) ?? []),
 			...written.flatMap((row) => Object.values(row?.writers ?? {})),
 			...kit.filter((writer) => !writer.startsWith('artifact:')),
-			// `project-work-list` names the writer of each title it gave (`scope/project-work-rows.ts`; #5769).
-			...(name === 'project-work-list' && Array.isArray(given) ? given : []),
+			// What gives many titles, as `project-work-list`, names the writer of each (`scope/project-work-rows.ts`; #5769).
+			...(Array.isArray(given) ? given : []),
 		].filter((app): app is string => typeof app === 'string' && app !== '');
 		return [...own, ...(await Promise.all([...new Set(apps)].map(heldBy))).flat()];
 	}
