@@ -102,16 +102,18 @@ export async function readAttachment(
 			deps.recordOrder?.(context.traceId, `doc:${link.document}`)?.read();
 		const record = await deps.store.get<DocumentRecordV1>(DOCUMENT_TABLE, link.document);
 		if (
-			context.traceId !== undefined &&
-			(record?.scope.project !== undefined || link.scope.project !== undefined)
-		)
-			deps.recordOrder?.(context.traceId, 'record:project')?.read();
-		if (
 			!record ||
 			record.workspace !== deps.scope.workspace.id ||
-			!sameScope(record.scope, link.scope) ||
-			!deps.scope.allows(actor, record.scope)
+			!sameScope(record.scope, link.scope)
 		) {
+			if (
+				context.traceId !== undefined &&
+				(record?.scope.project !== undefined || link.scope.project !== undefined)
+			)
+				deps.recordOrder?.(context.traceId, 'record:project')?.read();
+			return documentNotFound();
+		}
+		if (!(await documents.allows(actor, record.scope, context))) {
 			return documentNotFound();
 		}
 		const content: Record<string, unknown> = {
@@ -142,13 +144,13 @@ export async function readAttachment(
 		}
 		return { source: record.instance, link, content, writers: Object.values(record.writers ?? {}) };
 	}
-	if (context.traceId !== undefined && link.scope.project !== undefined)
-		deps.recordOrder?.(context.traceId, 'record:project')?.read();
 	if (
 		(link.scope.project !== undefined &&
 			deps.scope.projects.get(link.scope.project) === undefined) ||
-		!deps.scope.allows(actor, link.scope)
+		!(await documents.allows(actor, link.scope, context))
 	) {
+		if (context.traceId !== undefined && link.scope.project !== undefined)
+			deps.recordOrder?.(context.traceId, 'record:project')?.read();
 		return DOCUMENT_KIT.projectNotFound();
 	}
 	const apps = deps.apps();

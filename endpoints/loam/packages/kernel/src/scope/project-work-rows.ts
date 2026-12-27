@@ -6,6 +6,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { success } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
+import type { KernelFieldContext } from '../context-fields.js';
 import { jsonBytes } from '../limits.js';
 import { type ClosedProjectsV1, closedTo } from './project-closed.js';
 import type { ProjectWorkDeps, ProjectWorkInput } from './project-work.js';
@@ -187,13 +188,14 @@ export function peopleOn(documents: readonly DocumentRecordV1[]): string[] {
 function closedFound(
 	{ scope }: ProjectWorkDeps,
 	{ query = '', customer, person, status, offset }: ProjectWorkInput,
-	{ actor }: CommandContext
+	{ actor }: CommandContext,
+	projects: readonly ProjectV1[]
 ): ClosedProjectsV1 {
 	// Whose one is, who is on it and that it was archived are its own people's to know.
 	if (customer !== undefined || person !== undefined || status === 'archived' || offset)
 		return { names: [], total: 0 };
 	const words = folded(query).split(' ');
-	const { names: all, total } = closedTo(scope, actor);
+	const { names: all, total } = closedTo(scope, actor, projects);
 	const names = all
 		.filter((name) => words.every((word) => folded(name).includes(word)))
 		.sort(byText);
@@ -211,15 +213,26 @@ export async function workList(
 	// First, since the team may take its time: each record is read, and holds its place in the journal, only after.
 	const { names, whole } = await namesOf(deps, context);
 	const held = byProject(await workIn(deps, context));
-	// After the last wait, so what the caller may open is decided on what is true as the rows are made.
-	deps.recordOrder?.(context.traceId, 'record:project')?.read();
-	const all = scope.projects
-		.all()
-		.filter(
-			(project) =>
-				(status === 'all' || project.status === status) &&
-				scope.allows(context.actor, { workspace, project: project.id })
-		)
+	// After the last wait, read projects from the shared store inside projectGate so access narrows against
+	// what is true now without widening past this window's cache or breaking journal order (#6170).
+	const beforeRead = () => deps.recordOrder?.(context.traceId, 'record:project')?.read();
+	let stored: Map<string, ProjectV1>;
+	if (scope.projectGate) {
+		stored = await scope.projectGate.list(deps.store, beforeRead);
+	} else {
+		beforeRead();
+		stored = new Map(scope.projects.all().map((p) => [p.id, p]));
+	}
+	const cached = scope.projects.all();
+	const all = cached
+		.filter((project) => {
+			if (status !== 'all' && project.status !== status) return false;
+			const at = { workspace, project: project.id };
+			if (!scope.allows(context.actor, at)) return false;
+			const ok = scope.allows(context.actor, at, stored.get(project.id) ?? null);
+			if (!ok) (context as CommandContext & KernelFieldContext).replay = 'recorded';
+			return ok;
+		})
 		.map((project): ProjectWorkV1 => {
 			const work = held.get(project.id) ?? [];
 			const { parts, ...said } = project;
@@ -234,7 +247,14 @@ export async function workList(
 				documents: work.length,
 			};
 		});
-	const { names: hidden, total: hiddenIn } = closedFound(deps, input, context);
+	const closedProjects = cached.map((project) => {
+		const fresh = stored.get(project.id);
+		const at = { workspace, project: project.id };
+		return fresh && scope.allows(context.actor, at) && !scope.allows(context.actor, at, fresh)
+			? { ...project, access: fresh.access }
+			: project;
+	});
+	const { names: hidden, total: hiddenIn } = closedFound(deps, input, context, closedProjects);
 	const found = searchWork(all, (id) => names.get(id) ?? null, input);
 	const offset = input.offset ?? 0;
 	const projects: ProjectWorkV1[] = [];

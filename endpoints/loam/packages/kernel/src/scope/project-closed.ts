@@ -34,21 +34,27 @@ function hears(scope: ClosedScope, actor: AccessActorV1): boolean {
 }
 
 /** The active projects that only their own people may open, `actor` not one of them. */
-export function closedTo(scope: ClosedScope, actor: AccessActorV1): ClosedProjectsV1 {
+export function closedTo(
+	scope: ClosedScope,
+	actor: AccessActorV1,
+	projects: readonly ProjectV1[] = scope.projects.all()
+): ClosedProjectsV1 {
 	if (!hears(scope, actor)) return { names: [], total: 0 };
-	const names = scope.projects
-		.all()
+	const names = projects
 		.filter(
 			(project) =>
 				project.status === 'active' &&
 				project.access.mode === 'restricted' &&
-				!scope.allows(actor, { workspace: scope.workspace.id, project: project.id })
+				!scope.allows(actor, { workspace: scope.workspace.id, project: project.id }, project)
 		)
 		.map(({ name }) => name);
 	const { closed } = scope;
 	const told = closed?.person === personKey(actor) ? closed : undefined;
+	const seen = new Set(names);
+	const extra = (told?.names ?? []).filter((name) => !seen.has(name));
+	const dupes = (told?.names.length ?? 0) - extra.length;
 	return {
-		names: [...names, ...(told?.names ?? [])],
-		total: names.length + (told?.total ?? 0),
+		names: [...names, ...extra],
+		total: names.length + Math.max(0, (told?.total ?? 0) - dupes),
 	};
 }

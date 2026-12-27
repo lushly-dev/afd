@@ -7,6 +7,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { success } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
+import type { KernelFieldContext } from '../context-fields.js';
 import { jsonBytes } from '../limits.js';
 import { projectNotFound } from './middleware.js';
 import type { ProjectWorkDeps } from './project-work.js';
@@ -61,13 +62,24 @@ export async function projectReview(
 	// First, since the team may take its time: each record is read, and holds its place in the journal, only after.
 	const { names, whole } = await namesOf(deps, context);
 	// Its id never changes, so its documents are those of this project whatever is decided of it below; one made since
-	// this looked had none.
+	// this looked had none. Narrow against the shared store's project record inside projectGate (#6170).
 	const id = scope.project(input.project)?.id;
 	const documents = id === undefined ? [] : await workIn(deps, context, id);
-	deps.recordOrder?.(context.traceId, 'record:project')?.read();
+	const beforeRead = () => deps.recordOrder?.(context.traceId, 'record:project')?.read();
+	let stored: ProjectV1 | undefined;
+	if (id !== undefined && scope.projectGate) {
+		stored = await scope.projectGate.get(deps.store, id, beforeRead);
+	} else {
+		beforeRead();
+		stored = id === undefined ? undefined : scope.project(input.project);
+	}
 	const found = scope.project(input.project);
-	if (!found || !scope.allows(context.actor, { workspace: scope.workspace.id, project: found.id }))
+	const at = found ? { workspace: scope.workspace.id, project: found.id } : undefined;
+	if (!found || !at || !scope.allows(context.actor, at)) return projectNotFound();
+	if (!scope.allows(context.actor, at, stored ?? null)) {
+		(context as CommandContext & KernelFieldContext).replay = 'recorded';
 		return projectNotFound();
+	}
 
 	const { access, parts: held = [], ...project } = found;
 	/** The documents of each part, and under `null` those in none. */

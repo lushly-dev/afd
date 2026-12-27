@@ -14,6 +14,7 @@ import type { PaletteItem } from '../palette-index.js';
 import { scopedPackages, TASKS_DEFINITION, TASKS_MANIFEST } from '../scope/fixtures.js';
 import {
 	createScopedWorkspace,
+	createTestKernel,
 	documentsDeployment,
 	type ScopedWorkspace,
 	type ScopedWorkspaceOptions,
@@ -217,8 +218,14 @@ describe('P2-D8: (kernel unit) new-list by scope, recents first', () => {
 	});
 });
 
-const search = async (held: ScopedWorkspace, query: string): Promise<PaletteItem[]> =>
-	(await held.kernel.call<{ items: PaletteItem[] }>('palette-search', { query })).data?.items ?? [];
+const search = async (
+	held: Pick<ScopedWorkspace, 'kernel'>,
+	query: string
+): Promise<PaletteItem[]> => {
+	const result = await held.kernel.call<{ items: PaletteItem[] }>('palette-search', { query });
+	expect(result.error).toBeFalsy();
+	return result.data?.items ?? [];
+};
 
 const documentRows = (rows: PaletteItem[]) =>
 	rows.filter((row) => row.kind === 'document').map((row) => `${row.title}: ${row.description}`);
@@ -303,6 +310,203 @@ describe("P2-D8: (kernel unit) the palette's document rows (8.2)", () => {
 		// Still listed, and after the active app's (A-P0-1).
 		expect(firstProbe).not.toBe(-1);
 		expect(firstProbe).toBeGreaterThan(lastDual);
+	});
+
+	it('leaves documents out of list, search and sibling store reads at once when another kernel restricts their project (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await workspace({ store });
+		const windowB = await createTestKernel({
+			store,
+			deployment: documentsDeployment(),
+			ports: ports(),
+		});
+		kernels.push(windowB.kernel);
+		const { scopes } = windowA;
+
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'x',
+		});
+		await windowB.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+
+		const oldAtlas = (
+			await windowA.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Old atlas brief' },
+				{ scope: scopes.atlas }
+			)
+		).data as DocumentRecordV1;
+		const beaconDoc = (
+			await windowA.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Open beacon note' },
+				{ scope: scopes.beacon }
+			)
+		).data as DocumentRecordV1;
+		const linked = await windowA.kernel.call('document-link-add', {
+			from: beaconDoc.id,
+			to: oldAtlas.id,
+		});
+		expect(linked.error).toBeFalsy();
+
+		// Warm window A's search index and confirm Alice sees Atlas's document before restriction.
+		expect(documentRows(await search(windowA, 'atlas'))).toEqual([
+			'Old atlas brief: Probe note in Atlas',
+		]);
+
+		// Window B restricts Atlas to Bob alone and adds a new document to Atlas.
+		const restricted = await windowB.kernel.call('project-update', {
+			project: 'atlas',
+			access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+		});
+		expect(restricted.error).toBeFalsy();
+		const secretAtlas = (
+			await windowB.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Secret atlas memo' },
+				{ scope: scopes.atlas }
+			)
+		).data as DocumentRecordV1;
+		expect(secretAtlas.id).not.toBe(oldAtlas.id);
+
+		// Without reloading projects in window A, list and search leave Atlas's documents out at once.
+		const allListed = await windowA.kernel.call<{ documents: DocumentRecordV1[] }>(
+			'document-list',
+			{ project: 'all' }
+		);
+		expect(allListed.error).toBeFalsy();
+		expect(allListed.data?.documents.map((doc) => doc.id)).toEqual([beaconDoc.id]);
+
+		const bySlug = await windowA.kernel.call('document-list', { project: 'atlas' });
+		expect(bySlug.error?.code).toBe('PROJECT_NOT_FOUND');
+
+		const byActiveScope = await windowA.kernel.call('document-list', {}, { scope: scopes.atlas });
+		expect(byActiveScope.error?.code).toBe('PROJECT_NOT_FOUND');
+
+		// Warm search index leaves the previously-indexed Atlas document out at once.
+		expect(documentRows(await search(windowA, 'Old atlas brief'))).toEqual([]);
+
+		// Trigger a document-index rebuild in window A (step 3 of #6170): neither old nor new Atlas title appears.
+		const freshBeacon = (
+			await windowA.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Beacon follow-up' },
+				{ scope: scopes.beacon }
+			)
+		).data as DocumentRecordV1;
+		expect(documentRows(await search(windowA, 'atlas'))).toEqual([]);
+		expect(documentRows(await search(windowA, 'Secret atlas memo'))).toEqual([]);
+		expect(documentRows(await search(windowA, 'beacon')).sort()).toEqual([
+			'Beacon follow-up: Probe note in Beacon',
+			'Open beacon note: Probe note in Beacon',
+		]);
+
+		// Sibling store-backed document reads also leave Atlas's documents out at once.
+		expect((await windowA.kernel.call('document-get', { document: oldAtlas.id })).error?.code).toBe(
+			'DOCUMENT_NOT_FOUND'
+		);
+		expect(
+			(await windowA.kernel.call('document-get', { document: secretAtlas.id })).error?.code
+		).toBe('DOCUMENT_NOT_FOUND');
+
+		const links = await windowA.kernel.call<{ out: unknown[]; in: unknown[] }>(
+			'document-link-list',
+			{ document: beaconDoc.id }
+		);
+		expect(links.error).toBeFalsy();
+		expect(links.data?.out).toEqual([]);
+		const work = await windowA.kernel.call<{
+			projects: Array<{ id: string }>;
+			closed: { names: string[] };
+		}>('project-work-list', {});
+		expect(work.error).toBeFalsy();
+		expect(work.data?.projects.map((project) => project.id)).not.toContain(scopes.atlas.project);
+		expect(work.data?.closed.names).toContain('Atlas');
+		expect(
+			(await windowA.kernel.call('project-review-get', { project: 'atlas' })).error?.code
+		).toBe('PROJECT_NOT_FOUND');
+
+		// Positive control: Bob in window B still sees both Atlas documents in list and search,
+		// and Alice still sees Beacon's documents.
+		const bobListed = await windowB.kernel.call<{ documents: DocumentRecordV1[] }>(
+			'document-list',
+			{ project: 'atlas' }
+		);
+		expect(bobListed.error).toBeFalsy();
+		expect(bobListed.data?.documents.map((doc) => doc.id).sort()).toEqual(
+			[oldAtlas.id, secretAtlas.id].sort()
+		);
+		expect(documentRows(await search(windowB, 'atlas')).sort()).toEqual([
+			'Old atlas brief: Probe note in Atlas',
+			'Secret atlas memo: Probe note in Atlas',
+		]);
+		const aliceBeacon = await windowA.kernel.call<{ documents: DocumentRecordV1[] }>(
+			'document-list',
+			{ project: 'beacon' }
+		);
+		expect(aliceBeacon.error).toBeFalsy();
+		expect(aliceBeacon.data?.documents.map((doc) => doc.id).sort()).toEqual(
+			[beaconDoc.id, freshBeacon.id].sort()
+		);
+	});
+
+	it('leaves a document out of a warm search index at once when another kernel moves it into a restricted project (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await workspace({ store });
+		const windowB = await createTestKernel({
+			store,
+			deployment: documentsDeployment(),
+			ports: ports(),
+		});
+		kernels.push(windowB.kernel);
+		const { scopes } = windowA;
+
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'x',
+		});
+		await windowB.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+
+		const movingDoc = (
+			await windowA.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Beacon relocation note' },
+				{ scope: scopes.beacon }
+			)
+		).data as DocumentRecordV1;
+		// Warm window A's search index while the document lives in open Beacon.
+		expect(documentRows(await search(windowA, 'Beacon relocation note'))).toEqual([
+			'Beacon relocation note: Probe note in Beacon',
+		]);
+
+		// Window B restricts Atlas to Bob and moves the already-indexed document into Atlas.
+		const restricted = await windowB.kernel.call('project-update', {
+			project: 'atlas',
+			access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+		});
+		expect(restricted.error).toBeFalsy();
+		const moved = await windowB.kernel.call('document-move', {
+			document: movingDoc.id,
+			project: 'atlas',
+		});
+		expect(moved.error).toBeFalsy();
+
+		// Without rebuilding A's search index, A must no longer return the moved document.
+		expect(documentRows(await search(windowA, 'Beacon relocation note'))).toEqual([]);
+		// Positive control: Bob in window B finds it in Atlas.
+		expect(documentRows(await search(windowB, 'Beacon relocation note'))).toEqual([
+			'Beacon relocation note: Probe note in Atlas',
+		]);
 	});
 });
 

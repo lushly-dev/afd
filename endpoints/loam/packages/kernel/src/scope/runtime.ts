@@ -4,6 +4,7 @@
  * learns of its scope.
  */
 
+import type { DataAdapter } from '@lushly-dev/local-db';
 import type { MountedUiSlotV1 } from '../types.js';
 import { type AccessActorV1, decideAccess, type MembershipV1 } from './access.js';
 import { createRecordCache, type RecordCache } from './cache.js';
@@ -79,10 +80,23 @@ export interface ScopeRuntime {
 	/** A project by `id` or slug. */
 	project(ref: string): ProjectV1 | undefined;
 	/**
-	 * `decideAccess` version 2 (phase 3 specification, 3.3), with the project read from the cache, the
-	 * kernel's {@link ScopeRuntime.membership} and an agent member's record from {@link ScopeRuntime.agents}.
+	 * `decideAccess` version 2 (phase 3 specification, 3.3), with the project read from the cache (or the
+	 * caller-supplied `project` read from the shared store; `null` means absent from the store, #6170),
+	 * the kernel's {@link ScopeRuntime.membership} and an agent member's record from {@link ScopeRuntime.agents}.
 	 */
-	allows(actor: AccessActorV1, scope: ScopeV1): boolean;
+	allows(actor: AccessActorV1, scope: ScopeV1, project?: ProjectV1 | null): boolean;
+	/**
+	 * Coordinates store-backed project reads with this kernel's own `putProject` writes so `record:project`
+	 * journal ordering stays exact across async store boundaries (#6170).
+	 */
+	readonly projectGate?: {
+		read<T>(beforeRead: () => void, run: () => Promise<T>): Promise<T>;
+		write<T>(run: () => Promise<T>): Promise<T>;
+		/** Read one project of this workspace from `store` inside the gate (#6170). */
+		get(store: DataAdapter, id: string, beforeRead?: () => void): Promise<ProjectV1 | undefined>;
+		/** Read all projects of this workspace from `store` inside the gate (#6170). */
+		list(store: DataAdapter, beforeRead?: () => void): Promise<Map<string, ProjectV1>>;
+	};
 	/**
 	 * The membership a decision for `call` reads (phase 3 specification, 9.5): on a principal-gated kernel, the call's
 	 * principal's, found by its actor, else none; in a browser, {@link ScopeRuntime.membership}.
@@ -153,11 +167,66 @@ export function createScopeRuntime(
 	const seen = new Map<string, ScopeSeen>();
 	const project = (ref: string) =>
 		projects.get(ref) ?? projects.all().find((candidate) => candidate.slug === ref);
+	let projectReads = 0;
+	let readsIdle: (() => void) | undefined;
+	let projectWrite: Promise<void> | undefined;
+	const projectGate = {
+		async read<T>(beforeRead: () => void, run: () => Promise<T>): Promise<T> {
+			while (projectWrite) await projectWrite;
+			projectReads++;
+			beforeRead();
+			try {
+				return await run();
+			} finally {
+				projectReads--;
+				if (projectReads === 0) {
+					const wake = readsIdle;
+					readsIdle = undefined;
+					wake?.();
+				}
+			}
+		},
+		async write<T>(run: () => Promise<T>): Promise<T> {
+			while (projectWrite) await projectWrite;
+			let finish!: () => void;
+			projectWrite = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			try {
+				while (projectReads > 0) {
+					await new Promise<void>((resolve) => {
+						const prev = readsIdle;
+						readsIdle = () => {
+							prev?.();
+							resolve();
+						};
+					});
+				}
+				return await run();
+			} finally {
+				projectWrite = undefined;
+				finish();
+			}
+		},
+		async get(store: DataAdapter, id: string, beforeRead: () => void = () => {}) {
+			const held = await projectGate.read(beforeRead, () =>
+				store.get<ProjectV1>(PROJECT_TABLE, id)
+			);
+			return held?.workspace === workspace.id ? held : undefined;
+		},
+		async list(store: DataAdapter, beforeRead: () => void = () => {}) {
+			const { data } = await projectGate.read(beforeRead, () =>
+				store.list<ProjectV1>(PROJECT_TABLE, { workspace: workspace.id })
+			);
+			return new Map(data.filter((p) => p.workspace === workspace.id).map((p) => [p.id, p]));
+		},
+	};
 	const runtime: ScopeRuntime = {
 		workspace,
 		projects,
 		workspaceApps,
 		membership,
+		projectGate,
 		active: () => active,
 		setActive(scope) {
 			active = scope;
@@ -170,11 +239,16 @@ export function createScopeRuntime(
 				? principalOf(call.actor)?.agent
 				: // The table holds only `agt_` ids, and `decideAccess` reads the record only for one.
 					runtime.agents?.get((call.actor as { id?: string } | undefined)?.id as string),
-		allows: (actor, scope) =>
+		allows: (actor, scope, project) =>
 			decideAccess({
 				actor,
 				scope,
-				project: scope.project === undefined ? undefined : projects.get(scope.project),
+				project:
+					scope.project === undefined
+						? undefined
+						: project === undefined
+							? projects.get(scope.project)
+							: (project ?? undefined),
 				membership: runtime.membershipOf({ actor }),
 				agent: runtime.agentOf({ actor }),
 			}).allowed,

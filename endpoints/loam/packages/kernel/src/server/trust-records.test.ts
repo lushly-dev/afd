@@ -223,6 +223,38 @@ describe('the server kernel serves the trust records (phase 6, 6.1)', () => {
 		expect(closedTo(scope, actor)).toEqual({ names: [atlas.name], total: 1 });
 	});
 
+	it('deduplicates a locally restricted project already named in scope.closed (#6170)', () => {
+		const scope = createScopeRuntime(
+			{ id: 'personal', name: 'Personal' },
+			{
+				mode: 'provider',
+				members: new Map([
+					[OWNER, 'owner'],
+					[MEMBER, 'member'],
+				]),
+				digest: 'm1',
+			}
+		);
+		const actor = { kind: 'human' as const, id: MEMBER };
+		const shut: ProjectV1 = {
+			id: 'prj_atlas',
+			workspace: 'personal',
+			slug: 'atlas',
+			name: 'Atlas',
+			icon: 'system/folder',
+			status: 'active',
+			access: { mode: 'restricted', members: [OWNER] },
+			memberEpoch: 1,
+			createdAt: 1,
+			updatedAt: 1,
+			createdBy: OWNER,
+			updatedBy: OWNER,
+		};
+		scope.projects.put(shut);
+		scope.closed = { person: MEMBER, names: [shut.name, 'Falcon'], total: 4 };
+		expect(closedTo(scope, actor)).toEqual({ names: [shut.name, 'Falcon'], total: 4 });
+	});
+
 	it('leaves the snapshot and its reads out of the journal', async () => {
 		const before = (await read()).length;
 		await call(OWNER, 'owner', 'trust-record-snapshot', {});

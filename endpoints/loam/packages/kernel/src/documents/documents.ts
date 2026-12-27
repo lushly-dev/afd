@@ -199,16 +199,16 @@ export function createDocumentCommands(
 	const workspace = scope.workspace.id;
 	const callOf = (context: CommandContext) => context as CommandContext & KernelFieldContext;
 
-	/** The scope a named `project` means: the call's when absent, the workspace for `null`, or a refusal. */
-	function target(
+	/** Synchronously resolve `named` against this window's cache; only an early refusal registers `record:project`. */
+	function resolveTarget(
 		named: string | null | undefined,
 		context: CommandContext
 	): ScopeV1 | CommandResult<never> {
 		const here = callOf(context).scope as ScopeV1;
-		// The call's own scope, which the middleware already decided; decided here too, as a named one is.
 		if (named === undefined) {
-			if (here.project !== undefined) check.order(context, 'record:project')?.read();
-			return scope.allows(context.actor, here) ? here : projectNotFound();
+			if (scope.allows(context.actor, here)) return here;
+			if (here.project !== undefined) check.order(context, 'record:project')?.read(true);
+			return projectNotFound();
 		}
 		// The workspace is a scope like any other: decided too, so an agent member with `workspace: false` reaches no
 		// workspace-level document by naming `null` (phase 3 specification, 3.3; step 6's final check, B1).
@@ -216,16 +216,38 @@ export function createDocumentCommands(
 			const at = { workspace };
 			return scope.allows(context.actor, at) ? at : projectNotFound();
 		}
-		check.order(context, 'record:project')?.read();
 		const found = scope.project(named);
 		const at = { workspace, project: found?.id as string };
-		return found && scope.allows(context.actor, at) ? at : projectNotFound();
+		if (found && scope.allows(context.actor, at)) return at;
+		check.order(context, 'record:project')?.read(true);
+		return projectNotFound();
 	}
 
-	/** An archived project's documents change no more (4.2); a refusal, or undefined. */
-	function archived(at: ScopeV1): CommandResult<never> | undefined {
-		const held = at.project === undefined ? undefined : scope.projects.get(at.project);
-		return held?.status === 'archived' ? archivedRefusal(held) : undefined;
+	/** The scope a named `project` means, narrowed by the shared store's project record (#6170). */
+	async function target(
+		named: string | null | undefined,
+		context: CommandContext
+	): Promise<ScopeV1 | CommandResult<never>> {
+		const at = resolveTarget(named, context);
+		if (isRefusal(at) || at.project === undefined) return at;
+		return (await check.allows(context.actor, at, context)) ? at : projectNotFound();
+	}
+
+	/** An archived project's documents change no more (4.2); checked against the shared store too (#6170). */
+	async function archived(
+		at: ScopeV1,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined> {
+		if (at.project === undefined) return undefined;
+		const cached = scope.projects.get(at.project);
+		if (cached?.status === 'archived') {
+			check.order(context, 'record:project')?.read();
+			return archivedRefusal(cached);
+		}
+		const stored = await check.project(at.project, context);
+		if (stored?.status !== 'archived') return undefined;
+		callOf(context).replay = 'recorded';
+		return archivedRefusal(stored);
 	}
 
 	/** Whether the project of `at` has the part (scope and projects specification, 4.3). */
@@ -404,11 +426,12 @@ export function createDocumentCommands(
 			['type']
 		),
 		async handler(input, context) {
-			const at = target(input.project, context);
+			const at = await target(input.project, context);
 			if (isRefusal(at)) return at;
 			const type = typeOf(input.type);
 			if (isRefusal(type)) return type;
-			const refused = archived(at) ?? levelRefusal(type, at) ?? check.opens(type, at);
+			const refused =
+				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at);
 			if (refused) return refused;
 			// A kit type's one template is the shell's, `blank` (phase 7 specification, 13.1).
 			const templates: Array<{ id: string; title: string; content?: unknown }> = type.kit
@@ -547,13 +570,12 @@ export function createDocumentCommands(
 					"Call document-list with no project: scope is the shell's"
 				);
 			}
-			const at = all ? here : target(named, context);
+			const at = all ? here : resolveTarget(named, context);
 			if (isRefusal(at)) return at;
 			const { actor } = context;
 			const status = input.status ?? 'active';
 			const query = input.query?.toLowerCase();
 			check.order(context)?.read();
-			if (all) check.order(context, 'record:project')?.read();
 			// The equality keys go to the store, so the desktop's file reads one scope in SQL (phase 6 specification,
 			// 10.5); the predicate below still decides, and applying it to rows already filtered changes nothing.
 			const keys = {
@@ -562,10 +584,18 @@ export function createDocumentCommands(
 				...(all ? {} : { scopeKey: scopeKeyOf(at) }),
 				...(input.type === undefined ? {} : { type: input.type }),
 			};
-			const rows = (await store.list<DocumentRecordV1>(DOCUMENT_TABLE, keys)).data.filter(
+			const raw = (await store.list<DocumentRecordV1>(DOCUMENT_TABLE, keys)).data;
+			let allows: ((at: ScopeV1) => boolean) | undefined;
+			if (all) {
+				if (raw.length > 0) allows = await check.access(actor, context);
+				else check.order(context, 'record:project')?.read();
+			} else if (at.project !== undefined && !(await check.allows(actor, at, context))) {
+				return projectNotFound();
+			}
+			const rows = raw.filter(
 				(record) =>
 					record.workspace === workspace &&
-					(all ? scope.allows(actor, record.scope) : sameScope(record.scope, at)) &&
+					(allows ? allows(record.scope) : sameScope(record.scope, at)) &&
 					record.status === status &&
 					(input.type === undefined || record.type === input.type) &&
 					(input.tag === undefined || record.tags.includes(input.tag)) &&
@@ -653,11 +683,12 @@ export function createDocumentCommands(
 			check.serial(input.document, async () => {
 				const record = await found(input.document, 'document-move', context);
 				if (isRefusal(record)) return record;
-				const to = target(input.project, context);
+				const to = await target(input.project, context);
 				if (isRefusal(to)) return to;
 				const type = typeOf(record.type);
 				if (isRefusal(type)) return type;
-				const refused = archived(to) ?? levelRefusal(type, to) ?? check.opens(type, to);
+				const refused =
+					(await archived(to, context)) ?? levelRefusal(type, to) ?? check.opens(type, to);
 				if (refused) return refused;
 				const from = record.scope;
 				const back = { document: record.id, project: from.project ?? null };

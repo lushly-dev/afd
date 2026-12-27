@@ -212,27 +212,27 @@ export function createLinkCommands(deps: LinkDeps): ZodCommandDefinition[] {
 		const call = callOf(context);
 		const here = call.scope as ScopeV1;
 		const { actor } = context;
-		const found: LinkRowV1[] = [];
+		const candidates: Array<{ link: DocumentLinkV1; record: DocumentRecordV1 }> = [];
 		for (const link of links) {
 			check.order(context, `doc:${link[other]}`)?.read();
 			check.order(context, `doc-stamp:${link[other]}`)?.read();
 			const record = await store.get<DocumentRecordV1>(DOCUMENT_TABLE, link[other]);
-			if (record?.scope.project !== undefined) check.order(context, 'record:project')?.read();
-			// Left out, and counted nowhere: missing, refused, or outside an app's scope (9.3).
 			if (
-				!record ||
-				record.workspace !== workspace ||
-				!scope.allows(actor, record.scope) ||
-				(call.caller !== undefined && !sameScope(record.scope, here))
+				record?.workspace === workspace &&
+				(call.caller === undefined || sameScope(record.scope, here))
 			)
-				continue;
-			const { title, type, status } = record;
-			found.push({
-				link,
-				document: { id: record.id, title, type, status, scope: record.scope },
-			});
+				candidates.push({ link, record });
 		}
-		return found;
+		if (candidates.length === 0) return [];
+		const allows = candidates.some(({ record }) => record.scope.project !== undefined)
+			? await check.access(actor, context)
+			: (at: ScopeV1) => scope.allows(actor, at);
+		return candidates
+			.filter(({ record }) => allows(record.scope))
+			.map(({ link, record: { id, title, type, status, scope: at } }) => ({
+				link,
+				document: { id, title, type, status, scope: at },
+			}));
 	}
 
 	const sameLink = (link: DocumentLinkV1, anchor: unknown, kind: string, to: string) =>

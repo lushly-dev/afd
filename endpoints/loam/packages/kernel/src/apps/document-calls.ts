@@ -15,6 +15,7 @@ import type { DocumentRecordV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { CallsV1, DocumentActionV1, DocumentExposeAppsV1 } from '../call-grant.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
+import type { AccessActorV1 } from '../scope/access.js';
 import type { AppRecord } from './operations.js';
 import type { AppsHost } from './types.js';
 
@@ -198,6 +199,20 @@ export function createDocumentCallController(deps: {
 		here.project !== undefined &&
 		(named === here.project || named === host.scope.projects.get(here.project)?.slug);
 
+	/** Narrow-only check against the shared store's project record, marking replay when narrowed (#6170). */
+	async function projectAllowed(
+		actor: AccessActorV1,
+		at: ScopeV1,
+		context: CommandContext
+	): Promise<boolean> {
+		if (!host.scope.allows(actor, at)) return false;
+		if (at.project === undefined || !host.scope.projectGate) return true;
+		const stored = await host.scope.projectGate.get(host.store, at.project);
+		const ok = host.scope.allows(actor, at, stored ?? null);
+		if (!ok) (context as CommandContext & KernelFieldContext).replay = 'recorded';
+		return ok;
+	}
+
 	/**
 	 * Verifies live caller/callee authorization and scope confinement for an `interface: 'apps'`
 	 * shell document mutation. Runs both before `copilot.gate` / `confirmations.gate` (preventing
@@ -233,6 +248,13 @@ export function createDocumentCallController(deps: {
 					"Call document-create with no project: scope is the shell's"
 				);
 			}
+			if (!(await projectAllowed(context.actor, here, context))) {
+				return kernelFailure(
+					'PROJECT_NOT_FOUND',
+					'No project with that name is available to you',
+					'List the projects you can open with project-list'
+				);
+			}
 			return undefined;
 		}
 
@@ -253,7 +275,7 @@ export function createDocumentCallController(deps: {
 			record.workspace !== here.workspace ||
 			record.scope.workspace !== here.workspace ||
 			record.scope.project !== here.project ||
-			!host.scope.allows(context.actor, record.scope) ||
+			!(await projectAllowed(context.actor, record.scope, context)) ||
 			!canCallType(caller, action, record.type, here.project)
 		) {
 			return documentNotFound();

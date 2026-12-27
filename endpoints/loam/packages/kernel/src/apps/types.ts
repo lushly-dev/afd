@@ -109,6 +109,7 @@ export interface AppsHost {
 		| 'appendEvents'
 		| 'opensIn'
 		| 'installed'
+		| 'projectGate'
 	>;
 }
 

@@ -881,12 +881,13 @@ describe.each(adapters)('P2-D4: the record and the store (%s)', (_name, adapterO
  * The commands over a check of the test's own, so a unit reaches what no deployment can: a stamp refused,
  * an instance that cannot open where the call is.
  */
-function directCommands(
+async function directCommands(
 	opens: (type: unknown, at: { project?: string }) => CommandResult<never> | undefined
 ) {
 	const scope = createScopeRuntime({ id: 'personal', name: 'Personal' }, LOCAL_MEMBERSHIP);
 	scope.projects.put(SCOPED_PROJECTS[0] as never);
 	const store = new MemoryAdapter();
+	await store.create('project', SCOPED_PROJECTS[0] as never);
 	const real = createDocumentCheck({
 		scope,
 		store,
@@ -928,7 +929,7 @@ function directCommands(
 
 describe('P2-D4: every record goes through the stamped write', () => {
 	it('writes document-create and document-move through check.put, which refuses a record with no time', async () => {
-		const { store, puts, handler, context } = directCommands(() => undefined);
+		const { store, puts, handler, context } = await directCommands(() => undefined);
 		const made = (await handler('document-create')(
 			{ type: 'probe' },
 			context()
@@ -960,7 +961,7 @@ describe('P2-D4: every record goes through the stamped write', () => {
 			success: false,
 			error: { code: 'SCOPE_PROJECT_REQUIRED', message: 'Not here', suggestion: 'Run scope-set' },
 		} as CommandResult<never>;
-		const { store, handler, context } = directCommands((_type, at) =>
+		const { store, handler, context } = await directCommands((_type, at) =>
 			at.project === 'prj_atlas' ? refusal : undefined
 		);
 		const ids = async (where: { project?: string }) =>
@@ -993,7 +994,7 @@ describe('D200: an import names the app that called it as its writer (#4407)', (
 		});
 		// Each import in its own store, read back from it: the fixture's random gives every record one id.
 		const imported = async (tags: string[], caller?: string) => {
-			const { store, handler, context } = directCommands(() => undefined);
+			const { store, handler, context } = await directCommands(() => undefined);
 			const result = (await handler('document-import')(
 				{ type: 'probe', envelope: envelope(tags) },
 				{ ...context(), ...(caller ? { caller } : {}) }
@@ -1766,5 +1767,64 @@ describe('native handler document-chain deadline (#876)', () => {
 			{ scope: scopes.beacon }
 		);
 		expect(readBack.data?.content?.text).not.toBe('Stale write after timeout');
+	});
+
+	it('journals a delayed named document-list after a concurrent project restriction and replays identically (#6170)', async () => {
+		const backing = new MemoryAdapter();
+		let holdDocList: (() => void) | undefined;
+		let docListEntered: (() => void) | undefined;
+		const entered = new Promise<void>((resolve) => {
+			docListEntered = resolve;
+		});
+		let pauseNextDocList = false;
+		const store = new Proxy(backing, {
+			get(target, prop, receiver) {
+				if (prop === 'list') {
+					return async (table: string, params?: Parameters<MemoryAdapter['list']>[1]) => {
+						const result = await target.list(table, params);
+						if (pauseNextDocList && table === 'document') {
+							pauseNextDocList = false;
+							docListEntered?.();
+							await new Promise<void>((resolve) => {
+								holdDocList = resolve;
+							});
+						}
+						return result;
+					};
+				}
+				const value = Reflect.get(target, prop, receiver);
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		const held = await documents({ store });
+		await held.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'x',
+		});
+		await created(held, { type: 'probe', title: 'Concurrent doc' }, held.scopes.atlas);
+		pauseNextDocList = true;
+		const listedPromise = held.kernel.call('document-list', { project: 'atlas' });
+		await entered;
+		await held.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+		const restricted = await held.kernel.call('project-update', {
+			project: 'atlas',
+			access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+		});
+		expect(restricted.error).toBeFalsy();
+		holdDocList?.();
+		const listed = await listedPromise;
+		expect(listed.error?.code).toBe('PROJECT_NOT_FOUND');
+
+		const { report } = await replayKernel(await held.journal.read(), {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.diverged).toBe(false);
+		for (const entry of report.entries) expect(entry.status, entry.command).not.toBe('different');
 	});
 });

@@ -1530,4 +1530,50 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 		}
 		expect(await confirmationsOf(kernel)).toEqual([]);
 	});
+
+	it('keeps document-list and project-work-list results inside the projects every() checks for agent autonomy (#6170)', async () => {
+		const { kernel: windowA, store, deployment, ports } = await setupLocal();
+		const windowB = await createKernel({
+			store,
+			storeKind: 'memory',
+			journal: new MemoryJournalSink(),
+			auth: new MockAuthAdapter(),
+			environment: createFixedEnvironment(),
+			host: 'test',
+			deployment,
+			ports,
+		});
+		disposers.push(() => windowB.dispose());
+
+		await windowA.call('autonomy-set', { level: 'workspace', mode: 'act' });
+
+		// Window B creates a project with an `ask` autonomy rule and a document inside it.
+		const gated = data<{ id: string }>(await windowB.call('project-create', { name: 'Gated' }));
+		data(
+			await windowB.call('autonomy-set', {
+				level: 'project',
+				project: gated.id,
+				mode: 'ask',
+			})
+		);
+		const gatedDoc = data<DocumentRecordV1>(
+			await windowB.call('document-create', {
+				type: 'probe',
+				title: 'Gated note',
+				project: gated.id,
+			})
+		);
+
+		// Window A's cache does not hold `Gated`, so `every()` cannot supply it to the autonomy gate;
+		// neither `document-list { project: 'all' }` nor `project-work-list` may return it without gating.
+		const listed = data<{ documents: DocumentRecordV1[] }>(
+			await windowA.agent.call('document-list', { project: 'all' })
+		);
+		expect(listed.documents.map((doc) => doc.id)).not.toContain(gatedDoc.id);
+
+		const work = data<{ projects: Array<{ id: string }> }>(
+			await windowA.agent.call('project-work-list', {})
+		);
+		expect(work.projects.map((project) => project.id)).not.toContain(gated.id);
+	});
 });
