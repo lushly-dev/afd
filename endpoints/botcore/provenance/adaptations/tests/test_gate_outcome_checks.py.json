@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "1482c4b1126e43e8ac5571df1407cf576451c7aae9a01050d83a815d93594c34",
+  "current_import_sha256": "9077b83b3b66e0de9c790642942dbf8a7a70fcf7b13e49ae760e09f51c8de194",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Read compact Lefthook CI summaries and reject ambiguous outcomes (#5288); Clarify both summary formats and check indentation and malformed rows (#5288); Fix five gate-outcome faults affecting allowance stop, diff weakening, spaced pytest IDs, matrix include expansion, and decision savings (lushly-dev/afd#6033)"
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Read compact Lefthook CI summaries and reject ambiguous outcomes (#5288); Clarify both summary formats and check indentation and malformed rows (#5288); Fix five gate-outcome faults affecting allowance stop, diff weakening, spaced pytest IDs, matrix include expansion, and decision savings (lushly-dev/afd#6033); Batch read_known git reads with cat-file --batch, parse each workflow once, and prefer PyYAML CSafeLoader (lushly-dev/afd#6002)"
 }

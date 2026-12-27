@@ -12,7 +12,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
+from botcore.commands.disk.git import GitError
 from botcore.commands.gate_outcome import checks, github, record, summary
 from botcore.commands.gate_outcome import gate_outcome_collect as collect_cmd
 from botcore.commands.gate_outcome import gate_outcome_report as report_cmd
@@ -1167,3 +1169,144 @@ def test_gate_outcome_checks_expand_does_not_merge_include_only_entries() -> Non
         {"os": "windows-latest", "suite": "unit"},
         {"os": "windows-latest", "extra": "nightly"},
     ]
+
+
+def test_read_known_batches_git_reads_and_parses_each_workflow_once(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6002: read_known batches git reads, parses workflows once, and prefers CSafeLoader."""
+    caller2 = (
+        "name: Caller2\non: [pull_request]\njobs:\n  second:\n"
+        "    name: Second caller\n    uses: ./.github/workflows/paths.yml\n"
+    )
+    suites_file = (
+        "export const SUITES = "
+        + json.dumps(
+            [{"workflow": "beds.yml", "steps": [{"run": "pnpm local:lint", "origin": None}]}]
+        )
+        + ";\n"
+    )
+    bench.tip(
+        {
+            ".github/workflows/caller2.yml": caller2,
+            "scripts/affected/suites.generated.mjs": suites_file,
+        }
+    )
+
+    git_calls: list[tuple[str, ...]] = []
+    real_git_out = checks.git_out
+
+    def spy_git_out(cwd: Path, *args: str, **kwargs: object) -> str:
+        git_calls.append(args[:2])
+        return real_git_out(cwd, *args, **kwargs)  # type: ignore[arg-type]
+
+    yaml_loaders: list[object] = []
+    real_yaml_load = yaml.load
+
+    def spy_yaml_load(stream: object, Loader: object = None) -> object:  # noqa: N803
+        yaml_loaders.append(Loader)
+        return real_yaml_load(stream, Loader=Loader)
+
+    monkeypatch.setattr(checks, "git_out", spy_git_out)
+    monkeypatch.setattr(yaml, "load", spy_yaml_load)
+
+    known = checks.read_known(bench.checkout)
+    assert known.error is None
+    assert known.problems == []
+    assert len(git_calls) == 3  # noqa: PLR2004 - batch-check, ls-tree, cat-file --batch
+    assert all(call[0] != "show" for call in git_calls)
+    assert any(call[:2] == ("cat-file", "--batch") for call in git_calls)
+    # 5 workflow files (beds, caller2, paths, shed, verdict) + 1 lefthook.yml; paths.yml parsed once
+    assert len(yaml_loaders) == 6  # noqa: PLR2004
+    if hasattr(yaml, "CSafeLoader"):
+        assert all(loader is yaml.CSafeLoader for loader in yaml_loaders)
+
+    ids = known.ids({})
+    assert "beds.yml / gate / Quality gate / test" in ids
+    assert "shed.yml / Queue paths / Decide / node decide.mjs" in ids
+    assert "caller2.yml / Second caller / Decide / node decide.mjs" in ids
+    assert "local / beds.yml: pnpm local:lint" in ids
+
+
+def test_read_known_missing_files_and_both_yaml_loaders_match(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6002: missing files, unreadable blobs, and both YAML loaders produce the same Known."""
+    for optional in ("package.json", "lefthook.yml"):
+        (bench.checkout / optional).unlink()
+    caller_with_missing = (
+        "name: Caller\non: [pull_request]\njobs:\n"
+        "  ok:\n    name: Existing\n    uses: ./.github/workflows/paths.yml\n"
+        "  gone:\n    name: Missing\n    uses: ./.github/workflows/missing.yml\n"
+    )
+    (bench.checkout / ".github/workflows/nonutf8.yml").write_bytes(b"name: Bad\n\xff\xfe\n")
+    bench.tip(
+        {
+            ".github/workflows/shed.yml": caller_with_missing,
+            ".github/workflows/empty.yml": "",
+            ".github/workflows/broken.yml": "jobs: [unclosed",
+            ".github/workflows/dir.yml/nested.txt": "not a workflow file\n",
+        }
+    )
+
+    if hasattr(yaml, "CSafeLoader"):
+        assert checks._YAML_LOADER is yaml.CSafeLoader
+
+    monkeypatch.setattr(checks, "_YAML_LOADER", yaml.SafeLoader)
+    known_py = checks.read_known(bench.checkout)
+
+    if hasattr(yaml, "CSafeLoader"):
+        monkeypatch.setattr(checks, "_YAML_LOADER", yaml.CSafeLoader)
+        known_c = checks.read_known(bench.checkout)
+        assert known_c == known_py
+        assert known_c.ids({}) == known_py.ids({})
+
+    assert known_py.error is None
+    assert known_py.local == []
+    assert "beds.yml / test / pnpm test:beds" in known_py.ids({})
+    assert "shed.yml / Existing / Decide / node decide.mjs" in known_py.ids({})
+    problems = "\n".join(known_py.problems)
+    for bad in ("empty.yml", "broken.yml", "nonutf8.yml", "dir.yml", "missing.yml"):
+        assert bad in problems
+
+
+def test_read_known_reports_error_when_batch_read_fails(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6002: a failing or truncated cat-file --batch surfaces as known.error."""
+    real_git_out = checks.git_out
+
+    def fail_batch(cwd: Path, *args: str, **kwargs: object) -> str:
+        if args[:2] == ("cat-file", "--batch"):
+            raise GitError("simulated batch failure")
+        return real_git_out(cwd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(checks, "git_out", fail_batch)
+    known = checks.read_known(bench.checkout)
+    assert known.error is not None and "could not be read" in known.error
+
+    def truncated_batch(cwd: Path, *args: str, **kwargs: object) -> str:
+        if args[:2] == ("cat-file", "--batch"):
+            return "not-a-valid-header\n"
+        return real_git_out(cwd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(checks, "git_out", truncated_batch)
+    known_trunc = checks.read_known(bench.checkout)
+    assert known_trunc.error is not None and "could not be read" in known_trunc.error
+
+
+def test_default_ref_falls_back_when_batch_check_fails(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6002: one bad ref failing cat-file --batch-check still resolves a healthy default ref."""
+    real_git_out = checks.git_out
+
+    def fail_batch_check(cwd: Path, *args: str, **kwargs: object) -> str:
+        if args and args[0] == "cat-file" and any(a.startswith("--batch-check") for a in args):
+            raise GitError("simulated corrupt ref in batch-check")
+        return real_git_out(cwd, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(checks, "git_out", fail_batch_check)
+    found = checks.default_ref(bench.checkout)
+    assert found is not None
+    assert found[0] in checks.DEFAULT_REFS
