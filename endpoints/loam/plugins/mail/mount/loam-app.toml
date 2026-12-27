@@ -18,6 +18,10 @@ license = "MIT"
 prefix = "mail"
 transport = "http"
 
+# `mail-message-render` is left out on purpose: a message's HTML is for the person's eyes alone. A tool not
+# listed here, which says nothing of itself, is closed to agents and the palette, in a trusted app too, until an
+# entry names it (Loam's phase 1, 7.4). The plugin's and the README's entries name it for `apps`.
+
 # Reads (`effects = ["inspect"]`)
 [[mount.tools]]
 tool = "mail-status"

@@ -54,6 +54,7 @@ pub mod policy;
 pub mod provider;
 pub mod read;
 pub mod records;
+pub mod render;
 pub mod replysets;
 pub mod rules;
 pub mod screen_batch;
@@ -152,6 +153,7 @@ fn register_all(
     registry.register(read::thread_list(Arc::clone(engine)))?;
     registry.register(read::thread_open(Arc::clone(engine)))?;
     registry.register(read::message_open(Arc::clone(engine)))?;
+    registry.register(render::message_render(Arc::clone(engine)))?;
     registry.register(read::attachment_open(Arc::clone(engine)))?;
     registry.register(read::search(Arc::clone(engine)))?;
     registry.register(senders::list(Arc::clone(engine)))?;

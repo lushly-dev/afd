@@ -33,6 +33,7 @@ const SHIPPED = ['darwin-arm64', 'windows-x64'];
 /** One command's table of an instance entry: its exposure's flags and its preview, if it has one. */
 interface EntryCommand {
 	expose: Record<string, boolean>;
+	effects?: string[];
 	preview?: { command: string; input: string[]; optional?: string[] };
 }
 
@@ -72,6 +73,8 @@ function entryOf(text: string, prefix: string): Map<string, EntryCommand> {
 				.split(',')
 				.map((key) => key.trim().replace(/^"|"$/g, ''))
 				.filter(Boolean);
+		const effects = /^\s*effects\s*=\s*\[([^\]]*)\]\s*$/.exec(line);
+		if (effects) current.effects = keys(effects[1] ?? '');
 		if (preview?.[1])
 			current.preview = {
 				command: preview[1],
@@ -175,7 +178,10 @@ describe('mail loam-plugin.toml', () => {
 		const mountTools = new Set((mountManifest.mount?.tools ?? []).map(({ tool }) => tool));
 		const commands = checked.manifest?.engine?.mount?.commands ?? {};
 		for (const [cmd, override] of Object.entries(commands)) {
-			expect(mountTools.has(cmd), `command ${cmd} missing from mount/loam-app.toml`).toBe(true);
+			// A message's HTML alone is not listed, so no entry older than it, and no trust, opens it to an agent.
+			expect(mountTools.has(cmd), `${cmd} in mount/loam-app.toml`).toBe(
+				cmd !== 'mail-message-render'
+			);
 			if (override?.preview) {
 				expect(
 					mountTools.has(override.preview.command),
@@ -303,11 +309,13 @@ describe('mail loam-plugin.toml', () => {
 			...PART_SENDS,
 		]);
 		for (const command of calls) {
-			expect(mountTools.has(command), `${command} missing from mount/loam-app.toml`).toBe(true);
+			expect(mountTools.has(command), `${command} in mount/loam-app.toml`).toBe(
+				command !== 'mail-message-render'
+			);
 			expect(plugin.get(command)?.expose.apps, `${command} needs expose.apps`).toBe(true);
 		}
 		// A named read keeps the copilot's and the palette's reach, which the instance gives an unnamed one (5.2, M49).
-		for (const command of READS.filter((name) => name !== 'mail-message-render'))
+		for (const command of READS)
 			expect(plugin.get(command)?.expose, command).toEqual({
 				agent: true,
 				palette: true,
@@ -345,11 +353,12 @@ describe('mail loam-plugin.toml', () => {
 				input: ['decisions', 'digest'],
 			});
 		}
-		// What only the app may call: E7's settling, named since F7i, so the copilot is not given it, and E5's HTML once
-		// a later step adds it (5.2, A9, M49).
-		expect(plugin.get('mail-outbound-settle')?.expose).toEqual({ apps: true });
+		// What only the app may call: E7's settling, named since F7i, and E5's HTML, since F7m, so the copilot is given
+		// neither (5.2, A9, M49).
 		for (const command of ['mail-message-render', 'mail-outbound-settle'])
-			if (plugin.has(command)) expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+			expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+		// The mount's list does not say that E5's is a read, so its entry does.
+		expect(plugin.get('mail-message-render')?.effects).toEqual(['inspect']);
 		// No exposure the copilot had before F7i changed: drafting stays its, and the send stays held with its preview.
 		expect(plugin.get('mail-draft-send')?.preview).toEqual({
 			command: 'mail-draft-show',

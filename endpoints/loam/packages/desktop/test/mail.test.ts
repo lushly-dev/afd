@@ -32,6 +32,7 @@ import {
 	type Desktop,
 	desktopDeployment,
 	LOAM,
+	ORIGINS,
 	openDesktop,
 	packApp,
 	pageText,
@@ -149,6 +150,8 @@ async function deployment(): Promise<string> {
 				'preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies"] }',
 			]),
 			...command('mail-replyset-part-preview', ['expose = { apps = true }']),
+			// A message's HTML is for the person to look at: the mail app's alone, never the copilot's (E5, A9).
+			...command('mail-message-render', ['expose = { apps = true }', 'effects = ["inspect"]']),
 			...command('mail-replyset-submit', ['expose = { agent = true }']),
 			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
 			...MAIL_APP_READS.flatMap(reachable),
@@ -343,6 +346,7 @@ type MailAction =
 	| 'enabled'
 	| 'editable'
 	| 'text'
+	| 'frame'
 	| 'state'
 	| 'batch-select'
 	| 'batch-primary'
@@ -354,7 +358,7 @@ type MailAction =
  * Acts in the page on the mail app's main surface, `mail-reply`, found through every shadow root: whether it is there,
  * its To once a thread is ready, its notice once sent, a value typed into one of its fields as the person's input
  * event, a checkbox checked as the person's change event, a press of one of its buttons, whether a control is enabled,
- * whether a field takes typing (neither disabled nor read-only), or its text. The shell's policy runs no `eval`,
+ * whether a field takes typing (neither disabled nor read-only), its text, or the page a content frame shows. The shell's policy runs no `eval`,
  * so each action is named here.
  */
 function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T | undefined> {
@@ -494,6 +498,18 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 					| (HTMLElement & { value?: string; disabled?: boolean })
 					| null;
 				if (!target) return null;
+				if (action === 'frame') {
+					// The page the message is shown in, and how tall that page said it is: 0 until it is on screen.
+					const holder = target.shadowRoot?.querySelector('.frame[data-ready]');
+					const page = holder?.querySelector('iframe');
+					if (!page) return null;
+					return JSON.stringify({
+						src: page.src,
+						title: page.title,
+						height: page.getBoundingClientRect().height,
+						html: (target as HTMLElement & { html?: string }).html,
+					});
+				}
 				// The app's controls are drawn on the next frame, but its actions check its busy state at once and do
 				// nothing while an action runs (`changing`, `waitingBusy`, the screening's and stories' own, and V9's,
 				// which lock changes too): a button still drawn enabled then takes a press and drops it (#4307), and a
@@ -848,6 +864,70 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		expect(received.slice(sentBefore).map((each) => each.to)).toEqual([['bea@example.com']]);
 		expect(await prompts()).toEqual([]);
 		expect(await pending()).toEqual([]);
+	});
+
+	it("A-T12, A-T13: a message its sender laid out is shown in the content frame, and its HTML is never the copilot's or an agent's", async () => {
+		dataOf(await call('app-open', { instance: 'mailapp' }));
+		const state = () => inMailApp<string>('state');
+		await until(() => inMailApp<boolean>('found'), 'the mail app', 30_000, state);
+		await type('.thread-id', '10');
+		await press('.open');
+		// `test:browser` proves what the frame's page may do; here, that the desktop serves it and Mail fills it.
+		const shown = await until(
+			() => inMailApp<string>('frame', 'loam-content-frame'),
+			'the message in its frame',
+			30_000,
+			state
+		);
+		const frame = JSON.parse(shown) as {
+			src: string;
+			title: string;
+			height: number;
+			html: string;
+		};
+		expect(new URL(frame.src).pathname).toBe('/sandbox/content.html');
+		expect(frame.src.startsWith(`${ORIGINS.sandbox}/`)).toBe(true);
+		// The sender is named to the person, and never in an address.
+		expect(frame.title).toBe('Message from Contact 10 <contact10@example.org>');
+		expect(frame.src).not.toContain('contact10');
+		expect(frame.height).toBeGreaterThan(150);
+		// Whole, with the picture its sender put in it.
+		expect(frame.html).toContain('data:image/png;base64,');
+		expect(frame.html).toContain('See the seeds');
+		expect(await inMailApp<string>('text', '.message-body')).toBeUndefined();
+
+		await press('.as-text');
+		const words = await until(
+			() => inMailApp<string>('text', '.message-body'),
+			'the message as text',
+			30_000,
+			state
+		);
+		expect(words).toContain('Seed inbox message 10, laid out by its sender.');
+		// What its sender hid is not in its text either.
+		expect(words).not.toContain('Words for the list alone');
+
+		// Only the app is given it: the kernel refuses the palette and an agent, and the copilot is never offered it.
+		for (const refused of [
+			await call('mail-message-render', { message: 10 }),
+			await agentCall('mail-message-render', { message: 10 }),
+		])
+			expect(refused.error?.code).toBe('COMMAND_NOT_EXPOSED');
+		// Trusting Mail opens to agents what its package lists (D251), the app's other reads included, and never this.
+		dataOf(await call('workspace-app-set', { instance: 'mail', trusted: true }));
+		const listed = await agentCall('mail-replyset-part-preview', {});
+		expect(listed.error?.code).not.toBe('COMMAND_NOT_EXPOSED');
+		const html = await agentCall('mail-message-render', { message: 10 });
+		expect(html.error?.code).toBe('COMMAND_NOT_EXPOSED');
+		dataOf(await call('workspace-app-set', { instance: 'mail', trusted: null }));
+		const asked = model.requests.length;
+		await turn('say hello');
+		const offered = model.requests.slice(asked).filter((each) => each.tools);
+		expect(offered.length).toBeGreaterThan(0);
+		for (const request of offered) {
+			expect(request.toolNames).toContain('mail-message-open');
+			expect(request.toolNames).not.toContain('mail-message-render');
+		}
 	});
 
 	it('A-T5: a change over a guarded account limit returns proposed, Approve confirms or declines in the slot, and its Undo follows the same path', async () => {

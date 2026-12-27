@@ -16,6 +16,8 @@ export default defineApp({
 			'violet-text-field',
 			'violet-text-area',
 		]);
+		// An older Loam has no frame for a message's HTML, and refuses the name: messages are then shown as text.
+		await context.kit.define(['loam-content-frame']).catch(() => {});
 		const { defineMailElements } = await import('./elements.js');
 		await defineMailElements(context);
 	},

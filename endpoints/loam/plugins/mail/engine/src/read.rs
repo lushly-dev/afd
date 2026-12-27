@@ -45,7 +45,7 @@ fn size(value: &Value) -> usize {
 
 /// What the registry's budget check measures of a successful result:
 /// `data` inside the result's wrapper, without its metadata.
-fn measured(data: &Value) -> usize {
+pub(crate) fn measured(data: &Value) -> usize {
     let result: CommandResult<Value> = success(data.clone());
     let Ok(mut whole) = serde_json::to_value(&result) else {
         return usize::MAX;
@@ -64,6 +64,11 @@ const SLACK: usize = 64;
 /// measures a result.
 pub(crate) fn fits(data: &Value, budget: usize) -> bool {
     measured(data).saturating_add(SLACK) <= budget
+}
+
+/// The bytes left in a budget beside `data`, for text JSON writes as it is.
+pub(crate) fn spare(data: &Value, budget: usize) -> usize {
+    budget.saturating_sub(measured(data).saturating_add(SLACK))
 }
 
 /// The failure of a result that cannot be made to fit the call's budget.
@@ -139,7 +144,7 @@ fn start(input: &Value) -> Result<usize, Box<CommandError>> {
 }
 
 /// A message that does not exist.
-fn message_not_found() -> CommandError {
+pub(crate) fn message_not_found() -> CommandError {
     CommandError::new("MESSAGE_NOT_FOUND", "no message has that id")
         .with_suggestion("Run `loam-mail mail-thread-open` to see a thread's messages.")
 }
@@ -843,7 +848,7 @@ struct AttachmentOpen {
 }
 
 /// A fetch that failed, as `mail-attachment-open`'s failure.
-fn fetch_failure(error: &FetchError) -> CommandError {
+pub(crate) fn fetch_failure(error: &FetchError) -> CommandError {
     match error {
         FetchError::Store(error) => store_failure(error),
         FetchError::Provider(error) => provider_failure(error),
@@ -999,7 +1004,7 @@ fn write_private(
 }
 
 /// Standard base64, padded.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

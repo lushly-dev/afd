@@ -489,6 +489,18 @@ describe('A-T2: the views bind only text', () => {
 			expect(text, name).not.toMatch(/\s(?:href|src|style|on[a-z]+)\s*=\s*["']?\$\{/);
 	});
 
+	it("A-T12: a message's HTML is bound to Loam's content frame and nowhere else", () => {
+		const views = sources.map((source) => source.text).join('\n');
+		// Each `<tag …>` whose text names the HTML, by its tag.
+		const bound = [...views.matchAll(/<([a-z-]+)(?:"[^"]*"|[^>"])*:html="[^"]*"/g)].map(
+			(found) => found[1]
+		);
+		expect(bound).toEqual(['loam-content-frame']);
+		expect(views.match(/:html\s*=/g)).toHaveLength(1);
+		// Every other binding that reads it asks only whether there is any.
+		expect(views.match(/opened\?\.html \?\?/g)).toHaveLength(1);
+	});
+
 	it("every interpolation in the views' templates is a binding, a directive or a template, never a string", () => {
 		// `views.ts` and the templates beside it (`views-parts.ts`, F7g's `views-screening.ts` and `views-stories.ts`,
 		// F7i's `views-writing.ts`, F7k's `views-replysets.ts`).

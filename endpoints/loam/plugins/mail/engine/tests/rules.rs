@@ -363,10 +363,28 @@ fn mount_manifest_tools_agree_with_engine_registry() {
         .filter(|cmd| cmd.expose.mcp && cmd.name.starts_with("mail-") && !seen.contains(&cmd.name))
         .map(|cmd| cmd.name.as_str())
         .collect();
-    assert!(
-        missing.is_empty(),
-        "MCP-exposed engine commands missing from mount/loam-app.toml: {missing:?}"
+    assert_eq!(
+        missing,
+        [loam_mail::render::RENDER],
+        "every MCP-exposed engine command but the person's own is in mount/loam-app.toml"
     );
+}
+
+/// Unlisted and saying nothing of itself, a tool is closed until an entry names
+/// it (Loam's phase 1, 7.4): in a trusted app, and under an entry older than
+/// the command, too.
+#[test]
+fn the_person_s_own_read_is_closed_until_an_entry_names_it() {
+    let engine = std::sync::Arc::new(loam_mail::engine::Engine::new(None));
+    let registry = loam_mail::registry(&engine).expect("the engine's registry is sound");
+    let render = registry
+        .list()
+        .into_iter()
+        .find(|command| command.name == loam_mail::render::RENDER)
+        .expect("the engine has it");
+    assert_eq!(render.mutation, None);
+    let package = include_str!("../../mount/loam-app.toml");
+    assert!(!package.contains("tool = \"mail-message-render\""));
 }
 
 /// plugin.spec.md section 11 item 2: every command that writes the store or a
@@ -428,6 +446,7 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-draft-show",
         "mail-message-list",
         "mail-message-open",
+        "mail-message-render",
         "mail-operation-list",
         "mail-operation-show",
         "mail-policy-show",

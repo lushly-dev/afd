@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { Lists, merge, policyOf, summaryOf } from '../src/lists.js';
-import { Reading } from '../src/reading.js';
+import { isFramed, type MessageView, Reading } from '../src/reading.js';
 import { Reply } from '../src/reply.js';
 import { pathOf, routeOf } from '../src/routes.js';
 import { MOST_HITS, Search } from '../src/search.js';
@@ -432,6 +432,104 @@ describe('V2: reading a thread', () => {
 		expect(reply.body).toBe('Half a reply');
 		expect(reply.to).toBe('ada@example.com');
 		expect(reply.answers).toBe(7);
+	});
+
+	/** A message's text, and its HTML as `mail-message-render` gives it. */
+	const text = (words: string, nextFrom: number | null = null) =>
+		ok({
+			message: 8,
+			thread: 8,
+			nextFrom,
+			content: { trust: 'content', text: words, to: [], cc: [], replyTo: [], files: [], links: [] },
+		});
+	const laidOut = (html: string | null, more: Record<string, unknown> = {}, cut = false) =>
+		ok({ message: 8, cut, leftOut: [], content: { trust: 'content', html, remote: [], ...more } });
+
+	it("shows a message's HTML with its text, once both are read, and the text when the person asks", async () => {
+		const { client, named } = scripted({
+			'mail-record-list': [ok({ records: [], nextCursor: null })],
+			'mail-message-open': [text('Your parcel', 11), text(' is on its way.')],
+			'mail-message-render': [
+				laidOut('<p>Your parcel</p>', { imagesLeftOut: ['a@shop.example'] }, true),
+			],
+		});
+		const states: Array<string | undefined> = [];
+		const reading: Reading = new Reading(
+			client,
+			() => states.push(reading.messages[1]?.opened?.html),
+			() => true
+		);
+		await reading.open(8, thread);
+		expect(named('mail-message-render').map((call) => call.input)).toEqual([{ message: 8 }]);
+		const shown = () => reading.messages[1] as MessageView;
+		expect(shown().opened?.html).toBe('<p>Your parcel</p>');
+		expect(shown().opened?.htmlNotes).toEqual([
+			'1 of its own pictures could not be shown',
+			'It is too long to show whole, so its end is left out',
+		]);
+		// Its text was never on screen alone first.
+		expect(states).not.toContain('');
+		expect(isFramed(shown())).toBe(true);
+		reading.showAsText(8, true);
+		expect(isFramed(shown())).toBe(false);
+		// Reading on in the text reads the HTML no second time, and keeps the person's choice.
+		await reading.read(8, true);
+		expect(shown().opened?.text).toBe('Your parcel is on its way.');
+		expect(isFramed(shown())).toBe(false);
+		expect(named('mail-message-render')).toHaveLength(1);
+		reading.showAsText(8, false);
+		expect(isFramed(shown())).toBe(true);
+		// Loam could not show it: the text is, and no way back is offered.
+		reading.unframed(8);
+		expect(isFramed(shown())).toBe(false);
+		expect(shown().opened).toMatchObject({ html: '', htmlNotes: [] });
+	});
+
+	it("counts the internet pictures of a message's HTML that its text says nothing of", async () => {
+		const { client } = scripted({
+			'mail-record-list': [ok({ records: [], nextCursor: null })],
+			'mail-message-open': [text('Your parcel')],
+			'mail-message-render': [
+				ok({
+					message: 8,
+					cut: false,
+					remoteReferences: 3,
+					content: { html: '<p>Your parcel</p>' },
+				}),
+			],
+		});
+		const reading = new Reading(
+			client,
+			() => {},
+			() => true
+		);
+		await reading.open(8, thread);
+		expect(reading.messages[1]?.facts).toContain('3 remote images or files were not loaded');
+	});
+
+	it('shows the text when there is no HTML, it is refused, or this Loam has no frame for it', async () => {
+		for (const [frames, answer, asked] of [
+			[true, laidOut(null), 1],
+			[true, failed('CALL_NOT_GRANTED'), 1],
+			[false, laidOut('<p>Your parcel</p>'), 0],
+		] as const) {
+			const { client, named } = scripted({
+				'mail-record-list': [ok({ records: [], nextCursor: null })],
+				'mail-message-open': [text('Your parcel')],
+				'mail-message-render': [answer],
+			});
+			const reading = new Reading(
+				client,
+				() => {},
+				() => frames
+			);
+			await reading.open(8, thread);
+			expect(named('mail-message-render')).toHaveLength(asked);
+			const view = reading.messages[1] as MessageView;
+			expect(view.opened).toMatchObject({ text: 'Your parcel', html: '' });
+			expect(view.failed).toBeNull();
+			expect(isFramed(view)).toBe(false);
+		}
 	});
 
 	it("keeps the thread shown when its records or a message's text cannot be read", async () => {

@@ -19,6 +19,8 @@ export default defineConfig({
 		// Each test's title in the log, as `vitest.browser.config.ts` gives it.
 		reporters: process.env.GITHUB_ACTIONS === 'true' ? ['verbose', 'github-actions'] : ['verbose'],
 		include: [
+			// The content frame's policy and sizing (D267), which each engine applies its own way.
+			'test/browser/apps/content-frame.test.ts',
 			'test/browser/apps/native.test.ts',
 			'test/browser/apps/view.test.ts',
 			'test/browser/apps/worker-app.test.ts',

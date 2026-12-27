@@ -42,6 +42,7 @@ export interface AppPortOptions {
 	manifest: ManifestV5;
 	config: Readonly<Record<string, unknown>>;
 	packageUrl: string;
+	sandboxOrigin?: string;
 	host: AppsHost;
 	ports: KernelPorts;
 	granted: ReadonlySet<string>;
@@ -342,6 +343,7 @@ export function createAppPort(options: AppPortOptions): {
 		manifest,
 		config,
 		packageUrl,
+		...(options.sandboxOrigin ? { sandboxOrigin: options.sandboxOrigin } : {}),
 		load: options.load,
 		readResource,
 		reportActivationFailed(message) {
