@@ -40,7 +40,7 @@ export function styledSpan(
 		return `<span class="${classes}">${escapeHtml(text)}</span>`;
 	}
 
-	const color = STATUS_COLORS[status] || 'inherit';
+	const color = Object.hasOwn(STATUS_COLORS, status) ? STATUS_COLORS[status] : 'inherit';
 	const fontWeight = bold ? 'font-weight: bold;' : '';
 	const style = `color: ${color}; ${fontWeight}`.trim();
 
