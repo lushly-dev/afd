@@ -30,9 +30,15 @@ import {
 	type AgentLog,
 	type AgentLogChangeV1,
 	type AgentLogKernelV1,
+	connectionNames,
 	goesOn,
+	lineAgent,
+	type NamedConnectionV1,
 	placeWords,
+	tabWords,
 } from './log.js';
+
+export { tabWords };
 
 /** The copilot's own side of the panel, which this element hides while an outside agent's log shows. */
 export interface CopilotSideV1 extends HTMLElement {
@@ -61,12 +67,6 @@ export function stateWords({ state }: Pick<AgentLineV1, 'state'>): string {
 		default:
 			return 'Not run';
 	}
-}
-
-/** The outside tab's name: the agent's own while one works here, and one name for all once there are more. */
-export function tabWords(lines: readonly AgentLineV1[]): string {
-	const names = new Set(lines.map(({ agent }) => agent));
-	return names.size === 1 ? ([...names][0] as string) : 'Outside agents';
 }
 
 /** What the outside tab says beside its name, or nothing. */
@@ -184,6 +184,7 @@ const styles = css`
 		min-block-size: 0;
 		overflow-y: auto;
 		list-style: none;
+		container-type: inline-size;
 	}
 	/* A few at once, and the rest by scrolling, so the calls keep the room. */
 	.places {
@@ -243,12 +244,52 @@ const styles = css`
 	summary::-webkit-details-marker {
 		display: none;
 	}
+	.what {
+		max-inline-size: 50%;
+		min-inline-size: 0;
+		overflow-wrap: anywhere;
+	}
 	.where {
 		flex: 1;
 		min-inline-size: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		overflow: visible;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	.state {
+		flex: none;
 		white-space: nowrap;
+	}
+	/* Narrow panes (440px and under): two rows so an agent's number is never clipped (#6152). */
+	@container (max-inline-size: 440px) {
+		.item + .item {
+			margin-block-start: var(--violet-space-stack-tight);
+		}
+		summary {
+			flex-wrap: wrap;
+			justify-content: space-between;
+			row-gap: 0;
+			padding-block: var(--violet-space-stack-tight);
+		}
+		.what {
+			order: 1;
+			flex: 1 1 0;
+			max-inline-size: none;
+			min-inline-size: 0;
+			overflow-wrap: anywhere;
+		}
+		.state {
+			order: 2;
+			flex: none;
+			margin-inline-start: auto;
+		}
+		.where {
+			order: 3;
+			flex: 1 0 100%;
+		}
+		.where:empty {
+			display: none;
+		}
 	}
 	[data-state='failed'] .state {
 		color: var(--violet-color-state-danger-text);
@@ -304,6 +345,8 @@ interface Drawn {
 	question: HTMLElement;
 	/** The line whose question `question` shows. */
 	asks?: AgentLineV1 | undefined;
+	/** Serialized `facts` last rendered, so unchanged redraws leave open `<dl>` DOM nodes and selections intact. */
+	factsKey?: string;
 	/** Whether the keyboard's place is in `question`, or was in the button there that a press disabled. */
 	held: boolean;
 }
@@ -323,6 +366,13 @@ export class LoamAgentLog extends FASTElement {
 	/** Whether the connections are being read, and whether to read them again after. */
 	#reading = false;
 	#stale = false;
+	/** Latest `connection-list` handle -> display name map, cleared when the person changes (#6152). */
+	#connections = new Map<string, NamedConnectionV1>();
+	/** Sequence of started and completed `connection-list` reads, to tell an unread arrival from a gone agent. */
+	#readSeq = 0;
+	#completedSeq = 0;
+	/** `#readSeq` at the moment each call was first seen by this pane. */
+	#seenAt = new Map<string, number>();
 	/** The apps by instance, for their titles. */
 	#apps: Apps = [];
 	/** The apps whose titles were asked for: a new set for each person, so an answer for the last one is known. */
@@ -364,6 +414,8 @@ export class LoamAgentLog extends FASTElement {
 		// An agent may have worked before the panel was open.
 		const works = log.lines.length > 0 && !this.#taken && !copilot?.fronted;
 		if (copilot) copilot.fronted = false;
+		// Record pre-existing lines before `show()` starts the first read so that read counts as post-call.
+		for (const existing of log.lines) this.#seenAt.set(existing.call, this.#readSeq);
 		this.show(works ? 'outside' : 'copilot');
 		this.#changed({});
 		// Before the first call, so its line has the app's title at once.
@@ -413,6 +465,7 @@ export class LoamAgentLog extends FASTElement {
 
 	#changed({ line, starts, connections }: AgentLogChangeV1): void {
 		if (connections) return void this.#place().catch(reportError);
+		if (line && !this.#seenAt.has(line.call)) this.#seenAt.set(line.call, this.#readSeq);
 		const lines = this.log?.lines ?? [];
 		this.empty = lines.length === 0;
 		this.name = tabWords(lines);
@@ -424,12 +477,22 @@ export class LoamAgentLog extends FASTElement {
 			if (this.empty) this.#forget();
 			return;
 		}
+		if (
+			this.shown === 'outside' &&
+			line.connection !== undefined &&
+			!this.#connections.has(line.connection) &&
+			!this.#isGone(line) &&
+			this.#readSeq <= (this.#seenAt.get(line.call) ?? 0)
+		)
+			void this.#place().catch(reportError);
 		if (this.shown === 'outside' && (line.state === 'asked' || !goesOn(line))) this.#say(line);
 		if (this.#following && line.state === 'started') void this.#goTo(line).catch(reportError);
 	}
 
 	/** The next person hears, sees and follows nothing of the last one's. */
 	#forget(): void {
+		this.#completedSeq = 0;
+		this.#seenAt.clear();
 		this.#places([]);
 		this.shadowRoot?.querySelector('.said')?.replaceChildren();
 		const follow = this.shadowRoot?.querySelector<HTMLElement & { checked: boolean }>(
@@ -455,18 +518,22 @@ export class LoamAgentLog extends FASTElement {
 			while (this.#stale && this.shown === 'outside' && this.isConnected) {
 				this.#stale = false;
 				const person = this.#titled;
+				const seq = ++this.#readSeq;
 				const read = await this.kernel?.call<{ connections?: InboundConnectionRowV1[] }>(
 					'connection-list'
 				);
 				// A read that failed says nothing of them, so what shows stays.
-				if (person === this.#titled && read?.success) this.#places(read.data?.connections ?? []);
+				if (person === this.#titled && read?.success)
+					this.#places(read.data?.connections ?? [], seq);
 			}
 		} finally {
 			this.#reading = false;
 		}
 	}
 
-	#places(rows: readonly InboundConnectionRowV1[]): void {
+	#places(rows: readonly InboundConnectionRowV1[], seq?: number): void {
+		if (seq !== undefined) this.#completedSeq = seq;
+		this.#connections = connectionNames(rows);
 		this.placed = rows.length > 0;
 		this.shadowRoot?.querySelector('.places')?.replaceChildren(
 			...placeWords(rows).map(({ who, at, used, state }) => {
@@ -481,6 +548,15 @@ export class LoamAgentLog extends FASTElement {
 				return item;
 			})
 		);
+		const lines = this.log?.lines ?? [];
+		if (lines.length > 0) this.#draw(lines);
+	}
+
+	/** True once a `connection-list` read started after `line` arrived completed and omitted its handle. */
+	#isGone(line: AgentLineV1): boolean {
+		if (line.connection === undefined || this.#connections.has(line.connection)) return false;
+		const seenAt = this.#seenAt.get(line.call);
+		return seenAt !== undefined && this.#completedSeq > seenAt;
 	}
 
 	/** What a screen reader hears: how a call ended, or that it waits, never each step. Two that end alike are two. */
@@ -531,12 +607,14 @@ export class LoamAgentLog extends FASTElement {
 				item.remove();
 				this.#sized.unobserve(question);
 				this.#drawn.delete(call);
+				this.#seenAt.delete(call);
 				if (held) this.#focusTab();
 			}
-		const several = new Set(lines.map(({ agent }) => agent)).size > 1;
+		const several = new Set(lines.map(({ agent, connection }) => connection ?? agent)).size > 1;
 		const all = !changed || several !== this.#several;
 		this.#several = several;
 		for (const line of lines) {
+			if (!this.#seenAt.has(line.call)) this.#seenAt.set(line.call, this.#readSeq);
 			let drawn = this.#drawn.get(line.call);
 			if (drawn && !all && line.call !== changed.call) continue;
 			if (!drawn) {
@@ -579,16 +657,17 @@ export class LoamAgentLog extends FASTElement {
 	#write(drawn: Drawn, line: AgentLineV1): void {
 		const app = line.instance === undefined ? undefined : ownerTitle(this.#apps, line.instance);
 		const on = line.item ?? line.document;
+		const resolved = lineAgent(line, this.#connections, this.#isGone(line));
 		drawn.item.dataset.call = line.call;
 		drawn.item.dataset.state = line.state;
 		drawn.what.textContent = line.title;
-		drawn.where.textContent = [this.#several ? line.agent : undefined, app, on]
+		drawn.where.textContent = [this.#several || resolved.twin ? resolved.where : undefined, app, on]
 			.filter(Boolean)
 			.join(' · ');
 		drawn.state.textContent = stateWords(line);
 		const facts: Array<[string, string | undefined]> = [
 			['Command', line.command],
-			['Agent', line.agent],
+			['Agent', resolved.detail],
 			['App', app],
 			['On', on],
 			['Task', line.task],
@@ -597,16 +676,20 @@ export class LoamAgentLog extends FASTElement {
 			['Why', line.code],
 			['Journal id', line.call],
 		];
-		drawn.facts.replaceChildren(
-			...facts.flatMap(([name, value]) => {
-				if (!value) return [];
-				const term = this.ownerDocument.createElement('dt');
-				const said = this.ownerDocument.createElement('dd');
-				term.textContent = name;
-				said.textContent = value;
-				return [term, said];
-			})
-		);
+		const factsKey = facts.map(([name, value]) => (value ? `${name}\0${value}` : '')).join('\n');
+		if (factsKey !== drawn.factsKey) {
+			drawn.factsKey = factsKey;
+			drawn.facts.replaceChildren(
+				...facts.flatMap(([name, value]) => {
+					if (!value) return [];
+					const term = this.ownerDocument.createElement('dt');
+					const said = this.ownerDocument.createElement('dd');
+					term.textContent = name;
+					said.textContent = value;
+					return [term, said];
+				})
+			);
+		}
 		const asks = line.state === 'asked' ? line : undefined;
 		if (drawn.asks?.notification !== asks?.notification) {
 			drawn.asks = asks;

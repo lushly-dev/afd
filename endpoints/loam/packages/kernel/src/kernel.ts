@@ -89,6 +89,8 @@ export type KernelInterface = 'palette' | 'agent' | 'apps' | 'mcp';
 
 /** `CallOptions.onLabels` on the call's context, which `copilot/taint.ts` reads by `Symbol.for` (5.1, #4181). */
 const LABEL_SINK = Symbol.for('dev.loam/label-sink');
+/** `CallOptions.connection` on the call's context, which `activity/feed.ts` reads by `Symbol.for` (#6152). */
+const CONNECTION = Symbol.for('dev.loam/connection');
 const SPECIALIST_TOOLS = Symbol.for('dev.loam/specialist-tools');
 
 /** Suggestion for a refused name (phase 0 specification, 6.1). */
@@ -1194,6 +1196,14 @@ export async function createKernelParts(
 		// top-level call alone, never of an app's or a nested one.
 		if (callOptions.onLabels)
 			(context as unknown as Record<symbol, unknown>)[LABEL_SINK] = callOptions.onLabels;
+		if (
+			iface === 'agent' &&
+			fields.parent === undefined &&
+			(!held || held.person === person()) &&
+			((typeof callOptions.connection === 'string' && callOptions.connection !== '') ||
+				typeof callOptions.connection === 'function')
+		)
+			(context as unknown as Record<symbol, unknown>)[CONNECTION] = callOptions.connection;
 		if (gated) {
 			(context as unknown as Record<symbol, unknown>)[KERNEL_OWN] = own;
 			if (principal) context.principal = principal;

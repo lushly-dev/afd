@@ -20,6 +20,8 @@ export type AgentLogKernelV1 = Pick<LoamKernel, 'call' | 'subscribe' | 'activity
 export interface AgentLineV1 extends Omit<ActivityV1, 'agent'> {
 	/** The agent, by the name it gives itself. */
 	agent: string;
+	/** Page-local opaque handle from `ActivityV1.agent.connection` (#6152); never rendered in the DOM. */
+	connection?: string;
 	startedAt: number;
 }
 
@@ -43,6 +45,64 @@ export interface PlaceV1 {
 const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+/** One connected agent's display name, and whether another connected agent shares its base name (#6152). */
+export interface NamedConnectionV1 {
+	who: string;
+	twin: boolean;
+}
+
+/** How one call line names its agent on the summary line and in open details (#6152). */
+export interface ResolvedAgentV1 {
+	where: string;
+	detail: string;
+	twin: boolean;
+}
+
+function namedRows(
+	rows: readonly Pick<InboundConnectionRowV1, 'client' | 'number'>[]
+): NamedConnectionV1[] {
+	const names = rows.map(({ client }) => agentName(client));
+	return rows.map(({ number }, index) => {
+		const name = names[index] as string;
+		const twin = names.indexOf(name) !== names.lastIndexOf(name);
+		return { who: twin ? `${name} (${number})` : name, twin };
+	});
+}
+
+/** Map each connection's opaque handle to its display name, shared with `placeWords` (#6152). */
+export function connectionNames(
+	rows: readonly Pick<InboundConnectionRowV1, 'connection' | 'client' | 'number'>[]
+): Map<string, NamedConnectionV1> {
+	const named = namedRows(rows);
+	return new Map(
+		rows.map(({ connection }, index) => [connection, named[index] as NamedConnectionV1])
+	);
+}
+
+/** Resolve one line's agent name at draw time from the latest `connection-list` (#6152). */
+export function lineAgent(
+	line: Pick<AgentLineV1, 'agent' | 'connection'>,
+	connections: ReadonlyMap<string, NamedConnectionV1>,
+	gone: boolean
+): ResolvedAgentV1 {
+	const found = line.connection === undefined ? undefined : connections.get(line.connection);
+	if (found) return { where: found.who, detail: found.who, twin: found.twin };
+	return {
+		where: line.agent,
+		detail:
+			gone && line.connection !== undefined
+				? `${line.agent} (this agent is no longer in the list)`
+				: line.agent,
+		twin: false,
+	};
+}
+
+/** The outside tab's name: the agent's own while one works here, and one name for all once there are more. */
+export function tabWords(lines: readonly AgentLineV1[]): string {
+	const agents = new Set(lines.map(({ agent, connection }) => connection ?? agent));
+	return agents.size === 1 ? (lines[0]?.agent ?? 'Outside agents') : 'Outside agents';
+}
+
 /**
  * Where each connection works, in words. Those whose names read alike have their numbers, in brackets, and a project's
  * name is in quotation marks: a client's name can hold neither, and a project may be named for the workspace.
@@ -51,22 +111,18 @@ export function placeWords(
 	rows: readonly InboundConnectionRowV1[],
 	now: number = Date.now()
 ): PlaceV1[] {
-	const names = rows.map(({ client }) => agentName(client));
+	const named = namedRows(rows);
 	const today = new Date(now).toDateString();
-	return rows.map(({ number, state, project, usedAt }, index) => {
-		const name = names[index] as string;
-		const twin = names.indexOf(name) !== names.lastIndexOf(name);
-		return {
-			who: twin ? `${name} (${number})` : name,
-			at: project
-				? `Works in “${project.name}”`
-				: state === 'workspace'
-					? 'Works in the workspace'
-					: 'Has no project: ask it to choose one',
-			used: `Last used ${(new Date(usedAt).toDateString() === today ? time : day).format(usedAt)}`,
-			state,
-		};
-	});
+	return rows.map(({ state, project, usedAt }, index) => ({
+		who: (named[index] as NamedConnectionV1).who,
+		at: project
+			? `Works in “${project.name}”`
+			: state === 'workspace'
+				? 'Works in the workspace'
+				: 'Has no project: ask it to choose one',
+		used: `Last used ${(new Date(usedAt).toDateString() === today ? time : day).format(usedAt)}`,
+		state,
+	}));
 }
 
 /** Whether the call goes on: it runs, or waits for the person. */
@@ -141,9 +197,10 @@ export class AgentLog {
 		// Loam's own agent shows its calls in its conversation.
 		if (agent.kind !== 'outside') return;
 		const before = this.#lines.get(said.call);
-		const line = {
+		const line: AgentLineV1 = {
 			...said,
 			agent: agentName(agent.client),
+			...(agent.connection !== undefined ? { connection: agent.connection } : {}),
 			startedAt: before?.startedAt ?? said.at,
 		};
 		this.#lines.set(said.call, line);

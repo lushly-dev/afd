@@ -193,7 +193,16 @@ describe('an app’s page hears how an agent’s call of its commands goes (#563
 	};
 
 	it('gives the page where the agent works and which agent, and nothing else', () => {
-		expect(activityHint(message({ task: 'tsk_1', state: 'working' }), page)).toEqual({
+		const handle = `con_${'ab'.repeat(16)}`;
+		const hint = activityHint(
+			message({
+				task: 'tsk_1',
+				state: 'working',
+				agent: { kind: 'outside', client: 'sketcher', connection: handle },
+			}),
+			page
+		);
+		expect(hint).toEqual({
 			call: 'loam-1',
 			state: 'working',
 			command: 'pictures-picture-crop',
@@ -201,6 +210,8 @@ describe('an app’s page hears how an agent’s call of its commands goes (#563
 			client: 'sketcher',
 			item: 'pic_7',
 		});
+		expect(JSON.stringify(hint)).not.toContain(handle);
+		expect('connection' in (hint ?? {})).toBe(false);
 		const member = { kind: 'specialist' as const, delegation: 'dlg_1', member: 'agt_1' };
 		expect(activityHint(message({ agent: member, document: 'doc_1' }), page)).toEqual({
 			call: 'loam-1',

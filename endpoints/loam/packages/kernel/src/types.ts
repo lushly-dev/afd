@@ -179,12 +179,15 @@ export interface LoamKernel {
 	dispose(): Promise<void>;
 }
 
-/** Which agent made a call (#5635). `client` is the name the agent gives itself, so it proves nothing. */
+/**
+ * Which agent made a call (#5635). `client` is the name the agent gives itself, so it proves nothing.
+ * `connection` (#6152) is a page-local, per-person opaque handle meaningless outside `connection-list`.
+ */
 export type ActivityAgentV1 =
 	| { kind: 'copilot' }
 	| { kind: 'specialist'; delegation: string; member?: string }
 	| { kind: 'member'; member: string }
-	| { kind: 'outside'; client?: string };
+	| { kind: 'outside'; client?: string; connection?: string };
 
 /** An app's page hears of a call that reached the app; a listener here, of one that waits or was stopped too. */
 export type ActivityStateV1 = ActivityHintV1['state'] | 'asked' | 'refused';
@@ -232,6 +235,12 @@ export interface CallOptions {
 	 * (`AGENT_NAME_RESERVED`). Read by `agent.call` alone: the palette's calls are the person's.
 	 */
 	agent?: string;
+	/**
+	 * The page-local opaque handle of the outside connection that made this call (#6152), or a resolver called
+	 * synchronously beside the activity feed's person check: carried on `ActivityV1.agent.connection` alone, read
+	 * by `agent.call` on top-level calls, never journaled or stored.
+	 */
+	connection?: string | ((person: string | undefined) => string | undefined);
 	/**
 	 * The copilot's trace. Read only from the options object the kernel made for the agent port's
 	 * half: on any other call it is ignored, so no caller can claim a session or a turn.

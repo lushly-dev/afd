@@ -38,6 +38,8 @@ const STILL_ASKED = 'CONFIRMATION_GROUP_INDIVIDUAL_REQUIRED';
 /** The confirmations' gate's own word on a call (`settings/confirmation-parts.ts`), which no server or caller can set. */
 const RAISED = Symbol.for('dev.loam/raised');
 const STORED = Symbol.for('dev.loam/stored');
+/** The outside connection's page-local handle (`kernel.ts`, #6152). */
+const CONNECTION = Symbol.for('dev.loam/connection');
 
 /** One call, and what each message says of it throughout. */
 interface Line {
@@ -111,7 +113,11 @@ const wordsOf = (name: string): string => {
 };
 
 /** Which agent it is. An outside client's name, and an agent's from a host's own call, is that agent's own word. */
-function agentOf(id: string, trace: CopilotTraceV1 | undefined): ActivityAgentV1 {
+function agentOf(
+	id: string,
+	trace: CopilotTraceV1 | undefined,
+	connection?: string
+): ActivityAgentV1 {
 	const member = id.startsWith(AGENT_MEMBER_PREFIX);
 	if (trace?.delegation !== undefined)
 		return {
@@ -121,9 +127,14 @@ function agentOf(id: string, trace: CopilotTraceV1 | undefined): ActivityAgentV1
 		};
 	if (id === 'copilot') return { kind: 'copilot' };
 	if (member) return { kind: 'member', member: id };
-	if (id === OUTSIDE_AGENT) return { kind: 'outside' };
+	const handle = connection ? { connection } : {};
+	if (id === OUTSIDE_AGENT) return { kind: 'outside', ...handle };
 	const named = `${OUTSIDE_AGENT}-`;
-	return { kind: 'outside', client: id.startsWith(named) ? id.slice(named.length) : id };
+	return {
+		kind: 'outside',
+		client: id.startsWith(named) ? id.slice(named.length) : id,
+		...handle,
+	};
 }
 
 /** The kernel's own commands that say how a task goes. */
@@ -204,16 +215,26 @@ export function createActivityFeed(deps: ActivityDeps): ActivityFeed {
 		const item = key === undefined ? undefined : idOf(own(given, key));
 		// A connected app's `document` is its own word, never a Loam document's id.
 		const document = owner?.recorded ? undefined : idOf(own(given, 'document'));
+		const who = person();
+		const rawConnection = (context as unknown as Record<symbol, unknown>)[CONNECTION];
+		const resolvedConnection =
+			typeof rawConnection === 'function'
+				? (rawConnection as (person: string | undefined) => unknown)(who)
+				: rawConnection;
+		const connection =
+			typeof resolvedConnection === 'string' && resolvedConnection !== ''
+				? resolvedConnection
+				: undefined;
 		const call = {
 			call: context.traceId ?? '',
 			command,
 			title: deps.definitionOf?.(command)?.title ?? wordsOf(owner?.tool ?? bare),
-			agent: agentOf(context.actor.id ?? '', fields.trace),
+			agent: agentOf(context.actor.id ?? '', fields.trace, connection),
 			...(owner ? { instance: owner.instance } : {}),
 			...(document !== undefined ? { document } : {}),
 			...(item !== undefined ? { item } : {}),
 		};
-		return { line: { call, person: person(), starts }, reached: false };
+		return { line: { call, person: who, starts }, reached: false };
 	}
 
 	/** The scope the chain settled on, which every word of the call says from then on. */

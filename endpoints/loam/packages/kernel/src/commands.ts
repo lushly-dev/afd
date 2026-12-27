@@ -98,8 +98,10 @@ export const PALETTE_SEARCH_LIMIT = { max: 50, default: 20 } as const;
 /** What says whose each command is, and whether its app is open. */
 type InboundAppsV1 = Pick<AppsRuntime, 'owners' | 'summaries'>;
 
-/** One outside connection as `connection-list` shows it to the person (#5682). Its id is never here. */
+/** One outside connection as `connection-list` shows it to the person (#5682). Its wire session id is never here. */
 export interface InboundConnectionRowV1 {
+	/** Page-local, per-person random handle to join with `ActivityV1.agent.connection` (#6152); meaningless elsewhere. */
+	connection: string;
 	/** The client's name as its session has it, or `null` for one that gives none. */
 	client: string | null;
 	/** Which of the person's whose names read alike it is, from 1: the same until it becomes another person's. */
