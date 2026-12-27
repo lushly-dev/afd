@@ -53,12 +53,14 @@ const session = createSessionRefresh(base, desktopInvoke);
 /** The reader and the ports, in a chunk of their own: what stage B calls. */
 async function loadApps(raw: unknown): Promise<AppsLoad> {
 	// Named here because this chunk has the bundler's dynamic import helper, and that one does not.
-	return (await import('./deployment.js')).readOrNotice(
-		raw,
-		document,
-		base,
-		() => import('@lushly-dev/loam-chrome/view'),
-		session.mountChunk
+	return import('./deployment.js').then((m) =>
+		m.readOrNotice(
+			raw,
+			document,
+			base,
+			() => import('@lushly-dev/loam-chrome/view'),
+			session.mountChunk
+		)
 	);
 }
 
@@ -75,6 +77,15 @@ const loadAuth = () => import('./auth.js');
 /** The address's query as the page was opened: the shell may move the address before the `auth` chunk can read it. */
 const { search } = location;
 
+/** Names what the page shows on its root element, which the tests wait for. */
+const show = (host: string) => {
+	document.documentElement.dataset.loamHost = host;
+};
+
+/** A notice in place of the shell. */
+const notice = (words: { heading: string; message: string }) =>
+	renderNotice(document.body, { themeCss, ...words });
+
 async function boot(): Promise<void> {
 	const raw: unknown = await fetch(new URL('deployment.json', base))
 		.then((response) => response.json())
@@ -82,94 +93,69 @@ async function boot(): Promise<void> {
 	const read = readBoot(raw);
 	if (read === undefined) {
 		// Nothing Loam wrote: the reader loads at once to say why (9.4).
-		await renderNotice(document.body, {
-			themeCss,
-			heading: CANNOT_START,
-			message: await refusalOf(raw),
-		});
-		document.documentElement.dataset.loamHost = 'failed';
+		await notice({ heading: CANNOT_START, message: await refusalOf(raw) });
+		show('failed');
 		return;
 	}
 	const { identity } = read;
-	// A join or recovery link (phase 3 specification, 5.6, 5.7): a page of its own over the provider, with no kernel.
-	const link = /^~\/(join|recover)$/.exec(
-		new URL(location.href).pathname.slice(new URL(base).pathname.length)
-	)?.[1];
-	// The OAuth login and consent pages (phase 3 specification, 9.4): a page of their own over the provider, as above.
-	const oauth = /^~\/oauth\/(login|consent)$/.exec(
-		new URL(location.href).pathname.slice(new URL(base).pathname.length)
-	)?.[1];
-	if (oauth) {
-		const authBase =
-			identity?.mode === 'provider' && AUTH_PATH.test(String(identity.path))
-				? new URL(identity.path, base).href
-				: undefined;
+	const provided = identity?.mode === 'provider';
+	// A path off the pattern sends nothing: signed out, and stage B refuses the projection (fail closed).
+	const authBase =
+		provided && AUTH_PATH.test(String(identity.path))
+			? new URL(identity.path, base).href
+			: undefined;
+	const methods =
+		provided && Array.isArray(identity.methods) ? identity.methods.map(String) : ['passkey'];
+	// A join or recovery link (phase 3 specification, 5.6, 5.7), and the OAuth login and consent pages (9.4): each a
+	// page of its own over the provider, with no kernel.
+	const [, link, oauth] =
+		/^~\/(?:(join|recover)|oauth\/(login|consent))$/.exec(
+			new URL(location.href).pathname.slice(new URL(base).pathname.length)
+		) ?? [];
+	if (link || oauth) {
 		if (!authBase) {
-			await renderNotice(document.body, {
-				themeCss,
-				heading: 'This page does not work here',
-				message: 'This deployment has no sign-in provider, so no app can connect to it.',
-			});
+			await notice(
+				oauth
+					? {
+							heading: 'This page does not work here',
+							message: 'This deployment has no sign-in provider, so no app can connect to it.',
+						}
+					: {
+							heading: 'This link does not work here',
+							message:
+								'This deployment has no sign-in provider, so it has no invitations or recovery links.',
+						}
+			);
 			return;
 		}
-		const [{ mountOAuthPage }, { applyPageAppearance, createOAuthProvider }] = await Promise.all([
+		const [pages, auth] = await Promise.all([
 			import('@lushly-dev/loam-chrome/account'),
 			loadAuth(),
 		]);
 		// The person's appearance where this profile knows it, else the system's, as the shell would show (R9).
-		await applyPageAppearance(document, window, applyAppearance);
-		await mountOAuthPage(document.body, {
-			themeCss,
-			base,
-			query: new URL(location.href).searchParams,
-			kind: oauth as 'login' | 'consent',
-			provider: createOAuthProvider(authBase),
-			methods:
-				identity?.mode === 'provider' && Array.isArray(identity.methods)
-					? identity.methods.map(String)
-					: ['passkey'],
-		});
-		document.documentElement.dataset.loamHost = 'oauth';
-		return;
-	}
-	if (link) {
-		const authBase =
-			identity?.mode === 'provider' && AUTH_PATH.test(String(identity.path))
-				? new URL(identity.path, base).href
-				: undefined;
-		if (!authBase) {
-			await renderNotice(document.body, {
-				themeCss,
-				heading: 'This link does not work here',
-				message:
-					'This deployment has no sign-in provider, so it has no invitations or recovery links.',
+		await auth.applyPageAppearance(document, window, applyAppearance);
+		const page = { themeCss, base, query: new URL(location.href).searchParams };
+		if (oauth)
+			await pages.mountOAuthPage(document.body, {
+				...page,
+				kind: oauth as 'login' | 'consent',
+				provider: auth.createOAuthProvider(authBase),
+				methods,
 			});
-			return;
-		}
-		const [{ mountLinkPage }, { applyPageAppearance, createLinkProvider }] = await Promise.all([
-			import('@lushly-dev/loam-chrome/account'),
-			loadAuth(),
-		]);
-		await applyPageAppearance(document, window, applyAppearance);
-		await mountLinkPage(document.body, {
-			themeCss,
-			base,
-			query: new URL(location.href).searchParams,
-			kind: link as 'join' | 'recover',
-			provider: createLinkProvider(authBase),
-		});
-		document.documentElement.dataset.loamHost = 'link';
+		else
+			await pages.mountLinkPage(document.body, {
+				...page,
+				kind: link as 'join' | 'recover',
+				provider: auth.createLinkProvider(authBase),
+			});
+		show(oauth ? 'oauth' : 'link');
 		return;
 	}
 	// A `provider` deployment's session probe, before stage A chooses a scope for its person (phase 3
 	// specification, 4.2); the `auth` chunk loads in stage B. `local` sends no probe.
 	let provider: ProviderIdentity | undefined;
 	let shown: ShellIdentity | undefined;
-	if (identity?.mode === 'provider') {
-		// A path off the pattern sends nothing: signed out, and stage B refuses the projection (fail closed).
-		const authBase = AUTH_PATH.test(String(identity.path))
-			? new URL(identity.path, base).href
-			: undefined;
+	if (provided) {
 		const held = await probeIdentity(
 			authBase && `${authBase}/loam/whoami`,
 			async (current, from) => {
@@ -181,7 +167,7 @@ async function boot(): Promise<void> {
 		provider = held;
 		shown = {
 			organization: String(identity.organization ?? ''),
-			methods: Array.isArray(identity.methods) ? identity.methods.map(String) : ['passkey'],
+			methods,
 			standing() {
 				const last = held.last();
 				return {
@@ -231,29 +217,31 @@ async function boot(): Promise<void> {
 	const identityPorts = provider && session.identityPorts(provider.ports, hosted);
 	let host = await createHostKernel({
 		overlayAnchors,
-		...(provider ? { auth: provider.adapter, membership: provider.membership, identityPorts } : {}),
+		auth: provider?.adapter,
+		membership: provider?.membership,
+		identityPorts,
 		environment: mediaEnvironment(window),
 		boot: read,
 		appsLoader: () => loadApps(raw),
 		// Any shape at this workspace names the scope: a project's slug, or `null` for workspace level, so
 		// `/personal/hello` paints the workspace whatever `loam.scope` records (6.3, as amended by step 5).
-		...(workspace === read.workspace.id ? { initialScope: { project: project ?? null } } : {}),
-		...(copilot ? { copilot: copilot.options } : {}),
+		initialScope: workspace === read.workspace.id ? { project: project ?? null } : undefined,
+		copilot: copilot?.options,
 		desktop: desktopInvoke,
 	});
 	if (host.kind === 'notice') {
-		await renderNotice(document.body, { themeCss, ...host.notice });
-		document.documentElement.dataset.loamHost = 'store';
+		await notice(host.notice);
+		show('store');
 		return;
 	}
 	if (host.kind === 'locked') {
-		const notice = await renderNotice(document.body, { themeCss, ...OTHER_TAB_NOTICE });
-		document.documentElement.dataset.loamHost = 'locked';
+		const locked = await notice(OTHER_TAB_NOTICE);
+		show('locked');
 		try {
 			// Stay on the notice with a blocking Web Lock wait, then boot as soon as the predecessor or other tab lets go (#1634).
 			while (host.kind === 'locked') host = await host.waitForLock();
 		} finally {
-			notice.remove();
+			locked.remove();
 		}
 	}
 	const shell = await mountShell(document.body, {
@@ -283,16 +271,15 @@ async function boot(): Promise<void> {
 			.then(() => (provider as ProviderIdentity).adapter.load())
 			.then(async (auth) => (await loadAuth()).sayReturned(shell, auth, search))
 			.catch(reportError);
-	document.documentElement.dataset.loamHost = 'web';
+	show('web');
 }
 
 boot().catch(async (error: unknown) => {
 	// A store that cannot open (blocked, out of quota, a newer version) leaves no blank page.
 	reportError(error);
-	await renderNotice(document.body, {
-		themeCss,
+	await notice({
 		heading: CANNOT_START,
 		message: `Its local stores could not open: ${error instanceof Error ? error.message : String(error)}. Reload to try again.`,
 	});
-	document.documentElement.dataset.loamHost = 'failed';
+	show('failed');
 });

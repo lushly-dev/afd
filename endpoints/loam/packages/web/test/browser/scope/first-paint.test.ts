@@ -158,7 +158,8 @@ describe('P2-E1: one first paint', () => {
 				};
 				expect(scoped.data.project?.slug).toBe('atlas');
 				expect(scoped.data.scope.project).toMatch(/^prj_/);
-				expect(deep.held.some((path) => STAGE_B.test(path))).toBe(true);
+				// Stage B asks a moment after the mark, as above.
+				await expect.poll(() => deep.held.some((path) => STAGE_B.test(path))).toBe(true);
 			})
 		);
 		deep.release();
@@ -295,9 +296,12 @@ describe('P2-E1: one first paint', () => {
 			() => performance.getEntriesByName('first-contentful-paint').length > 0
 		);
 		await page.waitForFunction(() => performance.getEntriesByName('loam-stage-b').length > 0);
-		expect(
-			site.held.some((path) => /app-manifest\.json$/.test(path) || STAGE_B_CHUNK.test(path))
-		).toBe(true);
+		// Stage B asks a moment after the mark, so this waits until it has.
+		await expect
+			.poll(() =>
+				site.held.some((path) => /app-manifest\.json$/.test(path) || STAGE_B_CHUNK.test(path))
+			)
+			.toBe(true);
 		expect((await railOrder(page)).sort()).toEqual(['broken', 'hello', 'tally']);
 		expect(await entryOf(page, 'broken').getAttribute('aria-label')).toBe('broken (unavailable)');
 		expect(await entryOf(page, 'hello').getAttribute('aria-label')).toBe('Hello (loading)');

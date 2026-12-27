@@ -57,22 +57,23 @@ const ELEMENTS: [typeof FASTElement, { name: string }][] = [
 ];
 
 /** Every element the chrome defines, by tag name; the last ones load when they are needed. */
-export const CHROME_ELEMENTS: readonly string[] = Object.freeze([
-	...ELEMENTS.map(([, definition]) => definition.name),
-	'loam-palette',
-	'loam-resize-handle',
-	'loam-notice',
-	'loam-mount',
-	'loam-list',
-	'loam-part-header',
-	'loam-status-action',
-	'loam-toast-region',
-	'loam-toast',
-	'loam-modal',
-	'loam-tooltip',
-	'loam-project-list',
-	'loam-task-panel',
-]);
+export const CHROME_ELEMENTS: readonly string[] = /* @__PURE__ */ (() =>
+	Object.freeze([
+		...ELEMENTS.map(([, definition]) => definition.name),
+		'loam-palette',
+		'loam-resize-handle',
+		'loam-notice',
+		'loam-mount',
+		'loam-list',
+		'loam-part-header',
+		'loam-status-action',
+		'loam-toast-region',
+		'loam-toast',
+		'loam-modal',
+		'loam-tooltip',
+		'loam-project-list',
+		'loam-task-panel',
+	]))();
 
 let defined: Promise<void> | null = null;
 

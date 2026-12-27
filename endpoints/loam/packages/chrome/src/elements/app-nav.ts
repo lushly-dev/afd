@@ -181,7 +181,7 @@ export abstract class LoamAppNav extends FASTElement {
 		const path = event.composedPath();
 		const { type } = event;
 		this.#tooltip ??= import('./tooltip.js')
-			.then(({ attachTooltip }) => attachTooltip(this))
+			.then((m) => m.attachTooltip(this))
 			.then((tip) => {
 				this.#wakeOn('removeEventListener');
 				return tip;

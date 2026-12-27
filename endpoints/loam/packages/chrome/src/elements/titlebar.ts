@@ -243,7 +243,7 @@ export class LoamTitlebar extends FASTElement {
 		if (reason) {
 			button.setAttribute('aria-describedby', note.id);
 			// Title and description are available immediately. Only the visual hint needs this chunk.
-			void import('./toggle-reason.js').then(({ explain }) => explain(this)).catch(reportError);
+			void import('./toggle-reason.js').then((m) => m.explain(this)).catch(reportError);
 		} else button.removeAttribute('aria-describedby');
 	}
 

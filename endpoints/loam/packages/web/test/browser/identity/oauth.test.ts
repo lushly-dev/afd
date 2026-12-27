@@ -10,10 +10,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
 	axe,
 	type DeploymentSite,
+	deploymentEntry,
+	deploymentFile,
 	focused,
 	kernelCall,
 	launchForDevHost,
 	openShell,
+	packApp,
 	providerDeployment,
 	type ShellPage,
 	serveDeployment,
@@ -513,5 +516,51 @@ describe('P3-E20: the login page (9.4)', () => {
 				'Connect Claude Code'
 			)
 		);
+	});
+});
+
+describe('a page of the provider, in a deployment with none', () => {
+	it.each([
+		[
+			'~/oauth/login',
+			'This page does not work here',
+			'This deployment has no sign-in provider, so no app can connect to it.',
+		],
+		[
+			'~/oauth/consent',
+			'This page does not work here',
+			'This deployment has no sign-in provider, so no app can connect to it.',
+		],
+		[
+			'~/join',
+			'This link does not work here',
+			'This deployment has no sign-in provider, so it has no invitations or recovery links.',
+		],
+		[
+			'~/recover',
+			'This link does not work here',
+			'This deployment has no sign-in provider, so it has no invitations or recovery links.',
+		],
+	])('%s says why it does not work', async (path, heading, message) => {
+		const local = await serveDeployment({
+			config: deploymentFile(deploymentEntry('hello', await packApp('hello'))),
+		});
+		// Not `openPage`, which waits for the page to name its host: a page that stops at this notice names none.
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		const errors: string[] = [];
+		page.on('pageerror', (error) => errors.push(error.message));
+		page.on('console', (entry) => {
+			if (entry.type() === 'error') errors.push(entry.text());
+		});
+		await page.goto(`${local.root}${path}?token=t`);
+		const notice = page.locator('loam-notice');
+		await notice.waitFor({ timeout: 30_000 });
+		expect(await notice.locator('h1').textContent()).toBe(heading);
+		expect(await notice.locator('p').first().textContent()).toBe(message);
+		expect(await page.locator('loam-shell').count()).toBe(0);
+		expect(errors).toEqual([]);
+		await context.close();
+		await local.close();
 	});
 });

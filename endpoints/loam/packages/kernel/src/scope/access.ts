@@ -27,7 +27,7 @@ export interface MembershipV1 {
 }
 
 /** `local` mode's membership: every actor is a member and an owner (2.1). */
-export const LOCAL_MEMBERSHIP: MembershipV1 = Object.freeze({
+export const LOCAL_MEMBERSHIP: MembershipV1 = /* @__PURE__ */ Object.freeze({
 	mode: 'local',
 	members: new Map(),
 	digest: LOCAL_ACTOR,
