@@ -22,6 +22,7 @@ import type {
 	ServerCallAnswerV1,
 	ServerCallRequestV1,
 	TrustRecordSnapshotV1,
+	TrustRecordUnchangedV1,
 } from '../src/trust-records.js';
 import type { KernelPorts } from '../src/types.js';
 import type { P7SeedV1, SeededDraftV1 } from './p7-drafts.js';
@@ -198,7 +199,14 @@ export async function createTeamHarness(
 				? (snapshot.data as TrustRecordSnapshotV1).generation
 				: '';
 			const answered: ServerCallAnswerV1 = { result, generation };
-			return (await answer?.(person, request, answered)) ?? answered;
+			if (!answer) return answered;
+			// A unit that changes what the server says changes the whole snapshot, never an `unchanged` (#5992).
+			const { unchanged } = (result.data ?? {}) as Partial<TrustRecordUnchangedV1>;
+			const whole =
+				unchanged && request.command === 'trust-record-snapshot'
+					? { result: await call(person, request.command, { closed: true }), generation }
+					: answered;
+			return (await answer(person, request, whole)) ?? answered;
 		};
 		// The handler worker, held and watched where a unit asks (step 13).
 		const openHandlerWorker: NonNullable<KernelPorts['openHandlerWorker']> = async (

@@ -219,6 +219,15 @@ export interface TrustRecordSnapshotV1 {
 }
 
 /**
+ * What `trust-record-snapshot` answers a page whose `known` generation is still the current one (#5992): the server read
+ * and checked everything a snapshot takes, and what it would send is what the page holds.
+ */
+export interface TrustRecordUnchangedV1 {
+	generation: string;
+	unchanged: true;
+}
+
+/**
  * A version offered to the team (phase 7 specification, 10.2), as the server holds it and each copy shows it: an app
  * version without its files, bundles and manifest, which only `app-version-files` reads.
  */

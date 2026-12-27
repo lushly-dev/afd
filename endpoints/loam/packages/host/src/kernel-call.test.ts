@@ -349,6 +349,34 @@ describe('6.2: a routed call runs on the server kernel as the person', () => {
 		expect(snapshot.result.data.generation).toBe(body.generation);
 	});
 
+	it('#5992: answers a snapshot whose generation the page holds with that alone, and the whole of one that changed', async () => {
+		const ask = async (input: object) => {
+			const { status, body } = await kernelCall(member, {
+				command: 'trust-record-snapshot',
+				input,
+				scope: { workspace: 'acme' },
+			});
+			expect(status).toBe(200);
+			const { result, generation } = JSON.parse(body) as {
+				result: { data: { generation: string; projects?: unknown[] } };
+				generation: string;
+			};
+			return { bytes: Buffer.byteLength(body), data: result.data, generation };
+		};
+		const whole = await ask({ closed: true });
+		const known = whole.data.generation;
+		const same = await ask({ closed: true, known });
+		expect(same.data).toEqual({ generation: known, unchanged: true });
+		expect(same.generation).toBe(known);
+		// Of one size, whatever the snapshot holds.
+		expect(same.bytes).toBeLessThan(400);
+		const made = await kernelCall(owner, { ...CREATE, input: { name: 'Unchanged no more' } });
+		expect(JSON.parse(made.body).result.success, made.body).toBe(true);
+		const news = await ask({ closed: true, known });
+		expect(news.generation).not.toBe(known);
+		expect(news.data.projects).toHaveLength((whole.data.projects?.length ?? 0) + 1);
+	});
+
 	it("answers a refusal 200 with the server's code: a member's workspace-app-set", async () => {
 		const answer = await kernelCall(member, {
 			command: 'workspace-app-set',

@@ -38,6 +38,7 @@ import {
 	type TrustRecordAgentV1,
 	type TrustRecordMigrateResultV1,
 	type TrustRecordSnapshotV1,
+	type TrustRecordUnchangedV1,
 	type WorkspaceExperimentRecordV1,
 } from '../trust-records.js';
 
@@ -110,16 +111,22 @@ function stripKernelOnly(row: StoredConfirmation): NotificationV1 {
 }
 
 /**
- * `trust-record-snapshot` (6.1, 10.1.2): `{ closed? }` to {@link TrustRecordSnapshotV1}, exactly what `project-list`,
+ * `trust-record-snapshot` (6.1, 10.1.2): `{ closed?, known? }` to {@link TrustRecordSnapshotV1}, exactly what `project-list`,
  * `workspace-app-list`, `agent-member-list`, and the server-authoritative phase 4 tables (`setting`,
  * `experiment-enablement`, `autonomy`, person cap, person experiments excluding `'~told'`, and `sntf_*` confirmations)
  * answer the call's person, and the SHA-256 of the whole as canonical JSON. Prunes settled/expired `sntf_*` older than
  * 24h from the server store.
+ *
+ * A page that names the generation it holds as `known` is answered {@link TrustRecordUnchangedV1} when this one is the
+ * same (#5992). Only the answer is shorter: every read, access check, expiry and prune runs before the two are compared.
  */
 export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition {
 	const { kit } = deps;
-	const input = kit.z.strictObject({ closed: kit.z.optional(kit.z.boolean()) });
-	return kit.define<typeof input, TrustRecordSnapshotV1>({
+	const input = kit.z.strictObject({
+		closed: kit.z.optional(kit.z.boolean()),
+		known: kit.z.optional(kit.z.string()),
+	});
+	return kit.define<typeof input, TrustRecordSnapshotV1 | TrustRecordUnchangedV1>({
 		name: 'trust-record-snapshot',
 		description:
 			"What the hosted server's trust records show you: your projects, the workspace's apps, agents, settings, autonomy, experiments and server confirmations",
@@ -131,10 +138,15 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 			type: 'object',
 			properties: {
 				closed: { type: 'boolean', description: 'Whether to name the projects closed to you' },
+				known: {
+					type: 'string',
+					description:
+						'The generation you hold: the answer is `unchanged` alone when it is still the one',
+				},
 			},
 			additionalProperties: false,
 		},
-		async handler({ closed }, context: CommandContext) {
+		async handler({ closed, known }, context: CommandContext) {
 			// Each read's own handler, on this call's context, so its answer is exactly what that command answers this person,
 			// with no nested entry: the snapshot is unjournaled, as the transport reads it after every call (step 5's review).
 			const nested = async <T>(name: string, input: unknown): Promise<CommandResult<T>> => {
@@ -168,12 +180,14 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 			// refuses a snapshot with a field it does not know.
 			hidden?.names.sort();
 			const told = hidden ? { closedProjects: hidden } : {};
-			const answer = async (seen: Omit<TrustRecordSnapshotV1, 'generation'>) =>
-				kit.success({
-					generation: await deps.digest(canonicalJson({ ...seen, ...told })),
-					...seen,
-					...(closed ? told : {}),
-				});
+			const answer = async (seen: Omit<TrustRecordSnapshotV1, 'generation'>) => {
+				const generation = await deps.digest(canonicalJson({ ...seen, ...told }));
+				return kit.success(
+					known === generation
+						? { generation, unchanged: true as const }
+						: { generation, ...seen, ...(closed ? told : {}) }
+				);
+			};
 			if (!deps.store || !deps.scope || !deps.personKey || !deps.recordId) {
 				return answer(base);
 			}
