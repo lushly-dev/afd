@@ -35,7 +35,7 @@ import {
 	sameScope,
 	stampOf,
 } from '../documents/document-types.js';
-import { kernelFailure } from '../errors.js';
+import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import { personOf } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import { archivedRefusal, setMain } from '../scope/main-state.js';
@@ -48,6 +48,7 @@ export const DOCUMENT_KIT: DocumentKit = Object.freeze({
 	define: defineCommandWithSchema,
 	success,
 	kernelFailure,
+	pageDecided: Object.freeze({ details: Object.freeze({ [PAGE_DECIDED]: true }) }),
 	notLoaded,
 	personOf,
 	projectNotFound,

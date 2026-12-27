@@ -27,7 +27,7 @@ import type {
 	unknown,
 	xor,
 } from 'zod/mini';
-import type { kernelFailure } from '../errors.js';
+import type { KernelFailureExtra, kernelFailure } from '../errors.js';
 import type { ScopeV1 } from '../types.js';
 import type { personOf } from './access.js';
 import type { archivedRefusal, setMain } from './main-state.js';
@@ -40,6 +40,7 @@ export interface DocumentKit {
 	readonly define: typeof defineCommandWithSchema;
 	readonly success: typeof success;
 	readonly kernelFailure: typeof kernelFailure;
+	readonly pageDecided: KernelFailureExtra;
 	/** A command whose own chunk did not load. */
 	readonly notLoaded: typeof notLoaded;
 	readonly personOf: typeof personOf;
