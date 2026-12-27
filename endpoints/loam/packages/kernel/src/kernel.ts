@@ -249,6 +249,8 @@ export interface KernelParts extends InboundParts {
 	 * `createAppCallRegistry`, an app's call to another app's command (phase 5 specification, 9.1).
 	 */
 	readonly registries: KernelRegistries;
+	/** Resolve at call time because opening or ending a preview replaces its commands. */
+	previewRegistry(iface: 'palette' | 'agent'): DirectCommandRegistry | undefined;
 	/**
 	 * Build two new registries with `commands` as the apps' commands, over the same journal. In-flight
 	 * calls finish on the old ones. Mounted discovery is what changes the set (phase 1 specification,
@@ -822,6 +824,8 @@ export async function createKernelParts(
 
 	/** What `late/` gives the kernel's parts, once it has loaded. */
 	let lateParts: LateParts | undefined;
+	const previewRegistry = (iface: 'palette' | 'agent') =>
+		lateParts?.preview(iface, (on, commands) => ({ registry: build(on, commands), commands }));
 	/** True once `setAppCommands` has rebuilt `current` with `lateParts` (so `mcpOptions` never snapshots stage A). */
 	let lateInstalled = false;
 	/** The projection stage B keeps in the workspace store, once it is read (4.1). */
@@ -1109,19 +1113,24 @@ export async function createKernelParts(
 		// Only a call the caller's interface may make: one it is not exposed to runs, and is refused as it was live, so a
 		// replay never answers it from an entry its handler could not have reached (#859). An app's call to another app's
 		// command, on the `apps` registry, which the `apps` chunk builds: none before the apps load, when nothing runs.
-		const runsOn =
-			iface === 'apps'
+		const usePreview = iface !== 'apps' && iface !== 'mcp' && callOptions.copy === 'preview';
+		const preview = usePreview ? previewRegistry(iface) : undefined;
+		const runsOn = usePreview
+			? preview?.registry
+			: iface === 'apps'
 				? appsRegistry()
 				: iface === 'mcp'
 					? (registries.mcp ?? registries.agent)
-					: // The person's preview copy of a draft (phase 7's 7.2): `late/`'s registry of the open previews' commands.
-						callOptions.copy
-						? lateParts?.preview(iface, build)
-						: registries[iface];
+					: registries[iface];
 		if (runsOn === undefined) return failure(runtimeUnavailable('no app has loaded yet'));
 		let rerun: NestedRerunV1['rerun'] | undefined;
 		if (fields.parent !== undefined && runsOn.hasCommand(name)) {
-			const answered = internals.answerNested?.(fields.parent, name, input ?? {}, current.commands);
+			const answered = internals.answerNested?.(
+				fields.parent,
+				name,
+				input ?? {},
+				preview?.commands ?? current.commands
+			);
 			if (answered && 'rerun' in answered) rerun = answered.rerun;
 			else if (answered) {
 				// A replay's answer from an entry of this name: an `apps` call has one only once its grant admitted it (9.1).
@@ -1191,6 +1200,7 @@ export async function createKernelParts(
 			...fields,
 			...(persona ? { persona } : {}),
 			...rerun?.context,
+			...(preview ? { copy: 'preview' } : {}),
 			...(trace ? { copilotSession: trace.session, turn: trace.turn, trace } : {}),
 			actor,
 			scope:
@@ -1436,6 +1446,7 @@ export async function createKernelParts(
 	};
 	return {
 		kernel,
+		previewRegistry: (iface) => previewRegistry(iface)?.registry,
 		// With the `apps` registry once the apps have loaded, so a replay runs an `apps` entry where it ran (9.1).
 		get registries() {
 			appsRegistry();
