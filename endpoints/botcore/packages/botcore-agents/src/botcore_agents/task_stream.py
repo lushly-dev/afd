@@ -16,18 +16,21 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING
+from collections.abc import AsyncGenerator
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from afd import CommandResult, error, success
+from afd.core.errors import CommandError
 from afd.core.streaming import (
+    CompleteChunk,
+    DataChunk,
+    ErrorChunk,
+    ProgressChunk,
     StreamChunk,
     create_complete_chunk,
     create_data_chunk,
     create_error_chunk,
     create_progress_chunk,
-    is_complete_chunk,
-    is_error_chunk,
 )
 from botcore_llm.chat_stream import llm_chat_stream
 from botcore_llm.session import turn_may_be_running
@@ -42,8 +45,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _error_chunk(result: CommandResult, chunks_before_error: int = 0) -> StreamChunk:
-    return create_error_chunk(result.error, chunks_before_error=chunks_before_error)
+def _error_chunk(result: CommandResult[Any], chunks_before_error: int = 0) -> StreamChunk:
+    err = result.error or CommandError(
+        code="TASK_EXECUTION_ERROR",
+        message="Task failed without error details",
+        suggestion="Check task_status, then assign the task again",
+    )
+    return create_error_chunk(err, chunks_before_error=chunks_before_error)
 
 
 def _terminal_chunk(
@@ -59,13 +67,18 @@ def _terminal_chunk(
     )
 
 
-_DONE = object()
+class _DoneSentinel:
+    pass
+
+
+_DONE = _DoneSentinel()
+_QueueItem: TypeAlias = StreamChunk | tuple[Literal["error"], Exception] | _DoneSentinel
 
 
 async def _pump_chat(
     session_id: str,
     description: str,
-    queue: asyncio.Queue[object],
+    queue: asyncio.Queue[_QueueItem],
 ) -> None:
     """Drain ``llm_chat_stream`` into *queue* so cancellation can abort it immediately."""
     try:
@@ -79,9 +92,9 @@ async def _pump_chat(
 
 
 async def _get_or_cancel(
-    queue: asyncio.Queue[object],
+    queue: asyncio.Queue[_QueueItem],
     cancel_event: asyncio.Event,
-) -> tuple[bool, object]:
+) -> tuple[bool, _QueueItem]:
     """Wait for the next queued item, or return ``(True, _DONE)`` once *cancel_event* fires."""
     if cancel_event.is_set():
         return True, _DONE
@@ -107,7 +120,9 @@ async def _get_or_cancel(
         raise
 
 
-async def _run(orch: AgentOrchestrator, task: Task, agent: str) -> AsyncIterator[StreamChunk]:
+async def _run(
+    orch: AgentOrchestrator, task: Task, agent: str
+) -> AsyncGenerator[StreamChunk, None]:
     """Execute *task* on *agent*, forwarding the agent's chat stream."""
     # Register the cancel signal before the first await so cancellation during _begin_task's
     # autosave is never missed and never leaves _run indexing a popped progress entry.
@@ -130,13 +145,15 @@ async def _run(orch: AgentOrchestrator, task: Task, agent: str) -> AsyncIterator
         yield create_progress_chunk(
             0.0, message=f"Task {task.id} started on {agent}", phase="started"
         )
-        status, result = "failed", "Chat stream ended without a result"
-        suggestion, details = "", None
+        status: Literal["completed", "failed", "cancelled"] = "failed"
+        result = "Chat stream ended without a result"
+        suggestion = ""
+        details: dict[str, Any] | None = None
         if cancel_event.is_set() or task.status == "cancelled":
             status, result = "cancelled", ""
         else:
             session_id = state.session_id
-            queue: asyncio.Queue[object] = asyncio.Queue(maxsize=1)
+            queue: asyncio.Queue[_QueueItem] = asyncio.Queue(maxsize=1)
             pump = asyncio.create_task(_pump_chat(session_id, task.description, queue))
             orch._active_runs[task.id] = pump
             while True:
@@ -144,32 +161,34 @@ async def _run(orch: AgentOrchestrator, task: Task, agent: str) -> AsyncIterator
                 if was_cancelled or task.status == "cancelled":
                     status, result = "cancelled", ""
                     break
-                if item is _DONE:
+                if isinstance(item, _DoneSentinel):
                     break
-                if isinstance(item, tuple) and len(item) == 2 and item[0] == "error":
-                    exc = item[1]
+                if isinstance(item, tuple):
+                    _, exc = item
                     status, result = "failed", str(exc)
                     logger.warning("Task %s execution error: %s", task.id, exc)
                     break
                 chunk = item
-                if chunk.type == "progress":
+                if isinstance(chunk, ProgressChunk):
                     progress["progress_message"] = chunk.message or ""
                     yield create_progress_chunk(0.0, message=chunk.message, phase=chunk.phase)
-                elif chunk.type == "data":
+                elif isinstance(chunk, DataChunk):
                     data_chunks += 1
+                    chunk_data = chunk.data if isinstance(chunk.data, dict) else {}
                     # Separate the messages of a tool-using turn.
-                    if message_id is not None and chunk.data.get("message_id") != message_id:
+                    if message_id is not None and chunk_data.get("message_id") != message_id:
                         progress["partial_result"] += "\n\n"
-                    message_id = chunk.data.get("message_id")
-                    progress["partial_result"] += chunk.data.get("text", "")
+                    message_id = chunk_data.get("message_id")
+                    progress["partial_result"] += chunk_data.get("text", "")
                     yield create_data_chunk(
-                        {**chunk.data, "task_id": task.id},
+                        {**chunk_data, "task_id": task.id},
                         index=chunk.index,
                         is_last=chunk.is_last,
                     )
-                elif is_complete_chunk(chunk):
-                    status, result = "completed", chunk.data.get("content", "")
-                elif is_error_chunk(chunk):
+                elif isinstance(chunk, CompleteChunk):
+                    if isinstance(chunk.data, dict):
+                        status, result = "completed", chunk.data.get("content", "")
+                elif isinstance(chunk, ErrorChunk):
                     status, result = "failed", chunk.error.message
                     if (chunk.error.details or {}).get("turn_may_be_running"):
                         # Another task on this session would run beside that turn.
@@ -212,13 +231,28 @@ async def _wind_down(
         await orch._finish_task(task, state, "cancelled", "")
 
 
+def _resolved_agent_name(resolved: CommandResult[dict[str, Any]]) -> str | StreamChunk:
+    """Return the resolved agent name, or an error chunk when target resolution failed."""
+    if not resolved.success:
+        return _error_chunk(resolved)
+    if not resolved.data or "name" not in resolved.data:
+        return _error_chunk(
+            error(
+                "TASK_EXECUTION_ERROR",
+                "Resolved execution target without an agent name",
+                suggestion="Check team_status and pass an explicit agent name",
+            )
+        )
+    return str(resolved.data["name"])
+
+
 async def stream_assign(
     orch: AgentOrchestrator,
     description: str,
     agent: str = "",
     role: str = "",
     priority: int = 5,
-) -> AsyncIterator[StreamChunk]:
+) -> AsyncGenerator[StreamChunk, None]:
     """Assign a task and stream its execution.
 
     Yields a progress chunk naming the task id and agent when the task starts,
@@ -228,14 +262,14 @@ async def stream_assign(
     or an error chunk. Closing the stream early aborts the chat turn and marks
     the task cancelled.
     """
-    resolved = await orch._resolve_execution_target(agent=agent, role=role)
-    if not resolved.success:
-        yield _error_chunk(resolved)
+    target = _resolved_agent_name(await orch._resolve_execution_target(agent=agent, role=role))
+    if not isinstance(target, str):
+        yield target
         return
 
     task = Task(description=description, priority=priority)
     orch._tasks[task.id] = task
-    async with contextlib.aclosing(_run(orch, task, resolved.data["name"])) as run:
+    async with contextlib.aclosing(_run(orch, task, target)) as run:
         async for chunk in run:
             yield chunk
 
@@ -245,7 +279,7 @@ async def stream_resume(
     task_id: str,
     agent: str = "",
     role: str = "",
-) -> AsyncIterator[StreamChunk]:
+) -> AsyncGenerator[StreamChunk, None]:
     """Resume a pending or assigned task and stream its execution, as ``stream_assign``."""
     task = orch._tasks.get(task_id)
     if task is None:
@@ -261,9 +295,9 @@ async def stream_resume(
         )
         return
 
-    resolved = await orch._resolve_execution_target(agent=agent, role=role)
-    if not resolved.success:
-        yield _error_chunk(resolved)
+    target = _resolved_agent_name(await orch._resolve_execution_target(agent=agent, role=role))
+    if not isinstance(target, str):
+        yield target
         return
 
     # Target resolution may await spawning a role agent; recheck that the same task is
@@ -280,16 +314,16 @@ async def stream_resume(
 
     task.result = ""
     task.completed_at = None
-    async with contextlib.aclosing(_run(orch, task, resolved.data["name"])) as run:
+    async with contextlib.aclosing(_run(orch, task, target)) as run:
         async for chunk in run:
             yield chunk
 
 
-async def collect_task(stream: AsyncIterator[StreamChunk]) -> CommandResult[dict]:
+async def collect_task(stream: AsyncGenerator[StreamChunk, None]) -> CommandResult[dict[str, Any]]:
     """Collect a task stream into the CommandResult the non-streaming commands return."""
     async with contextlib.aclosing(stream) as chunks:
         async for chunk in chunks:
-            if is_error_chunk(chunk):
+            if isinstance(chunk, ErrorChunk):
                 err = chunk.error
                 return error(
                     err.code,
@@ -298,8 +332,9 @@ async def collect_task(stream: AsyncIterator[StreamChunk]) -> CommandResult[dict
                     retryable=err.retryable,
                     details=err.details,
                 )
-            if is_complete_chunk(chunk):
-                return success(data=chunk.data, reasoning=chunk.reasoning)
+            if isinstance(chunk, CompleteChunk):
+                data = chunk.data if isinstance(chunk.data, dict) else {}
+                return success(data=data, reasoning=chunk.reasoning)
     return error(
         "TASK_EXECUTION_ERROR",
         "Task stream ended without a result",

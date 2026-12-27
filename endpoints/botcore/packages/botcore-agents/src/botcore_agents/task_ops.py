@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from afd import CommandResult, Warning, error, success
 from botcore_llm.session import turn_may_be_running
@@ -84,7 +84,7 @@ class TaskOperationsMixin:
         self,
         task: Task,
         state: AgentState,
-        status: str,
+        status: Literal["completed", "failed", "cancelled"],
         result: str,
         suggestion: str = "",
         details: dict[str, Any] | None = None,

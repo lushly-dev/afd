@@ -134,12 +134,11 @@ async def move_default_memory(
                     suggestion="Fix the cause and run the move again",
                     details={"backup": backup},
                 )
+        unreadable: OSError | ValueError | None = None
         try:
             written = store._read_file(target_path)
         except (OSError, ValueError) as exc:
             written, unreadable = {}, exc
-        else:
-            unreadable = None
         mismatched = sorted(
             key
             for key, entry in wanted.items()

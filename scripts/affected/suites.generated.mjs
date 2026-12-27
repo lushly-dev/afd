@@ -790,7 +790,7 @@ export const SUITES = [
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen mypy src botcore-connectors/src",
+				"run": "uv run --frozen mypy src botcore-connectors/src packages/botcore-agents/src packages/botcore-llm/src packages/botcore-memory/src plugins/botcore-teams/src",
 				"origin": {
 					"job": "core-and-package",
 					"leg": null,

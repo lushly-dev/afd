@@ -9,20 +9,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import anyio
 from afd import CommandResult, error, success
 from afd.core.errors import CommandError
 from afd.core.streaming import (
+    CompleteChunk,
+    ErrorChunk,
     StreamChunk,
     create_complete_chunk,
     create_data_chunk,
     create_error_chunk,
     create_progress_chunk,
-    is_complete_chunk,
-    is_error_chunk,
 )
 
 from .session import SessionEntry, get_session_registry
@@ -107,7 +107,7 @@ async def llm_chat_stream(
     message: str,
     attachments: list[dict] | None = None,
     timeout: float | None = None,
-) -> AsyncIterator[StreamChunk]:
+) -> AsyncGenerator[StreamChunk, None]:
     """Send a message to an active LLM session and stream the reply.
 
     Yields a progress chunk when the message is sent and for each tool the
@@ -253,14 +253,15 @@ async def llm_chat_stream(
             await _stop_turn(entry, turn)
 
 
-def chat_result(chunk: StreamChunk) -> CommandResult[dict] | None:
+def chat_result(chunk: StreamChunk) -> CommandResult[dict[str, Any]] | None:
     """Convert a terminal ``llm_chat_stream`` chunk into a CommandResult.
 
     Returns None for progress and data chunks.
     """
-    if is_error_chunk(chunk):
+    if isinstance(chunk, ErrorChunk):
         err = chunk.error
         return error(err.code, err.message, suggestion=err.suggestion, details=err.details)
-    if is_complete_chunk(chunk):
-        return success(data=chunk.data, reasoning=chunk.reasoning)
+    if isinstance(chunk, CompleteChunk):
+        data = chunk.data if isinstance(chunk.data, dict) else {}
+        return success(data=data, reasoning=chunk.reasoning)
     return None

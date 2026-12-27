@@ -94,11 +94,16 @@ class TargetResolutionMixin:
         if not start_result.success:
             # Clean up the created-but-failed-to-start agent
             del self._agents[instance_name]
+            err = start_result.error
             return error(
                 "ROLE_SPAWN_FAILED",
                 f"Spawned {instance_name!r} for role {role!r} but failed to start: "
-                f"{start_result.error.message}",
-                suggestion=start_result.error.suggestion,
+                f"{err.message if err is not None else 'unknown error'}",
+                suggestion=(
+                    err.suggestion
+                    if err is not None and err.suggestion
+                    else "Check agent configuration and retry"
+                ),
             )
 
         return success(
@@ -152,6 +157,12 @@ class TargetResolutionMixin:
             resolved = await self._resolve_agent_for_role(role)
             if not resolved.success:
                 return resolved
+            if not resolved.data or "name" not in resolved.data:
+                return error(
+                    "ROLE_RESOLUTION_ERROR",
+                    f"Resolved role {role!r} without an agent name",
+                    suggestion="Check agent role configuration and retry",
+                )
             agent = resolved.data["name"]
 
         if agent not in self._agents:

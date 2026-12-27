@@ -26,7 +26,7 @@ from .targets import TargetResolutionMixin
 from .task_ops import TaskOperationsMixin
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     from afd.core.streaming import StreamChunk
 
@@ -223,9 +223,22 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
                 return start_timed_out(name, _START_TIMEOUT)
 
         if not result.success:
+            err = result.error
             return error(
                 "SESSION_CREATE_ERROR",
-                f"Failed to create LLM session for {name!r}: {result.error.message}",
+                f"Failed to create LLM session for {name!r}: "
+                f"{err.message if err is not None else 'unknown error'}",
+                suggestion=(
+                    err.suggestion
+                    if err is not None and err.suggestion
+                    else "Check model availability with llm_model_list and retry agent_start"
+                ),
+            )
+        if not result.data or "session_id" not in result.data:
+            return error(
+                "SESSION_CREATE_ERROR",
+                f"LLM session created for {name!r} without a session_id",
+                suggestion="Check the LLM backend with llm_session_list and retry agent_start",
             )
 
         now = datetime.now(UTC)
@@ -321,7 +334,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
 
     def assign_task_stream(
         self, description: str, agent: str = "", role: str = "", priority: int = 5
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Assign a task and stream its progress; see ``task_stream``."""
         from .task_stream import stream_assign
 
@@ -340,7 +353,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
 
     def resume_task_stream(
         self, task_id: str, agent: str = "", role: str = ""
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk, None]:
         """Resume a pending task and stream its progress; see ``task_stream``."""
         from .task_stream import stream_resume
 

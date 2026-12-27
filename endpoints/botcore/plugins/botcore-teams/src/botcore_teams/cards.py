@@ -84,7 +84,7 @@ def _render_sources(sources: list[Source]) -> dict[str, Any]:
 
 
 def render_command_result(
-    result: CommandResult,  # type: ignore[type-arg]
+    result: CommandResult[Any],
     *,
     original_text: str | None = None,
 ) -> dict[str, Any]:
@@ -100,7 +100,7 @@ def render_command_result(
     return _render_error(result, original_text=original_text)
 
 
-def _render_success(result: CommandResult) -> dict[str, Any]:  # type: ignore[type-arg]
+def _render_success(result: CommandResult[Any]) -> dict[str, Any]:
     body: list[dict[str, Any]] = []
 
     # Header with reasoning
@@ -162,7 +162,7 @@ def _render_success(result: CommandResult) -> dict[str, Any]:  # type: ignore[ty
 
 
 def _render_error(
-    result: CommandResult,  # type: ignore[type-arg]
+    result: CommandResult[Any],
     *,
     original_text: str | None = None,
 ) -> dict[str, Any]:

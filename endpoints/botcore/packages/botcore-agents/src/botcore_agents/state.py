@@ -266,11 +266,12 @@ class OrchestratorPersistenceMixin:
 
     async def _autosave_if_configured(self, reason: str) -> None:
         """Persist a best-effort snapshot after durable lifecycle changes."""
-        if not self._autosave_enabled():
+        backend = self._backend
+        if backend is None or not self._autosave_enabled():
             return
 
         try:
-            await self._backend.save(self._build_snapshot())
+            await backend.save(self._build_snapshot())
             _orchestrator_logger.debug("Autosaved orchestrator state after %s", reason)
         except Exception as exc:
             _orchestrator_logger.warning("Autosave failed after %s: %s", reason, exc)

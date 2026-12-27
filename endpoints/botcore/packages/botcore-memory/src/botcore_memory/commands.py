@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from afd import CommandResult, error, success
 
@@ -193,7 +195,7 @@ async def memory_search(
     scope_id: str | None = None,
     tags: list[str] | None = None,
     limit: int = 10,
-) -> CommandResult[dict]:
+) -> CommandResult[list[dict[str, Any]]]:
     """Search memory entries by substring match on key/value.
 
     Args:
@@ -215,6 +217,7 @@ async def memory_search(
 
     # For agent scope, always resolve to the caller's own scope_id to prevent
     # cross-agent memory leakage. For team/task scopes, None means "search all".
+    resolved_scope_id: str | None
     if scope == "agent":
         resolved_scope_id = resolve_scope_id(scope, scope_id, caller)
     else:
@@ -334,7 +337,13 @@ async def memory_list(
     )
 
 
-MEMORY_COMMANDS = [memory_set, memory_get, memory_search, memory_delete, memory_list]
+MEMORY_COMMANDS: list[Callable[..., Any]] = [
+    memory_set,
+    memory_get,
+    memory_search,
+    memory_delete,
+    memory_list,
+]
 
 MEMORY_DOCS = """\
 # Memory Commands

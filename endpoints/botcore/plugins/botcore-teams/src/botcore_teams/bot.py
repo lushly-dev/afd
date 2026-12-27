@@ -111,7 +111,7 @@ class TeamsBot(TeamsActivityHandler):
     async def on_invoke_activity(self, turn_context: TurnContext) -> Any:
         identity = await self._authorize(turn_context)
         if identity is None:
-            return self._create_invoke_response()  # type: ignore[attr-defined]
+            return self._create_invoke_response()
 
         activity = turn_context.activity
         value = activity.value or {}
@@ -126,7 +126,7 @@ class TeamsBot(TeamsActivityHandler):
             attachments=[Attachment(**att)],
         )
         await turn_context.send_activity(reply)
-        return self._create_invoke_response()  # type: ignore[attr-defined]
+        return self._create_invoke_response()
 
 
 def _activity_to_dict(activity: Activity) -> dict[str, Any]:
