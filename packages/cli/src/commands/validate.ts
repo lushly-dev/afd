@@ -27,7 +27,7 @@ import {
 } from '../output.js';
 import { terminalText } from '../terminal.js';
 import { matchesCategory } from '../tool-category.js';
-import { collectValues, formatOption, headerOption } from './options.js';
+import { collectValues, formatOption, headerOption, numberInRange } from './options.js';
 import { runSurfaceValidation } from './validate-surface.js';
 
 /**
@@ -53,7 +53,8 @@ export function registerValidateCommand(program: Command): void {
 		.option(
 			'--similarity-threshold <n>',
 			'Similarity threshold for surface validation (0-1)',
-			'0.7'
+			numberInRange(0, 1),
+			0.7
 		)
 		.option(
 			'--skip-category <name>',

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpClient } from '@lushly-dev/afd-client';
+import { CommanderError } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -1209,5 +1210,79 @@ describe('CLI command workflows', () => {
 		const errors = vi.mocked(console.error).mock.calls.flat().join('\n');
 		expect(errors).toContain('Could not connect to http://test/sse?key=***');
 		expect(errors).toContain('401 Unauthorized');
+	});
+
+	describe('numeric option validation across commands (#6072)', () => {
+		async function parseError(...args: string[]): Promise<unknown> {
+			vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+			vi.spyOn(process, 'exit').mockImplementation(() => {
+				throw new Error('exit');
+			});
+			const cli = createCli(args, { throwOnUsageError: true });
+			try {
+				await cli.parseAsync(args, { from: 'user' });
+				return null;
+			} catch (error) {
+				return error;
+			}
+		}
+
+		it.each([
+			['call --timeout trailing', ['call', 'todo-get', '--timeout', '5s']],
+			['call --timeout negative', ['call', 'todo-get', '--timeout', '-1']],
+			['call --timeout fraction', ['call', 'todo-get', '--timeout', '1.5']],
+			['stream --timeout trailing', ['stream', 'export-run', '--timeout', '5s']],
+			['stream --timeout non-number', ['stream', 'export-run', '--timeout', 'abc']],
+			['stream --timeout fraction', ['stream', 'export-run', '--timeout', '10.5']],
+			['connect --timeout trailing', ['connect', 'http://localhost:3100/mcp', '--timeout', '5s']],
+			['connect --timeout negative', ['connect', 'http://localhost:3100/mcp', '--timeout', '-5']],
+			['scenario run --timeout trailing', ['scenario', 'run', 'x.yaml', '--timeout', '5s']],
+			['scenario run --timeout negative', ['scenario', 'run', 'x.yaml', '--timeout', '-1']],
+			[
+				'scenario coverage --timeout trailing',
+				['scenario', 'coverage', 'x.yaml', '--timeout', '5s'],
+			],
+			[
+				'scenario coverage --timeout fraction',
+				['scenario', 'coverage', 'x.yaml', '--timeout', '3.5'],
+			],
+			[
+				'validate --similarity-threshold trailing',
+				['validate', '--surface', '--similarity-threshold', '0.7x'],
+			],
+			[
+				'validate --similarity-threshold negative',
+				['validate', '--surface', '--similarity-threshold', '-0.1'],
+			],
+			[
+				'validate --similarity-threshold > 1',
+				['validate', '--surface', '--similarity-threshold', '1.5'],
+			],
+			[
+				'validate --similarity-threshold abc',
+				['validate', '--surface', '--similarity-threshold', 'abc'],
+			],
+		])('refuses %s as an invalid option argument', async (_label, args) => {
+			mocks.ensureConnected.mockResolvedValue(client());
+			mocks.createClient.mockReturnValue(client());
+			const error = await parseError(...args);
+			expect(error).toBeInstanceOf(CommanderError);
+			expect((error as CommanderError).code).toBe('commander.invalidArgument');
+		});
+
+		it('accepts --timeout 0 on afd stream as no deadline', async () => {
+			const stream = vi.fn().mockImplementation(async function* () {
+				yield { type: 'complete', totalChunks: 0, totalDurationMs: 1 };
+			});
+			mocks.ensureConnected.mockResolvedValue(client({ stream }));
+
+			await run('stream', 'export.run', '{}', '--timeout', '0');
+
+			expect(stream).toHaveBeenCalledWith(
+				'export.run',
+				{},
+				expect.objectContaining({ timeout: 0 })
+			);
+		});
 	});
 });

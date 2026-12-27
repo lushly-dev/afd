@@ -15,10 +15,10 @@ import { pathToFileURL } from 'node:url';
 import { type JournalEntry, parseJournal } from '@lushly-dev/afd-core';
 import type { JournalReplayTarget, ReplayJournalOptions } from '@lushly-dev/afd-server';
 import chalk from 'chalk';
-import { type Command, InvalidArgumentError } from 'commander';
+import type { Command } from 'commander';
 import { type OutputFormat, printError, safeJson } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { collectValues, formatOption } from './options.js';
+import { collectValues, formatOption, positiveInteger } from './options.js';
 import { printReplayReport } from './replay-output.js';
 
 /** Default bounds on the journal file, so an untrusted file cannot exhaust memory. */
@@ -229,14 +229,6 @@ interface ReplayCliOptions {
 	maxLineBytes: number;
 	format: OutputFormat;
 	verbose?: boolean;
-}
-
-function positiveInteger(value: string): number {
-	const number = Number(value);
-	if (!Number.isSafeInteger(number) || number < 1) {
-		throw new InvalidArgumentError('Expected a positive integer.');
-	}
-	return number;
 }
 
 /**

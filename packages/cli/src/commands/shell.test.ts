@@ -1,5 +1,6 @@
 import type { McpClient } from '@lushly-dev/afd-client';
 import type { McpTool } from '@lushly-dev/afd-core';
+import { CommanderError } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -431,4 +432,27 @@ describe('interactive shell', () => {
 		expect(savedOutput).not.toContain('savedu');
 		expect(savedOutput).not.toContain('savedpw');
 	});
+
+	it.each(['5s', 'abc', '-1', '0', '2.5'])(
+		'refuses invalid --timeout %s before starting the shell (#6072)',
+		async (value) => {
+			mocks.readline.on.mockImplementation(
+				(event: string, handler: (...args: unknown[]) => unknown) => {
+					mocks.handlers.set(event, handler);
+					if (event === 'close') queueMicrotask(() => handler());
+					return mocks.readline;
+				}
+			);
+			const args = ['shell', '--timeout', value];
+			const error = await createCli(args, { throwOnUsageError: true })
+				.parseAsync(args, { from: 'user' })
+				.then(
+					() => null,
+					(caught: unknown) => caught
+				);
+			expect(error).toBeInstanceOf(CommanderError);
+			expect((error as CommanderError).code).toBe('commander.invalidArgument');
+			expect(mocks.readline.prompt).not.toHaveBeenCalled();
+		}
+	);
 });

@@ -13,14 +13,8 @@ import {
 	RequestTimeoutError,
 	SessionLimitError,
 } from '@lushly-dev/afd-client';
-import {
-	type CommandError,
-	type CommandResult,
-	ErrorCodes,
-	failure,
-	type McpToolCallResult,
-	success,
-} from '@lushly-dev/afd-core';
+import { callResult } from '@lushly-dev/afd-client/internal/call-result';
+import { type CommandError, type CommandResult, ErrorCodes, failure } from '@lushly-dev/afd-core';
 import { type CliTransport, getConfig } from './config.js';
 import {
 	HEADERS_ENV,
@@ -319,40 +313,6 @@ export async function connectWithAuth(
 	}
 }
 
-/** Convert an `McpToolCallResult` returned by `client.callTool` into a `CommandResult`. */
-function parseToolCallResult(result: McpToolCallResult): CommandResult {
-	const text = result.content
-		?.filter((item): item is { type: 'text'; text: string } => item.type === 'text')
-		.map((item) => item.text)
-		.join('\n');
-
-	let parsed: unknown;
-	if (text) {
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			parsed = undefined;
-		}
-	}
-	if (
-		typeof parsed === 'object' &&
-		parsed !== null &&
-		'success' in parsed &&
-		typeof (parsed as { success?: unknown }).success === 'boolean'
-	) {
-		return parsed as CommandResult;
-	}
-	if (result.isError) {
-		return failure({
-			code: 'TOOL_ERROR',
-			message: text || 'Tool execution failed',
-			suggestion: 'Check the tool arguments and try again',
-		});
-	}
-	if (parsed !== undefined) return success(parsed);
-	return success(text ?? '');
-}
-
 /** Whether `client`'s tool list marks `name` read-only, with no contradicting marker. */
 export function isReadOnlyListedTool(client: McpClient, name: string): boolean {
 	const tools = typeof client.getTools === 'function' ? client.getTools() : [];
@@ -520,7 +480,7 @@ export async function callWithOAuthRetry(
 		const raw = await (request
 			? client.callTool(name, args, request)
 			: client.callTool(name, args));
-		return parseToolCallResult(raw);
+		return callResult(raw);
 	} catch (error) {
 		if (!isUnauthorizedError(error)) {
 			return mapCallToolError(client, name, error);

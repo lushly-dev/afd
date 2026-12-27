@@ -19,6 +19,10 @@
 		"./direct": {
 			"types": "./dist/direct.d.ts",
 			"import": "./dist/direct.js"
+		},
+		"./internal/call-result": {
+			"types": "./dist/internal-call-result.d.ts",
+			"import": "./dist/internal-call-result.js"
 		}
 	},
 	"main": "./dist/index.js",

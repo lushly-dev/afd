@@ -35,12 +35,12 @@ import {
 import { terminalText } from '../terminal.js';
 import { getStoredToken, tryDefaultTokenStorePath } from '../token-store.js';
 import { matchesCategory } from '../tool-category.js';
-import { headerOption, TRANSPORTS, transportOption } from './options.js';
+import { headerOption, TRANSPORTS, timeoutMs, transportOption } from './options.js';
 
 interface ShellOptions extends ConnectFlags {
 	url?: string;
 	transport?: CliTransport;
-	timeout?: string;
+	timeout?: number;
 	reconnect: boolean;
 }
 
@@ -80,7 +80,11 @@ export function registerShellCommand(program: Command): void {
 				'Transport (default: the saved one, else streamable-http, or sse for /sse, http for /message)'
 			)
 		)
-		.option('--timeout <ms>', 'Request timeout in milliseconds (default: the saved timeout)')
+		.option(
+			'--timeout <ms>',
+			'Request timeout in milliseconds (default: the saved timeout)',
+			timeoutMs
+		)
 		.option('--no-reconnect', 'Do not reconnect automatically when the connection drops')
 		.addOption(headerOption())
 		.action(async (options: ShellOptions) => {
@@ -89,7 +93,7 @@ export function registerShellCommand(program: Command): void {
 			}
 			const config = getConfig();
 			const session: ShellSession = {
-				timeout: options.timeout ? Number.parseInt(options.timeout, 10) : (config.timeout ?? 30000),
+				timeout: options.timeout ?? config.timeout ?? 30000,
 				reconnect: options.reconnect !== false,
 				headers: headersOrExit(options.header),
 				exiting: false,
