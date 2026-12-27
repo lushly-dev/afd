@@ -153,6 +153,15 @@ describe('styling', () => {
 				styledSpan('text', StatusType.SUCCESS, true)
 			);
 		});
+
+		it.each(['unknown', '__proto__', 'toString', 'constructor'])(
+			'falls back to inherit for unknown or prototype status %s in inline mode',
+			(status) => {
+				expect(styledSpan('text', status as StatusTypeValue, false, 'inline')).toBe(
+					'<span style="color: inherit;">text</span>'
+				);
+			}
+		);
 	});
 
 	describe.each(RENDERS)('%s', (_name, render) => {
