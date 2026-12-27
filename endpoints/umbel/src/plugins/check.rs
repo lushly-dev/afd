@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::GRANTS;
 use super::compiled::CompiledPlugin;
 use super::error::PluginError;
-use super::files::{DirFiles, PluginFiles};
+use super::files::{DirFiles, PluginFiles, schema_paths};
 use super::loader::{InstanceReport, Status, embedded_id};
 use super::manifest::{Manifest, PluginKind, Transport};
 use super::packs::{check_pack_files, pack_paths};
@@ -535,6 +535,7 @@ fn boot_host(
             &target,
             manifest.plugin.kind != PluginKind::Mounted,
             &extra,
+            manifest,
             files,
         )?;
         format!("plugins/{id}")
@@ -658,13 +659,14 @@ impl Drop for TempWorkspace {
 
 /// Copy the plugin directory `from` to `to`, leaving out `.git` and `target` (and
 /// `node_modules` unless the plugin is a mount, whose program may need it), symbolic links and
-/// anything past the copy limits. `extra` files, such as a component built under `target/` or those
-/// of a pack or skill whose folder is a link, are copied even if the walk left them out.
+/// anything past the copy limits. Materialize declared files the walk missed (a component under
+/// `target/`, linked schemas, pack or skill files) through the loader's confined reader, within the copy limits.
 fn copy_plugin(
     from: &Path,
     to: &Path,
     skip_node_modules: bool,
     extra: &[String],
+    manifest: &Manifest,
     files: &DirFiles,
 ) -> Result<(), BootError> {
     let io = |path: &Path, error: io::Error| {
@@ -693,6 +695,11 @@ fn copy_plugin(
             let kind = entry
                 .file_type()
                 .map_err(|error| io(&entry.path(), error))?;
+            // Materialize the manifest through the bounded reader below. A read-only
+            // source must not make the temporary manifest read-only.
+            if source == from && name == super::MANIFEST_FILE {
+                continue;
+            }
             if kind.is_symlink() {
                 continue;
             }
@@ -712,10 +719,9 @@ fn copy_plugin(
             fs::copy(entry.path(), target.join(&name)).map_err(|error| io(&entry.path(), error))?;
         }
     }
-    for relative in extra {
-        let destination = to.join(relative);
+    let mut copy_file = |relative: &str, destination: PathBuf| {
         if destination.exists() {
-            continue;
+            return Ok(());
         }
         let length = files.len(relative).map_err(BootError::Setup)?;
         take(length)?;
@@ -726,6 +732,148 @@ fn copy_plugin(
             fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
         }
         fs::write(&destination, content).map_err(|error| io(&destination, error))?;
+        Ok(())
+    };
+    copy_file(super::MANIFEST_FILE, to.join(super::MANIFEST_FILE))?;
+    for relative in extra {
+        copy_file(relative, to.join(relative))?;
+    }
+    let listed_roots: std::collections::HashSet<_> = manifest
+        .packs
+        .iter()
+        .map(|p| &p.path)
+        .chain(manifest.skills.iter().map(|s| &s.path))
+        .filter_map(|root| to.join(root).canonicalize().ok())
+        .collect();
+    let mut aliases = std::collections::BTreeMap::new();
+    let mut names = (0..=COPY_LIMIT_FILES).map(|n| format!("{n}.json"));
+    for relative in schema_paths(manifest) {
+        let destination = to.join(relative);
+        if destination.exists() || aliases.contains_key(relative.as_str()) {
+            continue;
+        }
+        // Compare existing directories in the copy, including on case-insensitive volumes.
+        let parent = destination
+            .ancestors()
+            .skip(1)
+            .find_map(|dir| dir.canonicalize().ok());
+        let listed_root =
+            parent.is_some_and(|dir| dir.ancestors().any(|path| listed_roots.contains(path)));
+        if listed_root {
+            let alias = names
+                .find(|name| !to.join(name).exists() && files.is_gone(name))
+                .ok_or_else(|| BootError::Setup("cannot reserve a trial schema path".to_owned()))?;
+            copy_file(relative, to.join(&alias))?;
+            aliases.insert(relative.as_str(), alias);
+        } else {
+            copy_file(relative, destination)?;
+        }
+    }
+    if !aliases.is_empty() {
+        redirect_schemas(to, &aliases, COPY_LIMIT_BYTES - bytes)?;
     }
     Ok(())
+}
+
+/// A link from a pack or skill to elsewhere in the plugin counts toward its limits
+/// but is absent from its listing. Creating a file there can even invalidate a pack.
+/// For those paths alone, point the trial manifest at regular files at the plugin root.
+/// Replace only the schema tokens so other strings, comments and inline tables survive.
+fn redirect_schemas(
+    to: &Path,
+    aliases: &std::collections::BTreeMap<&str, String>,
+    remaining: u64,
+) -> Result<(), BootError> {
+    #[derive(serde::Deserialize, Default)]
+    struct Fields {
+        input_schema: Option<toml::Spanned<toml::Value>>,
+        returns: Option<toml::Spanned<toml::Value>>,
+        schema: Option<toml::Spanned<toml::Value>>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Locations {
+        commands: Vec<Fields>,
+        pipelines: Vec<Fields>,
+        config: Fields,
+    }
+    let path = to.join(super::MANIFEST_FILE);
+    let mut text = fs::read_to_string(&path).map_err(|e| BootError::Setup(e.to_string()))?;
+    let original_size = text.len();
+    let locations: Locations =
+        toml::from_str(&text).map_err(|e| BootError::Setup(e.to_string()))?;
+    let mut edits = Vec::new();
+    for fields in locations
+        .commands
+        .into_iter()
+        .chain(locations.pipelines)
+        .chain([locations.config])
+    {
+        for field in [fields.input_schema, fields.returns, fields.schema]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(alias) = field.get_ref().as_str().and_then(|rel| aliases.get(rel)) {
+                edits.push((field.span(), alias));
+            }
+        }
+    }
+    edits.sort_by_key(|(span, _)| span.start);
+    for (span, alias) in edits.into_iter().rev() {
+        text.replace_range(span, &format!("\"{alias}\""));
+    }
+    if text.len().saturating_sub(original_size) as u64 > remaining {
+        return Err(BootError::TooLarge(
+            "The trial manifest exceeds the copy budget.".to_owned(),
+        ));
+    }
+    fs::write(path, text).map_err(|e| BootError::Setup(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn copied_schema_is_a_regular_file_and_an_external_target_is_never_copied() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let plugin = root.path().join("plugin");
+        let target = root.path().join("copy");
+        fs::create_dir(&plugin).unwrap();
+        fs::write(plugin.join("source.json"), "{}").unwrap();
+        fs::write(root.path().join("outside.json"), "outside").unwrap();
+        symlink("source.json", plugin.join("schema.json")).unwrap();
+        symlink("../outside.json", plugin.join("other.json")).unwrap();
+        let files = DirFiles::new(&plugin).unwrap();
+
+        let text = r#"manifest_version = 9
+protocol = 1
+[plugin]
+id = "demo"
+title = "Demo"
+version = "1.0.0"
+description = "Schema copy"
+kind = "compiled"
+domains = ["demo"]
+[[commands]]
+name = "demo-read"
+description = "Read"
+effects = ["inspect"]
+input_schema = "schema.json"
+returns = "other.json"
+"#;
+        fs::write(plugin.join(super::super::MANIFEST_FILE), text).unwrap();
+        let manifest = Manifest::parse(text, "demo").unwrap();
+        let result = copy_plugin(&plugin, &target, true, &[], &manifest, &files);
+        assert!(matches!(result, Err(BootError::Setup(_))));
+        assert!(fs::symlink_metadata(target.join("other.json")).is_err());
+        let copied = target.join("schema.json");
+        assert!(fs::symlink_metadata(&copied).unwrap().is_file());
+        fs::write(plugin.join("source.json"), "changed").unwrap();
+        assert_eq!(fs::read_to_string(copied).unwrap(), "{}");
+    }
 }

@@ -183,3 +183,46 @@ async fn a_pack_without_a_pack_toml_is_refused_by_the_booted_host_too() {
     let boot = ask(dir.path(), &plugin).await.boot;
     assert!(boot.starts_with("fail: PACK_INVALID"), "{boot}");
 }
+
+fn workspace_with_linked_schema() -> (tempfile::TempDir, PathBuf) {
+    let (dir, plugin) = workspace();
+    write(&plugin, "packs/voice/pack.toml", PACK_TOML);
+    write(
+        &plugin,
+        "shared/config.json",
+        r#"{"type":"object","additionalProperties":false}"#,
+    );
+    link(&plugin.join("shared"), &plugin.join("packs/voice/schemas"));
+    let manifest = plugin.join("umbel-plugin.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    // Windows normally resolves the same folder regardless of case.
+    let packs = if cfg!(windows) && plugin.join("PACKS").is_dir() {
+        "PACKS"
+    } else {
+        "packs"
+    };
+    fs::write(
+        &manifest,
+        format!("{text}\n[config]\nschema = \"{packs}/voice/schemas/config.json\"\n"),
+    )
+    .unwrap();
+    (dir, plugin)
+}
+
+#[tokio::test]
+async fn a_schema_link_in_a_pack_does_not_add_a_directory_to_the_pack_at_boot() {
+    let (dir, plugin) = workspace_with_linked_schema();
+    assert_accepted(dir.path(), &plugin).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_schema_in_a_pack_boots_with_a_read_only_manifest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, plugin) = workspace_with_linked_schema();
+    let manifest = plugin.join("umbel-plugin.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_accepted(dir.path(), &plugin).await;
+    assert!(fs::metadata(manifest).unwrap().permissions().readonly());
+}

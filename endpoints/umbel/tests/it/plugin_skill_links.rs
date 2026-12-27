@@ -467,3 +467,39 @@ fn a_second_source_of_the_same_plugin_with_an_escaping_skill_link_is_refused_by_
         skills.message
     );
 }
+
+#[tokio::test]
+async fn linked_config_schema_is_available_at_boot_only_inside_the_plugin() {
+    for outside in [true, false] {
+        let (dir, plugin) = workspace();
+        write(&plugin, "skills/style-guide/SKILL.md", GOOD_SKILL);
+        let manifest = plugin.join("umbel-plugin.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            format!("{text}\n[config]\nschema = \"schemas/config.json\"\n"),
+        )
+        .unwrap();
+        let source = if outside { dir.path() } else { &plugin };
+        write(
+            source,
+            "shared/config.json",
+            r#"{"type":"object","additionalProperties":false}"#,
+        );
+        link(&source.join("shared"), &plugin.join("schemas"));
+        if !outside {
+            assert_accepted(dir.path(), &plugin).await;
+            continue;
+        }
+        let answers = ask(dir.path(), &plugin).await;
+        for refusal in [answers.load, answers.check, answers.doctor_sources] {
+            let refusal = refusal.expect("accepted an external schema");
+            assert!(
+                refusal.contains("PLUGIN_MANIFEST_INVALID")
+                    && refusal.contains("leaves the plugin root"),
+                "{refusal}"
+            );
+        }
+        assert!(answers.boot.starts_with("skip"), "{}", answers.boot);
+    }
+}

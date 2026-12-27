@@ -609,6 +609,25 @@ pub(crate) fn load_directory_recorded(
     Ok((manifest, manifest_bytes, files))
 }
 
+/// File-backed schemas needed by both the artifact digest and the trial host.
+pub(crate) fn schema_paths(manifest: &super::Manifest) -> impl Iterator<Item = &String> {
+    manifest
+        .commands
+        .iter()
+        .flat_map(|command| std::iter::once(&command.input_schema).chain(&command.returns))
+        .chain(
+            manifest
+                .pipelines
+                .iter()
+                .map(|pipeline| &pipeline.input_schema),
+        )
+        .chain(manifest.config.iter().map(|config| &config.schema))
+        .filter_map(|schema| match schema {
+            super::SchemaRef::File(path) => Some(path),
+            super::SchemaRef::Inline(_) => None,
+        })
+}
+
 /// Compute the canonical plugin artifact digest entry from the EXACT manifest, schema, and
 /// component bytes cached inside `files` (`RecordingFiles`), shared by both `plugins::load` and
 /// `backends::config_digest`.
@@ -634,26 +653,11 @@ pub(crate) fn compute_plugin_artifact_entry(
         None => None,
     };
     let mut schema_digests = std::collections::BTreeMap::<String, String>::new();
-    let mut record_schema = |schema_ref: &super::SchemaRef| -> Result<(), String> {
-        if let super::SchemaRef::File(rel) = schema_ref
-            && !schema_digests.contains_key(rel)
-        {
+    for rel in schema_paths(manifest) {
+        if !schema_digests.contains_key(rel) {
             let bytes = files.read(rel)?;
             schema_digests.insert(rel.clone(), hash_hex(&bytes));
         }
-        Ok(())
-    };
-    for cmd in &manifest.commands {
-        record_schema(&cmd.input_schema)?;
-        if let Some(returns) = &cmd.returns {
-            record_schema(returns)?;
-        }
-    }
-    for pipeline in &manifest.pipelines {
-        record_schema(&pipeline.input_schema)?;
-    }
-    if let Some(cfg) = &manifest.config {
-        record_schema(&cfg.schema)?;
     }
     if let Some(cid) = compiled_id {
         Ok(serde_json::json!({
@@ -905,6 +909,48 @@ mod tests {
             }
             assert!(lexical_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn file_schemas_for_boot_and_digest_include_each_manifest_location() {
+        let manifest = super::super::Manifest::parse(
+            r#"manifest_version = 9
+protocol = 1
+[plugin]
+id = "demo"
+title = "Demo"
+version = "1.0.0"
+description = "Schema paths"
+kind = "compiled"
+domains = ["demo"]
+[[commands]]
+name = "demo-read"
+description = "Read"
+effects = ["inspect"]
+input_schema = "input.json"
+returns = "result.json"
+[[commands]]
+name = "demo-list"
+description = "List"
+effects = ["inspect"]
+input_schema = { type = "object" }
+[[pipelines]]
+name = "demo-run"
+description = "Run"
+effects = ["inspect"]
+input_schema = "pipeline.json"
+[[pipelines.steps]]
+command = "demo-read"
+[config]
+schema = "config.json"
+"#,
+            "demo",
+        )
+        .unwrap();
+        assert_eq!(
+            schema_paths(&manifest).collect::<Vec<_>>(),
+            ["input.json", "result.json", "pipeline.json", "config.json"]
+        );
     }
 
     #[cfg(feature = "mounted")]
