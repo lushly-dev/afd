@@ -582,3 +582,53 @@ test('view-state hydration failures are redacted and cannot pass category checks
 		await new Promise((resolve) => server.close(resolve));
 	}
 });
+
+test('durable REST fixture rejects blank or whitespace limit and offset with 400 INVALID_QUERY', {
+	timeout: 20_000,
+}, async () => {
+	const temporaryDirectory = await mkdtemp(join(tmpdir(), 'afd-6221-test-'));
+	const tokenA = randomUUID();
+	const tokenB = randomUUID();
+	let fixture;
+	try {
+		fixture = await startFixture(join(temporaryDirectory, 'fixture.sqlite'), tokenA, tokenB);
+		const headers = {
+			authorization: `Bearer ${tokenA}`,
+			'content-type': 'application/json',
+		};
+		const created = await fetch(`${fixture.baseURL}/items`, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify({ id: 'a', v: 1 }),
+		});
+		assert.equal(created.status, 201);
+
+		for (const query of [
+			'limit=abc',
+			'limit=',
+			'limit=%20',
+			'offset=abc',
+			'offset=',
+			'offset=%20',
+		]) {
+			const response = await fetch(`${fixture.baseURL}/items?${query}`, { headers });
+			assert.equal(response.status, 400, `expected 400 for ?${query}`);
+			assert.deepEqual(
+				await response.json(),
+				{ error: 'INVALID_QUERY' },
+				`expected INVALID_QUERY for ?${query}`
+			);
+		}
+
+		const zeroLimit = await fetch(`${fixture.baseURL}/items?limit=0`, { headers });
+		assert.equal(zeroLimit.status, 200);
+		assert.deepEqual(await zeroLimit.json(), { data: [], total: 1 });
+
+		const zeroOffset = await fetch(`${fixture.baseURL}/items?offset=0`, { headers });
+		assert.equal(zeroOffset.status, 200);
+		assert.deepEqual(await zeroOffset.json(), { data: [{ id: 'a', v: 1 }], total: 1 });
+	} finally {
+		await stopFixture(fixture);
+		await rm(temporaryDirectory, { recursive: true });
+	}
+});

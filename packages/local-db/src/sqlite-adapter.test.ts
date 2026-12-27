@@ -326,6 +326,15 @@ setTimeout(() => { db.exec('COMMIT'); db.close(); }, workerData.holdMs);`;
 		await Promise.all([left.create('items', { id: 'a' }), right.create('items', { id: 'b' })]);
 		expect((await left.list('items')).total).toBe(2);
 	});
+
+	it('ignores blank limit in a legacy batch GET path', async () => {
+		const adapter = open(databasePath());
+		await adapter.create('items', { id: 'a', v: 1 });
+		const result = await adapter.batch([{ method: 'GET', path: '/items?limit=' }]);
+		expect(result.results).toEqual([
+			{ status: 200, data: { data: [{ id: 'a', v: 1 }], total: 1 } },
+		]);
+	});
 });
 
 /** A file as the Loam desktop keeps it (phase 6's 10.5): SqliteAdapter's schema, plus two tables of its own. */
