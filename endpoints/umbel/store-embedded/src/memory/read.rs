@@ -2,7 +2,7 @@
 //! statement, before ordering and limits, and never writes or waits on a write lock. Recall
 //! ranks by BM25 over what the reader may read (phase 5 section 9.2, [`super::rank`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params_from_iter};
 use umbel_store::memory::rank::{self, Columns, Corpus, Phrase, RecallRankKey};
@@ -641,12 +641,7 @@ fn corpus(
         }
     }
     let ids: Vec<&str> = lengths.iter().map(|(id, _)| id.as_str()).collect();
-    let keys = keys::lookup(kc, &ids)?;
-    let forgotten: HashSet<&str> = ids
-        .iter()
-        .copied()
-        .filter(|id| keys.destroyed(id).is_some())
-        .collect();
+    let forgotten = keys::destroyed_among(kc, &ids)?;
     let live = lengths
         .iter()
         .filter(|(id, _)| !forgotten.contains(id.as_str()));

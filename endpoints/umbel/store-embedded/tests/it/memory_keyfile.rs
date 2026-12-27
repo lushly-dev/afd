@@ -520,6 +520,22 @@ fn a_marker_and_an_absent_entry_through_get_invalidate_and_confirm() {
     assert!(!row_exists(dir.path(), 1));
 }
 
+/// Recall counts the reader's records without loading their keys: only a match's key is read, so
+/// one of the wrong length stops the recalls that match it and no other.
+#[test]
+fn a_recall_loads_no_key_but_its_matches() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let m = open(dir.path());
+    write(&*m, vec![entry(1, 1), entry(2, 1)]);
+    raw_keys(dir.path())
+        .execute("UPDATE record_keys SET key = x'00' WHERE id = ?1", [id(1)])
+        .expect("damaging a key");
+    let page = recall(&*m, "\"number 2\"").expect("a recall that matches record 2 alone");
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].record.id, id(2));
+    assert!(matches!(recall(&*m, "keyed"), Err(StoreError::Corrupt(_))));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Provisioning.
 

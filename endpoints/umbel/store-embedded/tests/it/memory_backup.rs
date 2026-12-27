@@ -448,6 +448,52 @@ fn a_file_level_copy_put_back_keeps_its_text_until_reindex() {
     assert!(get(&*m, 2).is_some());
 }
 
+#[test]
+fn records_forgotten_before_a_put_back_neither_match_nor_weigh_on_a_recall() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let saved = tempfile::tempdir().expect("a file copy");
+    let m = open(dir.path());
+    let note =
+        |n: u64, text: &str| samples::memory_entry(n, ADA, &[P_ADA], &format!("note {n}"), text);
+    // `alpha` is the rarer word among the records that stay, so record 1 leads. The records to
+    // forget make it the common one: were they still counted, record 2 would lead.
+    let mut kept = vec![note(1, "alpha words"), note(2, "beta words")];
+    kept.extend((3..=5).map(|n| note(n, "beta padding padding padding padding")));
+    kept.extend((6..=20).map(|n| note(n, "filler words")));
+    write(&*m, kept);
+    let expected = recall(&*m, "alpha beta");
+    assert_eq!(expected[..2], [id(1), id(2)], "the rarer word leads");
+    let gone: Vec<u64> = (100..140).collect();
+    write(
+        &*m,
+        gone.iter()
+            .map(|n| note(*n, "alpha padding padding padding padding"))
+            .collect(),
+    );
+    assert_eq!(
+        recall(&*m, "alpha beta")[0],
+        id(2),
+        "the records to forget change the ranking while they stand"
+    );
+    m.checkpoint().expect("checkpoint");
+    std::fs::copy(db_path(dir.path()), saved.path().join("memory.sqlite3")).expect("cp");
+    forget(
+        &*m,
+        ForgetSelector::Ids(gone.iter().map(|n| id(*n)).collect()),
+    );
+    drop(m);
+    // The older file is put back with its rows and index, beside markers that already settled.
+    restore_memory(dir.path(), "main", saved.path()).expect("put back");
+    let m = open(dir.path());
+    let status = m.key_status().expect("key status");
+    assert_eq!((status.destroyed, status.unsettled), (40, 0));
+    let rows: i64 = raw_db(dir.path())
+        .query_row("SELECT COUNT(*) FROM records", [], |r| r.get(0))
+        .expect("records");
+    assert_eq!(rows, 60, "the forgotten rows are back in the file");
+    assert_eq!(recall(&*m, "alpha beta"), expected);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Crashes.
 

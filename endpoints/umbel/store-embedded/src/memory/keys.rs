@@ -433,6 +433,20 @@ pub(crate) fn lookup(conn: &Connection, ids: &[&str]) -> Result<Keys, Fail> {
     Ok(out)
 }
 
+/// Which of `ids` have a destroyed marker, settled or not, in one `SELECT` that loads no live key.
+/// A settled marker counts: an older database put back holds its record's rows again. The ids
+/// drive the read: markers are never removed, so a scan for them would grow for good.
+pub(crate) fn destroyed_among(conn: &Connection, ids: &[&str]) -> Result<HashSet<String>, Fail> {
+    let ids = serde_json::to_string(ids)
+        .map_err(|error| Fail::Store(StoreError::Corrupt(error.to_string())))?;
+    let mut stmt = conn.prepare(
+        "SELECT k.id FROM json_each(?1) i CROSS JOIN record_keys k ON k.id = i.value \
+         WHERE k.key IS NULL",
+    )?;
+    let found = stmt.query_map([ids], |r| r.get(0))?;
+    Ok(found.collect::<Result<_, _>>()?)
+}
+
 /// Every entry, pre-sized from one snapshot count so live key buckets never rehash unzeroized.
 pub(crate) fn all(conn: &Connection) -> Result<Keys, Fail> {
     let _tx = if conn.is_autocommit() {
