@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,8 +22,32 @@ from botcore.commands.gate_outcome import gate_outcome_report as report_cmd
 from tests.test_gate_outcome import CANARY, Bench, day, ok
 from tests.test_gate_outcome_checks import FILES, job, lefthook_log
 
-OLD = (200, 201, 203)  # days ago: folded
-RECENT = 10  # days ago: not folded
+
+@dataclass(frozen=True)
+class FoldWindow:
+    """Days planted and queried by a fold test; `fold_after=None` uses `fold.FOLD_AFTER_DAYS`."""
+
+    fold_after: int | None
+    old: tuple[int, int, int]
+    recent: int
+    since_days: int
+    windows: tuple[tuple[int, int], ...]
+
+
+FULL = FoldWindow(
+    fold_after=None,
+    old=(200, 201, 203),
+    recent=10,
+    since_days=365,
+    windows=((10, 195), (3, 200), (220, 0)),
+)
+SHORT = FoldWindow(
+    fold_after=4,
+    old=(6, 7, 9),
+    recent=2,
+    since_days=11,
+    windows=((6, 5), (3, 6), (11, 0)),
+)
 LOGS = {
     "failure": lefthook_log(("boundaries", "passed", 1.25), ("lint", "passed", 2.0),
                             ("test", "failed", 30.5)),
@@ -65,14 +90,23 @@ def plant(bench: Bench, days_ago: int, head: int) -> None:
     gh.add(status="in_progress", conclusion=None, created=day(days_ago, 10))
 
 
-@pytest.fixture
-def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
+def make_bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: FoldWindow) -> Bench:
     bench = Bench(tmp_path, monkeypatch)
     bench.tip({**FILES, "botcore.toml": '[gate_outcome]\nverdict_workflows = ["verdict.yml"]\n'})
     bench.github.make_jobs = jobs
-    for n, days_ago in enumerate((*OLD, RECENT)):
+    for n, days_ago in enumerate((*window.old, window.recent)):
         plant(bench, days_ago, head=100 + 10 * n)
     return bench
+
+
+@pytest.fixture
+def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
+    return make_bench(tmp_path, monkeypatch, SHORT)
+
+
+@pytest.fixture
+def full_bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
+    return make_bench(tmp_path, monkeypatch, FULL)
 
 
 ASKED = [
@@ -85,14 +119,13 @@ ASKED = [
     {"by": "check", "check": "beds.yml / test / pnpm lint:beds", "where": "pull_request"},
     {"by": "check", "workflow": "verdict.yml"},
 ]
-WINDOWS = [(10, 195), (3, 200), (220, 0)]  # (days, ending_days_ago): folded, both
 
 
-def reports() -> list[dict]:
+def reports(windows: tuple[tuple[int, int], ...] = SHORT.windows) -> list[dict]:
     """Every report the fold must leave as it was, without what says which days are folded,
     and what says when each machine last collected or listed, which a later collection moves."""
     found = []
-    for days, ago in WINDOWS:
+    for days, ago in windows:
         for asked in ASKED:
             data = ok(report_cmd(days=days, ending_days_ago=ago, **asked))
             data["coverage"].pop("folded")
@@ -104,13 +137,20 @@ def reports() -> list[dict]:
     return found
 
 
-def collect_unfolded(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """Collect a year, unfolded, and give the reports as they stand."""
-    monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", 400)
-    data = ok(collect_cmd(since_days=365, requests=5000))
+def collect_unfolded(
+    monkeypatch: pytest.MonkeyPatch,
+    window: FoldWindow = SHORT,
+    *,
+    snapshot: bool = True,
+) -> list[dict]:
+    """Collect the window, unfolded, and optionally give the reports as they stand."""
+    with monkeypatch.context() as collecting:
+        collecting.setattr(fold, "FOLD_AFTER_DAYS", window.since_days + 35)
+        data = ok(collect_cmd(since_days=window.since_days, requests=5000))
     assert "folded" not in data and data["sources"][0]["status"] == "read"
-    before = reports()
-    monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", 180)
+    before = reports(window.windows) if snapshot else []
+    if window.fold_after is not None:
+        monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", window.fold_after)
     return before
 
 
@@ -135,28 +175,29 @@ def old_runs(bench: Bench, machine: str = "bench") -> list[dict]:
 
 
 def test_a_fold_at_180_days_leaves_every_reports_figures_as_they_were(
-    bench: Bench, monkeypatch: pytest.MonkeyPatch
+    full_bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = collect_unfolded(bench, monkeypatch)
-    assert old_runs(bench), "the old days are on record as runs before the fold"
-    size = (bench.folder() / record.RECORD_FILE).stat().st_size
+    before = collect_unfolded(monkeypatch, FULL)
+    assert fold.FOLD_AFTER_DAYS == 180  # noqa: PLR2004
+    assert old_runs(full_bench), "the old days are on record as runs before the fold"
+    size = (full_bench.folder() / record.RECORD_FILE).stat().st_size
     data = ok(collect_cmd(since_days=1))
-    days = sorted(day(n).date().isoformat() for n in OLD)
+    days = sorted(day(n).date().isoformat() for n in FULL.old)
     assert data["folded"]["folded"] == [{"first": days[0], "last": days[0]},
                                          {"first": days[1], "last": days[2]}]  # fmt: skip
     assert data["folded"]["bytes_before"] == size
-    assert not old_runs(bench)
-    counted = kinds(bench)
+    assert not old_runs(full_bench)
+    counted = kinds(full_bench)
     assert counted["folded-workflow"] and counted["folded-check"] and counted["shape"]
-    assert reports() == before
+    assert reports(FULL.windows) == before
     folded = ok(report_cmd(days=10, ending_days_ago=195))["coverage"]["folded"]
     assert folded == data["folded"]["folded"]
     recent = ok(report_cmd(days=7, ending_days_ago=7))["coverage"]["folded"]
     assert recent == []
     # nothing more to fold, and the record is not written again
-    written = (bench.folder() / record.RECORD_FILE).read_bytes()
+    written = (full_bench.folder() / record.RECORD_FILE).read_bytes()
     assert "folded" not in ok(collect_cmd(since_days=1))
-    assert (bench.folder() / record.RECORD_FILE).read_bytes().startswith(written)
+    assert (full_bench.folder() / record.RECORD_FILE).read_bytes().startswith(written)
 
 
 def test_a_fold_says_it_is_working_as_it_goes(
@@ -164,7 +205,7 @@ def test_a_fold_says_it_is_working_as_it_goes(
 ) -> None:
     """#4199: a fold reads and rewrites the whole record, a stretch that grows with it and asks
     GitHub nothing, so it says it is working as it goes."""
-    collect_unfolded(bench, monkeypatch)
+    collect_unfolded(monkeypatch, snapshot=False)
     said: list[tuple[str, str]] = []
     monkeypatch.setattr(steps, "SAID", said)
     ticks = iter(range(0, 10**9, 60))  # a minute of work between any two words
@@ -183,7 +224,7 @@ def test_a_fold_says_it_is_working_as_it_goes(
 def test_the_fold_keeps_what_it_cannot_read_and_what_it_does_not_fold(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    collect_unfolded(bench, monkeypatch)
+    collect_unfolded(monkeypatch, snapshot=False)
     path = bench.folder() / record.RECORD_FILE
     strange = [
         b'{"kind": "finding", "id": "finding:1", "v": 9, "at": "2026-01-01T00:00:00Z"}\n',
@@ -225,7 +266,7 @@ class PowerCut(BaseException):
 def test_a_fold_cut_short_between_writing_and_replacing_leaves_a_readable_record(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = collect_unfolded(bench, monkeypatch)
+    before = collect_unfolded(monkeypatch)
     path = bench.folder() / record.RECORD_FILE
     whole = path.read_bytes()
     cut = [True]
@@ -252,7 +293,7 @@ def test_a_fold_cut_short_between_writing_and_replacing_leaves_a_readable_record
 def test_a_fold_that_cannot_write_leaves_the_record_and_the_collection_stands(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = collect_unfolded(bench, monkeypatch)
+    before = collect_unfolded(monkeypatch)
     whole = (bench.folder() / record.RECORD_FILE).read_bytes()
 
     def full(_source: Path, _target: Path) -> None:
@@ -269,17 +310,17 @@ def test_a_fold_that_cannot_write_leaves_the_record_and_the_collection_stands(
 def test_a_rebuild_after_a_fold_keeps_the_folded_days(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = collect_unfolded(bench, monkeypatch)
+    before = collect_unfolded(monkeypatch)
     ok(collect_cmd(since_days=1))
     # GitHub no longer has the old days' runs
     for run_id, run in list(bench.github.runs.items()):
         if record.day_of(run["created_at"]) < fold.cutoff(record.now()):
             del bench.github.runs[run_id]
     calls = len(bench.github.calls)
-    data = ok(collect_cmd(since_days=365, rebuild=True, requests=5000))
+    data = ok(collect_cmd(since_days=SHORT.since_days, rebuild=True, requests=5000))
     assert data["sources"][0]["status"] == "read"
     listed = [c for c in bench.github.calls[calls:] if "/actions/runs?" in c]
-    for days_ago in OLD:
+    for days_ago in SHORT.old:
         assert not [c for c in listed if day(days_ago).strftime("%Y-%m-%d") in c], (
             "a folded day is not asked for again"
         )
@@ -291,7 +332,7 @@ def test_the_record_holds_no_output_titles_branches_or_contents_after_a_fold(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bench.on("bench", shared=True)
-    collect_unfolded(bench, monkeypatch)
+    collect_unfolded(monkeypatch, snapshot=False)
     assert ok(collect_cmd(since_days=1))["folded"]["folded"]
     copy = bench.shared / "bench" / record.SHARED_FOLDER / "bench-org" / "beds"
     assert b"folded-check" in (copy / record.RECORD_FILE).read_bytes(), "the copy is folded"
@@ -306,15 +347,12 @@ def test_the_record_holds_no_output_titles_branches_or_contents_after_a_fold(
 def test_another_machines_fold_is_read_once_and_taken_into_this_record(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # the second machine collects the year first, unfolded, and shares it
+    # the second machine collects the window first, unfolded, and shares it
     bench.on("potting-shed", shared=True)
-    collect_unfolded(bench, monkeypatch)
+    collect_unfolded(monkeypatch, snapshot=False)
     # this machine collects too, then folds and shares
     bench.on("bench", shared=True)
-    monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", 400)
-    ok(collect_cmd(since_days=365, requests=5000))
-    monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", 180)
-    before = reports()
+    before = collect_unfolded(monkeypatch)
     assert ok(collect_cmd(since_days=1))["folded"]["folded"]
     # the other machine's copy still holds the old days' runs: they are not counted twice
     assert old_runs(bench, "potting-shed")
@@ -364,9 +402,9 @@ def test_a_folded_line_with_a_field_of_the_wrong_type_is_not_read() -> None:
 def test_a_day_not_wholly_collected_is_held_back_until_it_is(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = collect_unfolded(bench, monkeypatch)
+    before = collect_unfolded(monkeypatch)
     folder = bench.folder()
-    unread, unlisted = day(OLD[0]).date().isoformat(), day(OLD[1]).date().isoformat()
+    unread, unlisted = day(SHORT.old[0]).date().isoformat(), day(SHORT.old[1]).date().isoformat()
     # one attempt of the first day has no steps on record, as a collection cut short leaves it
     lines = (folder / record.RECORD_FILE).read_bytes().split(b"\n")
     runs = {
@@ -395,10 +433,10 @@ def test_a_day_not_wholly_collected_is_held_back_until_it_is(
         "it is not wholly collected: not every moment of it was listed": [
             {"first": unlisted, "last": unlisted}],
     }  # fmt: skip
-    folded_now = {day(OLD[2]).date().isoformat()}
+    folded_now = {day(SHORT.old[2]).date().isoformat()}
     assert {r["first"] for r in data["folded"]} == folded_now
-    # the next collection over the year reads what is missing, and the days fold then
-    data = ok(collect_cmd(since_days=365, requests=5000))["folded"]
+    # the next collection over the window reads what is missing, and the days fold then
+    data = ok(collect_cmd(since_days=SHORT.since_days, requests=5000))["folded"]
     assert data["folded"] == report.day_ranges({unread, unlisted})
     assert "not_folded" not in data
     assert reports() == before
@@ -408,14 +446,12 @@ def test_nothing_is_folded_while_another_machines_copy_is_not_read(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bench.on("potting-shed", shared=True)
-    collect_unfolded(bench, monkeypatch)
+    collect_unfolded(monkeypatch, snapshot=False)
     copy = bench.shared / "potting-shed" / record.SHARED_FOLDER / "bench-org" / "beds"
     with (copy / record.RECORD_FILE).open("ab") as handle:
         handle.write(b'{"kind":"run"}\n')  # a sync part way through
     bench.on("bench", shared=True)
-    monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", 400)
-    ok(collect_cmd(since_days=365, requests=5000))
-    monkeypatch.setattr(fold, "FOLD_AFTER_DAYS", 180)
+    collect_unfolded(monkeypatch, snapshot=False)
     data = ok(collect_cmd(since_days=1))["folded"]
     assert data["folded"] == []
     (entry,) = data["not_folded"]
@@ -426,7 +462,7 @@ def test_nothing_is_folded_while_another_machines_copy_is_not_read(
 def test_a_day_a_line_of_which_cannot_be_made_is_not_folded(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = collect_unfolded(bench, monkeypatch)
+    before = collect_unfolded(monkeypatch)
     monkeypatch.setattr(fold, "_CHECK_MAX", 10)  # every check is now longer than a line allows
     data = ok(collect_cmd(since_days=1))["folded"]
     assert data["folded"] == []
@@ -438,10 +474,11 @@ def test_a_day_a_line_of_which_cannot_be_made_is_not_folded(
 def test_a_workflow_seen_only_on_folded_days_is_still_known(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for days_ago in OLD:
+    for days_ago in SHORT.old:
         bench.github.add(workflow="shed", created=day(days_ago, 11))
-    before = collect_unfolded(bench, monkeypatch)
-    asked = {"days": 10, "ending_days_ago": 195, "workflow": "Shed"}
+    before = collect_unfolded(monkeypatch)
+    days, ago = SHORT.windows[0]
+    asked = {"days": days, "ending_days_ago": ago, "workflow": "Shed"}
     shed = ok(report_cmd(**asked))
     ok(collect_cmd(since_days=1))
     assert reports() == before
@@ -454,7 +491,7 @@ def test_a_machine_with_no_record_of_its_own_yet_folds_into_a_new_one(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bench.on("potting-shed", shared=True)
-    before = collect_unfolded(bench, monkeypatch)
+    before = collect_unfolded(monkeypatch)
     bench.on("bench", shared=True)  # the span up to now was listed within the hour: no listing
     assert not bench.folder().exists()
     data = ok(collect_cmd(since_days=1))
