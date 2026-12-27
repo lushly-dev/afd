@@ -45,6 +45,7 @@ import {
 	type KernelPartsInternals,
 	redactJournalRecord,
 } from './kernel.js';
+import { REPLAY_PRIOR_PERSON } from './late/scope-change.js';
 import type { LayoutStateV0 } from './layout.js';
 import type { LimitKeyV1 } from './limits.js';
 import { REPLAY_RECORDED_QUERIES, recordedCommand } from './replay-recorded.js';
@@ -53,7 +54,7 @@ import { CALL_MARK } from './scope/runtime.js';
 import { createFixedEnvironment } from './session.js';
 import { NOTIFICATION_TABLE } from './settings/notifications.js';
 import { createNestedAsks } from './testing-asks.js';
-import { createRunningConfirms } from './testing-running.js';
+import { createPriorPersonTracker, createRunningConfirms } from './testing-running.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
 
 /** The link index, which A4 builds from the reference workspace's links (documents specification, 9.3). */
@@ -829,6 +830,7 @@ export async function replayKernel(
 	let kept = false;
 	try {
 		const recorded: number[] = [];
+		const priorPerson = createPriorPersonTracker();
 		/**
 		 * What an app received from a mount in this call or one nested in it (phase 5's 5.3, T20): a replay answers those
 		 * from the record, outside the gate that keeps it live.
@@ -902,22 +904,35 @@ export async function replayKernel(
 					});
 					(context as Record<string, unknown>).principal = replayPrincipal;
 				}
-			} else if (
-				((entry?.command === 'notification-act' &&
-					(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined) ||
-					entry?.command === 'account-delete') &&
-				entry.actor?.kind === 'human' &&
-				typeof entry.actor.id === 'string'
-			) {
-				// A concurrent `session-settle` may have finished before `notification-act` (#2253) or
-				// `account-delete` (#2771, whose provider call signs out and triggers `session-settle` before the
-				// command returns), signing out the replay's `MockAuthAdapter` first. Restore `entry.actor.id`
-				// for this call so its handler replays its local effects cleanly.
-				const current = auth.getSession();
-				const currentId = current.status === 'authenticated' ? current.user.id : null;
-				if (currentId !== entry.actor.id) {
-					restoreSession = { had: currentId };
-					drive(entry.actor.id);
+			} else {
+				const prior = priorPerson.priorActorFor(entry);
+				if (prior) {
+					(context as Record<symbol, unknown>)[REPLAY_PRIOR_PERSON] = true;
+					if (prior.person !== undefined) {
+						const current = auth.getSession();
+						const currentId = current.status === 'authenticated' ? current.user.id : null;
+						if (currentId !== prior.person) {
+							restoreSession = { had: currentId };
+							drive(prior.person);
+						}
+					}
+				} else if (
+					((entry?.command === 'notification-act' &&
+						(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined) ||
+						entry?.command === 'account-delete') &&
+					entry.actor?.kind === 'human' &&
+					typeof entry.actor.id === 'string'
+				) {
+					// A concurrent `session-settle` may have finished before `notification-act` (#2253) or
+					// `account-delete` (#2771, whose provider call signs out and triggers `session-settle` before the
+					// command returns), signing out the replay's `MockAuthAdapter` first. Restore `entry.actor.id`
+					// for this call so its handler replays its local effects cleanly.
+					const current = auth.getSession();
+					const currentId = current.status === 'authenticated' ? current.user.id : null;
+					if (currentId !== entry.actor.id) {
+						restoreSession = { had: currentId };
+						drive(entry.actor.id);
+					}
 				}
 			}
 			nextRedirect =
@@ -967,6 +982,7 @@ export async function replayKernel(
 				const base = traceBaseOf(context.traceId);
 				if (base !== session) {
 					session = base;
+					priorPerson.clear();
 					await parts.resetSession();
 				}
 				const entry = byTrace.get(context.traceId);
@@ -999,6 +1015,7 @@ export async function replayKernel(
 					// `notification-act` for this confirmation in the same session, and bind the credit to its command
 					// (step 6's fifth round, 3; #1656).
 					const confirmation = entry.context?.confirmation;
+					priorPerson.noteRecordedRun(entry);
 					if (
 						typeof confirmation === 'string' &&
 						(confirmation.startsWith('ntf_') || confirmation.startsWith('sntf_')) &&
@@ -1131,6 +1148,7 @@ export async function replayKernel(
 					return entry.result;
 				}
 				let result = await running.during(entry, () => runEntry(name, input, context, entry));
+				priorPerson.notePersonChange(entry);
 				// Pre-Step-14 `limit-usage-get` journal entries omitted `data.runs` (phase 5 step 14, 9.8).
 				// Strip `runs` during comparison ONLY when the recorded entry lacked `runs`; compare strictly otherwise.
 				if (

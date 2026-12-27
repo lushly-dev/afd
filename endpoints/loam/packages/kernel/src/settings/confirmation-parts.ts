@@ -612,3 +612,109 @@ export interface BusNotesV1 {
 	answered?: BusConfirmationV1[];
 	runs?: BusRunNoteV1[];
 }
+
+/** Each person's confirmation writes, one at a time: counts and writes never interleave. */
+export function createPersonSerial(): <T>(person: string, work: () => Promise<T>) => Promise<T> {
+	const chains = new Map<string, Promise<unknown>>();
+	return function serial<T>(person: string, work: () => Promise<T>): Promise<T> {
+		const run = (chains.get(person) ?? Promise.resolve()).then(work, work);
+		const tail = run.then(
+			() => undefined,
+			() => undefined
+		);
+		chains.set(person, tail);
+		void tail.then(() => {
+			if (chains.get(person) === tail) chains.delete(person);
+		});
+		return run;
+	};
+}
+
+/** Deterministic confirmation id drawn from `context.random` (replays the same). */
+export const newConfirmationId = (
+	context: CommandContext,
+	prefix: 'ntf' | 'sntf' | 'cnf'
+): string => {
+	const draw = () => (context.random?.next() ?? Math.random()).toString(36).slice(2);
+	return `${prefix}_${`${draw()}${draw()}0000000000000000`.slice(0, 16)}`;
+};
+
+/**
+ * Withdraws matching pending confirmations for `whose`, recording any already-claimed confirmation ids on
+ * `context.skippedClaims` so replay preserves the order between the claim and a later change of person (#6126).
+ */
+export async function withdrawPending(options: {
+	context: CommandContext;
+	whose: string;
+	match: (row: StoredConfirmation) => boolean;
+	personChange?: boolean;
+	replaying: boolean;
+	now: number;
+	rowsOf: (person: string) => Promise<StoredConfirmation[]>;
+	putBack: (row: StoredConfirmation, ctx?: CommandContext) => Promise<void>;
+	observed: (context: CommandContext, event: 'withdrawn', row: StoredConfirmation) => Promise<void>;
+	acting: ReadonlySet<string>;
+	runningSlots: ReadonlyMap<string, string>;
+	claimedBeforeChange: Set<string>;
+}): Promise<number> {
+	const {
+		context,
+		whose,
+		match,
+		personChange,
+		replaying,
+		now,
+		rowsOf,
+		putBack,
+		observed,
+		acting,
+		runningSlots,
+		claimedBeforeChange,
+	} = options;
+	const recorded = (context as { skippedClaims?: unknown }).skippedClaims;
+	const skippedClaims =
+		replaying && Array.isArray(recorded)
+			? new Set(recorded.filter((value): value is string => typeof value === 'string'))
+			: undefined;
+	if (personChange && skippedClaims) {
+		for (const id of skippedClaims) claimedBeforeChange.add(id);
+	}
+	const skipped: string[] = [];
+	let count = 0;
+	for (const row of await rowsOf(whose)) {
+		if (!match(row)) continue;
+		const state = stateNow(row.confirmation, now);
+		if (state !== 'pending') {
+			if (!replaying && (row.claim !== undefined || acting.has(row.id))) skipped.push(row.id);
+			continue;
+		}
+		if (row.claim !== undefined || skippedClaims?.has(row.id)) {
+			if (!replaying) skipped.push(row.id);
+			continue;
+		}
+		if (replaying) claimedBeforeChange.delete(row.id);
+		await putBack(
+			{
+				...row,
+				confirmation: { ...row.confirmation, state: 'withdrawn' },
+				...(row.readAt === undefined ? { readAt: now } : {}),
+			},
+			context
+		);
+		await observed(context, 'withdrawn', row);
+		count++;
+	}
+	if (!replaying) {
+		if (personChange) {
+			for (const [slotId, owner] of runningSlots) {
+				if (owner === whose) skipped.push(slotId);
+			}
+		}
+		if (skipped.length > 0) {
+			const existing = (context as { skippedClaims?: string[] }).skippedClaims;
+			const merged = existing ? [...new Set([...existing, ...skipped])] : [...new Set(skipped)];
+			(context as { skippedClaims?: string[] }).skippedClaims = merged.sort();
+		}
+	}
+	return count;
+}

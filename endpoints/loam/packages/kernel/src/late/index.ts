@@ -148,7 +148,6 @@ export async function createLateParts(
 			clientOpener,
 			createKeybindingCommands,
 			createLimitCommands,
-			createProjectWorkCommand,
 			KEYBINDING_RESOLVER,
 			limitNotice,
 			isHumanGesture,
@@ -161,6 +160,8 @@ export async function createLateParts(
 		localWorkspaceModule,
 		// Phase 7's step 15: a kit document's content and its two commands (13.1), a chunk of their own.
 		{ createKitContent },
+		// `project-work-list` (#5769): definition in its own chunk so `late-settings` keeps room; rows load on first call.
+		{ createProjectWorkCommand },
 	] = await Promise.all([
 		loadChunk(() => import('../documents/documents.js')),
 		loadChunk(() => import('../documents/editor-commands.js')),
@@ -170,6 +171,7 @@ export async function createLateParts(
 		loadChunk(() => import('./automation-wiring.js')),
 		deps.localWorkspace ? loadChunk(() => import('./local-workspace-commands.js')) : undefined,
 		loadChunk(() => import('../documents/kit-content.js')),
+		loadChunk(() => import('../scope/project-work.js')),
 	]);
 	// The copilot's records and commands, `late-copilot`, beside them (phase 5 specification, 2 and 3.5).
 	const { createCopilotParts } = await loadChunk(() => import('../copilot/commands.js'));
@@ -436,7 +438,7 @@ export async function createLateParts(
 			// And ends the leaving person's previews (phase 7's 7.2: this person's session only).
 			personLeft: (person, context) => {
 				builder.endPreviews();
-				return confirmations.withdraw(context, () => true, person);
+				return confirmations.withdraw(context, () => true, person, true);
 			},
 			// Phase 6 (#3834): a person-changing settle or sign-in rediscovers mounted instances once `startInstances` has run.
 			onPersonChange: (person) => {

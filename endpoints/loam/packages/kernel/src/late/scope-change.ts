@@ -42,6 +42,8 @@ import { CALL_MARK, type ScopeRuntime } from '../scope/runtime.js';
 import { rowProject, storeRecordId } from '../scope/store-id.js';
 import type { ShellState } from '../shell-state.js';
 
+export const REPLAY_PRIOR_PERSON = Symbol.for('dev.loam/replay-prior-person');
+
 export interface LateScopeDeps {
 	scope: ScopeRuntime;
 	viewState: ViewStateRegistry;
@@ -359,7 +361,14 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			// change of person by `session-settle` moves it there.
 			const mark = (call as { [CALL_MARK]?: string })[CALL_MARK];
 			const person = personOf(call);
-			if (mark === undefined || person === lastActor || name === 'session-settle') return;
+			if (
+				mark === undefined ||
+				person === lastActor ||
+				name === 'session-settle' ||
+				(deps.internals?.replaying &&
+					(call as Record<symbol, unknown>)[REPLAY_PRIOR_PERSON] === true)
+			)
+				return;
 			lastActor = person;
 			leaveIfRefused(call.actor, call);
 			// A shell command that asked for the active scope runs where it lands, so a person's `layout-get`
@@ -507,7 +516,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			const asked = input as { method?: unknown; autoFill?: unknown } | null;
 			const autofill = asked?.method === 'passkey' && asked.autoFill === true;
 			const auth = name.startsWith('auth-') && !autofill ? session : undefined;
-			auth?.authStart();
+			auth?.authStart(call);
 			let result: CommandResult | undefined;
 			try {
 				result =

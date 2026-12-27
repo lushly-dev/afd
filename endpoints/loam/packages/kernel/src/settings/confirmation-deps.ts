@@ -270,7 +270,8 @@ export interface Confirmations {
 	withdraw(
 		context: CommandContext,
 		match: (row: StoredConfirmation) => boolean,
-		person?: string
+		person?: string,
+		personChange?: boolean
 	): Promise<number>;
 	/**
 	 * Raise a confirmation for any call, whether or not its command declares a `confirm_prompt`: phase 5's `ask` (its

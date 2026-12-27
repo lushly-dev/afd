@@ -246,7 +246,7 @@ export interface SessionSettle {
 	 * in `local` mode it holds the leaving person's drafts and takes up the next one's (4.5). On the settles'
 	 * chain, so no change of person runs beside another.
 	 */
-	authStart(): void;
+	authStart(call?: CommandContext): void;
 	authEnd(call: CommandContext, name: string, succeeded: boolean): Promise<void>;
 	/**
 	 * After an `auth-*` call, journaled: a change its command did not make, as another tab's during
@@ -870,7 +870,12 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			// A change whose settle failed or was dropped: settled again as another tab's.
 			return notice('tab');
 		},
-		authStart() {
+		authStart(call) {
+			if (
+				!replaying() ||
+				Array.isArray((call as { skippedClaims?: unknown } | undefined)?.skippedClaims)
+			)
+				decidedNow();
 			authRunning++;
 		},
 		authEnd(call, name, succeeded) {
