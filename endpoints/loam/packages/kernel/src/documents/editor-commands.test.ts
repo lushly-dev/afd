@@ -524,6 +524,51 @@ describe('P2-D5: the editor commands', () => {
 		).toHaveLength(0);
 	});
 
+	it('P2-D5: switching between two tabs of the same app during settle keeps its overlays', async () => {
+		let holdId: string | undefined;
+		let reached!: () => void;
+		let go!: () => void;
+		const waitReached = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		class HeldStore extends MemoryAdapter {
+			override async get<T>(table: string, id: string): Promise<T | null> {
+				if (table === DOCUMENT_KIT.table && id === holdId) {
+					holdId = undefined;
+					reached();
+					await gate;
+				}
+				return super.get<T>(table, id);
+			}
+		}
+		const workspace = await documents({ store: new HeldStore() });
+		const { kernel } = workspace;
+		const a = await probe(workspace, 'Alpha');
+		const b = await probe(workspace, 'Beta');
+		const tabA = (await kernel.call<{ tab: string }>('document-open', { document: a })).data
+			?.tab as string;
+		const tabB = (await kernel.call<{ tab: string }>('document-open', { document: b })).data
+			?.tab as string;
+		expect((await kernel.call('editor-activate', { tab: tabA })).success).toBe(true);
+		const port = kernel.appPort('probe').surface({ scope: { workspace: 'personal' } });
+		expect((await port.call('toast-show', { message: 'Saved' })).success).toBe(true);
+		expect(
+			(await kernel.call<{ overlays: unknown[] }>('overlay-list')).data?.overlays
+		).toHaveLength(1);
+		holdId = a;
+		const pinning = kernel.call('editor-pin', { tab: tabA, pinned: true });
+		await waitReached;
+		expect((await kernel.call('editor-activate', { tab: tabB })).success).toBe(true);
+		go();
+		expect((await pinning).success).toBe(true);
+		expect(
+			(await kernel.call<{ overlays: unknown[] }>('overlay-list')).data?.overlays
+		).toHaveLength(1);
+	});
+
 	it('P2-D5: trashing a document closes its tabs, and moving one closes them in the scope it leaves', async () => {
 		const workspace = await documents();
 		const { kernel, scopes } = workspace;

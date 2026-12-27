@@ -312,6 +312,12 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 		return change.value;
 	}
 
+	/** The active tab of `at` while main shows its editor area, or null. */
+	const shownTab = (at: ScopeV1) => {
+		const held = showing(at) ? editors.peek(at.project) : undefined;
+		return held && activeTab(held);
+	};
+
 	/**
 	 * The editor owner: the instance whose type the active tab's document is, only while that document is in
 	 * the active scope and its type is registered and opens there, so a disabled, failed or absent instance
@@ -322,12 +328,19 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 	}
 
 	/** The editor owner, with the type of the active tab's document it owns by. */
-	async function ownerAndType(): Promise<{ owner: string; type: string } | null> {
+	async function ownerAndType(
+		onMove?: () => void
+	): Promise<{ owner: string; type: string } | null> {
 		const active = scope.active();
-		const held = showing(active) ? editors.peek(active.project) : undefined;
-		const tab = held && activeTab(held);
-		const record = tab && (await store.get<DocumentRecordV1>(DOCUMENT_TABLE, tab.document));
-		const type = record ? check.types().types.get(record.type) : undefined;
+		const tab = shownTab(active);
+		if (!tab) return null;
+		const record = await store.get<DocumentRecordV1>(DOCUMENT_TABLE, tab.document);
+		const still = shownTab(active);
+		if (onMove && (still?.id !== tab.id || still.document !== tab.document)) {
+			onMove();
+			return null;
+		}
+		const type = record && check.types().types.get(record.type);
 		return record &&
 			type &&
 			record.workspace === active.workspace &&
@@ -411,18 +424,28 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 			if (left) return left;
 			await ensure(to.project);
 			// An app never switches another's screen: only the active app or the editor owner opens one, and only
-			// in the scope main shows, so it never runs scope-set (11).
+			// in the scope main shows, so it never runs scope-set (11). Once the ownership read ends, main must
+			// still show the same project and tab; a refusal caused by moving on during the read is page-decided
+			// so replay answers it from its entry even if the person moved to another surface of the same app (#6222).
+			let raced = false;
 			const inactive =
 				app !== undefined &&
 				(!sameScope(from, scope.active()) ||
-					(app !== state.activeApp() && app !== (await owner())));
+					(app !== state.activeApp() &&
+						app !==
+							(
+								await ownerAndType(() => {
+									raced = true;
+								})
+							)?.owner));
 			const gone = scope.left?.(context);
 			if (gone) return gone;
 			if (inactive) {
 				return kernelFailure(
 					'DOCUMENT_OPEN_NOT_ACTIVE',
 					`The app '${app}' is not active, so it cannot open a document`,
-					'Open it from the active app, or ask the person to open it'
+					'Open it from the active app, or ask the person to open it',
+					raced ? kit.pageDecided : undefined
 				);
 			}
 			// Only a person's or an agent's call in this page has a screen to move: a server's holds no active
@@ -613,12 +636,7 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 		description: "Move a tab to another group, or to a new one with group 'new'",
 		undoable: true,
 		input: moveInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { tab: ID_JSON, group: ID_JSON },
-			required: ['tab', 'group'],
-			additionalProperties: false,
-		},
+		jsonSchema: tabWith('group', ID_JSON, true),
 		handler: (input, context) =>
 			read(context, (before, project) => {
 				const done = apply(

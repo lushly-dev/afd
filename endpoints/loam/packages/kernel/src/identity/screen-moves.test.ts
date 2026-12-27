@@ -12,6 +12,8 @@ import {
 	createScopedWorkspace,
 	documentsDeployment,
 	documentsPorts,
+	kitDeployment,
+	kitPorts,
 	replayKernel,
 	type ScopedWorkspace,
 } from '../testing.js';
@@ -344,5 +346,203 @@ describe('a command that waited moves no other person’s screen (#6171)', () =>
 		read.go();
 		expect((await opening).error?.code).toBe('SESSION_CHANGED');
 		expect(eventOf(made, 'document-open')).not.toHaveProperty('scopeChanged');
+	});
+});
+
+describe('an app that owns the open tab moves nothing after the person moves on (#6222)', () => {
+	async function ownedTab() {
+		const held = new HeldStore();
+		const made = await createScopedWorkspace({
+			store: held,
+			deployment: kitDeployment(),
+			ports: kitPorts(),
+		});
+		kernels.push(made.kernel);
+		const events: KernelEvent[] = [];
+		made.kernel.subscribe((event) => events.push(event));
+		const here: Held = Object.assign(made, { held, events });
+		await made.kernel.call('scope-set', { project: null });
+		const first = await document(here);
+		const plan = await document(here);
+		const opened = await made.kernel.call<{ tab: string }>('document-open', { document: first });
+		expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+		// Warm `ensure`'s trusted set so the hold below catches `owner()`'s read, not `ensure()`.
+		expect((await made.kernel.call('editor-get')).success).toBe(true);
+		return { here, first, plan, firstTab: opened.data?.tab as string };
+	}
+
+	const replayKit = async (here: Held) =>
+		(
+			await replayKernel(await journalOf(here), {
+				deployment: kitDeployment(),
+				ports: kitPorts(),
+			})
+		).report;
+
+	it('change project during ownership read: refuses and leaves the person in the new project', async () => {
+		const { here, first, plan } = await ownedTab();
+		const { kernel, held } = here;
+		const read = held.hold('document', first);
+		const opening = kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('document-open', { document: plan });
+		await read.reached;
+		expect((await kernel.call('scope-set', { project: 'atlas' })).success).toBe(true);
+		const before = await screen(here);
+		const workspaceTabsBefore = (
+			await kernel.call('editor-get', {}, { scope: { workspace: 'personal' } })
+		).data;
+		read.go();
+		const refused = await opening;
+		expect(refused.error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
+		expect(refused.error?.suggestion).toBeTruthy();
+		expect(await screen(here)).toEqual(before);
+		expect(
+			(await kernel.call('editor-get', {}, { scope: { workspace: 'personal' } })).data
+		).toEqual(workspaceTabsBefore);
+		expect(eventOf(here, 'document-open')).toMatchObject({ success: false });
+		expect(eventOf(here, 'document-open')).not.toHaveProperty('scopeChanged');
+		expect(eventOf(here, 'document-open')).not.toHaveProperty('mainChanged');
+		expect((await replayKit(here)).diverged).toBe(false);
+	});
+
+	it('switch app during ownership read: refuses and keeps the new app open', async () => {
+		const { here, first, plan } = await ownedTab();
+		const { kernel, held } = here;
+		const read = held.hold('document', first);
+		const opening = kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('document-open', { document: plan });
+		await read.reached;
+		expect((await kernel.call('app-open', { instance: 'dual' })).success).toBe(true);
+		const before = await screen(here);
+		read.go();
+		const refused = await opening;
+		expect(refused.error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
+		expect(refused.error?.suggestion).toBeTruthy();
+		expect(await screen(here)).toEqual(before);
+		expect(before.main).toMatchObject({ active: 'dual' });
+		expect(eventOf(here, 'document-open')).toMatchObject({ success: false });
+		expect(eventOf(here, 'document-open')).not.toHaveProperty('mainChanged');
+		// A non-raced refusal (another app already active) is not marked page-decided.
+		const direct = await kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('document-open', { document: plan });
+		expect(direct.error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
+		expect(direct.error?.details).toBeUndefined();
+		expect((await replayKit(here)).diverged).toBe(false);
+	});
+
+	it('activate another app’s tab during ownership read: refuses and stays on that tab', async () => {
+		const { here, first, plan, firstTab } = await ownedTab();
+		const { kernel, held } = here;
+		const other = await kernel.call<{ id: string }>('document-create', {
+			type: 'kitprobe-notes',
+			title: 'Other',
+		});
+		expect(other.success, JSON.stringify(other.error)).toBe(true);
+		const otherOpened = await kernel.call<{ tab: string }>('document-open', {
+			document: other.data?.id as string,
+		});
+		expect(otherOpened.success, JSON.stringify(otherOpened.error)).toBe(true);
+		const otherTab = otherOpened.data?.tab as string;
+		expect((await kernel.call('editor-activate', { tab: firstTab })).success).toBe(true);
+		const read = held.hold('document', first);
+		const opening = kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('document-open', { document: plan });
+		await read.reached;
+		expect((await kernel.call('editor-activate', { tab: otherTab })).success).toBe(true);
+		const before = await screen(here);
+		read.go();
+		const refused = await opening;
+		expect(refused.error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
+		expect(refused.error?.suggestion).toBeTruthy();
+		expect(await screen(here)).toEqual(before);
+		expect(before.main).toMatchObject({ section: 'documents', path: other.data?.id });
+		expect(eventOf(here, 'document-open')).toMatchObject({ success: false });
+		expect(eventOf(here, 'document-open')).not.toHaveProperty('mainChanged');
+		// A non-raced refusal (another app's tab already active) is not marked page-decided.
+		const direct = await kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('document-open', { document: plan });
+		expect(direct.error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
+		expect(direct.error?.details).toBeUndefined();
+		expect((await replayKit(here)).diverged).toBe(false);
+	});
+
+	it.each(['same-app-tab', 'same-app-open'] as const)(
+		'move to another surface of the same app (%s) during ownership read: refuses and replays as it ran',
+		async (move) => {
+			const { here, first, plan, firstTab } = await ownedTab();
+			const { kernel, held } = here;
+			let secondTab = '';
+			if (move === 'same-app-tab') {
+				const second = await document(here);
+				const opened = await kernel.call<{ tab: string }>('document-open', { document: second });
+				expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+				secondTab = opened.data?.tab as string;
+				expect((await kernel.call('editor-activate', { tab: firstTab })).success).toBe(true);
+			}
+			const read = held.hold('document', first);
+			const opening = kernel
+				.appPort('probe')
+				.surface({ scope: { workspace: 'personal' } })
+				.call('document-open', { document: plan });
+			await read.reached;
+			if (move === 'same-app-tab') {
+				expect((await kernel.call('editor-activate', { tab: secondTab })).success).toBe(true);
+			} else {
+				expect((await kernel.call('app-open', { instance: 'probe' })).success).toBe(true);
+			}
+			const before = await screen(here);
+			read.go();
+			const refused = await opening;
+			expect(refused.error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
+			expect(await screen(here)).toEqual(before);
+			expect((await replayKit(here)).diverged).toBe(false);
+		}
+	);
+
+	it('modal-open during a same-app tab switch still succeeds and replays cleanly', async () => {
+		const { here, first, firstTab } = await ownedTab();
+		const { kernel, held } = here;
+		const second = await document(here);
+		const secondOpened = await kernel.call<{ tab: string }>('document-open', { document: second });
+		expect(secondOpened.success, JSON.stringify(secondOpened.error)).toBe(true);
+		const secondTab = secondOpened.data?.tab as string;
+		expect((await kernel.call('editor-activate', { tab: firstTab })).success).toBe(true);
+		const read = held.hold('document', first);
+		const opening = kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('modal-open', { title: 'Sure?', body: 'Really.' });
+		await read.reached;
+		expect((await kernel.call('editor-activate', { tab: secondTab })).success).toBe(true);
+		read.go();
+		const opened = await opening;
+		expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+		expect((await replayKit(here)).diverged).toBe(false);
+	});
+
+	it('nothing changes during ownership read: still opens the document and replays', async () => {
+		const { here, first, plan } = await ownedTab();
+		const { kernel, held } = here;
+		const read = held.hold('document', first);
+		const opening = kernel
+			.appPort('probe')
+			.surface({ scope: { workspace: 'personal' } })
+			.call('document-open', { document: plan });
+		await read.reached;
+		read.go();
+		const opened = await opening;
+		expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+		expect((await screen(here)).main).toMatchObject({ section: 'documents', path: plan });
+		expect((await replayKit(here)).diverged).toBe(false);
 	});
 });
