@@ -997,6 +997,167 @@ describe('bindControl and bindControls', () => {
 		u5();
 	});
 
+	it('reads selector choices from valueAttribute even when option elements define a value property', async () => {
+		const liNorway = mockElement('li', { value: 0, textContent: 'Norway' }, { 'data-code': 'nor' });
+		const liSweden = mockElement('li', { value: 0, textContent: 'Sweden' }, { 'data-code': 'swe' });
+		const customBlank = mockElement(
+			'my-opt',
+			{ value: '', textContent: 'Denmark' },
+			{ 'data-code': 'dk' }
+		);
+		const plainDiv = mockElement('div', { textContent: 'Finland' }, { 'data-code': 'fi' });
+		const picker = mockElement('my-picker', {
+			selected: 'fi',
+			querySelectorAll: () => [liNorway, liSweden, customBlank, plainDiv],
+		});
+
+		const registry = new ControlRegistry();
+		const unbind = bindControl(registry, picker, {
+			id: 'country',
+			label: 'Country',
+			contract: {
+				kind: 'choice',
+				property: 'selected',
+				event: 'change',
+				choices: { selector: 'li, my-opt, div', valueAttribute: 'data-code' },
+			},
+		});
+
+		const direct = directOf(registry);
+		const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+		const country = list.data?.controls.find((c) => c.id === 'country');
+		expect(country?.choices).toEqual([
+			{ value: 'nor', label: 'Norway' },
+			{ value: 'swe', label: 'Sweden' },
+			{ value: 'dk', label: 'Denmark' },
+			{ value: 'fi', label: 'Finland' },
+		]);
+
+		const setRes = await direct.execute<ControlSetResult>(
+			'control-set',
+			{ values: [{ id: 'country', value: 'nor', rev: country?.rev as string }] },
+			AGENT
+		);
+		expect(setRes.success).toBe(true);
+		expect(picker.selected).toBe('nor');
+
+		unbind();
+	});
+
+	it('does not fall back to a value attribute when only valueProperty is configured', async () => {
+		const withProp = mockElement(
+			'my-opt',
+			{ code: 'ok', textContent: 'Valid' },
+			{ value: 'ignored' }
+		);
+		const withoutProp = mockElement('my-opt', { textContent: 'Stale' }, { value: 'stale' });
+		const propOnly = mockElement('my-picker', {
+			selected: 'ok',
+			querySelectorAll: () => [withProp, withoutProp],
+		});
+		const bothFallback = mockElement('my-opt', { textContent: 'Fallback' }, { 'data-code': 'fb' });
+		const withBoth = mockElement('my-picker', {
+			selected: 'ok',
+			querySelectorAll: () => [withProp, bothFallback],
+		});
+
+		const registry = new ControlRegistry();
+		const u1 = bindControl(registry, propOnly, {
+			id: 'prop-only',
+			label: 'Prop only',
+			contract: {
+				kind: 'choice',
+				property: 'selected',
+				event: 'change',
+				choices: { selector: 'my-opt', valueProperty: 'code' },
+			},
+		});
+		const u2 = bindControl(registry, withBoth, {
+			id: 'prop-and-attr',
+			label: 'Prop and attr',
+			contract: {
+				kind: 'choice',
+				property: 'selected',
+				event: 'change',
+				choices: { selector: 'my-opt', valueProperty: 'code', valueAttribute: 'data-code' },
+			},
+		});
+
+		const direct = directOf(registry);
+		const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+		const map = Object.fromEntries((list.data?.controls ?? []).map((c) => [c.id, c]));
+		expect(map['prop-only']?.choices).toEqual([{ value: 'ok', label: 'Valid' }]);
+		expect(map['prop-and-attr']?.choices).toEqual([
+			{ value: 'ok', label: 'Valid' },
+			{ value: 'fb', label: 'Fallback' },
+		]);
+
+		u1();
+		u2();
+	});
+
+	it('reads whitespace-only text on a custom number control as empty string instead of 0', async () => {
+		const blankSpaces = mockElement('my-num', { value: '   ' });
+		const blankTabs = mockElement('my-num', { value: '\t\n' });
+		const emptyControl = mockElement('my-num', { value: '' });
+		const paddedNumber = mockElement('my-num', { value: ' 42 ' });
+		const zeroString = mockElement('my-num', { value: '0' });
+
+		const registry = new ControlRegistry();
+		const contract: ControlContract = { kind: 'number', property: 'value', event: 'change' };
+		const u1 = bindControl(registry, blankSpaces, {
+			id: 'spaces',
+			label: 'Spaces',
+			required: true,
+			contract,
+		});
+		const u2 = bindControl(registry, blankTabs, {
+			id: 'tabs',
+			label: 'Tabs',
+			required: true,
+			contract,
+		});
+		const u3 = bindControl(registry, emptyControl, {
+			id: 'empty',
+			label: 'Empty',
+			required: true,
+			contract,
+		});
+		const u4 = bindControl(registry, paddedNumber, {
+			id: 'padded',
+			label: 'Padded',
+			contract,
+		});
+		const u5 = bindControl(registry, zeroString, {
+			id: 'zero',
+			label: 'Zero',
+			contract,
+		});
+
+		const direct = directOf(registry);
+		const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+		const map = Object.fromEntries((list.data?.controls ?? []).map((c) => [c.id, c]));
+		expect(map.spaces?.value).toBe('');
+		expect(map.tabs?.value).toBe('');
+		expect(map.empty?.value).toBe('');
+		expect(map.padded?.value).toBe(42);
+		expect(map.zero?.value).toBe(0);
+
+		const setRes = await direct.execute<ControlSetResult>(
+			'control-set',
+			{ values: [{ id: 'padded', value: 10, rev: map.padded?.rev as string }] },
+			AGENT
+		);
+		expect(setRes.success).toBe(true);
+		expect(setRes.data?.missing).toEqual(['spaces', 'tabs', 'empty']);
+
+		u1();
+		u2();
+		u3();
+		u4();
+		u5();
+	});
+
 	it('rejects invalid bindControl and bindControls inputs cleanly', () => {
 		const registry = new ControlRegistry();
 		expect(() => bindControl(registry, [])).toThrow(/at least one/);
@@ -1284,6 +1445,222 @@ describe('bindControl and bindControls', () => {
 		} finally {
 			(globalThis as { MutationObserver?: unknown }).MutationObserver = originalMO;
 		}
+	});
+
+	it('re-binds a control detached, pruned by a registry read, and re-attached before MutationObserver runs', async () => {
+		const registry = new ControlRegistry();
+		let triggerMutation: (() => void) | undefined;
+		const originalMO = (globalThis as { MutationObserver?: unknown }).MutationObserver;
+		(globalThis as { MutationObserver?: unknown }).MutationObserver = class {
+			private readonly cb: () => void;
+			constructor(cb: () => void) {
+				this.cb = cb;
+			}
+			observe() {
+				triggerMutation = this.cb;
+			}
+			disconnect() {}
+		};
+		try {
+			const email = mockElement(
+				'input',
+				{ type: 'email', name: 'email', value: 'ada@example.com', isConnected: true },
+				{ 'aria-label': 'Email' }
+			);
+			const fieldset = mockElement('fieldset', {
+				querySelector: () => ({ textContent: 'Size' }),
+			});
+			const r1 = mockElement(
+				'input',
+				{
+					type: 'radio',
+					name: 'size',
+					value: 's',
+					checked: true,
+					parentElement: fieldset,
+					isConnected: true,
+				},
+				{ 'aria-label': 'Small' }
+			);
+			const r2 = mockElement(
+				'input',
+				{
+					type: 'radio',
+					name: 'size',
+					value: 'm',
+					checked: false,
+					parentElement: fieldset,
+					isConnected: true,
+				},
+				{ 'aria-label': 'Medium' }
+			);
+			const dietFieldset = mockElement('fieldset', {
+				querySelector: () => ({ textContent: 'Dietary' }),
+			});
+			const c1 = mockElement(
+				'input',
+				{
+					type: 'checkbox',
+					name: 'diet',
+					value: 'vegan',
+					checked: false,
+					parentElement: dietFieldset,
+					isConnected: true,
+				},
+				{ 'aria-label': 'Vegan' }
+			);
+			const c2 = mockElement(
+				'input',
+				{
+					type: 'checkbox',
+					name: 'diet',
+					value: 'halal',
+					checked: true,
+					parentElement: dietFieldset,
+					isConnected: true,
+				},
+				{ 'aria-label': 'Halal' }
+			);
+			const container = Object.assign(mockContainer([email, r1, r2, c1, c2]), { nodeType: 1 });
+			const unbind = bindControls(registry, container);
+			expect(registry.has('email')).toBe(true);
+			expect(registry.has('size')).toBe(true);
+			expect(registry.has('diet')).toBe(true);
+
+			// Detach, trigger ControlStore.prune() via registry read, then re-attach before MutationObserver runs.
+			email.isConnected = false;
+			r1.isConnected = false;
+			r2.isConnected = false;
+			c1.isConnected = false;
+			c2.isConnected = false;
+			expect(registry.has('email')).toBe(false);
+			expect(registry.has('size')).toBe(false);
+			expect(registry.has('diet')).toBe(false);
+			expect(email.listenerCount('input')).toBe(0);
+			expect(r1.listenerCount('change')).toBe(0);
+			expect(r2.listenerCount('change')).toBe(0);
+			expect(c1.listenerCount('change')).toBe(0);
+			expect(c2.listenerCount('change')).toBe(0);
+
+			email.isConnected = true;
+			r1.isConnected = true;
+			r2.isConnected = true;
+			c1.isConnected = true;
+			c2.isConnected = true;
+			triggerMutation?.();
+
+			expect(registry.has('email')).toBe(true);
+			expect(registry.has('size')).toBe(true);
+			expect(registry.has('diet')).toBe(true);
+			expect(email.listenerCount('input')).toBe(1);
+			expect(r1.listenerCount('change')).toBe(1);
+			expect(r2.listenerCount('change')).toBe(1);
+			expect(c1.listenerCount('change')).toBe(1);
+			expect(c2.listenerCount('change')).toBe(1);
+
+			const direct = directOf(registry);
+			const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+			const emailRev = list.data?.controls.find((c) => c.id === 'email')?.rev as string;
+			const setRes = await direct.execute<ControlSetResult>(
+				'control-set',
+				{ values: [{ id: 'email', value: 'grace@example.com', rev: emailRev }] },
+				AGENT
+			);
+			expect(setRes.success).toBe(true);
+			expect(email.value).toBe('grace@example.com');
+
+			// Detach -> pruned by registry read -> MutationObserver while still detached stays unbound.
+			email.isConnected = false;
+			expect(registry.has('email')).toBe(false);
+			triggerMutation?.();
+			expect(registry.has('email')).toBe(false);
+
+			unbind();
+		} finally {
+			(globalThis as { MutationObserver?: unknown }).MutationObserver = originalMO;
+		}
+	});
+
+	it('keeps secret status latched when a revealed password input is pruned and re-bound by bindControls', async () => {
+		const registry = new ControlRegistry();
+		let triggerMutation: (() => void) | undefined;
+		const originalMO = (globalThis as { MutationObserver?: unknown }).MutationObserver;
+		(globalThis as { MutationObserver?: unknown }).MutationObserver = class {
+			private readonly cb: () => void;
+			constructor(cb: () => void) {
+				this.cb = cb;
+			}
+			observe() {
+				triggerMutation = this.cb;
+			}
+			disconnect() {}
+		};
+		try {
+			const pw = mockElement(
+				'input',
+				{ type: 'password', name: 'pw', value: 'hunter2', isConnected: true },
+				{ 'aria-label': 'Password' }
+			);
+			const container = Object.assign(mockContainer([pw]), { nodeType: 1 });
+			const unbind = bindControls(registry, container);
+			const direct = directOf(registry);
+
+			// User clicks "Show password", then element is detached, pruned, and re-attached.
+			pw.type = 'text';
+			pw.isConnected = false;
+			expect(registry.has('pw')).toBe(false);
+			pw.isConnected = true;
+			triggerMutation?.();
+
+			const list1 = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+			expect(list1.data?.controls.find((c) => c.id === 'pw')).toEqual({
+				id: 'pw',
+				kind: 'text',
+				label: 'Password',
+				secret: true,
+			});
+
+			// Mutation-only detach and re-attach also preserves the latch.
+			pw.isConnected = false;
+			triggerMutation?.();
+			expect(registry.has('pw')).toBe(false);
+			pw.isConnected = true;
+			triggerMutation?.();
+
+			const list2 = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+			expect(list2.data?.controls.find((c) => c.id === 'pw')).toEqual({
+				id: 'pw',
+				kind: 'text',
+				label: 'Password',
+				secret: true,
+			});
+
+			unbind();
+		} finally {
+			(globalThis as { MutationObserver?: unknown }).MutationObserver = originalMO;
+		}
+	});
+
+	it('propagates a secret latch from another binding to an already-bound control on read', async () => {
+		const registry = new ControlRegistry();
+		const otherRegistry = new ControlRegistry();
+		const shared = mockElement(
+			'input',
+			{ type: 'text', name: 'token', value: 'top-secret', isConnected: true },
+			{ 'aria-label': 'Token' }
+		);
+		const unbindExisting = bindControl(registry, shared);
+		const unbindSecret = bindControl(otherRegistry, shared, { secret: true });
+		const direct = directOf(registry);
+		const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+		expect(list.data?.controls.find((c) => c.id === 'token')).toEqual({
+			id: 'token',
+			kind: 'text',
+			label: 'Token',
+			secret: true,
+		});
+		unbindSecret();
+		unbindExisting();
 	});
 
 	describe('an input mounted later under the name of a bound group', () => {
