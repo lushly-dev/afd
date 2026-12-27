@@ -135,11 +135,30 @@ async function open(
 	journal.length = 0;
 }
 
+function useFakeRelayTimers(): () => void {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+	const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			controller.abort(
+				new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+			);
+		}, ms);
+		timer.unref?.();
+		return controller.signal;
+	});
+	return () => {
+		timeoutSpy.mockRestore();
+		vi.useRealTimers();
+	};
+}
+
 interface SseStreamHandle {
 	readonly status: number;
 	readonly headers: Headers;
 	readonly events: Array<Record<string, unknown>>;
 	readonly done: Promise<{ cut: boolean }>;
+	waitForEvents(count: number): Promise<void>;
 	abort(): void;
 }
 
@@ -162,9 +181,23 @@ async function openStream(
 		signal: controller.signal,
 	});
 	const events: Array<Record<string, unknown>> = [];
+	const waiters: Array<{ count: number; resolve: () => void; reject: (err: Error) => void }> = [];
+	let finished = false;
+	const notifyWaiters = () => {
+		for (let i = waiters.length - 1; i >= 0; i--) {
+			const waiter = waiters[i];
+			if (waiter && events.length >= waiter.count) {
+				waiters.splice(i, 1);
+				waiter.resolve();
+			}
+		}
+	};
 	let cut = false;
 	const done = (async () => {
-		if (!response.body) return { cut: false };
+		if (!response.body) {
+			finished = true;
+			return { cut: false };
+		}
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let buf = '';
@@ -183,12 +216,24 @@ async function openStream(
 						.filter((line) => line.startsWith('data:'))
 						.map((line) => line.slice(5).trimStart())
 						.join('\n');
-					if (data) events.push(JSON.parse(data) as Record<string, unknown>);
+					if (data) {
+						events.push(JSON.parse(data) as Record<string, unknown>);
+						notifyWaiters();
+					}
 				}
 			}
 		} catch {
 			cut = true;
 		} finally {
+			finished = true;
+			while (waiters.length > 0) {
+				const waiter = waiters.pop();
+				waiter?.reject(
+					new Error(
+						`SSE stream ended with ${events.length} event(s) before reaching ${waiter.count}`
+					)
+				);
+			}
 			await reader.cancel().catch(() => {});
 		}
 		return { cut };
@@ -198,6 +243,17 @@ async function openStream(
 		headers: response.headers,
 		events,
 		done,
+		waitForEvents(count: number) {
+			if (events.length >= count) return Promise.resolve();
+			if (finished) {
+				return Promise.reject(
+					new Error(`SSE stream ended with ${events.length} event(s) before reaching ${count}`)
+				);
+			}
+			return new Promise<void>((resolve, reject) => {
+				waiters.push({ count, resolve, reject });
+			});
+		},
 		abort: () => controller.abort(),
 	};
 }
@@ -330,6 +386,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	await relay?.close();
 });
@@ -361,74 +418,84 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 	});
 
 	it('streams acknowledged + updated events past relay_timeout_ms without blocking concurrent tools/call', async () => {
-		await open({ views: true }, {}, { relay_timeout_ms: 150, relay_concurrency_per_person: 1 });
-		const stream = await openStream(
-			listenBody(['notes://state/project/prj_atlas', 'SKILL://notes/SKILL.md'], {
-				id: 'sub-1',
-				scope: { workspace: WORKSPACE, project: 'prj_atlas' },
-			})
-		);
-		expect(stream.status).toBe(200);
-		expect(stream.headers.get('content-type')).toBe('text/event-stream');
-		await vi.waitFor(() => expect(stream.events).toHaveLength(1));
-		expect(stream.events[0]).toEqual({
-			jsonrpc: '2.0',
-			method: 'notifications/subscriptions/acknowledged',
-			params: {
-				notifications: { resourceSubscriptions: ['notes://state/project/prj_atlas'] },
-				_meta: { 'io.modelcontextprotocol/subscriptionId': 'sub-1' },
-			},
-		});
-		// Upstream received ONLY the server-verified scope and filtered non-skill URIs, with no Mcp-Name.
-		const forwarded = sent.at(-1);
-		expect(forwarded?.headers.get('mcp-method')).toBe('subscriptions/listen');
-		expect(forwarded?.headers.get('mcp-name')).toBeNull();
-		expect(forwarded?.headers.get('authorization')).toBe(`Bearer ${BEARER}`);
-		expect(JSON.parse(forwarded?.body ?? '{}').params).toMatchObject({
-			notifications: { resourceSubscriptions: ['notes://state/project/prj_atlas'] },
-			_meta: { 'dev.loam/scope': { workspace: WORKSPACE, project: 'prj_atlas' } },
-		});
-
-		// Wait past the single-shot RPC relay_timeout_ms (150 ms): stream stays alive!
-		await new Promise((resolve) => setTimeout(resolve, 220));
-		expect(relay.activeSubscriptions).toBe(1);
-
-		// Concurrent tools/call succeeds even though relay_concurrency_per_person = 1.
-		const ping = await postRaw(
-			JSON.stringify({
+		await open({ views: true }, {}, { relay_concurrency_per_person: 1 });
+		const restoreTimers = useFakeRelayTimers();
+		try {
+			const stream = await openStream(
+				listenBody(['notes://state/project/prj_atlas', 'SKILL://notes/SKILL.md'], {
+					id: 'sub-1',
+					scope: { workspace: WORKSPACE, project: 'prj_atlas' },
+				})
+			);
+			expect(stream.status).toBe(200);
+			expect(stream.headers.get('content-type')).toBe('text/event-stream');
+			await stream.waitForEvents(1);
+			expect(stream.events).toHaveLength(1);
+			expect(stream.events[0]).toEqual({
 				jsonrpc: '2.0',
-				id: 99,
-				method: 'tools/call',
+				method: 'notifications/subscriptions/acknowledged',
 				params: {
-					name: 'notes-ping',
-					arguments: {},
-					_meta: {
-						'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-						'dev.loam/scope': { workspace: WORKSPACE, project: 'prj_atlas' },
-					},
+					notifications: { resourceSubscriptions: ['notes://state/project/prj_atlas'] },
+					_meta: { 'io.modelcontextprotocol/subscriptionId': 'sub-1' },
 				},
-			})
-		);
-		expect(ping.status).toBe(200);
-		expect(JSON.parse(ping.text).result.structuredContent).toMatchObject({
-			success: true,
-			data: { pong: true },
-		});
+			});
+			// Upstream received ONLY the server-verified scope and filtered non-skill URIs, with no Mcp-Name.
+			const forwarded = sent.at(-1);
+			expect(forwarded?.headers.get('mcp-method')).toBe('subscriptions/listen');
+			expect(forwarded?.headers.get('mcp-name')).toBeNull();
+			expect(forwarded?.headers.get('authorization')).toBe(`Bearer ${BEARER}`);
+			expect(JSON.parse(forwarded?.body ?? '{}').params).toMatchObject({
+				notifications: { resourceSubscriptions: ['notes://state/project/prj_atlas'] },
+				_meta: { 'dev.loam/scope': { workspace: WORKSPACE, project: 'prj_atlas' } },
+			});
 
-		// Emit external update after relay_timeout_ms and verify delivery.
-		fixtureHandler.notifyResourceUpdated?.('notes://state/project/prj_atlas');
-		await vi.waitFor(() => expect(stream.events).toHaveLength(2));
-		expect(stream.events[1]).toEqual({
-			jsonrpc: '2.0',
-			method: 'notifications/resources/updated',
-			params: {
-				uri: 'notes://state/project/prj_atlas',
-				_meta: { 'io.modelcontextprotocol/subscriptionId': 'sub-1' },
-			},
-		});
+			// Advance past the normal single-shot RPC relay_timeout_ms on fake timers so setup and
+			// concurrent calls never starve under CPU load while the stream stays alive.
+			const pastSingleCallLimit = SERVER_LIMITS_V1.relay_timeout_ms + 1_000;
+			now += pastSingleCallLimit;
+			await vi.advanceTimersByTimeAsync(pastSingleCallLimit);
+			expect(relay.activeSubscriptions).toBe(1);
 
-		stream.abort();
-		await stream.done;
+			// Concurrent tools/call succeeds even though relay_concurrency_per_person = 1.
+			const ping = await postRaw(
+				JSON.stringify({
+					jsonrpc: '2.0',
+					id: 99,
+					method: 'tools/call',
+					params: {
+						name: 'notes-ping',
+						arguments: {},
+						_meta: {
+							'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+							'dev.loam/scope': { workspace: WORKSPACE, project: 'prj_atlas' },
+						},
+					},
+				})
+			);
+			expect(ping.status).toBe(200);
+			expect(JSON.parse(ping.text).result.structuredContent).toMatchObject({
+				success: true,
+				data: { pong: true },
+			});
+
+			// Emit external update after relay_timeout_ms and verify delivery.
+			fixtureHandler.notifyResourceUpdated?.('notes://state/project/prj_atlas');
+			await stream.waitForEvents(2);
+			expect(stream.events).toHaveLength(2);
+			expect(stream.events[1]).toEqual({
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: {
+					uri: 'notes://state/project/prj_atlas',
+					_meta: { 'io.modelcontextprotocol/subscriptionId': 'sub-1' },
+				},
+			});
+
+			stream.abort();
+			await stream.done;
+		} finally {
+			restoreTimers();
+		}
 		await vi.waitFor(() => expect(relay.activeSubscriptions).toBe(0));
 		await vi.waitFor(() => expect(upstreamActiveStreams).toBe(0));
 		// Journal records subscriptions/listen with scope and zero URIs or bearers.
@@ -547,11 +614,14 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 			}),
 			'sess_bea_1'
 		);
-		await vi.waitFor(() => expect(oluStream.events).toHaveLength(1));
-		await vi.waitFor(() => expect(beaStream.events).toHaveLength(1));
+		await oluStream.waitForEvents(1);
+		expect(oluStream.events).toHaveLength(1);
+		await beaStream.waitForEvents(1);
+		expect(beaStream.events).toHaveLength(1);
 
 		fixtureHandler.notifyResourceUpdated?.('notes://state/project/prj_vault');
-		await vi.waitFor(() => expect(oluStream.events).toHaveLength(2));
+		await oluStream.waitForEvents(2);
+		expect(oluStream.events).toHaveLength(2);
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(beaStream.events).toHaveLength(1);
 
@@ -711,8 +781,10 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 		);
 		const s1 = await openStream(listenBody(['notes://state/workspace'], { id: 1 }), 'sess_bea_1');
 		const s2 = await openStream(listenBody(['notes://state/workspace'], { id: 2 }), 'sess_bea_1');
-		await vi.waitFor(() => expect(s1.events).toHaveLength(1));
-		await vi.waitFor(() => expect(s2.events).toHaveLength(1));
+		await s1.waitForEvents(1);
+		expect(s1.events).toHaveLength(1);
+		await s2.waitForEvents(1);
+		expect(s2.events).toHaveLength(1);
 
 		// 3rd stream on same session hits per-session cap (2) with zero upstream calls.
 		const before = sent.length;
@@ -728,7 +800,8 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 
 		// Second session of same person can open 1 more (total 3 = per-person cap), then 4th hits per-person cap.
 		const s3 = await openStream(listenBody(['notes://state/workspace'], { id: 4 }), 'sess_bea_2');
-		await vi.waitFor(() => expect(s3.events).toHaveLength(1));
+		await s3.waitForEvents(1);
+		expect(s3.events).toHaveLength(1);
 		const cappedPerson = await postRaw(
 			listenBody(['notes://state/workspace'], { id: 5 }),
 			'sess_bea_2'
@@ -738,14 +811,16 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 
 		// Another person (Olu) still has their own stream budget.
 		const olu = await openStream(listenBody(['notes://state/workspace'], { id: 6 }), 'sess_olu_1');
-		await vi.waitFor(() => expect(olu.events).toHaveLength(1));
+		await olu.waitForEvents(1);
+		expect(olu.events).toHaveLength(1);
 
 		// Aborting s1 frees a slot for sess_bea_1 immediately.
 		s1.abort();
 		await s1.done;
 		await vi.waitFor(() => expect(relay.activeSubscriptions).toBe(3));
 		const s4 = await openStream(listenBody(['notes://state/workspace'], { id: 7 }), 'sess_bea_1');
-		await vi.waitFor(() => expect(s4.events).toHaveLength(1));
+		await s4.waitForEvents(1);
+		expect(s4.events).toHaveLength(1);
 
 		for (const handle of [s2, s3, s4, olu]) handle.abort();
 		await Promise.all([s2.done, s3.done, s4.done, olu.done]);
@@ -853,7 +928,8 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 		journal.length = 0;
 		const oversized = await openStream(listenBody(['notes://state/workspace'], { id: 12 }));
 		expect(oversized.status).toBe(200);
-		await vi.waitFor(() => expect(oversized.events).toHaveLength(1));
+		await oversized.waitForEvents(1);
+		expect(oversized.events).toHaveLength(1);
 		releaseHuge();
 		await oversized.done;
 		expect(oversized.events).toHaveLength(1); // only ack, huge event never passed
@@ -875,7 +951,8 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 			listenBody(['notes://state/workspace'], { id: 'so-1' }),
 			'sess_bea_1'
 		);
-		await vi.waitFor(() => expect(signOutStream.events).toHaveLength(1));
+		await signOutStream.waitForEvents(1);
+		expect(signOutStream.events).toHaveLength(1);
 		sessions.delete('sess_bea_1');
 		await relay.revalidateStreams();
 		expect(await signOutStream.done).toEqual({ cut: false });
@@ -898,7 +975,8 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 			}),
 			'sess_bea_1'
 		);
-		await vi.waitFor(() => expect(projStream.events).toHaveLength(1));
+		await projStream.waitForEvents(1);
+		expect(projStream.events).toHaveLength(1);
 
 		// 2. Delivery-time suppression when project access is revoked out-of-band (without calling revalidateStreams).
 		projects = [makeProject('prj_atlas', 'atlas', { mode: 'restricted', members: ['usr_olu'] })];
@@ -925,19 +1003,30 @@ describe('#5068 Step 2b: hosted relay subscriptions/listen streaming', () => {
 		expect(sent.length).toBe(beforeExpired);
 
 		// 4. Active stream closes gracefully as soon as `expiresAt` timer fires.
+		const expiryMs = 60_000;
 		sessions.set('sess_bea_1', {
 			person: 'usr_bea',
 			sessionId: 'sid_bea_1',
-			expiresAt: now + 120,
+			expiresAt: now + expiryMs,
 		});
-		const expiring = await openStream(
-			listenBody(['notes://state/workspace'], { id: 'exp-1' }),
-			'sess_bea_1'
-		);
-		await vi.waitFor(() => expect(expiring.events).toHaveLength(1));
-		// Advance clock alongside real wall time so the timer triggers expiry cleanly.
-		now += 150;
-		expect(await expiring.done).toEqual({ cut: false });
+		const restoreTimers = useFakeRelayTimers();
+		let expiring: SseStreamHandle;
+		try {
+			expiring = await openStream(
+				listenBody(['notes://state/workspace'], { id: 'exp-1' }),
+				'sess_bea_1'
+			);
+			expect(expiring.status).toBe(200);
+			await expiring.waitForEvents(1);
+			expect(expiring.events).toHaveLength(1);
+			// Advance clock and fake timers together so setup cannot trip ackTimeoutMs under load
+			// while the expiry timer still closes the active stream deterministically.
+			now += expiryMs + 1;
+			await vi.advanceTimersByTimeAsync(expiryMs + 1);
+			expect(await expiring.done).toEqual({ cut: false });
+		} finally {
+			restoreTimers();
+		}
 		expect(expiring.events.at(-1)).toMatchObject({
 			jsonrpc: '2.0',
 			id: 'exp-1',
