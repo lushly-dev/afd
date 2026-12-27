@@ -12520,7 +12520,7 @@
               "name": "#handleEditorRepeatClick",
               "privacy": "private",
               "readonly": true,
-              "description": "A click that opens an editor renders it under the pointer, so the next press of the same\ndouble or triple click lands on the editor and acts on it: a picker's trigger opens its panel\nand moves focus to the search field, and a rating sets the star under the pointer. The browser\ncounts that press in `detail`. The whole gesture only enters edit mode, so the editor never sees\nthose repeat clicks. A native `<select>` opens on the press itself, which this leaves alone."
+              "description": "A click that opens an editor renders it under the pointer, so the next press of the same\ndouble or triple click lands on the editor and acts on it: a picker's trigger opens its panel\nand moves focus to the search field, a rating sets the star under the pointer, and a native\n`<select>` opens its list on `mousedown` (leaving Escape to dismiss the list instead of the\neditor). The browser counts that press in `detail`. The whole gesture only enters edit mode,\nso the editor never sees those repeat clicks, or repeat primary presses on a native `<select>`."
             },
             {
               "kind": "field",

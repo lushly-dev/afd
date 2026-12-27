@@ -1,10 +1,11 @@
 import { html, Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { server, userEvent } from "vitest/browser";
 
 import "./violet-data-grid.define";
 import "../button/violet-button.define";
 import "./violet-data-grid-pill-select.define";
+import { clickAt } from "../../test/mouse-button";
 import type {
   VioletDataGrid,
   VioletDataGridCellLocation,
@@ -3093,6 +3094,143 @@ describe("violet-data-grid", () => {
       ),
     ).not.toBeNull();
   });
+
+  async function renderSelectCell(): Promise<{
+    grid: VioletDataGrid;
+    cell: HTMLTableCellElement;
+    point: { x: number; y: number };
+  }> {
+    const columns: VioletDataGridColumn<TestRow>[] = [
+      {
+        id: "commonName",
+        label: "Plant",
+        width: "120px",
+        editable: true,
+        value: (row) => row.commonName,
+      },
+      {
+        id: "status",
+        label: "Status",
+        width: "140px",
+        editable: true,
+        editor: "select",
+        value: (row) => row.status,
+        editorOptions: statusEditorOptions,
+      },
+    ];
+    const grid = await renderGrid({ columns });
+    const cell = grid.shadowRoot?.querySelector(
+      'td[data-row-id="black-currant"][data-column-id="status"]',
+    ) as HTMLTableCellElement | null;
+    if (!cell) throw new Error("Expected an editable select cell.");
+    const rect = cell.getBoundingClientRect();
+    return {
+      grid,
+      cell,
+      point: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+    };
+  }
+
+  it("opens an inactive select cell on a single click and closes it on Escape", async () => {
+    const { grid, point } = await renderSelectCell();
+    expect(grid.activeCell).toBeNull();
+
+    await clickAt(point, 1);
+    await nextFrames(2);
+
+    expect(grid.activeCell).toEqual({ rowId: "black-currant", columnId: "status" });
+    expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId: "status" });
+    const editor = grid.shadowRoot?.querySelector<HTMLSelectElement>(
+      'select.cell-editor[data-row-id="black-currant"][data-column-id="status"]',
+    );
+    expect(editor).not.toBeNull();
+    expect(grid.shadowRoot?.activeElement).toBe(editor);
+
+    await userEvent.keyboard("{Escape}");
+    await nextFrames(2);
+
+    expect(grid.editingCell).toBeNull();
+    expect(grid.shadowRoot?.querySelector(".cell-editor")).toBeNull();
+  });
+
+  it("does not open the native select list on the second press of the double click that opened it", async () => {
+    const { grid, point } = await renderSelectCell();
+    expect(grid.activeCell).toBeNull();
+
+    // First click of the double-click activates the inactive cell and opens the select editor.
+    await clickAt(point, 1);
+    await Updates.next();
+    await nextFrame();
+
+    const editor = grid.shadowRoot?.querySelector<HTMLSelectElement>(
+      'select.cell-editor[data-row-id="black-currant"][data-column-id="status"]',
+    );
+    expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId: "status" });
+    expect(editor).not.toBeNull();
+    expect(grid.shadowRoot?.elementFromPoint(point.x, point.y)).toBe(editor);
+
+    let editorMouseDowns = 0;
+    editor?.addEventListener("mousedown", () => {
+      editorMouseDowns += 1;
+    });
+
+    // Second press of the same double-click lands on the newly drawn <select>.
+    await clickAt(point, 2);
+    await nextFrames(2);
+
+    expect(editorMouseDowns).toBe(0);
+    expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId: "status" });
+    expect(grid.shadowRoot?.activeElement).toBe(editor);
+
+    // One Escape must close the cell editor (proving the native list did not open over it).
+    await userEvent.keyboard("{Escape}");
+    await nextFrames(2);
+
+    expect(grid.editingCell).toBeNull();
+    expect(grid.shadowRoot?.querySelector(".cell-editor")).toBeNull();
+  });
+
+  for (const openedBy of ["single click", "double click"] as const) {
+    it(`still opens the native select list on a later separate click after ${openedBy}`, async () => {
+      const { grid, point } = await renderSelectCell();
+
+      await clickAt(point, 1);
+      await Updates.next();
+      await nextFrame();
+
+      if (openedBy === "double click") {
+        await clickAt(point, 2);
+      }
+      await nextFrames(2);
+
+      const editor = grid.shadowRoot?.querySelector<HTMLSelectElement>(
+        'select.cell-editor[data-row-id="black-currant"][data-column-id="status"]',
+      );
+      expect(editor).not.toBeNull();
+
+      let mousedownDefaultPrevented: boolean | null = null;
+      editor?.addEventListener("mousedown", (event) => {
+        mousedownDefaultPrevented = event.defaultPrevented;
+      });
+
+      await clickAt(point, 1);
+      await nextFrames(2);
+
+      expect(mousedownDefaultPrevented).toBe(false);
+
+      if (server.browser === "chromium") {
+        // In Chromium, one Escape dismisses the open native list while leaving edit mode open.
+        await userEvent.keyboard("{Escape}");
+        await nextFrames(2);
+        expect(grid.editingCell).toEqual({ rowId: "black-currant", columnId: "status" });
+      }
+
+      // Pressing Escape closes the cell editor cleanly.
+      await userEvent.keyboard("{Escape}");
+      await nextFrames(2);
+      expect(grid.editingCell).toBeNull();
+    });
+  }
 
   it("commits a valid draft exactly once before a rendered sort transition", async () => {
     const grid = await renderGrid();
