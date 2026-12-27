@@ -1,4 +1,6 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkHost, hostKindOf } from './check.js';
@@ -499,6 +501,58 @@ describe('P6-E1: secrets and modes (3.2, section 13)', () => {
 			serverConfig(data, { tls: { cert_file: join(root, 'missing.pem'), key_file: key } })
 		);
 		expect(codes(refusals)).toEqual(['HOST_CONFIG_INVALID tls.cert_file']);
+	});
+
+	it('reads a TLS key through a link, and judges the file it leads to (#5928)', async () => {
+		const { root, data } = await setup();
+		const archive = join(root, 'archive');
+		await mkdir(archive, { mode: 0o700 });
+		const key = await secretFile(archive, 'key.pem', 'key');
+		// A link to a file needs a privilege on Windows, where the folder's junction needs none.
+		const live = join(root, 'live');
+		await symlink(process.platform === 'win32' ? archive : key, live, 'junction');
+		const link = process.platform === 'win32' ? join(live, 'key.pem') : live;
+		const server = serverConfig(data, { tls: { cert_file: key, key_file: link } });
+		expect(resolveSecrets(server).secrets?.tls?.key.toString()).toBe('key');
+
+		await chmod(key, 0o640);
+		if (process.platform === 'win32') loosen(key);
+		const { refusals } = resolveSecrets(server);
+		expect(codes(refusals)).toEqual(['HOST_SECRET_PERMISSIONS tls.key_file']);
+		expectLooseSuggestion(refusals[0]?.suggestion, link, 'file');
+	});
+
+	it('refuses a TLS key that is a directory or a pipe, without waiting for a writer (#5928)', async () => {
+		const { root, data } = await setup();
+		const cert = await secretFile(root, 'cert.pem', 'cert');
+		const resolved = (path: string) =>
+			resolveSecrets(serverConfig(data, { tls: { cert_file: cert, key_file: path } }));
+		const directory = join(root, 'directory.pem');
+		await mkdir(directory, { mode: 0o700 });
+		const refused = resolved(directory);
+		expect(refused.secrets).toBeUndefined();
+		expect(refused.refusals.map(({ key }) => key)).toEqual(['tls.key_file']);
+		// Windows has no pipe at a path in a folder, and cannot open a directory to judge it.
+		if (process.platform === 'win32') return;
+		expect(refused.refusals[0]?.message).toContain('must be a regular file');
+
+		const pipe = join(root, 'pipe.pem');
+		execFileSync('mkfifo', ['-m', '600', pipe]);
+		// A read that waits blocks this thread, so its time limit could not end it: after 3 s this opens the pipe to
+		// end the wait, and leaves a mark that it had to.
+		const waited = join(root, 'waited');
+		const release = spawn('sh', ['-c', 'sleep 3; : > "$2"; exec 3<>"$1"', 'sh', pipe, waited], {
+			stdio: 'ignore',
+		});
+		try {
+			const { refusals, secrets } = resolved(pipe);
+			expect(existsSync(waited)).toBe(false);
+			expect(secrets).toBeUndefined();
+			expect(codes(refusals)).toEqual(['HOST_SECRET_PERMISSIONS tls.key_file']);
+			expect(refusals[0]?.message).toContain('must be a regular file');
+		} finally {
+			release.kill();
+		}
 	});
 
 	it('serializes the resolved secrets as their names only', async () => {

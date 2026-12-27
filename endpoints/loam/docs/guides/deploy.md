@@ -171,6 +171,31 @@ smtp_url_file = "/run/secrets/smtp-url"
 Renew certificates on disk and send `SIGHUP` to reload the TLS context without dropping the
 process (`loam-host` validates the new pair atomically and keeps the previous context on failure).
 
+`tls.key_file` can be a link. Start and reload both follow it and check the file it leads to: a regular file
+(not a pipe or device) with no group or other permission bits. Keep the key, its folder and any link to it
+owned by the server's user or root, and writable by no one else.
+
+**With Certbot,** `live/<name>/fullchain.pem` and `live/<name>/privkey.pem` are links into `archive/<name>/`,
+and each renewal repoints them. By default only root can read the key and enter those folders.
+
+- **A server that can read them** names the two links, and a deploy hook sends it `SIGHUP`. In a container,
+  mount both `live/<name>` and `archive/<name>` read-only, side by side as they are under `/etc/letsencrypt`,
+  or the links lead nowhere.
+- **A server with its own user,** as in the image, needs copies, made by a deploy hook that runs as root:
+  1. Stop unless `$RENEWED_LINEAGE` is this server's `/etc/letsencrypt/live/<name>`. Certbot runs every hook in
+     `renewal-hooks/deploy/` for each certificate it renews, so without this another site's certificate and
+     key would replace Loam's.
+  2. Copy `fullchain.pem` and `privkey.pem` from there to the files `loam.server.toml` names, the key with
+     mode `0600` and owned by the server's user (`install -m 0600 -o <user>` does both; the image's user is
+     `10001`). In a container, mount the folder that holds the copies, not each file, or a renewal does not
+     reach the server.
+  3. Send `SIGHUP` to the server's main process, only after both copies.
+
+  Make the same copies by hand before the first start.
+
+After a renewal, look for `tls-reloaded` in the log. `tls-reload-failed` means the old certificate is still
+being served.
+
 #### Option B: Behind a TLS-terminating reverse proxy
 
 Terminate TLS at a proxy on the same host or pod sidecar and bind `loam-host` to loopback only:
@@ -287,13 +312,12 @@ docker build \
 The image runs as non-root UID/GID `10001`, keeps `/data` at mode `0700`, carries no secrets,
 compilers, or package managers, and uses `loam-host health` for its `HEALTHCHECK`.
 
-Because `loam-host` checks that every secret file (and `tls.key_file`) is a regular file owned by
-the server's UID with no group or other permission bits (`(mode & 0o077) === 0`, refusing group-
-readable files with `HOST_SECRET_PERMISSIONS` and symlinks with `O_NOFOLLOW`), do **not** mount a
-Kubernetes `Secret` volume directly with `fsGroup` and `defaultMode: 0400`: the kubelet ORs group
-read (`0440`, owned by `root:10001`) onto read-only Secret volumes under `fsGroup` and projects
-entries through `..data/` symlinks, while without `fsGroup` a `0400` root-owned Secret file cannot
-be read by UID `10001` (`HOST_SECRET_UNAVAILABLE`).
+Because `loam-host` checks that every secret file (and `tls.key_file`) has no group or other
+permission bits (`(mode & 0o077) === 0`, refusing group-readable files with
+`HOST_SECRET_PERMISSIONS`), do **not** mount a Kubernetes `Secret` volume directly with `fsGroup`
+and `defaultMode: 0400`: the kubelet ORs group read (`0440`, owned by `root:10001`) onto read-only
+Secret volumes under `fsGroup`, while without `fsGroup` a `0400` root-owned Secret file cannot be
+read by UID `10001` (`HOST_SECRET_UNAVAILABLE`, or `HOST_CONFIG_INVALID` for `tls.key_file`).
 
 Instead, pass secrets into the pod in one of two ways:
 

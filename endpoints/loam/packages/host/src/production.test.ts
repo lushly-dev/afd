@@ -10,7 +10,7 @@
 
 import { execFile } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import {
 	createServer as createHttpServer,
 	type IncomingMessage,
@@ -780,6 +780,40 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 		if (process.platform === 'win32') restrictAcls([liveKey]);
 		else await chmod(liveKey, 0o600);
 		expect((await probeHttps('/loam/api/health')).serial).toBe(leafB.serial);
+
+		// A linked key, as start accepts (Certbot's `live/<name>/privkey.pem`): repointed at a renewed key and reloaded,
+		// refused for its target's mode, and a pipe with no writer refused rather than waited for (#5928). A link needs a
+		// privilege on Windows, and a pipe has no path in a directory there.
+		if (process.platform !== 'win32') {
+			const archived = join(root, 'archived-key.pem');
+			await rename(liveKey, archived);
+			await symlink(archived, liveKey);
+			expect(await host.reloadTls()).toEqual({ ok: true });
+
+			await rm(liveKey);
+			await symlink(leafA.keyPath, liveKey);
+			await chmod(leafA.keyPath, 0o600);
+			await writeFile(liveCert, await readFile(leafA.fullchainPath));
+			expect(await host.reloadTls()).toEqual({ ok: true });
+			expect((await probeHttps('/loam/api/health')).serial).toBe(leafA.serial);
+
+			await chmod(leafA.keyPath, 0o640);
+			expect(await host.reloadTls()).toMatchObject({ ok: false, code: 'HOST_SECRET_PERMISSIONS' });
+
+			await rm(liveKey);
+			await execFileAsync('mkfifo', ['-m', '600', liveKey]);
+			expect(await host.reloadTls()).toMatchObject({
+				ok: false,
+				code: 'HOST_SECRET_PERMISSIONS',
+				message: expect.stringContaining('must be a regular file'),
+			});
+			expect((await probeHttps('/loam/api/health')).serial).toBe(leafA.serial);
+
+			await rm(liveKey);
+			await rename(archived, liveKey);
+			await writeFile(liveCert, await readFile(leafB.fullchainPath));
+			expect(await host.reloadTls()).toEqual({ ok: true });
+		}
 
 		// Mismatched cert/key (leafA cert + leafB key) fails reload atomically and keeps leafB serving.
 		await writeFile(liveCert, await readFile(leafA.fullchainPath));

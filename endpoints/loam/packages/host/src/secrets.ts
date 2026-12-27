@@ -5,7 +5,7 @@
  * an ACL granting read to no one but the owner, SYSTEM and Administrators (`acl.ts`).
  */
 
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { type AccessRequest, aclFindings } from './acl.js';
 import type { HostFinding } from './errors.js';
@@ -46,14 +46,21 @@ export function privateModeFinding(
 	key: string,
 	kind: 'file' | 'directory'
 ): HostFinding | undefined {
-	const fix = kind === 'directory' ? 'chmod 700' : 'chmod 600';
-	let mode: number;
 	try {
-		mode = statSync(path).mode;
+		return modeFinding(statSync(path).mode, path, key, kind);
 	} catch {
 		return undefined;
 	}
+}
+
+function modeFinding(
+	mode: number,
+	path: string,
+	key: string,
+	kind: 'file' | 'directory'
+): HostFinding | undefined {
 	if ((mode & 0o077) === 0) return undefined;
+	const fix = kind === 'directory' ? 'chmod 700' : 'chmod 600';
 	return {
 		code: 'HOST_SECRET_PERMISSIONS',
 		key,
@@ -86,6 +93,57 @@ function fileSecret(path: string): string | undefined {
 		return readFileSync(path, 'utf8').replace(/\r?\n$/, '');
 	} catch {
 		return undefined;
+	}
+}
+
+const TLS_KEY = 'tls.key_file';
+
+function unreadable(key: string): HostFinding {
+	return {
+		code: 'HOST_CONFIG_INVALID',
+		key,
+		message: `\`${key}\` cannot be read.`,
+		suggestion: 'Check the path, and that the server runs as the owner of the file.',
+	};
+}
+
+/**
+ * Reads the TLS key, at start and at every reload, so the two accept the same files (section 9). A link is followed,
+ * since Certbot's `live/<name>/privkey.pem` is one. The file is opened once, and what was opened is judged and read: a
+ * regular file with no group or other mode bit. `O_NONBLOCK` keeps a pipe with no writer from holding the open, and
+ * `O_NOCTTY` keeps a terminal from becoming the server's. On Windows the path's ACL is judged first; the start passes
+ * the one it has already read.
+ */
+export function readTlsKey(
+	path: string,
+	acl: () => HostFinding | undefined = () =>
+		accessFindings([{ path, key: TLS_KEY, kind: 'file' }])[0]
+): { key: Buffer } | { refusal: HostFinding } {
+	const exposed = process.platform === 'win32' ? acl() : undefined;
+	if (exposed) return { refusal: exposed };
+	let descriptor: number | undefined;
+	try {
+		// Windows has neither flag.
+		const { O_RDONLY, O_NONBLOCK = 0, O_NOCTTY = 0 } = constants;
+		descriptor = openSync(path, O_RDONLY | O_NONBLOCK | O_NOCTTY);
+		const opened = fstatSync(descriptor);
+		if (!opened.isFile())
+			return {
+				refusal: {
+					code: 'HOST_SECRET_PERMISSIONS',
+					key: TLS_KEY,
+					message: `\`${TLS_KEY}\` must be a regular file, not a pipe, a device or a directory.`,
+					suggestion:
+						'Write the key to a regular file of mode 0600, and name that file or a link to it.',
+				},
+			};
+		const loose =
+			process.platform === 'win32' ? undefined : modeFinding(opened.mode, path, TLS_KEY, 'file');
+		return loose ? { refusal: loose } : { key: readFileSync(descriptor) };
+	} catch {
+		return { refusal: unreadable(TLS_KEY) };
+	} finally {
+		if (descriptor !== undefined) closeSync(descriptor);
 	}
 }
 
@@ -141,7 +199,9 @@ export function resolveSecrets(
 	for (const [id, table] of Object.entries(server.copilot ?? {}))
 		if (table.key_file !== undefined)
 			requests.push({ path: table.key_file, key: `copilot.${id}`, kind: 'file' });
-	if (server.tls) requests.push({ path: server.tls.key_file, key: 'tls.key_file', kind: 'file' });
+	// POSIX judges the TLS key as it is opened (`readTlsKey`).
+	if (server.tls && process.platform === 'win32')
+		requests.push({ path: server.tls.key_file, key: TLS_KEY, kind: 'file' });
 	requests.push({ path: server.data, key: 'data', kind: 'directory' });
 	const found = accessFindings(requests);
 	const access = new Map(requests.map(({ key }, index) => [key, found[index]]));
@@ -187,24 +247,15 @@ export function resolveSecrets(
 	}
 	let tls: ResolvedSecrets['tls'];
 	if (server.tls) {
-		const permissions = access.get('tls.key_file');
-		if (permissions) refusals.push(permissions);
-		const read = (key: string, path: string): Buffer | undefined => {
-			try {
-				return readFileSync(path);
-			} catch {
-				refusals.push({
-					code: 'HOST_CONFIG_INVALID',
-					key,
-					message: `\`${key}\` cannot be read.`,
-					suggestion: 'Check the path, and that the server runs as the owner of the file.',
-				});
-				return undefined;
-			}
-		};
-		const cert = read('tls.cert_file', server.tls.cert_file);
-		const key = read('tls.key_file', server.tls.key_file);
-		if (cert && key && !permissions) tls = { cert, key };
+		let cert: Buffer | undefined;
+		try {
+			cert = readFileSync(server.tls.cert_file);
+		} catch {
+			refusals.push(unreadable('tls.cert_file'));
+		}
+		const read = readTlsKey(server.tls.key_file, () => access.get(TLS_KEY));
+		if ('refusal' in read) refusals.push(read.refusal);
+		else if (cert) tls = { cert, key: read.key };
 	}
 	const directory = access.get('data');
 	if (directory) refusals.push(directory);
