@@ -631,6 +631,7 @@ const workOf = (projects: unknown[]) => ({
 	total: projects.length,
 	people: SECTION_PEOPLE,
 	teamRead: true,
+	closed: projects.length > 0 ? { names: ['Falcon'], total: 1 } : { names: [], total: 0 },
 });
 const ATLAS_SCOPE = { workspace: 'personal', project: 'prj_atlas' };
 /** A home's rows: an app with counts, an app whose text is markup rendered as text, one that timed out, one trimmed. */

@@ -8,6 +8,7 @@
  * In every other deployment kind and mode, each command runs its phase 3 handler.
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import type { CommandResult, JournalEntry } from '@lushly-dev/afd-core';
@@ -16,7 +17,9 @@ import { type BootProjectionV2, type IdentityV1, readBoot } from '@lushly-dev/lo
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernelParts, type KernelParts } from '../kernel.js';
+import { jsonBytes } from '../limits.js';
 import { SCOPED_PROJECTS, scopedDeployment, scopedPorts } from '../scope/fixtures.js';
+import type { ProjectWorkListV1 } from '../scope/project-work-rows.js';
 import type { ProjectV1, WorkspaceAppV1 } from '../scope/records.js';
 import { PROJECT_TABLE, WORKSPACE_APP_TABLE } from '../scope/records.js';
 import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
@@ -33,7 +36,7 @@ import {
 	TRUST_RECORDS_MAX_BYTES,
 	type TrustRecordSnapshotV1,
 } from '../trust-records.js';
-import { COPY_TABLES } from './hosted.js';
+import { COPY_HOLDER, COPY_TABLES } from './hosted.js';
 
 const OLU = 'mock-user-olu@example.com';
 const BEA = 'mock-user-bea@example.com';
@@ -89,7 +92,7 @@ function fakeServer() {
 	const calls: ServerCallRequestV1[] = [];
 	let person = OLU;
 	let answer: ((request: ServerCallRequestV1) => ServerCallAnswerV1 | undefined) | undefined;
-	const snapshot = (): TrustRecordSnapshotV1 => {
+	const snapshot = (asked?: unknown): TrustRecordSnapshotV1 => {
 		const seen = {
 			projects: projects.filter(
 				(project) => project.access.mode !== 'restricted' || project.access.members.includes(person)
@@ -98,7 +101,17 @@ function fakeServer() {
 			// A copy, so a kernel that changed a stored row in place cannot still match the server's own object.
 			agents: structuredClone(agents) as TrustRecordSnapshotV1['agents'],
 		};
-		return { generation: `g:${canonicalJson(seen).length}:${person}`, ...seen };
+		const names = projects
+			.filter(({ status }) => status === 'active')
+			.filter(({ access }) => access.mode === 'restricted' && !access.members.includes(person))
+			.map(({ name }) => name);
+		const closedProjects = { names, total: names.length };
+		const told = canonicalJson({ ...seen, closedProjects });
+		return {
+			generation: `g:${createHash('sha256').update(told).digest('hex')}:${person}`,
+			...seen,
+			...((asked as { closed?: true } | undefined)?.closed ? { closedProjects } : {}),
+		};
 	};
 	return {
 		projects,
@@ -116,7 +129,10 @@ function fakeServer() {
 			const given = answer?.(request);
 			if (given) return given;
 			if (request.command === 'trust-record-snapshot')
-				return { result: { success: true, data: snapshot() }, generation: snapshot().generation };
+				return {
+					result: { success: true, data: snapshot(request.input) },
+					generation: snapshot().generation,
+				};
 			if (request.command === 'project-create') {
 				const name = (request.input as { name: string }).name;
 				const made = { ...atlas, id: `prj_${name.toLowerCase()}`, slug: name.toLowerCase(), name };
@@ -147,10 +163,15 @@ async function hostedKernel(
 		withBea?: boolean;
 		/** The provider's members as its account capability answers them (phase 3's 9.2), for the sponsor rules. */
 		roster?: boolean;
+		/** What an earlier page left, for a second start. */
+		store?: MemoryAdapter;
+		journal?: MemoryJournalSink;
 	} = {}
 ) {
 	const server = options.server ?? fakeServer();
-	const clock = createSteppingClock();
+	const journal = options.journal ?? new MemoryJournalSink();
+	// A page after another on one journal opens later, so its traces are its own.
+	const clock = createSteppingClock(Date.UTC(2026, 0, 1, 0, (await journal.read()).length));
 	const auth = new MockAuthAdapter({ clock: { now: clock } });
 	if (options.roster) {
 		const people = [
@@ -162,7 +183,7 @@ async function hostedKernel(
 		});
 	}
 	await auth.signIn({ method: 'credentials', email: 'olu@example.com', password: 'x' });
-	const store = new MemoryAdapter();
+	const store = options.store ?? new MemoryAdapter();
 	// Every write the kernel makes to its store, by table: `create`, `update`, `remove`, and each of a batch's writes.
 	const writes: string[] = [];
 	const recorded = new Proxy(store, {
@@ -181,7 +202,6 @@ async function hostedKernel(
 			};
 		},
 	});
-	const journal = new MemoryJournalSink();
 	const watchers = new Set<() => void>();
 	const identity = options.identity ?? PROVIDER;
 	const parts = await createKernelParts({
@@ -264,6 +284,239 @@ describe('P6-E4: the browser routes the trust-record commands and keeps a copy (
 		expect(await tableIds(store, 'project')).toEqual(['prj_atlas', 'prj_vault']);
 		// Installed agents alone in the table; a connected one is the provider's (its 9.2).
 		expect(await tableIds(store, AGENT_MEMBER_TABLE)).toEqual(['agt_aaaaaaaaaaaaaaaaaaaa']);
+	});
+
+	it('names the projects closed to a person from the server’s word, to them alone and while it stands', async () => {
+		const { parts, server, store, auth, settled, refresh } = await hostedKernel({ withBea: true });
+		const closed = async () =>
+			(await parts.kernel.call<ProjectWorkListV1>('project-work-list')).data?.closed;
+		const theirs: ProjectV1 = {
+			...restricted,
+			id: 'prj_theirs',
+			slug: 'theirs',
+			name: 'Walrus',
+			access: { mode: 'restricted', members: [BEA] },
+		};
+		server.projects.push(theirs);
+		await refresh();
+		expect(await closed()).toEqual({ names: ['Walrus'], total: 1 });
+		// Another name, no longer than the last.
+		server.projects.splice(2, 1, { ...theirs, name: 'Falcon' });
+		await refresh();
+		expect(await closed()).toEqual({ names: ['Falcon'], total: 1 });
+		expect(await tableIds(store, 'project')).not.toContain('prj_theirs');
+		// A search finds it, and no other call does.
+		const found = await parts.kernel.call<ProjectWorkListV1>('project-work-list', {
+			query: 'falc',
+		});
+		expect(found.data?.closed.names).toEqual(['Falcon']);
+		const got = await parts.kernel.call('project-get', { project: 'theirs' });
+		expect(got.error?.code).toBe('PROJECT_NOT_FOUND');
+		await parts.kernel.call('auth-sign-out');
+		await settled();
+		expect(await closed()).toBeUndefined();
+		server.as(BEA);
+		await auth.signIn({ method: 'credentials', email: 'bea@example.com', password: 'x' });
+		await settled();
+		await settled();
+		expect(await closed()).toEqual({ names: ['Vault'], total: 1 });
+		// Opened to all, it is one more project of theirs and a closed one no longer.
+		server.projects.splice(1, 1, { ...restricted, access: { mode: 'workspace' } });
+		await refresh();
+		expect(await closed()).toEqual({ names: [], total: 0 });
+	});
+
+	it('forgets a closed name once it is archived, and has the last ones at a start with no server', async () => {
+		const first = await hostedKernel({ withBea: true });
+		const { server, store } = first;
+		const shut: ProjectV1 = { ...restricted, access: { mode: 'restricted', members: [BEA] } };
+		server.projects.splice(1, 1, shut, { ...shut, id: 'prj_two', slug: 'two', name: 'Falcon' });
+		await first.refresh();
+		const closed = async ({ parts }: typeof first) =>
+			(await parts.kernel.call<ProjectWorkListV1>('project-work-list')).data?.closed.names;
+		expect(await closed(first)).toEqual(['Falcon', 'Vault']);
+		server.projects.splice(1, 1, { ...shut, status: 'archived' });
+		await first.refresh();
+		expect(await closed(first)).toEqual(['Falcon']);
+		// Offline, the page shows what it holds, to whom it is for.
+		const down = fakeServer();
+		down.answerWith(() => {
+			throw new Error('offline');
+		});
+		expect(await closed(await hostedKernel({ withBea: true, server: down, store }))).toEqual([
+			'Falcon',
+		]);
+	});
+
+	it('sets the closed names aside while a deployment with no server is in force, in a replay too', async () => {
+		const { store, journal, ...first } = await hostedKernel();
+		first.server.projects.splice(1, 1, {
+			...restricted,
+			access: { mode: 'restricted', members: [BEA] },
+		});
+		await first.refresh();
+		const closed = async ({ parts }: Pick<typeof first, 'parts'>) =>
+			(await parts.kernel.call<ProjectWorkListV1>('project-work-list')).data?.closed;
+		const vault = { names: ['Vault'], total: 1 };
+		expect(await closed(first)).toEqual(vault);
+		// The same store under a deployment with no server keeps projects of its own.
+		const own = await hostedKernel({
+			deployment: { ...(scopedDeployment() as object), generation: 'own' },
+			port: false,
+			store,
+			journal,
+		});
+		expect(await closed(own)).toEqual({ names: [], total: 0 });
+		// And under the server's again, offline, what it told of last.
+		const down = fakeServer();
+		down.answerWith(() => {
+			throw new Error('offline');
+		});
+		expect(await closed(await hostedKernel({ server: down, store, journal }))).toEqual(vault);
+		const replay = await replayKernel(await entries(journal), {
+			identity: PROVIDER,
+			deployment: scopedDeployment() as never,
+			ports: scopedPorts(),
+			membership: { mode: 'provider', members: new Map([[OLU, 'owner']]), digest: 'd' },
+		});
+		expect(replay.report.diverged).toBe(false);
+	});
+
+	it('takes the closed names it was never told of, though the generation is one it holds', async () => {
+		const first = await hostedKernel();
+		first.server.projects.splice(1, 1, {
+			...restricted,
+			access: { mode: 'restricted', members: [BEA] },
+		});
+		await first.refresh();
+		// As a page from before closed names writes it.
+		const holder = await first.store.get<Record<string, unknown>>(
+			COPY_HOLDER.table,
+			COPY_HOLDER.id
+		);
+		const { closed: _closed, ...before } = holder ?? {};
+		await first.store.remove(COPY_HOLDER.table, COPY_HOLDER.id);
+		await first.store.create(COPY_HOLDER.table, before);
+		// The server is away for the start alone.
+		first.server.answerWith(() => {
+			throw new Error('offline');
+		});
+		const next = await hostedKernel({ server: first.server, store: first.store });
+		const closed = async () =>
+			(await next.parts.kernel.call<ProjectWorkListV1>('project-work-list')).data?.closed;
+		expect(await closed()).toEqual({ names: [], total: 0 });
+		first.server.answerWith(undefined);
+		await next.refresh();
+		expect(await closed()).toEqual({ names: ['Vault'], total: 1 });
+		const settles = async () =>
+			(await entries(next.journal)).filter((entry) => entry.command === 'trust-record-settle');
+		const { length } = await settles();
+		await next.refresh();
+		expect(await settles()).toHaveLength(length);
+	});
+
+	it('keeps the copy and the number of closed projects when it has no room for their names', async () => {
+		const { parts, server, store, refresh } = await hostedKernel();
+		server.answerWith((request) => {
+			if (request.command !== 'trust-record-snapshot') return undefined;
+			const names = Array.from({ length: 30_000 }, (_, at) => `${at} ${'x'.repeat(74)}`);
+			const data = {
+				generation: 'g:many',
+				projects: [atlas],
+				workspaceApps: [],
+				agents: [],
+				closedProjects: { names, total: names.length },
+			};
+			return { result: { success: true, data }, generation: 'g:many' };
+		});
+		await refresh();
+		expect(await tableIds(store, 'project')).toEqual(['prj_atlas']);
+		const listed = await parts.kernel.call<ProjectWorkListV1>('project-work-list', { query: 'at' });
+		expect(listed.data?.projects.map(({ name }) => name)).toEqual([atlas.name]);
+		// None of them could be looked at, so each may be one that was asked for.
+		expect(listed.data?.closed).toEqual({ names: [], total: 30_000 });
+	});
+
+	it('keeps a copy that fits without a word of the closed projects', async () => {
+		const { parts, server, store, refresh } = await hostedKernel();
+		const shell = {
+			generation: 'g:full',
+			projects: [{ ...atlas, purpose: '' }],
+			workspaceApps: [],
+			agents: [],
+		};
+		// One byte under what a settle may weigh.
+		const purpose = 'x'.repeat(983_039 - jsonBytes(shell));
+		const data = {
+			...shell,
+			projects: [{ ...atlas, purpose }],
+			closedProjects: { names: [], total: 0 },
+		};
+		server.answerWith((request) =>
+			request.command === 'trust-record-snapshot'
+				? { result: { success: true, data }, generation: 'g:full' }
+				: undefined
+		);
+		await refresh();
+		expect(await tableIds(store, 'project')).toEqual(['prj_atlas']);
+		const listed = await parts.kernel.call<ProjectWorkListV1>('project-work-list');
+		expect(listed.data?.closed).toEqual({ names: [], total: 0 });
+	});
+
+	it('takes closed names in their own shape alone, and the records whatever shape the names have', async () => {
+		const { parts, server, refresh } = await hostedKernel();
+		let closedProjects: unknown;
+		let name = '';
+		server.answerWith((request) => {
+			if (request.command !== 'trust-record-snapshot') return undefined;
+			const generation = `g:${name}`;
+			const projects = [{ ...atlas, name }];
+			const data = { generation, projects, workspaceApps: [], agents: [], closedProjects };
+			return { result: { success: true, data }, generation };
+		});
+		const vault = { names: ['Vault'], total: 1 };
+		const none = { names: [], total: 0 };
+		for (const [at, [given, told]] of [
+			[vault, vault],
+			// Of a later server, or no server this page knows.
+			[{ ...vault, person: BEA, more: true }, vault],
+			[{ names: 'Vault', total: 1 }, none],
+			[{ names: ['Vault', 7], total: 2 }, none],
+			[{ names: ['Vault'] }, none],
+			[null, none],
+			[vault, vault],
+		].entries()) {
+			closedProjects = given;
+			name = `Atlas ${at}`;
+			await refresh();
+			const { data } = await parts.kernel.call<ProjectWorkListV1>('project-work-list');
+			expect(data?.closed, JSON.stringify(given)).toEqual(told);
+			expect(data?.projects.map((each) => each.name)).toEqual([name]);
+		}
+	});
+
+	it('settles the copy of a server from before closed names, which takes no question about them', async () => {
+		const server = fakeServer();
+		const asked: unknown[] = [];
+		server.answerWith((request) => {
+			if (request.command !== 'trust-record-snapshot') return undefined;
+			asked.push(request.input);
+			const refused = { code: 'VALIDATION_ERROR', message: 'Unrecognized key: "closed"' };
+			const data = { generation: 'g:old', projects: [atlas], workspaceApps: [], agents: [] };
+			return Object.keys(request.input as object).length > 0
+				? { result: { success: false, error: refused } }
+				: { result: { success: true, data }, generation: 'g:old' };
+		});
+		const { parts, settled, store } = await hostedKernel({ server });
+		await settled();
+		expect(asked).toEqual([{ closed: true }, {}]);
+		const listed = await parts.kernel.call<ProjectWorkListV1>('project-work-list');
+		expect(listed.data?.projects.map(({ name }) => name)).toEqual([atlas.name]);
+		expect(listed.data?.closed).toEqual({ names: [], total: 0 });
+		expect(await store.get(COPY_HOLDER.table, COPY_HOLDER.id)).toMatchObject({
+			person: OLU,
+			generation: 'g:old',
+		});
 	});
 
 	it('P6-E4: runs each settle top-level, for all four reasons, and stores the installed agent as the filtered row, whole', async () => {

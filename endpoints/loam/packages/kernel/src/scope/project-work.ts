@@ -41,7 +41,7 @@ export function createProjectWorkCommand(
 	return defineCommandWithSchema<Input, unknown>({
 		name: 'project-work-list',
 		description:
-			"List or search projects, by a person's name too, with who last changed what in each, the latest first. A call answers 200 at most, fewer when they are long: go on from as many as you hold",
+			"List or search projects, by a person's name too, with who last changed what in each, the latest first. A call answers 200 at most, fewer when they are long: go on from as many as you hold. The first also names those closed to you",
 		category: 'project',
 		mutation: false,
 		executionTime: 'fast',

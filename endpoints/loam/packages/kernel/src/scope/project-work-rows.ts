@@ -7,8 +7,9 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { success } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { jsonBytes } from '../limits.js';
+import { type ClosedProjectsV1, closedTo } from './project-closed.js';
 import type { ProjectWorkDeps, ProjectWorkInput } from './project-work.js';
-import { type ProjectPersonV1, searchWork } from './project-work-search.js';
+import { byText, folded, type ProjectPersonV1, searchWork } from './project-work-search.js';
 import type { ProjectV1 } from './records.js';
 import { DOCUMENT_TABLE } from './tables.js';
 
@@ -42,6 +43,12 @@ export interface ProjectWorkListV1 {
 	people: ProjectPersonV1[];
 	/** Whether the whole team was read: if not, some names are missing, and a search by one may miss a project. */
 	teamRead: boolean;
+	/**
+	 * The names of the active projects only their own people may open, the caller not one of them, 48 KiB at most; and
+	 * how many were found, with all those whose names a hosted page had no room for. By `query` alone, with the first of
+	 * `projects`: a name is all that is told of one (D260).
+	 */
+	closed: ClosedProjectsV1;
 }
 
 /** The most members a read of the team gives, projects one call answers, and people it names on a project. */
@@ -50,6 +57,8 @@ const PAGE = 200;
 const NAME = 200;
 /** The most an answer weighs: under the least an owner can have the journal keep of an entry, 256 KiB (section 11). */
 const ANSWER_BYTES = 192 * 1024;
+/** Of which the names of what is closed to the caller take this much at most. */
+const CLOSED_BYTES = 48 * 1024;
 
 /**
  * Who wrote the titles given, set on the call's context from the very records they came from, as `KIT_GIVEN_BY` in
@@ -99,6 +108,23 @@ function peopleOn(documents: readonly DocumentRecordV1[]): string[] {
 		] as const)
 			last.set(id, Math.max(at, last.get(id) ?? 0));
 	return [...last].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([id]) => id);
+}
+
+/** What is closed to the caller, who could open it but for its own list of people, and matches what was asked. */
+function closedFound(
+	{ scope }: ProjectWorkDeps,
+	{ query = '', customer, person, status, offset }: ProjectWorkInput,
+	{ actor }: CommandContext
+): ClosedProjectsV1 {
+	// Whose one is, who is on it and that it was archived are its own people's to know.
+	if (customer !== undefined || person !== undefined || status === 'archived' || offset)
+		return { names: [], total: 0 };
+	const words = folded(query).split(' ');
+	const { names: all, total } = closedTo(scope, actor);
+	const names = all
+		.filter((name) => words.every((word) => folded(name).includes(word)))
+		.sort(byText);
+	return { names, total: total - all.length + names.length };
 }
 
 export async function workList(
@@ -156,6 +182,7 @@ export async function workList(
 				documents: work.length,
 			};
 		});
+	const { names: hidden, total: hiddenIn } = closedFound(deps, input, context);
 	const found = searchWork(all, (id) => names.get(id) ?? null, input);
 	const offset = input.offset ?? 0;
 	const projects: ProjectWorkV1[] = [];
@@ -164,14 +191,18 @@ export async function workList(
 	for (const row of found.rows)
 		for (const id of row.people) (everyone.get(id) as ProjectPersonV1).projects += 1;
 	const people = new Set<string>();
+	const closed: ClosedProjectsV1 = { names: [], total: hiddenIn };
 	const answer = (): ProjectWorkListV1 => ({
 		projects,
 		total: found.rows.length,
 		people: [...everyone.values()].filter(({ id }) => people.has(id)),
 		// A copilot hears no warning, so it is said here too.
 		teamRead: whole,
+		closed,
 	});
-	let left = ANSWER_BYTES - jsonBytes(answer());
+	// What the names and the commas between them take: theirs before any project's.
+	let room = Math.min(jsonBytes(hidden), CLOSED_BYTES) - 1;
+	let left = ANSWER_BYTES - room - jsonBytes(answer());
 	for (const all of found.rows.slice(offset, offset + (input.limit ?? PAGE))) {
 		// Cut only now, so a project is found by anyone who worked on it.
 		const cut = (most: number) => {
@@ -187,6 +218,11 @@ export async function workList(
 		left -= next.bytes;
 		projects.push(next.row);
 		for (const { id } of next.more) people.add(id);
+	}
+	for (const name of hidden) {
+		room -= jsonBytes(name) + 1;
+		if (room < 0) break;
+		closed.names.push(name);
 	}
 	(context as unknown as Record<symbol, unknown>)[GIVEN_BY] = projects.map(({ id }) =>
 		writers.get(id)

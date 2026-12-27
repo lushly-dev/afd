@@ -219,7 +219,7 @@ const home = html<LoamProjectsSection>`
 		<div><dt>Status</dt><dd>${(x) => (x.project?.status === 'archived' ? 'Archived: it refuses changes until it is restored' : 'Active')}</dd></div>
 		<div>
 			<dt>Access</dt>
-			<dd>${(x) => (x.project?.access.mode === 'restricted' ? 'Restricted to its members' : 'Everyone in the workspace')}</dd>
+			<dd>${(x) => (x.project?.access.mode === 'restricted' ? `Restricted to its members${x.project.status === 'active' ? '. Everyone sees its name' : ''}` : 'Everyone in the workspace')}</dd>
 		</div>
 	</dl>
 	<p class="all"><a href="${(x) => x.allUrl}">All projects</a></p>

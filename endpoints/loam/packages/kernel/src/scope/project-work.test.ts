@@ -225,23 +225,162 @@ describe('the work in each project', () => {
 		]);
 	});
 
-	it('says nothing of a project the person cannot open, nor of who works in it', async () => {
+	it('tells of a project the person cannot open its name alone, and not who works in it', async () => {
 		const made = await team();
-		const hidden = await project(made, {
-			name: 'Hidden',
-			customer: 'Secret Works',
-			access: { mode: 'restricted', members: [INES] },
-		});
-		await document(made, 'Plan', hidden);
+		const access = { mode: 'restricted', members: [INES] };
+		for (const [name, customer] of [
+			['Hidden 10', 'Secret Works'],
+			['Hidden 9', null],
+			['Falcon', null],
+		] as Array<[string, string | null]>)
+			await document(made, 'Plan', await project(made, { name, customer, access }));
+		const over = await project(made, { name: 'Over', access });
+		await made.kernel.call('project-archive', { project: over.project });
+		await project(made, { name: 'Open' });
 		expect((await work(made)).people).toHaveLength(1);
+		// To one on them they are projects as any other.
+		expect((await work(made)).closed).toEqual({ names: [], total: 0 });
 		await made.as('tom');
 		expect(await work(made)).toEqual({
-			projects: [],
-			total: 0,
+			projects: [expect.objectContaining({ name: 'Open' })],
+			total: 1,
 			people: [],
 			teamRead: true,
+			closed: { names: ['Falcon', 'Hidden 9', 'Hidden 10'], total: 3 },
 		});
-		expect((await work(made, { status: 'all', person: INES })).total).toBe(0);
+		expect((await work(made, { query: 'HÍDDEN 1' })).closed.names).toEqual(['Hidden 10']);
+		// Whose it is, who works on it, what it holds and that one is over are not told by asking for them either.
+		for (const input of [
+			{ query: 'secret' },
+			{ query: 'ines' },
+			{ query: 'plan' },
+			{ query: 'over', status: 'all' },
+			{ status: 'archived' },
+			{ customer: 'Secret Works' },
+			{ customer: null },
+			{ person: INES, status: 'all' },
+			// They come once, with the first.
+			{ offset: 1 },
+		])
+			expect((await work(made, input)).closed, JSON.stringify(input)).toEqual({
+				names: [],
+				total: 0,
+			});
+		// Nor by any other call: it is as if there were none.
+		const missing = await made.kernel.call('project-get', { project: 'nowhere' });
+		const closed = await made.kernel.call('project-get', { project: 'falcon' });
+		expect(closed.error).toEqual(missing.error);
+	});
+
+	it('names what is closed to an agent’s person, but not to an agent kept to some projects', async () => {
+		const store = new MemoryAdapter();
+		const agent = (id: string, projects: 'sponsor' | string[]) => ({
+			id,
+			workspace: 'personal',
+			kind: 'installed',
+			name: 'Reviewer',
+			sponsor: TOM,
+			installedBy: INES,
+			access: { workspace: true, projects },
+			status: 'active',
+			createdAt: 1,
+			updatedAt: 1,
+			updatedBy: INES,
+		});
+		const { project: falcon } = await project(await team({ store }), {
+			name: 'Falcon',
+			access: { mode: 'restricted', members: [INES] },
+		});
+		const [everywhere, kept] = ['agt_aaaaaaaaaaaaaaaaaaaa', 'agt_bbbbbbbbbbbbbbbbbbbb'];
+		// Kept to the closed project itself, which its person may not open: it opens none, and hears of none.
+		const shut = 'agt_cccccccccccccccccccc';
+		await store.create('agent-member', agent(everywhere, 'sponsor') as never);
+		await store.create('agent-member', agent(kept, []) as never);
+		await store.create('agent-member', agent(shut, [falcon]) as never);
+		const made = await team({ store });
+		await made.as('tom');
+		const told = async (id?: string) =>
+			(
+				(await made.registries.palette.execute('project-work-list', {}, {
+					traceId: `agent-${id}`,
+					actor: { kind: 'agent', id, onBehalfOf: TOM },
+				} as never)) as { data?: ProjectWorkListV1 }
+			).data?.closed.names;
+		expect(await told(everywhere)).toEqual(['Falcon']);
+		expect(await told(kept)).toEqual([]);
+		expect(await told(shut)).toEqual([]);
+	});
+
+	it('tells nobody a name unless they are signed in and on the team', async () => {
+		// A store of one's own, where whoever is there may open what is not restricted, signed in or not.
+		const own = await team({ identity: undefined, membership: undefined });
+		await project(own, { name: 'Falcon', access: { mode: 'restricted', members: [INES] } });
+		await project(own, { name: 'Open' });
+		await own.kernel.call('auth-sign-out');
+		const left = await work(own);
+		expect(names(left)).toEqual(['Open']);
+		expect(left.closed).toEqual({ names: [], total: 0 });
+		await own.as('tom');
+		expect((await work(own)).closed).toEqual({ names: ['Falcon'], total: 1 });
+		// On a team, somebody who has left it is refused the whole answer.
+		const made = await team();
+		await project(made, { name: 'Vault', access: { mode: 'restricted', members: [INES] } });
+		await made.kernel.call('auth-sign-out');
+		await made.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'zoe@example.com',
+			password: 'x',
+		});
+		const refused = await made.kernel.call('project-work-list', {});
+		expect(refused.error?.code).toBe('WORKSPACE_NOT_MEMBER');
+		expect(JSON.stringify(refused)).not.toContain('Vault');
+	});
+
+	const closedProject = (index: number, name: string, members = [INES]) =>
+		({
+			id: `prj_f${String(index).padStart(15, '0')}`,
+			workspace: 'personal',
+			slug: `closed-${index}`,
+			name,
+			icon: 'system/folder',
+			status: 'active',
+			access: { mode: 'restricted', members },
+			memberEpoch: 0,
+			createdAt: 1,
+			updatedAt: 1,
+			createdBy: INES,
+			updatedBy: INES,
+		}) as never;
+
+	it('names more closed projects than it lists of others at a call, and finds each by name', async () => {
+		const store = new MemoryAdapter();
+		for (let index = 0; index < 230; index++)
+			await store.create('project', closedProject(index, `Closed ${index}`));
+		const made = await team({ store });
+		await made.as('tom');
+		const { closed } = await work(made);
+		expect(closed.total).toBe(230);
+		expect(closed.names).toHaveLength(230);
+		expect(closed.names.at(-1)).toBe('Closed 229');
+		expect((await work(made, { query: 'closed 229' })).closed.names).toEqual(['Closed 229']);
+	});
+
+	it('gives as many names as 48 KiB hold, to the byte', async () => {
+		// 96 bytes each with their quotes and a comma, so 512 of them and the brackets are one byte over.
+		for (const [count, given] of [
+			[511, 511],
+			[512, 511],
+		] as const) {
+			const store = new MemoryAdapter();
+			for (let index = 0; index < count; index++)
+				await store.create('project', closedProject(index, `${100 + index}${'密'.repeat(30)}`));
+			const made = await team({ store });
+			await made.as('tom');
+			const { closed } = await work(made);
+			expect(closed.total).toBe(count);
+			expect(closed.names).toHaveLength(given);
+			expect(Buffer.byteLength(JSON.stringify(closed.names))).toBeLessThanOrEqual(48 * 1024);
+		}
 	});
 
 	it('names who worked on it last first, each by the last thing they did there', async () => {
@@ -312,7 +451,49 @@ describe('the work in each project', () => {
 			total: 1,
 			people: [],
 			teamRead: true,
+			closed: { names: ['Vault'], total: 1 },
 		});
+	});
+
+	it('tells of a project once, as it is when the last document is read, and replays', async () => {
+		const store = new MemoryAdapter();
+		const made = await team({ store });
+		const vault = await project(made, { name: 'Vault' });
+		const shut = { mode: 'restricted', members: [INES] };
+		const list = store.list.bind(store);
+		for (const [access, open, closed] of [
+			[shut, [], ['Vault']],
+			[{ mode: 'workspace' }, ['Vault'], []],
+		] as const) {
+			let answer = (): void => {};
+			const held = new Promise<void>((resolve) => {
+				answer = resolve;
+			});
+			const reads = vi.spyOn(store, 'list').mockImplementation(async (table, ...rest) => {
+				const read = await list(table, ...rest);
+				if (table === 'document') await held;
+				return read as never;
+			});
+			await made.as('tom');
+			const listing = work(made);
+			await vi.waitFor(() =>
+				expect(reads.mock.calls.map(([table]) => table)).toContain('document')
+			);
+			// Tom's own page hears of it as Ines's does: she is who changes it.
+			await made.as('ines');
+			const set = await made.kernel.call('project-update', { project: vault.project, access });
+			expect(set.error).toBeFalsy();
+			answer();
+			const listed = await listing;
+			reads.mockRestore();
+			expect(names(listed)).toEqual(open);
+			expect(listed.closed).toEqual({ names: closed, total: closed.length });
+		}
+		const { report } = await replayKernel(await made.journal.read(), {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.diverged).toBe(false);
 	});
 
 	it('counts each person on what one person’s projects are, and finds one by anybody who worked on it', async () => {
@@ -417,6 +598,9 @@ describe('the work in each project', () => {
 					updatedBy: `${'q'.repeat(200)}${index}-${each}`,
 				} as never);
 		}
+		// More of them than their share of an answer holds.
+		for (let index = 0; index < 300; index++)
+			await store.create('project', closedProject(index, `${index} ${'密'.repeat(70)}`, [TOM]));
 		const made = await team({ store });
 		// The least an owner can have the journal keep of an entry.
 		for (const [key, value] of [
@@ -433,6 +617,11 @@ describe('the work in each project', () => {
 				offset: seen.length,
 			});
 			expect(listed.data?.projects.length).toBeGreaterThan(0);
+			const { closed } = listed.data as ProjectWorkListV1;
+			expect(closed.total).toBe(calls === 0 ? 300 : 0);
+			expect(closed.names.length > 200).toBe(calls === 0);
+			expect(closed.names.length).toBeLessThan(300);
+			expect(Buffer.byteLength(JSON.stringify(closed.names))).toBeLessThanOrEqual(48 * 1024);
 			expect(Buffer.byteLength(JSON.stringify(listed.data))).toBeLessThanOrEqual(192 * 1024);
 			seen.push(...(listed.data?.projects.map(({ name }) => name) ?? []));
 			total = listed.data?.total ?? 0;

@@ -105,11 +105,16 @@ interface Held {
 	most?: number;
 	/** Rows to give from now on, in place of the first. */
 	rows?: unknown[];
+	/** Names of closed ones to give from now on. */
+	closed?: string[];
 	/** Tell the section of an event, as the kernel does. */
 	hear(event: object): void;
 }
 /** The Projects page over `given` projects, answered as the command does: by name, 200 at most a call. */
-async function hubOf(given: Row[], { named = true, ...options } = {}): Promise<ShellPage> {
+async function hubOf(
+	given: Row[],
+	{ named = true, closed = [] as string[], more = 0, ...options } = {}
+): Promise<ShellPage> {
 	const opened = await openShell(browser, site.root, options);
 	const { page } = opened;
 	await kernelCall(page, 'section-open', { section: 'projects' });
@@ -144,7 +149,18 @@ async function hubOf(given: Row[], { named = true, ...options } = {}): Promise<S
 						.slice(offset, offset + Math.min(limit, state.most ?? limit));
 					return {
 						success: true,
-						data: { ...data, projects, total: all.length },
+						data: {
+							...data,
+							projects,
+							total: all.length,
+							// Told with the first of the projects alone.
+							closed:
+								offset > 0
+									? { names: [], total: 0 }
+									: state.closed
+										? { names: state.closed, total: state.closed.length }
+										: data.closed,
+						},
 					};
 				},
 			};
@@ -163,6 +179,7 @@ async function hubOf(given: Row[], { named = true, ...options } = {}): Promise<S
 				projects: 1,
 			})),
 			teamRead: named,
+			closed: { names: closed, total: closed.length + more },
 		}
 	);
 	await settle(page);
@@ -402,8 +419,143 @@ describe('the project hub (#5769)', () => {
 		}
 	});
 
+	const SHUT = (page: Page) => hub(page).locator('section.closed');
+	it('names what is closed to the person, once they are the one who cannot open it, with nothing to open', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		const signIn = async (name: string) => {
+			await kernelCall(page, 'auth-sign-out');
+			await kernelCall(page, 'auth-sign-in', {
+				method: 'credentials',
+				email: `${name}@example.com`,
+				password: 'x',
+			});
+		};
+		await signIn('ada');
+		await kernelCall(page, 'project-create', {
+			name: 'Falcon',
+			customer: 'Secret Works',
+			access: { mode: 'restricted', members: ['mock-user-ada@example.com'] },
+		});
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		await expect.poll(() => names(page)).toEqual(['Falcon']);
+		expect(await SHUT(page).count()).toBe(0);
+		await signIn('ben');
+		await SHUT(page).waitFor();
+		expect(await names(page)).toEqual([]);
+		expect(await SHUT(page).textContent()).toMatch(/^Closed to you 1Only the people.*Falcon$/);
+		expect(await hub(page).textContent()).not.toContain('Secret Works');
+		expect(await SHUT(page).locator('a, button').count()).toBe(0);
+		// There are projects, so nobody is asked to make the first.
+		expect(await section(page).getByText('No projects yet').isVisible()).toBe(false);
+		expect(await section(page).locator('form').isVisible()).toBe(false);
+		await expect.poll(() => count(page)).toBe('1 closed to you');
+		expect(await search(page).isVisible()).toBe(true);
+		// Whoever signs out hears of none, on a store of one's own too.
+		await kernelCall(page, 'auth-sign-out');
+		await expect.poll(() => section(page).getByText('No projects yet').isVisible()).toBe(true);
+		expect(await hub(page).textContent()).not.toContain('Falcon');
+		await signIn('ada');
+		await expect.poll(() => names(page)).toEqual(['Falcon']);
+		expect(await SHUT(page).count()).toBe(0);
+		// Its own page says who sees the name, which nobody else does once it is archived.
+		await hub(page).locator('a[data-project]').click();
+		const access = section(page).getByText('Restricted to its members');
+		await expect
+			.poll(() => access.textContent())
+			.toBe('Restricted to its members. Everyone sees its name');
+		await kernelCall(page, 'project-archive', { project: 'falcon' });
+		await choose(page, 'status', 'Archived');
+		await hub(page).locator('a[data-project]').click();
+		await expect.poll(() => access.textContent()).toBe('Restricted to its members');
+		await opened.context.close();
+	});
+
+	it('finds what is closed by its name, and hides it when asked for what is not told of it', async () => {
+		const opened = await hubOf(TEAM, { closed: ['Falcon', 'Fjörd 2'], more: 3 });
+		const { page } = opened;
+		const shut = () => SHUT(page).locator('li').allTextContents();
+		expect(await shut()).toEqual(['Falcon', 'Fjörd 2']);
+		// It stands after every project the person can open.
+		expect(await hub(page).locator('section').last().getAttribute('class')).toBe('closed');
+		expect(await count(page)).toBe('10 projects, 2 customers, 5 closed to you');
+		expect(await SHUT(page).textContent()).toMatch(/And 3 more$/);
+		await search(page).fill('fjord');
+		await expect.poll(shut).toEqual(['Fjörd 2']);
+		// Three names were over what an answer holds, so the page does not say that there is no more.
+		const partly = '1 closed to you. A search here misses 3 of those closed to you';
+		await expect.poll(() => count(page)).toBe(partly);
+		await expect.poll(() => said(page)).toBe(partly);
+		// Enter goes to nothing, since there is nothing to open.
+		await search(page).press('Enter');
+		expect((await focused(page)).tag).toBe('input');
+		await search(page).fill('nothing');
+		await expect.poll(() => count(page)).toMatch(/^No project matches\. A search here misses 3 of/);
+		await search(page).fill('');
+		for (const [name, label, back] of [
+			['customer', /^Alder/, 'Any customer'],
+			['person', /^Ada/, 'Anyone'],
+			['status', 'Archived', 'Active'],
+		] as const) {
+			await choose(page, name, label);
+			await expect.poll(shut, { message: name }).toEqual([]);
+			// The count is painted a frame after the list.
+			await expect.poll(() => count(page), { message: name }).not.toContain('closed');
+			// Nor does a search among these miss one, since none could be found by it.
+			await search(page).fill('nothing');
+			await expect.poll(() => count(page), { message: name }).toBe('No project matches');
+			await search(page).fill('');
+			await choose(page, name, back);
+			await expect.poll(shut, { message: name }).toHaveLength(2);
+		}
+		await choose(page, 'status', 'All');
+		await expect.poll(() => count(page)).toBe('11 projects, 2 customers, 5 closed to you');
+		await opened.context.close();
+	});
+
+	it('finds every closed name it was given, though it shows 200', async () => {
+		const closed = Array.from({ length: 230 }, (_, index) => `Closed ${index}`);
+		const opened = await hubOf(TEAM, { closed });
+		const { page } = opened;
+		expect(await SHUT(page).locator('li').count()).toBe(200);
+		expect(await SHUT(page).textContent()).toContain('And 30 more: search for one by name');
+		await search(page).fill('closed 229');
+		await expect.poll(() => SHUT(page).locator('li').allTextContents()).toEqual(['Closed 229']);
+		await expect.poll(() => count(page)).toBe('1 closed to you');
+		expect(await SHUT(page).textContent()).not.toContain('more');
+		await opened.context.close();
+	});
+
+	it('keeps its choices at hand once the last project a person could open is gone', async () => {
+		for (const [name, label, back, none] of [
+			['customer', /^Alder/, 'Any customer', 'No project matches'],
+			['person', /^Ada/, 'Anyone', 'No project matches'],
+			['status', 'Archived', 'Active', 'No archived projects'],
+			['search', 'Shop', '', 'No project matches'],
+		] as const) {
+			const opened = await hubOf(TEAM, { closed: ['Falcon'] });
+			const { page } = opened;
+			if (name === 'search') await search(page).fill(label);
+			else await choose(page, name, label);
+			await expect.poll(() => names(page), { message: name }).not.toEqual([]);
+			await page.evaluate(() => {
+				const { held } = globalThis as unknown as { held: Held };
+				held.rows = [];
+				held.hear({ command: 'trust-record-settle', success: true, mutation: true });
+			});
+			await expect.poll(() => count(page), { message: name }).toBe(none);
+			expect(await names(page), name).toEqual([]);
+			expect(await SHUT(page).count(), name).toBe(0);
+			if (name === 'search') await search(page).fill(back);
+			else await choose(page, name, back);
+			await expect.poll(() => count(page), { message: name }).toBe('1 closed to you');
+			expect(await SHUT(page).locator('li').allTextContents(), name).toEqual(['Falcon']);
+			await opened.context.close();
+		}
+	});
+
 	it('paints nothing of what it forgot', async () => {
-		const opened = await hubOf(TEAM);
+		const opened = await hubOf(TEAM, { closed: ['Falcon'] });
 		const painted = await hub(opened.page).evaluate(async (element) => {
 			const it = element as unknown as { paint(): Promise<void>; forget(): void };
 			const painting = it.paint();
@@ -415,7 +567,7 @@ describe('the project hub (#5769)', () => {
 		await opened.context.close();
 	});
 
-	it('drops a project closed to the person once a hosted page has the server’s new copy', async () => {
+	it('names a project once it is closed to the person, as a hosted page has the server’s new copy', async () => {
 		const opened = await hubOf(TEAM);
 		const { page } = opened;
 		expect(await names(page)).toContain('Shop');
@@ -423,11 +575,13 @@ describe('the project hub (#5769)', () => {
 			(rows) => {
 				const { held } = globalThis as unknown as { held: Held };
 				held.rows = rows;
+				held.closed = ['Shop'];
 				held.hear({ command: 'trust-record-settle', success: true, mutation: true });
 			},
 			TEAM.map(project).filter(({ name }) => name !== 'Shop')
 		);
 		await expect.poll(() => names(page)).not.toContain('Shop');
+		expect(await SHUT(page).locator('li').allTextContents()).toEqual(['Shop']);
 		await opened.context.close();
 	});
 
@@ -856,7 +1010,7 @@ describe('the project hub (#5769)', () => {
 	});
 
 	it('reads on when a call gives fewer than it asked for', async () => {
-		const opened = await hubOf(TEAM);
+		const opened = await hubOf(TEAM, { closed: ['Falcon'] });
 		expect(
 			await section(opened.page).evaluate(async (element) => {
 				const { held } = globalThis as unknown as { held: Held };
@@ -865,7 +1019,7 @@ describe('the project hub (#5769)', () => {
 				return held.hubReads;
 			})
 		).toBe(4);
-		expect(await count(opened.page)).toBe('10 projects, 2 customers');
+		expect(await count(opened.page)).toBe('10 projects, 2 customers, 1 closed to you');
 		await opened.context.close();
 	});
 
@@ -923,11 +1077,14 @@ describe('the project hub (#5769)', () => {
 	});
 
 	it('has no accessibility violation in any theme or density, nor under forced colors, and fits 320 px', async () => {
-		const opened = await hubOf([
-			...TEAM,
-			['ف'.repeat(80), 'مكتبة', 2, [0]],
-			['W'.repeat(80), 'M'.repeat(80), 2, [0, 1, 2, 3], { purpose: 'P'.repeat(280) }],
-		]);
+		const opened = await hubOf(
+			[
+				...TEAM,
+				['ف'.repeat(80), 'مكتبة', 2, [0]],
+				['W'.repeat(80), 'M'.repeat(80), 2, [0, 1, 2, 3], { purpose: 'P'.repeat(280) }],
+			],
+			{ closed: ['Falcon', 'W'.repeat(80), 'ف'.repeat(80)] }
+		);
 		const { page } = opened;
 		for (const theme of ['light', 'dark', 'high-contrast'])
 			for (const density of ['comfortable', 'compact']) {

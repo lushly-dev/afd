@@ -45,11 +45,17 @@ export interface HubHost {
 	say(text: string): void;
 }
 
-/** The most projects a call of `project-work-list` answers. */
+/** The most projects a call of `project-work-list` answers, and the most names of closed ones shown at once. */
 const PAGE = 200;
 /** Rows shown of a customer's projects, and of a list that is not grouped, until the person asks for the rest. */
 const FEW = 5;
 const MANY = 100;
+/** The projects only their own people can open, the person not one of them, by name (D260). */
+type Closed = ProjectWorkListV1['closed'];
+const NONE: Closed = { names: [], total: 0 };
+/** Over them, and what to do about it. */
+const CLOSED = 'Closed to you';
+const ASK = 'Only the people on these can open them. An owner can add you.';
 /** The team's own work, as a heading and a choice. */
 const OWN = 'Our own';
 /** Everyone's and the team's own, as a menu's value or a group's key, which no customer's prefixed one can be. */
@@ -116,11 +122,12 @@ const template = html<LoamProjectHub>`
 export class LoamProjectHub extends FASTElement {
 	/** The section around it, set once it is made. */
 	host: HubHost | null = null;
-	/** How many projects the person can open, once read: with none, there is nothing to choose among. */
+	/** How many projects there are, once read, with those closed to the person: with none, nothing to choose among. */
 	declare held: number | null;
 	declare count: string;
 	#work: ProjectWorkV1[] = [];
 	#names = new Map<string, string>();
+	#closed = NONE;
 	/** Whether the whole team was read, so one without a name has left it. */
 	#named = true;
 	/** The groups shown whole, by key. */
@@ -144,7 +151,7 @@ export class LoamProjectHub extends FASTElement {
 		super.disconnectedCallback();
 	}
 
-	/** Read the work, show it, and answer how many projects there are; nothing when a later read has begun. */
+	/** Read the work, show it, and answer how many projects are `held`; nothing when a later read has begun. */
 	async read(): Promise<number | undefined> {
 		const host = this.host;
 		if (!host) return;
@@ -153,6 +160,7 @@ export class LoamProjectHub extends FASTElement {
 		const work = new Map<string, ProjectWorkV1>();
 		const names = new Map<string, string>();
 		let named = true;
+		let closed = this.#closed;
 		for (let offset = 0, total = 1; offset < total; ) {
 			const listed = await host.kernel.call<ProjectWorkListV1>('project-work-list', {
 				status: 'all',
@@ -164,6 +172,7 @@ export class LoamProjectHub extends FASTElement {
 			if (!listed.success || !listed.data)
 				throw new Error(listed.error?.message ?? 'project-work-list failed');
 			const { projects } = listed.data;
+			if (offset === 0) closed = listed.data.closed;
 			for (const project of projects) work.set(project.id, project);
 			offset += projects.length;
 			// With none given there are no more, whatever the total says.
@@ -173,13 +182,14 @@ export class LoamProjectHub extends FASTElement {
 		}
 		this.#work = [...work.values()];
 		this.#names = names;
+		this.#closed = closed;
 		this.#named = named;
 		if (this.held === null) {
 			adoptAvatarStyles(this.shadowRoot);
 			const search = this.#ref<VioletTextField>('search');
 			if (search) search.value = host.choices.query;
 		}
-		this.held = this.#work.length;
+		this.held = this.#work.length + closed.total;
 		await this.paint();
 		return this.held;
 	}
@@ -190,6 +200,7 @@ export class LoamProjectHub extends FASTElement {
 		clearTimeout(this.#saying);
 		this.#work = [];
 		this.#names.clear();
+		this.#closed = NONE;
 		this.#whole.clear();
 		this.held = null;
 		this.count = '';
@@ -230,7 +241,7 @@ export class LoamProjectHub extends FASTElement {
 		if (host.choices === choices) clearTimeout(this.#saying);
 		if (!this.#work.some(({ id }) => id === made.id))
 			this.#work.push({ ...made, latest: null, people: [], documents: 0 });
-		this.held = this.#work.length;
+		this.held = this.#work.length + this.#closed.total;
 		const row = () =>
 			this.shadowRoot?.querySelector<HTMLElement>(`a[data-project="${CSS.escape(made.id)}"]`);
 		await this.paint(made.id);
@@ -335,14 +346,21 @@ export class LoamProjectHub extends FASTElement {
 			sort: arrange === 'name' ? 'name' : 'latest',
 		});
 		const whose = found.customers.filter((each) => each.customer !== null).length;
-		this.count =
+		const words = folded(query).split(' ').filter(Boolean);
+		const closed = this.#closedTo(choices, words);
+		const counts = [
 			found.rows.length === 0
-				? this.#none(pool.length)
-				: `${counted(found.rows.length, 'project', 'projects')}${whose > 0 && customer === undefined ? `, ${counted(whose, 'customer', 'customers')}` : ''}`;
+				? closed.total === 0 && this.#none(choices, pool.length)
+				: counted(found.rows.length, 'project', 'projects'),
+			whose > 0 && customer === undefined && counted(whose, 'customer', 'customers'),
+			closed.total > 0 && `${numberOf(closed.total)} closed to you`,
+		];
+		this.count = counts.filter(Boolean).join(', ');
 		if (!this.#named)
 			this.count += '. The team could not be read, so a search misses people’s names';
+		if (closed.unsent > 0)
+			this.count += `. A search here misses ${numberOf(closed.unsent)} of those closed to you`;
 		this.#paintMenus(choices, found);
-		const words = folded(query).split(' ').filter(Boolean);
 		const now = Date.now();
 		const grouped = arrange === 'customer' && whose > 0;
 		const groups = new Map<string, ProjectWorkV1[]>();
@@ -396,7 +414,8 @@ export class LoamProjectHub extends FASTElement {
 					parts.push(more);
 				}
 				return el('section', {}, ...parts);
-			})
+			}),
+			...(closed.total > 0 ? [this.#closedOf(closed)] : [])
 		);
 		if (focused !== undefined)
 			(
@@ -404,6 +423,48 @@ export class LoamProjectHub extends FASTElement {
 					`[data-project="${CSS.escape(focused)}"], [data-more="${CSS.escape(focused)}"]`
 				) ?? this.#ref('search')
 			)?.focus({ preventScroll: true });
+	}
+
+	/**
+	 * What is closed to the person and matches what they typed. As the command has it, a choice of whose, of who or of
+	 * what is over asks what is not told of one. `unsent` is how many a search could not look at.
+	 */
+	#closedTo(
+		{ customer, person, status }: HubChoices,
+		words: string[]
+	): Closed & { unsent: number } {
+		if (customer !== undefined || person !== undefined || status === 'archived')
+			return { ...NONE, unsent: 0 };
+		const { names, total } = this.#closed;
+		if (words.length === 0) return { names, total, unsent: 0 };
+		const found = names.filter((name) => words.every((word) => folded(name).includes(word)));
+		return { names: found, total: found.length, unsent: total - names.length };
+	}
+
+	/** Its rows, with nothing to press. */
+	#closedOf({ names, total }: Closed): HTMLElement {
+		const row = (name: string) =>
+			el(
+				'li',
+				{},
+				el('violet-icon', { icon: 'system/folder', decorative: '' }),
+				el('span', { class: 'what', dir: 'auto' }, name)
+			);
+		const more = total - Math.min(names.length, PAGE);
+		return el(
+			'section',
+			{ class: 'closed' },
+			el('h2', { id: 'closed' }, CLOSED, ' ', el('span', { class: 'n' }, numberOf(total))),
+			el('p', {}, ASK),
+			el('ul', { 'aria-labelledby': 'closed' }, ...names.slice(0, PAGE).map(row)),
+			more > 0
+				? el(
+						'p',
+						{},
+						`And ${numberOf(more)} more${names.length > PAGE ? ': search for one by name' : ''}`
+					)
+				: ''
+		);
 	}
 
 	/** The rest of a group; the first row it adds takes focus, since the button goes. */
@@ -414,10 +475,11 @@ export class LoamProjectHub extends FASTElement {
 			this.shadowRoot?.querySelector<HTMLElement>(`[data-project="${CSS.escape(first)}"]`)?.focus();
 	}
 
-	/** Why no project shows while the person can open some. */
-	#none(pool: number): string {
-		if (pool > 0) return 'No project matches';
-		return this.host?.choices.status === 'archived' ? 'No archived projects' : 'No active projects';
+	/** Why no project shows while there are some. */
+	#none({ query, customer, person, status }: HubChoices, pool: number): string {
+		if (pool > 0 || query.trim() || customer !== undefined || person !== undefined)
+			return 'No project matches';
+		return status === 'archived' ? 'No archived projects' : 'No active projects';
 	}
 
 	/**
@@ -508,6 +570,7 @@ const styles = css`
 	}
 	.count,
 	.what p,
+	.closed :is(p, .what),
 	.state,
 	time,
 	.n {
@@ -551,8 +614,7 @@ const styles = css`
 		margin-inline: calc(-1 * var(--violet-space-inline-tight));
 		border-radius: var(--violet-radius-control);
 	}
-	li:hover,
-	li:focus-within {
+	section:not(.closed) li:is(:hover, :focus-within) {
 		background: var(--violet-color-surface-subtle);
 	}
 	li violet-icon {
@@ -646,6 +708,7 @@ const styles = css`
 		}
 		.count,
 		.what p,
+		.closed :is(p, .what),
 		.state,
 		time,
 		.n {

@@ -30,7 +30,9 @@ import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-de
 import type { RecordCache } from '../scope/cache.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { PersonSettingsV1, StoredSettingV1 } from '../scope/phase4-records.js';
+import type { ClosedProjectsV1 } from '../scope/project-closed.js';
 import type { ProjectV1, ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
+import type { ScopeRuntime } from '../scope/runtime.js';
 import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
 import {
 	canonicalJson,
@@ -54,6 +56,8 @@ export interface HostedDeps {
 		workspace: { id: string };
 		projects: RecordCache<ProjectV1>;
 		workspaceApps: RecordCache<WorkspaceAppV1>;
+		/** The names the server told of, beside the projects it did (#5769). */
+		closed?: ScopeRuntime['closed'];
 		active(): ScopeV1;
 	};
 	/** The kernel's `agent-member` cache, reloaded after a settle (phase 3 specification, 8). */
@@ -354,6 +358,11 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	let sessionQueued = false;
 	/** In a replay, whether the period the journal is in was hosted, from its last apply (A5); live, always. */
 	let replayHosted = false;
+	/** What the server last told of the projects closed to the copy's person: undefined before it said, or from an old one. */
+	let told: ScopeRuntime['closed'];
+	const tell = (closed: ClosedProjectsV1 | null | undefined, person: string | null) => {
+		deps.scope.closed = told = closed ? { ...closed, person } : undefined;
+	};
 	/**
 	 * In a replay, the routing version active for the current hosted period (10.1.7): version 1 routes only
 	 * `ROUTED_WRITES_V1` (pre-step-16 journals); version 2 routes all step 16 input-aware rules.
@@ -393,6 +402,12 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	): Promise<{ prevIds: Set<string>; prevPending: Map<string, NotificationV1> }> {
 		const prevIds = new Set<string>();
 		const prevPending = new Map<string, NotificationV1>();
+		/** Put a record of the `settings` table in place of the one with its id. */
+		const keep = (id: string, data: Record<string, unknown>) => {
+			const { table } = COPY_HOLDER;
+			operations.push({ op: 'remove', table, id }, { op: 'put', table, id, data: { id, ...data } });
+		};
+		const stamp = { category: 'settings', updatedAt: new Date(now).toISOString() };
 
 		// 1. Original three workspace tables (replaced whole, matching phase 6 step 5).
 		const installed = snapshot.agents.filter((agent) => agent.kind === 'installed');
@@ -532,71 +547,46 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				if (Object.keys(mergedSlot).length === 0) delete nextRecord[expSlot];
 				else nextRecord[expSlot] = mergedSlot;
 			}
-			operations.push(
-				{ op: 'remove', table: COPY_HOLDER.table, id: recordId },
-				{
-					op: 'put',
-					table: COPY_HOLDER.table,
-					id: recordId,
-					data: {
-						id: recordId,
-						category: 'settings',
-						value: nextRecord,
-						updatedAt: new Date(now).toISOString(),
-					},
-				}
-			);
+			keep(recordId, { ...stamp, value: nextRecord });
 		}
 
 		// 7. One-time migration marker (atomically committed with the post-migration snapshot).
 		if (migratedPerson !== undefined) {
-			const markerId = migrationMarkerId(migratedPerson);
-			operations.push(
-				{ op: 'remove', table: COPY_HOLDER.table, id: markerId },
-				{
-					op: 'put',
-					table: COPY_HOLDER.table,
-					id: markerId,
-					data: {
-						id: markerId,
-						category: 'settings',
-						value: { migratedAt: now, workspace },
-						updatedAt: new Date(now).toISOString(),
-					},
-				}
-			);
+			keep(migrationMarkerId(migratedPerson), {
+				...stamp,
+				value: { migratedAt: now, workspace },
+			});
 		}
 
 		// 8. Holder record.
-		operations.push(
-			{ op: 'remove', table: COPY_HOLDER.table, id: COPY_HOLDER.id },
-			{
-				op: 'put',
-				table: COPY_HOLDER.table,
-				id: COPY_HOLDER.id,
-				data: { id: COPY_HOLDER.id, person, generation: snapshot.generation },
-			}
-		);
+		keep(COPY_HOLDER.id, {
+			person,
+			generation: snapshot.generation,
+			closed: snapshot.closedProjects ?? null,
+		});
 
 		const { summary } = await runBatch(deps.store, operations);
 		if (summary.failed > 0) throw new Error('The store could not replace the copy');
 		return { prevIds, prevPending };
 	}
 
+	const rows = z.array(z.unknown());
+	const someRows = z.optional(rows);
 	const settleInput = z.strictObject({
 		reason: z.enum(['boot', 'call', 'refresh', 'session']),
 		snapshot: z.strictObject({
 			generation: z.string(),
-			projects: z.array(z.unknown()),
-			workspaceApps: z.array(z.unknown()),
-			agents: z.array(z.unknown()),
-			settings: z.optional(z.array(z.unknown())),
-			workspaceExperiments: z.optional(z.array(z.unknown())),
-			autonomy: z.optional(z.array(z.unknown())),
+			projects: rows,
+			workspaceApps: rows,
+			agents: rows,
+			settings: someRows,
+			workspaceExperiments: someRows,
+			autonomy: someRows,
 			personCap: z.optional(z.nullable(z.unknown())),
 			personExperiments: z.optional(z.record(z.string(), z.unknown())),
-			confirmations: z.optional(z.array(z.unknown())),
-			teamVersions: z.optional(z.array(z.unknown())),
+			confirmations: someRows,
+			teamVersions: someRows,
+			closedProjects: z.optional(z.strictObject({ names: z.array(z.string()), total: z.number() })),
 		}),
 		// A snapshot refused for its size is journaled by its size alone, never itself: the journal keeps the entry whole,
 		// so a replay never stops at it (step 5's re-check).
@@ -605,6 +595,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		staleSince: z.optional(z.number()),
 		migratedPerson: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
 	});
+	const ROWS = { type: 'array' };
 	const settle = kit.define<typeof settleInput, { generation: string; projects: number }>({
 		name: 'trust-record-settle',
 		description:
@@ -624,16 +615,17 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 					type: 'object',
 					properties: {
 						generation: { type: 'string' },
-						projects: { type: 'array' },
-						workspaceApps: { type: 'array' },
-						agents: { type: 'array' },
-						settings: { type: 'array' },
-						workspaceExperiments: { type: 'array' },
-						autonomy: { type: 'array' },
+						projects: ROWS,
+						workspaceApps: ROWS,
+						agents: ROWS,
+						settings: ROWS,
+						workspaceExperiments: ROWS,
+						autonomy: ROWS,
 						personCap: {},
 						personExperiments: { type: 'object' },
-						confirmations: { type: 'array' },
-						teamVersions: { type: 'array' },
+						confirmations: ROWS,
+						teamVersions: ROWS,
+						closedProjects: { type: 'object' },
 					},
 					required: ['generation', 'projects', 'workspaceApps', 'agents'],
 					additionalProperties: false,
@@ -666,23 +658,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				...(snapshot.confirmations !== undefined ? [snapshot.confirmations] : []),
 				snapshot.teamVersions ?? [],
 			];
-			if (!rows.every((each) => each.every(row))) {
-				return kit.kernelFailure(
+			const refuse = (held: string) =>
+				kit.kernelFailure(
 					'REQUEST_INVALID',
-					'The snapshot holds a row with no id, so this copy was left as it was',
+					`The snapshot holds a ${held}, so this copy was left as it was`,
 					'Reload the shell; the hosted server answered a snapshot it should not have'
 				);
-			}
-			if (
-				snapshot.confirmations !== undefined &&
-				snapshot.confirmations.some((each) => !SERVER_NOTIFICATION_ID.test(each.id))
-			) {
-				return kit.kernelFailure(
-					'REQUEST_INVALID',
-					'The snapshot holds a confirmation without an sntf_ id, so this copy was left as it was',
-					'Reload the shell; the hosted server answered a snapshot it should not have'
-				);
-			}
+			if (!rows.every((each) => each.every(row))) return refuse('row with no id');
+			if (snapshot.confirmations?.some((each) => !SERVER_NOTIFICATION_ID.test(each.id)))
+				return refuse('confirmation without an sntf_ id');
 			if (deps.replaying() && isStep16Snapshot(snapshot)) {
 				replayRoutingVersion = Math.max(replayRoutingVersion, 2);
 			}
@@ -700,6 +684,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			);
 			await team?.done(context);
 			deps.strip?.(null);
+			tell(snapshot.closedProjects, person);
 			await Promise.all([
 				deps.scope.projects.load(deps.store),
 				deps.scope.workspaceApps.load(deps.store),
@@ -754,20 +739,31 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	/** The snapshot for the person now, or undefined when the server did not give one. */
 	async function snapshotNow(): Promise<TrustRecordSnapshotV1 | undefined> {
 		if (!deps.serverCall) return undefined;
-		let answer: ServerCallAnswerV1;
+		// The person it is for travels with it: the server refuses it for any other (6.2, step 5's trust review).
+		const person = deps.person();
 		try {
-			// The person it is for travels with it: the server refuses it for any other (6.2, step 5's trust review).
-			const person = deps.person();
-			answer = await deps.serverCall({
-				command: 'trust-record-snapshot',
-				input: {},
-				scope: { workspace },
-				...(person !== undefined ? { person } : {}),
-			});
+			// A server from before #5769 takes nothing with it, and tells of no closed names.
+			for (const input of [{ closed: true }, {}]) {
+				const { result } = await deps.serverCall({
+					command: 'trust-record-snapshot',
+					input,
+					scope: { workspace },
+					...(person !== undefined ? { person } : {}),
+				});
+				if (result.success) {
+					// The closed names are worth less than the rest: what a page does not know of them, as a later server may
+					// add, is left out, and never costs it the records.
+					const { closedProjects: closed, ...rest } = result.data as TrustRecordSnapshotV1;
+					return closed?.names?.every?.((name) => typeof name === 'string') && closed.total >= 0
+						? { ...rest, closedProjects: { names: closed.names, total: closed.total } }
+						: rest;
+				}
+				if (result.error?.code !== 'VALIDATION_ERROR') break;
+			}
 		} catch {
-			return undefined;
+			// None, as from a server that refuses.
 		}
-		return answer.result.success ? (answer.result.data as TrustRecordSnapshotV1) : undefined;
+		return undefined;
 	}
 
 	const MIGRATE_BATCH_MAX = 200;
@@ -906,10 +902,14 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	async function readHolder(): Promise<void> {
 		if (heldFor !== UNKNOWN) return;
 		const held = await deps.store
-			.get<{ person?: unknown; generation?: unknown }>(COPY_HOLDER.table, COPY_HOLDER.id)
+			.get<{ person?: unknown; generation?: unknown; closed?: ClosedProjectsV1 | null }>(
+				COPY_HOLDER.table,
+				COPY_HOLDER.id
+			)
 			.catch(() => null);
 		if (held && (typeof held.person === 'string' || held.person === null)) {
 			heldFor = held.person;
+			tell(held.closed, heldFor);
 			if (typeof held.generation === 'string') generation = held.generation;
 		}
 	}
@@ -958,7 +958,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		if (stopped || person !== deps.person()) return false;
 		// A copy held for another person, or for no one known, never stays for this one (6.3): with no snapshot to replace it,
 		// or one too large to keep, it is settled empty rather than kept.
-		const bytes = snapshot ? jsonBytes(snapshot) : 0;
+		let bytes = snapshot ? jsonBytes(snapshot) : 0;
+		if (snapshot?.closedProjects && bytes > maxBytes()) {
+			// The names of closed projects are worth less than the rest: with no room for all of it, their number alone, and
+			// with no room for that either, nothing of them.
+			const { closedProjects, ...rest } = snapshot;
+			snapshot = { ...rest, closedProjects: { ...closedProjects, names: [] } };
+			if (jsonBytes(snapshot) > maxBytes()) snapshot = rest;
+			bytes = jsonBytes(snapshot);
+		}
 		if (snapshot && bytes > maxBytes()) {
 			// Refused, journaled by its size: the copy stays for its own person, and for another it is settled empty below.
 			await deps.runBoot('trust-record-settle', {
@@ -980,6 +988,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			migratedPerson === undefined &&
 			staleSince === undefined &&
 			snapshot.generation === generation &&
+			// An answer that tells of closed projects for the first time is news, though its generation is not.
+			(told || !snapshot.closedProjects) &&
 			reason !== 'boot'
 		) {
 			if (snapshot.confirmations !== undefined) {
@@ -1223,6 +1233,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		},
 		applied(input) {
 			replayHosted = (input as { host?: { kind?: unknown } } | undefined)?.host?.kind === 'hosted';
+			deps.scope.closed = replayHosted ? told : undefined;
 			const ver = (input as { hostedRoutingVersion?: unknown } | undefined)?.hostedRoutingVersion;
 			replayRoutingVersion = typeof ver === 'number' && Number.isInteger(ver) && ver >= 1 ? ver : 1;
 		},
