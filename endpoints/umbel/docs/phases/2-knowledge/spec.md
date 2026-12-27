@@ -456,6 +456,8 @@ Common types:
 | `put_document(doc: DocumentWrite, expect: Expect) -> Result<DocMeta>` | Atomic. `DocumentWrite` is the document record version 1 without `rev` (section 5.4). Takes the next `Rev`, replaces the previous version, appends one change. `Expect` mismatch is `Conflict` and writes nothing |
 | `delete_document(id, expect, envelope) -> Result<Rev>` | Writes a tombstone change; the document is no longer readable |
 | `get_document(id, reader) -> Result<Option<Document>>` | `None` when absent, deleted **or not readable by `reader`**: the store does not distinguish, so existence does not leak |
+| `documents_exist(ids, reader) -> Result<BTreeSet<String>>` | At most `MAX_DOC_EXISTS_LOOKUP` (1,000) ids; returns the readable existing subset without loading bodies, omitting absent, deleted and unreadable ids identically ([#5996](https://github.com/lushly-dev/afd/issues/5996)) |
+| `documents_meta(ids, reader) -> Result<BTreeMap<String, DocMeta>>` | At most `MAX_DOC_META_LOOKUP` (1,000) ids; exact-id metadata lookup without loading bodies or scanning the collection, omitting absent, deleted and unreadable ids identically ([#5998](https://github.com/lushly-dev/afd/issues/5998)) |
 | `list_documents(query: ListQuery, reader) -> Result<Page<DocMeta>>` | `ListQuery { collection, prefix, doc_type, after: Option<DocId>, limit ≤ 500 }`, ordered by `DocId` |
 | `changes(after: Rev, limit ≤ 1000, reader, trace: Option<&str>) -> Result<Vec<Change>>` | `Change { rev, kind: Put \| Delete \| Record, target, content_hash, trace_id, at }` (`at` the commit time from the command context's clock), ascending; filtered by `reader` (a change to an unreadable document is omitted, so revisions are dense only under `Derivation`) and, when given, by `trace` |
 | `head() -> Result<Rev>` | The last revision, 0 when empty |
@@ -608,7 +610,7 @@ section 13): only compiled plugins hold store grants in phase 2.
 | --- | --- | --- | --- |
 | `content` | List and read files under the call's space's collection roots (section 4.2), confined to each root, symlinks inside a root not followed, at most `max_file_bytes` per file and 64 MiB per call | no | — |
 | `content_write` | Replace or create one file in a collection root by writing a temporary file in the same directory, `fsync`, and renaming it over the target (readers see the old or the new file, never a mix), after checking an expected content hash. The check and the rename are **not atomic** against a writer outside Umbel; Umbel's own writers are serialised by the document store's compare-and-set (section 9.2). A hard link in the root is replaced by the rename, not written through | **yes** | `<space>/<collection>` or `<space>/*` |
-| `documents` | `get_document`, `list_documents`, `changes` under the caller's reader filter | no | — |
+| `documents` | `get_document`, `documents_exist`, `documents_meta`, `list_documents`, `changes` under the caller's reader filter | no | — |
 | `documents_write` | `put_document`, `delete_document` | **yes** | `<space>/<collection>` or `<space>/*` |
 | `records` | `get_record`, `list_records` in the instance's own namespace, under the caller's reader filter | no | — |
 | `records_write` | `put_record` in the instance's own namespace | **yes** | `<space>` or `*` |
@@ -703,6 +705,7 @@ binds one space after the same check, so a multi-space handler writes
 | `content_replace` | `(space, collection, path, bytes: &[u8], expect: Expect) -> Result<ContentHash>` | `content_write` |
 | `doc_get` | `(space, id) -> Result<Option<Document>>` | `documents` |
 | `doc_exists` | `(space, ids: &[String]) -> Result<BTreeSet<String>>` (at most 1,000 ids, no bodies; [#5996](https://github.com/lushly-dev/afd/issues/5996)) | `documents` |
+| `doc_metas` | `(space, ids: &[String]) -> Result<BTreeMap<String, DocMeta>>` (at most 1,000 ids, exact-id lookup, no bodies; [#5998](https://github.com/lushly-dev/afd/issues/5998)) | `documents` |
 | `doc_list` | `(space, query: &ListQuery) -> Result<Page<DocMeta>>` | `documents` |
 | `doc_changes` | `(space, after: Rev, limit: u32, trace: Option<&str>) -> Result<Vec<Change>>` | `documents` |
 | `doc_put` | `(space, doc: DocumentWrite, expect: Expect) -> Result<DocMeta>` | `documents_write` |

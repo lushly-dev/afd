@@ -32,6 +32,7 @@ mod redaction;
 mod relay;
 mod relay_declared;
 mod search;
+mod search_meta;
 mod security;
 mod smoke;
 mod spaces;

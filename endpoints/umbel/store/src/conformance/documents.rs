@@ -6,7 +6,8 @@ use super::{
 };
 use crate::{
     ByAt, ContentHash, Envelope, Expect, ListQuery, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_ID_BYTES,
-    MAX_DOCUMENT_BYTES, MAX_LIST_LIMIT, Status, StoreError, Tier, Verification,
+    MAX_DOC_META_LOOKUP, MAX_DOCUMENT_BYTES, MAX_LIST_LIMIT, Status, StoreError, Tier,
+    Verification,
 };
 
 pub(super) const CASES: &[(&str, super::CaseFn)] = &[
@@ -78,6 +79,27 @@ fn put_then_get(env: &Env<'_>) -> CaseResult {
             .ctx("documents_exist empty")?
             .is_empty(),
         "documents_exist on an empty slice returns empty",
+    )?;
+    let metas = d
+        .documents_meta(
+            &[
+                "handbook/intro".to_owned(),
+                "handbook/missing".to_owned(),
+                "handbook/intro".to_owned(),
+            ],
+            &everyone(),
+        )
+        .ctx("documents_meta")?;
+    ensure_eq(
+        metas,
+        std::collections::BTreeMap::from([("handbook/intro".to_owned(), meta)]),
+        "documents_meta returns the existing metadata keyed by id and deduplicates",
+    )?;
+    ensure(
+        d.documents_meta(&[], &everyone())
+            .ctx("documents_meta empty")?
+            .is_empty(),
+        "documents_meta on an empty slice returns empty",
     )?;
     super::pass()
 }
@@ -168,6 +190,22 @@ fn revisions(env: &Env<'_>) -> CaseResult {
         &page.items[0],
         &again,
         "listing reflects updated stale_after, superseded_by and verification_tier after replace",
+    )?;
+    let batch_metas = d
+        .documents_meta(
+            &[
+                "a/one".to_owned(),
+                "a/two".to_owned(),
+                "b/three".to_owned(),
+                "b/absent".to_owned(),
+            ],
+            &everyone(),
+        )
+        .ctx("documents_meta after replace")?;
+    ensure_eq(
+        batch_metas.values().cloned().collect::<Vec<_>>(),
+        page.items,
+        "documents_meta matches list_documents including stale_after, superseded_by and verification_tier",
     )?;
     pass()
 }
@@ -375,6 +413,12 @@ fn delete_tombstone(env: &Env<'_>) -> CaseResult {
             .is_empty(),
         "a deleted document is not listed",
     )?;
+    ensure(
+        d.documents_meta(&["a/doc".to_owned()], &everyone())
+            .ctx("documents_meta after delete")?
+            .is_empty(),
+        "a deleted document is omitted from documents_meta",
+    )?;
     let mut bad: Envelope = envelope("t3");
     bad.access.clear();
     expect_err(
@@ -518,6 +562,16 @@ fn limits(env: &Env<'_>) -> CaseResult {
     )?;
     d.documents_exist(&too_many_exists[..MAX_DOC_EXISTS_LOOKUP], &everyone())
         .ctx("the largest documents_exist batch")?;
+    let too_many_metas: Vec<String> = (0..=MAX_DOC_META_LOOKUP)
+        .map(|i| format!("col/doc-{i}"))
+        .collect();
+    expect_err(
+        d.documents_meta(&too_many_metas, &everyone()),
+        "documents_meta past MAX_DOC_META_LOOKUP",
+        invalid,
+    )?;
+    d.documents_meta(&too_many_metas[..MAX_DOC_META_LOOKUP], &everyone())
+        .ctx("the largest documents_meta batch")?;
     let long = format!("col/{}", "x".repeat(MAX_DOC_ID_BYTES));
     expect_err(
         d.put_document(samples::document(&long, &["space"], "x", "t"), Expect::Any),

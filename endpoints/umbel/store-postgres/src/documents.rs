@@ -3,7 +3,7 @@
 //! host-side UTF-8 byte ordering with the 60-second sorted-id cache (phase 6 specification,
 //! sections 4.3 to 4.7; D136, D137).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -15,8 +15,9 @@ use umbel_store::lane::{
 };
 use umbel_store::{
     Change, ContentHash, DocMeta, Document, DocumentStore, DocumentWrite, Embedder, Envelope,
-    Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_LIST_LIMIT, MemoryFlag,
-    ModelId, Page, ReaderFilter, Record, RecordMeta, Rev, StoreError, check_identifier,
+    Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_META_LOOKUP,
+    MAX_LIST_LIMIT, MemoryFlag, ModelId, Page, ReaderFilter, Record, RecordMeta, Rev, StoreError,
+    check_identifier,
 };
 
 use crate::documents_codec::{
@@ -732,6 +733,82 @@ impl DocumentStore for PgDocumentStore {
                             return Err(StoreError::Corrupt(format!(
                                 "duplicate document `{plain_id}` across live epochs"
                             )));
+                        }
+                    }
+                    Ok(found)
+                })
+            })
+    }
+
+    fn documents_meta(
+        &self,
+        ids: &[String],
+        reader: &ReaderFilter,
+    ) -> Result<BTreeMap<String, DocMeta>, StoreError> {
+        umbel_store::blocking::check()?;
+        if ids.len() > MAX_DOC_META_LOOKUP {
+            return Err(StoreError::invalid(format!(
+                "documents_meta takes at most {MAX_DOC_META_LOOKUP} ids"
+            )));
+        }
+        if ids.is_empty() || reader.token_list().is_some_and(<[String]>::is_empty) {
+            let _ = self.ctx.read_head_hint()?;
+            return Ok(BTreeMap::new());
+        }
+        let unique: BTreeSet<String> = ids.iter().cloned().collect();
+        let schema = self.ctx.schema.clone();
+        let space_id = self.ctx.space_id.clone();
+
+        self.ctx
+            .with_read_snapshot(reader, move |tx, head, tx_access, keys| {
+                let wanted = unique.clone();
+                let s = schema.as_str().to_owned();
+                let space_c = space_id.clone();
+                Box::pin(async move {
+                    let lookups = many_epoch_lookups(
+                        LookupDomain::DocId,
+                        wanted.iter().map(String::as_bytes),
+                        &head.live_epochs,
+                        keys,
+                    )?;
+                    let rows = match tx_access {
+                        TxAccess::Read(reader_tokens) => {
+                            tx.query(
+                                &format!(
+                                    "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
+                                     WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
+                                       AND access OPERATOR(pg_catalog.&&) $2 \
+                                     ORDER BY id_lookup ASC"
+                                ),
+                                &[&lookups, reader_tokens],
+                            )
+                            .await
+                        }
+                        _ => {
+                            tx.query(
+                                &format!(
+                                    "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
+                                     WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
+                                     ORDER BY id_lookup ASC"
+                                ),
+                                &[&lookups],
+                            )
+                            .await
+                        }
+                    }
+                    .map_err(|e| map_pg_error(&e))?;
+
+                    let mut found = BTreeMap::new();
+                    for row in rows {
+                        let opened = open_document_head(&row, &space_c, keys)?;
+                        if wanted.contains(&opened.mirror.id) {
+                            let meta = doc_meta_from_head(&opened)?;
+                            if found.insert(meta.id.clone(), meta).is_some() {
+                                return Err(StoreError::Corrupt(format!(
+                                    "duplicate document `{}` across live epochs",
+                                    opened.mirror.id
+                                )));
+                            }
                         }
                     }
                     Ok(found)

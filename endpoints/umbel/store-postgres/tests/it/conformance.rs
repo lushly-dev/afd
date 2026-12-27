@@ -2345,3 +2345,181 @@ fn pg_documents_exist_verifies_id_integrity_without_reading_body_or_meta() {
         Err(StoreError::Corrupt(_))
     ));
 }
+
+#[test]
+fn pg_documents_meta_verifies_integrity_without_reading_body_or_scanning_collection() {
+    use std::collections::BTreeMap;
+    use umbel_store::MAX_DOC_META_LOOKUP;
+
+    let env = crate::pair::PgTestEnv::start();
+    let cache_dir = tempfile::tempdir().expect("pg cache");
+    let ctx = env.provision_space("main", cache_dir.path());
+    let pg = PgDocumentStore::new(ctx.clone());
+
+    let public_meta = pg
+        .put_document(
+            samples::document("handbook/public", &["space"], "public body", "t1"),
+            Expect::Any,
+        )
+        .expect("put public");
+    let secret_meta = pg
+        .put_document(
+            samples::document("handbook/secret", &["group:platform"], "secret body", "t1"),
+            Expect::Any,
+        )
+        .expect("put secret");
+    // Extra document in the same collection; `documents_meta` must never scan the collection.
+    pg.put_document(
+        samples::document("handbook/extra", &["space"], "extra body", "t1"),
+        Expect::Any,
+    )
+    .expect("put extra");
+
+    let outsider = ReaderFilter::tokens(["space"]).expect("outsider");
+    let member = ReaderFilter::tokens(["space", "group:platform"]).expect("member");
+    let empty_reader = ReaderFilter::tokens(std::iter::empty::<&str>()).expect("empty reader");
+    let ids = vec![
+        "handbook/public".to_owned(),
+        "handbook/secret".to_owned(),
+        "handbook/missing".to_owned(),
+        "handbook/public".to_owned(),
+    ];
+
+    let cache_hits_before = ctx.id_cache().hits();
+    let cache_misses_before = ctx.id_cache().misses();
+
+    assert_eq!(
+        pg.documents_meta(&ids, &outsider).expect("outsider"),
+        BTreeMap::from([("handbook/public".to_owned(), public_meta.clone())])
+    );
+    assert_eq!(
+        pg.documents_meta(&ids, &member).expect("member"),
+        BTreeMap::from([
+            ("handbook/public".to_owned(), public_meta.clone()),
+            ("handbook/secret".to_owned(), secret_meta.clone()),
+        ])
+    );
+    assert_eq!(
+        pg.documents_meta(&ids, &ReaderFilter::derivation())
+            .expect("derivation"),
+        BTreeMap::from([
+            ("handbook/public".to_owned(), public_meta.clone()),
+            ("handbook/secret".to_owned(), secret_meta.clone()),
+        ])
+    );
+    assert!(
+        pg.documents_meta(&ids, &empty_reader)
+            .expect("empty reader")
+            .is_empty()
+    );
+    assert!(
+        pg.documents_meta(&[], &member)
+            .expect("empty ids")
+            .is_empty()
+    );
+
+    // `documents_meta` must look up exact `id_lookup` values directly and never touch `id_cache`
+    // or trigger a full-collection ID scan even immediately after a write.
+    assert_eq!(ctx.id_cache().hits(), cache_hits_before);
+    assert_eq!(ctx.id_cache().misses(), cache_misses_before);
+
+    let too_many: Vec<String> = (0..=MAX_DOC_META_LOOKUP)
+        .map(|i| format!("handbook/d-{i}"))
+        .collect();
+    assert!(matches!(
+        pg.documents_meta(&too_many, &member),
+        Err(StoreError::Invalid(_))
+    ));
+
+    let schema = ctx.schema().as_str().to_owned();
+    let superuser = ClusterRef {
+        host: env.content_cluster.host().to_owned(),
+        port: env.content_cluster.port(),
+        database: env.content_cluster.database().to_owned(),
+        user: env.content_cluster.superuser().user().to_owned(),
+        password_file: env
+            .content_cluster
+            .superuser()
+            .password_file()
+            .to_path_buf(),
+        ca_file: env.content_cluster.tls().ca_file().to_path_buf(),
+    };
+    let run_sql = |sql: &str| {
+        run_superuser_sql(env.content_cluster.binaries().psql(), &superuser, sql)
+            .expect("superuser tamper sql");
+    };
+
+    // 1. Flipping a byte in `sealed_body` ONLY proves `documents_meta` never reads or decrypts
+    //    document bodies, while `get_document` still detects body tamper.
+    let flip_body = format!(
+        "UPDATE {schema}.documents \
+         SET sealed_body = set_byte(sealed_body, octet_length(sealed_body) - 1, \
+                                    get_byte(sealed_body, octet_length(sealed_body) - 1) # 1)"
+    );
+    run_sql(&flip_body);
+    assert_eq!(
+        pg.documents_meta(&ids, &member)
+            .expect("documents_meta must not read sealed_body"),
+        BTreeMap::from([
+            ("handbook/public".to_owned(), public_meta),
+            ("handbook/secret".to_owned(), secret_meta),
+        ])
+    );
+    assert!(matches!(
+        pg.get_document("handbook/public", &member),
+        Err(StoreError::Corrupt(_))
+    ));
+    run_sql(&flip_body);
+
+    // 2. Flipping a byte in `sealed_meta` MUST fail closed with `StoreError::Corrupt`.
+    let flip_meta = format!(
+        "UPDATE {schema}.documents \
+         SET sealed_meta = set_byte(sealed_meta, octet_length(sealed_meta) - 1, \
+                                    get_byte(sealed_meta, octet_length(sealed_meta) - 1) # 1)"
+    );
+    run_sql(&flip_meta);
+    assert!(matches!(
+        pg.documents_meta(&["handbook/public".to_owned()], &outsider),
+        Err(StoreError::Corrupt(_))
+    ));
+    run_sql(&flip_meta);
+
+    // 3. Flipping a byte in `sealed_id` MUST fail closed with `StoreError::Corrupt`.
+    let flip_sealed_id = format!(
+        "UPDATE {schema}.documents \
+         SET sealed_id = set_byte(sealed_id, octet_length(sealed_id) - 1, \
+                                  get_byte(sealed_id, octet_length(sealed_id) - 1) # 1)"
+    );
+    run_sql(&flip_sealed_id);
+    assert!(matches!(
+        pg.documents_meta(&["handbook/public".to_owned()], &outsider),
+        Err(StoreError::Corrupt(_))
+    ));
+    run_sql(&flip_sealed_id);
+
+    // 4. Flipping a byte in `sealed_mirror` MUST fail closed with `StoreError::Corrupt`.
+    let flip_sealed_mirror = format!(
+        "UPDATE {schema}.documents \
+         SET sealed_mirror = set_byte(sealed_mirror, octet_length(sealed_mirror) - 1, \
+                                      get_byte(sealed_mirror, octet_length(sealed_mirror) - 1) # 1)"
+    );
+    run_sql(&flip_sealed_mirror);
+    assert!(matches!(
+        pg.documents_meta(&["handbook/public".to_owned()], &outsider),
+        Err(StoreError::Corrupt(_))
+    ));
+    run_sql(&flip_sealed_mirror);
+
+    // 5. Widening plain `access` in SQL without updating `sealed_mirror` MUST fail closed.
+    let widen_access = format!(
+        "UPDATE {schema}.documents AS dst \
+         SET access = src.access \
+         FROM {schema}.documents AS src \
+         WHERE dst.rev = 2 AND src.rev = 1"
+    );
+    run_sql(&widen_access);
+    assert!(matches!(
+        pg.documents_meta(&["handbook/secret".to_owned()], &outsider),
+        Err(StoreError::Corrupt(_))
+    ));
+}

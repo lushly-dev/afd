@@ -47,6 +47,10 @@
 			"reason": "Calls get_document for each distinct id, which every backend writes; a backend overrides it to answer in one query without loading document bodies while keeping stored-id verification, and both in-tree backends do (#5996)"
 		},
 		{
+			"method": "DocumentStore::documents_meta",
+			"reason": "Calls get_document for each distinct id, which every backend writes; a backend overrides it to answer in one exact-id query without loading document bodies or scanning the collection while keeping row-mirror and metadata verification, and both in-tree backends do (#5998)"
+		},
+		{
 			"method": "DocumentStore::last_readable_document",
 			"reason": "Pages through changes, which every backend writes; a backend answers it in one query instead, and both in-tree backends do"
 		},

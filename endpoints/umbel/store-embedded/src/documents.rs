@@ -1,7 +1,7 @@
 //! `DocumentStore` over SQLite: documents, plugin records and the change log. The record lane's
 //! methods are in [`crate::lane`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::de::DeserializeOwned;
@@ -13,9 +13,9 @@ use umbel_store::lane::{
 };
 use umbel_store::{
     Change, ChangeKind, ContentHash, DocMeta, Document, DocumentStore, DocumentWrite, Embedder,
-    Envelope, Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_LIST_LIMIT,
-    MemoryFlag, Page, ReaderFilter, Record, RecordMeta, Rev, StoreError, Tier, check_identifier,
-    check_record, record_target,
+    Envelope, Expect, ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_META_LOOKUP,
+    MAX_LIST_LIMIT, MemoryFlag, Page, ReaderFilter, Record, RecordMeta, Rev, StoreError, Tier,
+    check_identifier, check_record, record_target,
 };
 
 use crate::SqliteStore;
@@ -141,6 +141,16 @@ fn check_limit(limit: u32, max: u32) -> Result<(), Fail> {
         Err(StoreError::invalid(format!("limit must be 1 to {max}")).into())
     }
 }
+
+/// Column projection for [`meta_from_row`], shared by `documents_meta` and `list_documents`
+/// (13 columns, indices 0..=12; excludes `documents.bytes`).
+const DOC_META_SELECT: &str = "SELECT d.doc, d.rev, d.collection, d.path, d.doc_type, d.title, d.status, d.content_hash,
+                    d.size, d.sensitivity, d.flags,
+                    (SELECT group_concat(a.token, char(31)) FROM doc_access a WHERE a.doc = d.doc),
+                    CASE WHEN json_valid(d.record) THEN
+                        json_extract(d.record, '$.staleAfter', '$.supersededBy', '$.verification.tier')
+                    END
+             FROM documents d";
 
 fn meta_from_row(row: &Row<'_>) -> Result<DocMeta, Fail> {
     let id: String = row.get(0)?;
@@ -387,21 +397,46 @@ impl DocumentStore for SqliteStore {
         })
     }
 
+    fn documents_meta(
+        &self,
+        ids: &[String],
+        reader: &ReaderFilter,
+    ) -> Result<BTreeMap<String, DocMeta>, StoreError> {
+        umbel_store::blocking::check()?;
+        if ids.len() > MAX_DOC_META_LOOKUP {
+            return Err(StoreError::invalid(format!(
+                "documents_meta takes at most {MAX_DOC_META_LOOKUP} ids"
+            )));
+        }
+        if ids.is_empty() {
+            self.pool().with(|_| Ok(()))?;
+            return Ok(BTreeMap::new());
+        }
+        let unique: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut sql = Sql::new(DOC_META_SELECT);
+        sql.push(" WHERE d.doc IN ");
+        sql.bind_list(unique.iter().copied());
+        sql.and_doc_readable("d.doc", reader);
+        self.pool().with(|conn| {
+            let mut statement = conn.prepare(&sql.text)?;
+            let mut rows = statement.query(params_from_iter(&sql.params))?;
+            let mut found = BTreeMap::new();
+            while let Some(row) = rows.next()? {
+                let meta = meta_from_row(row)?;
+                found.insert(meta.id.clone(), meta);
+            }
+            Ok(found)
+        })
+    }
+
     fn list_documents(
         &self,
         query: &ListQuery,
         reader: &ReaderFilter,
     ) -> Result<Page<DocMeta>, StoreError> {
         check_limit(query.limit, MAX_LIST_LIMIT)?;
-        let mut sql = Sql::new(
-            "SELECT d.doc, d.rev, d.collection, d.path, d.doc_type, d.title, d.status, d.content_hash,
-                    d.size, d.sensitivity, d.flags,
-                    (SELECT group_concat(a.token, char(31)) FROM doc_access a WHERE a.doc = d.doc),
-                    CASE WHEN json_valid(d.record) THEN
-                        json_extract(d.record, '$.staleAfter', '$.supersededBy', '$.verification.tier')
-                    END
-             FROM documents d WHERE 1 = 1",
-        );
+        let mut sql = Sql::new(DOC_META_SELECT);
+        sql.push(" WHERE 1 = 1");
         if let Some(collection) = &query.collection {
             sql.push(" AND d.collection = ").bind(collection.as_str());
         }

@@ -336,3 +336,112 @@ fn documents_exist_batches_readable_ids_without_reading_record_or_bytes() {
         Err(StoreError::Corrupt(_))
     ));
 }
+
+#[test]
+fn documents_meta_batches_readable_metadata_without_reading_bytes() {
+    use std::collections::BTreeMap;
+    use umbel_store::{ByAt, MAX_DOC_META_LOOKUP, ReaderFilter, Status, Tier, Verification};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let store = open_with(dir.path(), "main", StoreOptions::default()).expect("opening");
+
+    let mut public_doc = samples::document("handbook/public", &["space"], "public body", "t1");
+    public_doc.status = Status::Draft;
+    public_doc.stale_after = Some("2027-01-01T00:00:00Z".to_owned());
+    public_doc.superseded_by = Some("handbook/next".to_owned());
+    public_doc.verification = Verification {
+        tier: Tier::Human,
+        last: Some(ByAt {
+            by: "human:ada".to_owned(),
+            at: "2026-01-01T00:00:00Z".to_owned(),
+        }),
+        count: 1,
+    };
+    let public_meta = store
+        .put_document(public_doc, Expect::Any)
+        .expect("put public");
+    let secret_meta = store
+        .put_document(
+            samples::document("handbook/secret", &["group:platform"], "secret body", "t1"),
+            Expect::Any,
+        )
+        .expect("put secret");
+
+    let outsider = ReaderFilter::tokens(["space"]).expect("outsider");
+    let member = ReaderFilter::tokens(["space", "group:platform"]).expect("member");
+    let empty_reader = ReaderFilter::tokens(std::iter::empty::<&str>()).expect("empty reader");
+    let query = vec![
+        "handbook/public".to_owned(),
+        "handbook/secret".to_owned(),
+        "handbook/absent".to_owned(),
+        "handbook/public".to_owned(),
+    ];
+
+    assert_eq!(
+        store.documents_meta(&query, &outsider).expect("outsider"),
+        BTreeMap::from([("handbook/public".to_owned(), public_meta.clone())])
+    );
+    assert_eq!(
+        store.documents_meta(&query, &member).expect("member"),
+        BTreeMap::from([
+            ("handbook/public".to_owned(), public_meta.clone()),
+            ("handbook/secret".to_owned(), secret_meta.clone()),
+        ])
+    );
+    assert_eq!(
+        store
+            .documents_meta(&query, &ReaderFilter::derivation())
+            .expect("derivation"),
+        BTreeMap::from([
+            ("handbook/public".to_owned(), public_meta.clone()),
+            ("handbook/secret".to_owned(), secret_meta),
+        ])
+    );
+    assert!(
+        store
+            .documents_meta(&query, &empty_reader)
+            .expect("empty reader")
+            .is_empty()
+    );
+    assert!(
+        store
+            .documents_meta(&[], &member)
+            .expect("empty ids")
+            .is_empty()
+    );
+
+    let too_many: Vec<String> = (0..=MAX_DOC_META_LOOKUP)
+        .map(|i| format!("handbook/d-{i}"))
+        .collect();
+    assert!(matches!(
+        store.documents_meta(&too_many, &member),
+        Err(StoreError::Invalid(_))
+    ));
+
+    // Dropping `documents.bytes` proves `SqliteStore::documents_meta` never reads document bodies
+    // (and would fail if the override fell back to `get_document`), while `get_document` fails.
+    let raw = Connection::open(database(dir.path())).expect("raw connection");
+    raw.execute("ALTER TABLE documents DROP COLUMN bytes", [])
+        .expect("drop bytes column");
+    assert_eq!(
+        store
+            .documents_meta(&query, &outsider)
+            .expect("documents_meta must not read documents.bytes"),
+        BTreeMap::from([("handbook/public".to_owned(), public_meta)])
+    );
+    assert!(
+        store.get_document("handbook/public", &outsider).is_err(),
+        "get_document must fail when documents.bytes is absent"
+    );
+
+    // Corrupting `record` JSON still fails closed in `documents_meta`.
+    raw.execute(
+        "UPDATE documents SET record = '{corrupt' WHERE doc = 'handbook/public'",
+        [],
+    )
+    .expect("corrupt record");
+    assert!(matches!(
+        store.documents_meta(&["handbook/public".to_owned()], &outsider),
+        Err(StoreError::Corrupt(_))
+    ));
+}

@@ -891,6 +891,14 @@ impl DocumentServices for CallServices {
         self.timed("doc_exists", || self.svc_doc_exists(space, ids))
     }
 
+    fn doc_metas(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, DocMeta>, ServiceError> {
+        self.timed("doc_metas", || self.svc_doc_metas(space, ids))
+    }
+
     fn doc_list(&self, space: &str, query: &ListQuery) -> Result<Page<DocMeta>, ServiceError> {
         self.timed("doc_list", || self.svc_doc_list(space, query))
     }

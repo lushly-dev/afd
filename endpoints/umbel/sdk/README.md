@@ -29,7 +29,7 @@ traits.
 | `RandomServices` | `random` | `random` |
 | `ContentServices` | `content` | `content_list`, `content_collections`, `content_read` |
 | `ContentWriteServices` | `content_write` | `content_replace` |
-| `DocumentServices` | `documents` | `doc_get`, `doc_exists`, `doc_list`, `doc_changes`, `doc_position`, `doc_position_of`, `reader_tokens`, `readable_collections`, `doc_own` |
+| `DocumentServices` | `documents` | `doc_get`, `doc_exists`, `doc_metas`, `doc_list`, `doc_changes`, `doc_position`, `doc_position_of`, `reader_tokens`, `readable_collections`, `doc_own` |
 | `DocumentWriteServices` | `documents_write` | `doc_put`, `doc_delete` |
 | `RecordServices` | `records` | `record_get`, `record_list`, `record_read`, `record_find`, `record_match` |
 | `RecordWriteServices` | `records_write`; a mark on a document needs `documents` too | `record_put`, `record_put_cited`, `record_decide`, `doc_own_mark`, `doc_own_unmark`, `record_forget_history` |

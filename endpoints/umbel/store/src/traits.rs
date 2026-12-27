@@ -5,14 +5,14 @@
 //! `Send + Sync` and object-safe. Every read takes a [`ReaderFilter`] and applies it inside its
 //! own query, before ordering and limits.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::access::ReaderFilter;
 use crate::document::{
     Change, DocId, DocMeta, Document, DocumentWrite, Expect, ListQuery, MAX_DOC_EXISTS_LOOKUP,
-    Page, Record, RecordMeta, Rev,
+    MAX_DOC_META_LOOKUP, Page, Record, RecordMeta, Rev,
 };
 use crate::embed::{Embedder, ModelId};
 use crate::envelope::Envelope;
@@ -104,6 +104,42 @@ pub trait DocumentStore: Send + Sync {
             }
             if self.get_document(id, reader)?.is_some() {
                 found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    /// Metadata of whichever of `ids` (at most [`MAX_DOC_META_LOOKUP`]) currently exist and are
+    /// readable by `reader`, keyed by exact document id, without loading document bodies.
+    ///
+    /// Absent, deleted, and unreadable ids are omitted identically so existence does not leak.
+    /// Duplicate ids are ignored, and an empty slice returns an empty map.
+    ///
+    /// The default reads each distinct id through [`DocumentStore::get_document`]; backends
+    /// override this to answer in one exact-id query without loading document bodies or scanning
+    /// the collection, while preserving row-mirror and metadata integrity verification.
+    ///
+    /// # Errors
+    /// `Invalid` for too many ids, `Busy`, `Corrupt`, `Io`.
+    fn documents_meta(
+        &self,
+        ids: &[String],
+        reader: &ReaderFilter,
+    ) -> Result<BTreeMap<String, DocMeta>> {
+        if ids.len() > MAX_DOC_META_LOOKUP {
+            return Err(crate::StoreError::invalid(format!(
+                "documents_meta takes at most {MAX_DOC_META_LOOKUP} ids"
+            )));
+        }
+        let mut found = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            if let Some(doc) = self.get_document(id, reader)? {
+                let meta = doc.write.meta(doc.rev);
+                found.insert(id.clone(), meta);
             }
         }
         Ok(found)

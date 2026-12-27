@@ -1,6 +1,6 @@
 //! Document and record grant families for [`TestServices`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use umbel_store::lane::{
@@ -10,8 +10,8 @@ use umbel_store::lane::{
 };
 use umbel_store::{
     AccessSet, Change, ChangeKind, ContentHash, DocMeta, Document, DocumentWrite, Envelope, Expect,
-    ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_LIST_LIMIT, Page, ReaderFilter,
-    Record, RecordMeta, Rev, canonical_json, record_target,
+    ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_META_LOOKUP, MAX_LIST_LIMIT, Page,
+    ReaderFilter, Record, RecordMeta, Rev, canonical_json, record_target,
 };
 
 use super::{
@@ -217,6 +217,34 @@ impl DocumentServices for TestServices {
                 .is_some_and(|doc| reader.admits(&doc.access))
             {
                 found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    fn doc_metas(
+        &self,
+        space: &str,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, DocMeta>, HostError> {
+        self.check_space_access(space)?;
+        let state = lock_state(&self.state);
+        state.check_grant("documents")?;
+        if ids.len() > MAX_DOC_META_LOOKUP {
+            return Err(HostError::Invalid(format!(
+                "documents_meta takes at most {MAX_DOC_META_LOOKUP} ids"
+            )));
+        }
+        let space_state = state.space(space)?;
+        let reader = self.reader_filter(space_state);
+        let mut found = BTreeMap::new();
+        for id in ids {
+            if let Some(doc) = space_state
+                .documents
+                .get(id)
+                .filter(|doc| reader.admits(&doc.access))
+            {
+                found.insert(id.clone(), doc.write.meta(doc.rev));
             }
         }
         Ok(found)
