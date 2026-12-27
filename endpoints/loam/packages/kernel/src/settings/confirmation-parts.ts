@@ -189,6 +189,14 @@ export const dedupKeyExtra = (
 		? `${enforced.session ?? ''}/${enforced.trace.delegation}`
 		: enforced?.session;
 
+/** The `task-*` command an approval given at `now` runs, whose part may not be here; undefined for any other, or none. */
+export const taskToRun = (row: object, now: number): string | undefined => {
+	const { confirmation, ctask } = row as StoredConfirmation;
+	if (!confirmation || stateNow(confirmation, now) !== 'pending') return undefined;
+	if (ctask) return 'task-start';
+	return confirmation.command.startsWith('task-') ? confirmation.command : undefined;
+};
+
 /** The kernel's own field on a call `palette-run` makes: the input prompt its confirmation replaces (R15). */
 export const REPLACES = Symbol('replaces');
 

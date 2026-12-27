@@ -21,7 +21,6 @@ vi.mock('@lushly-dev/fast-element', () => ({
 vi.mock('../elements/app-entry.js', () => ({ APP_OPEN_EVENT: 'loam-app-open' }));
 vi.mock('../elements/list.js', () => ({ LIST_SELECT_EVENT: 'loam-list-select' }));
 vi.mock('../elements/part-header.js', () => ({ PART_ACTION_EVENT: 'loam-part-action' }));
-vi.mock('../elements/status-action.js', () => ({ STATUS_ACTION_EVENT: 'loam-status-action' }));
 vi.mock('./define-elements.js', () => ({ defineAppElements: async () => {} }));
 vi.mock('./kit-loader.js', () => ({ createKit: () => ({ define: async () => {} }) }));
 

@@ -12,6 +12,7 @@ import {
 } from '@lushly-dev/loam-kernel/testing';
 import themeCss from '@lushly-dev/loam-theme/loam-theme.css?inline';
 import { defineAppElements } from '../dist/apps/index.js';
+import { defineStatusAction } from '../dist/elements/status-action.js';
 import {
 	applyAppearance,
 	applyThemeStylesheet,
@@ -62,6 +63,7 @@ export async function registerForCopies(): Promise<void> {
 	await defineChrome();
 	await defineNotice();
 	await defineAppElements();
+	await defineStatusAction();
 }
 
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));

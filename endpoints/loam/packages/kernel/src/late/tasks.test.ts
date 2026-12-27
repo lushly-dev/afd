@@ -24,7 +24,7 @@ import type { ManifestV5, PackManifestV1, ProjectionV5 } from '@lushly-dev/loam-
 import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { type AppDefinitionV1, defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInboundDispatcher, DESKTOP_MCP_COMMANDS } from '../inbound/index.js';
 import { createKernel, createKernelParts } from '../kernel.js';
 import type { AgentMemberV1, ProjectV1 } from '../scope/records.js';
@@ -2039,5 +2039,555 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 		});
 		expect(noMethodsRes.success).toBe(false);
 		expect(noMethodsRes.error?.code).toBe('HOST_LOAM_TASK_NOT_SUPPORTED');
+	});
+});
+
+describe("the part a task's commands load", () => {
+	const PART = './task-runs.js';
+	const real = () => vi.importActual<typeof import('./task-runs.js')>(PART);
+	const unavailable = { code: 'LATE_COMMANDS_UNAVAILABLE', retryable: true };
+	// A part one test loaded is held, so each starts with none.
+	beforeEach(() => void vi.resetModules());
+
+	it('cannot load: each command says to try again, starts nothing, works once it loads, and replays', async () => {
+		const id = 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+		vi.doMock(PART, () => {
+			throw new Error('gone');
+		});
+		const h = await bootHarness();
+		try {
+			expect((await h.kernel.call('task-list', {})).data).toEqual({ tasks: [] });
+			for (const [name, input] of [
+				['task-start', { command: 'mail-sync', input: {} }],
+				['task-get', { task: id }],
+				['task-cancel', { task: id }],
+				['task-list', { cursor: 'nonsense' }],
+				['palette-run', { command: 'mail-sync', asTask: true }],
+			] as const)
+				expect((await h.kernel.call(name, input)).error, name).toMatchObject(unavailable);
+			// An agent's call is checked before it is asked about, so nothing is asked either.
+			for (const [name, input] of [
+				['task-start', { command: 'mail-purge', input: {} }],
+				['task-cancel', { task: id }],
+			] as const)
+				expect((await h.kernel.agent.call(name, input)).error, name).toMatchObject(unavailable);
+			expect((await h.kernel.call('overlay-list', {})).data).toMatchObject({ overlays: [] });
+			expect((await h.kernel.call('notification-list', {})).data).toMatchObject({
+				notifications: [],
+			});
+			expect(h.fixture.log).toEqual([]);
+		} finally {
+			vi.doUnmock(PART);
+		}
+		const task = await started(h);
+		expect((await h.kernel.call('task-get', { task })).success).toBe(true);
+		expect((await h.kernel.call('task-list', { cursor: 'nonsense' })).error).toMatchObject({
+			code: 'VALIDATION_ERROR',
+		});
+		const { report } = await replayKernel(await h.journal.read(), {
+			environment: createFixedEnvironment(),
+			deployment: h.deployment,
+			ports: h.ports,
+		});
+		expect(report.diverged, JSON.stringify(report)).toBe(false);
+	});
+
+	it('is fetched when a mounted app is open, and never for a workspace with no task', async () => {
+		const loaded = vi.fn(real);
+		vi.doMock(PART, loaded);
+		try {
+			const store = new MemoryAdapter();
+			const kernel = await createKernel({
+				store,
+				storeKind: 'memory',
+				journal: new MemoryJournalSink(),
+				auth: new MockAuthAdapter(),
+				environment: createFixedEnvironment(),
+				host: 'test',
+			});
+			disposers.push(() => kernel.dispose());
+			await kernel.startInstances();
+			expect((await kernel.call('task-list', { limit: 50 })).data).toEqual({ tasks: [] });
+			expect(loaded).not.toHaveBeenCalled();
+			await bootHarness();
+			await vi.waitFor(() => expect(loaded).toHaveBeenCalledTimes(1));
+			await loaded.mock.results[0]?.value;
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('runs the calls made while it loads in the order they were made, under one set of locks', async () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.doMock(PART, async () => {
+			await held;
+			return real();
+		});
+		try {
+			const h = await bootHarness();
+			const starts = Array.from({ length: 9 }, (_, account) =>
+				h.kernel.call('task-start', { command: 'mail-sync', input: { account } })
+			);
+			// Long enough for a start that did not wait to have reached the app.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(h.fixture.log).toEqual([]);
+			release();
+			const answers = await Promise.all(starts);
+			expect(h.fixture.log.map(({ args }) => (args as { account: number }).account)).toEqual([
+				0, 1, 2, 3, 4, 5, 6, 7,
+			]);
+			// The bound of eight on one app holds only if every call shares the same locks.
+			expect(answers.map(({ success, error }) => (success ? 'started' : error?.code))).toEqual([
+				...Array.from({ length: 8 }, () => 'started'),
+				'RATE_LIMITED',
+			]);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	/** Hold the part until `release`. */
+	const holdPart = () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.doMock(PART, async () => {
+			await held;
+			return real();
+		});
+		return () => release();
+	};
+	const losePart = () =>
+		vi.doMock(PART, () => {
+			throw new Error('gone');
+		});
+	const signIn = (kernel: LoamKernel, name: string) =>
+		kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: `${name}@example.com`,
+			password: 'dev',
+		});
+	/** A store holding what `store` holds now, for a replay of a page that opened on it. */
+	const copyOf = (store: MemoryAdapter): MemoryAdapter => {
+		const copy = new MemoryAdapter();
+		const tables = (from: MemoryAdapter) => from as unknown as { tables: Map<string, unknown> };
+		tables(copy).tables = structuredClone(tables(store).tables);
+		return copy;
+	};
+	const replayed = async (h: Awaited<ReturnType<typeof bootHarness>>, store?: MemoryAdapter) => {
+		const { report } = await replayKernel(await h.journal.read(), {
+			environment: createFixedEnvironment(),
+			deployment: h.deployment,
+			ports: h.ports,
+			...(store ? { store } : {}),
+		});
+		expect(report.diverged, JSON.stringify(report)).toBe(false);
+	};
+
+	it('starts nothing for somebody who went while it loaded, and replays', async () => {
+		const release = holdPart();
+		try {
+			const h = await bootHarness();
+			const id = 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+			const waiting = [
+				h.kernel.call('task-start', { command: 'mail-sync', input: {} }),
+				h.kernel.call('task-get', { task: id }),
+				h.kernel.call('palette-run', { command: 'mail-sync', asTask: true }),
+				h.kernel.agent.call('task-start', { command: 'mail-purge', input: {} }),
+			];
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect((await signIn(h.kernel, 'bea')).success).toBe(true);
+			release();
+			for (const answer of await Promise.all(waiting))
+				expect(answer.error, JSON.stringify(answer)).toMatchObject({
+					code: 'SESSION_CHANGED',
+					suggestion: expect.any(String),
+				});
+			expect(h.fixture.log).toEqual([]);
+			expect((await h.store.list(TASK_TABLE)).data).toEqual([]);
+			expect((await h.kernel.call('overlay-list', {})).data).toMatchObject({ overlays: [] });
+			// The next person's own start is theirs.
+			await started(h);
+			await replayed(h);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('runs, asks and starts nothing for calls stopped while it loaded, and replays', async () => {
+		const before = await bootHarness();
+		await before.kernel.call('autonomy-set', { level: 'workspace', mode: 'ask' });
+		const asked = await before.kernel.agent.call('task-start', {
+			command: 'mail-purge',
+			input: { account: 9 },
+		});
+		const notification = (asked.error?.details as { notification?: string } | undefined)
+			?.notification as string;
+		await before.kernel.dispose();
+
+		const opened = copyOf(before.store);
+		const release = holdPart();
+		try {
+			const h = await bootHarness({ store: before.store, clock: before.now });
+			const stop = new AbortController();
+			const { signal } = stop;
+			const start = { command: 'mail-purge', input: { account: 3 } };
+			const calls = [
+				h.kernel.call('notification-act', { notification, answer: 'confirm' }, { signal }),
+				h.kernel.call('task-start', start, { signal }),
+				h.kernel.agent.call('task-start', start, { signal }),
+			];
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			stop.abort();
+			release();
+			for (const { error } of await Promise.all(calls)) expect(error?.code).toBe('CALL_ABORTED');
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(h.fixture.log).toEqual([]);
+			const listed = await h.kernel.call<{ notifications: Array<{ id: string }> }>(
+				'notification-list',
+				{}
+			);
+			expect(listed.data?.notifications.map(({ id }) => id)).toEqual([notification]);
+			expect(
+				await h.store.get<{ claim?: string; confirmation: object }>('notification', notification)
+			).toMatchObject({ confirmation: { state: 'pending' } });
+			await replayed(h, opened);
+			// Stopped, not used up: the person can still give it.
+			const given = await h.kernel.call('notification-act', { notification, answer: 'confirm' });
+			expect(given.data, JSON.stringify(given)).toEqual({ state: 'confirmed' });
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('answers a person with no task the same whether or not somebody else has one', async () => {
+		losePart();
+		try {
+			const answers = [];
+			for (const theirs of [false, true]) {
+				const store = new MemoryAdapter();
+				if (theirs)
+					for (const [letter, expiresAt] of [
+						['a', 600_000],
+						['b', -1],
+					] as const)
+						await store.create(TASK_TABLE, {
+							id: `tsk_${letter.repeat(26)}`,
+							workspace: 'personal',
+							scope: { workspace: 'personal' },
+							person: ADA,
+							startedBy: 'person',
+							instance: 'mail',
+							command: 'mail-sync',
+							mutation: true,
+							state: 'completed',
+							settled: true,
+							createdAt: Date.parse('2026-12-08T08:00:00Z'),
+							lastReadAt: Date.parse('2026-12-08T08:00:00Z'),
+							expiresAt: Date.parse('2026-12-08T09:00:00Z') + expiresAt,
+							cancelRequested: false,
+						});
+				const h = await bootHarness({ store });
+				await signIn(h.kernel, 'bea');
+				const given = [];
+				for (const input of [{}, { limit: 5 }, { cursor: 'v1.1.tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa' }])
+					for (const call of [h.kernel.call, h.kernel.agent.call]) {
+						const { data, error } = await call('task-list', input);
+						given.push(data ?? error?.code);
+					}
+				answers.push(given);
+				// The person who has one is told that it cannot be shown yet.
+				await signIn(h.kernel, 'ada');
+				const own = await h.kernel.call('task-list', {});
+				if (theirs) expect(own.error).toMatchObject(unavailable);
+				else expect(own.data).toEqual({ tasks: [] });
+			}
+			expect(answers[1]).toEqual(answers[0]);
+			expect(answers[0]?.slice(0, 2)).toEqual([{ tasks: [] }, { tasks: [] }]);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('opens a task prompt, and refuses one behind a prompt already open, as a replay does', async () => {
+		const h = await bootHarness();
+		const run = { command: 'mail-sync', asTask: true };
+		const shown = await h.kernel.call<{ prompt: { overlayId: string } }>('palette-run', run);
+		expect(shown.success, JSON.stringify(shown.error)).toBe(true);
+		expect((await h.kernel.call('palette-run', run)).error?.code).toBe('OVERLAY_MODAL_BUSY');
+		await h.kernel.call('overlay-dismiss', {
+			overlayId: shown.data?.prompt.overlayId,
+			result: 'cancel',
+		});
+		expect((await h.kernel.call('palette-run', run)).success).toBe(true);
+		await replayed(h);
+	});
+
+	it('writes and starts nothing in a workspace closed while it loaded', async () => {
+		const release = holdPart();
+		try {
+			const h = await bootHarness();
+			const waiting = h.kernel.call('task-start', { command: 'mail-sync', input: {} });
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			await h.kernel.dispose();
+			const write = vi.spyOn(h.store, 'batch');
+			release();
+			expect((await waiting).error).toMatchObject({ code: 'KERNEL_DISPOSED' });
+			expect(write).not.toHaveBeenCalled();
+			expect(h.fixture.log).toEqual([]);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('starts in the project it was asked in, unless that was archived while it loaded', async () => {
+		const release = holdPart();
+		try {
+			const h = await bootHarness();
+			const made: string[] = [];
+			for (const name of ['Atlas', 'Beacon'])
+				made.push(
+					(await h.kernel.call<{ id: string }>('project-create', { name })).data?.id as string
+				);
+			const [kept, archived] = made.map((project) => ({ workspace: 'personal', project }));
+			const start = (scope: typeof kept) =>
+				h.kernel.call('task-start', { command: 'mail-sync', input: {} }, { scope });
+			const waiting = [start(kept), start(archived)];
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const gone = await h.kernel.call('project-archive', { project: archived?.project });
+			expect(gone.success, JSON.stringify(gone.error)).toBe(true);
+			expect((await h.kernel.call('scope-set', { project: null })).success).toBe(true);
+			release();
+			const [started, refused] = await Promise.all(waiting);
+			expect(started?.success, JSON.stringify(started?.error)).toBe(true);
+			expect(refused?.error?.code).toBe('PROJECT_ARCHIVED');
+			const rows = (await h.store.list<StoredTaskV1>(TASK_TABLE)).data;
+			expect(rows.map(({ scope }) => scope)).toEqual([kept]);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('stops waiting for one that hangs, and uses it once it comes', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const release = holdPart();
+		try {
+			const h = await bootHarness();
+			let answer: CommandResult<unknown> | undefined;
+			void h.kernel
+				.call('task-start', { command: 'mail-sync', input: {} })
+				.then((result) => (answer = result));
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(answer).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(6_000);
+			await vi.waitFor(() => expect(answer?.error).toMatchObject(unavailable));
+			release();
+			await real();
+			await vi.advanceTimersByTimeAsync(0);
+			await started(h);
+			expect(h.fixture.log).toHaveLength(1);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it.each([
+		['a task', 'mail-purge', 'task-start', { command: 'mail-purge', input: { account: 9 } }],
+		['a cancel', 'task-cancel', 'task-cancel', undefined],
+	] as const)(
+		'keeps an approval of %s it could not run, across a reload, to be given again, and replays',
+		async (_, command, ask, input) => {
+			const before = await bootHarness();
+			// An agent cancels only a task it started itself.
+			const own = async () => {
+				await before.kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+				const made = await before.kernel.agent.call<{ task: TaskRecordV1 }>('task-start', {
+					command: 'mail-sync',
+					input: {},
+				});
+				return { task: made.data?.task.id as string };
+			};
+			const asks = input ?? (await own());
+			await before.kernel.call('autonomy-set', { level: 'workspace', mode: 'ask' });
+			const asked = await before.kernel.agent.call(ask, asks);
+			expect(asked.error?.code, JSON.stringify(asked)).toBe('CONFIRMATION_PENDING');
+			const notification = (asked.error?.details as { notification?: string } | undefined)
+				?.notification as string;
+			await before.kernel.dispose();
+
+			const opened = copyOf(before.store);
+			losePart();
+			const h = await bootHarness({ store: before.store, clock: before.now });
+			h.fixture.tasks = before.fixture.tasks;
+			try {
+				const act = { notification, answer: 'confirm' };
+				expect((await h.kernel.call('notification-act', act)).error).toMatchObject(unavailable);
+				const row = await h.store.get<{ claim?: string; confirmation: object }>(
+					'notification',
+					notification
+				);
+				expect(row?.confirmation).toMatchObject({ command, state: 'pending' });
+				expect(row?.claim).toBeUndefined();
+				expect(h.fixture.log).toEqual([]);
+			} finally {
+				vi.doUnmock(PART);
+			}
+			const given = await h.kernel.call('notification-act', { notification, answer: 'confirm' });
+			expect(given.data, JSON.stringify(given)).toEqual({ state: 'confirmed' });
+			expect(h.fixture.log.map(({ kind }) => kind)).toEqual([
+				input ? 'callToolAsTask' : 'cancelTask',
+			]);
+			await replayed(h, opened);
+		}
+	);
+
+	it.each([
+		['while it loaded', 0, false],
+		['while its row was read, once it had loaded', 0, true],
+		['before a load that failed', 600_000, false],
+	])('runs no approval of a task that expired %s, and replays', async (_, late, reading) => {
+		const before = await bootHarness();
+		await before.kernel.call('autonomy-set', { level: 'workspace', mode: 'ask' });
+		const asked = await before.kernel.agent.call('task-start', {
+			command: 'mail-purge',
+			input: { account: 9 },
+		});
+		const notification = (asked.error?.details as { notification?: string } | undefined)
+			?.notification as string;
+		await before.kernel.dispose();
+
+		const opened = copyOf(before.store);
+		let now = before.now() + late;
+		const release = late ? losePart() : holdPart();
+		try {
+			const h = await bootHarness({ store: before.store, clock: () => now });
+			const given = h.kernel.call('notification-act', { notification, answer: 'confirm' });
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const expire = () => {
+				now = before.now() + 600_000;
+			};
+			if (reading) {
+				const list = h.store.list.bind(h.store);
+				h.store.list = (async (...from: Parameters<typeof list>) => {
+					const read = await list(...from);
+					expire();
+					return read;
+				}) as typeof h.store.list;
+			} else expire();
+			if (typeof release === 'function') release();
+			expect((await given).data, JSON.stringify(await given)).toEqual({ state: 'expired' });
+			const row = await h.store.get<{ claim?: string }>('notification', notification);
+			expect(row).toBeTruthy();
+			expect(row?.claim).toBeUndefined();
+			expect(h.fixture.log).toEqual([]);
+			await replayed(h, opened);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('keeps a suggestion whose task it could not start, across a reload, to be run again, and replays', async () => {
+		const suggestion = 'sug_aaaaaaaaaaaaaaaa';
+		const before = await bootHarness();
+		await before.store.create('copilot-suggestion', {
+			id: suggestion,
+			workspace: 'personal',
+			person: ADA,
+			session: 'ses_a',
+			turn: 1,
+			command: 'mail-sync',
+			input: { account: 3 },
+			scope: { workspace: 'personal' },
+			reasons: ['policy'],
+			sources: [],
+			createdAt: before.now(),
+			expiresAt: before.now() + 600_000,
+			asTask: true,
+		});
+		await before.kernel.dispose();
+
+		const opened = copyOf(before.store);
+		losePart();
+		const h = await bootHarness({ store: before.store, clock: before.now });
+		const command = 'mail-sync';
+		const shown = await h.kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+			command,
+			suggestion,
+		});
+		expect(shown.success, JSON.stringify(shown.error)).toBe(true);
+		const prompt = shown.data?.prompt.overlayId as string;
+		const fill = () => h.kernel.call('palette-run', { command, prompt, input: { account: 3 } });
+		try {
+			expect((await fill()).error).toMatchObject(unavailable);
+			const row = await h.store.get<{ ranAt?: number }>('copilot-suggestion', suggestion);
+			expect(row?.ranAt).toBeUndefined();
+			expect((await h.kernel.call('overlay-list', {})).data).toMatchObject({
+				overlays: [{ overlayId: prompt }],
+			});
+		} finally {
+			vi.doUnmock(PART);
+		}
+		const ran = await fill();
+		expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+		expect(h.fixture.log.map(({ kind }) => kind)).toEqual(['callToolAsTask']);
+		await replayed(h, opened);
+	});
+
+	it('is not what a boot waits for to settle the tasks it can no longer read', async () => {
+		const at = Date.parse('2026-12-08T09:00:00Z');
+		const row = (id: string, more: Partial<StoredTaskV1>): StoredTaskV1 => ({
+			id: `tsk_${id.repeat(26)}`,
+			workspace: 'personal',
+			scope: { workspace: 'personal' },
+			person: ADA,
+			startedBy: 'person',
+			instance: 'mail',
+			command: 'mail-sync',
+			mutation: true,
+			state: 'working',
+			createdAt: at - 120_000,
+			lastReadAt: at - 120_000,
+			expiresAt: at + 600_000,
+			cancelRequested: false,
+			...more,
+		});
+		const boot = async () => {
+			const store = new MemoryAdapter({
+				[TASK_TABLE]: [
+					row('a', { state: 'starting' }),
+					row('b', { upstreamExpiresAt: at - 1 }),
+					row('c', { upstreamExpiresAt: at + 600_000 }),
+					row('d', { expiresAt: at - 1 }),
+				] as unknown as Record<string, unknown>[],
+			});
+			const opened = copyOf(store);
+			const h = await bootHarness({ store });
+			const states = Object.fromEntries(
+				(await store.list<StoredTaskV1>(TASK_TABLE)).data.map(({ id, state }) => [id[4], state])
+			);
+			expect(states).toEqual({ a: 'unreadable', b: 'unreadable', c: 'working' });
+			await replayed(h, opened);
+			return (await h.journal.read()).map(({ command, input }) => [
+				command,
+				(input as { task?: string } | undefined)?.task?.[4],
+			]);
+		};
+		const normal = await boot();
+		// The order every boot has had: settled before the call that waited for the shell's commands.
+		expect(normal.filter(([command]) => command === 'task-settle')).toEqual([
+			['task-settle', 'a'],
+			['task-settle', 'b'],
+		]);
+		const release = holdPart();
+		try {
+			expect(await boot()).toEqual(normal);
+		} finally {
+			release();
+			vi.doUnmock(PART);
+		}
 	});
 });

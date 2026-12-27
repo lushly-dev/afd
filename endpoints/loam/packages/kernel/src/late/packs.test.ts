@@ -24,7 +24,7 @@ import {
 } from '@lushly-dev/loam-manifest';
 import { defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadPackManifests } from '../apps/packs-loader.js';
 import { createCopilotHost } from '../copilot/host.js';
 import type { CopilotDelegationV1, CopilotProviderV1, CopilotTurnV1 } from '../copilot/types.js';
@@ -1251,5 +1251,307 @@ describe('P5-B7 (T42): Agent packs in the kernel', () => {
 		expect(failures).toEqual([]);
 		expect(loaded).toHaveLength(1);
 		expect(loaded[0]?.manifest.id).toBe('reviewer-pack');
+	});
+});
+
+describe("a prompt that waited for an agent pack's part", () => {
+	const PART = '../settings/pack-run.js';
+	const command = 'pack:reviewer-pack/review-diff';
+
+	// Apart from the rest, whose modules are loaded afresh: how a call says its scope is a symbol of one of them.
+	it('opens nothing over a project the person went to while it loaded, and replays', async () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.doMock(PART, async () => {
+			await held;
+			return vi.importActual(PART);
+		});
+		try {
+			const { kernel, journal, deployment, ports } = await bootPackKernel();
+			const made = await kernel.call<{ id: string }>('project-create', { name: 'Atlas' });
+			await kernel.call('scope-set', { project: null });
+			const runs = [command, 'project-archive'].map((each) =>
+				kernel.call('palette-run', { command: each })
+			);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect((await kernel.call('scope-set', { project: made.data?.id })).success).toBe(true);
+			release();
+			for (const answer of await Promise.all(runs))
+				expect(answer.error, JSON.stringify(answer)).toMatchObject({
+					code: 'SCOPE_MISMATCH',
+					suggestion: expect.any(String),
+				});
+			expect((await kernel.call('overlay-list', {})).data).toMatchObject({ overlays: [] });
+			const { report } = await replayKernel(await journal.read(), { deployment, ports });
+			expect(report.diverged, JSON.stringify(report)).toBe(false);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+});
+
+describe("the part an agent pack's palette commands load", () => {
+	const PART = '../settings/pack-run.js';
+	const command = 'pack:reviewer-pack/review-diff';
+	const real = () => vi.importActual<typeof import('../settings/pack-run.js')>(PART);
+	// A part one test loaded is held, so each starts with none.
+	beforeEach(() => void vi.resetModules());
+
+	type PromptAnswer = { prompt: { overlayId: string } };
+	const overlays = async (kernel: Awaited<ReturnType<typeof bootPackKernel>>['kernel']) =>
+		(await kernel.call<{ overlays: unknown[] }>('overlay-list', {})).data?.overlays;
+
+	it('cannot load: the run says to try again and opens nothing, then works, and replays', async () => {
+		vi.doMock(PART, () => {
+			throw new Error('gone');
+		});
+		const { kernel, journal, deployment, ports } = await bootPackKernel();
+		try {
+			expect((await kernel.call('palette-search', { query: 'review' })).success).toBe(true);
+			expect((await kernel.call('palette-run', { command })).error).toMatchObject({
+				code: 'LATE_COMMANDS_UNAVAILABLE',
+				retryable: true,
+			});
+			expect(await overlays(kernel)).toEqual([]);
+			// What needs no pack runs as it did.
+			const other = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'project-archive',
+			});
+			expect(other.success, JSON.stringify(other.error)).toBe(true);
+			await kernel.call('overlay-dismiss', {
+				overlayId: other.data?.prompt.overlayId,
+				result: 'cancel',
+			});
+		} finally {
+			vi.doUnmock(PART);
+		}
+		expect((await kernel.call('palette-run', { command })).success).toBe(true);
+		const { report } = await replayKernel(await journal.read(), { deployment, ports });
+		expect(report.diverged, JSON.stringify(report)).toBe(false);
+	});
+
+	it.each([
+		[
+			'the part',
+			() =>
+				vi.doMock(PART, () => {
+					throw new Error('gone');
+				}),
+		],
+		['the pack', () => {}],
+	])('replays what was opened, filled and refused without %s', async (missing, lose) => {
+		const { kernel, journal, deployment, ports } = await bootPackKernel();
+		const run = (more: object = {}, each = command) =>
+			kernel.call<PromptAnswer>('palette-run', { command: each, ...more });
+		// Both made while it loads: the second is refused for the first's prompt.
+		const [first, second] = await Promise.all([run(), run()]);
+		expect(first.success, JSON.stringify(first.error)).toBe(true);
+		expect(second.error?.code).toBe('OVERLAY_MODAL_BUSY');
+		const shown = await run({
+			prompt: first.data?.prompt.overlayId,
+			input: { target: 'script:pack-palette-check' },
+		});
+		expect(shown.success, JSON.stringify(shown.error)).toBe(true);
+		expect((await run()).error?.code).toBe('OVERLAY_MODAL_BUSY');
+		expect(await overlays(kernel)).toHaveLength(1);
+		await kernel.call('overlay-dismiss', {
+			overlayId: shown.data?.prompt.overlayId,
+			result: 'cancel',
+		});
+		expect((await run({}, 'pack:reviewer-pack/nothing')).error?.code).toBe('COMMAND_NOT_FOUND');
+		expect((await run()).success).toBe(true);
+		expect(await overlays(kernel)).toHaveLength(1);
+
+		vi.resetModules();
+		lose();
+		try {
+			const { report } = await replayKernel(await journal.read(), {
+				deployment: missing === 'the pack' ? { ...deployment, packs: [] } : deployment,
+				ports,
+			});
+			expect(report.diverged, JSON.stringify(report)).toBe(false);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('is fetched once the palette lists a pack command, and not before', async () => {
+		const loaded = vi.fn(real);
+		vi.doMock(PART, loaded);
+		try {
+			const { kernel } = await bootPackKernel();
+			await kernel.call('palette-search', { query: 'review', kind: 'setting' });
+			expect(loaded).not.toHaveBeenCalled();
+			await kernel.call('palette-search', { query: 'review' });
+			await vi.waitFor(() => expect(loaded).toHaveBeenCalled());
+			await loaded.mock.results[0]?.value;
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('keeps the order of the palette runs made while it loads', async () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.doMock(PART, async () => {
+			await held;
+			return real();
+		});
+		try {
+			const { kernel, journal, deployment, ports } = await bootPackKernel();
+			const first = kernel.call('palette-run', { command });
+			const second = kernel.call('palette-run', { command: 'project-archive' });
+			// Long enough for the second to have opened its prompt, had it not waited.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(await overlays(kernel)).toEqual([]);
+			release();
+			expect((await first).success).toBe(true);
+			expect((await second).error).toMatchObject({ code: 'OVERLAY_MODAL_BUSY' });
+			const { report } = await replayKernel(await journal.read(), { deployment, ports });
+			expect(report.diverged, JSON.stringify(report)).toBe(false);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	/** Hold the part until `release`. */
+	const holdPart = () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		vi.doMock(PART, async () => {
+			await held;
+			return real();
+		});
+		return () => release();
+	};
+
+	it('keeps the order of three, an ordinary one between two of a pack', async () => {
+		const release = holdPart();
+		try {
+			const { kernel, journal, deployment, ports } = await bootPackKernel();
+			const runs = ['pack:reviewer-pack/nothing', 'project-archive', command].map((each) =>
+				kernel.call('palette-run', { command: each })
+			);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			release();
+			const answers = await Promise.all(runs);
+			expect(answers.map(({ success, error }) => (success ? 'opened' : error?.code))).toEqual([
+				'COMMAND_NOT_FOUND',
+				'opened',
+				'OVERLAY_MODAL_BUSY',
+			]);
+			const { report } = await replayKernel(await journal.read(), { deployment, ports });
+			expect(report.diverged, JSON.stringify(report)).toBe(false);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('opens nothing for the next person: not the pack command, nor an ordinary one behind it', async () => {
+		const release = holdPart();
+		try {
+			const { kernel, journal, deployment, ports } = await bootPackKernel();
+			const runs = [command, 'project-archive'].map((each) =>
+				kernel.call('palette-run', { command: each })
+			);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const signedIn = await kernel.call('auth-sign-in', {
+				method: 'credentials',
+				email: 'bea@example.com',
+				password: 'dev',
+			});
+			expect(signedIn.success).toBe(true);
+			release();
+			for (const answer of await Promise.all(runs))
+				expect(answer.error, JSON.stringify(answer)).toMatchObject({
+					code: 'SESSION_CHANGED',
+					suggestion: expect.any(String),
+				});
+			expect(await overlays(kernel)).toEqual([]);
+			const { report } = await replayKernel(await journal.read(), { deployment, ports });
+			expect(report.diverged, JSON.stringify(report)).toBe(false);
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('is made once however many loads fail and are tried again, so a confirmation shown is still there', async () => {
+		let fail = () => {};
+		const failing = new Promise<void>((resolve) => {
+			fail = resolve;
+		});
+		const makes = vi.fn();
+		vi.doMock(PART, async () => {
+			await failing;
+			throw new Error('gone');
+		});
+		const { kernel } = await bootPackKernel();
+		try {
+			const first = kernel.call('palette-run', { command });
+			const second = kernel.call('palette-run', { command });
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			vi.doMock(PART, async () => {
+				const part = await real();
+				return {
+					createPackRun: (...given: Parameters<typeof part.createPackRun>) => {
+						makes();
+						return part.createPackRun(...given);
+					},
+				};
+			});
+			const again = first.then(() => kernel.call<PromptAnswer>('palette-run', { command }));
+			const later = second.then(() => kernel.call('palette-run', { command }));
+			fail();
+			for (const each of [first, second])
+				expect((await each).error?.code).toBe('LATE_COMMANDS_UNAVAILABLE');
+			const opened = await again;
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			expect((await later).error?.code).toBe('OVERLAY_MODAL_BUSY');
+			expect(makes).toHaveBeenCalledTimes(1);
+			const shown = await kernel.call<PromptAnswer>('palette-run', {
+				command,
+				prompt: opened.data?.prompt.overlayId,
+				input: { target: 'script:pack-palette-check' },
+			});
+			const sent = await kernel.call('palette-run', {
+				command,
+				prompt: shown.data?.prompt.overlayId,
+			});
+			expect(sent.data, JSON.stringify(sent)).toHaveProperty('turn');
+		} finally {
+			vi.doUnmock(PART);
+		}
+	});
+
+	it('hangs: the pack command says to try again, the ordinary one behind it runs, and neither waits longer', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const release = holdPart();
+		try {
+			const { kernel } = await bootPackKernel();
+			const answers: Array<{ success: boolean; error?: { code: string } }> = [];
+			for (const each of [command, 'project-archive'])
+				void kernel.call('palette-run', { command: each }).then((answer) => answers.push(answer));
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(answers).toEqual([]);
+			await vi.advanceTimersByTimeAsync(6_000);
+			await vi.waitFor(() => expect(answers).toHaveLength(2));
+			expect(answers).toMatchObject([
+				{ error: { code: 'LATE_COMMANDS_UNAVAILABLE', retryable: true } },
+				{ success: true },
+			]);
+			// One run after that has nothing to wait for.
+			const busy = await kernel.call('palette-run', { command: 'project-archive' });
+			expect(busy.error?.code).toBe('OVERLAY_MODAL_BUSY');
+		} finally {
+			release();
+			vi.useRealTimers();
+			vi.doUnmock(PART);
+		}
 	});
 });

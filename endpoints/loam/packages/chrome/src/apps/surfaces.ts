@@ -27,7 +27,6 @@ import type { LoamMount } from '../elements/mount.js';
 import type { LoamNotice } from '../elements/notice.js';
 import { type LoamPartHeader, PART_ACTION_EVENT } from '../elements/part-header.js';
 import type { LoamShell, ShellApps } from '../elements/shell.js';
-import { STATUS_ACTION_EVENT } from '../elements/status-action.js';
 import type { LoamTitlebar } from '../elements/titlebar.js';
 import type { AppListV2 } from '../rail/rail-bands.js';
 import type { MainStateV1 } from '../url-sync.js';
@@ -41,7 +40,7 @@ import { createKit } from './kit-loader.js';
 import { OverlaySurfaces } from './overlay-surfaces.js';
 import { type Parked, park, restore } from './parking.js';
 import { readSidebarList, type SidebarList, selectInLists, sidebarLists } from './sidebar.js';
-import { StatusItems } from './status-items.js';
+import { STATUS_ACTION_EVENT, StatusItems } from './status-items.js';
 import {
 	nativeAppsSupported,
 	prepareScopedRegistries,
@@ -822,6 +821,7 @@ export class AppSurfaces implements ShellApps {
 			return;
 		}
 		const held = this.#hold(instance);
+		this.#status.prepare(held.port.manifest.ui?.surfaces?.status?.items);
 		// A slow app says so; a fast one never shows this.
 		this.#openingNotice = setTimeout(() => {
 			if (!stale()) this.#explain(detail.title, `Opening ${detail.title}…`);
@@ -1303,7 +1303,8 @@ export class AppSurfaces implements ShellApps {
 			this.#held.get(instance)?.closed?.has('status')
 				? []
 				: (this.#held.get(instance)?.port.manifest.ui?.surfaces?.status?.items ?? []),
-			() => this.#showing === instance
+			() => this.#showing === instance,
+			() => this.#enqueue(() => this.#readStatus(instance))
 		);
 	}
 }

@@ -413,6 +413,8 @@ export function createPacksRuntime(deps: PacksDeps): PacksRuntime {
 				}
 			}
 			if (entries.length === 0) return [];
+			// One listed is likely run next, so what `palette-run` loads for it is fetched now; it tries again if this fails.
+			import('../settings/pack-run.js').catch(() => {});
 			const titleByName = new Map(entries.map((e) => [e.name, e.packTitle]));
 			const idx = createPaletteIndex(entries);
 			return idx.search(query, limit).map(

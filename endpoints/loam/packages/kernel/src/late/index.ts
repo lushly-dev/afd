@@ -46,7 +46,12 @@ import type { QueuedTicket } from '../scope/runtime.js';
 import { createScopeCommands, LIST_KIT, UNAPPLIED } from '../scope/scope-commands.js';
 import { createShellStores } from '../scope/stores.js';
 import { emptyMeets } from '../settings/empty-meets.js';
-import { experimentHost, isManifestTypeGated, sha256 } from '../settings/experiment-host.js';
+import {
+	experimentHost,
+	experimentSettler,
+	isManifestTypeGated,
+	sha256,
+} from '../settings/experiment-host.js';
 import type { Experiments } from '../settings/experiments.js';
 import type { Settings } from '../settings/settings.js';
 import { type TabSync, wireTabSync } from '../settings/tab-sync.js';
@@ -81,6 +86,7 @@ import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './c
 import { createJournalWrappers } from './journal-wrappers.js';
 import { buildMcpOptions, connectionList, hiddenApps, inboundFacts } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
+import { onDemand } from './on-demand.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
 import { createTasks } from './tasks.js';
@@ -818,6 +824,8 @@ export async function createLateParts(
 			observe: (event, row, replacedBy) => copilot.observe(event, row, replacedBy),
 			suggestions: copilot.suggestions,
 			taskPreflight: tasks.preflightCommand,
+			taskUnready: tasks.unready,
+			onDemand: (load) => onDemand(deps, load),
 			paletteCommand(command) {
 				if (command === 'palette-run' || INTERNAL_COMMANDS.includes(command)) return undefined;
 				if (!deps.paletteRows().some((row) => row.name === command)) return undefined;
@@ -924,33 +932,23 @@ export async function createLateParts(
 	});
 	if (deps.disposed?.()) experiments.stop();
 	let tabSyncReady = false;
-	/** The removed experiments' enablements, deleted by boot's journaled settle, and changed ones told; never in a replay. */
-	let settlingExperiments: Promise<void> = Promise.resolve();
-	const settleExperiments = (postRefresh = false): Promise<void> => {
-		const run = settlingExperiments.then(async () => {
-			if (deps.internals?.replaying === true || !experiments || deps.disposed?.()) return;
-			// On a hosted browser, the server owns `experiment-enablement` and person experiments; never drop or
-			// rewrite them locally (phase 5, 10.1.3).
-			if (trust?.servesPhase4() === true && !postRefresh) return;
-			const changed = await experiments.settleChanges(
-				postRefresh ? { postRefresh: true } : undefined
-			);
-			if (changed && !deps.disposed?.()) await deps.runBoot('experiment-settle', changed);
-		});
-		settlingExperiments = run.catch(() => undefined);
-		return run;
-	};
+	/** Both limit rows, the workspace's and the copilot's; whether either changed. */
+	const readLimits = () =>
+		Promise.all([settings?.readLimits(), settings?.readCopilotLimits()]).then(
+			([a, b]) => !!(a || b)
+		);
+	const settleExperiments = experimentSettler({
+		...deps,
+		experiments: () => experiments,
+		served: () => trust?.servesPhase4() === true,
+	});
 	if (!deps.gated && deps.internals?.replaying !== true && !deps.disposed?.()) {
 		tabSync = wireTabSync({
 			workspace: deps.scope.workspace.id,
 			provider,
 			person: () => shellPerson() ?? (provider ? undefined : 'local'),
 			ready: () => tabSyncReady && !deps.disposed?.(),
-			readLimits: () =>
-				Promise.all([
-					(settings as Settings).readLimits(),
-					(settings as Settings).readCopilotLimits(),
-				]).then(([a, b]) => a || b),
+			readLimits,
 			readOverrides: () => (settings as Settings).readOverrides(),
 			refreshExperiments: async () => {
 				const changed = await (experiments as Experiments).refresh();
@@ -1055,7 +1053,6 @@ export async function createLateParts(
 			...builder.commands,
 			...automations.commands,
 			...tasks.commands,
-			tasks.settleCommand,
 			connectionList(connections),
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
@@ -1472,8 +1469,7 @@ export async function createLateParts(
 						(loaded.deployment as { host?: { kind: 'static' | 'hosted' | 'desktop' } }).host
 							?.kind ?? 'static';
 					// Both rows, as the late load, tab sync and trust read them: the host decides each (R3, #4042).
-					await settings?.readLimits();
-					await settings?.readCopilotLimits();
+					await readLimits();
 				}
 				return loaded ?? { unavailable: 'no apps loader' };
 			} catch (cause) {
@@ -1486,6 +1482,7 @@ export async function createLateParts(
 			instancesStarted = true;
 			// The person's automations' executor, loaded once they hold one (13.2): after first paint, as instances are.
 			void automations.begin();
+			tasks.begin();
 			const instances = deps.apps().mountedInstances();
 			const fields = deps.instanceFields ?? {};
 			await Promise.all(
