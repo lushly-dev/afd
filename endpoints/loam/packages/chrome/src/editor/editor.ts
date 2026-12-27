@@ -292,7 +292,9 @@ export class EditorController implements FrameListener {
 			void this.#reconcile();
 			// Hidden, never removed: a view editor's frame would end with it (5.6).
 			if (shows(this.#area)) {
-				const hadFocus = this.#area.matches(':focus-within');
+				const hadFocus =
+					this.#area.matches(':focus-within') ||
+					[...this.#groups.values()].some((group) => group.shadowRoot?.activeElement);
 				this.#area.hidden = true;
 				if (main.dataset.section === 'documents') delete main.dataset.section;
 				if (hadFocus) focusMain(this.#shell, main);
@@ -318,7 +320,6 @@ export class EditorController implements FrameListener {
 
 	async #render(state: EditorReadV1): Promise<void> {
 		const tabs = state.groups.flatMap((group) => group.tabs);
-		this.#area.empty = tabs.length === 0;
 		if (this.#types.size === 0 || tabs.some((tab) => !this.#frames.has(tab.id))) {
 			this.#types = await readTypes(this.#kernel);
 		}
@@ -346,10 +347,13 @@ export class EditorController implements FrameListener {
 				: '';
 		};
 		const compact = this.#shell.dataset.layoutClass === 'compact';
-		// The tab focus is on, in its strip or its editor, so focus stays with it if a change takes it (5.8).
-		const had = [...this.#groups.values()].find((group) => group.matches(':focus-within'));
+		// The tab focus is on, in its strip, menu popover or editor, so focus stays with it if a change takes it (5.8).
+		const had = [...this.#groups.values()].find(
+			(group) => group.matches(':focus-within') || group.shadowRoot?.activeElement
+		);
 		const was =
 			(had?.shadowRoot?.activeElement as HTMLElement | null)?.dataset.tab ?? had?.activeTab?.id;
+		this.#area.empty = tabs.length === 0;
 		// Groups in order, as columns; a group the state no longer has goes with its frames, once a frame of a
 		// tab moved out of it has left it, so a view's moves with it where the browser can (5.6).
 		const kept = new Set(state.groups.map((group) => group.id));

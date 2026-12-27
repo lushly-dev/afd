@@ -93,9 +93,8 @@ export function settleFocus(
 		if (focus.editor) frame?.focusEditor();
 		else groupOf(focus.tab)?.tabButton(focus.tab)?.focus();
 	} else if (had && !deepFocus(shell.ownerDocument)?.checkVisibility()) {
-		const tab = [groupOf(was), had, ...(had.hidden ? groups : [])].find(
-			(group) => group && !group.hidden
-		)?.activeTab?.id;
+		const tab = [groupOf(was), had, ...groups].find((group) => group?.isConnected && !group.hidden)
+			?.activeTab?.id;
 		// A group that has gone is none of `groups`, so its tab is in none: main.
 		const to = groupOf(tab)?.tabButton(tab as string);
 		if (to) to.focus();

@@ -10,6 +10,7 @@
 
 import { css, type FASTElement, Updates } from '@lushly-dev/fast-element';
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
+import { focusMain } from '../elements/events.js';
 import type { LoamShell } from '../elements/shell.js';
 import type { LoamTitlebar } from '../elements/titlebar.js';
 import { focusEditor, syncInspector } from './documents-inspector.js';
@@ -59,15 +60,6 @@ function markToggles(shell: LoamShell, on: boolean, inspector = false): void {
 	}
 	// The sidebar is the section's: a mark another section left on it goes.
 	if (on) titlebar?.setToggleReason('sidebar', '');
-}
-
-/** Main, or the panel when a maximized panel has made main inert, written here so this chunk shares no module. */
-function focusMain(shell: LoamShell, main: HTMLElement): void {
-	const target = main.inert ? shell.shadowRoot?.querySelector<HTMLElement>('loam-panel') : main;
-	if (!target) return;
-	target.setAttribute('tabindex', '-1');
-	target.addEventListener('blur', () => target.removeAttribute('tabindex'), { once: true });
-	target.focus();
 }
 
 const queues = new WeakMap<LoamShell, Promise<void>>();

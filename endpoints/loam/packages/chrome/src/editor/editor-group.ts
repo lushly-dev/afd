@@ -15,7 +15,7 @@
 
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 
-import { openContextMenu } from '../elements/events.js';
+import { cancelContextMenu, closeContextMenu, openContextMenu } from '../elements/events.js';
 import { quietButton } from '../elements/styles.js';
 import { deepFocus } from './group-order.js';
 
@@ -313,28 +313,32 @@ export class LoamEditorGroup extends FASTElement {
 	override disconnectedCallback(): void {
 		this.#stripSize?.disconnect();
 		this.menu?.removeEventListener('toggle', this.#onToggle);
+		this.#menuFor = null;
+		this.#returnTo = null;
+		cancelContextMenu(this.menu);
 		super.disconnectedCallback();
 	}
 
 	#onToggle = (event: Event): void => {
 		if ((event as ToggleEvent).newState !== 'closed' || this.#menuFor === null) return;
-		const active = this.shadowRoot?.activeElement;
-		if (!active || this.menu.contains(active)) this.#closeMenu();
-		else this.#menuFor = null;
+		this.#closeMenu(true);
 	};
 
 	/**
 	 * Close the menu, and focus goes back where it was: to the element that had it when a pointer opened the
-	 * menu, or to the tab the keyboard opened it from (5.8).
+	 * menu, or to the tab, then another visible tab, then the section's heading (5.8, #6137).
 	 */
-	#closeMenu(): void {
+	#closeMenu(onlyIfLost = false): void {
 		const tab = this.#menuFor;
 		const back = this.#returnTo;
 		this.#menuFor = null;
 		this.#returnTo = null;
-		if (this.menu.matches(':popover-open')) this.menu.hidePopover();
-		if (back?.isConnected) back.focus();
-		else if (tab !== null) this.tabButton(tab)?.focus();
+		const tabs = [this, ...(this.parentElement?.children ?? [])].map(
+			(group) =>
+				group.shadowRoot?.querySelector<HTMLElement>('.tab[aria-selected="true"]') ??
+				group.shadowRoot?.querySelector<HTMLElement>('.tab')
+		);
+		closeContextMenu(this.menu, [back, tab ? this.tabButton(tab) : null, ...tabs], onlyIfLost);
 	}
 
 	/** Each tab's item, made once by id and updated in place, in the state's order. */
@@ -439,7 +443,8 @@ export class LoamEditorGroup extends FASTElement {
 			if (tab.active || tab.id === this.#chosen) this.#reveal(item);
 		});
 		this.#chosen = null;
-		if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
+		if (this.#menuFor !== null && this.tabs.length === 0) this.#closeMenu(true);
+		else if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
 			focused.focus({ preventScroll: true });
 		}
 		if (previous !== list.querySelector('[aria-selected="true"]')) this.#reveal();
@@ -547,15 +552,20 @@ export class LoamEditorGroup extends FASTElement {
 		else if (event.key === 'Escape') this.#closeMenu();
 		else if (event.key === 'Tab') {
 			// Tab moves on, as APG's menu has it: to the next stop after the tab, its editor; Shift+Tab to the tab.
-			const tab = this.#menuFor;
-			this.#menuFor = null;
-			this.#returnTo = null;
-			this.menu.hidePopover();
 			const frame = this.querySelector<HTMLElement & { focusEditor(): void }>(
 				'loam-editor-frame:not([hidden])'
 			);
-			if (!event.shiftKey && frame) frame.focusEditor();
-			else if (tab !== null) this.tabButton(tab)?.focus();
+			if (!event.shiftKey && frame) {
+				this.menu.hidePopover();
+				frame.focusEditor();
+				if (frame.matches(':focus-within')) {
+					this.#menuFor = null;
+					this.#returnTo = null;
+					return false;
+				}
+			}
+			this.#returnTo = null;
+			this.#closeMenu();
 		} else return true;
 		return false;
 	}
