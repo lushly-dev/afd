@@ -17,10 +17,11 @@
  * `ceiling-raises.mjs` on its measurements, which, once D115 has ended (D161), fails a ceiling raised without its
  * amendment, and holds a planned headroom raise to what this build measures (#4669).
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
@@ -91,6 +92,191 @@ export const CEILINGS = Object.freeze({
 	automationsMinified: 32_700, // After D115 (D161): phase 7 step 16's automations' commands, wiring and executor, new, measured 32,618 (spec 14.18).
 	automationsSectionMinified: 4_415, // After D115 (D161): phase 7 step 16's Automations settings entry, new, measured 4,326 (spec 14.18).
 });
+
+const HASH_LENGTH = 8;
+const HASHED_FILE_PATTERN = new RegExp(`^(.+)-([A-Za-z0-9_-]{${HASH_LENGTH}})(\\.[^./]+)$`);
+
+function compareCodeUnits(a, b) {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function escapeRegExp(text) {
+	return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeModuleId(id, root) {
+	if (typeof id !== 'string' || id.length === 0) return '';
+	const normalized = root && isAbsolute(id) ? relative(root, id) : id;
+	return normalized.replaceAll('\\', '/');
+}
+
+function parseHashedFileName(fileName) {
+	const normalized = fileName.replaceAll('\\', '/');
+	const slash = normalized.lastIndexOf('/');
+	const dir = slash >= 0 ? normalized.slice(0, slash + 1) : '';
+	const baseName = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+	const match = HASHED_FILE_PATTERN.exec(baseName);
+	if (!match) return null;
+	return {
+		fileName: normalized,
+		dir,
+		baseName,
+		stem: match[1],
+		hash: match[2],
+		ext: match[3],
+		hashlessName: `${dir}${match[1]}${match[3]}`,
+	};
+}
+
+function stripFileHash(fileName) {
+	const parsed = parseHashedFileName(fileName);
+	return parsed ? parsed.hashlessName : fileName.replaceAll('\\', '/');
+}
+
+function chunkSortKey(item, root) {
+	const facade = normalizeModuleId(item.facadeModuleId, root);
+	const rawModuleIds =
+		Array.isArray(item.moduleIds) && item.moduleIds.length > 0
+			? item.moduleIds
+			: item.modules && typeof item.modules === 'object'
+				? Object.keys(item.modules)
+				: [];
+	const moduleIds = rawModuleIds
+		.map((id) => normalizeModuleId(id, root))
+		.sort(compareCodeUnits)
+		.join('\0');
+	const originals = Array.isArray(item.originalFileNames)
+		? item.originalFileNames
+				.map((id) => normalizeModuleId(id, root))
+				.sort(compareCodeUnits)
+				.join('\0')
+		: '';
+	const importsList = Array.isArray(item.imports)
+		? item.imports
+				.map((name) => stripFileHash(name))
+				.sort(compareCodeUnits)
+				.join('\0')
+		: '';
+	const dynamicImportsList = Array.isArray(item.dynamicImports)
+		? item.dynamicImports
+				.map((name) => stripFileHash(name))
+				.sort(compareCodeUnits)
+				.join('\0')
+		: '';
+	const exportsList = Array.isArray(item.exports)
+		? [...item.exports].sort(compareCodeUnits).join('\0')
+		: '';
+	const entry = item.isEntry ? '1' : '0';
+	const kind = item.type ?? 'chunk';
+	return [
+		kind,
+		entry,
+		facade,
+		moduleIds,
+		originals,
+		importsList,
+		dynamicImportsList,
+		exportsList,
+	].join('\x01');
+}
+
+function standInHash(seed, used) {
+	for (let salt = 0; ; salt++) {
+		const input = salt === 0 ? seed : `${seed}\0${salt}`;
+		const candidate = createHash('sha256').update(input).digest('base64url').slice(0, HASH_LENGTH);
+		if (!used.has(candidate)) {
+			used.add(candidate);
+			return candidate;
+		}
+	}
+}
+
+/**
+ * Build a deterministic, single-pass normalizer that replaces each emitted file's content hash
+ * with a steady stand-in of the same length and base64url alphabet (#6104).
+ *
+ * Each emitted chunk gets its own stand-in derived from its hashless name (and a hash-independent
+ * sort position when multiple chunks share a name), so unrelated hash churn never jitters gzip
+ * rows while keeping real hash compression entropy intact.
+ */
+export function createChunkHashNormalizer(output, options = {}) {
+	const root = options.root;
+
+	const seenFileNames = new Set();
+	const seenBaseNames = new Set();
+	const groups = new Map();
+	for (const item of output ?? []) {
+		if (!item || typeof item.fileName !== 'string') continue;
+		const parsed = parseHashedFileName(item.fileName);
+		if (!parsed) continue;
+		if (seenFileNames.has(parsed.fileName)) {
+			throw new Error(`budget: duplicate emitted fileName \`${parsed.fileName}\``);
+		}
+		if (seenBaseNames.has(parsed.baseName)) {
+			throw new Error(`budget: duplicate emitted basename \`${parsed.baseName}\``);
+		}
+		seenFileNames.add(parsed.fileName);
+		seenBaseNames.add(parsed.baseName);
+		const entry = {
+			...parsed,
+			sortKey: chunkSortKey(item, root),
+		};
+		const list = groups.get(parsed.hashlessName) ?? [];
+		list.push(entry);
+		groups.set(parsed.hashlessName, list);
+	}
+
+	const standIns = new Map();
+	const replacements = new Map();
+	const usedHashes = new Set();
+
+	for (const hashlessName of [...groups.keys()].sort(compareCodeUnits)) {
+		const group = groups.get(hashlessName);
+		group.sort((a, b) => compareCodeUnits(a.sortKey, b.sortKey));
+		for (let i = 1; i < group.length; i++) {
+			if (group[i].sortKey === group[i - 1].sortKey) {
+				throw new Error(
+					`budget: cannot assign a hash-independent order to duplicate emitted files for \`${hashlessName}\``
+				);
+			}
+		}
+		for (let i = 0; i < group.length; i++) {
+			const entry = group[i];
+			const seed = i === 0 ? hashlessName : `${hashlessName}#${i}`;
+			const standIn = standInHash(seed, usedHashes);
+			const standInBaseName = `${entry.stem}-${standIn}${entry.ext}`;
+			const standInFileName = `${entry.dir}${standInBaseName}`;
+			standIns.set(entry.fileName, standInFileName);
+			replacements.set(entry.baseName, standInBaseName);
+		}
+	}
+
+	if (replacements.size === 0) {
+		return { standIns, normalize: (code) => code };
+	}
+
+	const keys = [...replacements.keys()].sort(
+		(a, b) => b.length - a.length || compareCodeUnits(a, b)
+	);
+	const pattern = new RegExp(
+		`(?<![A-Za-z0-9_.$-])(?:${keys.map(escapeRegExp).join('|')})(?![A-Za-z0-9_.$-])`,
+		'g'
+	);
+
+	return {
+		standIns,
+		normalize: (code) => code.replace(pattern, (match) => replacements.get(match) ?? match),
+	};
+}
+
+/** Measure gzip level-9 byte length after replacing emitted chunk hashes with steady stand-ins. */
+export function stableGzipBytes(code, outputOrNormalizer, options = {}) {
+	const normalizer =
+		outputOrNormalizer && typeof outputOrNormalizer.normalize === 'function'
+			? outputOrNormalizer
+			: createChunkHashNormalizer(outputOrNormalizer, options);
+	return gzipSync(Buffer.from(normalizer.normalize(code)), { level: 9 }).length;
+}
 
 /** Group a module id by the package it belongs to. */
 function packageOf(id) {
@@ -457,13 +643,15 @@ async function measurePage() {
 	const copilotPanel = closure(/^assets\/copilot-panel-/, afterSurfaces);
 	if (copilotPanel.size === 0)
 		throw new Error('budget: the build has no `copilot-panel` chunk to measure');
+	const normalizer = createChunkHashNormalizer(output, { root: ROOT });
+	const gzipOf = (code) => stableGzipBytes(code, normalizer);
 	const gzipOfFiles = (files) =>
-		[...files].reduce(
-			(sum, name) => sum + gzipSync(Buffer.from(chunks.get(name).code), { level: 9 }).length,
-			0
-		);
-	const js = initialChunks.map((chunk) => Buffer.from(chunk.code));
-	const gzipOf = (code) => gzipSync(code, { level: 9 }).length;
+		[...files].reduce((sum, name) => sum + gzipOf(chunks.get(name).code), 0);
+	const initialFiles = initialChunks.map((chunk) => ({
+		file: chunk.fileName,
+		bytes: Buffer.byteLength(chunk.code),
+		gzip: gzipOf(chunk.code),
+	}));
 	const cssAssets = output.filter((item) => item.type === 'asset' && css.includes(item.fileName));
 	// The typefaces the linked stylesheet names (D159): every font file the build emits.
 	const fontAssets = output.filter(
@@ -475,11 +663,7 @@ async function measurePage() {
 		for (const [id, info] of Object.entries(chunk.modules ?? {}))
 			if (/\.css\?inline$/.test(id)) inlineCss += info.renderedLength;
 	return {
-		files: initialChunks.map((chunk) => ({
-			file: chunk.fileName,
-			bytes: Buffer.byteLength(chunk.code),
-			gzip: gzipOf(Buffer.from(chunk.code)),
-		})),
+		files: initialFiles,
 		lazy: [...chunks.keys()].filter((name) => !initial.has(name)),
 		lateMinified: sizeOf(late),
 		lateDocumentsMinified: sizeOf(lateDocuments),
@@ -527,8 +711,8 @@ async function measurePage() {
 		automationsSectionMinified: sizeOf(automationsSection),
 		kitEditorsMinified: sizeOf(kitEditors),
 		copilotBuilderMinified: sizeOf(copilotBuilder),
-		jsMinified: js.reduce((sum, code) => sum + code.length, 0),
-		jsGzip: js.reduce((sum, code) => sum + gzipOf(code), 0),
+		jsMinified: initialFiles.reduce((sum, file) => sum + file.bytes, 0),
+		jsGzip: initialFiles.reduce((sum, file) => sum + file.gzip, 0),
 		cssMinified:
 			cssAssets.reduce((sum, asset) => sum + Buffer.byteLength(asset.source), 0) + inlineCss,
 		fontsBytes: fontAssets.reduce((sum, asset) => sum + Buffer.byteLength(asset.source), 0),
