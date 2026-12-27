@@ -17,7 +17,7 @@ import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createKernelParts, type KernelParts } from '../kernel.js';
 import { SCOPED_PROJECTS, scopedDeployment, scopedPorts } from '../scope/fixtures.js';
 import type { ProjectV1 } from '../scope/records.js';
@@ -137,6 +137,7 @@ async function browserHosted(options: {
 			password: 'x',
 		});
 	}
+	const watchers = new Set<() => void>();
 	const parts = await createKernelParts({
 		store,
 		storeKind: 'memory',
@@ -147,7 +148,14 @@ async function browserHosted(options: {
 		clock: options.clock ?? createSteppingClock(),
 		random: createSeededRandom('step16-browser'),
 		deployment: HOSTED() as never,
-		ports: { ...scopedPorts(), serverCall: options.serverCall },
+		ports: {
+			...scopedPorts(),
+			serverCall: options.serverCall,
+			watchMembership(listener: () => void) {
+				watchers.add(listener);
+				return () => watchers.delete(listener);
+			},
+		},
 		identity: PROVIDER,
 		membership: {
 			mode: 'provider',
@@ -162,7 +170,12 @@ async function browserHosted(options: {
 	const settled = async () => {
 		await parts.kernel.call('shell-info-get');
 	};
-	return { parts, store, journal, auth, settled };
+	/** The host's 60-second read (phase 3's 4.3), and the settle it asks for. */
+	const refresh = async () => {
+		for (const watcher of watchers) watcher();
+		await settled();
+	};
+	return { parts, store, journal, auth, settled, refresh };
 }
 
 describe('P5-C1: input-dependent routing predicates (10.1.1)', () => {
@@ -753,6 +766,135 @@ describe('P5-C1: server snapshot filtering, stripping and 24h pruning (10.1.2 & 
 		const { generation, ...rest } = ownerSnap;
 		expect(generation).toMatch(/^sha256:[0-9a-f]{64}$/);
 		expect(canonicalJson(rest)).toContain('sntf_pending000000001');
+	});
+});
+
+describe('an unchanged snapshot is answered by its generation alone (#5992)', () => {
+	const at = 1_800_000_000_000;
+	const DAY = 24 * 60 * 60 * 1000;
+	const confirmation = (id: string, person: string, expiresAt: number): StoredConfirmation => ({
+		id,
+		workspace: 'personal',
+		person,
+		source: 'agent:agt_1',
+		kind: 'confirmation',
+		title: 'Rename',
+		tone: 'warning',
+		scope: { workspace: 'personal' },
+		createdAt: at,
+		confirmation: {
+			command: 'project-update',
+			caller: 'agent:agt_1',
+			input: {},
+			header: 'H',
+			prompt: 'P',
+			title: 'T',
+			expiresAt,
+			state: 'pending',
+		},
+		ckey: 'k',
+		ciface: 'mcp',
+		cbucket: `mcp:${person}:agt_1`,
+	});
+
+	it('runs every read and the clean-up a whole snapshot runs, and holds the answer to its own person', async () => {
+		let now = at;
+		const srv = await serverKernel({ clock: () => now });
+		await srv.callAs(OLU, 'owner', 'project-create', { name: 'Open' });
+		await srv.callAs(OLU, 'owner', 'project-create', {
+			name: 'Vault',
+			access: { mode: 'restricted', members: [OLU] },
+		});
+		const ask = async (person: string, input: object) =>
+			(
+				await srv.callAs(
+					person,
+					person === OLU ? 'owner' : 'member',
+					'trust-record-snapshot',
+					input
+				)
+			).data as TrustRecordSnapshotV1 & { unchanged?: true };
+		const olu = await ask(OLU, { closed: true });
+		const bea = await ask(BEA, { closed: true });
+		const list = vi.spyOn(srv.store, 'list');
+		const get = vi.spyOn(srv.store, 'get');
+		const reads = async (input: object) => {
+			list.mockClear();
+			get.mockClear();
+			const answered = await ask(BEA, input);
+			return { answered, tables: [...list.mock.calls, ...get.mock.calls].map(([table]) => table) };
+		};
+		const whole = await reads({ closed: true });
+		const short = await reads({ closed: true, known: bea.generation });
+		expect(whole.answered).toEqual(bea);
+		expect(short.answered).toEqual({ generation: bea.generation, unchanged: true });
+		expect(short.tables).toEqual(whole.tables);
+		expect(short.tables).toContain(NOTIFICATION_TABLE);
+		// What another person holds, or no generation at all, is not what this one does.
+		for (const known of [olu.generation, '', 'sha256:0'])
+			expect(await ask(BEA, { closed: true, known }), known).toEqual(bea);
+
+		// Olu's confirmation passes its 24 hours: Bea's answer has nothing of it, and still removes it.
+		await srv.store.create(NOTIFICATION_TABLE, confirmation('sntf_olu0000000000001', OLU, now));
+		now += DAY;
+		expect(await ask(BEA, { closed: true, known: bea.generation })).toEqual(short.answered);
+		expect(await srv.store.get(NOTIFICATION_TABLE, 'sntf_olu0000000000001')).toBeNull();
+	});
+
+	it('gives the browser an expiry, the 24-hour clean-up and a lost project whole, each at its very next refresh', async () => {
+		let now = at;
+		const srv = await serverKernel({ clock: () => now });
+		const made = await srv.callAs(OLU, 'owner', 'project-create', { name: 'Shared' });
+		const project = (made.data as ProjectV1).id;
+		const id = 'sntf_bea0000000000001';
+		await srv.store.create(NOTIFICATION_TABLE, confirmation(id, BEA, now + 60_000));
+		const answers: Array<{ known: boolean; unchanged: boolean }> = [];
+		const { store, settled, refresh } = await browserHosted({
+			signedInAs: 'bea@example.com',
+			serverCall: async (req) => {
+				const result = await srv.callAs(BEA, 'member', req.command, req.input, req.scope);
+				if (req.command === 'trust-record-snapshot')
+					answers.push({
+						known: 'known' in (req.input as object),
+						unchanged: 'unchanged' in (result.data as object),
+					});
+				return { result };
+			},
+		});
+		await settled();
+		const held = async () => ({
+			state: (await store.get<NotificationV1>(NOTIFICATION_TABLE, id))?.confirmation?.state,
+			project: (await store.get('project', project)) !== null,
+		});
+		const next = async () => {
+			answers.length = 0;
+			await refresh();
+			return [...answers];
+		};
+		const same = [{ known: true, unchanged: true }];
+		const news = [{ known: true, unchanged: false }];
+		expect(answers).toEqual([{ known: false, unchanged: false }]);
+		expect(await next()).toEqual(same);
+		expect(await held()).toEqual({ state: 'pending', project: true });
+
+		now += 60_000;
+		expect(await next()).toEqual(news);
+		expect(await held()).toEqual({ state: 'expired', project: true });
+		expect(await next()).toEqual(same);
+
+		now += DAY;
+		expect(await next()).toEqual(news);
+		expect(await held()).toEqual({ state: undefined, project: true });
+		expect(await next()).toEqual(same);
+
+		const shut = await srv.callAs(OLU, 'owner', 'project-update', {
+			project,
+			access: { mode: 'restricted', members: [OLU] },
+		});
+		expect(shut.success, JSON.stringify(shut.error)).toBe(true);
+		expect(await next()).toEqual(news);
+		expect(await held()).toEqual({ state: undefined, project: false });
+		expect(await next()).toEqual(same);
 	});
 });
 

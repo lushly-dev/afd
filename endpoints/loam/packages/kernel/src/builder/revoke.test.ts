@@ -334,6 +334,32 @@ describe('P7-B4: revocation (T7)', () => {
 		expect(listed(reloaded)).toEqual({ palette: false, agent: false });
 	});
 
+	it('reaches another browser at its very next refresh, though each refresh before it was answered unchanged (#5992)', async () => {
+		const harness = await installed();
+		const ada = await harness.browser(ADA);
+		const bea = await harness.browser(BEA);
+		await bea.focus();
+		await bea.focus();
+		const asked = () =>
+			bea.sent
+				.filter((each) => each.command === 'trust-record-snapshot')
+				.map((each) => each.input as { closed: true; known?: string });
+		const known = asked().at(-1)?.known;
+		const answer = async () =>
+			(await harness.server.call(BEA, 'trust-record-snapshot', { closed: true, known })).data;
+		expect(await answer()).toEqual({ generation: known, unchanged: true });
+
+		expect(code(await call(ada, 'app-revoke', { ...V1, reason: REASON }))).toBe('ok');
+		const told = (await answer()) as TrustRecordSnapshotV1;
+		expect(told.teamVersions?.[0]?.revoked?.reason).toBe(REASON);
+		expect(code(await call(bea, 'groceries-item-list'))).toBe('ok');
+		const before = asked().length;
+		await bea.focus();
+		// One question, which named the generation from before the revocation, and the stop is in force.
+		expect(asked().slice(before)).toEqual([{ closed: true, known }]);
+		expect(code(await call(bea, 'groceries-item-list'))).toBe('APP_VERSION_REVOKED');
+	});
+
 	it('an installer who is not the publisher is told once at the settle that holds it revoked, an older snapshot settled after it included', async () => {
 		const { state, options } = hooks();
 		const harness = await installed(options);

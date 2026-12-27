@@ -48,6 +48,7 @@ import {
 	type TrustRecordSettleInputV1,
 	type TrustRecordSettleReasonV1,
 	type TrustRecordSnapshotV1,
+	type TrustRecordUnchangedV1,
 } from '../trust-records.js';
 
 export interface HostedDeps {
@@ -344,6 +345,13 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	/** The generation the copy was last settled to; undefined before one this page knows of. */
 	let generation: string | undefined;
 	/**
+	 * The snapshot the copy was settled from, or found the same as, since the page loaded: what an `unchanged` answer
+	 * stands for (#5992). It is what the copy keeps, and is replaced with it.
+	 */
+	let last: TrustRecordSnapshotV1 | undefined;
+	/** Whether this page's server refused `known`, as one from before #5992 does: not named again until a reload. */
+	let older = false;
+	/**
 	 * The person the copy is for, from its holder record or the last settle: `UNKNOWN` until one is read, so any person the
 	 * shell is for settles it first (6.3: one person's copy never serves another).
 	 */
@@ -429,61 +437,37 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			);
 		}
 
-		// 2. Scoped `setting` table: replace ONLY rows of this workspace.
-		if (snapshot.settings !== undefined) {
-			const held = (await deps.store.list<{ id: string; workspace?: string }>(COPY_TABLES.setting))
-				.data;
-			for (const each of held) {
-				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
-					operations.push({ op: 'remove', table: COPY_TABLES.setting, id: each.id });
+		// 2 to 4. The scoped `setting`, `experiment-enablement` and `autonomy` tables: replace ONLY rows of this workspace.
+		const scoped = async <T extends { id: string }>(
+			table: string,
+			rows: readonly T[] | undefined,
+			stored: (each: T) => { id: string } = (each) => each
+		) => {
+			if (rows === undefined) return;
+			const held = (await deps.store.list<{ id: string; workspace?: string }>(table)).data;
+			for (const { id, workspace: of } of held) {
+				if (of === workspace || id.startsWith(workspacePrefix))
+					operations.push({ op: 'remove', table, id });
 			}
-			for (const each of snapshot.settings) {
+			for (const each of rows) {
+				const data = stored(each);
 				operations.push({
 					op: 'put',
-					table: COPY_TABLES.setting,
-					id: each.id,
-					data: each as unknown as Record<string, unknown>,
+					table,
+					id: data.id,
+					data: data as unknown as Record<string, unknown>,
 				});
 			}
-		}
-
-		// 3. Scoped `experiment-enablement` table: replace ONLY rows of this workspace.
-		if (snapshot.workspaceExperiments !== undefined) {
-			const held = (
-				await deps.store.list<{ id: string; workspace?: string }>(COPY_TABLES.experiment)
-			).data;
-			for (const each of held) {
-				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
-					operations.push({ op: 'remove', table: COPY_TABLES.experiment, id: each.id });
-			}
-			for (const each of snapshot.workspaceExperiments) {
-				operations.push({
-					op: 'put',
-					table: COPY_TABLES.experiment,
-					id: each.id,
-					data: each as unknown as Record<string, unknown>,
-				});
-			}
-		}
-
-		// 4. Scoped `autonomy` table: replace ONLY rows of this workspace, storing PhysicalRow form.
-		if (snapshot.autonomy !== undefined) {
-			const held = (await deps.store.list<{ id: string; workspace?: string }>(COPY_TABLES.autonomy))
-				.data;
-			for (const each of held) {
-				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
-					operations.push({ op: 'remove', table: COPY_TABLES.autonomy, id: each.id });
-			}
-			for (const each of snapshot.autonomy) {
-				const physicalId = `${workspacePrefix}${each.id}`;
-				operations.push({
-					op: 'put',
-					table: COPY_TABLES.autonomy,
-					id: physicalId,
-					data: { ...each, id: physicalId, rowId: each.id, workspace },
-				});
-			}
-		}
+		};
+		await scoped(COPY_TABLES.setting, snapshot.settings);
+		await scoped(COPY_TABLES.experiment, snapshot.workspaceExperiments);
+		// Stored in the PhysicalRow form.
+		await scoped(COPY_TABLES.autonomy, snapshot.autonomy, (each) => ({
+			...each,
+			id: `${workspacePrefix}${each.id}`,
+			rowId: each.id,
+			workspace,
+		}));
 
 		// 5. Scoped `notification` table: replace ONLY `sntf_*` rows of this workspace, preserving all `ntf_*` rows.
 		if (snapshot.confirmations !== undefined) {
@@ -693,6 +677,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			deps.followTrust?.();
 			connected = snapshot.agents.filter((agent) => agent.kind === 'connected');
 			generation = snapshot.generation;
+			last = snapshot;
 			heldFor = person;
 			if (
 				snapshot.settings !== undefined ||
@@ -736,14 +721,25 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		},
 	}) as unknown as ZodCommandDefinition;
 
-	/** The snapshot for the person now, or undefined when the server did not give one. */
-	async function snapshotNow(): Promise<TrustRecordSnapshotV1 | undefined> {
+	/**
+	 * The snapshot for the person now, or undefined when the server did not give one. Given the one the copy was settled
+	 * from as `known`, a server that still has it says so alone, and it is answered as if sent again (#5992).
+	 */
+	async function snapshotNow(
+		known: TrustRecordSnapshotV1 | undefined
+	): Promise<TrustRecordSnapshotV1 | undefined> {
 		if (!deps.serverCall) return undefined;
 		// The person it is for travels with it: the server refuses it for any other (6.2, step 5's trust review).
 		const person = deps.person();
+		let held = known;
 		try {
-			// A server from before #5769 takes nothing with it, and tells of no closed names.
-			for (const input of [{ closed: true }, {}]) {
+			// A server from before #5992 takes no `known`, nor does one whose `request_body_bytes` has no room for it; one from
+			// before #5769 takes nothing with it, and tells of no closed names.
+			for (const input of [
+				...(held ? [{ closed: true, known: held.generation }] : []),
+				{ closed: true },
+				{},
+			]) {
 				const { result } = await deps.serverCall({
 					command: 'trust-record-snapshot',
 					input,
@@ -753,12 +749,25 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				if (result.success) {
 					// The closed names are worth less than the rest: what a page does not know of them, as a later server may
 					// add, is left out, and never costs it the records.
-					const { closedProjects: closed, ...rest } = result.data as TrustRecordSnapshotV1;
+					const {
+						closedProjects: closed,
+						unchanged,
+						...rest
+					} = result.data as TrustRecordSnapshotV1 & Partial<TrustRecordUnchangedV1>;
+					if (unchanged) {
+						if (held && rest.generation === held.generation) return held;
+						// Not asked for, or of another generation, it vouches for nothing this page holds: a failed refresh, and
+						// the next one asks for the whole.
+						last = undefined;
+						break;
+					}
 					return closed?.names?.every?.((name) => typeof name === 'string') && closed.total >= 0
 						? { ...rest, closedProjects: { names: closed.names, total: closed.total } }
 						: rest;
 				}
-				if (result.error?.code !== 'VALIDATION_ERROR') break;
+				if (!/^(VALIDATION_ERROR|REQUEST_TOO_LARGE)$/.test(result.error?.code ?? '')) break;
+				if (held) older = true;
+				held = undefined;
 			}
 		} catch {
 			// None, as from a server that refuses.
@@ -953,8 +962,16 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 
 		// Phase 7's 10.5: the stop standing before this fetch, which only a snapshot fetched after it may lift.
 		const staleSince = person === undefined ? undefined : await deps.teamStale?.since();
+		// What the page holds is named only on an ordinary refresh of its own person's settled copy (#5992).
+		const ordinary =
+			reason === 'refresh' &&
+			!older &&
+			!another &&
+			migratedPerson === undefined &&
+			staleSince === undefined &&
+			!!last?.generation;
 		// Signed out, nobody's copy is shown: the next person's settle replaces it.
-		let snapshot = person === undefined ? EMPTY : await snapshotNow();
+		let snapshot = person === undefined ? EMPTY : await snapshotNow(ordinary ? last : undefined);
 		if (stopped || person !== deps.person()) return false;
 		// A copy held for another person, or for no one known, never stays for this one (6.3): with no snapshot to replace it,
 		// or one too large to keep, it is settled empty rather than kept.
@@ -992,6 +1009,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			(told || !snapshot.closedProjects) &&
 			reason !== 'boot'
 		) {
+			last = snapshot;
 			if (snapshot.confirmations !== undefined) {
 				deps.onConfirmationsRefreshed?.(snapshot.confirmations);
 			}
