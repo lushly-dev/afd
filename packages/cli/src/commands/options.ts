@@ -73,3 +73,64 @@ export function contextOption(): Option {
 		'Run in this context (sent as _meta["dev.afd/context"]; the server must declare the context)'
 	);
 }
+
+export interface NumericOptionRules {
+	/** Require a whole number (rejects decimals such as `1.5`). Default: `true`. */
+	integer?: boolean;
+	/** Minimum allowed value (inclusive). Default: `0` (negative numbers are always refused). */
+	min?: number;
+	/** Maximum allowed value (inclusive). */
+	max?: number;
+}
+
+const INTEGER_PATTERN = /^\d+$/;
+const NUMBER_PATTERN = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+function describeExpected(integer: boolean, min: number, max: number | undefined): string {
+	if (integer && min === 1 && max === undefined) return 'a positive integer';
+	const noun = integer ? 'an integer' : 'a number';
+	return max !== undefined ? `${noun} between ${min} and ${max}` : `${noun} >= ${min}`;
+}
+
+/**
+ * Parse a numeric CLI option value strictly. Refuses empty text, trailing letters, negative
+ * numbers, non-decimal notations and, when `integer` is true, fractions. Throws Commander's
+ * `InvalidArgumentError` so every command rejects bad numbers as a usage error.
+ */
+export function parseNumberOption(raw: string, rules: NumericOptionRules = {}): number {
+	const integer = rules.integer ?? true;
+	const min = rules.min ?? 0;
+	const max = rules.max;
+	const trimmed = raw.trim();
+	const pattern = integer ? INTEGER_PATTERN : NUMBER_PATTERN;
+	const value = pattern.test(trimmed) ? Number(trimmed) : Number.NaN;
+	const inType = integer ? Number.isSafeInteger(value) : Number.isFinite(value);
+	if (!inType || value < min || (max !== undefined && value > max)) {
+		throw new InvalidArgumentError(`Expected ${describeExpected(integer, min, max)}.`);
+	}
+	return value;
+}
+
+/** Maximum delay Node timers accept without overflowing to 1 ms (`2^31 - 1` ms). */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** Commander argParser for positive integers (`>= 1`). */
+export function positiveInteger(value: string): number {
+	return parseNumberOption(value, { integer: true, min: 1 });
+}
+
+/** Commander argParser for integers in `[min, max]`. */
+export function integerInRange(min: number, max: number): (value: string) => number {
+	return (value: string) => parseNumberOption(value, { integer: true, min, max });
+}
+
+/** Commander argParser for positive millisecond timeouts within Node's 32-bit timer cap. */
+export const timeoutMs = integerInRange(1, MAX_TIMEOUT_MS);
+
+/** Commander argParser for stream millisecond timeouts (`0` disables the deadline). */
+export const streamTimeoutMs = integerInRange(0, MAX_TIMEOUT_MS);
+
+/** Commander argParser for decimal or whole numbers in `[min, max]`. */
+export function numberInRange(min: number, max: number): (value: string) => number {
+	return (value: string) => parseNumberOption(value, { integer: false, min, max });
+}

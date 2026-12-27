@@ -36,15 +36,17 @@ export function isYes(answer: string): boolean {
 	return /^y(es)?$/i.test(answer.trim());
 }
 
+const EOF = Symbol('eof');
+
 /**
  * An elicitation handler that asks at the terminal. A yes accepts with every boolean set to
- * `true`; anything else declines.
+ * `true`; end of input cancels; anything else declines.
  */
 export function createTerminalElicitation(
 	options: TerminalElicitationOptions = {}
 ): ElicitationHandler {
-	const input = options.input ?? process.stdin;
-	const output = options.output ?? process.stderr;
+	const input: NodeJS.ReadableStream = options.input ?? process.stdin;
+	const output: NodeJS.WritableStream = options.output ?? process.stderr;
 	return async (request) => {
 		const names = booleanProperties(request.requestedSchema);
 		const message = sanitizeForTerminal(request.message);
@@ -52,12 +54,30 @@ export function createTerminalElicitation(
 			output.write(`The server asked for input the CLI cannot collect: ${message}\n`);
 			return { action: 'cancel' };
 		}
+		const readable = input as NodeJS.ReadableStream & {
+			readableEnded?: boolean;
+			destroyed?: boolean;
+		};
+		if (readable.readableEnded || readable.destroyed) {
+			return { action: 'cancel' };
+		}
 		const rl = createInterface({ input, output, terminal: false });
+		let onClose: (() => void) | undefined;
+		const closed = new Promise<typeof EOF>((resolve) => {
+			onClose = () => resolve(EOF);
+			rl.once('close', onClose);
+			input.once('close', onClose);
+		});
 		try {
-			const answer = await rl.question(`${message} [y/N] `);
+			const question = rl.question(`${message} [y/N] `);
+			// Suppress late rejections if the interface closes before a line arrives.
+			question.catch(() => undefined);
+			const answer = await Promise.race([question, closed]);
+			if (answer === EOF) return { action: 'cancel' };
 			if (!isYes(answer)) return { action: 'decline' };
 			return { action: 'accept', content: Object.fromEntries(names.map((name) => [name, true])) };
 		} finally {
+			if (onClose) input.off('close', onClose);
 			rl.close();
 		}
 	};

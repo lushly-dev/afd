@@ -809,6 +809,12 @@ export function normalizeResultState<T>(result: CommandResult<T> | UnknownToolFa
 export function normalizeResultState<T>(result: CommandResult<T> | UnknownToolFailureResult | null | undefined, options: NormalizeResultOptions<T>): NormalizedResultState<T | undefined>;
 ```
 
+## `./internal/call-result`
+
+```ts
+export function callResult<T>(result: McpToolCallResult): CommandResult<T>;
+```
+
 ## `./streamable-http`
 
 ```ts

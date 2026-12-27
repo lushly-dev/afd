@@ -1,4 +1,5 @@
-import type { McpClient } from '@lushly-dev/afd-client';
+import { McpClient as Client, type McpClient } from '@lushly-dev/afd-client';
+import { CommanderError } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -50,6 +51,7 @@ import {
 } from '../connection.js';
 import { stripOAuthUrlCredentials } from '../credentials.js';
 import { OAuthFlowError } from '../oauth-client.js';
+import { exitCodes } from '../output.js';
 
 class ExitSignal extends Error {
 	constructor(readonly code: number) {
@@ -65,10 +67,11 @@ function printed(): string {
 
 async function run(...args: string[]): Promise<number | null> {
 	try {
-		await createCli().exitOverride().parseAsync(args, { from: 'user' });
+		await createCli(args, { throwOnUsageError: true }).parseAsync(args, { from: 'user' });
 		return null;
 	} catch (error) {
 		if (error instanceof ExitSignal) return error.code;
+		if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : exitCodes().usage;
 		throw error;
 	}
 }
@@ -660,5 +663,88 @@ describe('afd auth commands', () => {
 		} finally {
 			getSpy.mockRestore();
 		}
+	});
+
+	describe('structured results with and without OAuth (#6072)', () => {
+		/** A real client whose server answers every `tools/call` with `raw`. */
+		function clientAnswering(raw: unknown): McpClient {
+			const client = new Client({ url: 'http://127.0.0.1:1/mcp', transport: 'streamable-http' });
+			vi.spyOn(client, 'request').mockResolvedValue(raw as never);
+			return client;
+		}
+		const auth = (usedOAuth: boolean) => ({
+			url: 'http://127.0.0.1:1/mcp',
+			transport: 'streamable-http' as const,
+			timeout: 1000,
+			autoReconnect: false,
+			usedOAuth,
+			hasRefreshToken: usedOAuth,
+		});
+
+		afterEach(() => setClient(null));
+
+		const failed = {
+			content: [{ type: 'text', text: 'Could not delete the item.' }],
+			structuredContent: {
+				success: false,
+				error: { code: 'NOT_FOUND', message: 'No item 7', suggestion: 'List the items' },
+			},
+			isError: true,
+		};
+		const ok = {
+			content: [{ type: 'text', text: 'Found 2 items.' }],
+			structuredContent: { success: true, data: { items: [1, 2] } },
+		};
+
+		it.each([false, true])('reads the structured result with usedOAuth %s', async (usedOAuth) => {
+			const client = clientAnswering(ok);
+			setClient(client);
+			setActiveClientAuth(auth(usedOAuth));
+			expect(await callWithOAuthRetry(client, 'item-list', {})).toMatchObject({
+				success: true,
+				data: { items: [1, 2] },
+			});
+		});
+
+		it.each([false, true])('reads the structured failure with usedOAuth %s', async (usedOAuth) => {
+			const client = clientAnswering(failed);
+			setClient(client);
+			setActiveClientAuth(auth(usedOAuth));
+			const result = await callWithOAuthRetry(client, 'item-delete', {});
+			expect(result.error?.code).toBe('NOT_FOUND');
+			expect(result.error?.suggestion).toBe('List the items');
+		});
+	});
+
+	it.each([
+		['--timeout', '5s'],
+		['--timeout', '5.5'],
+		['--timeout', '0'],
+		['--redirect-port', '8080p'],
+		['--redirect-port', '8080.5'],
+		['--redirect-port', '0'],
+	])('refuses bad auth login %s %s (#6072)', async (flag, value) => {
+		mocks.loginWithOAuth.mockResolvedValueOnce({
+			summary: {
+				resource: 'https://loam.example.com/mcp',
+				issuer: 'https://auth.example.com',
+				clientId: 'cli',
+				clientAuthMethod: 'none',
+				hasRefreshToken: false,
+				updatedAt: '2026-11-24T00:00:00.000Z',
+			},
+			registrationMode: 'cimd',
+			browserOpened: false,
+		});
+		const args = ['auth', 'login', 'https://loam.example.com/mcp', flag, value];
+		const error = await createCli(args, { throwOnUsageError: true })
+			.parseAsync(args, { from: 'user' })
+			.then(
+				() => null,
+				(caught: unknown) => caught
+			);
+		expect(error).toBeInstanceOf(CommanderError);
+		expect((error as CommanderError).code).toBe('commander.invalidArgument');
+		expect(mocks.loginWithOAuth).not.toHaveBeenCalled();
 	});
 });

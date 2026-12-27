@@ -42,7 +42,7 @@ import {
 } from '../output.js';
 import { sanitizeDeep, terminalText } from '../terminal.js';
 import { CLI_VERSION } from '../version.js';
-import { headerOption, transportOption } from './options.js';
+import { headerOption, timeoutMs, transportOption } from './options.js';
 import {
 	evaluateScenarioCoverage,
 	evaluateScenarioValidation,
@@ -68,7 +68,7 @@ interface RunOptions extends ConnectFlags {
 	color: boolean;
 	stopOnFailure: boolean;
 	failOnParseError?: boolean;
-	timeout: string;
+	timeout: number;
 }
 
 interface ValidateScenarioOptions {
@@ -81,7 +81,7 @@ interface CoverageScenarioOptions extends ConnectFlags {
 	commands?: string;
 	server?: string;
 	transport?: CliTransport;
-	timeout: string;
+	timeout: number;
 	json?: boolean;
 	failUnder?: string;
 	requireFull?: boolean;
@@ -109,7 +109,7 @@ export function registerScenarioCommand(program: Command): void {
 		.option('--stop-on-failure', 'Stop after the first failing scenario', true)
 		.option('--no-stop-on-failure', 'Run every scenario, even after one fails')
 		.option('--fail-on-parse-error', 'Exit non-zero if any scenario file fails to parse')
-		.option('--timeout <ms>', 'Default timeout per command in milliseconds', '30000')
+		.option('--timeout <ms>', 'Default timeout per command in milliseconds', timeoutMs, 30000)
 		.addOption(headerOption())
 		.action(async (path: string, options: RunOptions) => {
 			await runScenarios(path, options);
@@ -146,7 +146,12 @@ export function registerScenarioCommand(program: Command): void {
 				'Transport type (default: streamable-http, or sse for /sse, http for /message)'
 			)
 		)
-		.option('--timeout <ms>', 'Connection timeout in milliseconds when using --server', '30000')
+		.option(
+			'--timeout <ms>',
+			'Connection timeout in milliseconds when using --server',
+			timeoutMs,
+			30000
+		)
 		.option('--json', 'Output coverage report as JSON')
 		.option('--fail-under <pct>', 'Exit non-zero if command coverage percentage is below <pct>')
 		.option(
@@ -326,7 +331,7 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 			const connected = await connectWithAuth({
 				url: options.server,
 				transport: options.transport ?? inferTransport(options.server),
-				timeout: Number.parseInt(options.timeout, 10),
+				timeout: options.timeout,
 				autoReconnect: false,
 				headers,
 			});
@@ -687,7 +692,7 @@ async function coverageScenariosCommand(
 				const connected = await connectWithAuth({
 					url: options.server,
 					transport: options.transport ?? inferTransport(options.server),
-					timeout: Number.parseInt(options.timeout, 10),
+					timeout: options.timeout,
 					autoReconnect: false,
 					headers,
 				});

@@ -27,7 +27,7 @@ export { mapToolsToSurfaceCommands } from './surface-commands.js';
 export interface SurfaceOptions extends ConnectFlags {
 	strict?: boolean;
 	verbose?: boolean;
-	similarityThreshold: string;
+	similarityThreshold: number;
 	skipCategory: string[];
 	suppress: string[];
 	format: OutputFormat;
@@ -127,7 +127,7 @@ export async function runSurfaceValidation(options: SurfaceOptions): Promise<voi
 		const configuredContexts = [...new Set(commands.flatMap((command) => command.contexts ?? []))];
 
 		const result = validateCommandSurface(commands, {
-			similarityThreshold: Number.parseFloat(options.similarityThreshold),
+			similarityThreshold: options.similarityThreshold,
 			strict: options.strict,
 			skipCategories: options.skipCategory,
 			suppressions: options.suppress,

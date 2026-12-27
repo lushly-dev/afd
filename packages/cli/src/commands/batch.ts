@@ -22,13 +22,13 @@ import {
 	safeJson,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { formatOption, headerOption } from './options.js';
+import { formatOption, headerOption, positiveInteger, timeoutMs } from './options.js';
 
 interface BatchCliOptions extends ConnectFlags {
 	stopOnError: boolean;
 	atomic: boolean;
-	timeout: string;
-	parallel: string;
+	timeout: number;
+	parallel: number;
 	format: OutputFormat;
 	verbose?: boolean;
 }
@@ -82,8 +82,8 @@ export function registerBatchCommand(program: Command): void {
 			'Validate all entries up front, execute sequentially, and roll back via undoCommand on first failure',
 			false
 		)
-		.option('-t, --timeout <ms>', 'Timeout for entire batch in milliseconds', '30000')
-		.option('-p, --parallel <n>', 'Maximum parallel commands (1 = sequential)', '1')
+		.option('-t, --timeout <ms>', 'Timeout for entire batch in milliseconds', timeoutMs, 30000)
+		.option('-p, --parallel <n>', 'Maximum parallel commands (1 = sequential)', positiveInteger, 1)
 		.addOption(formatOption())
 		.option('-v, --verbose', 'Show detailed output for each command')
 		.addOption(headerOption())
@@ -104,8 +104,8 @@ export function registerBatchCommand(program: Command): void {
 
 			const batchOptions: BatchOptions = {
 				stopOnError: options.stopOnError,
-				timeout: Number.parseInt(options.timeout, 10),
-				parallelism: Number.parseInt(options.parallel, 10),
+				timeout: options.timeout,
+				parallelism: options.parallel,
 				...(options.atomic ? { atomic: true } : {}),
 			};
 

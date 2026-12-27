@@ -45,13 +45,13 @@ import {
 	progress,
 	redactUrlsIn,
 } from '../output.js';
-import { formatOption, headerOption, transportOption } from './options.js';
+import { formatOption, headerOption, timeoutMs, transportOption } from './options.js';
 
 export { getClient, setClient } from '../connection.js';
 
 interface ConnectOptions extends ConnectFlags {
 	transport?: CliTransport;
-	timeout: string;
+	timeout: number;
 	reconnect: boolean;
 	format: OutputFormat;
 }
@@ -91,7 +91,7 @@ export function registerConnectCommand(program: Command): void {
 				'Transport type (default: streamable-http, or sse for /sse, http for /message)'
 			)
 		)
-		.option('--timeout <ms>', 'Connection timeout in milliseconds', '30000')
+		.option('--timeout <ms>', 'Connection timeout in milliseconds', timeoutMs, 30000)
 		.option(
 			'--no-reconnect',
 			'Save the connection with auto-reconnect off: "afd shell" will not reconnect when it drops'
@@ -104,7 +104,7 @@ export function registerConnectCommand(program: Command): void {
 			}
 			const headers = headersOrExit(options.header, options.format);
 			const transport = options.transport ?? inferTransport(url);
-			const timeout = Number.parseInt(options.timeout, 10);
+			const timeout = options.timeout;
 			const spinner = progress('Connecting...', options.format);
 
 			try {

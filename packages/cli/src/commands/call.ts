@@ -34,6 +34,7 @@ import {
 	formatOption,
 	headerOption,
 	metaOption,
+	timeoutMs,
 	transportOption,
 } from './options.js';
 import { loadReplayTarget, ReplaySetupError } from './replay.js';
@@ -41,7 +42,7 @@ import { loadReplayTarget, ReplaySetupError } from './replay.js';
 interface CallOptions extends ConnectFlags {
 	connect?: string;
 	transport?: CliTransport;
-	timeout?: string;
+	timeout?: number;
 	format: OutputFormat;
 	verbose?: boolean;
 	module?: string;
@@ -69,7 +70,7 @@ export function registerCallCommand(program: Command): void {
 				'--transport <type>'
 			)
 		)
-		.option('--timeout <ms>', 'Connection timeout in milliseconds')
+		.option('--timeout <ms>', 'Connection timeout in milliseconds', timeoutMs)
 		.addOption(headerOption())
 		.addOption(formatOption())
 		.option('-v, --verbose', 'Show detailed output including reasoning and sources')
@@ -174,7 +175,7 @@ it, and MCP has no trusted channel for it yet. The result is printed unchanged.`
 			const client = await requireClient(options, {
 				url: options.connect,
 				transport: options.transport,
-				timeout: options.timeout ? Number.parseInt(options.timeout, 10) : undefined,
+				timeout: options.timeout,
 				oneShot: true,
 				format: options.format,
 			});

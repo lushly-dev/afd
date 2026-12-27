@@ -23,10 +23,17 @@ import {
 	safeJson,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
-import { collectValues, contextOption, formatOption, headerOption, metaOption } from './options.js';
+import {
+	collectValues,
+	contextOption,
+	formatOption,
+	headerOption,
+	metaOption,
+	streamTimeoutMs,
+} from './options.js';
 
 interface StreamOptions extends ConnectFlags {
-	timeout: string;
+	timeout: number;
 	format: OutputFormat;
 	progress: boolean;
 	meta?: string[];
@@ -43,7 +50,7 @@ export function registerStreamCommand(program: Command): void {
 		.description('Execute a command with streaming results (Ctrl+C to cancel)')
 		.argument('<name>', 'Command name (e.g., export-run)')
 		.argument('[args]', 'JSON object or key=value pairs (quote values with spaces)')
-		.option('-t, --timeout <ms>', 'Timeout in milliseconds', '60000')
+		.option('-t, --timeout <ms>', 'Timeout in milliseconds', streamTimeoutMs, 60000)
 		.addOption(formatOption())
 		.option('--no-progress', 'Hide progress updates')
 		.addOption(headerOption())
@@ -86,7 +93,7 @@ export function registerStreamCommand(program: Command): void {
 				format: options.format,
 			});
 
-			const timeout = Number.parseInt(options.timeout, 10);
+			const timeout = options.timeout;
 			const format = options.format;
 			const showProgress = options.progress !== false;
 

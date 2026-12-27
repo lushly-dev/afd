@@ -38,17 +38,17 @@ import {
 	type StoredOAuthTokenSummary,
 	TokenStoreError,
 } from '../token-store.js';
-import { formatOption } from './options.js';
+import { formatOption, integerInRange, timeoutMs } from './options.js';
 
 interface AuthLoginOptions {
 	clientId?: string;
 	clientSecretFile?: string;
 	scope?: string;
 	issuer?: string;
-	redirectPort?: string;
+	redirectPort?: number;
 	browser: boolean;
 	offline: boolean;
-	timeout: string;
+	timeout: number;
 	format: OutputFormat;
 }
 
@@ -153,35 +153,22 @@ export function registerAuthCommand(program: Command): void {
 		)
 		.option(
 			'--redirect-port <port>',
-			'Loopback callback port on 127.0.0.1 (default: ephemeral port)'
+			'Loopback callback port on 127.0.0.1 (default: ephemeral port)',
+			integerInRange(1, 65535)
 		)
 		.option('--no-browser', 'Print the authorization URL without opening a browser')
 		.option('--no-offline', 'Do not automatically request offline_access when advertised')
 		.option(
 			'--timeout <ms>',
 			'Maximum time to wait for browser authorization in milliseconds',
-			String(DEFAULT_LOGIN_TIMEOUT_MS)
+			timeoutMs,
+			DEFAULT_LOGIN_TIMEOUT_MS
 		)
 		.addOption(formatOption())
 		.action(async (urlArg: string | undefined, options: AuthLoginOptions) => {
 			const targetUrl = resolveTargetUrl(urlArg, options.format);
-			const loginTimeoutMs = Number.parseInt(options.timeout, 10);
-			if (!Number.isFinite(loginTimeoutMs) || loginTimeoutMs <= 0) {
-				return exitWithUsageError(
-					'Invalid --timeout: must be a positive integer in milliseconds',
-					options.format
-				);
-			}
-			let redirectPort: number | undefined;
-			if (options.redirectPort !== undefined) {
-				redirectPort = Number.parseInt(options.redirectPort, 10);
-				if (!Number.isInteger(redirectPort) || redirectPort < 1 || redirectPort > 65535) {
-					return exitWithUsageError(
-						'Invalid --redirect-port: must be an integer between 1 and 65535',
-						options.format
-					);
-				}
-			}
+			const loginTimeoutMs = options.timeout;
+			const redirectPort = options.redirectPort;
 
 			const controller = new AbortController();
 			const onSignal = () => controller.abort();
