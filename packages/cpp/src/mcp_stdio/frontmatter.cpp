@@ -317,21 +317,12 @@ private:
                 out.push_back(c);
                 ++col;
             }
-            if (escaped_newline) {
-                advance_in_quote();
-                if (eof()) {
-                    return unexpected(std::string("unterminated double-quoted string"));
+            // An escaped break protects all preceding spaces and suppresses only the first
+            // break. Each following blank line still contributes one newline.
+            if (!escaped_newline) {
+                while (out.size() > protected_len && is_space_or_tab(out.back())) {
+                    out.pop_back();
                 }
-                const std::string_view next = lines_[line_idx_];
-                col = 0;
-                while (col < next.size() && is_space_or_tab(next[col])) {
-                    ++col;
-                }
-                continue;
-            }
-            // Fold across unescaped newline(s); do not trim characters written by escapes.
-            while (out.size() > protected_len && is_space_or_tab(out.back())) {
-                out.pop_back();
             }
             std::size_t newlines = 0;
             while (true) {
@@ -349,7 +340,7 @@ private:
                     break;
                 }
             }
-            if (newlines == 1U) {
+            if (!escaped_newline && newlines == 1U) {
                 out.push_back(' ');
             } else {
                 out.append(newlines - 1U, '\n');

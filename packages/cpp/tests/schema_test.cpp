@@ -664,3 +664,46 @@ TEST_CASE("pass-through schema branches copy deep subtrees iteratively without s
     REQUIRE(def_res->contains("fallback"));
     verify_deep((*def_res)["fallback"]);
 }
+
+TEST_CASE("registration checks keywords on intermediate references") {
+    const auto raw = afd::Json::parse(R"({
+        "properties":{"x":{"$ref":"#/$defs/A"}},
+        "$defs":{"A":{"$ref":"#/$defs/B"},"B":{"type":"string"}}
+    })");
+    for (const auto& keyword : {"pattern", "minLength"}) {
+        CAPTURE(std::string(keyword));
+        auto schema = raw;
+        schema["$defs"]["A"][keyword] = "invalid";
+        CHECK_FALSE(afd::CompiledSchema::compile(schema).has_value());
+        afd::CommandRegistry registry;
+        CHECK(registry
+                  .register_command(
+                      {.name = "test-chain",
+                       .description = "Validate a reference chain",
+                       .input_schema = schema,
+                       .handler = [](const afd::Json& input,
+                                     afd::CommandContext&) { return afd::success(input); }})
+                  .has_value());
+    }
+}
+
+TEST_CASE("the first default in a reference chain also removes the field from missingFields") {
+    auto raw = afd::Json::parse(R"({
+        "type":"object", "required":["priority"],
+        "properties":{"priority":{"$ref":"#/$defs/A"},"title":{"type":"string"}},
+        "$defs":{"A":{"$ref":"#/$defs/B","default":"medium"},
+                 "B":{"type":"string"}}
+    })");
+    const auto schema = compile(raw);
+    const auto invalid = schema.validate({{"title", 1}});
+    REQUIRE_FALSE(invalid.has_value());
+    CHECK(invalid.error().missing_fields.empty());
+    const auto result = schema.validate(afd::Json::object());
+    CHECK((result.has_value() && (*result)["priority"] == "medium"));
+    raw["$defs"]["B"]["default"] = "low";
+    const auto inherited = compile(raw).validate(afd::Json::object());
+    CHECK((inherited.has_value() && (*inherited)["priority"] == "medium"));
+    raw["properties"]["priority"]["default"] = "high";
+    const auto overridden = compile(raw).validate(afd::Json::object());
+    CHECK((overridden.has_value() && (*overridden)["priority"] == "high"));
+}

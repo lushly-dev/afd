@@ -716,7 +716,8 @@ Expected<PipelineRequest, CommandError> parse_pipeline_request(const Json& reque
             pipeline_options.parallel = value->get<bool>();
         }
         if (const auto value = options->find("timeoutMs"); value != options->end()) {
-            if (!value->is_number() || value->get<double>() < 0) {
+            if (!value->is_number() || !std::isfinite(value->get<double>()) ||
+                value->get<double>() < 0) {
                 return fail();
             }
             pipeline_options.timeout_ms = value->get<double>();

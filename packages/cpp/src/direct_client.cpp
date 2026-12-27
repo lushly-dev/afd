@@ -204,8 +204,8 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
     std::optional<CancellationSource> deadline;
     std::shared_ptr<detail::IdempotencyNote> note;
     if (timeout) {
-        deadline.emplace(context.cancellation, options_.clock->steady_ms() + *timeout,
-                         options_.clock);
+        const auto& clock = context.clock ? context.clock : options_.clock;
+        deadline.emplace(context.cancellation, clock->steady_ms() + *timeout, clock);
         context.cancellation = deadline->token();
         detail::CallState& call_state = detail::mutate_call_state(context);
         call_state.deadline_armed = true;
@@ -344,8 +344,9 @@ PipelineResult DirectClient::pipe(const PipelineRequest& request, CommandContext
                                         CommandContext& step_context) {
         return call(name, input, step_context);
     };
-    return execute_pipeline(request, execute, context,
-                            {.clock = options_.clock, .random = options_.random});
+    return execute_pipeline(
+        request, execute, context,
+        {.clock = context.clock ? context.clock : options_.clock, .random = options_.random});
 }
 
 PipelineResult DirectClient::pipe(const Json& request, CommandContext context) const {
@@ -353,8 +354,9 @@ PipelineResult DirectClient::pipe(const Json& request, CommandContext context) c
                                         CommandContext& step_context) {
         return call(name, input, step_context);
     };
-    return execute_pipeline(request, execute, context,
-                            {.clock = options_.clock, .random = options_.random});
+    return execute_pipeline(
+        request, execute, context,
+        {.clock = context.clock ? context.clock : options_.clock, .random = options_.random});
 }
 
 } // namespace v0_3
