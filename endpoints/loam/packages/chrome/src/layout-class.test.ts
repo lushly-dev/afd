@@ -1,4 +1,8 @@
-import { createDefaultLayout, type LayoutStateV0 } from '@lushly-dev/loam-kernel';
+import {
+	createDefaultLayout,
+	LAYOUT_DEFAULTS_V0,
+	type LayoutStateV0,
+} from '@lushly-dev/loam-kernel';
 import { describe, expect, it } from 'vitest';
 import { LAYOUT_CLASS_QUERIES, layoutClassFor, presentLayout } from './layout-class.js';
 
@@ -33,6 +37,7 @@ describe('layout classes', () => {
 			layoutClass: 'compact',
 			sidebar: 'closed',
 			inspector: 'drawer',
+			agents: 'closed',
 			panel: 'sheet',
 		});
 	});
@@ -66,6 +71,36 @@ describe('layout classes', () => {
 		expect(presentLayout(sidebarOnly, 'expanded', { width: 800, rail: 48 }).sidebar).toBe(
 			'overlay'
 		);
+	});
+
+	it("shows the agents' pane inline, over main in medium, and as a drawer in compact (#5767)", () => {
+		const state = layout({
+			agents: { open: true, width: 360 },
+			compact: { drawer: 'agents', sheet: false },
+		});
+		const at = (layoutClass: 'compact' | 'medium' | 'expanded', width: number) =>
+			presentLayout(state, layoutClass, { width, rail: 48 }).agents;
+		expect(at('expanded', 1280)).toBe('inline');
+		expect(at('medium', 800)).toBe('overlay');
+		expect(at('compact', 390)).toBe('drawer');
+	});
+
+	it("floats the inspector, then the sidebar, before the agents' pane when main would be too narrow (#5767)", () => {
+		const state = layout({
+			sidebar: { open: true, width: 260 },
+			inspector: { open: true, width: 300 },
+			agents: { open: true, width: 360 },
+		});
+		const at = (width: number) => {
+			const { sidebar, inspector, agents } = presentLayout(state, 'expanded', { width, rail: 48 });
+			return [inspector, sidebar, agents];
+		};
+		const { mainMin } = LAYOUT_DEFAULTS_V0;
+		const all = 48 + 260 + 300 + 360 + mainMin;
+		expect(at(all)).toEqual(['inline', 'inline', 'inline']);
+		expect(at(all - 1)).toEqual(['overlay', 'inline', 'inline']);
+		expect(at(all - 300 - 1)).toEqual(['overlay', 'overlay', 'inline']);
+		expect(at(all - 300 - 260 - 1)).toEqual(['overlay', 'overlay', 'overlay']);
 	});
 
 	it('maximizes the panel outside compact', () => {

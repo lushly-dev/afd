@@ -174,7 +174,7 @@ export function isChord(chord: string): boolean {
 }
 
 /**
- * The reserved chords (phase 0's seven and 8.4's Mod+Alt+P), on which no sequence begins (8.1): `SHELL_KEYBINDINGS_V0`'s,
+ * The reserved chords (phase 0's seven and 8.4's Mod+Alt+P, and #5767's Mod+Alt+A), on which no sequence begins (8.1): `SHELL_KEYBINDINGS_V0`'s,
  * repeated so this chunk imports nothing of first paint (phase 3 specification, 13); a unit holds the two equal.
  */
 export const RESERVED_CHORDS: readonly string[] = Object.freeze([
@@ -182,6 +182,7 @@ export const RESERVED_CHORDS: readonly string[] = Object.freeze([
 	'Mod+B',
 	'Mod+Alt+B',
 	'Mod+J',
+	'Mod+Alt+A',
 	'F6',
 	'Shift+F6',
 	'Mod+S',
@@ -189,9 +190,9 @@ export const RESERVED_CHORDS: readonly string[] = Object.freeze([
 ]);
 
 /** The parts a layout toggle's override names (8.1, R2). */
-const LAYOUT_TARGETS: readonly string[] = ['sidebar', 'inspector', 'panel'];
+const LAYOUT_TARGETS: readonly string[] = ['sidebar', 'inspector', 'panel', 'agents'];
 const TARGET_SUGGESTION =
-	"Give a target only to section-open, a section, or layout-set, one of 'sidebar', 'inspector' or 'panel'";
+	"Give a target only to section-open, a section, or layout-set, one of 'sidebar', 'inspector', 'panel' or 'agents'";
 
 /** The chords no override binds (8.3): focus between parts, and Escape. */
 export const OVERRIDE_RESERVED: readonly string[] = Object.freeze(['F6', 'Shift+F6', 'Escape']);

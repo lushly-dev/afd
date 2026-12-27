@@ -110,11 +110,14 @@ describe('a trusted app in the shell (#5633)', () => {
 
 	it('has a specialist that does a whole task, each call shown in the conversation (#5634)', async () => {
 		ran.length = 0;
-		const { page, violations } = await openShell(browser, site.origin, { agents: 'ask' });
+		// Tall enough that the cards do not scroll: in a scrolled region axe reads a wrapped button's label against what is
+		// behind the card, not against the button.
+		const viewport = { width: 1280, height: 900 };
+		const { page, violations } = await openShell(browser, site.origin, { agents: 'ask', viewport });
 		await untilInstance(page, 'pictures', 'ready');
 		await kernelCall(page, 'workspace-app-set', { instance: 'pictures', trusted: true });
-		await agentCall(page, 'layout-set', { panel: { open: true } });
-		const panel = page.locator('loam-panel loam-copilot-panel');
+		await agentCall(page, 'layout-set', { agents: { open: true } });
+		const panel = page.locator('loam-agents loam-copilot-panel');
 		const composer = panel.locator('violet-chat-composer textarea');
 		await composer.fill('script:give-pictures');
 		await composer.press('Enter');

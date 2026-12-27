@@ -800,8 +800,8 @@ export interface KeybindingV1 {
 - **Precedence:** overrides, then the reserved chords, then the active app's, then the active tab owner's.
 - **Amended (step 7), the coordinator's rulings:**
   - **R1, reserved chord actions:** F6, Shift+F6, Mod+S and Mod+Alt+P name `shell-focus-next`, `shell-focus-previous`, `shell-save` and `shell-project-switcher`. The chrome and the commands use the same actions. The commands are available in the local shell palette. They require the relevant shell surface and are unavailable to agents and apps. Save uses the active editor and starts its ordinary save flow.
-  - **R2, the layout toggles:** Mod+B, Mod+Alt+B and Mod+J all run `layout-set`, so `target` names the part each toggles: `sidebar`, `inspector` or `panel`.
-  - **R8 (step 7's reviews), `target`:** only `section-open`, a section, and `layout-set`, one of those three parts, take a `target`; on any other command, or another part, an override is `VALIDATION_ERROR`, with a suggestion that says so. A `section-open` override whose section is not one of `section-open`'s is listed with `all` and is not in force.
+  - **R2, the layout toggles:** Mod+B, Mod+Alt+B and Mod+J all run `layout-set`, so `target` names the part each toggles: `sidebar`, `inspector` or `panel`. *Amended by #5767:* Mod+Alt+A does too, for `agents`.
+  - **R8 (step 7's reviews), `target`:** only `section-open`, a section, and `layout-set`, one of those parts, take a `target`; on any other command, or another part, an override is `VALIDATION_ERROR`, with a suggestion that says so. A `section-open` override whose section is not one of `section-open`'s is listed with `all` and is not in force.
   - **R6 (step 7's reviews), a person's own keys:** a key becomes a call only when the browser says a person pressed it (`isTrusted`). The shell resolves each key once and sends the winning action on: to the editor area for save, through a callback, never an event, and to the kernel for a command, whether or not any app's surfaces are loaded. A sequence ending on Mod+S runs the sequence, and saves nothing.
   - **R4, `when`:** `editor`, `sidebar` and `main` hold while focus is inside the active editor or that part, and the chrome decides them. `project` and `!project` follow whether the active scope has a project, and `documentType == <type>` the active editor tab's document type; the kernel decides those.
 - **Amended (step 7), collisions:** two bindings collide on the same keys, or when one is a single chord and the other a sequence that begins on it. First to last by precedence, a binding whose keys collide with one in force before it, under the same `when`, is shadowed by it. Under different `when`s both stay in force, and the first whose `when` holds runs. Apps' bindings that collide are refused at load with `KEYBINDING_CONFLICT`, as phase 1's same chords were.
@@ -836,7 +836,7 @@ export interface KeybindingV1 {
 
 ### 8.4 The reserved chords, version 1
 
-Phase 0's seven, plus `Mod+Alt+P` for the project switcher (#857). P4-E9 asserts that the page receives it in Chromium. `Mod+,`, `Mod+Shift+I` and `Mod+Alt+T` were dropped as browser or desktop chords.
+Phase 0's seven, plus `Mod+Alt+P` for the project switcher (#857) and, since #5767, `Mod+Alt+A` for the agents' pane. P4-E9 asserts that the page receives it in Chromium. `Mod+,`, `Mod+Shift+I` and `Mod+Alt+T` were dropped as browser or desktop chords.
 
 ### 8.5 Commands
 

@@ -150,10 +150,20 @@ export function registerShellState(
 	/** Records registered after `hydrate`, for `hydrateLate`. */
 	const unread = new Set<string>();
 
+	/** What a layout reads as: the owner's own parts, and the agents' pane, which `loam.layout` holds for every owner (#5767). */
+	const read = (state: LayoutStateV0): LayoutStateV0 => ({
+		...cloneLayout(state),
+		agents: { ...record(LAYOUT_VIEW_STATE_ID).state.agents },
+	});
+
 	const registerLayout = (id: string, record: LayoutRecord): void => {
 		layouts.set(id, record);
-		const handler: ViewStateHandler<LayoutStateV0 & Record<string, unknown>> = {
-			get: () => cloneLayout(record.state) as LayoutStateV0 & Record<string, unknown>,
+		const handler: ViewStateHandler<Record<string, unknown>> = {
+			// What is saved: only `loam.layout`'s own record holds the pane, and another's writes leave it alone.
+			get() {
+				const { agents, ...own } = cloneLayout(record.state);
+				return id === LAYOUT_VIEW_STATE_ID ? { ...own, agents } : own;
+			},
 			set(partial) {
 				const checked = validateLayoutPatch(record.state, partial);
 				if (checked.valid) {
@@ -162,7 +172,7 @@ export function registerShellState(
 				} else if (!hydrating) throw LoamKernelError.fromCommandError(checked.error);
 			},
 			replace(state) {
-				const checked = validateLayoutState(state);
+				const checked = validateLayoutState({ agents: record.state.agents, ...state });
 				if (!checked.valid) throw LoamKernelError.fromCommandError(checked.error);
 				record.state = checked.state;
 				record.written = true;
@@ -259,11 +269,11 @@ export function registerShellState(
 	const record = (id: string): LayoutRecord => layouts.get(id) as LayoutRecord;
 
 	return {
-		layout: () => cloneLayout(record(activeId()).state),
+		layout: () => read(record(activeId()).state),
 		layoutId: activeId,
 		layoutOf(id) {
 			const held = layouts.get(id);
-			return held ? cloneLayout(held.state) : undefined;
+			return held && read(held.state);
 		},
 		layoutInitial: (id = activeId()) => cloneLayout(record(id).initial),
 		declaredParts: (id) => layouts.get(id)?.declared ?? ALL_PARTS,
@@ -314,7 +324,8 @@ export function registerShellState(
 						for (const part of ['sidebar', 'inspector', 'panel'] as const)
 							if (!dec.has(part) && st[part].open) patch[part] = { open: false };
 						const compact: Record<string, unknown> = {};
-						if (st.compact.drawer !== null && !dec.has(st.compact.drawer)) compact.drawer = null;
+						const { drawer } = st.compact;
+						if (drawer !== null && drawer !== 'agents' && !dec.has(drawer)) compact.drawer = null;
 						if (st.compact.sheet && !dec.has('panel')) compact.sheet = false;
 						if (Object.keys(compact).length) patch.compact = compact;
 						if (Object.keys(patch).length) viewState.set(id, patch);

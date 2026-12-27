@@ -210,6 +210,7 @@ export type PartName =
 	| 'main'
 	| 'inspector'
 	| 'panel'
+	| 'agents'
 	| 'statusbar'
 	| 'toasts';
 
@@ -225,6 +226,7 @@ export const PART_ORDER: readonly PartName[] = Object.freeze([
 	'main',
 	'inspector',
 	'panel',
+	'agents',
 	'statusbar',
 	'toasts',
 ]);

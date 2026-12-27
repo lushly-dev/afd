@@ -38,6 +38,7 @@ const interfaceOf = (ids: string[]) => ({
 const layoutDefaults = {
 	sidebar: { default: 260, min: 200, max: 480 },
 	inspector: { default: 300, min: 240, max: 520 },
+	agents: { default: 360, min: 280, max: 640 },
 	panel: { default: 240, min: 120 },
 	mainMin: 360,
 };

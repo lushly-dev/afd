@@ -3,11 +3,8 @@
  * or in the compact class a non-modal bottom sheet above the tab bar, between `40dvh` and `80dvh`
  * high (5.3). It asks the shell to close or maximize it with `loam-action` events.
  *
- * Its body is a column: an app's panel views at their own height, then the copilot's panel (phase 5 specification,
- * 3.2), which takes what is left and at least the part's minimum, and whose thread scrolls itself. When the column
- * is taller than the part, the body scrolls, and is then a tab stop, so a person can scroll it by keyboard whatever
- * it holds (WCAG 2.1.1; axe's `scrollable-region-focusable`, which the copilot beside an app's panel failed in
- * phase 5's step 1).
+ * Its body is a column of the app's panel views, each at its own height. When the column is taller than the part, the
+ * body scrolls, and is then a tab stop, so a person can scroll it by keyboard whatever it holds (WCAG 2.1.1).
  */
 
 import { attr, css, FASTElement, html } from '@lushly-dev/fast-element';
@@ -91,16 +88,8 @@ const styles = [
 			outline-offset: calc(-1 * var(--violet-shell-size-focus));
 		}
 		/* An app's view keeps its own height: the body scrolls, never a view squeezed into a scroller of its own. */
-		::slotted(:not(loam-copilot-panel)) {
+		::slotted(*) {
 			flex-shrink: 0;
-		}
-		/* The copilot fills the part, at least its minimum, and never grows with its conversation: its thread scrolls,
-		   so the message box stays in view (phase 8's Trial B lost it below a long builder session). Only a question that
-		   waits may push it down in a low panel. */
-		::slotted(loam-copilot-panel) {
-			flex: 1 0 var(--violet-shell-size-panel-min);
-			block-size: auto;
-			min-block-size: 0;
 		}
 		[hidden] {
 			display: none;
@@ -139,8 +128,7 @@ export class LoamPanel extends FASTElement {
 		const body = this.shadowRoot?.querySelector<HTMLElement>('.body');
 		const slot = body?.querySelector('slot');
 		if (!body || !slot || typeof ResizeObserver === 'undefined') return;
-		// A tab stop while its views do not fit: a scroller with nothing focusable in it is otherwise out of reach. (A
-		// question of the copilot's can make it scroll too, and is focusable itself.)
+		// A tab stop exactly while it scrolls: a scroller with nothing focusable in it is otherwise out of reach.
 		const check = () => {
 			if (body.scrollHeight > body.clientHeight + 1) body.setAttribute('tabindex', '0');
 			else body.removeAttribute('tabindex');

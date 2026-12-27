@@ -262,6 +262,8 @@ export const SHELL_RESERVED_CHORDS_V1: readonly string[] = [
 	'Mod+B',
 	'Mod+Alt+B',
 	'Mod+J',
+	// The agents' pane (#5767).
+	'Mod+Alt+A',
 	'F6',
 	'Shift+F6',
 	'Mod+S',

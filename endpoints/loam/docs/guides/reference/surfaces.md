@@ -68,6 +68,7 @@ App manifests cannot claim these chords:
 - `Mod+B`
 - `Mod+Alt+B`
 - `Mod+J`
+- `Mod+Alt+A`
 - `F6`
 - `Shift+F6`
 - `Mod+S`

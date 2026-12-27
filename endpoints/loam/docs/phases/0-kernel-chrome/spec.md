@@ -251,6 +251,7 @@ custom properties with literal fallbacks. The contract keeps those names.
   | `shell.size.tabbar` | 56px |
   | `shell.size.sidebar.default`, `.min`, `.max` | 260px, 200px, 480px |
   | `shell.size.inspector.default`, `.min`, `.max` | 300px, 240px, 520px |
+  | `shell.size.agents.default`, `.min`, `.max` (*added by #5767*) | 360px, 280px, 640px |
   | `shell.size.panel.default`, `.min` | 240px, 120px |
   | `shell.size.main.min` | 360px |
   | `shell.size.drawer.max` | 320px |
@@ -573,7 +574,7 @@ reads CSS from `.css` files and from `css` tagged templates in `.ts` files.
     declared in the same stylesheet from a contract id, or listed in the
     chrome's `STATE_PROPERTIES` allowlist, the properties the controller
     sets through CSSOM from layout state (`--_sidebar-width`,
-    `--_inspector-width`, `--_panel-height`).
+    `--_inspector-width`, `--_agents-width`, `--_panel-height`).
   - **Primitives:** any `ref.*` token, which no component may read.
   - **Shell tokens in shared code:** a `shell.*` token outside
     `@lushly-dev/loam-chrome`.
@@ -742,6 +743,7 @@ suite with `forcedColors: 'active'`, not through Specimen's theme.
 | main | `loam-main` | `main` | always | no |
 | inspector | `loam-inspector` | `complementary`, "Inspector" | when open | yes |
 | panel | `loam-panel` | `region`, "Panel" | when open | yes |
+| agents (*added by [#5767](https://github.com/lushly-dev/afd/issues/5767)*) | `loam-agents` | `complementary`, "Agents" | when open | yes |
 | status bar | `loam-statusbar` | `contentinfo`, "Status" | except in `compact` | no |
 | tab bar | `loam-tabbar` | `navigation`, "Apps" | only in `compact`, in place of the rail | no |
 
@@ -763,13 +765,15 @@ interface LayoutStateV0 {
 	version: 0;
 	sidebar: { open: boolean; width: number };
 	inspector: { open: boolean; width: number };
+	agents: { open: boolean; width: number }; // #5767
 	panel: { open: boolean; height: number; maximized: boolean };
-	compact: { drawer: 'sidebar' | 'inspector' | null; sheet: boolean };
+	compact: { drawer: 'sidebar' | 'inspector' | 'agents' | null; sheet: boolean };
 }
 
 export const LAYOUT_DEFAULTS_V0 = {
 	sidebar: { default: 260, min: 200, max: 480 },
 	inspector: { default: 300, min: 240, max: 520 },
+	agents: { default: 360, min: 280, max: 640 },
 	panel: { default: 240, min: 120 },
 	mainMin: 360,
 } as const;
@@ -778,6 +782,7 @@ export const LAYOUT_DEFAULTS_V0 = {
 - **Defaults.**
   - Sidebar: open, 260 wide.
   - Inspector: closed, 300 wide.
+  - Agents: closed, 360 wide. A record saved before #5767 reads as this.
   - Panel: closed, 240 high, not maximized.
   - Compact: no drawer, no sheet.
 - **Constraints.** Widths and heights are integers in CSS pixels, within
@@ -804,9 +809,9 @@ export const LAYOUT_DEFAULTS_V0 = {
 
 | Class | Viewport width | Rules |
 | --- | --- | --- |
-| `expanded` | ≥ 1024px | Every open part renders inline. If the inline parts would leave main narrower than `mainMin`, the inspector renders as a non-modal overlay drawer from inline-end, then the sidebar from inline-start, without changing the state |
-| `medium` | 640 to 1023px | Sidebar and panel inline; the inspector, when open, is a non-modal overlay drawer from inline-end |
-| `compact` | < 640px | The rail becomes the bottom tab bar, and the status bar hides. When `compact.drawer` is `sidebar` the sidebar renders as a drawer from inline-start, and when it is `inspector` the inspector renders from inline-end. A drawer is `min(85vw, var(--shell-size-drawer-max))` wide and modal (`<dialog>` with `showModal()`). When `compact.sheet` is true the panel renders as a bottom sheet above the tab bar, between `40dvh` and `80dvh` high |
+| `expanded` | ≥ 1024px | Every open part renders inline. If the inline parts would leave main narrower than `mainMin`, the inspector renders as a non-modal overlay drawer from inline-end, then the sidebar from inline-start, then the agents' pane from inline-end, without changing the state |
+| `medium` | 640 to 1023px | Sidebar and panel inline; the inspector and the agents' pane, when open, are non-modal overlay drawers from inline-end, side by side: the pane leaves the inspector its least width, and the inspector takes no more than is left |
+| `compact` | < 640px | The rail becomes the bottom tab bar, and the status bar hides. When `compact.drawer` is `sidebar` the sidebar renders as a drawer from inline-start, and when it is `inspector` or `agents` that part renders from inline-end. A drawer is `min(85vw, var(--shell-size-drawer-max))` wide and modal (`<dialog>` with `showModal()`). When `compact.sheet` is true the panel renders as a bottom sheet above the tab bar, between `40dvh` and `80dvh` high |
 
 - **Choosing the class.** Classes are chosen with `matchMedia`. The chrome
   sets `data-layout-class` on its root, so CSS and tests read one source.
@@ -1152,7 +1157,8 @@ consistent with them (amended 2026-11-01):
 
 - **The shell element.** `loam-shell` hosts the parts in a CSS grid.
   - Its tracks read the layout state through the `STATE_PROPERTIES`
-    (`--_sidebar-width`, `--_inspector-width`, `--_panel-height`).
+    (`--_sidebar-width`, `--_inspector-width`, `--_agents-width`,
+    `--_panel-height`).
   - The controller sets them on the element through CSSOM
     (`style.setProperty`).
   - It is the only place pixel values from state enter CSS.
@@ -1181,7 +1187,8 @@ consistent with them (amended 2026-11-01):
   | Mod+B | `layout-set { sidebar: { open: !open } }`; in compact, `compact.drawer` toggles `sidebar` |
   | Mod+Alt+B | the same for the inspector |
   | Mod+J | `layout-set { panel: { open: !open } }`; in compact, `compact.sheet` toggles |
-  | F6, Shift+F6 | move focus to the next or previous present part, in the order title bar, rail or tab bar, sidebar, main, inspector, panel, status bar; no command, because focus is not state |
+  | Mod+Alt+A | the same as the sidebar's for the agents' pane (*added by #5767*) |
+  | F6, Shift+F6 | move focus to the next or previous present part, in the order title bar, rail or tab bar, sidebar, main, inspector, panel, agents, status bar; no command, because focus is not state |
 - **The router seam.** It uses the Navigation API with URLPattern,
   intercepting same-origin navigations; it registers no precommit handler
   (W6). Phase 0 has one route, `/`. Any other path renders main's "Nothing
@@ -1239,7 +1246,7 @@ consistent with them and the design document (amended 2026-11-01):
   movement) steps the part to the next of its minimum, default and maximum
   sizes, cycling, with one `layout-set`. The follow-up of step 4 is closed.
 - **The title bar** holds the palette's search button (named "Search
-  commands" at every width), toggles for the sidebar, panel and inspector
+  commands" at every width), toggles for the sidebar, panel, inspector and agents
   (`aria-pressed`, computing the same input as the chords), and the account
   button: "Sign in", or the signed-in name beside "Sign out", which calls
   `auth-sign-out`.
@@ -1253,10 +1260,11 @@ consistent with them and the design document (amended 2026-11-01):
   shadow root, into which the part moves its own content and which it opens
   with `showModal()`. Escape, the close button and a click on the backdrop
   ask the shell, which calls `layout-set { compact: { drawer: null } }`.
+  Its code is a chunk that loads when the first drawer opens (#5767).
   Chromium lets Tab leave a modal dialog for the browser's own interface, so
   the drawer wraps Tab and Shift+Tab itself; on close, focus returns to the
   element that had it. The sheet is non-modal; Escape closes it, after a
-  non-modal inspector and before a non-modal sidebar.
+  non-modal agents' pane and inspector and before a non-modal sidebar.
 - **Forced colors** sets `data-loam-theme="high-contrast"` whatever the
   appearance setting, or `high-contrast-dark` when the theme resolved is
   dark (amended 2026-11-30, #3129).

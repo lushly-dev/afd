@@ -20,13 +20,7 @@ export interface Parked {
 }
 
 /** What the shell itself puts in a sidebar or a panel, which stays when an app leaves. */
-const SHELL_OWN = new Set([
-	'loam-empty-state',
-	'loam-documents-sidebar',
-	'loam-copilot-panel',
-	'loam-desktop-model-empty',
-	'loam-agent-log',
-]);
+const SHELL_OWN = new Set(['loam-empty-state', 'loam-documents-sidebar']);
 
 /** Take a part's app elements out, keeping where they were scrolled to; `parked` stays when it has none. */
 export function park(part: HTMLElement, parked: Parked | undefined): Parked | undefined {

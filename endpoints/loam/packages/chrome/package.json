@@ -50,6 +50,7 @@
 		"stateProperties": [
 			"--_sidebar-width",
 			"--_inspector-width",
+			"--_agents-width",
 			"--_panel-height",
 			"--_actions-width"
 		]

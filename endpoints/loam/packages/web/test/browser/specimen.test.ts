@@ -122,6 +122,8 @@ const CAPTURES: [string, string][] = [
 	['inspector', 'complementary "Inspector"'],
 	['inspector-empty', 'complementary "Details"'],
 	['inspector-overlay', 'complementary "Inspector"'],
+	['agents', 'complementary "Agents"'],
+	['agents-overlay', 'complementary "Agents"'],
 	['main', 'heading "No apps yet"'],
 	['main-not-found', 'link "Go to the start page"'],
 	['panel', 'region "Panel"'],

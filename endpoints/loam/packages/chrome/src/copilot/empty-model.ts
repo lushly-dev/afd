@@ -1,5 +1,5 @@
 /**
- * @fileoverview Lightweight desktop empty-model notice inside `loam-panel` (phase 5 no-terminal
+ * @fileoverview Lightweight desktop empty-model notice inside the shell's agents' pane (phase 5 no-terminal
  * amendment, section 8.3). Loaded lazily ONLY when the panel opens on a fresh desktop install with
  * zero configured copilot providers, keeping first-paint and copilot chunk budgets unaffected.
  */
@@ -90,7 +90,7 @@ export const DESKTOP_MODEL_EMPTY_DEFINITION = {
 	styles,
 } as const;
 
-/** Mount the desktop empty-model notice inside `loam-panel`, hiding its generic empty state. */
+/** Mount the desktop empty-model notice inside the shell's agents' pane, hiding its generic empty state. */
 export async function mountDesktopEmptyModel(
 	part: HTMLElement,
 	onConfigureModel: () => void

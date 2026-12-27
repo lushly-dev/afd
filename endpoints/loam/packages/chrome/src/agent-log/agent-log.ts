@@ -1,5 +1,5 @@
 /**
- * @fileoverview `loam-agent-log` (#5745): two tabs above the copilot in the panel part, the copilot's own and one for the
+ * @fileoverview `loam-agent-log` (#5745): two tabs above the copilot in the agents' pane, the copilot's own and one for the
  * agents outside Loam, whose calls it lists as they happen. The copilot needs no such list: its calls show between what it
  * says. So the two never show at once, and this element hides the copilot's while the other tab is chosen.
  *
@@ -7,18 +7,21 @@
  *   copilot works. The tab says when a call waits for the person, or runs, whichever tab shows.
  * - **A line is one call**, changed in place: its title, the app and what it acts on, and how it goes. It opens to what
  *   finds the call in the journal. One that waits has the question's own card, from the kernel's record (`cards.ts`).
+ * - **Following** is the person's to turn on: Loam then opens the app or the document each call works in.
  * - Every value is set as text. The list is built with the DOM API, by the call's id, so what is open or focused stays.
  */
 
 import { css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 import '@lushly-dev/violet-elements/approval-card/define';
 import '@lushly-dev/violet-elements/button/define';
+import '@lushly-dev/violet-elements/switch/define';
 import '@lushly-dev/violet-elements/tab/define';
 import '@lushly-dev/violet-elements/tabs/define';
 import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { renderCards } from '../copilot/cards.js';
 import { deepActiveElement } from '../elements/events.js';
+import { leadsTo } from './follow.js';
 import {
 	type AgentLineV1,
 	type AgentLog,
@@ -74,16 +77,24 @@ const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 const SAID_MAX = 10;
 
 const template = html<LoamAgentLog>`
-	<violet-tabs
-		label="Agents"
-		activeid="${(x) => x.shown}"
-		@change="${(x, c) => x.show((c.event as CustomEvent<{ activeid: string }>).detail.activeid)}"
-	>
-		<violet-tab id="copilot">Copilot</violet-tab>
-		<violet-tab id="outside">
-			${(x) => x.name} <span class="mark" ?hidden="${(x) => x.mark === ''}">${(x) => x.mark}</span>
-		</violet-tab>
-	</violet-tabs>
+	<div class="head">
+		<violet-tabs
+			label="Agents"
+			activeid="${(x) => x.shown}"
+			@change="${(x, c) => x.show((c.event as CustomEvent<{ activeid: string }>).detail.activeid)}"
+		>
+			<violet-tab id="copilot">Copilot</violet-tab>
+			<violet-tab id="outside">
+				${(x) => x.name} <span class="mark" ?hidden="${(x) => x.mark === ''}">${(x) => x.mark}</span>
+			</violet-tab>
+		</violet-tabs>
+		<violet-switch
+			?hidden="${(x) => x.shown !== 'outside' || x.empty}"
+			@change="${(x, c) => x.follows((c.event as CustomEvent<{ checked: boolean }>).detail.checked)}"
+		>
+			Follow the agent
+		</violet-switch>
+	</div>
 	<section role="tabpanel" aria-labelledby="outside" ?hidden="${(x) => x.shown !== 'outside'}">
 		<p class="empty" ?hidden="${(x) => !x.empty}">
 			What an agent outside Loam does here shows in this list. To connect one, add Loam to it as an MCP server that
@@ -121,6 +132,13 @@ const styles = css`
 		flex: 1 0 var(--violet-shell-size-panel-min);
 		min-block-size: 0;
 		padding-block-end: var(--violet-space-layout-panel);
+	}
+	.head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--violet-space-inline-group);
 	}
 	section {
 		display: flex;
@@ -252,6 +270,9 @@ export class LoamAgentLog extends FASTElement {
 	#apps: Apps = [];
 	/** The apps whose titles were asked for: a new set for each person. */
 	#titled = new Set<string>();
+	#following = false;
+	/** Counts the calls that were followed, so only the last is gone to. */
+	#goes = 0;
 	/** Whether the list keeps to its end, where the newest call shows: until the person scrolls up or opens a line. */
 	#atEnd = true;
 	/** How far down the list last was. */
@@ -325,6 +346,12 @@ export class LoamAgentLog extends FASTElement {
 		return tab != null && this.shadowRoot?.activeElement === tab;
 	}
 
+	follows(on: boolean): void {
+		this.#following = on;
+		const last = this.log?.lines.at(-1);
+		if (on && last) void this.#goTo(last).catch(reportError);
+	}
+
 	#changed({ line, starts }: AgentLogChangeV1): void {
 		const lines = this.log?.lines ?? [];
 		this.empty = lines.length === 0;
@@ -338,11 +365,17 @@ export class LoamAgentLog extends FASTElement {
 			return;
 		}
 		if (this.shown === 'outside' && (line.state === 'asked' || !goesOn(line))) this.#say(line);
+		if (this.#following && line.state === 'started') void this.#goTo(line).catch(reportError);
 	}
 
-	/** The next person hears and sees nothing of the last one's. */
+	/** The next person hears, sees and follows nothing of the last one's. */
 	#forget(): void {
 		this.shadowRoot?.querySelector('.said')?.replaceChildren();
+		const follow = this.shadowRoot?.querySelector<HTMLElement & { checked: boolean }>(
+			'violet-switch'
+		);
+		if (follow) follow.checked = false;
+		this.#following = false;
 		this.#apps = [];
 		this.#titled = new Set();
 		this.#atEnd = true;
@@ -543,6 +576,31 @@ export class LoamAgentLog extends FASTElement {
 		if (titled !== this.#titled || !listed?.success || !Array.isArray(listed.data?.apps)) return;
 		this.#apps = listed.data.apps;
 		this.#draw(this.log?.lines ?? []);
+	}
+
+	/** Open what a call works in, unless the person is typing somewhere. */
+	async #goTo(line: AgentLineV1): Promise<void> {
+		const { kernel } = this;
+		if (!kernel || this.#typing()) return;
+		this.#goes += 1;
+		const goes = this.#goes;
+		const leads = await leadsTo(line, kernel);
+		// The reads took a moment: another call may be the one to follow by now, or none.
+		if (!leads || goes !== this.#goes || !this.#following || this.#typing()) return;
+		// A drawer over the page is closed first, while the page it was opened on shows: each page keeps its own, so it
+		// would open by itself again as the person came back.
+		if (this.closest('loam-agents')?.getAttribute('mode') === 'drawer')
+			await kernel.call('layout-set', { compact: { drawer: null } });
+		await kernel.call(leads.command, leads.input);
+	}
+
+	#typing(): boolean {
+		if (!this.ownerDocument.hasFocus()) return false;
+		return (
+			deepActiveElement(this.ownerDocument)?.matches(
+				'input:not([type="checkbox"]), textarea, iframe, [contenteditable]:not([contenteditable="false"])'
+			) === true
+		);
 	}
 }
 

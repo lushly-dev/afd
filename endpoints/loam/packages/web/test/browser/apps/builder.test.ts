@@ -911,4 +911,50 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		).toBe(artifact.id);
 		expect(errors).toEqual([]);
 	}, 120_000);
+
+	/** A new artifact on the stage, in a window of `width`, and whether the copilot's message box has the keyboard. */
+	async function asking(width: number) {
+		const opened = await openShell(browser, copilot.origin, {
+			viewport: { width, height: 844 },
+			reducedMotion: 'reduce',
+		});
+		const { page } = opened;
+		const created = (await kernelCall(page, 'app-create', { title: 'Seed tray' })) as Result;
+		const artifact = created.data?.artifact as { id: string };
+		await kernelCall(page, 'section-open', { section: 'builder', path: artifact.id });
+		const inMessageBox = async () => {
+			const at = await focused(page);
+			return at.hosts.includes('loam-copilot-panel') && at.tag === 'textarea';
+		};
+		return {
+			...opened,
+			ask: builder(page).getByRole('button', { name: 'Ask the copilot' }),
+			inMessageBox,
+		};
+	}
+
+	it('Ask the copilot puts the keyboard in the message box in a compact window too (#5767)', async () => {
+		const { page, errors, ask, inMessageBox } = await asking(390);
+		await ask.click();
+		await expect.poll(inMessageBox, POLL).toBe(true);
+		// Closing the drawer gives focus back to the button, not to a field that went with it.
+		await page.keyboard.press('Escape');
+		await expect.poll(async () => (await focused(page)).label, POLL).toBe('Ask the copilot');
+		expect(errors).toEqual([]);
+	}, 120_000);
+
+	it.each([390, 1280])(
+		'Ask the copilot does so again once the pane was closed, in a window %i wide (#5767)',
+		async (width) => {
+			const { page, errors, ask, inMessageBox } = await asking(width);
+			await ask.click();
+			await expect.poll(inMessageBox, POLL).toBe(true);
+			await page.locator('loam-agents button.close').click();
+			await expect.poll(() => page.locator('loam-copilot-panel').isVisible(), POLL).toBe(false);
+			await ask.click();
+			await expect.poll(inMessageBox, POLL).toBe(true);
+			expect(errors).toEqual([]);
+		},
+		120_000
+	);
 });

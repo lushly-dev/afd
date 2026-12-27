@@ -71,6 +71,10 @@
 					"open": false,
 					"width": 300
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": false,
 					"height": 240,
@@ -238,6 +242,10 @@
 					"open": false,
 					"width": 300
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": false,
 					"height": 240,
@@ -300,6 +308,10 @@
 				"inspector": {
 					"open": true,
 					"width": 300
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": false,
@@ -364,6 +376,10 @@
 					"open": true,
 					"width": 400
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": false,
 					"height": 240,
@@ -426,6 +442,10 @@
 				"inspector": {
 					"open": true,
 					"width": 400
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": true,
@@ -490,6 +510,10 @@
 					"open": true,
 					"width": 400
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -553,6 +577,10 @@
 					"open": true,
 					"width": 400
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -615,6 +643,10 @@
 				"inspector": {
 					"open": true,
 					"width": 400
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": true,
@@ -1095,6 +1127,10 @@
 					"open": true,
 					"width": 400
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -1153,6 +1189,10 @@
 					"inspector": {
 						"open": true,
 						"width": 400
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					},
 					"panel": {
 						"open": true,
@@ -1220,6 +1260,10 @@
 						"open": true,
 						"width": 400
 					},
+					"agents": {
+						"open": false,
+						"width": 360
+					},
 					"panel": {
 						"open": true,
 						"height": 300,
@@ -1239,6 +1283,10 @@
 					"inspector": {
 						"open": true,
 						"width": 400
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					},
 					"panel": {
 						"open": true,
@@ -1274,6 +1322,10 @@
 					"compact": {
 						"drawer": null,
 						"sheet": false
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					}
 				},
 				"replace": true
@@ -1384,6 +1436,10 @@
 						"open": true,
 						"width": 260
 					},
+					"agents": {
+						"open": false,
+						"width": 360
+					},
 					"panel": {
 						"open": true,
 						"height": 300,
@@ -1403,6 +1459,10 @@
 					"inspector": {
 						"open": true,
 						"width": 400
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					},
 					"panel": {
 						"open": true,
@@ -1438,6 +1498,10 @@
 					"compact": {
 						"drawer": null,
 						"sheet": false
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					}
 				},
 				"replace": true
@@ -1499,6 +1563,10 @@
 							"compact": {
 								"drawer": null,
 								"sheet": false
+							},
+							"agents": {
+								"open": false,
+								"width": 360
 							}
 						}
 					},
@@ -1638,6 +1706,10 @@
 					"open": true,
 					"width": 260
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -1701,6 +1773,10 @@
 				"inspector": {
 					"open": true,
 					"width": 260
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": true,
@@ -1766,6 +1842,10 @@
 					"open": true,
 					"width": 260
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -1830,6 +1910,10 @@
 				"inspector": {
 					"open": true,
 					"width": 260
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": true,
@@ -2099,6 +2183,10 @@
 					"open": true,
 					"width": 260
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -2163,6 +2251,10 @@
 					"open": true,
 					"width": 260
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -2226,6 +2318,10 @@
 					"open": false,
 					"width": 260
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": true,
 					"height": 300,
@@ -2285,6 +2381,10 @@
 					"open": false,
 					"width": 300
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": false,
 					"height": 240,
@@ -2313,6 +2413,10 @@
 				"compact": {
 					"drawer": null,
 					"sheet": false
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				}
 			},
 			"metadata": {
@@ -2357,6 +2461,10 @@
 				"inspector": {
 					"open": false,
 					"width": 300
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": false,
@@ -2415,6 +2523,10 @@
 				"inspector": {
 					"open": false,
 					"width": 300
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": true,
@@ -2672,6 +2784,10 @@
 					"open": true,
 					"width": 520
 				},
+				"agents": {
+					"open": false,
+					"width": 360
+				},
 				"panel": {
 					"open": false,
 					"height": 240,
@@ -2711,6 +2827,10 @@
 						"open": true,
 						"width": 520
 					},
+					"agents": {
+						"open": false,
+						"width": 360
+					},
 					"panel": {
 						"open": false,
 						"height": 240,
@@ -2730,6 +2850,10 @@
 					"inspector": {
 						"open": false,
 						"width": 300
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					},
 					"panel": {
 						"open": true,
@@ -2765,6 +2889,10 @@
 					"compact": {
 						"drawer": null,
 						"sheet": false
+					},
+					"agents": {
+						"open": false,
+						"width": 360
 					}
 				},
 				"replace": true
@@ -2812,6 +2940,10 @@
 				"inspector": {
 					"open": true,
 					"width": 520
+				},
+				"agents": {
+					"open": false,
+					"width": 360
 				},
 				"panel": {
 					"open": false,

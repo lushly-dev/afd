@@ -23,20 +23,9 @@ function part(...names: string[]) {
 
 describe('parking a part when its app leaves', () => {
 	it('takes the app’s own views and leaves what the shell put there', () => {
-		const panel = part(
-			'memos-history',
-			'loam-agent-log',
-			'loam-copilot-panel',
-			'loam-desktop-model-empty',
-			'loam-empty-state'
-		);
+		const panel = part('memos-history', 'loam-documents-sidebar', 'loam-empty-state');
 		const parked = park(panel.element, undefined);
 		expect(parked?.elements.map(({ localName }) => localName)).toEqual(['memos-history']);
-		expect(panel.left()).toEqual([
-			'loam-agent-log',
-			'loam-copilot-panel',
-			'loam-desktop-model-empty',
-			'loam-empty-state',
-		]);
+		expect(panel.left()).toEqual(['loam-documents-sidebar', 'loam-empty-state']);
 	});
 });

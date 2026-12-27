@@ -61,6 +61,8 @@ describe('reserved chords', () => {
 			'Mod+B': key({ code: 'KeyB', ctrlKey: true }),
 			'Mod+Alt+B': key({ code: 'KeyB', ctrlKey: true, altKey: true }),
 			'Mod+J': key({ code: 'KeyJ', ctrlKey: true }),
+			// The agents' pane (#5767).
+			'Mod+Alt+A': key({ key: 'å', code: 'KeyA', ctrlKey: true, altKey: true }),
 			F6: key({ key: 'F6' }),
 			'Shift+F6': key({ key: 'F6', shiftKey: true }),
 			// The editor area's save (documents specification, 5.5).
@@ -87,6 +89,8 @@ describe('reserved chords', () => {
 			compact: { drawer: 'inspector' },
 		});
 		expect(toggleInput('panel', drawer, 'compact')).toEqual({ compact: { sheet: true } });
+		expect(toggleInput('agents', layout, 'expanded')).toEqual({ agents: { open: true } });
+		expect(toggleInput('agents', drawer, 'compact')).toEqual({ compact: { drawer: 'agents' } });
 	});
 
 	it('moves focus through the present parts in order, wrapping', () => {

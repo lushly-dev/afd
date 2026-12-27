@@ -163,6 +163,7 @@ describe('P6-H2: the shell hosted, as it was static', () => {
 			sidebar: { open: true },
 			inspector: { open: true },
 			panel: { open: true },
+			agents: { open: true },
 		});
 		await settle(page);
 	};

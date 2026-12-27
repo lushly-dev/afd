@@ -5,10 +5,11 @@
  */
 
 const TABBABLE =
-	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]';
+	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
 
 function visible(element: HTMLElement): boolean {
-	return element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
+	// Not by its boxes: what a closed `<details>` holds has them too.
+	return element.checkVisibility({ checkVisibilityCSS: true });
 }
 
 /** The tabbable elements under `root`, in tree order, entering open shadow roots and slots. */

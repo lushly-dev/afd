@@ -283,7 +283,7 @@ export function createOperations(
 						(part) => !declared.has(part) && layout[part].open
 					);
 					const { drawer, sheet } = layout.compact;
-					const closeDrawer = drawer !== null && !declared.has(drawer);
+					const closeDrawer = drawer !== null && drawer !== 'agents' && !declared.has(drawer);
 					const closeSheet = sheet && !declared.has('panel');
 					if (open.length === 0 && !closeDrawer && !closeSheet) continue;
 					host.viewState.set(id, {

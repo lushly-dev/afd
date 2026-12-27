@@ -26,7 +26,9 @@ import {
 	shellDefinition,
 } from './elements/shell.js';
 import {
+	agentsDefinition,
 	inspectorDefinition,
+	LoamAgents,
 	LoamInspector,
 	LoamSidebar,
 	sidebarDefinition,
@@ -50,6 +52,7 @@ const ELEMENTS: [typeof FASTElement, { name: string }][] = [
 	[LoamTabbar, tabbarDefinition],
 	[LoamSidebar, sidebarDefinition],
 	[LoamInspector, inspectorDefinition],
+	[LoamAgents, agentsDefinition],
 	[LoamMain, mainDefinition],
 	[LoamPanel, panelDefinition],
 	[LoamStatusbar, statusbarDefinition],
@@ -116,8 +119,8 @@ export interface MountShellOptions {
 	/** A `provider` deployment's identity, from its host (phase 3 specification, 2.1, 4.2). Absent: `local`. */
 	identity?: ShellIdentity;
 	/**
-	 * The copilot's panel in the panel part, loaded when the part first opens, with the host's side it hears (phase 5
-	 * specification, 3.2). Absent: the panel part keeps its empty state.
+	 * The copilot in the agents' pane, loaded when the pane first opens, with the host's side it hears (phase 5
+	 * specification, 3.2). Absent: the pane keeps its empty state.
 	 */
 	copilot?: {
 		host?: import('./copilot/panel.js').CopilotPanelHostV1 | undefined;

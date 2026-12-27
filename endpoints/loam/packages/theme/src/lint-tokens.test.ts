@@ -20,6 +20,7 @@ const properties = contractProperties(contract);
 const STATE_PROPERTIES = [
 	'--_sidebar-width',
 	'--_inspector-width',
+	'--_agents-width',
 	'--_panel-height',
 	'--_actions-width',
 ];

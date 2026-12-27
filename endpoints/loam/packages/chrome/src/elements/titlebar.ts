@@ -12,15 +12,11 @@ import {
 	nullableNumberConverter,
 	when,
 } from '@lushly-dev/fast-element';
-import { dispatchAction } from './events.js';
+import { dispatchAction, type ShellPart } from './events.js';
 import { registerChromeIcons } from './icons.js';
 import { partHost, quietButton } from './styles.js';
 
-const toggle = (
-	part: 'sidebar' | 'inspector' | 'panel',
-	label: string,
-	icon: string
-) => html<LoamTitlebar>`
+const toggle = (part: ShellPart, label: string, icon: string) => html<LoamTitlebar>`
 	<button
 		title="${() => label}"
 		class="quiet toggle"
@@ -36,7 +32,7 @@ const toggle = (
 			} else dispatchAction(x, { action: 'toggle', part });
 		}}"
 	>
-		<violet-icon icon="${() => `system/panel-${icon}`}" decorative></violet-icon>
+		<violet-icon icon="${() => `system/${icon}`}" decorative></violet-icon>
 	</button>
 	<span class="reason" hidden id="${() => `reason-${part}`}"></span>
 `;
@@ -89,7 +85,7 @@ const template = html<LoamTitlebar>`
 			>
 		</button>
 		<span class="toggles" role="group" aria-label="Parts">
-			${toggle('sidebar', 'Sidebar', 'left')} ${toggle('panel', 'Panel', 'bottom')} ${toggle('inspector', 'Inspector', 'right')}
+			${toggle('sidebar', 'Sidebar', 'panel-left')} ${toggle('panel', 'Panel', 'panel-bottom')} ${toggle('inspector', 'Inspector', 'panel-right')} ${toggle('agents', 'Agents', 'chat')}
 		</span>
 	</div>
 `;
@@ -179,7 +175,7 @@ export class LoamTitlebar extends FASTElement {
 	declare shortcut: string;
 	/** The palette chord for `aria-keyshortcuts`, for example `Meta+K`. */
 	declare ariaShortcut: string;
-	/** The parts shown now, space-separated: `sidebar`, `inspector`, `panel`. */
+	/** The parts shown now, space-separated: `sidebar`, `inspector`, `panel`, `agents`. */
 	declare shownParts: string;
 	/** The person's unread notices, which the inbox's button shows and names (phase 4 specification, 10.3, 15). */
 	declare unread: number;
@@ -248,7 +244,7 @@ export class LoamTitlebar extends FASTElement {
 	}
 
 	/** Move focus to a part's toggle, for when the part that held focus closes. */
-	focusToggle(part: 'sidebar' | 'inspector' | 'panel'): void {
+	focusToggle(part: ShellPart): void {
 		this.shadowRoot?.querySelector<HTMLElement>(`[data-toggle="${part}"]`)?.focus();
 	}
 

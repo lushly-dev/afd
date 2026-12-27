@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
 	createDefaultLayout,
 	LAYOUT_DEFAULTS_V0,
-	layoutAsPatch,
 	layoutUndoPatch,
 	validateLayoutPatch,
 	validateLayoutState,
@@ -13,6 +12,7 @@ describe('layout state version 0', () => {
 		expect(LAYOUT_DEFAULTS_V0).toEqual({
 			sidebar: { default: 260, min: 200, max: 480 },
 			inspector: { default: 300, min: 240, max: 520 },
+			agents: { default: 360, min: 280, max: 640 },
 			panel: { default: 240, min: 120 },
 			mainMin: 360,
 		});
@@ -20,6 +20,7 @@ describe('layout state version 0', () => {
 			version: 0,
 			sidebar: { open: true, width: 260 },
 			inspector: { open: false, width: 300 },
+			agents: { open: false, width: 360 },
 			panel: { open: false, height: 240, maximized: false },
 			compact: { drawer: null, sheet: false },
 		});
@@ -44,6 +45,7 @@ describe('validateLayoutPatch', () => {
 				version: 0,
 				sidebar: { open: true, width: 480 },
 				inspector: { open: true, width: 240 },
+				agents: { open: false, width: 360 },
 				panel: { open: false, height: 10000, maximized: true },
 				compact: { drawer: 'inspector', sheet: true },
 			},
@@ -61,7 +63,13 @@ describe('validateLayoutPatch', () => {
 		[{ panel: { height: '200' } }, 'panel.height', 'integer'],
 		[{ sidebar: { open: 'yes' } }, 'sidebar.open', 'true or false'],
 		[{ panel: { maximized: 1 } }, 'panel.maximized', 'true or false'],
-		[{ compact: { drawer: 'panel' } }, 'compact.drawer', '"sidebar", "inspector" or null'],
+		[
+			{ compact: { drawer: 'panel' } },
+			'compact.drawer',
+			'"sidebar", "inspector", "agents" or null',
+		],
+		[{ agents: { width: 279 } }, 'agents.width', 'from 280 to 640'],
+		[{ agents: { width: 641 } }, 'agents.width', 'from 280 to 640'],
 		[{ compact: { sheet: null } }, 'compact.sheet', 'true or false'],
 		[{ sidebar: { colour: 'red' } }, 'sidebar.colour', 'Unknown layout field'],
 		[{ toolbar: {} }, 'toolbar', 'Unknown layout field'],
@@ -125,15 +133,6 @@ describe('undo patches', () => {
 			layoutUndoPatch(state, { sidebar: { width: 300 }, compact: { drawer: 'sidebar' } })
 		).toEqual({ sidebar: { width: 260 }, compact: { drawer: null } });
 		expect(layoutUndoPatch(state, {})).toEqual({});
-	});
-
-	it('turns a state into a patch without version', () => {
-		const patch = layoutAsPatch(createDefaultLayout());
-		expect(patch).not.toHaveProperty('version');
-		expect(validateLayoutPatch(createDefaultLayout(), patch)).toEqual({
-			valid: true,
-			state: createDefaultLayout(),
-		});
 	});
 });
 

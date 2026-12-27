@@ -904,6 +904,12 @@ open?, height? } }`, within `LAYOUT_DEFAULTS_V0`'s bounds.
   delegating, so `view-state-get { id: 'loam.layout' }` still equals `layout-get`, and a write
   persists under the right id (`packages/view-state/src/registry.ts:115` persists by the id
   it is given). Phase 2 appends the scope to the key.
+- **The agents' pane is the shell's own** (*added by [#5767](https://github.com/lushly-dev/afd/issues/5767)*). No manifest declares `agents` and no
+  preset sets it. Its open state and width live once, in `loam.layout`. `layout-*` and `view-state-*` read and
+  write them there whichever app is open, and no app's saved record holds a copy, so the pane stands the same over a
+  change of app. An app's `layout-reset`, a `replace` of its record and the undo of either leave it. A
+  `view-state-set` that changes the pane is undone field by field, since it may write two records.
+  In the compact class the drawer is still the active owner's.
 - **`loam.apps`** is read-only through view-state: `view-state-set` on it answers
   `VIEW_STATE_READ_ONLY`, naming `app-open`, since a write would skip the switch's overlay and
   surface rules.

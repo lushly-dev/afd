@@ -61,13 +61,13 @@ export function fixMessage(report: AppCheckReportV1): string {
 }
 
 /**
- * The `layout-set` that opens the copilot for "Ask the builder to fix" (7.2): the panel part, or in the compact class its
- * sheet, which `panel.open` does not open (step 9's review).
+ * The `layout-set` that opens the copilot for "Ask the builder to fix" (7.2): the agents' pane, or in the compact class its
+ * drawer, which `agents.open` does not open (step 9's review).
  */
 export const copilotOpening = (
 	layoutClass: string | undefined
-): { compact: { sheet: true } } | { panel: { open: true } } =>
-	layoutClass === 'compact' ? { compact: { sheet: true } } : { panel: { open: true } };
+): { compact: { drawer: 'agents' } } | { agents: { open: true } } =>
+	layoutClass === 'compact' ? { compact: { drawer: 'agents' } } : { agents: { open: true } };
 
 /** Where a finding points: its file and line, its manifest key, or nothing. */
 export const findingWhere = (finding: AppCheckFindingV1): string =>

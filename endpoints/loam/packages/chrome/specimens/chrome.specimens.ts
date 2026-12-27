@@ -266,6 +266,23 @@ export const InspectorOverlay = part(
 	},
 	{ inline: '300px', block: '480px' }
 );
+export const Agents = part(
+	'loam-agents',
+	(element) => {
+		element.setAttribute('heading', 'Agents');
+		element.append(emptyState('The copilot, and what other agents do, will appear here.'));
+	},
+	{ inline: '360px', block: '480px' }
+);
+export const AgentsOverlay = part(
+	'loam-agents',
+	(element) => {
+		element.setAttribute('heading', 'Agents');
+		element.setAttribute('mode', 'overlay');
+		element.append(emptyState('The copilot, and what other agents do, will appear here.'));
+	},
+	{ inline: '360px', block: '480px' }
+);
 export const Main = part('loam-main', () => {}, { inline: '640px', block: '360px' });
 export const MainNotFound = part(
 	'loam-main',

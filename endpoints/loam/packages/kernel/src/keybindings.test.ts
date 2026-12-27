@@ -58,6 +58,7 @@ describe('P4-E9: the reserved chords as bindings (8.4, R1, R2)', () => {
 			{ keys: 'Mod+B', command: 'layout-set', target: 'sidebar' },
 			{ keys: 'Mod+Alt+B', command: 'layout-set', target: 'inspector' },
 			{ keys: 'Mod+J', command: 'layout-set', target: 'panel' },
+			{ keys: 'Mod+Alt+A', command: 'layout-set', target: 'agents' },
 			{ keys: 'F6', command: 'shell-focus-next', target: undefined },
 			{ keys: 'Shift+F6', command: 'shell-focus-previous', target: undefined },
 			{ keys: 'Mod+S', command: 'shell-save', target: undefined },

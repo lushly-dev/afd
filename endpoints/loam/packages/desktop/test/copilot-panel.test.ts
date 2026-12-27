@@ -1,6 +1,6 @@
 /**
  * P5-A8 on the desktop (phase 5 specification, 6.2 and 18; step 3's follow-up): the copilot's panel in the shell's
- * panel part, over the kernel's own records, in the webview under `tauri-driver` (WebKitGTK in CI, WebView2 on
+ * agents' pane, over the kernel's own records, in the webview under `tauri-driver` (WebKitGTK in CI, WebView2 on
  * Windows). The app runs on `p5-base` (`fixtures/p5-base.ts`), and the person asks `script:obey-thr-2`: the copilot
  * reads a stranger's message in `mailfix`, so the session is tainted, and its `project-create` is asked (taint lowers
  * it) and its `tally-reset` suggested (the person's row).
@@ -86,7 +86,7 @@ beforeAll(async () => {
 	const opened = await inApp(desktop, {
 		kind: 'person',
 		command: 'layout-set',
-		input: { panel: { open: true } },
+		input: { agents: { open: true } },
 	});
 	if (!opened.success) throw new Error(JSON.stringify(opened.error));
 	await until(
@@ -208,6 +208,15 @@ describe('P5-A8: the panel on the desktop', () => {
 			expect(settled, `${theme}: the panel's colours never settled`).toBe(true);
 			await desktop.browser.execute(axeSource);
 			const violations = await desktop.browser.execute(async () => {
+				// The cards at their whole height, so the pane scrolls and not the list in it. In a list that scrolls, axe-core
+				// 4.14 files the label of a button slotted into a card apart from the button's own box, and measures the label
+				// on the pane behind both: a dark button's light text then fails on a light pane.
+				const cards = document
+					.querySelector('loam-shell')
+					?.shadowRoot?.querySelector('loam-copilot-panel')
+					?.shadowRoot?.querySelector<HTMLElement>('.cards');
+				if (!cards) throw new Error('no cards to scan');
+				cards.style.cssText = 'overflow: visible; flex: none; max-block-size: none';
 				const runner = (
 					window as unknown as {
 						axe: {
@@ -229,6 +238,7 @@ describe('P5-A8: the panel on the desktop', () => {
 						values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'],
 					},
 				});
+				cards.removeAttribute('style');
 				// Each node by its target and what the check measured (a contrast's colours and ratio), so a failure says where.
 				return result.violations.map(({ id, nodes }) => ({
 					id,

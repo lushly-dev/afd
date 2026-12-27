@@ -19,7 +19,7 @@ export const styles = css`
 		font-size: var(--violet-type-body-size);
 		line-height: var(--violet-type-body-line);
 		font-weight: var(--violet-type-body-weight);
-		grid-template-columns: auto auto minmax(0, 1fr) auto;
+		grid-template-columns: auto auto minmax(0, 1fr) auto auto;
 		grid-template-rows: auto minmax(0, 1fr) auto auto auto;
 	}
 	:host([data-panel='inline']) {
@@ -64,6 +64,11 @@ export const styles = css`
 		grid-row: 2 / 4;
 		inline-size: var(--_inspector-width);
 	}
+	loam-agents {
+		grid-column: 5;
+		grid-row: 2 / 4;
+		inline-size: var(--_agents-width);
+	}
 	loam-statusbar {
 		grid-column: 1 / -1;
 		grid-row: 4;
@@ -81,6 +86,22 @@ export const styles = css`
 		grid-column: 3;
 		justify-self: end;
 		inline-size: min(var(--_inspector-width), 85vw);
+	}
+	:host([data-agents='overlay']) loam-agents {
+		grid-column: 3 / -1;
+		justify-self: end;
+		inline-size: min(var(--_agents-over, var(--_agents-width)), 85vw);
+	}
+	/* Beside each other, both fit the window: the pane leaves the inspector its least width, and it takes the rest. */
+	:host([data-agents='overlay'][data-inspector='overlay']) {
+		--_agents-over: min(
+			var(--_agents-width),
+			100vw - var(--violet-shell-size-inspector-min)
+		);
+	}
+	:host([data-agents='overlay'][data-inspector='overlay']) loam-inspector {
+		margin-inline-end: var(--_agents-over);
+		max-inline-size: calc(100vw - var(--_agents-over));
 	}
 	:host([data-panel='sheet']) loam-panel {
 		grid-column: 1 / -1;

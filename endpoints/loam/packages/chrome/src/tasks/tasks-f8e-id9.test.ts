@@ -66,8 +66,8 @@ class FakeElement extends FakeNode {
 	matches(selector: string) {
 		return selector.includes('button') && this.tagName === 'BUTTON';
 	}
-	getClientRects() {
-		return this.hidden ? [] : [{}];
+	checkVisibility() {
+		return !this.hidden;
 	}
 	focus() {
 		this.focusCalls++;
@@ -78,7 +78,6 @@ vi.stubGlobal('Node', FakeNode);
 vi.stubGlobal('HTMLElement', FakeElement);
 vi.stubGlobal('HTMLSlotElement', class extends FakeElement {});
 vi.stubGlobal('ShadowRoot', class extends FakeNode {});
-vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible' }));
 
 import { trapTab } from '../elements/focus.js';
 

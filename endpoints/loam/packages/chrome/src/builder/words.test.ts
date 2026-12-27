@@ -158,7 +158,7 @@ describe("Phase 7 step 9 (7.2): 'Ask the builder to fix'", () => {
 			expect(text).not.toContain(words);
 	});
 
-	it('opens the copilot panel, or in the compact class its sheet', async () => {
+	it("opens the agents' pane, or in the compact class its drawer", async () => {
 		const { presentLayout } = await import('../layout-class.js');
 		const { LAYOUT_DEFAULTS_V0 } = await import('@lushly-dev/loam-kernel');
 		const closed = { ...LAYOUT_DEFAULTS_V0, compact: { drawer: null, sheet: false } };
@@ -170,9 +170,9 @@ describe("Phase 7 step 9 (7.2): 'Ask the builder to fix'", () => {
 					typeof value === 'object' && value && key in patch ? { ...value, ...patch[key] } : value,
 				])
 			) as typeof closed;
-			return presentLayout(layout as never, layoutClass, { width: 1280, rail: 48 }).panel;
+			return presentLayout(layout as never, layoutClass, { width: 1280, rail: 48 }).agents;
 		};
-		expect(opened('compact')).toBe('sheet');
+		expect(opened('compact')).toBe('drawer');
 		expect(opened('expanded')).not.toBe('closed');
 	});
 });

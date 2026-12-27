@@ -78,7 +78,7 @@ describe('F8e ID 7: OverlaySurfaces modal coordination with tasks panel', () => 
 			}),
 			base: 'http://loam.test/',
 			layout: { compact: { drawer: null } },
-			presentation: { sidebar: 'inline', inspector: 'closed', panel: 'closed' },
+			drawerOpen: () => false,
 			addEventListener: vi.fn(),
 			removeEventListener: vi.fn(),
 		};

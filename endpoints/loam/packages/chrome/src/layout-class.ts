@@ -29,6 +29,8 @@ export interface PresentationV0 {
 	layoutClass: LayoutClass;
 	sidebar: SideMode;
 	inspector: SideMode;
+	/** The agents' pane, the shell's own, at the inline end of every app (#5767). */
+	agents: SideMode;
 	panel: PanelMode;
 }
 
@@ -42,7 +44,7 @@ export interface PresentOptions {
 /**
  * Where each part renders for a layout state in a class. In the expanded class, when the inline
  * parts would leave main narrower than `mainMin`, the inspector becomes an overlay drawer, then
- * the sidebar, without changing the state.
+ * the sidebar, then the agents' pane, without changing the state.
  */
 export function presentLayout(
 	layout: LayoutStateV0,
@@ -50,10 +52,13 @@ export function presentLayout(
 	options: PresentOptions
 ): PresentationV0 {
 	if (layoutClass === 'compact') {
+		const drawer = (part: string): SideMode =>
+			layout.compact.drawer === part ? 'drawer' : 'closed';
 		return {
 			layoutClass,
-			sidebar: layout.compact.drawer === 'sidebar' ? 'drawer' : 'closed',
-			inspector: layout.compact.drawer === 'inspector' ? 'drawer' : 'closed',
+			sidebar: drawer('sidebar'),
+			inspector: drawer('inspector'),
+			agents: drawer('agents'),
 			panel: layout.compact.sheet ? 'sheet' : 'closed',
 		};
 	}
@@ -63,19 +68,20 @@ export function presentLayout(
 			: 'inline'
 		: 'closed';
 	let sidebar: SideMode = layout.sidebar.open ? 'inline' : 'closed';
-	let inspector: SideMode = layout.inspector.open
-		? layoutClass === 'medium'
-			? 'overlay'
-			: 'inline'
-		: 'closed';
+	const end = (part: { open: boolean }): SideMode =>
+		part.open ? (layoutClass === 'medium' ? 'overlay' : 'inline') : 'closed';
+	let inspector = end(layout.inspector);
+	let agents = end(layout.agents);
 	if (layoutClass === 'expanded') {
 		const main = () =>
 			options.width -
 			options.rail -
 			(sidebar === 'inline' ? layout.sidebar.width : 0) -
-			(inspector === 'inline' ? layout.inspector.width : 0);
+			(inspector === 'inline' ? layout.inspector.width : 0) -
+			(agents === 'inline' ? layout.agents.width : 0);
 		if (inspector === 'inline' && main() < LAYOUT_DEFAULTS_V0.mainMin) inspector = 'overlay';
 		if (sidebar === 'inline' && main() < LAYOUT_DEFAULTS_V0.mainMin) sidebar = 'overlay';
+		if (agents === 'inline' && main() < LAYOUT_DEFAULTS_V0.mainMin) agents = 'overlay';
 	}
-	return { layoutClass, sidebar, inspector, panel };
+	return { layoutClass, sidebar, inspector, agents, panel };
 }

@@ -3,8 +3,8 @@
  * as a deployer serves it, with a version 4 deployment whose `[copilot]` names the test provider and no view app. The
  * shell turns its panel on from the projection, `deployment write` names the sandbox origin in `frame-src` for the
  * copilot alone, and a turn runs through the production wiring: the lazy chunk, the frame on the sandbox origin, the
- * page's transport and the kernel's halves. And the panel beside an app's own panel passes axe in each theme, which in
- * step 1 failed `scrollable-region-focusable`.
+ * page's transport and the kernel's halves. And the copilot beside an app's own panel passes axe in each theme, in the
+ * agents' pane, which is the shell's own (#5767).
  */
 
 import { type Browser, chromium, type Page } from 'playwright';
@@ -16,9 +16,12 @@ import {
 	deploymentEntry,
 	focused,
 	kernelCall,
+	layoutOf,
 	openApp,
+	openPage,
 	openShell,
 	packApp,
+	parts,
 	serveDeployment,
 	surfacesIdle,
 } from './harness';
@@ -59,14 +62,14 @@ afterAll(async () => {
 	await site?.close();
 });
 
-/** The copilot's panel in the shell's panel part, once it has loaded. */
+/** The copilot's panel in the shell's agents' pane, once it has loaded. */
 async function openPanel(page: Page): Promise<void> {
-	await agentCall(page, 'layout-set', { panel: { open: true } });
+	await agentCall(page, 'layout-set', { agents: { open: true } });
 	await page.waitForFunction(() =>
 		Boolean(
 			document
 				.querySelector('loam-shell')
-				?.shadowRoot?.querySelector('loam-panel loam-copilot-panel')
+				?.shadowRoot?.querySelector('loam-agents loam-copilot-panel')
 		)
 	);
 	await surfacesIdle(page);
@@ -155,8 +158,6 @@ describe('the copilot named by the deployment (step 2)', () => {
 	});
 
 	it('keeps the panel part reachable by keyboard when it scrolls with nothing focusable in it (#1507)', async () => {
-		// Step 1's failure, made on purpose: a short window, tally's panel, and the copilot's composer disabled, so the
-		// part's scroller overflows and holds no focusable element of its own.
 		const opened = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 560 },
 			reducedMotion: 'reduce',
@@ -165,19 +166,14 @@ describe('the copilot named by the deployment (step 2)', () => {
 		await openApp(page, 'tally');
 		await page.locator('tally-history').waitFor();
 		await agentCall(page, 'layout-set', { panel: { open: true, height: 120 } });
-		await openPanel(page);
-		await page.evaluate(() => {
-			const panel = document
-				.querySelector('loam-shell')
-				?.shadowRoot?.querySelector('loam-copilot-panel') as unknown as { unavailable: boolean };
-			panel.unavailable = true;
-		});
-		await surfacesIdle(page);
-		const body = await page.evaluate(() => {
-			const element = document
-				.querySelector('loam-shell')
-				?.shadowRoot?.querySelector('loam-panel')
-				?.shadowRoot?.querySelector('.body') as HTMLElement;
+		const body = await page.evaluate(async () => {
+			const panel = document.querySelector('loam-shell')?.shadowRoot?.querySelector('loam-panel');
+			// The app's view, taller than the part and holding nothing that takes focus.
+			const tall = document.createElement('p');
+			tall.style.blockSize = '400px';
+			panel?.append(tall);
+			await new Promise((resolve) => setTimeout(resolve, 200));
+			const element = panel?.shadowRoot?.querySelector('.body') as HTMLElement;
 			return {
 				scrolls: element.scrollHeight > element.clientHeight + 1,
 				tabindex: element.getAttribute('tabindex'),
@@ -196,7 +192,7 @@ describe('the copilot named by the deployment (step 2)', () => {
 			});
 			const { page } = opened;
 			const started = await page.evaluate(() => performance.now());
-			await agentCall(page, 'layout-set', { panel: { open: true } });
+			await agentCall(page, 'layout-set', { agents: { open: true } });
 			const ready = await page.evaluate(async () => {
 				const input = () =>
 					document
@@ -216,10 +212,10 @@ describe('the copilot named by the deployment (step 2)', () => {
 		expect(p95).toBeLessThan(PANEL_OPEN_P95_MS);
 	});
 
-	it('moves focus to the copilot’s message box when Panel opens it, so Enter does not close it again (phase 8 Trial B)', async () => {
+	it('moves focus to the copilot’s message box when its button opens it, so Enter does not close it again (phase 8 Trial B)', async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;
-		await page.locator('loam-titlebar button[data-toggle="panel"]').click();
+		await page.locator('loam-titlebar button[data-toggle="agents"]').click();
 		const landed = async () => {
 			const at = await focused(page);
 			return `${at.hosts.includes('loam-copilot-panel')} ${at.tag}`;
@@ -232,13 +228,13 @@ describe('the copilot named by the deployment (step 2)', () => {
 				const state = await page
 					.evaluate(() => {
 						const shell = document.querySelector('loam-shell');
-						const panel = shell?.shadowRoot?.querySelector('loam-panel loam-copilot-panel');
+						const panel = shell?.shadowRoot?.querySelector('loam-agents loam-copilot-panel');
 						const composer = panel?.shadowRoot?.querySelector('violet-chat-composer') as
 							| (HTMLElement & { textareaEl?: Element | null })
 							| null
 							| undefined;
 						return {
-							panel: (shell as HTMLElement | null)?.dataset.panel,
+							panel: (shell as HTMLElement | null)?.dataset.agents,
 							mounted: Boolean(panel),
 							disabled: composer?.hasAttribute('disabled'),
 							field: Boolean(composer?.textareaEl),
@@ -256,7 +252,7 @@ describe('the copilot named by the deployment (step 2)', () => {
 		await opened.context.close();
 	});
 
-	it('mounts the copilot in a panel restored open after a reload, not an empty part (phase 8 Trial B)', async () => {
+	it('mounts the copilot in a pane restored open after a reload, not an empty part (phase 8 Trial B)', async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;
 		await openPanel(page);
@@ -266,7 +262,7 @@ describe('the copilot named by the deployment (step 2)', () => {
 				Boolean(
 					document
 						.querySelector('loam-shell')
-						?.shadowRoot?.querySelector('loam-panel > loam-copilot-panel')
+						?.shadowRoot?.querySelector('loam-agents > loam-copilot-panel')
 				),
 			undefined,
 			{ timeout: 10_000 }
@@ -275,14 +271,13 @@ describe('the copilot named by the deployment (step 2)', () => {
 		await opened.context.close();
 	});
 
-	it('keeps the message box in view when the conversation outgrows the panel: the thread scrolls (phase 8 Trial B)', async () => {
+	it('keeps the message box in view when the conversation outgrows the pane: the thread scrolls (phase 8 Trial B)', async () => {
 		const opened = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 900 },
 		});
 		const { page } = opened;
-		await agentCall(page, 'layout-set', { panel: { open: true, height: 240 } });
 		await openPanel(page);
-		// A conversation taller than the part, as Trial B's builder session grew.
+		// A conversation taller than the pane, as Trial B's builder session grew.
 		await page.evaluate(() => {
 			const tall = document.createElement('div');
 			tall.style.blockSize = '2000px';
@@ -296,7 +291,7 @@ describe('the copilot named by the deployment (step 2)', () => {
 		const box = await page.evaluate(() => {
 			const shell = document.querySelector('loam-shell')?.shadowRoot;
 			const body = shell
-				?.querySelector('loam-panel')
+				?.querySelector('loam-agents')
 				?.shadowRoot?.querySelector('.body') as HTMLElement;
 			const composer = shell
 				?.querySelector('loam-copilot-panel')
@@ -330,28 +325,250 @@ describe('the copilot named by the deployment (step 2)', () => {
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
+});
 
-	it('leaves the copilot’s panel in the part when apps switch: it is the shell’s, not the app’s', async () => {
+describe("the agents' pane, the shell's own (#5767)", () => {
+	const pane = (page: Page) => page.locator('loam-agents > loam-copilot-panel');
+	/** The pane's state and what the page shows of it. */
+	const stands = async (page: Page) => {
+		const { open, width } = (await layoutOf(page)).agents;
+		const box = (await parts(page)).agents;
+		return { open, width, shown: box.present, wide: box.width };
+	};
+
+	it('stays open and as wide over a change of app, one with no panel, no app, and a reload', async () => {
 		const opened = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 900 },
 		});
 		const { page } = opened;
-		await openApp(page, 'tally');
-		await page.locator('tally-history').waitFor();
 		await openPanel(page);
-		const inPart = () =>
-			page.evaluate(
-				() =>
-					document
-						.querySelector('loam-shell')
-						?.shadowRoot?.querySelectorAll('loam-panel > loam-copilot-panel').length ?? 0
-			);
-		expect(await inPart()).toBe(1);
+		await agentCall(page, 'layout-set', { agents: { width: 420 } });
+		const kept = { open: true, width: 420, shown: true, wide: 420 };
+		for (const app of ['tally', 'hello', 'tally']) {
+			await openApp(page, app);
+			await expect.poll(() => stands(page), { message: app }).toEqual(kept);
+			expect(await pane(page).count(), app).toBe(1);
+		}
+		// An app that puts its own layout back leaves the pane alone.
+		await kernelCall(page, 'layout-reset');
+		expect(await stands(page)).toEqual(kept);
+		await kernelCall(page, 'app-close');
+		await expect.poll(() => stands(page)).toEqual(kept);
+		await page.reload();
+		await pane(page).waitFor();
+		await expect.poll(() => stands(page)).toEqual(kept);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('opens beside an app that has no panel of its own, from the keyboard, and gives focus back as it closes', async () => {
+		const opened = await openShell(browser, site.origin);
+		const { page } = opened;
 		await openApp(page, 'hello');
-		expect(await inPart()).toBe(1);
-		await openApp(page, 'tally');
-		await page.locator('tally-history').waitFor();
-		expect(await inPart()).toBe(1);
+		await page.keyboard.press('ControlOrMeta+Alt+A');
+		await expect
+			.poll(async () => {
+				const at = await focused(page);
+				return `${at.hosts.includes('loam-copilot-panel')} ${at.tag}`;
+			})
+			.toBe('true textarea');
+		await page.keyboard.press('ControlOrMeta+Alt+A');
+		await expect.poll(() => stands(page)).toMatchObject({ open: false, shown: false });
+		expect((await focused(page)).label).toBe('Agents');
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('lies over main in a medium window, with the inspector beside it and not under it', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 900, height: 800 },
+			reducedMotion: 'reduce',
+		});
+		const { page } = opened;
+		await agentCall(page, 'layout-set', { inspector: { open: true } });
+		await openPanel(page);
+		const shown = await parts(page);
+		expect([shown.inspector.mode, shown.agents.mode]).toEqual(['overlay', 'overlay']);
+		const [inspector, agents] = await page.evaluate(() =>
+			['inspector', 'agents'].map((part) => {
+				const root = document.querySelector('loam-shell')?.shadowRoot;
+				return root?.querySelector(`loam-${part}`)?.getBoundingClientRect().toJSON() as DOMRect;
+			})
+		);
+		expect(agents?.right).toBe(900);
+		expect(inspector?.right).toBeLessThanOrEqual(agents?.left as number);
+		expect(await axe(page)).toEqual([]);
+		// Escape closes the pane first, being the last over the page.
+		await page.keyboard.press('Escape');
+		await expect.poll(() => stands(page)).toMatchObject({ open: false });
+		expect((await layoutOf(page)).inspector.open).toBe(true);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('is a modal drawer in a compact window, at the message box, and gives focus back to its button', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 390, height: 844 },
+			reducedMotion: 'reduce',
+		});
+		const { page } = opened;
+		await page.locator('loam-titlebar button[data-toggle="agents"]').click();
+		await expect
+			.poll(async () => {
+				const at = await focused(page);
+				return `${at.hosts.includes('loam-copilot-panel')} ${at.tag}`;
+			})
+			.toBe('true textarea');
+		expect((await parts(page)).agents).toMatchObject({ mode: 'drawer', modal: true });
+		const box = await page.locator('loam-agents dialog').boundingBox();
+		expect(Math.round((box?.x ?? 0) + (box?.width ?? 0))).toBe(390);
+		expect(await axe(page)).toEqual([]);
+		await page.keyboard.press('Escape');
+		await expect.poll(async () => (await parts(page)).agents.present).toBe(false);
+		expect((await focused(page)).label).toBe('Agents');
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	const COMPACT = { viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' as const };
+	const button = (page: Page) => page.locator('loam-titlebar button[data-toggle="agents"]');
+	/** Keep the files `pattern` names from arriving until `release` lets them come, or refuses them. */
+	async function hold(page: Page, pattern: RegExp) {
+		let release: (how: 'continue' | 'abort') => void = () => {};
+		const held = new Promise<'continue' | 'abort'>((resolve) => {
+			release = resolve;
+		});
+		const asked = page.waitForRequest(pattern);
+		await page.route(pattern, async (route) => route[await held]());
+		return { asked, release };
+	}
+	const mainBox = (page: Page) => page.locator('loam-main').boundingBox();
+
+	it('has its content back in a wide window after the browser closed its drawer', async () => {
+		const opened = await openShell(browser, site.origin, COMPACT);
+		const { page } = opened;
+		await button(page).click();
+		await expect.poll(() => pane(page).isVisible()).toBe(true);
+		// As Chromium does after a second Escape, without asking the page.
+		await page.locator('loam-agents dialog').evaluate((dialog) => {
+			(dialog as HTMLDialogElement).close();
+		});
+		await expect.poll(async () => (await parts(page)).agents.present).toBe(false);
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await agentCall(page, 'layout-set', { agents: { open: true } });
+		await expect.poll(() => pane(page).isVisible()).toBe(true);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('shows nothing until its drawer has loaded, and closes when that cannot', async () => {
+		const opened = await openShell(browser, site.origin, COMPACT);
+		const { page } = opened;
+		const main = await mainBox(page);
+		const drawer = await hold(page, /\/assets\/side-drawer-/);
+		await button(page).click();
+		await drawer.asked;
+		await page.waitForTimeout(200);
+		expect(await page.locator('loam-agents .frame').isVisible()).toBe(false);
+		expect(await mainBox(page)).toEqual(main);
+		drawer.release('abort');
+		await expect.poll(async () => (await layoutOf(page)).compact.drawer).toBe(null);
+		expect(opened.errors.length).toBeGreaterThan(0);
+		await opened.context.close();
+	});
+
+	it('does not open after an Escape pressed while its drawer loads', async () => {
+		const opened = await openShell(browser, site.origin, COMPACT);
+		const { page } = opened;
+		const drawer = await hold(page, /\/assets\/side-drawer-/);
+		await button(page).click();
+		await drawer.asked;
+		await page.keyboard.press('Escape');
+		await expect.poll(async () => (await layoutOf(page)).compact.drawer).toBe(null);
+		const arrived = page.waitForResponse(/\/assets\/side-drawer-/);
+		drawer.release('continue');
+		await (await arrived).finished();
+		await page.waitForTimeout(200);
+		expect(await page.locator('loam-agents dialog[open]').count()).toBe(0);
+		// The next press opens it.
+		await button(page).click();
+		await expect.poll(() => pane(page).isVisible()).toBe(true);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('leaves the keyboard where the person put it while the pane was opening', async () => {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		// The pane opens with a command, which waits for this.
+		await context.route('**/assets/late-*', async (route) => {
+			await held;
+			await route.continue();
+		});
+		const opened = await openPage(browser, site.origin, {}, context);
+		const { page } = opened;
+		await button(page).click();
+		const elsewhere = page.locator('loam-titlebar button[data-toggle="sidebar"]');
+		await elsewhere.focus();
+		release();
+		await expect.poll(() => pane(page).isVisible()).toBe(true);
+		const composer = page.locator('loam-copilot-panel violet-chat-composer textarea');
+		await composer.waitFor();
+		await page.waitForTimeout(500);
+		expect(await elsewhere.evaluate((each) => each.matches(':focus'))).toBe(true);
+		expect(opened.errors).toEqual([]);
+		await context.close();
+	});
+
+	it('holds a notice while it is a drawer, which the person could neither read nor reach', async () => {
+		const opened = await openShell(browser, site.origin, COMPACT);
+		const { page } = opened;
+		await button(page).click();
+		await expect.poll(() => pane(page).isVisible()).toBe(true);
+		await kernelCall(page, 'toast-show', { message: 'Meanwhile', durationMs: 1000 });
+		await surfacesIdle(page);
+		await page.waitForTimeout(1500);
+		expect(await page.locator('loam-toast').count()).toBe(0);
+		await page.keyboard.press('Escape');
+		await expect
+			.poll(() =>
+				page.locator('loam-toast').evaluateAll((all) => all.map((t) => t.getAttribute('message')))
+			)
+			.toEqual(['Meanwhile']);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('fits the window with the inspector beside it, however wide each was left', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 640, height: 800 },
+			reducedMotion: 'reduce',
+		});
+		const { page } = opened;
+		const sizes = { inspector: { open: true, width: 520 }, agents: { open: true, width: 640 } };
+		await openPanel(page);
+		await agentCall(page, 'layout-set', sizes);
+		for (const width of [640, 800, 1000]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect
+				.poll(async () => {
+					const [inspector, agents] = await Promise.all(
+						['loam-inspector', 'loam-agents'].map((part) => page.locator(part).boundingBox())
+					);
+					if (!inspector || !agents) return 'not there';
+					return {
+						left: inspector.x >= 0,
+						apart: inspector.x + inspector.width <= agents.x + 0.5,
+						right: agents.x + agents.width,
+						usable: inspector.width >= 239.5 && agents.width >= 279.5,
+					};
+				})
+				.toEqual({ left: true, apart: true, right: width, usable: true });
+		}
+		expect(await layoutOf(page)).toMatchObject(sizes);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});

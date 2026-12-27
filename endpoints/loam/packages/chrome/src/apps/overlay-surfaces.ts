@@ -217,8 +217,7 @@ export class OverlaySurfaces {
 			this.modalOpen ||
 			shell.tasksOpen === true ||
 			(customElements.get('loam-palette') !== undefined && shell.palette?.isOpen === true) ||
-			shell.presentation.sidebar === 'drawer' ||
-			shell.presentation.inspector === 'drawer'
+			shell.drawerOpen()
 		);
 	}
 

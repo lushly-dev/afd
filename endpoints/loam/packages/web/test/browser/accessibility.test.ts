@@ -23,6 +23,7 @@ async function everyPart(page: Page) {
 		sidebar: { open: true },
 		inspector: { open: true },
 		panel: { open: true },
+		agents: { open: true },
 	});
 	await settle(page);
 }
