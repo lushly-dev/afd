@@ -234,6 +234,34 @@ TEST_CASE("afd-docs keeps each parameter in one table row") {
     }
 }
 
+TEST_CASE("afd-docs writes multi-type parameters in schema order") {
+    struct Case {
+        Json types;
+        std::string row;
+    };
+    const std::vector<Case> cases{
+        {Json::array({"number", "null"}), R"(| count | number \| null | Yes | Maximum items |)"},
+        {Json::array({"null", "number"}), R"(| count | null \| number | Yes | Maximum items |)"},
+    };
+    for (const auto& [types, row] : cases) {
+        afd::CommandRegistry registry;
+        Json schema{{"type", "object"}, {"required", Json::array({"count"})}};
+        schema["properties"]["count"] = {{"type", types}, {"description", "Maximum items"}};
+        REQUIRE_FALSE(registry.register_command({.name = "todo-list",
+                                                 .description = "List todos",
+                                                 .input_schema = schema,
+                                                 .handler = echo(),
+                                                 .expose = {.mcp = true}}));
+        REQUIRE_FALSE(afd::register_bootstrap_commands(registry));
+        const Json docs = run(registry, "afd-docs", {{"command", "todo-list"}});
+        const auto markdown = docs["data"]["markdown"].get<std::string>();
+        const std::string rule = "|------|------|----------|-------------|\n";
+        const auto rows = markdown.find(rule);
+        REQUIRE(rows != std::string::npos);
+        CHECK(markdown.substr(rows + rule.size()) == row + "\n\n---\n");
+    }
+}
+
 TEST_CASE("afd-docs writes markdown by category, then by name") {
     const auto registry = described();
     const Json docs = run(*registry, "afd-docs");

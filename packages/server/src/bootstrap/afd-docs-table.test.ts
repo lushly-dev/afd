@@ -60,4 +60,29 @@ describe('the afd-docs parameter table', () => {
 		);
 		expect(rows).toBe(`${row}\n\n---\n`);
 	});
+
+	it.each([
+		[['number', 'null'], String.raw`| count | number \| null | Yes | Maximum items |`],
+		[['null', 'number'], String.raw`| count | null \| number | Yes | Maximum items |`],
+	])('writes multi-type %j in schema order', async (types, row) => {
+		const command = defineCommand({
+			name: 'todo-list',
+			description: 'List todos',
+			input: z.object({}),
+			advertisedInputSchema: {
+				type: 'object',
+				properties: {
+					count: { type: types as never, description: 'Maximum items' },
+				},
+				required: ['count'],
+			},
+			expose: { mcp: true },
+			handler: async () => success({}),
+		});
+		const docs = createAfdDocsCommand(() => [command as never]);
+		const result = await (docs as unknown as CommandDefinition).handler({}, {});
+		const markdown = (result.data as { markdown: string }).markdown;
+		const [, rows] = markdown.split('|------|------|----------|-------------|\n');
+		expect(rows).toBe(`${row}\n\n---\n`);
+	});
 });
