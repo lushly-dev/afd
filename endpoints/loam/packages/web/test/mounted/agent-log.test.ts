@@ -822,16 +822,22 @@ describe('the log of an agent outside Loam (#5745)', () => {
 			await kernelCall(page, 'layout-set', { compact: { drawer: 'agents' } });
 			await expect.poll(() => places(page).last().isVisible(), POLL).toBe(true);
 			// As long as a line gets: one that was last used on another day.
-			const wide = await places(page)
-				.last()
-				.evaluate((item) => {
-					const [, at, used] = item.children as unknown as HTMLElement[];
-					(used as HTMLElement).textContent = 'Last used Dec 25, 2026, 9:53 PM';
-					const range = item.ownerDocument.createRange();
-					range.selectNodeContents(at as HTMLElement);
-					return new Set([...range.getClientRects()].map(({ top }) => top)).size;
-				});
-			expect(wide).toBe(1);
+			// Read again until it is drawn: the list is made anew whenever the agents are read.
+			await expect
+				.poll(
+					() =>
+						places(page)
+							.last()
+							.evaluate((item) => {
+								const [, at, used] = item.children as unknown as HTMLElement[];
+								(used as HTMLElement).textContent = 'Last used Dec 25, 2026, 9:53 PM';
+								const range = item.ownerDocument.createRange();
+								range.selectNodeContents(at as HTMLElement);
+								return new Set([...range.getClientRects()].map(({ top }) => top)).size;
+							}),
+					POLL
+				)
+				.toBe(1);
 		});
 
 		it('leaves the next person nothing of the last one’s', async () => {

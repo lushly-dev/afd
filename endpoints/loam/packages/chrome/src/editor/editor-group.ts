@@ -34,8 +34,10 @@ export interface EditorTabView {
 
 /** What a press asks for: the editor area runs it. */
 export interface EditorGroupAction {
-	action: 'activate' | 'close' | 'pin' | 'unpin' | 'close-others' | 'beside' | 'new-group';
+	action: 'activate' | 'close' | 'pin' | 'unpin' | 'close-others' | 'beside' | 'new-group' | 'copy';
 	tab: string;
+	/** The tab as its menu showed it, for what is chosen there. */
+	view?: EditorTabView;
 	/** Enter or Space: focus goes to the editor once the tab is active. */
 	focus?: boolean;
 }
@@ -45,6 +47,14 @@ export const EDITOR_GROUP_EVENT = 'loam-editor-group-action';
 /** A tab's accessible name: its title, then what its look says (5.3, 5.8). */
 export const tabName = (tab: EditorTabView): string =>
 	`${tab.title}${tab.preview ? ' (preview)' : ''}${tab.pinned ? ', pinned' : ''}${tab.dirty ? ', unsaved' : ''}`;
+
+type MenuAction = 'pin' | 'close' | 'close-others' | 'beside' | 'new-group' | 'copy';
+
+/** An item of a tab's menu whose words never change. */
+const item = (action: MenuAction, words: string) =>
+	html.partial(
+		`<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="${action}">${words}</button>`
+	);
 
 const template = html<LoamEditorGroup>`
 	<span id="keys" hidden
@@ -63,28 +73,16 @@ const template = html<LoamEditorGroup>`
 	>
 		<slot></slot>
 	</div>
-	<div class="menu" role="menu" popover="auto" aria-label="Tab actions"
+	<div class="menu" role="menu" popover="auto"
 		@keydown="${(x, c) => x.menuKeydown(c.event as KeyboardEvent)}"
+		@click="${(x, c) => x.choose((c.event.target as HTMLElement).dataset.action as MenuAction)}"
 	>
-		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="pin" @click="${(x) => x.choose('pin')}">
-			${(x) => (x.menuTab?.pinned ? 'Unpin' : 'Pin')}
-		</button>
-		<button class="quiet" type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('close')}">Close</button>
-		<button class="quiet" type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('close-others')}">
-			Close others
-		</button>
-		<button class="quiet"
-			type="button"
-			role="menuitem"
-			tabindex="-1"
-			?hidden="${(x) => x.compact}"
-			@click="${(x) => x.choose('beside')}"
-		>
-			Open beside
-		</button>
-		<button class="quiet" type="button" role="menuitem" tabindex="-1" @click="${(x) => x.choose('new-group')}">
-			Move to a new group
-		</button>
+		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="pin">${(x) => (x.menuTab?.pinned ? 'Unpin' : 'Pin')}</button>
+		${item('close', 'Close')}
+		${item('close-others', 'Close others')}
+		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="beside" ?hidden="${(x) => x.compact}">Open beside</button>
+		${item('new-group', 'Move to a new group')}
+		${item('copy', 'Copy for an agent')}
 	</div>
 `;
 
@@ -552,12 +550,18 @@ export class LoamEditorGroup extends FASTElement {
 		return false;
 	}
 
-	choose(action: 'pin' | 'close' | 'close-others' | 'beside' | 'new-group'): void {
+	/** The item pressed, or undefined for a press between two of them. */
+	choose(action: MenuAction | undefined): void {
+		if (!action) return;
 		const tab = this.menuTab;
 		this.#closeMenu();
 		if (!tab) return;
 		this.#chosen = tab.id;
-		this.press({ action: action === 'pin' && tab.pinned ? 'unpin' : action, tab: tab.id });
+		this.press({
+			action: action === 'pin' && tab.pinned ? 'unpin' : action,
+			tab: tab.id,
+			view: tab,
+		});
 	}
 }
 observable(LoamEditorGroup.prototype, 'tabs');

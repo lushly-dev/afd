@@ -191,6 +191,7 @@ const home = html<LoamProjectsSection>`
 				@click="${(x) => x.openForm()}"
 				>Edit</violet-button
 			>
+			<violet-button appearance="secondary" @click="${(x) => void x.shell?.copyForAgent({ project: x.project?.slug })}">Copy for an agent</violet-button>
 			${when(
 				(x) => x.project?.status !== 'archived',
 				html<LoamProjectsSection>`<violet-button

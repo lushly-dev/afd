@@ -125,9 +125,11 @@ const ask = (inner: Frame, method: string, params: unknown) =>
 		{ method, params }
 	);
 
-async function openView(): Promise<ShellPage> {
+/** The view in main's slot, over `under` when it names an app. */
+async function openView(under?: string): Promise<ShellPage> {
 	const opened = await openShell(browser, site.origin);
 	await untilInstance(opened.page, 'probe', 'ready');
+	if (under) await kernelCall(opened.page, 'app-open', { instance: under });
 	const answer = (await kernelCall(
 		opened.page,
 		'shell-open',
@@ -711,6 +713,19 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	}, 150_000);
+
+	it('D262: the palette copies nothing of what the view covers', async () => {
+		const { page, context } = await openView('probe');
+		await page.keyboard.press('ControlOrMeta+K');
+		const row = page.locator('loam-palette violet-option').first();
+		await row.waitFor();
+		await page.locator('loam-palette input').fill('copy');
+		await expect.poll(() => row.textContent()).toContain('for an agent');
+		await row.click();
+		// Because nothing there can be named, not because this page may not use the clipboard.
+		await page.locator('loam-toast').getByText('Nothing was copied: open a project').waitFor();
+		await context.close();
+	});
 
 	it('holds the slot transiently: another open replaces it, and a reload shows none and fetches nothing', async () => {
 		const opened = await openView();

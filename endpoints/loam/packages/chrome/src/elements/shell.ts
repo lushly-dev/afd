@@ -41,6 +41,7 @@ import {
 	presentLayout,
 } from '../layout-class.js';
 import { RailBands } from '../rail/rail-bands.js';
+import type { CopyTargetV1 } from '../reference.js';
 import type { ResizeDetail } from '../resize.js';
 import { createRouter, homeOf, type RouterV1, type RouteV1 } from '../router.js';
 import type { StateProperty } from '../state-properties.js';
@@ -1016,6 +1017,31 @@ export class LoamShell extends FASTElement {
 				throw cause;
 			});
 		return this.#paletteHost.then((host) => host.prepare());
+	}
+
+	/**
+	 * Copy a line that tells an agent what `what` is, or with none what is open (D262), as whoever pressed. The clipboard is
+	 * asked in the press, with the line still on its way: a browser refuses it once the press is over.
+	 */
+	async copyForAgent(what?: CopyTargetV1): Promise<void> {
+		const call = this.kernel?.personCall();
+		if (!call) return;
+		const load = import('../reference.js');
+		const text = load.then(
+			async ({ lineFor }) => new Blob([await lineFor(this, call, what)], { type: 'text/plain' })
+		);
+		const [late, line, written] = await Promise.allSettled([
+			load,
+			text,
+			// Async, for a page with no clipboard, which would throw here.
+			(async () => navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })]))(),
+		]);
+		await call(
+			'toast-show',
+			late.status === 'fulfilled'
+				? late.value.told(written, line)
+				: { message: 'Nothing was copied. Reload to try again.', tone: 'warning' }
+		);
 	}
 
 	async #showPalette(): Promise<void> {

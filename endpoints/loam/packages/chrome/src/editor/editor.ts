@@ -712,8 +712,7 @@ export class EditorController implements FrameListener {
 
 	async #onAction(action: EditorGroupAction & { group: string }): Promise<void> {
 		const kernel = this.#kernel;
-		const { tab } = action;
-		const act = action.action;
+		const { action: act, tab, view } = action;
 		if (act === 'activate') {
 			this.#focus = { tab, editor: action.focus === true };
 			if (activeTab(this.#state) === tab) await this.sync();
@@ -730,8 +729,9 @@ export class EditorController implements FrameListener {
 				)
 					return;
 		} else if (act === 'beside') {
-			const document = this.#frames.get(tab)?.document ?? tabIn(this.#state, tab)?.document;
-			if (document) await kernel.call('document-open', { document, group: 'beside' });
+			await kernel.call('document-open', { document: view?.document, group: 'beside' });
+		} else if (act === 'copy') {
+			await this.#shell.copyForAgent({ document: view?.document });
 		} else {
 			// Focus stays on the tab, and follows it into its new group, from wherever the menu was opened.
 			this.#keepFocus(action.group, tab);
