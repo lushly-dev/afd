@@ -23,7 +23,7 @@ import { TABLE as NOTIFICATION_TABLE } from '../settings/confirmation-parts.js';
 import { createTestKernel, replayKernel } from '../testing.js';
 import { PROBE_DOCUMENTS_DEFINITION, PROBE_DOCUMENTS_MANIFEST } from '../testing-documents.js';
 import { createFixturePorts } from '../testing-probe.js';
-import type { LoamKernel } from '../types.js';
+import type { LoamKernel, ProjectV1 } from '../types.js';
 import { documentCallGranted, documentExposeAllows } from './document-calls.js';
 
 const ALL_ACTIONS = ['create', 'rename', 'update', 'move', 'trash', 'restore'] as const;
@@ -35,6 +35,8 @@ type ManifestCallDocuments = NonNullable<NonNullable<ManifestV5['calls']>[number
 
 interface FixtureOptions {
 	probeExpose?: ManifestDocExposeApps;
+	/** Whether a `probe` is made outside a project too; without it, as most types have it (#5769). */
+	probeAnywhere?: boolean;
 	memoExpose?: ManifestDocExposeApps;
 	callerDocs?: ManifestCallDocuments;
 	otherDocs?: ManifestCallDocuments;
@@ -58,6 +60,7 @@ const CALLER_DEF = defineApp({
 function buildFixture(options: FixtureOptions = {}) {
 	const {
 		probeExpose = true,
+		probeAnywhere = true,
 		memoExpose,
 		callerDocs = [{ type: 'probe', actions: [...ALL_ACTIONS] }],
 		otherDocs,
@@ -76,7 +79,9 @@ function buildFixture(options: FixtureOptions = {}) {
 		manifest_version: 4,
 		ui: {
 			...PROBE_DOCUMENTS_MANIFEST.ui,
-			documents: (PROBE_DOCUMENTS_MANIFEST.ui?.documents ?? []).map((doc) => {
+			documents: (PROBE_DOCUMENTS_MANIFEST.ui?.documents ?? []).map((declared) => {
+				const { scope_levels, ...unsaid } = declared;
+				const doc = (probeAnywhere ? declared : unsaid) as typeof declared;
 				if (doc.id === 'probe' && hasProbeExpose !== undefined) {
 					return { ...doc, expose: { apps: hasProbeExpose } };
 				}
@@ -175,6 +180,7 @@ function buildFixture(options: FixtureOptions = {}) {
 				{
 					id: 'other',
 					title: 'Other doc',
+					scope_levels: ['workspace', 'project'],
 					icon: 'system/document',
 					content_schema: { type: 'object' },
 					content_version: 1,
@@ -642,6 +648,29 @@ describe('cross-app document lifecycle under [[calls]].documents (#882)', () => 
 			await booted.kernel.dispose();
 			activeKernel = undefined;
 		}
+	});
+
+	it('#5769: makes another app’s document only where a project is open, and moves none out of one', async () => {
+		const { kernel } = await boot({ probeAnywhere: false });
+		await kernel.call('app-open', { instance: 'driver' });
+		const driver = kernel.appPort('driver');
+		// It runs where the shell is, so the answer tells it to run in a project first.
+		expect((await driver.call('document-create', { type: 'probe' })).error).toMatchObject({
+			code: 'DOCUMENT_SCOPE_UNSUPPORTED',
+			message: 'A Probe note belongs in a project',
+			suggestion: expect.stringMatching(/^Run it in a project/),
+		});
+		const { data: atlas } = await kernel.call<ProjectV1>('project-create', { name: 'Atlas' });
+		await kernel.call('scope-set', { project: 'atlas' });
+		const made = await driver.call<DocumentRecordV1>('document-create', { type: 'probe' });
+		expect(made.data?.scope).toEqual({ workspace: 'personal', project: atlas?.id });
+		const out = { document: made.data?.id, project: null };
+		expect((await driver.call('document-move', out)).error?.code).toBe(
+			'DOCUMENT_SCOPE_UNSUPPORTED'
+		);
+		expect((await kernel.call('document-get', { document: made.data?.id })).data).toEqual(
+			made.data
+		);
 	});
 
 	it('enforces zero-oracle CALL_NOT_GRANTED for ungranted callers, ungranted types, self-owned types, and disabled callees', async () => {

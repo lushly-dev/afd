@@ -99,6 +99,8 @@ export const PROBE_DOCUMENTS_MANIFEST: ManifestV5 = {
 				id: 'probe',
 				title: 'Probe note',
 				icon: 'system/document',
+				// Made outside a project too, as few types are, so the kernel tests can make one anywhere.
+				scope_levels: ['workspace', 'project'],
 				content_schema: {
 					type: 'object',
 					properties: { text: { type: 'string' } },
@@ -262,11 +264,17 @@ export const kitProbeManifest = (
 		],
 		ui: {
 			documents: [
-				{ id: 'kitprobe-notes', title: 'Kit notes', editor: { kit: 'text' } },
+				{
+					id: 'kitprobe-notes',
+					title: 'Kit notes',
+					scope_levels: ['workspace', 'project'],
+					editor: { kit: 'text' },
+				},
 				{
 					id: 'kitprobe-list',
 					title: 'Kit list',
 					icon: 'system/folder',
+					scope_levels: ['workspace', 'project'],
 					editor: { kit: listKit },
 					...(listKit === 'table' ? { row_schema: rowSchema } : {}),
 				},

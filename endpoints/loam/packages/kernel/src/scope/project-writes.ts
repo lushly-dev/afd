@@ -6,11 +6,12 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { success } from '@lushly-dev/afd-server/define';
 import { ICONS_V1 } from '@lushly-dev/loam-manifest';
+import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
 import { personOf } from './access.js';
 import { projectNotFound } from './middleware.js';
 import { teamListed } from './owners.js';
-import type { ProjectAccessV1, ProjectV1 } from './records.js';
+import { PROJECT_TABLE, type ProjectAccessV1, type ProjectV1 } from './records.js';
 import {
 	ASK_OWNER,
 	now,
@@ -212,7 +213,11 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			}
 			// One answer for a slug any project holds, visible or restricted, and a reserved one (7.3): a non-member
 			// learns only that the slug is held, never by what (accepted by the coordinator).
-			if (slug === 'all' || scope.projects.all().some((project) => project.slug === slug)) {
+			const holds = (project: ProjectV1): boolean => project.slug === slug;
+			const held = slug === 'all' || scope.projects.all().some(holds);
+			if (held || (await deps.store?.list<ProjectV1>(PROJECT_TABLE))?.data.some(holds)) {
+				// Taken in another window since this page read them, which a replay of this one's calls cannot know.
+				if (!held) (context as KernelFieldContext).replay = 'recorded';
 				return kernelFailure(
 					'PROJECT_SLUG_UNAVAILABLE',
 					"That slug can't be used. Choose another",

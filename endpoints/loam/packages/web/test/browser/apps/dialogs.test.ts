@@ -33,8 +33,8 @@ beforeAll(async () => {
 		config: deploymentFile(
 			deploymentEntry('hello', await packApp('hello')),
 			deploymentEntry('tally', await packApp('tally')),
-			deploymentEntry('notes', await packApp('notes')),
-			deploymentEntry('checklist', await packApp('checklist'))
+			deploymentEntry('notes', await packApp('notes', 'anywhere')),
+			deploymentEntry('checklist', await packApp('checklist', 'anywhere'))
 		),
 	});
 	browser = await chromium.launch();

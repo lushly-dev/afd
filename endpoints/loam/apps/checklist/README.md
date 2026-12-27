@@ -1,7 +1,7 @@
 # Checklist
 
 Loam's second document type, and its first view: a checklist is a list of items a person adds and
-ticks off in the editor area, at workspace level or in a project. It has no rail entry, sidebar or
+ticks off in the editor area, in a project. It has no rail entry, sidebar or
 main: its documents open in the editor area, from New, the documents section, the command palette or
 an agent's `document-open`. `checklist-get`, `checklist-item-add`, `checklist-item-toggle` and
 `checklist-item-remove` are its instance commands, so the shell checks each checklist's scope and type

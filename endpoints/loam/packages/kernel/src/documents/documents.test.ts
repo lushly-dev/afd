@@ -615,6 +615,7 @@ describe.each(adapters)('P2-D4: the record and the store (%s)', (_name, adapterO
 		expect(copy.next).toEqual({
 			command: 'probe-import',
 			input: { document: copy.id, content: { text: 'Hello' } },
+			scope: copy.scope,
 		});
 		expect(imported.undoCommand).toBe('document-trash');
 		const { next } = copy;

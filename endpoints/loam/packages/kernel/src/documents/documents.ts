@@ -248,17 +248,17 @@ export function createDocumentCommands(
 		);
 	}
 
-	/** A type at the level of `at`, or `DOCUMENT_SCOPE_UNSUPPORTED`, naming the levels it supports. */
-	function levelRefusal(type: RegisteredTypeV1, at: ScopeV1): CommandResult<never> | undefined {
-		const level = at.project === undefined ? 'workspace' : 'project';
-		return type.scopeLevels.includes(level)
+	/** A type at the level of `at`, or `DOCUMENT_SCOPE_UNSUPPORTED`, saying where it is made. */
+	const levelRefusal = (type: RegisteredTypeV1, at: ScopeV1): CommandResult<never> | undefined =>
+		type.scopeLevels.includes(at.project === undefined ? 'workspace' : 'project')
 			? undefined
 			: kernelFailure(
 					'DOCUMENT_SCOPE_UNSUPPORTED',
-					`A ${type.title} cannot be ${level === 'project' ? 'in a project' : 'at workspace level'}`,
-					`It supports ${type.scopeLevels.join(' and ')} level`
+					`A ${type.title} ${at.project ? 'cannot be' : 'belongs'} in a project`,
+					at.project
+						? 'Name the workspace, with null'
+						: "Run it in a project. Small things go in 'one-offs', which project-create makes if there is none"
 				);
-	}
 
 	/** A document's content row table and id in its type's `store`, at the document's scope (3). */
 	const contentTarget = (instance: string, at: ScopeV1, document: string) => ({
@@ -647,7 +647,11 @@ export function createDocumentCommands(
 						: [],
 					context.traceId
 				);
-				return success(next, { undoCommand: 'document-move', undoArgs: back });
+				// Out of a level its type is no longer made at, there is no way back.
+				return success(
+					next,
+					levelRefusal(type, from) ? {} : { undoCommand: 'document-move', undoArgs: back }
+				);
 			}),
 	});
 
@@ -763,7 +767,9 @@ export function createDocumentCommands(
 
 	const importCommand = defineCommandWithSchema<
 		typeof importInput,
-		DocumentRecordV1 & { next: { command: string; input: { document: string; content: unknown } } }
+		DocumentRecordV1 & {
+			next: { command: string; input: { document: string; content: unknown }; scope: ScopeV1 };
+		}
 	>({
 		name: 'document-import',
 		title: 'Import a document',
@@ -847,7 +853,11 @@ export function createDocumentCommands(
 			}
 			await check.put(record, [], context.traceId);
 			return success(
-				{ ...record, next: { command, input: { document: record.id, content: envelope.content } } },
+				{
+					...record,
+					// With its scope, since it may be another than this call's.
+					next: { command, input: { document: record.id, content: envelope.content }, scope: at },
+				},
 				undo
 			);
 		},

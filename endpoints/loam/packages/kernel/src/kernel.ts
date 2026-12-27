@@ -47,12 +47,7 @@ import { recordedCommand } from './replay-recorded.js';
 
 export type { KernelPartsInternals };
 
-import {
-	JOURNAL_REPLAY,
-	type JournalFilterContext,
-	journalsCommand,
-	redactJournalRecord,
-} from './journal-redact.js';
+import { JOURNAL_REPLAY, journalsCommand, redactJournalRecord } from './journal-redact.js';
 
 export { UNJOURNALED_COMMANDS } from './journal-redact.js';
 
@@ -473,11 +468,11 @@ export async function createKernelParts(
 		...(provider ? [] : extra.filter((command) => !LATE_WRAPPED_COMMANDS.includes(command.name))),
 	];
 	const seqs = new Map<string, number>();
-	const journals = (command: string, ctx?: JournalFilterContext) => journalsCommand(command, ctx);
+	const isMutation = (name: string) => mutations?.get(name) === true;
 	const order = createJournalOrder(
-		journals,
+		journalsCommand,
 		() => internals.replaying === true,
-		(name) => mutations?.get(name) === true,
+		isMutation,
 		recordedCommand
 	);
 	// One journal middleware, shared by every registry, so they share one journal sequence. Each entry is held to
@@ -575,7 +570,7 @@ export async function createKernelParts(
 			order.track,
 			// Per-caller journal gate (#2105): keep tape rewind on replayed entries; skip unjournaled calls otherwise.
 			(name, input, context, next) =>
-				!(JOURNAL_REPLAY in context) && !journals(name, context)
+				!(JOURNAL_REPLAY in context) && !journalsCommand(name, context)
 					? next()
 					: journal(name, input, context, next),
 			observeThrows,
@@ -724,7 +719,7 @@ export async function createKernelParts(
 				commandSet: () => commandSet,
 				scope,
 				generation: () => generation,
-				isMutation: (name) => mutations.get(name) === true,
+				isMutation,
 				internals,
 				summaries,
 				run,
@@ -762,11 +757,11 @@ export async function createKernelParts(
 						.filter((command) => !refused.has(apps.owners.get(command.name)?.instance as string));
 				},
 				paletteCommands: () => registries.palette.listCommands(),
-				journaled: journals,
+				journaled: journalsCommand,
 				// A top-level call past the queue, journaled as its own: a confirmed run, or `palette-run`'s (phase 4's 7.1, 7.2).
 				runNow: (iface, name, input, fields, made = {}) =>
 					execute(iface, name, input, made, fields as KernelCallFields),
-				recordOrder: (traceId, resource) => order.store(traceId, resource),
+				recordOrder: order.store,
 				suspendOrder: order.suspend,
 				emit,
 				commandNames: () => [...(mutations?.keys() ?? [])],
@@ -924,11 +919,11 @@ export async function createKernelParts(
 				viewState,
 				overlays: overlays as OverlayStore,
 				owners: () => apps.owners,
-				isMutation: (name) => mutations.get(name) === true,
+				isMutation,
 				setCommands: setAppCommands,
 				// What each call's store operations tell the journal's order (#1936, #2117).
 				storeOrder: (traceId, instance) => order.store(traceId, `app:${instance}`),
-				docOrder: (traceId, resource) => order.store(traceId, resource),
+				docOrder: order.store,
 				palette: () => ({
 					commands: registries.palette.listCommands(),
 					rows: summarize(registries.palette),
@@ -949,7 +944,7 @@ export async function createKernelParts(
 				...(provider && !gated ? { person } : {}),
 				scope,
 				limits,
-				keysCollide: (a, b) => keybindings.collide(a, b),
+				keysCollide: keybindings.collide,
 				// The experiments' gates (phase 4's 5.3), which `late-settings` reads for the person the shell is for.
 				gate: {
 					open: (experiment) => lateParts?.experimentOpen(experiment) === true,
@@ -1056,11 +1051,15 @@ export async function createKernelParts(
 			fields === BOOT_FIELDS ||
 			// The instance refresh is the kernel's own too: queued, its fields would lose the mark the gate reads (9.5).
 			(gated && fields === INSTANCE_FIELDS) ||
-			// The agent interface waits for stage B, whose `late/` names its actor (phase 3 specification, 3.1).
-			!(queue || (!stageBEnded && (iface === 'agent' || !mutations.has(name))))
+			// The agent interface waits for stage B, whose `late/` names its actor (phase 3 specification, 3.1), and one
+			// person's calls for the check in it that they are still here.
+			!(queue || (!stageBEnded && (iface === 'agent' || QUEUED in fields || !mutations.has(name))))
 		)
 			return go();
-		const ticket: QueuedTicket = { person: person(), behind: pending[iface] };
+		const ticket: QueuedTicket = (fields as Record<symbol, QueuedTicket>)[QUEUED] ?? {
+			person: person(),
+			behind: pending[iface],
+		};
 		if (name.startsWith('auth-')) pending[iface] = ticket;
 		// `go` reads `fields` when the queue reaches it: the caller's, with the ticket.
 		fields = { ...fields, [QUEUED]: ticket } as KernelCallFields;
@@ -1095,7 +1094,10 @@ export async function createKernelParts(
 				retryable: false,
 			});
 		}
-		if (lateFailure && !mutations.has(name)) return failure(lateFailure);
+		const held = (fields as Record<symbol, QueuedTicket | undefined>)[QUEUED];
+		// Without `late/` nothing else refuses a call to whoever came after the person it is for.
+		if (lateFailure && !(mutations.has(name) && (!held || held.behind || held.person === person())))
+			return failure(lateFailure);
 		// Only a call the caller's interface may make: one it is not exposed to runs, and is refused as it was live, so a
 		// replay never answers it from an entry its handler could not have reached (#859). An app's call to another app's
 		// command, on the `apps` registry, which the `apps` chunk builds: none before the apps load, when nothing runs.
@@ -1221,7 +1223,7 @@ export async function createKernelParts(
 		let result: CommandResult<T>;
 		// A wrapper is tracked while it runs: its entry, written before `execute` returns, forwards its children's.
 		const wrapping = wrappers?.begin(name, traceId) === true;
-		const writes = mutations.get(name) === true || fields === BOOT_FIELDS;
+		const writes = isMutation(name) || fields === BOOT_FIELDS;
 		order.begin(traceId, writes, fields, own, name, {
 			interface: iface,
 			actor: context.actor,
@@ -1351,6 +1353,13 @@ export async function createKernelParts(
 		takesProject(() => apps)
 	);
 
+	const callWith =
+		(fields?: () => object): LoamKernel['call'] =>
+		(name, input, callOptions) =>
+			run('palette', name, input, callOptions, {
+				...fields?.(),
+				...(callOptions?.surface === 'console' ? { surface: 'console' } : {}),
+			});
 	const kernel: LoamKernel = {
 		version: 8,
 		bindShellKeys(perform) {
@@ -1359,14 +1368,12 @@ export async function createKernelParts(
 				if (performShellKey === perform) performShellKey = undefined;
 			};
 		},
-		call: (name, input, callOptions) =>
-			run(
-				'palette',
-				name,
-				input,
-				callOptions,
-				callOptions?.surface === 'console' ? { surface: 'console' } : undefined
-			),
+		call: callWith(),
+		personCall() {
+			const here = person();
+			// The ticket a queued call has, each its own, behind no sign-in: `late/` refuses it to anyone else.
+			return callWith(() => ({ [QUEUED]: { person: here } }));
+		},
 		listCommands: () => summarize(registries.palette),
 		subscribe(listener) {
 			listeners.add(listener);

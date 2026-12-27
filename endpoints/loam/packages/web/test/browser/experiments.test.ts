@@ -37,7 +37,7 @@ async function packGatedCopy(
 ): Promise<string> {
 	const dir = await mkdtemp(join(tmpdir(), `loam-gated-${app}-`));
 	tempDirs.push(dir);
-	await cp(await packApp(app), dir, { recursive: true });
+	await cp(await packApp(app, app === 'notes' ? 'anywhere' : 'native'), dir, { recursive: true });
 	const manifestPath = join(dir, 'app-manifest.json');
 	const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
 		manifest_version: number;

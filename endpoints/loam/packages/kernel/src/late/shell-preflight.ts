@@ -313,15 +313,16 @@ export async function runShellPreflight(
 			const sent = arg.project;
 			return archivedRefusal(typeof sent === 'string' ? { ...proj, name: sent, slug: sent } : proj);
 		}
-		const level = at.project === undefined ? 'workspace' : 'project';
-		if (!type.scopeLevels.includes(level)) {
-			return kernelFailure(
-				'DOCUMENT_SCOPE_UNSUPPORTED',
-				`A ${type.title} cannot be ${level === 'project' ? 'in a project' : 'at workspace level'}`,
-				`It supports ${type.scopeLevels.join(' and ')} level`
-			);
-		}
-		return documents.opens(type, at);
+		return type.scopeLevels.includes(at.project === undefined ? 'workspace' : 'project')
+			? documents.opens(type, at)
+			: // As `documents.ts`'s `levelRefusal` says it.
+				kernelFailure(
+					'DOCUMENT_SCOPE_UNSUPPORTED',
+					`A ${type.title} ${at.project ? 'cannot be' : 'belongs'} in a project`,
+					at.project
+						? 'Name the workspace, with null'
+						: "Run it in a project. Small things go in 'one-offs', which project-create makes if there is none"
+				);
 	};
 
 	if (PROJECT_PREFLIGHT.has(name)) {

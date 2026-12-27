@@ -27,8 +27,8 @@ afterEach(async () => {
 	await Promise.all(kernels.splice(0).map((kernel) => kernel.dispose()));
 });
 
-async function scoped(): Promise<ScopedWorkspace> {
-	const workspace = await createScopedWorkspace({ empty: true });
+async function scoped(options: ScopedWorkspaceOptions = {}): Promise<ScopedWorkspace> {
+	const workspace = await createScopedWorkspace({ empty: true, ...options });
 	kernels.push(workspace.kernel);
 	return workspace;
 }
@@ -227,6 +227,19 @@ describe('who a project is for, and what it is for', () => {
 			}),
 		]);
 		const { report } = await replayKernel(await journal.read());
+		expect(report.diverged).toBe(false);
+	});
+
+	it('takes no slug that another page on the same store took since this one read them', async () => {
+		const { kernel, store, journal } = await scoped();
+		const other = await scoped({ store });
+		await other.kernel.call('project-create', { name: 'Shop' });
+		const taken = await kernel.call('project-create', { name: 'Shop' });
+		expect(taken.error?.code).toBe('PROJECT_SLUG_UNAVAILABLE');
+		await kernel.call('project-create', { name: 'Label' });
+		expect(slugs(await list(kernel))).toEqual(['label']);
+		// A replay has no other page, so the refusal is answered from its record, and the rest runs again.
+		const { report } = await replayKernel(await journal.read(), { deployment: scopedDeployment() });
 		expect(report.diverged).toBe(false);
 	});
 

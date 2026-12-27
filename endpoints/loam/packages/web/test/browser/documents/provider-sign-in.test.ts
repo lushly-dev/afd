@@ -26,7 +26,10 @@ let site: DeploymentSite;
 
 beforeAll(async () => {
 	site = await serveDeployment({
-		config: providerDeployment(['password'], deploymentEntry('notes', await packApp('notes'))),
+		config: providerDeployment(
+			['password'],
+			deploymentEntry('notes', await packApp('notes', 'anywhere'))
+		),
 		authHost: {
 			organization: { slug: 'acme', name: 'Acme' },
 			methods: ['password'],

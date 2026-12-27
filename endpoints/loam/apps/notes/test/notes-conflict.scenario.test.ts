@@ -29,6 +29,7 @@ describe('notes-conflict scenario (headless)', () => {
 		if (!parsed.success) return;
 
 		const { kernel, replay } = await createAppTestKernel({
+			scope: { project: 'atlas' },
 			manifest: await readAppManifest(ROOT),
 			definition: () => import('../src/native.js'),
 		});

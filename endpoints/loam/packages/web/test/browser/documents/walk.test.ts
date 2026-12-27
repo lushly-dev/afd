@@ -39,7 +39,7 @@ beforeAll(async () => {
 		sandbox: true,
 		config: deploymentFile(
 			deploymentEntry('hello', await packApp('hello')),
-			deploymentEntry('notes', await packApp('notes')),
+			deploymentEntry('notes', await packApp('notes', 'anywhere')),
 			deploymentEntry('sheet', await sheetPackage())
 		),
 	});
@@ -47,9 +47,9 @@ beforeAll(async () => {
 		sandbox: true,
 		config: deploymentFile(
 			deploymentEntry('hello', await packApp('hello')),
-			deploymentEntry('notes', await packApp('notes')),
+			deploymentEntry('notes', await packApp('notes', 'anywhere')),
 			deploymentEntry('sheet', await sheetPackage()),
-			deploymentEntry('checklist', await packApp('checklist'))
+			deploymentEntry('checklist', await packApp('checklist', 'anywhere'))
 		),
 	});
 }, 120_000);
@@ -522,7 +522,17 @@ describe('P2-D5: the editor area, a seeded walk', () => {
 							type: 'sheet',
 							title: `Sheet ${step}`,
 							...(project ? { project } : {}),
-						})) as { data?: { id: string } };
+						})) as { data?: { id: string }; error?: { code: string } };
+						const session = (await kernelCall(page, 'auth-session-get')) as {
+							data?: { status: string };
+						};
+						// Made, or the walk would walk no view editor and say nothing. The one refusal is Vault's, to a
+						// person a sign-out or a reload has left signed out, and the walk still names it. Nobody meets
+						// it: New names no project but One-offs, and makes the rest in the scope the page shows.
+						const barred = project === 'vault' && session.data?.status !== 'authenticated';
+						expect(created.error?.code, `Seed ${start}, step ${step}: ${steps.join(', ')}`).toBe(
+							barred ? 'PROJECT_NOT_FOUND' : undefined
+						);
 						if (created.data) {
 							documents.push(created.data.id);
 							sheets.add(created.data.id);

@@ -272,7 +272,7 @@ export function createDocumentCallController(deps: {
 				return kernelFailure(
 					'SCOPE_NOT_GRANTED',
 					'An app cannot move a document to another project',
-					"Move only within the app's scope, or to workspace level with project: null"
+					"Move only within the app's scope, or, of a type made there, to workspace level with project: null"
 				);
 			}
 		}

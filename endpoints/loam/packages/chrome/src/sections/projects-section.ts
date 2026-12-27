@@ -23,6 +23,8 @@ import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/text-field/define';
 import '@lushly-dev/violet-elements/progress/define';
 import type { VioletTextField } from '@lushly-dev/violet-elements/text-field';
+import { ONE_OFFS } from '../new/one-offs.js';
+import { oneOffs, PURPOSE, sayWhy } from '../new/shared-project.js';
 import { type ProjectLookup, resourceLinkUrl } from '../resource-link.js';
 import { formatRoute } from '../route-format.js';
 import {
@@ -124,6 +126,15 @@ const createForm = html<LoamProjectsSection>`
 const list = html<LoamProjectsSection>`
 	<h1 id="heading" tabindex="-1">Projects</h1>
 	<loam-project-hub data-ref="hub">
+		<violet-button
+			slot="action"
+			data-ref="oneOffsButton"
+			appearance="secondary"
+			title="${PURPOSE}"
+			?disabled="${(x) => x.busy}"
+			@click="${(x) => x.openOneOffs()}"
+			>${ONE_OFFS.name}</violet-button
+		>
 		<violet-button
 			slot="action"
 			data-ref="newButton"
@@ -682,6 +693,15 @@ export class LoamProjectsSection extends FASTElement {
 			return null;
 		}
 		return { result, here };
+	}
+
+	/** The shared project's home, which its scope shows: an archived one's too, where it is restored. */
+	async openOneOffs(): Promise<void> {
+		const call = this.kernel?.personCall();
+		if (!call) return;
+		const there = await oneOffs(call);
+		const went = there.data ? await call('scope-set', { project: there.data.id }) : there;
+		if (!went.success) sayWhy(call, `${ONE_OFFS.name} could not be opened`, went.error);
 	}
 
 	/** New project and Edit are toggles: a second press closes the form. */

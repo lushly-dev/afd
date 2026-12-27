@@ -2,7 +2,7 @@
 	"name": "@lushly-dev/loam-app-notes",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Loam's first document type, native: notes, text a person writes in the editor area, at workspace level or in a project. It lands with no shell change",
+	"description": "Loam's first document type, native: notes, text a person writes in the editor area, in a project. It lands with no shell change",
 	"license": "MIT",
 	"type": "module",
 	"engines": {

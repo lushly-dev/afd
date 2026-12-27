@@ -152,7 +152,7 @@ const NOTES_TYPE = {
 	instance: 'notes',
 	app: 'notes',
 	editorKind: 'native',
-	scopeLevels: ['workspace', 'project'],
+	scopeLevels: ['project'],
 	templates: [],
 };
 
@@ -414,6 +414,7 @@ function notesShellJob(density: Density, caller: CallerInterface = 'person'): Sp
 				const { createAppTestKernel } = await import('@lushly-dev/loam-testing');
 				const { kernel } = await createAppTestKernel({
 					manifest: NOTES_MANIFEST,
+					scope: { project: 'atlas' },
 					definition: () => import('../src/native.js'),
 				});
 				disposeKernel = () => kernel.dispose();

@@ -31,6 +31,7 @@ describe('violet-tree JTBD scenarios (spec §9.1)', () => {
 	beforeAll(async () => {
 		[manifest, nativeDefinition] = await Promise.all([readAppManifest(ROOT), importNative()]);
 		const warm = await createAppTestKernel({
+			scope: { project: 'atlas' },
 			manifest,
 			definition: () => Promise.resolve(nativeDefinition),
 			config: { interface: PINNED_INTERFACE },
@@ -61,6 +62,7 @@ describe('violet-tree JTBD scenarios (spec §9.1)', () => {
 				}
 				const scenario = parsed.scenario;
 				const { kernel, replay } = await createAppTestKernel({
+					scope: { project: 'atlas' },
 					manifest,
 					definition: () => Promise.resolve(nativeDefinition),
 					config: { interface: PINNED_INTERFACE },

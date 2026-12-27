@@ -176,6 +176,7 @@ describe('checklist concurrent mutations', () => {
 
 async function kernelWithChecklist() {
 	const { kernel, replay } = await createAppTestKernel({
+		scope: { project: 'atlas' },
 		manifest: await readAppManifest(ROOT),
 		definition: () => import('../src/app.js'),
 	});

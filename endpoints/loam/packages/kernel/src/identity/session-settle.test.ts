@@ -1631,4 +1631,73 @@ describe("P3-E4: the re-check of step 2's fixes", () => {
 			personChanged: true,
 		});
 	});
+
+	it('#5769: work that takes several calls is its person’s alone, also while a sign-out is still under way', async () => {
+		// Signed out, a workspace that asks for a sign-in says that of what needs one.
+		for (const [out, options] of [
+			['SESSION_CHANGED', {}],
+			['UNAUTHORIZED', { identity: PROVIDER, membership: ACME, empty: true }],
+		] as const) {
+			const made = await workspace(options);
+			const { kernel, auth } = made;
+			await signIn(kernel, 'bea@example.com');
+			const call = kernel.personCall();
+			const toast = () => call('toast-show', { message: 'Made' });
+			expect((await toast()).success).toBe(true);
+			// Bea has gone, and no page has heard of it yet.
+			let heard = false;
+			const stop = kernel.subscribe((event) => {
+				heard ||= event.command === 'auth-sign-out';
+			});
+			const leaving = kernel.call('auth-sign-out');
+			while (auth.getSession().status === 'authenticated') await Promise.resolve();
+			expect(heard).toBe(false);
+			const late = [toast(), call('project-create', { name: 'Late' })];
+			const codes = (await Promise.all(late)).map(({ error }) => error?.code);
+			expect(codes).toEqual(['SESSION_CHANGED', out]);
+			expect((await leaving).success).toBe(true);
+			expect(heard).toBe(true);
+			stop();
+			await signIn(kernel, 'olu@example.com');
+			expect((await toast()).error?.code).toBe('SESSION_CHANGED');
+			expect((await kernel.call('project-get', { project: 'late' })).success).toBe(false);
+			// The next person's own go on, as theirs do once they are back.
+			expect((await kernel.personCall()('toast-show', { message: 'Made' })).success).toBe(true);
+			await kernel.call('auth-sign-out');
+			await signIn(kernel, 'bea@example.com');
+			expect((await toast()).success).toBe(true);
+		}
+	});
+
+	it('#5769: a call of one person’s waits for the check that they are still here, before stage B too', async () => {
+		const auth = new MockAuthAdapter();
+		auth._setUser(user(BEA));
+		const journal = new MemoryJournalSink();
+		const kernel = await createKernel({
+			store: new MemoryAdapter(),
+			storeKind: 'memory',
+			journal,
+			auth,
+			environment: createFixedEnvironment(),
+			host: 'test',
+			boot: readBoot(scopedDeployment()) as NonNullable<Parameters<typeof createKernel>[0]['boot']>,
+		});
+		kernels.push(kernel);
+		const call = kernel.personCall();
+		auth._setUser(user(OLU));
+		// A read stage A holds, which runs at once for whoever is here.
+		const [mine, any] = await Promise.all([
+			call('auth-session-get'),
+			kernel.call('auth-session-get'),
+		]);
+		expect(any.success).toBe(true);
+		expect(mine.error?.code).toBe('SESSION_CHANGED');
+		expect(JSON.stringify(mine)).not.toContain(OLU);
+		// And it is counted as `call`'s is, from the console too.
+		for (const from of [kernel.call, kernel.personCall()])
+			await from('shell-info-get', {}, { surface: 'console' });
+		const counted = (await journal.read()).filter(({ command }) => command === 'shell-info-get');
+		expect(counted).toHaveLength(2);
+		for (const { context } of counted) expect(context).toMatchObject({ surface: 'console' });
+	});
 });

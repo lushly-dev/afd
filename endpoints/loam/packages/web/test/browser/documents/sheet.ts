@@ -72,6 +72,8 @@ export const SHEET_MANIFEST = {
 				id: 'sheet',
 				title: 'Sheet',
 				icon: 'system/document',
+				// Made outside a project too, for the suites that open one at both levels (#5769).
+				scope_levels: ['workspace', 'project'],
 				content_schema: {
 					type: 'object',
 					properties: { text: { type: 'string', maxLength: 10000 } },

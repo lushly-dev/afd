@@ -95,7 +95,8 @@ function manifestToml(
 
 	const lines: string[] = [...head, ...section];
 
-	if (documentType === 'native') {
+	// In a project too, where a document is made.
+	if (documentType !== 'none') {
 		lines.push('', '[app]', 'scope_levels = ["workspace", "project"]');
 	}
 
@@ -455,7 +456,7 @@ function documentTestSnippet(id: string, documentType: AppDocumentType): string 
 		return `
 	it('creates a document, saves its content and replays deterministically', async () => {
 		const manifest = await readAppManifest(fileURLToPath(new URL('..', import.meta.url)));
-		const { kernel, replay } = await createAppTestKernel({ manifest, definition });
+		const { kernel, replay } = await createAppTestKernel({ manifest, definition, scope: { project: 'atlas' } });
 		const created = await kernel.call<{ id: string }>('document-create', {
 			type: ${JSON.stringify(typeId).replaceAll('"', "'")},
 			title: 'Starter',
@@ -482,7 +483,7 @@ function documentTestSnippet(id: string, documentType: AppDocumentType): string 
 	return `
 	it('creates a kit document, updates its content and replays deterministically', async () => {
 		const manifest = await readAppManifest(fileURLToPath(new URL('..', import.meta.url)));
-		const { kernel, replay } = await createAppTestKernel({ manifest, __SOURCE__ });
+		const { kernel, replay } = await createAppTestKernel({ manifest, __SOURCE__, scope: { project: 'atlas' } });
 		const created = await kernel.call<{ id: string }>('document-create', {
 			type: ${JSON.stringify(typeId).replaceAll('"', "'")},
 			title: 'Starter',

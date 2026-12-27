@@ -10,6 +10,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 const kernelIn = async (project?: string) =>
 	createAppTestKernel({
+		scope: { project: 'atlas' },
 		manifest: await readAppManifest(ROOT),
 		definition: () => import('../src/native.js'),
 		...(project !== undefined ? { scope: { project } } : {}),

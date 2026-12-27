@@ -67,6 +67,21 @@ describe('the late chunk failing to load', () => {
 		await kernel.dispose();
 	});
 
+	it('#5769: runs no call of one person’s for whoever came after them', async () => {
+		const auth = new MockAuthAdapter();
+		auth._setUser({ id: 'bea', email: 'bea@example.com' });
+		const kernel = await createKernel(options({ auth }));
+		const call = kernel.personCall();
+		expect((await call('auth-session-get')).success).toBe(true);
+		expect(kernel.lateFailure).toBeDefined();
+		auth._setUser({ id: 'olu', email: 'olu@example.com' });
+		const read = await call('auth-session-get');
+		expect(read.error?.code).toBe('LATE_COMMANDS_UNAVAILABLE');
+		expect(JSON.stringify(read)).not.toContain('olu');
+		expect((await kernel.call('auth-session-get')).success).toBe(true);
+		await kernel.dispose();
+	});
+
 	it('cancels retry backoff immediately when disposed (#5210)', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		try {

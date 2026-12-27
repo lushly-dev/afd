@@ -38,7 +38,7 @@ beforeAll(async () => {
 	site = await serveDeployment({
 		config: deploymentFile(
 			deploymentEntry('hello', await packApp('hello')),
-			deploymentEntry('notes', await packApp('notes'))
+			deploymentEntry('notes', await packApp('notes', 'anywhere'))
 		),
 	});
 });

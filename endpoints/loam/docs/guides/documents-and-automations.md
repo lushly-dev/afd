@@ -34,7 +34,8 @@ loam app check catalog
 When a document needs a custom editor UI, rich selection model, or custom storage layout, declare a full document type:
 
 - Request both `documents` and `store` grants.
-- Declare `[app] scope_levels = ["workspace", "project"]` if documents live inside projects as well as workspaces.
+- Declare `[app] scope_levels = ["workspace", "project"]`, or `["project"]` alone. Either way a document is made in a project, where the others on it find it.
+- Only when a type's documents belong to the workspace, such as a team's handbook, add `scope_levels = ["workspace"]` to that type's `[[ui.documents]]` entry.
 - Under `[[ui.documents]]`, provide:
   - `id`, `title`, `icon` (from `ICONS_V1`), `content_schema`, and `content_version = 1`.
   - `instance_commands` (typically `<id>-content-get` and `<id>-content-set`) using `documentContentKey(input.document)` from `@lushly-dev/loam-sdk`.

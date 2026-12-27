@@ -47,6 +47,7 @@ async function weightAfter(
 	{ type, from, between, typed }: Edit = { type: 'fontWeight', from: 700, typed: '600' }
 ): Promise<unknown> {
 	const { kernel } = await createAppTestKernel({
+		scope: { project: 'atlas' },
 		manifest: await readAppManifest(ROOT),
 		definition: () => import('../src/native.js'),
 	});

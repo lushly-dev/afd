@@ -8,14 +8,18 @@
  * `recent: true` then `document-open { preview: false }`, and focus goes to the new editor; choosing a
  * creator runs its command, and a failure is a `danger` toast. Every person's action here is a command, so
  * an agent does the same by calling them.
+ *
+ * A document is made in a project (#5769). Outside one, New offers each type in One-offs, the project everybody shares
+ * for small things: choosing one makes the document there, and the project the first time.
  */
 
 import { css, FASTElement, html } from '@lushly-dev/fast-element';
-import type { LoamKernel } from '@lushly-dev/loam-kernel';
-import type { DocumentRecordV1, DocumentTypeV1, NewItemV1 } from '@lushly-dev/loam-sdk';
+import type { LoamKernel, ProjectV1, ScopeV1 } from '@lushly-dev/loam-kernel';
+import type { DocumentTypeV1, NewItemV1 } from '@lushly-dev/loam-sdk';
 import '@lushly-dev/violet-elements/menu/define';
 import '@lushly-dev/violet-elements/menu-item/define';
 import type { VioletMenu } from '@lushly-dev/violet-elements/menu';
+import { ONE_OFFS } from './one-offs.js';
 
 /** What this chunk reads of the shell, so it imports nothing first paint holds but FAST (2.4). */
 export interface NewHost {
@@ -24,111 +28,88 @@ export interface NewHost {
 	readonly ownerDocument: Document;
 }
 
-/** What New offers here, and the sentence for the types the level does not allow (7). */
+/** What New can make: here, or in One-offs, where `into` is set. */
+export type NewChoice = NewItemV1 & { into?: string };
+
+/** What New offers here (7). */
 export interface NewOffer {
-	items: NewItemV1[];
+	items: NewChoice[];
 	/** The plugin each item belongs to, by its instance, for the menu's headings. */
-	plugins: Map<NewItemV1, { instance: string; title: string }>;
-	/** At workspace level with nothing to offer and project-only types: `Choose a project to create a …`. */
-	elsewhere: string | null;
+	plugins: Map<NewChoice, { instance: string; title: string }>;
 }
 
-/** `new-list`, with each item's plugin and the sentence for nothing to offer here (7). */
+/** `new-list`, with each item's plugin, and outside a project what One-offs takes (7). */
 export async function readNew(kernel: LoamKernel): Promise<NewOffer> {
 	const [listed, types, apps, scope] = await Promise.all([
 		kernel.call<{ items: NewItemV1[] }>('new-list'),
 		kernel.call<{ types: DocumentTypeV1[] }>('document-type-list', { all: true }),
 		kernel.call<{ apps: Array<{ instance: string; title: string }> }>('app-list'),
-		kernel.call<{ scope: { project?: string } }>('scope-get'),
+		kernel.call<{ scope: ScopeV1 }>('scope-get'),
 	]);
-	const items = listed.data?.items ?? [];
+	const items: NewChoice[] = listed.data?.items ?? [];
 	const byType = new Map((types.data?.types ?? []).map((type) => [type.id, type]));
 	const titles = new Map((apps.data?.apps ?? []).map((app) => [app.instance, app.title]));
-	const plugins = new Map<NewItemV1, { instance: string; title: string }>();
+	const at = scope.data?.scope;
+	// With the types unread, nothing says which are made in a project.
+	if (types.data && at && at.project === undefined) {
+		const { data: shared } = await kernel.call<ProjectV1>('project-get', {
+			project: ONE_OFFS.slug,
+		});
+		// As New there has them, what the person made last first; until there is one, as the types come.
+		const there = shared
+			? (
+					await kernel.call<{ items: NewItemV1[] }>(
+						'new-list',
+						{},
+						{ scope: { ...at, project: shared.id } }
+					)
+				).data?.items
+			: [...byType.values()].flatMap(({ id: type, icon, templates }) =>
+					templates.map(
+						({ id: template, title }): NewItemV1 => ({
+							kind: 'document',
+							type,
+							template,
+							title,
+							icon,
+							recent: false,
+						})
+					)
+				);
+		for (const item of there ?? [])
+			if (item.kind === 'document' && !byType.get(item.type)?.scopeLevels.includes('workspace'))
+				items.push({ ...item, into: shared?.name ?? ONE_OFFS.name });
+	}
+	const plugins = new Map<NewChoice, { instance: string; title: string }>();
 	for (const item of items) {
 		const instance = item.kind === 'creator' ? item.instance : byType.get(item.type)?.instance;
 		if (instance !== undefined)
 			plugins.set(item, { instance, title: titles.get(instance) ?? instance });
 	}
-	const atWorkspace = scope.data?.scope.project === undefined;
-	const projectOnly = [...byType.values()]
-		.filter((type) => !type.scopeLevels.includes('workspace'))
-		.map((type) => type.title);
-	return {
-		items,
-		plugins,
-		elsewhere:
-			items.length === 0 && atWorkspace && projectOnly.length > 0
-				? `Choose a project to create a ${projectOnly.join(' or a ')}`
-				: null,
-	};
+	return { items, plugins };
 }
 
 /**
- * Create what `item` names, as the menu does: a template's document, then opened, focus going to its editor;
- * a creator's command. A failure is a `danger` toast. True when it ran.
+ * Make what was chosen, as whoever chose it: `first` runs before it, as the palette's closing does, so focus can go
+ * to the new editor. Once somebody else is here `call` is refused, also where it would tell them of it. Whoever waits
+ * between the choice and this gives the `call` they made before it.
  */
-export async function runNew(host: NewHost, item: NewItemV1): Promise<boolean> {
-	const kernel = host.kernel;
-	if (!kernel) return false;
-	// As a failed save's toast: what failed, its code and suggestion, for 30 seconds (documents specification, 5.5).
-	const fail = (
-		error: { code?: string; message?: string; suggestion?: string } | undefined,
-		what: string
-	) =>
-		void kernel.call('toast-show', {
+export async function runNew(
+	host: NewHost,
+	item: NewChoice,
+	first?: () => Promise<unknown>,
+	call = host.kernel?.personCall()
+): Promise<void> {
+	if (!call) return;
+	await first?.();
+	try {
+		const { makeNew } = await import('./run-new.js');
+		await makeNew(host, item, call);
+	} catch {
+		await call('toast-show', {
 			tone: 'danger',
-			durationMs: 30_000,
-			message:
-				`${what} could not be created: ${error?.message ?? 'it failed'}${error?.code ? ` (${error.code})` : ''}${error?.suggestion ? `. ${error.suggestion}` : ''}`.slice(
-					0,
-					200
-				),
+			message: `${item.title} could not be created. Reload the page`,
 		});
-	if (item.kind === 'creator') {
-		const result = await kernel.call(item.command, {});
-		if (!result.success) fail(result.error, item.title);
-		return result.success;
-	}
-	const created = await kernel.call<DocumentRecordV1>('document-create', {
-		type: item.type,
-		template: item.template,
-		recent: true,
-	});
-	if (!created.success || !created.data) {
-		fail(created.error, item.title);
-		return false;
-	}
-	const opened = await kernel.call<{ tab: string }>('document-open', {
-		document: created.data.id,
-		preview: false,
-	});
-	if (!opened.success || !opened.data) {
-		fail(opened.error, item.title);
-		return false;
-	}
-	await focusEditor(host, opened.data.tab);
-	return true;
-}
-
-/** The editor area's controller, as the editor chunk sets it on the shell, read by its shape alone. */
-interface AreaLike {
-	readonly idle: Promise<void>;
-	readonly lifecycle: readonly [unknown, ReadonlyMap<string, { editor?: HTMLElement | null }>];
-}
-
-/** Focus the new tab's editor once the area renders it, within two seconds (7). */
-async function focusEditor(host: NewHost, tab: string): Promise<void> {
-	const view = host.ownerDocument.defaultView ?? window;
-	for (let frame = 0; frame < 120; frame++) {
-		const area = (host as unknown as { editor?: AreaLike }).editor;
-		if (area) await area.idle;
-		const editor = area?.lifecycle[1].get(tab)?.editor;
-		if (editor?.isConnected) {
-			editor.focus();
-			return;
-		}
-		await new Promise((resolve) => view.requestAnimationFrame(resolve));
 	}
 }
 
@@ -138,6 +119,7 @@ const template = html<LoamNewMenu>`<violet-menu label="New document"></violet-me
  * New slots no trigger into its menu, so the menu's anchor is the button's box only when it fills the host. Left empty,
  * it has no size: the panel opens over the button, and WebKit neither paints the panel nor gives it the pointer (#4572).
  */
+
 const styles = css`
 	/* Over the New button, so the menu's panel opens from it; the panel alone takes the pointer. */
 	:host {
@@ -240,7 +222,9 @@ export class LoamNewMenu extends FASTElement {
 		super.connectedCallback();
 		// A template selected from a previous person's or project's menu must never create here.
 		this.#off = this.host?.kernel?.subscribe?.((event) => {
-			if (event.scopeChanged || event.personChanged || event.actorChanged) {
+			// A sign-in or sign-out on this computer's own page marks no change of actor.
+			const signed = event.success && event.mutation && event.command.startsWith('auth-');
+			if (event.scopeChanged || event.actorChanged || signed) {
 				this.#revision++;
 				this.menu.hide();
 				this.menu.replaceChildren();
@@ -313,7 +297,10 @@ export class LoamNewMenu extends FASTElement {
 		this.menu.handleTriggerKeydown(new KeyboardEvent('keydown', { key }));
 	}
 
-	/** The items by the DOM API, a heading per plugin when more than one: their text is untrusted (D8). */
+	/**
+	 * The items by the DOM API, a heading per plugin when more than one, or when One-offs takes them: their text is
+	 * untrusted (D8).
+	 */
 	#render(offer: NewOffer): void {
 		const doc = this.ownerDocument;
 		const menu = this.menu;
@@ -327,8 +314,11 @@ export class LoamNewMenu extends FASTElement {
 		const groups = new Map<string, { title: string; items: HTMLElement[] }>();
 		for (const row of offer.items) {
 			const plugin = offer.plugins.get(row) ?? { instance: '', title: '' };
-			const group = groups.get(plugin.instance) ?? { title: plugin.title, items: [] };
-			groups.set(plugin.instance, group);
+			// An instance's id has no space, so a plugin that makes some here and some there has a group for each.
+			const key = row.into ? `${plugin.instance} there` : plugin.instance;
+			const title = row.into ? `${plugin.title} in ${row.into}` : plugin.title;
+			const group = groups.get(key) ?? { title, items: [] };
+			groups.set(key, group);
 			const made = item(row.title, () => {
 				if (this.host) void runNew(this.host, row);
 			});
@@ -342,8 +332,8 @@ export class LoamNewMenu extends FASTElement {
 		}
 		const children: HTMLElement[] = [];
 		if (offer.items.length === 0) {
-			children.push(item(offer.elsewhere ?? 'No document templates available'));
-		} else if (groups.size === 1) {
+			children.push(item('No document templates available'));
+		} else if (groups.size === 1 && !offer.items[0]?.into) {
 			children.push(...[...groups.values()].flatMap((group) => group.items));
 		} else {
 			let index = 0;
@@ -359,6 +349,12 @@ export class LoamNewMenu extends FASTElement {
 				wrapper.append(heading, ...group.items);
 				children.push(wrapper);
 			}
+			if (offer.items.some(({ into }) => into))
+				children.push(
+					item('Choose a project instead', () => {
+						void this.host?.kernel?.call('section-open', { section: 'projects' });
+					})
+				);
 		}
 		menu.replaceChildren(...children);
 	}

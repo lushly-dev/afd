@@ -33,12 +33,12 @@ let viewSite: DeploymentSite;
 beforeAll(async () => {
 	browser = await chromium.launch();
 	site = await serveDeployment({
-		config: deploymentFile(deploymentEntry('notes', await packApp('notes'))),
+		config: deploymentFile(deploymentEntry('notes', await packApp('notes', 'anywhere'))),
 	});
 	viewSite = await serveDeployment({
 		sandbox: true,
 		config: deploymentFile(
-			deploymentEntry('notes', await packApp('notes')),
+			deploymentEntry('notes', await packApp('notes', 'anywhere')),
 			deploymentEntry('sheet', await sheetPackage())
 		),
 	});
@@ -130,7 +130,7 @@ describe('P2-D10: the editor area under axe', () => {
 		const workspace = await serveDeployment({
 			config: deploymentFile(
 				deploymentEntry('hello', await packApp('hello')),
-				deploymentEntry('notes', await packApp('notes'))
+				deploymentEntry('notes', await packApp('notes', 'anywhere'))
 			),
 		});
 		const { page, context } = await openShell(browser, workspace.root);

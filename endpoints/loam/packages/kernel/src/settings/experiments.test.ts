@@ -788,7 +788,8 @@ describe("P4-E5: the reviews' cases (step 9)", () => {
 			return origList<T>(table, filter);
 		}) as typeof store.list;
 
-		const v1Boot = workspace({ store, manifest: v1 });
+		// It makes no projects of its own: v2's shell has made them by the time it goes on.
+		const v1Boot = workspace({ store, manifest: v1, empty: true });
 		await v1AtSettle;
 
 		// While v1's settle is paused after planning, v2 boots, commits longV2, and enables `probe.extra`.

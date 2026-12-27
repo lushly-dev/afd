@@ -18,8 +18,7 @@ import {
 	type PaletteItem,
 	SHELL_KEY_ACTIONS,
 } from '@lushly-dev/loam-kernel';
-import type { NewItemV1 } from '@lushly-dev/loam-sdk';
-import type { NewHost } from '../new/new-menu.js';
+import type { NewChoice, NewHost } from '../new/new-menu.js';
 import type { LoamPalette, PaletteFailure, PaletteResult } from './palette.js';
 
 /** What the host reads of the shell. */
@@ -37,7 +36,7 @@ interface PaletteShell extends NewHost {
 type Row =
 	| { document: string }
 	| { setting: string }
-	| { item: NewItemV1 }
+	| { item: NewChoice }
 	| { inbox: true }
 	| { builder: true }
 	| { taskPanel: true }
@@ -163,7 +162,7 @@ export class ShellPalette {
 					description:
 						item.kind === 'creator'
 							? `Runs ${item.command}`
-							: `Creates a document from ${item.title}`,
+							: `Creates a document from ${item.title}${item.into ? ` in ${item.into}` : ''}`,
 					disabled: false,
 				};
 			});
@@ -288,10 +287,11 @@ export class ShellPalette {
 		if (!kernel) return null;
 		const row = this.#rows.get(name);
 		if (row && 'item' in row) {
-			// The palette closes first, so focus can go to the new editor (7).
-			await kernel.call('palette-close');
+			// Before anything is waited for: it is made as whoever chose it.
+			const call = kernel.personCall();
 			const { runNew } = await import('../new/new-menu.js');
-			await runNew(this.#shell, row.item);
+			// The palette closes first, so focus can go to the new editor (7).
+			await runNew(this.#shell, row.item, () => call('palette-close'), call);
 			return null;
 		}
 		if (row && 'taskPanel' in row) {

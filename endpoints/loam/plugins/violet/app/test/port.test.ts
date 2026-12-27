@@ -28,6 +28,7 @@ async function bootKernel(options?: {
 }) {
 	const manifest = await readAppManifest(ROOT);
 	return createAppTestKernel({
+		scope: { project: 'atlas' },
 		manifest,
 		definition: () => import('../src/native.js'),
 		...(options?.grants ? { grants: options.grants } : {}),

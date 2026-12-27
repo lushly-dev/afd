@@ -29,7 +29,7 @@ let viewSite: DeploymentSite;
 beforeAll(async () => {
 	browser = await chromium.launch();
 	const hello = deploymentEntry('hello', await packApp('hello'));
-	const notes = deploymentEntry('notes', await packApp('notes'));
+	const notes = deploymentEntry('notes', await packApp('notes', 'anywhere'));
 	site = await serveDeployment({ config: deploymentFile(hello, notes) });
 	viewSite = await serveDeployment({
 		sandbox: true,

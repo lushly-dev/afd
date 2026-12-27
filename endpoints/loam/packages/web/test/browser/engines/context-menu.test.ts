@@ -24,7 +24,7 @@ let site: DeploymentSite;
 
 beforeAll(async () => {
 	site = await serveDeployment({
-		config: deploymentFile(deploymentEntry('notes', await packApp('notes'))),
+		config: deploymentFile(deploymentEntry('notes', await packApp('notes', 'anywhere'))),
 	});
 	browser = await launchEngine();
 }, 120_000);

@@ -170,7 +170,7 @@ beforeAll(async () => {
 	[memos, memosAlone, notes, tasks, hello] = await Promise.all([
 		memosApp(fixtures),
 		memosApp(fixtures, false),
-		packApp('notes'),
+		packApp('notes', 'anywhere'),
 		packApp('tasks'),
 		packApp('hello'),
 	]);
@@ -272,14 +272,15 @@ describe('P2-D8: New', () => {
 		await button.focus();
 		await page.keyboard.press('Enter');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
-		// At workspace level: memos' creator and notes' template, by the rail's order, `order` then the
-		// instance; tasks is project-only, as memos' type is.
+		// At workspace level: memos' creator and notes' template, by the rail's order, `order` then the instance. Memos'
+		// own type is made in a project, so in One-offs from here (#5769).
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(['Broken memo', 'Blank note']);
+			.toEqual(['Broken memo', 'Blank note', 'Blank memo', 'Choose a project instead']);
 		expect(await page.locator('loam-new-menu [role="group"] .heading').allTextContents()).toEqual([
 			'Memos',
 			'Notes',
+			'Memos in One-offs',
 		]);
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('ArrowDown');
@@ -287,9 +288,9 @@ describe('P2-D8: New', () => {
 		await page.keyboard.press('Home');
 		expect((await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('End');
-		expect((await focusedOn(page)).text).toBe('Blank note');
+		expect((await focusedOn(page)).text).toBe('Choose a project instead');
 		await page.keyboard.press('ArrowUp');
-		expect((await focusedOn(page)).text).toBe('Broken memo');
+		expect((await focusedOn(page)).text).toBe('Blank memo');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('New document');
@@ -301,7 +302,7 @@ describe('P2-D8: New', () => {
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('New document');
 		await page.keyboard.press('ArrowUp');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('Blank note');
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('Choose a project instead');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
 		// A second press of the button while it is open closes it.
@@ -320,8 +321,8 @@ describe('P2-D8: New', () => {
 		await documentsSection(page);
 		await newButton(page).click();
 		await menuItems(page).first().waitFor();
-		// Only templates and creators belong here.
-		await page.keyboard.press('End');
+		// After memos' creator, which is first.
+		await page.keyboard.press('ArrowDown');
 		await page.keyboard.press('Enter');
 		await editorIdle(page);
 		await expect
@@ -410,7 +411,7 @@ describe('P2-D8: New', () => {
 });
 
 describe('P2-D8: New with only a project-only type', () => {
-	it('P2-D8: names the project-only type at workspace level and offers it in a project', async () => {
+	it('P2-D8: offers the project-only type in One-offs at workspace level, and here in a project', async () => {
 		const site = await serveDeployment({
 			config: deploymentFile(deploymentEntry('memos', memosAlone)),
 		});
@@ -421,12 +422,14 @@ describe('P2-D8: New with only a project-only type', () => {
 		await newButton(page).click();
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(['Choose a project to create a Memo']);
+			.toEqual(['Blank memo', 'Choose a project instead']);
 		expect(
-			await menuItems(page).evaluateAll((items) =>
-				items.map((item) => item.hasAttribute('disabled'))
-			)
-		).toEqual([true]);
+			await page
+				.locator('loam-new-menu')
+				.getByRole('group', { name: 'Memos in One-offs' })
+				.locator('violet-menu-item')
+				.allTextContents()
+		).toEqual(['Blank memo']);
 		// A menu from the workspace must close on a project change. App creation is on the rail.
 		expect(await page.locator('loam-new-menu violet-menu-item[data-new="app"]').count()).toBe(0);
 		expect(await page.getByRole('button', { name: 'New app', exact: true }).isVisible()).toBe(true);
@@ -436,6 +439,297 @@ describe('P2-D8: New with only a project-only type', () => {
 		await expect.poll(() => newButton(page).getAttribute('aria-expanded')).toBe('false');
 		await newButton(page).click();
 		await expect.poll(() => menuItems(page).allTextContents()).toEqual(['Blank memo']);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+		await site.close();
+	});
+
+	it('#5769: each app has its heading, what was made last comes first, and it is made there wherever the person goes', async () => {
+		const site = await serveDeployment({
+			config: deploymentFile(
+				deploymentEntry('notes', await packApp('notes')),
+				deploymentEntry('memos', memosAlone)
+			),
+		});
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await surfacesIdle(page);
+		await kernelCall(page, 'project-create', { name: 'Atlas' });
+		const headings = () => page.locator('loam-new-menu [role="group"] .heading').allTextContents();
+		await documentsSection(page);
+		await newButton(page).click();
+		await expect.poll(headings).toEqual(['Memos in One-offs', 'Notes in One-offs']);
+		await page.keyboard.press('Escape');
+		// They leave for Atlas as soon as One-offs is made: the note is still made where New said.
+		await page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: {
+					call(name: string, input: object): Promise<unknown>;
+					subscribe(listener: (event: { command: string }) => void): () => void;
+				};
+			};
+			const stop = kernel.subscribe(({ command }) => {
+				if (command !== 'project-create') return;
+				stop();
+				void kernel.call('scope-set', { project: 'atlas' });
+			});
+		});
+		await newButton(page).click();
+		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		const held = async (project: string) =>
+			(
+				(await kernelCall(page, 'document-list', { project })) as {
+					data?: { documents: Array<{ type: string }> };
+				}
+			).data?.documents.map(({ type }) => type) ?? [];
+		await expect.poll(() => held('one-offs')).toEqual(['notes']);
+		expect(await held('atlas')).toEqual([]);
+		await expect
+			.poll(async () => (await editorView(page))?.[0]?.tabs.map((tab) => tab.name))
+			.toEqual(['Blank note']);
+		// A project somebody gave another name is called what it is called.
+		await kernelCall(page, 'project-update', { project: 'one-offs', name: 'Odds and ends' });
+		await kernelCall(page, 'scope-set', { project: null });
+		await settle(page);
+		await documentsSection(page);
+		await newButton(page).click();
+		await expect.poll(headings).toEqual(['Notes in Odds and ends', 'Memos in Odds and ends']);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+		await site.close();
+	});
+
+	it('#5769: New closes for the next person, and offers nothing twice when the types cannot be read', async () => {
+		const site = await serveDeployment({
+			config: deploymentFile(
+				deploymentEntry('notes', await packApp('notes', 'anywhere')),
+				deploymentEntry('memos', memosAlone)
+			),
+		});
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await surfacesIdle(page);
+		const offered = () =>
+			page.locator('loam-new-menu .heading, loam-new-menu violet-menu-item').allTextContents();
+		const signIn = () =>
+			kernelCall(page, 'auth-sign-in', {
+				method: 'credentials',
+				email: 'ada@example.com',
+				password: 'x',
+			});
+		await signIn();
+		// Renamed, and closed to everybody else since.
+		await kernelCall(page, 'project-create', {
+			name: 'Private work',
+			slug: 'one-offs',
+			access: { mode: 'restricted', members: ['mock-user-ada@example.com'] },
+		});
+		await documentsSection(page);
+		await newButton(page).click();
+		await expect.poll(offered).toContain('Memos in Private work');
+		await page.keyboard.press('Escape');
+		const answer = (given: boolean) =>
+			page.locator('loam-new-menu').evaluate((element, given) => {
+				const menu = element as unknown as {
+					host: { kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> } } | null;
+				};
+				const shell = document.querySelector('loam-shell') as unknown as typeof menu.host & object;
+				const { kernel } = shell;
+				const call = async (name: string, ...rest: unknown[]) =>
+					name === 'document-type-list'
+						? { success: false, error: { code: 'FAILED', message: 'Not now' } }
+						: kernel.call(name, ...rest);
+				menu.host = given
+					? ({ ...shell, kernel: { ...kernel, call }, ownerDocument: document } as typeof menu.host)
+					: shell;
+			}, given);
+		await answer(true);
+		await newButton(page).click();
+		await expect.poll(offered).toEqual(['Blank note']);
+		await page.keyboard.press('Escape');
+		await answer(false);
+		await newButton(page).click();
+		await expect.poll(offered).toContain('Memos in Private work');
+		// An agent that reads who is signed in closes nothing.
+		await kernelCall(page, 'auth-session-get');
+		expect(await newButton(page).getAttribute('aria-expanded')).toBe('true');
+		// Signing out on this computer's own page marks no change of actor.
+		await kernelCall(page, 'auth-sign-out');
+		await expect.poll(offered).toEqual([]);
+		expect(await newButton(page).getAttribute('aria-expanded')).toBe('false');
+		// What one person chose is not made as the next, who came while its code was loading.
+		let load = (): void => {};
+		const loading = new Promise<void>((resolve) => {
+			load = resolve;
+		});
+		await page.route('**/assets/run-new-*', async (route) => {
+			await loading;
+			await route.continue();
+		});
+		await newButton(page).click();
+		const asked = page.waitForResponse(/run-new-/);
+		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await signIn();
+		load();
+		await (await asked).finished();
+		await page.waitForTimeout(500);
+		const made = async () =>
+			(
+				(await kernelCall(page, 'document-list', { project: 'all' })) as {
+					data?: { total: number };
+				}
+			).data?.total;
+		expect(await made()).toBe(0);
+		expect(await page.locator('loam-toast').count()).toBe(0);
+		// The next one chosen is.
+		await newButton(page).click();
+		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await expect.poll(made).toBe(1);
+		// Nor is what they chose in the palette, when they leave as it closes.
+		const refused = page.evaluate(() => {
+			type Call = (name: string, ...rest: unknown[]) => Promise<unknown>;
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: {
+					call: Call;
+					personCall(): Call;
+					subscribe(listener: (event: { command: string; success: boolean }) => void): () => void;
+				};
+			};
+			const real = shell.kernel;
+			// The palette closes as whoever chose in it.
+			const personCall = () => {
+				const call = real.personCall();
+				return (async (name, ...rest) => {
+					const answer = await call(name, ...rest);
+					if (name === 'palette-close') await real.call('auth-sign-out');
+					return answer;
+				}) satisfies Call;
+			};
+			Object.defineProperty(shell, 'kernel', {
+				value: { ...real, personCall },
+				configurable: true,
+			});
+			return new Promise((told) => {
+				real.subscribe(({ command, success }) => command === 'toast-show' && told(success));
+			});
+		});
+		await page.evaluate(() =>
+			(
+				document.querySelector('loam-shell') as unknown as {
+					openPalette(q?: string): Promise<void>;
+				}
+			).openPalette('new blank')
+		);
+		await page.locator('loam-palette violet-option', { hasText: 'New: Blank note' }).click();
+		expect(await refused).toBe(false);
+		await signIn();
+		expect(await made()).toBe(1);
+		expect(await page.locator('loam-toast').count()).toBe(0);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+		await site.close();
+	});
+
+	/** Notes as it ships, with how many documents One-offs holds and the project the page is in. */
+	const openNotes = async () => {
+		const site = await serveDeployment({
+			config: deploymentFile(deploymentEntry('notes', await packApp('notes'))),
+		});
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await surfacesIdle(page);
+		const places = async () => {
+			const { data } = (await kernelCall(page, 'document-list', { project: 'one-offs' })) as {
+				data?: { total: number };
+			};
+			return data?.total ?? 0;
+		};
+		const inOneOffs = async () => {
+			const { data } = (await kernelCall(page, 'scope-get')) as {
+				data: { project?: { slug: string; purpose: string; access: { mode: string } } };
+			};
+			return data.project;
+		};
+		return { site, opened, page, places, inOneOffs };
+	};
+
+	it('#5769: a note begun outside a project is made in One-offs, which the first one makes', async () => {
+		const { site, opened, page, places, inOneOffs } = await openNotes();
+		// Asked for outright, by an agent too, it is refused with where to make it.
+		for (const refused of [
+			await kernelCall(page, 'document-create', { type: 'notes' }),
+			await agentCall(page, 'document-create', { type: 'notes', project: null }),
+		]) {
+			expect(refused).toMatchObject({
+				error: {
+					code: 'DOCUMENT_SCOPE_UNSUPPORTED',
+					suggestion: expect.stringContaining("'one-offs'"),
+				},
+			});
+		}
+		await documentsSection(page);
+		// The page begins at the top of main: an editor area with no tab takes no room above it.
+		const top = async (name: string) => (await page.locator(name).first().boundingBox())?.y;
+		expect(await top('loam-documents-section')).toBe(await top('loam-main'));
+		await newButton(page).click();
+		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await expect.poll(places).toBe(1);
+		expect(await inOneOffs()).toMatchObject({
+			slug: 'one-offs',
+			purpose: 'Small things that belong to no other project, for everybody to see.',
+			access: { mode: 'workspace' },
+		});
+		await expect
+			.poll(async () => (await editorView(page))?.[0]?.tabs.map((tab) => tab.name))
+			.toEqual(['Blank note']);
+		// The next, from the palette, goes to the same project.
+		await kernelCall(page, 'scope-set', { project: null });
+		await settle(page);
+		await page.evaluate(() =>
+			(
+				document.querySelector('loam-shell') as unknown as {
+					openPalette(q?: string): Promise<void>;
+				}
+			).openPalette('new blank')
+		);
+		const option = page.locator('loam-palette violet-option', { hasText: 'New: Blank note' });
+		await expect.poll(() => option.textContent()).toContain('in One-offs');
+		await option.click();
+		await expect.poll(places).toBe(2);
+		expect((await inOneOffs())?.slug).toBe('one-offs');
+		const projects = (await kernelCall(page, 'project-list')) as { data: { total: number } };
+		expect(projects.data.total).toBe(1);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+		await site.close();
+	});
+
+	it('#5769: an archived One-offs takes nothing more, and says why by the name it has now', async () => {
+		const { site, opened, page, places, inOneOffs } = await openNotes();
+		await documentsSection(page);
+		await newButton(page).click();
+		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await expect.poll(places).toBe(1);
+		await kernelCall(page, 'project-update', { project: 'one-offs', name: 'Odds and ends' });
+		await kernelCall(page, 'project-archive', { project: 'one-offs' });
+		await kernelCall(page, 'scope-set', { project: null });
+		await settle(page);
+		await documentsSection(page);
+		await newButton(page).click();
+		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		const toast = page.locator('loam-toast[tone="danger"]');
+		await toast.waitFor();
+		expect(await toast.evaluate((element) => element.shadowRoot?.textContent)).toContain(
+			'Odds and ends is archived, or not open to everybody (ONE_OFFS_CLOSED). Choose another project'
+		);
+		expect(await places()).toBe(1);
+		// They are left where they were.
+		expect(await inOneOffs()).toBeNull();
+		// Or they choose a project themselves.
+		await documentsSection(page);
+		await newButton(page).click();
+		await menuItems(page).filter({ hasText: 'Choose a project instead' }).click();
+		await page.locator('loam-projects-section h1', { hasText: 'Projects' }).waitFor();
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 		await site.close();
@@ -1211,6 +1505,10 @@ describe('P2-D8: the reviews of step 11', () => {
 		const section = page.locator('loam-main loam-documents-section');
 		await expect.poll(() => section.locator('tbody tr').count()).toBe(200);
 		expect(await section.locator('.more p').textContent()).toBe('Showing 200 of 201');
+		// The list scrolls inside the shell, which the window never scrolls away from.
+		expect(
+			await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)
+		).toBe(0);
 		await section.getByRole('button', { name: 'Show more' }).click();
 		await expect.poll(() => section.locator('tbody tr').count()).toBe(201);
 		expect(await section.locator('.more').isVisible()).toBe(false);
