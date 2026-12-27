@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "4af78e72c8138a691a4fc6c36f75f37aff6596361e48728a903b2cd093c82891",
+  "current_import_sha256": "26f1e12ba9fa0bf7ed2abe0d55806279aa58ac0adebe3bde96a62fbb9bb0dc8d",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
+  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199); Keep the 180-day fold test on the full-year window and run the other 12 bench fold tests on a shorter window without unused report snapshots (lushly-dev/afd#6004)"
 }
