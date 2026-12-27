@@ -23,6 +23,7 @@ const styles = css`
 		color: var(--violet-color-text-primary);
 	}
 	:host([hidden]),
+	:host([empty]),
 	[hidden] {
 		display: none;
 	}

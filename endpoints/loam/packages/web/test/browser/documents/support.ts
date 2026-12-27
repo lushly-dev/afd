@@ -575,7 +575,10 @@ async function replayPorts() {
 	> = {};
 	for (const app of ['hello', 'notes', 'checklist'] as const) {
 		const manifest = JSON.parse(
-			await readFile(join(await packApp(app), 'app-manifest.json'), 'utf8')
+			await readFile(
+				join(await packApp(app, app === 'hello' ? 'native' : 'anywhere'), 'app-manifest.json'),
+				'utf8'
+			)
 		) as { view?: { handlers?: string } };
 		const view = app === 'checklist';
 		packages[`apps/${app}/`] = {

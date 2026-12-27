@@ -259,7 +259,7 @@ export function validateLayoutState(value: unknown): LayoutValidation {
 		return invalid(
 			'',
 			`A layout state must be an object; got ${describe(value)}`,
-			'Pass a complete layout state, as layout-get returns it'
+			'Pass all that layout-get returns, or omit replace to merge a part'
 		);
 	}
 	if (value.version !== 0) {
@@ -286,14 +286,7 @@ export function validateLayoutState(value: unknown): LayoutValidation {
 
 /** A deep copy of a layout state. */
 export function cloneLayout(state: LayoutStateV0): LayoutStateV0 {
-	return {
-		version: 0,
-		sidebar: { ...state.sidebar },
-		inspector: { ...state.inspector },
-		agents: { ...state.agents },
-		panel: { ...state.panel },
-		compact: { ...state.compact },
-	};
+	return structuredClone(state);
 }
 
 /**

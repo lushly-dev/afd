@@ -495,15 +495,19 @@ export class LoamDocumentsSection extends FASTElement {
 			this.#replace(holder, []);
 			return;
 		}
-		const { readNew, runNew } = await import('../new/new-menu.js');
+		const { runNew, readNew } = await import('../new/new-menu.js');
 		const offer = await readNew(this.kernel);
 		const host = this.host;
 		this.#replace(
 			holder,
 			offer.items.length === 0
-				? [el('p', { class: 'muted' }, offer.elsewhere ?? 'Nothing to create here')]
+				? [el('p', { class: 'muted' }, 'Nothing to create here')]
 				: offer.items.map((item) => {
-						const button = el('button', { type: 'button', class: 'button' }, `New ${item.title}`);
+						const button = el(
+							'button',
+							{ type: 'button', class: 'button' },
+							`New ${item.title}${item.into ? ` in ${item.into}` : ''}`
+						);
 						button.dataset.key = JSON.stringify(
 							item.kind === 'creator'
 								? [item.kind, item.instance, item.command]

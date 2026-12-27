@@ -95,7 +95,7 @@ describe('P7-C1: kit types in the registry (13.1)', () => {
 			app: 'kitprobe',
 			scopeLevels: ['workspace', 'project'],
 			contentVersion: 1,
-			templates: [{ id: 'blank', title: 'Blank' }],
+			templates: [{ id: 'blank', title: 'Kit list' }],
 			surfaces: ['editor'],
 			binding: {
 				model: 'command',

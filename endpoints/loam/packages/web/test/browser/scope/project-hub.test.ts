@@ -566,6 +566,109 @@ describe('the project hub (#5769)', () => {
 		await opened.context.close();
 	});
 
+	it('opens One-offs, the project everybody shares, and makes it the first time', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		const button = section(page).getByRole('button', { name: 'One-offs' });
+		const answers = (given: Record<string, object>) =>
+			section(page).evaluate((element, given) => {
+				type Call = (name: string, ...rest: unknown[]) => Promise<unknown>;
+				type Kernel = { call: Call; personCall(): Call };
+				const it = element as unknown as { kernel: Kernel; real?: Kernel };
+				it.real ??= it.kernel;
+				const { real } = it;
+				it.kernel = {
+					...real,
+					personCall: () => {
+						const call = real.personCall();
+						return async (name, ...rest) => given[name] ?? call(name, ...rest);
+					},
+				};
+			}, given);
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		await button.waitFor();
+		for (const visit of ['made', 'found']) {
+			await kernelCall(page, 'section-open', { section: 'projects' });
+			await button.click();
+			await section(page).locator('h1', { hasText: 'One-offs' }).waitFor();
+			expect(await section(page).locator('.purpose').textContent(), visit).toBe(
+				'Small things that belong to no other project, for everybody to see.'
+			);
+			expect(page.url(), visit).toContain('/p/one-offs');
+			await kernelCall(page, 'scope-set', { project: null });
+			await expect.poll(() => names(page), { message: visit }).toEqual(['One-offs']);
+		}
+		const refusal = (message: string, code?: string) => ({
+			success: false,
+			error: { code, message, suggestion: 'Ask an owner' },
+		});
+		// Archived, it still opens, since its page is where it is restored.
+		await kernelCall(page, 'project-archive', { project: 'one-offs' });
+		await kernelCall(page, 'scope-set', { project: null });
+		await button.click();
+		await section(page).getByRole('button', { name: 'Restore' }).click();
+		await expect
+			.poll(async () => (await kernelCall(page, 'project-get', { project: 'one-offs' })) as object)
+			.toMatchObject({ data: { status: 'active' } });
+		await kernelCall(page, 'scope-set', { project: null });
+		await expect.poll(() => names(page)).toEqual(['One-offs']);
+		// Why it could not be opened, or made.
+		for (const [message, given] of [
+			['Not now', { 'scope-set': refusal('Not now') }],
+			[
+				'Not today',
+				{
+					'project-get': refusal('None', 'PROJECT_NOT_FOUND'),
+					'project-create': refusal('Not today'),
+				},
+			],
+		] as const) {
+			await answers(given);
+			await button.click();
+			await page
+				.locator('loam-toast', { hasText: `One-offs could not be opened: ${message}` })
+				.waitFor();
+		}
+		// Who leaves while it is looked for makes nothing and goes nowhere, and the next person is told nothing of it.
+		await answers({});
+		await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'ada@example.com',
+			password: 'x',
+		});
+		const calls = await section(page).evaluate(async (element) => {
+			type Call = (name: string, ...rest: unknown[]) => Promise<{ error?: { code: string } }>;
+			const it = element as unknown as {
+				kernel: { call: Call; personCall(): Call };
+				openOneOffs(): Promise<void>;
+			};
+			const real = it.kernel;
+			const calls: unknown[] = [];
+			it.kernel = {
+				...real,
+				personCall: () => {
+					const call = real.personCall();
+					return async (name, ...rest) => {
+						const answer = await call(name, ...rest);
+						calls.push([name, answer.error?.code]);
+						if (name === 'project-get') await real.call('auth-sign-out');
+						return answer;
+					};
+				},
+			};
+			await it.openOneOffs();
+			return calls;
+		});
+		expect(calls).toEqual([
+			['project-get', undefined],
+			['scope-set', 'SESSION_CHANGED'],
+		]);
+		expect(await said(page)).toBe('');
+		expect(page.url()).not.toContain('/p/');
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
 	it('leaves a person who went on while the project was saved with what they chose, and with their focus', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;

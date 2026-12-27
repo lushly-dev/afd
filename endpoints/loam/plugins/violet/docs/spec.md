@@ -297,8 +297,8 @@ template; its effect on the deployment's `apps` budget is measured when built, a
 
 ### 4.3 Scope
 
-`scope_levels` is the app's: `["workspace", "project"]` (the owner's answer to question 5). A
-handler's store is the call's scope's, so every command, `violet-tree-compare`'s other tree
+The app's `scope_levels` is `["workspace", "project"]` (the owner's answer to question 5). A tree is made in
+a project, as every document is (Loam's D259). A handler's store is the call's scope's, so every command, `violet-tree-compare`'s other tree
 included, reaches only trees in the call's scope.
 
 ### 4.4 Binding and selection

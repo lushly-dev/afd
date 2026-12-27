@@ -26,7 +26,7 @@ import {
 export const CALL_MARK = Symbol();
 
 /**
- * A queued call's ticket: the person signed in when it was queued, and the `auth-*` call queued ahead of it on
+ * A queued call's ticket, or one of a `personCall`: the person signed in when it was queued or made, and the `auth-*` call queued ahead of it on
  * its interface that had not ended then, whose `left`, the person it left signed in, `late/` sets when it ends.
  */
 export interface QueuedTicket {

@@ -312,17 +312,20 @@ export class LoamDocumentsSidebar extends FASTElement {
 		if (!scope) return;
 		const list = (input: object) =>
 			kernel.call<{ documents: DocumentRecordV1[]; total: number }>('document-list', input);
-		const types = await kernel.call<{ types: DocumentTypeV1[] }>('document-type-list');
+		const types = await import('./types-here.js').then(
+			({ typesHere }) => typesHere(kernel),
+			() => undefined
+		);
 		if (scope !== this.#scope) return;
-		if (!types.success) {
+		if (!types?.data) {
 			tree.busy = false;
 			tree.failure = {
-				message: types.error?.message ?? 'The documents could not be read',
-				...(types.error?.suggestion ? { suggestion: types.error.suggestion } : {}),
+				message: types?.error?.message ?? 'The documents could not be read',
+				suggestion: types?.error?.suggestion,
 			};
 			return;
 		}
-		this.#types = types.data?.types ?? [];
+		this.#types = types.data.types;
 		const titleOf = (type: string) => this.#types.find((each) => each.id === type)?.title ?? type;
 		const [recent, trash, ...branches] = await Promise.all([
 			list({ sort: 'recent', limit: RECENT }),

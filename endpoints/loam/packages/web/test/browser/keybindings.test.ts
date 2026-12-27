@@ -43,7 +43,7 @@ beforeAll(async () => {
 		config: deploymentFile(deploymentEntry('hello', await packApp('hello', 'view'))),
 	});
 	editors = await serveDeployment({
-		config: deploymentFile(deploymentEntry('notes', await packApp('notes'))),
+		config: deploymentFile(deploymentEntry('notes', await packApp('notes', 'anywhere'))),
 	});
 	empty = await serveDeployment({ config: 'deployment_version = 2\n\n[apps]\n' });
 	browser = await chromium.launch();

@@ -45,8 +45,8 @@ beforeAll(async () => {
 	browser = await chromium.launch();
 	const [hello, notes, checklist] = await Promise.all([
 		packApp('hello'),
-		packApp('notes'),
-		packApp('checklist'),
+		packApp('notes', 'anywhere'),
+		packApp('checklist', 'anywhere'),
 	]);
 	site = await serveDeployment({
 		sandbox: true,

@@ -124,6 +124,11 @@ export interface LoamKernel {
 		input?: unknown,
 		options?: CallOptions
 	): Promise<CommandResult<T>>;
+	/**
+	 * {@link call} for the person signed in now, for work of theirs that takes several calls: once they have left, each
+	 * is refused, as `SESSION_CHANGED` when somebody else is here, also before the page has heard of it (#5769).
+	 */
+	personCall(): LoamKernel['call'];
 	listCommands(): CommandSummary[];
 	subscribe(listener: (event: KernelEvent) => void): () => void;
 	readonly agent: Pick<LoamKernel, 'call' | 'listCommands'>;

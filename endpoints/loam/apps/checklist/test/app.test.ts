@@ -27,6 +27,7 @@ interface Read {
 
 const kernelIn = async (project?: string, grants?: string[]) =>
 	createAppTestKernel({
+		scope: { project: 'atlas' },
 		manifest: await readAppManifest(ROOT),
 		definition: () => import('../src/app.js'),
 		...(project !== undefined ? { scope: { project } } : {}),

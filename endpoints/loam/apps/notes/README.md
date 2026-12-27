@@ -1,7 +1,7 @@
 # Notes
 
-Loam's first document type, native: a note is text a person writes in the editor area, at workspace
-level or in a project. It has no rail entry, sidebar or main: its documents open in the editor area,
+Loam's first document type, native: a note is text a person writes in the editor area, in a project
+(one made outside every project before that was so stays where it is). It has no rail entry, sidebar or main: its documents open in the editor area,
 from the command palette or an agent's `document-open`, and `notes-editor` holds a draft until it
 saves, every two seconds after an edit, on Mod+S and when its tab closes. `notes-content-get`,
 `notes-content-set` (undoable), `notes-export` and `notes-import` are its instance commands, so the

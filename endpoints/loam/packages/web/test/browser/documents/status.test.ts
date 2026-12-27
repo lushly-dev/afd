@@ -28,7 +28,7 @@ let site: DeploymentSite;
 beforeAll(async () => {
 	browser = await chromium.launch();
 	site = await serveDeployment({
-		config: deploymentFile(deploymentEntry('notes', await packApp('notes'))),
+		config: deploymentFile(deploymentEntry('notes', await packApp('notes', 'anywhere'))),
 	});
 }, 120_000);
 

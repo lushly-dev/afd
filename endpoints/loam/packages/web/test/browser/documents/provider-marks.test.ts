@@ -39,7 +39,7 @@ let sheetDir: string;
 beforeAll(async () => {
 	const [hello, notes, sheet] = await Promise.all([
 		packApp('hello'),
-		packApp('notes'),
+		packApp('notes', 'anywhere'),
 		sheetPackage(),
 	]);
 	sheetDir = sheet;

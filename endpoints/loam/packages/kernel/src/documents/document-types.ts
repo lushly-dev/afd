@@ -116,7 +116,12 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 				icon: declared.icon ?? 'system/document',
 				instance,
 				app,
-				scopeLevels: [...(declared.scope_levels ?? manifest?.app?.scope_levels ?? ['workspace'])],
+				// Made in a project, unless the type itself says that its documents belong to the workspace (#5769).
+				scopeLevels: [
+					...(declared.scope_levels ?? [
+						manifest?.app?.scope_levels?.includes('project') ? 'project' : 'workspace',
+					]),
+				],
 				declared,
 			};
 			types.set(
@@ -125,7 +130,8 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 					? {
 							...shared,
 							contentVersion: 1,
-							templates: [{ id: 'blank', title: 'Blank' }],
+							// Titled as the type, so New tells one app's kit types apart.
+							templates: [{ id: 'blank', title: declared.title }],
 							surfaces: ['editor'],
 							binding: { ...KIT_BINDING },
 							instanceCommands: [],

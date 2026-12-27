@@ -1844,6 +1844,43 @@ describe('the third round', () => {
 		expect(await textOf(kernel, document)).toBe('confirmed');
 	});
 
+	it('#5769: a question of one person’s call releases that call alone, so the next of theirs keeps its place', async () => {
+		const store = new MemoryAdapter();
+		const first = await createScopedWorkspace({
+			store,
+			deployment: probeDeployment(),
+			ports: probePorts(),
+		});
+		const made = await first.kernel.call<{ id: string }>('document-create', { type: 'probe' });
+		const document = (made.data as { id: string }).id;
+		await first.kernel.dispose();
+		const ports_ = probePorts();
+		const kernel = await createKernel({
+			store,
+			storeKind: 'memory',
+			journal: new MemoryJournalSink(),
+			auth: new MockAuthAdapter(),
+			environment: createFixedEnvironment(),
+			host: 'test',
+			boot: readBoot(probeDeployment()) as BootProjectionV2,
+			appsLoader: async () => ({ deployment: probeDeployment(), ports: ports_ }),
+		});
+		kernels.push(kernel);
+		// Each queues behind stage B, and the first asks in the slot.
+		const call = kernel.personCall();
+		const waiting = call('probe-content-set', { document, text: 'confirmed' });
+		const next = call('project-create', { name: 'Lantern' });
+		const last = kernel.call('project-list');
+		await kernel.appsReady;
+		const prompt = await slotPrompt(kernel);
+		// What was asked for after it goes on in order: the next made a project, which the last one lists.
+		const listed = await last;
+		expect(JSON.stringify(listed)).toContain('Lantern');
+		expect(await next).toMatchObject({ success: true });
+		await kernel.call('overlay-dismiss', { overlayId: prompt.overlayId, result: 'confirm' });
+		expect(await waiting).toMatchObject({ success: true });
+	});
+
 	it('A: the confirmed write takes its chain back and checks again: a document trashed meanwhile takes no write', async () => {
 		const { kernel } = await createScopedWorkspace({
 			deployment: probeDeployment(),

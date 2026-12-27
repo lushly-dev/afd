@@ -170,8 +170,9 @@ export const documentsStyles = css`
 		align-items: end;
 		gap: var(--violet-space-inline-tight);
 	}
+	/* Fixed: placed below a long list, it would stretch the window past the shell. */
 	.said {
-		position: absolute;
+		position: fixed;
 		inline-size: 1px;
 		block-size: 1px;
 		overflow: hidden;

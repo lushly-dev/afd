@@ -254,7 +254,9 @@ const packed = new Map<string, Promise<string>>();
 export function packApp(
 	app: 'hello' | 'tally' | 'tasks' | 'notes' | 'checklist',
 	// `kit`: Hello's native manifest at version 5, with two kit document types (phase 7 specification, 13.1).
-	kind: 'native' | 'view' | 'mounted' | 'kit' = 'native'
+	// `anywhere`: Notes or Checklist. Both make documents outside a project too, as a type may say, for the suites whose
+	// subject is the editor area or the documents section at both levels (#5769).
+	kind: 'native' | 'view' | 'mounted' | 'kit' | 'anywhere' = 'native'
 ): Promise<string> {
 	const key = `${app}-${kind}`;
 	const held = packed.get(key);
@@ -267,6 +269,14 @@ export function packApp(
 			out,
 		});
 		if (!result.out) throw new Error(JSON.stringify(result.report.refusals));
+		if (kind === 'anywhere' || kind === 'kit') {
+			const path = join(out, 'app-manifest.json');
+			const manifest = JSON.parse(await readFile(path, 'utf8')) as {
+				ui: { documents: Array<{ scope_levels?: string[] }> };
+			};
+			for (const type of manifest.ui.documents) type.scope_levels = ['workspace', 'project'];
+			await writeFile(path, JSON.stringify(manifest, null, '\t'));
+		}
 		return out;
 	})();
 	packed.set(key, pack);
