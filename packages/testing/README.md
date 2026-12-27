@@ -30,8 +30,9 @@ This package provides utilities for testing AFD commands:
 ### Subprocess Scenario Execution
 
 `ScenarioExecutor` can run each step through the installed `afd` CLI. The
-server URL and transport are passed to each `afd call` without changing the
-developer's saved CLI connection:
+server URL (and optional `transport`; by default the CLI infers the transport
+from the URL) is passed to each `afd call` without changing the developer's
+saved CLI connection:
 
 ```typescript
 import { ScenarioExecutor } from '@lushly-dev/afd-testing';
@@ -39,7 +40,6 @@ import { ScenarioExecutor } from '@lushly-dev/afd-testing';
 const executor = new ScenarioExecutor({
   cliPath: '/path/to/afd',
   serverUrl: 'http://localhost:3100/mcp',
-  transport: 'http',
 });
 ```
 

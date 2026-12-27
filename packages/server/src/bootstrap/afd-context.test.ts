@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bindContextState } from '../context-scope.js';
 import type { ContextConfig } from '../server-types.js';
 import {
 	createAfdContextEnterCommand,
@@ -202,6 +203,26 @@ describe('createAfdContextEnterCommand', () => {
 		expect(result.error?.code).toBe('CONTEXT_NOT_FOUND');
 		expect(result.error?.suggestion).toContain('afd-context-list');
 		expect(result.error?.recovery).toEqual({ kind: 'call', command: 'afd-context-list' });
+	});
+
+	it('points SESSION_REQUIRED recovery advice at MCP 2026-07-28 /mcp and stdio rather than /message', async () => {
+		const contexts = makeContexts();
+		const state = createContextState();
+		const stateless = bindContextState({}, null);
+		const enter = await createAfdContextEnterCommand(() => contexts, state).handler(
+			{ context: 'print' },
+			stateless
+		);
+		const exit = await createAfdContextExitCommand(state).handler({}, stateless);
+
+		for (const result of [enter, exit]) {
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('SESSION_REQUIRED');
+			expect(result.error?.suggestion).toContain('2026-07-28');
+			expect(result.error?.suggestion).toContain('/mcp');
+			expect(result.error?.suggestion).toContain('stdio');
+			expect(result.error?.suggestion).not.toContain('/message');
+		}
 	});
 });
 

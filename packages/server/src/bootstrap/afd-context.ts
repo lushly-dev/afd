@@ -51,7 +51,7 @@ function sessionRequired(): CommandResult<never> {
 		code: 'SESSION_REQUIRED',
 		message: 'Entering or exiting a context needs an MCP session, and this request has none',
 		suggestion:
-			'Send an MCP initialize request to /message and repeat its Mcp-Session-Id response header on later requests, or send _meta["dev.afd/context"] on each request to the stateless /mcp endpoint or to /rpc, /batch and /stream',
+			'Use MCP 2026-07-28 on /mcp and send _meta["dev.afd/context"] on each request (or send it to /rpc, /batch and /stream), use stdio for a session-scoped context, or repeat Mcp-Session-Id if you already hold an MCP session',
 	});
 }
 

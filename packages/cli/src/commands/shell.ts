@@ -77,7 +77,7 @@ export function registerShellCommand(program: Command): void {
 		.option('-u, --url <url>', 'Server URL to connect to (default: the saved connection)')
 		.addOption(
 			transportOption(
-				'Transport (default: the saved one, else sse for a /sse URL, http for a /message URL, streamable-http otherwise)'
+				'Transport (default: the saved one, else streamable-http, or sse for /sse, http for /message)'
 			)
 		)
 		.option('--timeout <ms>', 'Request timeout in milliseconds (default: the saved timeout)')
@@ -264,7 +264,9 @@ async function isToolName(session: ShellSession, name: string): Promise<boolean>
 function printHelp(): void {
 	console.log(chalk.bold('Available Commands:'));
 	console.log();
-	console.log(`  ${chalk.cyan('connect <url> [sse|http]')} Connect to an MCP server`);
+	console.log(
+		`  ${chalk.cyan('connect <url> [streamable-http|sse|http]')} Connect to an MCP server`
+	);
 	console.log(`  ${chalk.cyan('disconnect')}        Disconnect from server`);
 	console.log(`  ${chalk.cyan('status')}            Show connection status`);
 	console.log(`  ${chalk.cyan('tools [category]')}  List available tools`);
@@ -275,7 +277,7 @@ function printHelp(): void {
 	console.log(`  ${chalk.cyan('exit')}              Exit the shell`);
 	console.log();
 	console.log(chalk.dim('Examples:'));
-	console.log(chalk.dim('  connect http://localhost:3100/sse'));
+	console.log(chalk.dim('  connect http://localhost:3100/mcp'));
 	console.log(chalk.dim('  call todo-create {"title": "Buy milk"}'));
 	console.log(chalk.dim('  todo-get id=todo-123'));
 	console.log(chalk.dim('  todo-update id=todo-123 title="Buy oat milk"'));
@@ -385,13 +387,13 @@ async function refreshShellOAuthIfNeeded(session: ShellSession, force = false): 
 }
 
 /**
- * Handle `connect <url> [sse|http]`.
+ * Handle `connect <url> [streamable-http|sse|http]`.
  */
 async function handleConnect(session: ShellSession, rest: string): Promise<void> {
 	const [url, transport, ...extra] = rest.split(/\s+/).filter(Boolean);
 	const valid = transport === undefined || (TRANSPORTS as readonly string[]).includes(transport);
 	if (!url || !valid || extra.length > 0) {
-		printError('Usage: connect <url> [sse|http]');
+		printError('Usage: connect <url> [streamable-http|sse|http]');
 		return;
 	}
 

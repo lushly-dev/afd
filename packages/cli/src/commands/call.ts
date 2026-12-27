@@ -64,7 +64,7 @@ export function registerCallCommand(program: Command): void {
 		.option('--connect <url>', 'Use an MCP server URL for this call without changing saved config')
 		.addOption(
 			transportOption(
-				'Transport type for --connect (default: inferred from the URL: sse for /sse, http for /message, streamable-http otherwise)',
+				'Transport type for --connect (default: streamable-http, or sse for /sse, http for /message)',
 				undefined,
 				'--transport <type>'
 			)

@@ -56,4 +56,107 @@ describe('CliWrapper CLI contract', () => {
 			error: { type: 'parse_error', message: expect.stringContaining('Failed to parse JSON') },
 		});
 	});
+
+	it('omits --transport by default so the CLI infers transport from serverUrl', async () => {
+		const result = await wrapper.execute('echo-args', {});
+		expect(result).toMatchObject({
+			success: true,
+			result: {
+				success: true,
+				data: {
+					args: ['call', 'echo-args', '--connect', 'http://test.example/mcp', '--format', 'json'],
+				},
+			},
+		});
+	});
+
+	it.each(['http', 'sse'] as const)(
+		'passes an explicit %s transport through to the CLI',
+		async (transport) => {
+			const explicit = new CliWrapper({
+				cliPath: fixturePath,
+				serverUrl: 'http://test.example/mcp',
+				transport,
+			});
+			const result = await explicit.execute('echo-args', {});
+			expect(result).toMatchObject({
+				success: true,
+				result: {
+					success: true,
+					data: {
+						args: [
+							'call',
+							'echo-args',
+							'--connect',
+							'http://test.example/mcp',
+							'--transport',
+							transport,
+							'--format',
+							'json',
+						],
+					},
+				},
+			});
+		}
+	);
+
+	it('updates and clears transport through configure()', async () => {
+		const configurable = new CliWrapper({
+			cliPath: fixturePath,
+			serverUrl: 'http://test.example/mcp',
+		});
+
+		configurable.configure({ transport: 'http' });
+		expect(await configurable.execute('echo-args', {})).toMatchObject({
+			success: true,
+			result: {
+				success: true,
+				data: {
+					args: [
+						'call',
+						'echo-args',
+						'--connect',
+						'http://test.example/mcp',
+						'--transport',
+						'http',
+						'--format',
+						'json',
+					],
+				},
+			},
+		});
+
+		// Unrelated updates keep the configured transport.
+		configurable.configure({ verbose: false });
+		expect(await configurable.execute('echo-args', {})).toMatchObject({
+			success: true,
+			result: {
+				success: true,
+				data: {
+					args: [
+						'call',
+						'echo-args',
+						'--connect',
+						'http://test.example/mcp',
+						'--transport',
+						'http',
+						'--format',
+						'json',
+					],
+				},
+			},
+		});
+
+		// Explicit undefined clears back to CLI URL inference.
+		configurable.configure({ transport: undefined });
+		expect(await configurable.execute('echo-args', {})).toMatchObject({
+			success: true,
+			result: {
+				success: true,
+				data: {
+					args: ['call', 'echo-args', '--connect', 'http://test.example/mcp', '--format', 'json'],
+				},
+			},
+		});
+	});
 });

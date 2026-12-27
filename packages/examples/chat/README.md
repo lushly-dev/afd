@@ -22,7 +22,7 @@ This starts two servers:
 | Realtime server | `ws://127.0.0.1:3001` | WebSocket rooms, and the browser demo at `http://localhost:3001` |
 
 ```bash
-afd connect http://localhost:3100/sse
+afd connect http://localhost:3100/mcp
 afd call chat-rooms
 afd call chat-connect '{"roomId": "general", "nickname": "CLI-User"}'
 ```

@@ -14,9 +14,9 @@ pnpm add @lushly-dev/afd-client
 
 This package provides clients for AFD command servers. It supports:
 
-- **SSE Transport**: Real-time streaming with Server-Sent Events
-- **HTTP Transport**: Simple request/response communication
+- **Streamable HTTP Transport (Default)**: MCP Streamable HTTP via `@modelcontextprotocol/client` (MCP 2026-07-28 when offered, else 2025 `initialize`)
 - **Direct Transport**: In-process execution for co-located agents
+- **Legacy SSE & HTTP Transports (Deprecated)**: 2024-11-05 `/sse` and `/message` compatibility in AFD 3.x
 - **Auto-reconnection**: Exponential backoff with jitter and a cap
 - **Type-safe API**: Full TypeScript support with CommandResult integration
 
@@ -259,8 +259,9 @@ for await (const chunk of client.stream('report-generate', { month: 9 }, { timeo
 ```
 
 `stream()` posts to `<base>/stream/<command>`, where `<base>` is the client URL without a
-trailing `/sse`, `/message` or `/messages` (so `https://host/api/mcp/sse` streams from
-`https://host/api/mcp/stream/<command>`). It parses the event stream per the SSE spec
+trailing `/mcp` on `streamable-http` (so `https://host/api/mcp` streams from
+`https://host/api/stream/<command>`), or without a trailing `/sse`, `/message` or `/messages` on
+the deprecated transports. It parses the event stream per the SSE spec
 (`data:` with or without a space, multi-line `data`, comments, CRLF), and the last chunk is
 always a `complete` or `error` chunk. The client makes the error chunk itself when:
 
@@ -303,7 +304,10 @@ interface McpClientConfig {
   url?: string;                   // Server URL (required unless transport is 'direct')
   endpoint?: string;              // Alias for url
 
-  transport?: 'sse' | 'http' | 'direct'; // Default: 'sse'
+  transport?: 'streamable-http' | 'sse' | 'http' | 'direct'; // Default: 'sse' for /sse, else 'streamable-http'
+  protocolMode?: 'auto' | 'legacy' | 'modern'; // Default: 'auto' (streamable-http only)
+  onElicitation?: ElicitationHandler; // Form elicitation handler (streamable-http only)
+  tasks?: boolean;                // Default: false; declare MCP Tasks extension (streamable-http only)
   registry?: DirectRegistry;      // Required with transport: 'direct'
   clientName?: string;            // Default: '@lushly-dev/afd-client'
   clientVersion?: string;         // Default: '0.1.0'
