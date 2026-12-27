@@ -374,6 +374,11 @@ export function createInboundDispatcher(
 ): InboundDispatcherV1 {
 	const serverInfo = options.serverInfo ?? { name: 'loam-desktop', version: '0.1.0' };
 	const connections = createConnections(() => rulesOf(source.commands()));
+	/** For the person's `connection-list`. The kernel makes its facts again with its command set, over one holder. */
+	const tellPerson = () => {
+		const holder = source.commands().facts?.connections;
+		if (holder) holder.list = connections.list;
+	};
 	const skillsEnabled = options.skills?.enabled !== false;
 	let skillHandler:
 		| Promise<(id: string | number, method: string, params: unknown) => InboundResponseV1>
@@ -518,6 +523,7 @@ export function createInboundDispatcher(
 		agent: string,
 		connection: string | undefined
 	): Promise<InboundResponseV1> {
+		tellPerson();
 		switch (method) {
 			case 'initialize':
 				if (connection !== undefined) connections.begin(connection);

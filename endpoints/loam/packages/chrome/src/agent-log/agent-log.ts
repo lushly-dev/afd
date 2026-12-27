@@ -7,6 +7,8 @@
  *   copilot works. The tab says when a call waits for the person, or runs, whichever tab shows.
  * - **A line is one call**, changed in place: its title, the app and what it acts on, and how it goes. It opens to what
  *   finds the call in the journal. One that waits has the question's own card, from the kernel's record (`cards.ts`).
+ * - **Where each connected agent works** is above the lines: its project, and when it was last used, from `connection-list`
+ *   (#5682), read again when one connects or calls while the tab shows.
  * - **Following** is the person's to turn on: Loam then opens the app or the document each call works in.
  * - Every value is set as text. The list is built with the DOM API, by the call's id, so what is open or focused stays.
  */
@@ -17,6 +19,7 @@ import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/switch/define';
 import '@lushly-dev/violet-elements/tab/define';
 import '@lushly-dev/violet-elements/tabs/define';
+import type { InboundConnectionRowV1 } from '@lushly-dev/loam-kernel';
 import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { renderCards } from '../copilot/cards.js';
@@ -28,6 +31,7 @@ import {
 	type AgentLogChangeV1,
 	type AgentLogKernelV1,
 	goesOn,
+	placeWords,
 } from './log.js';
 
 /** The copilot's own side of the panel, which this element hides while an outside agent's log shows. */
@@ -96,7 +100,13 @@ const template = html<LoamAgentLog>`
 		</violet-switch>
 	</div>
 	<section role="tabpanel" aria-labelledby="outside" ?hidden="${(x) => x.shown !== 'outside'}">
-		<p class="empty" ?hidden="${(x) => !x.empty}">
+		<ul
+			class="places"
+			tabindex="0"
+			aria-label="Where agents work"
+			?hidden="${(x) => !x.placed}"
+		></ul>
+		<p class="empty" ?hidden="${(x) => !x.empty || x.placed}">
 			What an agent outside Loam does here shows in this list. To connect one, add Loam to it as an MCP server that
 			runs <code>loam-desktop mcp</code>.
 		</p>
@@ -127,10 +137,11 @@ const styles = css`
 	[hidden] {
 		display: none !important;
 	}
-	/* As the copilot does, the log fills the part, at least its minimum, and its list scrolls. */
+	/* As the copilot does, the log fills the part, at least its minimum, and its list scrolls. In a part too low for where
+	   the agents work and two calls, the part scrolls. */
 	:host([shown='outside']) {
-		flex: 1 0 var(--violet-shell-size-panel-min);
-		min-block-size: 0;
+		flex: 1 0 auto;
+		min-block-size: var(--violet-shell-size-panel-min);
 		padding-block-end: var(--violet-space-layout-panel);
 	}
 	.head {
@@ -149,6 +160,7 @@ const styles = css`
 	}
 	p,
 	ol,
+	ul,
 	dl,
 	dd {
 		margin: 0;
@@ -160,17 +172,57 @@ const styles = css`
 		font-weight: var(--violet-type-body-weight);
 	}
 	.empty,
+	.at,
+	.used,
 	.where,
 	.state,
 	dt {
 		color: var(--violet-color-text-secondary);
 	}
 	.lines {
-		flex: 1;
+		flex: 1 0 calc(2 * var(--violet-size-target-natural));
 		min-block-size: 0;
 		overflow-y: auto;
 		list-style: none;
 	}
+	/* A few at once, and the rest by scrolling, so the calls keep the room. */
+	.places {
+		flex: none;
+		max-block-size: max(2.5 * var(--violet-type-body-line), 20dvh);
+		overflow-y: auto;
+		border-block-end: 1px solid var(--violet-color-border-subtle);
+		list-style: none;
+	}
+	/* While a call waits in a low window, its question has more of the room. In a higher one both fit. */
+	@media (max-height: 719.98px) {
+		section:has([data-state='asked']) .places {
+			max-block-size: max(var(--violet-type-body-line), 10dvh);
+		}
+	}
+	/* Narrow, as the pane is at first, when it was last used goes below, never the project into a sliver. */
+	.places li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		column-gap: var(--violet-space-inline-group);
+		padding-inline: var(--violet-space-inline-group);
+	}
+	/* Most take two rows, so a gap tells one agent from the next. */
+	.places li + li {
+		margin-block-start: var(--violet-space-stack-group);
+	}
+	.who,
+	.at {
+		min-inline-size: 0;
+		overflow-wrap: anywhere;
+	}
+	.at {
+		flex: 1 1 auto;
+	}
+	.places [data-state='unset'] .at {
+		color: var(--violet-color-state-warning-text);
+	}
+	.places:focus-visible,
 	.lines:focus-visible,
 	summary:focus-visible {
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
@@ -261,14 +313,19 @@ export class LoamAgentLog extends FASTElement {
 	declare name: string;
 	declare mark: string;
 	declare empty: boolean;
+	/** Whether an agent is connected, so where it works shows. */
+	declare placed: boolean;
 	kernel: AgentLogKernelV1 | null = null;
 	log: AgentLog | null = null;
 	copilot: CopilotSideV1 | null = null;
 	#drawn = new Map<string, Drawn>();
 	#unsubscribe: (() => void) | undefined;
+	/** Whether the connections are being read, and whether to read them again after. */
+	#reading = false;
+	#stale = false;
 	/** The apps by instance, for their titles. */
 	#apps: Apps = [];
-	/** The apps whose titles were asked for: a new set for each person. */
+	/** The apps whose titles were asked for: a new set for each person, so an answer for the last one is known. */
 	#titled = new Set<string>();
 	#following = false;
 	/** Counts the calls that were followed, so only the last is gone to. */
@@ -288,6 +345,7 @@ export class LoamAgentLog extends FASTElement {
 		this.name = '';
 		this.mark = '';
 		this.empty = true;
+		this.placed = false;
 	}
 
 	override connectedCallback(): void {
@@ -323,6 +381,7 @@ export class LoamAgentLog extends FASTElement {
 	show(which: string): void {
 		this.shown = which === 'outside' ? 'outside' : 'copilot';
 		this.setAttribute('shown', this.shown);
+		void this.#place().catch(reportError);
 		const { copilot } = this;
 		if (!copilot) return;
 		// The message box may hold focus while the person is in the agent's own window: the tab keeps their place.
@@ -352,7 +411,8 @@ export class LoamAgentLog extends FASTElement {
 		if (on && last) void this.#goTo(last).catch(reportError);
 	}
 
-	#changed({ line, starts }: AgentLogChangeV1): void {
+	#changed({ line, starts, connections }: AgentLogChangeV1): void {
+		if (connections) return void this.#place().catch(reportError);
 		const lines = this.log?.lines ?? [];
 		this.empty = lines.length === 0;
 		this.name = tabWords(lines);
@@ -370,6 +430,7 @@ export class LoamAgentLog extends FASTElement {
 
 	/** The next person hears, sees and follows nothing of the last one's. */
 	#forget(): void {
+		this.#places([]);
 		this.shadowRoot?.querySelector('.said')?.replaceChildren();
 		const follow = this.shadowRoot?.querySelector<HTMLElement & { checked: boolean }>(
 			'violet-switch'
@@ -378,10 +439,48 @@ export class LoamAgentLog extends FASTElement {
 		this.#following = false;
 		this.#apps = [];
 		this.#titled = new Set();
+		void this.#place().catch(reportError);
 		this.#atEnd = true;
 		this.#top = 0;
 		// Before the first call, so its line has the app's title at once.
 		void this.#titles('').catch(reportError);
+	}
+
+	/** Read where the agents work, while that shows. What changes during a read is read after it, once. */
+	async #place(): Promise<void> {
+		this.#stale = true;
+		if (this.#reading) return;
+		this.#reading = true;
+		try {
+			while (this.#stale && this.shown === 'outside' && this.isConnected) {
+				this.#stale = false;
+				const person = this.#titled;
+				const read = await this.kernel?.call<{ connections?: InboundConnectionRowV1[] }>(
+					'connection-list'
+				);
+				// A read that failed says nothing of them, so what shows stays.
+				if (person === this.#titled && read?.success) this.#places(read.data?.connections ?? []);
+			}
+		} finally {
+			this.#reading = false;
+		}
+	}
+
+	#places(rows: readonly InboundConnectionRowV1[]): void {
+		this.placed = rows.length > 0;
+		this.shadowRoot?.querySelector('.places')?.replaceChildren(
+			...placeWords(rows).map(({ who, at, used, state }) => {
+				const item = this.ownerDocument.createElement('li');
+				item.dataset.state = state;
+				for (const [name, words] of Object.entries({ who, at, used })) {
+					const part = this.ownerDocument.createElement('span');
+					part.className = name;
+					part.textContent = words;
+					item.append(part);
+				}
+				return item;
+			})
+		);
 	}
 
 	/** What a screen reader hears: how a call ended, or that it waits, never each step. Two that end alike are two. */
@@ -608,5 +707,6 @@ observable(LoamAgentLog.prototype, 'shown');
 observable(LoamAgentLog.prototype, 'name');
 observable(LoamAgentLog.prototype, 'mark');
 observable(LoamAgentLog.prototype, 'empty');
+observable(LoamAgentLog.prototype, 'placed');
 
 export const AGENT_LOG_DEFINITION = { name: 'loam-agent-log', template, styles };

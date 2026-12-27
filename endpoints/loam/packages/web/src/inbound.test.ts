@@ -229,6 +229,46 @@ describe('startInbound (10.8)', () => {
 		}
 	});
 
+	it('tells the log when an agent connects or calls, and never its connection (#5682)', async () => {
+		const workspace = await createScopedWorkspace();
+		made.push(workspace);
+		await workspace.kernel.appsReady;
+		const { target, calls } = frame();
+		await startInbound(target, workspace, (error) => {
+			throw error;
+		});
+		await until(() => calls.length === 1);
+		const changes: unknown[] = [];
+		agentLogOf(workspace.kernel).subscribe((change) => changes.push(change));
+		const connection = 'x'.repeat(22);
+		const send = async (id: number, method: string, params: unknown) => {
+			target.dispatchEvent(
+				new CustomEvent(INBOUND_EVENT, {
+					detail: {
+						id,
+						client: 'claude-code',
+						connection,
+						message: { jsonrpc: '2.0', id, method, params },
+					},
+				})
+			);
+			await until(() => calls.some(({ args }) => (args as { id?: number }).id === id));
+		};
+		const listed = async () =>
+			(await workspace.kernel.call<{ connections: unknown[] }>('connection-list')).data
+				?.connections;
+		await send(1, 'initialize', { protocolVersion: '2025-06-18' });
+		await until(() => changes.length === 1);
+		expect(await listed()).toMatchObject([{ client: 'claude-code', state: 'workspace' }]);
+		await send(2, 'tools/call', {
+			name: 'connection-project-set',
+			arguments: { project: 'atlas' },
+		});
+		await until(() => changes.length === 2);
+		expect(await listed()).toMatchObject([{ state: 'project', project: { slug: 'atlas' } }]);
+		expect(changes).toEqual([{ connections: true }, { connections: true }]);
+	});
+
 	it('is ready for agents though the log of what they do never loads (#5745)', async () => {
 		const workspace = await createScopedWorkspace();
 		made.push(workspace);

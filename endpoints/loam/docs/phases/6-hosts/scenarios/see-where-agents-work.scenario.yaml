@@ -1,0 +1,51 @@
+# The person's job of #5682, on the desktop (10.8). A step marked `[agent]` is a call of one outside connection, named
+# `sketcher`, and every other step is the person's. It needs a project `atlas` named "Atlas", which
+# `kernel/src/inbound/connection.test.ts` seeds and runs it on.
+name: See which project each outside agent works in
+job: see-where-outside-agents-work
+description: >-
+  When agents outside Loam work beside me, I want to see which project each of them works in, so that I can tell
+  where what they make will be, without asking them.
+steps:
+  - description: An agent that connected and chose nothing works in the workspace
+    command: connection-list
+    input: {}
+    expect:
+      success: true
+      data:
+        connections:
+          '0': { client: sketcher, number: 1, state: workspace, project: null }
+          '1': { notExists: true }
+  - description: "[agent] The agent says it works in a project"
+    command: connection-project-set
+    input: { project: atlas }
+    expect:
+      success: true
+  - description: I see the project by its name
+    command: connection-list
+    input: {}
+    expect:
+      success: true
+      data:
+        connections:
+          '0': { client: sketcher, state: project, project: { slug: atlas, name: Atlas } }
+  - description: "[agent] The agent asks for a project it cannot open, and is refused"
+    command: connection-project-set
+    input: { project: nowhere }
+    expect:
+      success: false
+      error: { code: PROJECT_NOT_FOUND }
+  - description: I see that it has no project until it chooses again
+    command: connection-list
+    input: {}
+    expect:
+      success: true
+      data:
+        connections:
+          '0': { client: sketcher, state: unset, project: null }
+  - description: "[agent] No agent reads the list, which is mine"
+    command: connection-list
+    input: {}
+    expect:
+      success: false
+      error: { code: COMMAND_NOT_FOUND }

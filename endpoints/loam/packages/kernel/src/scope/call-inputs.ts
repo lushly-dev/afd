@@ -250,6 +250,7 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'task-get': { task: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
 	'task-list': {},
 	'task-cancel': { task: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+	'connection-list': {},
 };
 
 /**

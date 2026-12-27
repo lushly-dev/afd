@@ -59,6 +59,8 @@ export const UNJOURNALED_COMMANDS: readonly string[] = Object.freeze([
 	'automation-claim',
 	'automation-settle',
 	'automation-run-list',
+	// Phase 6's 10.8 (#5682): a read of the page's memory, which a replay holds none of.
+	'connection-list',
 ]);
 
 /** Context fields the per-caller journal filter reads (#2105). */
@@ -164,8 +166,9 @@ export function redactJournalRecord(
 	}
 	const lossy = (patch?: object) => ({ ...clean, ...patch, ...LOSSY }) as unknown as JournalRecord;
 	// A command that declares `secret` with no rule here for its secret (only `auth-sign-in`'s password has one) keeps
-	// its entry, but neither its input nor its result. `account-export` also withholds its archive if forwarded by a wrapper.
-	if ((secret && cmd !== 'auth-sign-in') || cmd === 'account-export') {
+	// its entry, but neither its input nor its result. `account-export` also withholds its archive if forwarded by a wrapper,
+	// and `connection-list` where the person's agents work (#5682).
+	if ((secret && cmd !== 'auth-sign-in') || cmd === 'account-export' || cmd === 'connection-list') {
 		return lossy({ input: {}, result: { success: result.success } });
 	}
 	if (unitSubmit(clean)) {

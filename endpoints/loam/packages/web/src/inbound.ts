@@ -68,6 +68,7 @@ export async function startInbound(
 	);
 	const reply = (id: number, message: InboundResponseV1) =>
 		invoke('inbound_reply', { id, message });
+	let heard = () => {};
 	const listener = (event: Event) => {
 		const detail = (event as CustomEvent<unknown>).detail as {
 			id?: unknown;
@@ -94,15 +95,18 @@ export async function startInbound(
 			})
 			.then((answer) => {
 				if (issued === undefined) return;
+				// Once it is answered, so a choice of project is made by then.
+				if (connection !== undefined) heard();
 				return reply(issued, answer ?? failed(-32600, 'Send one JSON-RPC request'));
 			})
 			.catch(report);
 	};
 	target.addEventListener(INBOUND_EVENT, listener);
-	const ready = await readyForAgents(parts.kernel, invoke, report, wait);
+	const agents = await readyForAgents(parts.kernel, invoke, report, wait);
+	heard = agents.heard;
 	void (async () => {
 		for (let tries = 0; ; tries++) {
-			if ((await ready()) !== false) return;
+			if ((await agents.ready()) !== false) return;
 			if (tries === READY_TRIES)
 				report(
 					new Error(

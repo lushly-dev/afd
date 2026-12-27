@@ -5,8 +5,18 @@
  */
 
 import type { CommandMiddleware } from '@lushly-dev/afd-core';
-import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import { INTERNAL_COMMANDS, type InboundFactsV1 } from '../commands.js';
+import {
+	type AnyZodCommandDefinition,
+	defineCommandWithSchema,
+	success,
+	type ZodCommandDefinition,
+} from '@lushly-dev/afd-server/define';
+import { EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
+import {
+	INTERNAL_COMMANDS,
+	type InboundConnectionRowV1,
+	type InboundFactsV1,
+} from '../commands.js';
 import type { CopilotParts } from '../copilot/deps.js';
 import { lineZero } from '../identity/auth-gate.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
@@ -140,16 +150,44 @@ export function buildMcpOptions(
 	};
 }
 
+/**
+ * `connection-list`, the person's alone (`HUMAN_COMMANDS`), over what the desktop's dispatcher puts in `connections`: with
+ * no dispatcher, as in a browser, there are none (phase 6's 10.8, #5682).
+ */
+export const connectionList = (connections: InboundFactsV1['connections']) =>
+	defineCommandWithSchema<typeof emptyInput, { connections: InboundConnectionRowV1[] }>({
+		name: 'connection-list',
+		title: 'Show where outside agents work',
+		description:
+			'List the agents outside Loam that connected or called since the page opened, and the project each works in',
+		category: 'connection',
+		mutation: false,
+		executionTime: 'instant',
+		input: emptyInput,
+		jsonSchema: EMPTY_INPUT_JSON,
+		handler: async () => success({ connections: connections.list?.() ?? [] }),
+	}) as unknown as ZodCommandDefinition;
+
+/** Phase 7's 10.6: a revoked or stale install stays callable by name, and leaves the lists with refused apps. */
+export const hiddenApps = (
+	apps: ReadonlyArray<{ instance: string; available: boolean; state: string }>
+): Set<string> =>
+	new Set(
+		apps.filter((app) => !app.available || app.state === 'refused').map((app) => app.instance)
+	);
+
 /** `InboundCommandsV1.facts`, which `inbound/rules.ts` reads. `listed` gives a mounted command as the copilot is shown it. */
 export const inboundFacts = (
 	{ scope, auth, clock }: Pick<LateCommandDeps, 'scope' | 'auth' | 'clock'>,
 	apps: InboundFactsV1['apps'],
-	listed: CopilotParts['listed']
+	listed: CopilotParts['listed'],
+	connections: InboundFactsV1['connections']
 ): InboundFactsV1 => ({
 	scope,
 	auth,
 	clock,
 	apps,
 	listed,
+	connections,
 	refused: (actor) => lineZero(scope, { actor }, 'project-get'),
 });

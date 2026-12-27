@@ -8,6 +8,19 @@ import { saysShellName } from '@lushly-dev/loam-manifest';
 
 export { saysShellName };
 
+/** What an agent outside Loam that gives no name, or one that is not its to give, is called. */
+export const UNNAMED_AGENT = 'Outside agent';
+
+/** Such an agent's name as words: `claude-code`, the endpoint's form of what it calls itself, is "Claude Code". */
+export function agentName(client: string | null | undefined): string {
+	const words = (client ?? '')
+		.split('-')
+		.filter((word) => word !== '' && !/^(mcp|client|cli)$/.test(word))
+		.map((word) => (word === 'ai' ? 'AI' : word.charAt(0).toUpperCase() + word.slice(1)));
+	const name = words.join(' ');
+	return name === '' || saysShellName(name) || /\bcopilot\b/i.test(name) ? UNNAMED_AGENT : name;
+}
+
 /** What an owner line shows when no name of the app's may be shown (6.6). */
 export const UNNAMED_APP = 'an app';
 

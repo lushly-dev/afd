@@ -558,6 +558,212 @@ describe('the person’s access is checked again before each command (#5682)', (
 	});
 });
 
+describe('the person sees which project each outside connection works in (#5682)', () => {
+	type Row = {
+		client: string | null;
+		number: number;
+		state: string;
+		project: { id: string; slug: string; name: string } | null;
+		usedAt: number;
+	};
+	const list = async ({ kernel }: Pick<ScopedWorkspace, 'kernel'>) =>
+		(await kernel.call<{ connections: Row[] }>('connection-list')).data?.connections ?? [];
+	/** Each connection in words: its name and number, and where it works. */
+	const rows = async (workspace: Pick<ScopedWorkspace, 'kernel'>) =>
+		(await list(workspace)).map(
+			({ client, number, state, project }) => `${client} ${number}: ${project?.name ?? state}`
+		);
+
+	it('does the job its scenario file tells', async () => {
+		const { inbound, kernel } = await open();
+		const { call } = await connect(inbound);
+		const folder = new URL('../../../../docs/phases/6-hosts/scenarios/', import.meta.url);
+		const file = readScenario(fileURLToPath(folder), 'see-where-agents-work.scenario.yaml');
+		const { passed, detail } = await runScenario(file, {
+			call: (command, input) => kernel.call(command, input),
+			agent: (command, input) => call(command, input as never) as never,
+			port: () => Promise.reject(new Error('No app calls here')),
+			inactiveApp: 'dual',
+		});
+		expect(passed, detail).toBe(true);
+	});
+
+	it('numbers those of one name, the newest first, each with its own project', async () => {
+		const workspace = await open();
+		const { inbound } = workspace;
+		expect(await rows(workspace)).toEqual([]);
+		const one = await connect(inbound);
+		const two = await connect(inbound);
+		const other = await connect(inbound, undefined, 'cursor');
+		await one.set('atlas');
+		await two.set('beacon');
+		// A call moves none of them, so what the person reads stays where it is.
+		await one.where();
+		const seen = ['cursor 1: workspace', 'sketcher 2: Beacon', 'sketcher 1: Atlas'];
+		expect(await rows(workspace)).toEqual(seen);
+		// One that has to choose again keeps its number.
+		await one.set('nowhere');
+		expect(await rows(workspace)).toEqual([...seen.slice(0, 2), 'sketcher 1: unset']);
+		await one.set(null);
+		await other.set('atlas');
+		expect(await rows(workspace)).toEqual([
+			'cursor 1: Atlas',
+			'sketcher 2: Beacon',
+			'sketcher 1: workspace',
+		]);
+	});
+
+	it('counts names that read alike as one, and gives a client with no name none', async () => {
+		const workspace = await open();
+		for (const client of ['claude-code', 'claude-code-cli', undefined, 'copilot'])
+			await workspace.inbound.handle(
+				{ jsonrpc: '2.0', id: 1, method: 'initialize' },
+				client,
+				id(++next)
+			);
+		expect(await rows(workspace)).toEqual([
+			'copilot 2: workspace',
+			'null 1: workspace',
+			'claude-code-cli 2: workspace',
+			'claude-code 1: workspace',
+		]);
+	});
+
+	it('says when each was last used, by the kernel’s clock', async () => {
+		let now = Date.UTC(2026, 0, 1);
+		const workspace = await open({ clock: () => now });
+		const one = await connect(workspace.inbound);
+		expect((await list(workspace))[0]?.usedAt).toBe(now);
+		now += 60_000;
+		await one.where();
+		expect((await list(workspace))[0]?.usedAt).toBe(now);
+	});
+
+	it('gives no connection’s id to the person, the journal or an event', async () => {
+		const workspace = await open();
+		const { inbound, kernel, journal } = workspace;
+		const events: unknown[] = [];
+		kernel.subscribe((event) => events.push(event));
+		const agent = await connect(inbound);
+		await agent.set('atlas');
+		await agent.where();
+		const listed = await kernel.call('connection-list');
+		expect(
+			Object.keys((listed.data as { connections: Row[] }).connections[0] ?? {}).sort()
+		).toEqual(['client', 'number', 'project', 'state', 'usedAt']);
+		const entries = await journal.read();
+		expect(JSON.stringify([listed, entries, events])).not.toContain(agent.connection);
+		// A read of the page's memory, which a replay has nothing of.
+		expect(entries.map(({ command }) => command)).not.toContain('connection-list');
+
+		// Nor does the palette's own entry hold what it ran.
+		const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+			command: 'connection-list',
+		});
+		const ran = await kernel.call('palette-run', {
+			command: 'connection-list',
+			prompt: opened.data?.prompt.overlayId,
+			input: {},
+		});
+		expect(JSON.stringify(ran)).toContain('sketcher');
+		const wrapped = (await journal.read()).filter(({ command }) => command === 'palette-run');
+		expect(wrapped).toHaveLength(2);
+		expect(JSON.stringify(wrapped)).not.toMatch(/sketcher|atlas/i);
+	});
+
+	it('lists one the page lost once it calls, and drops none that works to do so', async () => {
+		const workspace = await open();
+		const { inbound } = workspace;
+		const lost = await connect(inbound, undefined, 'sketcher', false);
+		expect(await rows(workspace)).toEqual([]);
+		expect(await lost.where()).toBe(UNSET);
+		expect(await rows(workspace)).toEqual(['sketcher 1: unset']);
+		await lost.set('atlas');
+		expect(await rows(workspace)).toEqual(['sketcher 1: Atlas']);
+
+		const works = await connect(inbound, undefined, 'cursor');
+		for (let index = 0; index < CONNECTIONS_MAX - 2; index++) await connect(inbound);
+		const late = await connect(inbound, undefined, 'late', false);
+		expect(await late.where()).toBe(UNSET);
+		expect(await rows(workspace)).not.toContain('late 1: unset');
+		expect(await works.where()).toEqual(WORKSPACE);
+	});
+
+	it('is the person’s alone: no agent, app or outside client runs it', async () => {
+		const { inbound, kernel, mcpOptions } = await open();
+		const agent = await connect(inbound);
+		for (const options of [{}, { agent: 'loam-inbound-sketcher' }])
+			expect((await kernel.agent.call('connection-list', {}, options)).error?.code).toBe(
+				'HUMAN_REQUIRED'
+			);
+		expect((await kernel.appPort('dual').call('connection-list', {})).success).toBe(false);
+		expect((await agent.call('connection-list')).success).toBe(false);
+		expect((await agent.call('afd-call', { command: 'connection-list', input: {} })).success).toBe(
+			false
+		);
+		expect(inbound.served()).not.toContain('connection-list');
+		expect(mcpOptions()?.commands.map(({ name }) => name)).not.toContain('connection-list');
+	});
+
+	it('lists none where nothing serves outside agents', async () => {
+		const workspace = await createScopedWorkspace();
+		made.push(workspace);
+		await workspace.kernel.appsReady;
+		expect(await workspace.kernel.call('connection-list')).toMatchObject({
+			success: true,
+			data: { connections: [] },
+		});
+	});
+
+	it('shows a person their own connections, and no project they may not enter', async () => {
+		const workspace = await open({ auth: new MockAuthAdapter() });
+		const { inbound, kernel } = workspace;
+		const signIn = (email: string) =>
+			kernel.call('auth-sign-in', { method: 'credentials', email, password: 'x' });
+		await signIn('someone@example.com');
+		const holds = await connect(inbound);
+		const idle = await connect(inbound, undefined, 'cursor');
+		await holds.set('atlas');
+		expect(await rows(workspace)).toEqual(['cursor 1: workspace', 'sketcher 1: Atlas']);
+
+		// Another person sees neither, until one is used while they are signed in.
+		await signIn('other@example.com');
+		expect(await rows(workspace)).toEqual([]);
+		// Their own are counted alone, so the numbers say nothing of the first person's.
+		await connect(inbound, undefined, 'cursor');
+		expect(await rows(workspace)).toEqual(['cursor 1: workspace']);
+		await idle.where();
+		expect(await rows(workspace)).toEqual(['cursor 1: workspace', 'cursor 2: workspace']);
+		// A search uses no project, so the first person's stays theirs, and is not told of.
+		await holds.call('afd-discover');
+		expect(await rows(workspace)).toEqual(['cursor 1: workspace', 'cursor 2: workspace']);
+		const kept = await kernel.call('project-update', {
+			project: 'atlas',
+			access: { mode: 'restricted', members: ['mock-user-other@example.com'] },
+		});
+		expect(kept.success).toBe(true);
+
+		// The first person may no longer enter it, and reads so before the agent's next call finds out.
+		await signIn('someone@example.com');
+		expect(await rows(workspace)).toEqual(['sketcher 1: unset']);
+		expect(JSON.stringify(await list(workspace))).not.toMatch(/atlas/i);
+		expect(await holds.where()).toBe(UNSET);
+		expect(await rows(workspace)).toEqual(['sketcher 1: unset']);
+	});
+
+	it('drops one with no project to choose before one that works in the workspace', async () => {
+		const workspace = await open();
+		const { inbound } = workspace;
+		const works = await connect(inbound, undefined, 'cursor');
+		const lost = await connect(inbound);
+		await lost.set('nowhere');
+		for (let index = 0; index < CONNECTIONS_MAX - 1; index++) await connect(inbound);
+		expect(await list(workspace)).toHaveLength(CONNECTIONS_MAX);
+		expect(await works.where()).toEqual(WORKSPACE);
+		expect(await rows(workspace)).not.toContain('sketcher 1: unset');
+	});
+});
+
 describe('connected apps and what waits for a person (#5682)', () => {
 	/** Pictures, which opens in Atlas alone. */
 	const IN_ATLAS: SetupOptions = { pictures: { projects: ['atlas'] } };

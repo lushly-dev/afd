@@ -1,14 +1,15 @@
 /** What the log beside the copilot keeps of the calls agents outside Loam make (#5745). */
 
-import type { ActivityV1, KernelEvent } from '@lushly-dev/loam-kernel';
+import type { ActivityV1, InboundConnectionRowV1, KernelEvent } from '@lushly-dev/loam-kernel';
+import { agentName } from '@lushly-dev/loam-kernel/owner-title';
 import { describe, expect, it } from 'vitest';
 import {
 	AgentLog,
 	type AgentLogChangeV1,
 	type AgentLogKernelV1,
 	agentLogOf,
-	agentName,
 	LINES_MAX,
+	placeWords,
 	QUIET_MS,
 } from './log.js';
 
@@ -145,5 +146,71 @@ describe('the log of what agents outside Loam do (#5745)', () => {
 		expect(['loam', 'loam-agent', 'copilot', 'the-copilot'].map(agentName)).toEqual(
 			Array(4).fill('Outside agent')
 		);
+	});
+
+	it('says that where an agent works may have changed: as one connects or calls, or as a project does (#5682)', async () => {
+		const { log, changes, event } = hearing();
+		await log.listen();
+		log.connected();
+		event({ command: 'project-update', success: true, mutation: true });
+		expect(changes).toEqual([{ connections: true }, { connections: true }]);
+		// A read of the list is no change to it, nor is a call that did nothing.
+		event({ command: 'connection-list', success: true, mutation: false });
+		event({ command: 'project-list', success: true, mutation: false });
+		event({ command: 'project-update', success: false, mutation: true });
+		expect(changes).toHaveLength(2);
+	});
+});
+
+describe('where each outside connection works, in words (#5682)', () => {
+	const row = (more: Partial<InboundConnectionRowV1> = {}): InboundConnectionRowV1 => ({
+		client: 'claude-code',
+		number: 1,
+		state: 'workspace',
+		project: null,
+		usedAt: 0,
+		...more,
+	});
+
+	it('names each by its own name, numbered once two read alike', () => {
+		const atlas = { id: 'prj_1', slug: 'atlas', name: 'Atlas' };
+		const words = (rows: InboundConnectionRowV1[]) =>
+			placeWords(rows).map(({ who, at }) => `${who}: ${at}`);
+		expect(words([row({ state: 'project', project: atlas })])).toEqual([
+			'Claude Code: Works in “Atlas”',
+		]);
+		// One that is left of two keeps its number out of its name.
+		expect(words([row({ number: 2 }), row({ client: null, state: 'unset' })])).toEqual([
+			'Claude Code: Works in the workspace',
+			'Outside agent: Has no project: ask it to choose one',
+		]);
+		expect(words([row({ number: 2, client: 'claude-code-cli' }), row()])).toEqual([
+			'Claude Code (2): Works in the workspace',
+			'Claude Code (1): Works in the workspace',
+		]);
+		// Neither a client's name nor a project's reads as another's number or as the workspace.
+		const workspace = { ...atlas, name: 'the workspace' };
+		expect(
+			words([
+				row({ client: 'claude-code-1', state: 'project', project: workspace }),
+				row({ number: 2 }),
+				row(),
+			])
+		).toEqual([
+			'Claude Code 1: Works in “the workspace”',
+			'Claude Code (2): Works in the workspace',
+			'Claude Code (1): Works in the workspace',
+		]);
+	});
+
+	it('says the day too when it was last used on another', () => {
+		const now = new Date(2026, 11, 26, 15, 0).getTime();
+		const [today, before] = [26, 25].map((day) => new Date(2026, 11, day, 14, 3).getTime());
+		// In whatever form this computer's language has.
+		const said = (at: number | undefined, options: Intl.DateTimeFormatOptions) =>
+			`Last used ${new Intl.DateTimeFormat(undefined, { timeStyle: 'short', ...options }).format(at)}`;
+		expect(
+			placeWords([row({ usedAt: today }), row({ usedAt: before })], now).map(({ used }) => used)
+		).toEqual([said(today, {}), said(before, { dateStyle: 'medium' })]);
 	});
 });

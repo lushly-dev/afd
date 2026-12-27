@@ -17,6 +17,8 @@ export interface InboundEntryV1 {
 	workspace: string;
 	id: string;
 	slug: string;
+	/** For the person's own list alone: anyone in the project may have written it. */
+	name: string;
 	person: string | undefined;
 }
 
@@ -34,6 +36,8 @@ export interface InboundRulesV1 {
 	 * its refusal, the same for a project that does not exist and one they may not enter (#5682).
 	 */
 	enters(ref: string): CommandResult<InboundEntryV1>;
+	/** Who is signed in, and the time, by the kernel's clock. */
+	now(): { person: string | undefined; usedAt: number };
 	/** The labels of what `tool` answered of the commands themselves, where it holds an app's own words. */
 	claims(tool: string, answer: unknown): readonly InboundLabelsV1[];
 	/** The error `command` answers in place of `data`, where `data` holds a unit (phase 5's 7.3). */
@@ -110,11 +114,21 @@ export const inboundRules = ({
 			(project && scope.allows(actor, { workspace, project: project.id })
 				? {
 						success: true,
-						data: { workspace, id: project.id, slug: project.slug, person: actor?.id },
+						data: {
+							workspace,
+							id: project.id,
+							slug: project.slug,
+							name: project.name,
+							person: actor?.id,
+						},
 					}
 				: projectNotFound())
 		);
 	},
+	now: () => ({
+		person: sessionActor(auth, clock)?.id,
+		usedAt: clock?.now() ?? Date.now(),
+	}),
 	claims(tool, answer) {
 		if (tool !== 'afd-detail' && tool !== 'afd-discover') return [];
 		const text = JSON.stringify(answer);

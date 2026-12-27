@@ -226,4 +226,6 @@ export const SHELL_COMMAND_NAMES = [
 	'task-get',
 	'task-list',
 	'task-cancel',
+	// Phase 6's 10.8 (#5682): which project each connected outside agent works in, for the person alone.
+	'connection-list',
 ] as const;
