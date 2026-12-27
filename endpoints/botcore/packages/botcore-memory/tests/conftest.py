@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,18 @@ from botcore_memory.access import current_agent
 from botcore_memory.commands import configure, reset
 from botcore_memory.local_store import LocalMemoryStore
 from botcore_memory.models import MemoryConfig
+
+
+@pytest.fixture(autouse=True)
+def _isolate_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep ``~`` inside a per-test temp home so tests never reach real ``~/.botcore/memory``."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HOMEDRIVE", raising=False)
+    monkeypatch.delenv("HOMEPATH", raising=False)
 
 
 @pytest.fixture()
@@ -26,7 +39,7 @@ def memory_config(tmp_path: Path) -> MemoryConfig:
 
 
 @pytest.fixture(autouse=True)
-def _setup_commands(tmp_path: Path) -> None:
+def _setup_commands(_isolate_home: None, tmp_path: Path) -> Iterator[None]:
     """Configure the commands module to use a tmp_path store for every test."""
     config = MemoryConfig(local_path=str(tmp_path))
     configure(config)

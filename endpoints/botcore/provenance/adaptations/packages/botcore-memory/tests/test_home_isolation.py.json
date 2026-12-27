@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-memory/tests/test_home_isolation.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7a5a558479ddc75f1e00a212f77aa1f5fb251a5775a5fb33279fe5bd82c02edf",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Isolate HOME and USERPROFILE in botcore-memory tests so default ~/.botcore/memory never touches the real home folder (lushly-dev/afd#6051)"
+}
