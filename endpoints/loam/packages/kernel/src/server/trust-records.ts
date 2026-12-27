@@ -29,7 +29,8 @@ import {
 	type StoredSettingV1,
 	stateNow,
 } from '../scope/phase4-records.js';
-import type { ProjectV1, ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
+import { type ClosedScope, closedTo } from '../scope/project-closed.js';
+import type { ProjectV1, WorkspaceAppV1 } from '../scope/records.js';
 import {
 	canonicalJson,
 	SERVER_NOTIFICATION_ID,
@@ -57,8 +58,8 @@ export interface ServerTrustDeps {
 	definitionOf(name: string): AnyZodCommandDefinition | undefined;
 	workspace: string;
 	store?: DataAdapter;
-	/** `decideAccess` on a scope for `actor`. */
-	allows?: (actor: AccessActorV1, scope: ScopeV1) => boolean;
+	/** Who may enter what, on the call's principal. */
+	scope?: ClosedScope;
 	personKey?: (actor: AccessActorV1) => string | undefined;
 	recordId?: (person: string | undefined) => string;
 	/** Serialize a `loam.settings~<person>` read-modify-write with `settings`'s own write lock. */
@@ -109,7 +110,7 @@ function stripKernelOnly(row: StoredConfirmation): NotificationV1 {
 }
 
 /**
- * `trust-record-snapshot` (6.1, 10.1.2): `{}` to {@link TrustRecordSnapshotV1}, exactly what `project-list`,
+ * `trust-record-snapshot` (6.1, 10.1.2): `{ closed? }` to {@link TrustRecordSnapshotV1}, exactly what `project-list`,
  * `workspace-app-list`, `agent-member-list`, and the server-authoritative phase 4 tables (`setting`,
  * `experiment-enablement`, `autonomy`, person cap, person experiments excluding `'~told'`, and `sntf_*` confirmations)
  * answer the call's person, and the SHA-256 of the whole as canonical JSON. Prunes settled/expired `sntf_*` older than
@@ -117,17 +118,23 @@ function stripKernelOnly(row: StoredConfirmation): NotificationV1 {
  */
 export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition {
 	const { kit } = deps;
-	const empty = kit.z.strictObject({});
-	return kit.define<typeof empty, TrustRecordSnapshotV1>({
+	const input = kit.z.strictObject({ closed: kit.z.optional(kit.z.boolean()) });
+	return kit.define<typeof input, TrustRecordSnapshotV1>({
 		name: 'trust-record-snapshot',
 		description:
 			"What the hosted server's trust records show you: your projects, the workspace's apps, agents, settings, autonomy, experiments and server confirmations",
 		category: 'project',
 		mutation: false,
 		executionTime: 'fast',
-		input: empty,
-		jsonSchema: { type: 'object', properties: {}, additionalProperties: false },
-		async handler(_input, context: CommandContext) {
+		input,
+		jsonSchema: {
+			type: 'object',
+			properties: {
+				closed: { type: 'boolean', description: 'Whether to name the projects closed to you' },
+			},
+			additionalProperties: false,
+		},
+		async handler({ closed }, context: CommandContext) {
 			// Each read's own handler, on this call's context, so its answer is exactly what that command answers this person,
 			// with no nested entry: the snapshot is unjournaled, as the transport reads it after every call (step 5's review).
 			const nested = async <T>(name: string, input: unknown): Promise<CommandResult<T>> => {
@@ -138,7 +145,11 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 					scope: { workspace: deps.workspace },
 				})) as CommandResult<T>;
 			};
-			const projects = await nested<{ projects: ProjectV1[] }>('project-list', { status: 'all' });
+			const listing = nested<{ projects: ProjectV1[] }>('project-list', { status: 'all' });
+			// In the step the list was read in, before any wait: a project opened or closed to the person since is in one of
+			// the two, and in no more than one.
+			const hidden = deps.scope && closedTo(deps.scope, context.actor as AccessActorV1);
+			const projects = await listing;
 			if (!projects.success) return projects as CommandResult<never>;
 			const apps = await nested<{ apps: WorkspaceAppV1[] }>('workspace-app-list', {});
 			if (!apps.success) return apps as CommandResult<never>;
@@ -153,8 +164,18 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 				agents: agents.data?.agents ?? [],
 				...(deps.teamVersions ? { teamVersions: await deps.teamVersions(context) } : {}),
 			};
-			if (!deps.store || !deps.allows || !deps.personKey || !deps.recordId) {
-				return kit.success({ generation: await deps.digest(canonicalJson(base)), ...base });
+			// Always in the digest, which each call's answer carries too, and given to a page that asks: one from before #5769
+			// refuses a snapshot with a field it does not know.
+			hidden?.names.sort();
+			const told = hidden ? { closedProjects: hidden } : {};
+			const answer = async (seen: Omit<TrustRecordSnapshotV1, 'generation'>) =>
+				kit.success({
+					generation: await deps.digest(canonicalJson({ ...seen, ...told })),
+					...seen,
+					...(closed ? told : {}),
+				});
+			if (!deps.store || !deps.scope || !deps.personKey || !deps.recordId) {
+				return answer(base);
 			}
 
 			const actor = context.actor as AccessActorV1;
@@ -162,7 +183,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 			const workspace = deps.workspace;
 			const prefix = `${workspace}/`;
 			const now = kit.callNow(context);
-			const allows = deps.allows;
+			const scope = deps.scope;
 
 			const [settingRows, expRows, autonomyRows, notificationRows, personRecord] =
 				await Promise.all([
@@ -182,7 +203,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 						(row.level === 'workspace' ||
 							(row.level === 'project' &&
 								typeof row.project === 'string' &&
-								allows(actor, { workspace, project: row.project })))
+								scope.allows(actor, { workspace, project: row.project })))
 				)
 				.map((row) => structuredClone(row))
 				.sort(byId);
@@ -204,7 +225,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 						(row.level === 'workspace' ||
 							(row.level === 'project' &&
 								typeof row.project === 'string' &&
-								allows(actor, { workspace, project: row.project })))
+								scope.allows(actor, { workspace, project: row.project })))
 				)
 				.map(({ workspace: _w, rowId, ...rest }) =>
 					structuredClone({ ...rest, id: rowId as string })
@@ -237,7 +258,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 					}
 				}
 				if (person === undefined || row.person !== person) continue;
-				if (!row.scope || !allows(actor, row.scope)) continue;
+				if (!row.scope || !scope.allows(actor, row.scope)) continue;
 				const clean = stripKernelOnly(row);
 				if (
 					clean.kind === 'confirmation' &&
@@ -262,7 +283,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 				).catch(() => undefined);
 			}
 
-			const seen = {
+			return answer({
 				...base,
 				settings,
 				workspaceExperiments,
@@ -270,8 +291,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 				personCap,
 				personExperiments,
 				confirmations,
-			};
-			return kit.success({ generation: await deps.digest(canonicalJson(seen)), ...seen });
+			});
 		},
 	}) as unknown as ZodCommandDefinition;
 }

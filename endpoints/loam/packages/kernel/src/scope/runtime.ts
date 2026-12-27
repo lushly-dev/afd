@@ -8,6 +8,7 @@ import type { MountedUiSlotV1 } from '../types.js';
 import { type AccessActorV1, decideAccess, type MembershipV1 } from './access.js';
 import { createRecordCache, type RecordCache } from './cache.js';
 import { NO_MEMBERS, type PrincipalLookup } from './principal.js';
+import type { ClosedProjectsV1 } from './project-closed.js';
 import {
 	type AgentMemberV1,
 	PROJECT_TABLE,
@@ -67,6 +68,11 @@ export interface ScopeRuntime {
 	readonly workspace: { readonly id: string; readonly name: string };
 	readonly projects: RecordCache<ProjectV1>;
 	readonly workspaceApps: RecordCache<WorkspaceAppV1>;
+	/**
+	 * On a hosted page, the names of the projects closed to `person`, as the server told them with the `projects` held
+	 * (#5769): set in the step that lets go of the projects held before, so none is ever here and there.
+	 */
+	closed?: { person: string | null } & ClosedProjectsV1;
 	/** The active scope: an input to each in-process call, never connection state (D4). */
 	active(): ScopeV1;
 	setActive(scope: ScopeV1): void;

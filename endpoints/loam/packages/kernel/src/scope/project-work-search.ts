@@ -3,7 +3,7 @@
  * `late` chunk holds for `project-list`: this is loaded with what `project-work-list` answers, and by the hub.
  */
 
-export { folded, searchProjects } from './project-search.js';
+export { byText, folded, searchProjects } from './project-search.js';
 
 import {
 	byText,

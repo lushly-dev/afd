@@ -7,6 +7,7 @@
 
 import type { Actor, CommandResult } from '@lushly-dev/afd-core';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
+import type { ClosedProjectsV1 } from './scope/project-closed.js';
 import type { ProjectV1, WorkspaceAppV1 } from './scope/records.js';
 import type { AutonomyRowV1 } from './settings/autonomy-rules.js';
 import type { StoredSettingV1 } from './settings/setting-rules.js';
@@ -190,6 +191,11 @@ export interface TrustRecordSnapshotV1 {
 	generation: string;
 	/** Only those `project-list` shows this person. */
 	projects: ProjectV1[];
+	/**
+	 * The names of those closed to them (D260), given to a page that asks with `closed: true`; `generation` covers them
+	 * either way. Absent from a server before #5769, read as none.
+	 */
+	closedProjects?: ClosedProjectsV1;
 	workspaceApps: WorkspaceAppV1[];
 	/** Filtered for the caller, as phase 3's 8.2; installed and connected. */
 	agents: TrustRecordAgentV1[];

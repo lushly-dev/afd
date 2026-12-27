@@ -128,8 +128,7 @@ export async function wireTrustRecords(
 			definitionOf: (name: string) => byName.get(name),
 			workspace,
 			store: deps.store,
-			allows: (actor: AccessActorV1, scope: { workspace: string; project?: string }) =>
-				deps.scope.allows(actor, scope),
+			scope: deps.scope,
 			personKey: built.personKey,
 			recordId: built.recordId,
 			serializeSettings: <T>(work: () => Promise<T>) => built.settings.serialize(work),

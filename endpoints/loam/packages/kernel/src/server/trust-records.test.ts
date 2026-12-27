@@ -14,6 +14,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { createKernelParts, type KernelParts } from '../kernel.js';
 import { DOCUMENT_KIT } from '../late/command-kit.js';
 import { SCOPED_PROJECTS, scopedDeployment, scopedPorts, seedProjects } from '../scope/fixtures.js';
+import { closedTo } from '../scope/project-closed.js';
+import type { ProjectV1 } from '../scope/records.js';
+import { createScopeRuntime } from '../scope/runtime.js';
 import { createFixedEnvironment, createSeededRandom, createSteppingClock } from '../session.js';
 import { sha256 } from '../settings/experiment-host.js';
 import { canonicalJson, SERVER_COMMANDS, type TrustRecordSnapshotV1 } from '../trust-records.js';
@@ -95,14 +98,21 @@ describe('the server kernel serves the trust records (phase 6, 6.1)', () => {
 	});
 
 	it('P6-E4: answers the snapshot a person sees, its generation the digest of it alone', async () => {
-		const owner = await call(OWNER, 'owner', 'trust-record-snapshot', {});
-		const again = await call(OWNER, 'owner', 'trust-record-snapshot', {});
-		const member = await call(MEMBER, 'member', 'trust-record-snapshot', {});
+		const owner = await call(OWNER, 'owner', 'trust-record-snapshot', { closed: true });
+		const again = await call(OWNER, 'owner', 'trust-record-snapshot', { closed: true });
+		const member = await call(MEMBER, 'member', 'trust-record-snapshot', { closed: true });
 		const of = (result: typeof owner) => result.data as TrustRecordSnapshotV1;
 		expect(owner.success && member.success).toBe(true);
 		// The restricted project is the owner's alone: what `project-list { status: 'all' }` shows each.
 		expect(of(owner).projects.map((project) => project.slug)).toContain('citadel');
 		expect(of(member).projects.map((project) => project.slug)).not.toContain('citadel');
+		// Of one closed to them they are sent the name, and nothing else (D260).
+		expect(of(owner).closedProjects).toEqual({ names: [], total: 0 });
+		expect(of(member).closedProjects).toEqual({ names: ['Citadel'], total: 1 });
+		expect(JSON.stringify(of(member))).not.toContain('citadel');
+		// A page from before the names, which takes no field it does not know, is given none; its generation is the same.
+		const { closedProjects: _, ...before } = of(member);
+		expect((await call(MEMBER, 'member', 'trust-record-snapshot', {})).data).toEqual(before);
 		expect(of(owner).generation).toMatch(/^sha256:[0-9a-f]{64}$/);
 		expect(of(owner).generation).toBe(of(again).generation);
 		expect(of(owner).generation).not.toBe(of(member).generation);
@@ -115,6 +125,7 @@ describe('the server kernel serves the trust records (phase 6, 6.1)', () => {
 		expect(Object.keys(of(owner)).sort()).toEqual([
 			'agents',
 			'autonomy',
+			'closedProjects',
 			'confirmations',
 			'generation',
 			'personCap',
@@ -159,6 +170,57 @@ describe('the server kernel serves the trust records (phase 6, 6.1)', () => {
 		expect(result.data.generation).toBe(
 			'sha256:5de873ca699374ea93be6f67e28a26a5a15a43bad20bdcfc2095c6141b957304'
 		);
+	});
+
+	it('tells of a project as listed or as closed, were it opened or closed to the person while the rest is read', async () => {
+		const scope = createScopeRuntime(
+			{ id: 'personal', name: 'Personal' },
+			{ mode: 'provider', members: new Map([[MEMBER, 'member']]), digest: '' }
+		);
+		const atlas = SCOPED_PROJECTS[0] as ProjectV1;
+		const actor = { kind: 'human' as const, id: MEMBER };
+		const answers: Record<string, () => unknown> = {
+			'project-list': () => ({
+				projects: scope.projects
+					.all()
+					.filter(({ id }) => scope.allows(actor, { workspace: 'personal', project: id })),
+			}),
+			'workspace-app-list': () => ({ apps: [] }),
+			'agent-member-list': () => ({ agents: [] }),
+		};
+		const open = { ...atlas, access: { mode: 'workspace' } } as ProjectV1;
+		const shut = { ...atlas, access: { mode: 'restricted', members: [OWNER] } } as ProjectV1;
+		let next = shut;
+		const snapshot = createTrustSnapshot({
+			definitionOf: (name) =>
+				({ handler: async () => ({ success: true, data: answers[name]?.() }) }) as never,
+			workspace: 'personal',
+			scope,
+			teamVersions: async () => {
+				scope.projects.put(next);
+				return [];
+			},
+			digest: sha256,
+			kit: DOCUMENT_KIT,
+		});
+		const told = async () => {
+			const { data } = await snapshot.handler({ closed: true } as never, { actor } as never);
+			const { projects, closedProjects } = data as TrustRecordSnapshotV1;
+			return [projects.map(({ id }) => id), closedProjects?.names];
+		};
+		scope.projects.put(open);
+		expect(await told()).toEqual([[atlas.id], []]);
+		// The next one lists it no more, and names it, though it is opened to them as the rest is read.
+		next = open;
+		expect(await told()).toEqual([[], [atlas.name]]);
+		expect(await told()).toEqual([[atlas.id], []]);
+		scope.projects.put(shut);
+		expect(closedTo(scope, actor).names).toEqual([atlas.name]);
+		// What a page was told is for the person it was told to.
+		scope.closed = { person: MEMBER, names: ['Falcon'], total: 3 };
+		expect(closedTo(scope, actor)).toEqual({ names: [atlas.name, 'Falcon'], total: 4 });
+		scope.closed = { person: OWNER, names: ['Falcon'], total: 1 };
+		expect(closedTo(scope, actor)).toEqual({ names: [atlas.name], total: 1 });
 	});
 
 	it('leaves the snapshot and its reads out of the journal', async () => {
