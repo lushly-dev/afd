@@ -225,6 +225,55 @@ describe('BrowserMcpClient', () => {
 	});
 });
 
+describe('refused token with token-only authProvider (#6071)', () => {
+	/** An MCP server that answers `tools/call` with 401 once `state.refuse` is set. */
+	async function refusing(state: { refuse: boolean }) {
+		const handler = createMcpHandler(() => {
+			const mcp = new Server({ name: 't', version: '1.0.0' }, { capabilities: { tools: {} } });
+			mcp.setRequestHandler('tools/list', async () => ({
+				tools: [{ name: 'todo-create', inputSchema: { type: 'object' } }],
+			}));
+			return mcp;
+		});
+		const mcp = toNodeHandler(handler);
+		const http = createServer((req, res) => {
+			if (state.refuse) res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+			else mcp(req, res);
+		});
+		await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+		cleanups.push(async () => {
+			await handler.close();
+			http.closeAllConnections();
+			await new Promise<void>((resolve) => http.close(() => resolve()));
+		});
+		return `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+	}
+
+	const authProvider = { token: async () => 'expired' };
+
+	it('McpClient reports a refused token as HTTP_401 (control)', async () => {
+		const state = { refuse: false };
+		const client = new McpClient({
+			url: await refusing(state),
+			transport: 'streamable-http',
+			authProvider,
+		});
+		cleanups.push(() => client.disconnect());
+		await client.connect();
+		state.refuse = true;
+		expect((await client.call('todo-create', {})).error).toMatchObject({ code: 'HTTP_401' });
+	});
+
+	it('BrowserMcpClient reports a refused token as HTTP_401', async () => {
+		const state = { refuse: false };
+		const client = new BrowserMcpClient(await refusing(state), { authProvider });
+		cleanups.push(() => client.disconnect());
+		await client.connect();
+		state.refuse = true;
+		expect((await client.call('todo-create', {})).error).toMatchObject({ code: 'HTTP_401' });
+	});
+});
+
 describe('McpClient reads structuredContent', () => {
 	it('when a human-readable text block sits beside it', async () => {
 		const client = new McpClient({ url: await server(), autoReconnect: false, timeout: 5000 });

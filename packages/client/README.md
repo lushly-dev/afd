@@ -160,8 +160,10 @@ await client.connect();
 ```
 
 - `connected` fires once the server is initialized **and** the tools list is loaded, so
-  `client.getTools()` is ready inside the handler. A failed tools refresh does not fail the
-  connection; the list stays empty.
+  `client.getTools()` is ready inside the handler. A failed tools refresh leaves the list empty
+  without failing the connection while the transport stays open; a transport drop during
+  `initialize` rejects, and a drop during `tools/list` follows the reconnect rules when
+  `autoReconnect` is enabled (and rejects when it is off).
 - While reconnecting, each attempt emits `reconnecting`; failed attempts emit nothing else. If
   every attempt fails, the client emits one `error` ("Max reconnection attempts reached", with the
   last failure as `cause`) and moves to the `error` state.

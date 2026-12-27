@@ -148,7 +148,8 @@ export class McpClient extends McpClientEventEmitter {
 	private connectionGeneration = 0;
 	private connectionController: AbortController | null = null;
 	private readonly reconnectWait = new CancellableDelay();
-	private reconnectPromise: Promise<void> | null = null;
+	private reconnectPromise: Promise<{ initResult?: McpInitializeResult; error?: Error }> | null =
+		null;
 	private reconnectGeneration: number | null = null;
 
 	constructor(config: McpClientConfig) {
@@ -211,8 +212,9 @@ export class McpClient extends McpClientEventEmitter {
 	/**
 	 * Connect to the MCP server. Resolves, and `connected` is emitted, once the server is
 	 * initialized and the tools list has been fetched (a failed tools refresh leaves the list
-	 * empty but does not fail the connection). With `refreshToolsOnConnect: false` the list is
-	 * not fetched.
+	 * empty while the transport stays open; a drop during `initialize` rejects, and a drop during
+	 * `tools/list` follows the reconnect rules when `autoReconnect` is enabled and rejects
+	 * otherwise). With `refreshToolsOnConnect: false` the list is not fetched.
 	 */
 	async connect(): Promise<McpInitializeResult> {
 		if (this.state === 'connected') {
@@ -1238,7 +1240,7 @@ export class McpClient extends McpClientEventEmitter {
 		return Math.max(this.config.timeout, serverDeadlineMs + SERVER_DEADLINE_MARGIN_MS);
 	}
 
-	private async initialize(): Promise<McpInitializeResult> {
+	private async initialize(signal?: AbortSignal): Promise<McpInitializeResult> {
 		const params = {
 			protocolVersion: '2024-11-05',
 			capabilities: {
@@ -1250,7 +1252,18 @@ export class McpClient extends McpClientEventEmitter {
 			},
 		};
 
-		return this.request<McpInitializeResult>('initialize', params as Record<string, unknown>);
+		return this.request<McpInitializeResult>(
+			'initialize',
+			params as Record<string, unknown>,
+			signal ? { signal } : undefined
+		);
+	}
+
+	private async refreshToolsOnHandshake(transport: Transport, signal: AbortSignal): Promise<void> {
+		const response = await this.request<McpToolsListResult>('tools/list', undefined, { signal });
+		if (signal.aborted || !transport.isConnected()) return;
+		this.tools = Array.isArray(response?.tools) ? response.tools : [];
+		this.emit('toolsChanged', this.tools);
 	}
 
 	private createConnectionTransport(): Transport {
@@ -1291,9 +1304,13 @@ export class McpClient extends McpClientEventEmitter {
 
 		const transport = this.createConnectionTransport();
 		this.transport = transport;
+		const closeAbort = new AbortController();
 		transport.onMessage((response) => this.handleMessage(response));
 		transport.onError((error) => this.handleError(transport, error));
-		transport.onClose(() => this.handleClose(generation, transport));
+		transport.onClose(() => {
+			closeAbort.abort(new Error('Connection closed during initialization'));
+			this.handleClose(generation, transport);
+		});
 
 		const controller = new AbortController();
 		this.connectionController = controller;
@@ -1301,30 +1318,43 @@ export class McpClient extends McpClientEventEmitter {
 			controller.abort(new Error(`Connection timed out after ${this.config.timeout}ms`));
 		}, clampTimerDelay(this.config.timeout));
 
+		const droppedAfterInit = new Error('Connection closed during initialization');
 		try {
 			await transport.connect(controller.signal);
 			clearTimeout(timeout);
 			this.assertCurrent(generation);
 
-			const initResult = await this.initialize();
+			const initResult = await this.initialize(closeAbort.signal);
 			this.assertCurrent(generation);
+			if (closeAbort.signal.aborted || !transport.isConnected()) {
+				throw new Error('Connection closed during initialization');
+			}
 
-			this.serverInfo = initResult.serverInfo;
-			this.capabilities = initResult.capabilities;
-			this.serverContract = parseServerContract(initResult._meta);
-			this.connectedAt = new Date();
 			this.tools = [];
 			if (this.config.refreshToolsOnConnect) {
 				try {
-					await this.refreshTools();
+					await this.refreshToolsOnHandshake(transport, closeAbort.signal);
 				} catch (error) {
 					this.debug('Tools refresh after connect failed; the tools list stays empty', error);
 				}
 			}
 			this.assertCurrent(generation);
-			this.setState('connected');
-			this.emit('connected', initResult);
-			return initResult;
+			if (closeAbort.signal.aborted || !transport.isConnected()) {
+				if (!reconnecting && this.config.autoReconnect) {
+					if (this.transport === transport) this.transport = null;
+					transport.disconnect();
+				} else {
+					throw droppedAfterInit;
+				}
+			} else {
+				this.serverInfo = initResult.serverInfo;
+				this.capabilities = initResult.capabilities;
+				this.serverContract = parseServerContract(initResult._meta);
+				this.connectedAt = new Date();
+				this.setState('connected');
+				this.emit('connected', initResult);
+				return initResult;
+			}
 		} catch (error) {
 			const err =
 				controller.signal.aborted && controller.signal.reason instanceof Error
@@ -1347,10 +1377,17 @@ export class McpClient extends McpClientEventEmitter {
 			clearTimeout(timeout);
 			if (this.connectionController === controller) this.connectionController = null;
 		}
+
+		const outcome = await this.attemptReconnect(generation, droppedAfterInit);
+		if (outcome.initResult) return outcome.initResult;
+		throw outcome.error ?? droppedAfterInit;
 	}
 
-	private async runReconnectLoop(generation: number): Promise<void> {
-		let lastError: unknown;
+	private async runReconnectLoop(
+		generation: number,
+		initialError?: unknown
+	): Promise<{ initResult?: McpInitializeResult; error?: Error }> {
+		let lastError: unknown = initialError;
 		while (
 			!this.intentionalDisconnect &&
 			generation === this.connectionGeneration &&
@@ -1359,6 +1396,9 @@ export class McpClient extends McpClientEventEmitter {
 			this.reconnectAttempts++;
 			this.setState('reconnecting');
 			this.emit('reconnecting', this.reconnectAttempts, this.config.maxReconnectAttempts);
+			if (this.intentionalDisconnect || generation !== this.connectionGeneration) {
+				return { error: new Error('Connection attempt is no longer current') };
+			}
 			await this.reconnectWait.wait(
 				backoffDelay(
 					this.reconnectAttempts,
@@ -1366,12 +1406,14 @@ export class McpClient extends McpClientEventEmitter {
 					this.config.maxReconnectDelay
 				)
 			);
-			if (this.intentionalDisconnect || generation !== this.connectionGeneration) return;
+			if (this.intentionalDisconnect || generation !== this.connectionGeneration) {
+				return { error: new Error('Connection attempt is no longer current') };
+			}
 
 			try {
-				await this.establishConnection(generation, true);
+				const initResult = await this.establishConnection(generation, true);
 				this.reconnectAttempts = 0;
-				return;
+				return { initResult };
 			} catch (error) {
 				// Continue until the configured attempt bound is reached.
 				lastError = error;
@@ -1379,9 +1421,12 @@ export class McpClient extends McpClientEventEmitter {
 		}
 
 		if (!this.intentionalDisconnect && generation === this.connectionGeneration) {
+			const err = new Error('Max reconnection attempts reached', { cause: lastError });
 			this.setState('error');
-			this.emit('error', new Error('Max reconnection attempts reached', { cause: lastError }));
+			this.emit('error', err);
+			return { error: err };
 		}
+		return { error: new Error('Connection attempt is no longer current') };
 	}
 
 	private setState(state: ConnectionState): void {
@@ -1407,6 +1452,7 @@ export class McpClient extends McpClientEventEmitter {
 
 	private handleClose(generation: number, transport: Transport): void {
 		if (generation !== this.connectionGeneration || transport !== this.transport) return;
+		if (this.state === 'connecting' || this.state === 'reconnecting') return;
 
 		this.serverContract = undefined;
 		if (!this.intentionalDisconnect && this.state === 'connected' && this.config.autoReconnect) {
@@ -1417,12 +1463,15 @@ export class McpClient extends McpClientEventEmitter {
 		}
 	}
 
-	private attemptReconnect(generation: number): Promise<void> {
+	private attemptReconnect(
+		generation: number,
+		initialError?: unknown
+	): Promise<{ initResult?: McpInitializeResult; error?: Error }> {
 		if (this.reconnectPromise && this.reconnectGeneration === generation) {
 			return this.reconnectPromise;
 		}
 
-		const reconnectPromise = this.runReconnectLoop(generation).finally(() => {
+		const reconnectPromise = this.runReconnectLoop(generation, initialError).finally(() => {
 			if (this.reconnectPromise === reconnectPromise) {
 				this.reconnectPromise = null;
 				this.reconnectGeneration = null;
