@@ -61,7 +61,17 @@ export type ControlChoicesSource =
 	| { property: string; valueKey?: string; labelKey?: string }
 	| {
 			selector: string;
+			/**
+			 * Property on each matched option element holding its choice value.
+			 * When set alone, only this property is read (no fallback to a `value` attribute);
+			 * when paired with `valueAttribute`, falls back to `valueAttribute` if `null`/`undefined`.
+			 * When neither is set, defaults to the `value` property, then the `value` attribute.
+			 */
 			valueProperty?: string;
+			/**
+			 * Attribute on each matched option element holding its choice value.
+			 * When set without `valueProperty`, reads only this attribute (ignoring any `value` property).
+			 */
 			valueAttribute?: string;
 			labelProperty?: string;
 			labelAttribute?: string;
@@ -151,6 +161,15 @@ export interface BindControlsOptions {
 
 const VALID_KINDS = new Set<string>(['text', 'number', 'boolean', 'choice', 'choices']);
 const VALID_FORMATS = new Set<string>(['email', 'date', 'time', 'color']);
+const latchedSecrets = new WeakSet<object>();
+
+function rememberSecret(element: DomElementLike, explicitSecret: boolean): boolean {
+	if (explicitSecret || isSecretElement(element) || latchedSecrets.has(element)) {
+		latchedSecrets.add(element);
+		return true;
+	}
+	return false;
+}
 const TEXT_INPUT_FORMATS: Partial<Record<string, ControlFormat>> = {
 	email: 'email',
 	date: 'date',
@@ -305,15 +324,15 @@ function createNativeSingleHandler(
 	};
 
 	// Latch secret status so toggling `type="password"` to `type="text"` ("Show password") never
-	// unmarks a secret control for the lifetime of this binding.
-	let everSecret = isSecretElement(element) || options.secret === true;
+	// unmarks a secret control, even if the element is detached and re-bound later.
+	let everSecret = rememberSecret(element, options.secret === true);
 
 	return {
 		read(): ControlState {
 			const label = options.label ?? readNativeLabel(element);
 			const description = options.description ?? readDescription(element);
 			const error = readNativeError(element);
-			if (isSecretElement(element)) everSecret = true;
+			if (!everSecret) everSecret = rememberSecret(element, false);
 			const secret = everSecret;
 			const state: ControlState = {
 				kind,
@@ -390,6 +409,8 @@ interface NativeGroupBinding {
 	 * longer the control registered under its id.
 	 */
 	refresh(members: readonly DomElementLike[], label: string): boolean;
+	/** Whether the bound group is still connected (shared with the registry's liveness tracker). */
+	isConnected(): boolean;
 	/** Remove listeners and unregister the control. Idempotent. */
 	unbind(): void;
 }
@@ -399,7 +420,8 @@ function createNativeGroupBinding(
 	id: string,
 	initialElements: readonly DomElementLike[],
 	kind: 'choice' | 'choices',
-	options: Omit<BindControlOptions, 'id' | 'contract'>
+	options: Omit<BindControlOptions, 'id' | 'contract'>,
+	onDisconnect?: () => void
 ): NativeGroupBinding {
 	const store = controlStore(registry);
 	let elements = initialElements;
@@ -438,7 +460,10 @@ function createNativeGroupBinding(
 		run(0);
 	};
 
-	let everSecret = options.secret === true || elements.some((el) => isSecretElement(el));
+	let everSecret = false;
+	for (const el of elements) {
+		if (rememberSecret(el, options.secret === true)) everSecret = true;
+	}
 
 	const handler: ControlHandler = {
 		read(): ControlState {
@@ -448,7 +473,9 @@ function createNativeGroupBinding(
 				labelOverride ??
 				(readGroupLabel(members) || (members.length === 1 ? readNativeLabel(first) : ''));
 			const description = options.description ?? readDescription(first);
-			if (members.some((el) => isSecretElement(el))) everSecret = true;
+			for (const el of members) {
+				if (rememberSecret(el, everSecret)) everSecret = true;
+			}
 			const secret = everSecret;
 			const choices: ControlChoice[] = members
 				.filter((el) => !isElementDisabled(el))
@@ -530,7 +557,10 @@ function createNativeGroupBinding(
 	try {
 		bound = store.register(id, handler, {
 			isConnected,
-			onDisconnect: disposeListeners,
+			onDisconnect: () => {
+				disposeListeners();
+				onDisconnect?.();
+			},
 		});
 		store.observe(bound);
 	} catch (error) {
@@ -553,6 +583,7 @@ function createNativeGroupBinding(
 			labelOverride = label;
 			return true;
 		},
+		isConnected,
 		unbind() {
 			disposeListeners();
 			store.unregister(id, registered);
@@ -606,9 +637,17 @@ function readContractChoices(element: DomElementLike, contract: ControlContract)
 	for (let i = 0; i < nodes.length; i++) {
 		const item = nodes[i];
 		if (!item || isElementDisabled(item)) continue;
-		const valProp = source.valueProperty ?? 'value';
-		const valAttr = source.valueAttribute ?? 'value';
-		const rawVal = readElementProperty(item, valProp) ?? item.getAttribute?.(valAttr);
+		let rawVal: unknown;
+		if (source.valueProperty) {
+			rawVal = readElementProperty(item, source.valueProperty);
+			if ((rawVal === undefined || rawVal === null) && source.valueAttribute) {
+				rawVal = item.getAttribute?.(source.valueAttribute);
+			}
+		} else if (source.valueAttribute) {
+			rawVal = item.getAttribute?.(source.valueAttribute);
+		} else {
+			rawVal = readElementProperty(item, 'value') ?? item.getAttribute?.('value');
+		}
 		if (rawVal === undefined || rawVal === null) continue;
 		let label = '';
 		if (source.labelProperty) {
@@ -641,7 +680,7 @@ function createContractHandler(
 		return typeof raw === 'string' && raw !== '' ? raw : undefined;
 	};
 
-	let everSecret = isSecretElement(element) || contract.secret === true || options.secret === true;
+	let everSecret = rememberSecret(element, contract.secret === true || options.secret === true);
 	const dispatchEvents = orderedContractEvents(contract);
 
 	const effectiveKindOf = (): ControlKind =>
@@ -662,8 +701,13 @@ function createContractHandler(
 				value = Boolean(raw);
 			} else if (effectiveKind === 'number') {
 				if (typeof raw === 'number') value = Number.isFinite(raw) ? raw : '';
-				else if (raw === '' || raw === null || raw === undefined) value = '';
-				else {
+				else if (
+					raw === null ||
+					raw === undefined ||
+					(typeof raw === 'string' && raw.trim() === '')
+				) {
+					value = '';
+				} else {
 					const parsed = Number(raw);
 					value = Number.isFinite(parsed) ? parsed : '';
 				}
@@ -679,7 +723,7 @@ function createContractHandler(
 				readTextProp(contract.descriptionProperty) ??
 				readDescription(element);
 			const error = readTextProp(contract.errorProperty) ?? readNativeError(element);
-			if (isSecretElement(element)) everSecret = true;
+			if (!everSecret) everSecret = rememberSecret(element, false);
 			const secret = everSecret;
 			const format =
 				contract.format ??
@@ -760,7 +804,8 @@ function createContractHandler(
 function bindNativeGroup(
 	registry: ControlRegistry,
 	elements: readonly BindableElement[],
-	options: BindControlOptions
+	options: BindControlOptions,
+	onDisconnect?: () => void
 ): NativeGroupBinding {
 	const members = elements as readonly DomElementLike[];
 	if (members.length === 0) throw new Error('bindControl requires at least one element');
@@ -788,33 +833,23 @@ function bindNativeGroup(
 		id,
 		members,
 		type === 'radio' ? 'choice' : 'choices',
-		options
+		options,
+		onDisconnect
 	);
 }
 
-/**
- * Bind a single native form control (`input`, `textarea`, `select`), a group of native radio or
- * checkbox inputs, or a custom element with a stated {@link ControlContract} to `registry`.
- *
- * - Validates custom element contracts at bind time (missing or read-only properties, invalid or
- *   undeclared events fail immediately, not on first write).
- * - Dispatches the control's change event after programmatic writes while ignoring its own events
- *   so application listeners see one flow for both a person and an agent.
- * - Automatically unbinds if a connected element leaves the document.
- *
- * @returns An idempotent cleanup function that removes listeners and unregisters the control.
- */
-export function bindControl(
+interface SingleControlBinding {
+	isConnected(): boolean;
+	unbind(): void;
+}
+
+function bindSingleControl(
 	registry: ControlRegistry,
-	element: BindableElement | readonly BindableElement[],
-	options: BindControlOptions = {}
-): () => void {
+	el: DomElementLike,
+	options: BindControlOptions,
+	onDisconnect?: () => void
+): SingleControlBinding {
 	const store = controlStore(registry);
-
-	// Radio or checkbox group passed as an array.
-	if (Array.isArray(element)) return bindNativeGroup(registry, element, options).unbind;
-
-	const el = element as DomElementLike;
 	assertBindableElement(el);
 
 	const id = options.id ?? elementIdOrName(el);
@@ -830,7 +865,15 @@ export function bindControl(
 				`Control "${id}" has no label; add a <label>, <legend>, aria-label or options.label`
 			);
 		}
-		return createNativeGroupBinding(registry, id, [el], 'choice', { ...options, label }).unbind;
+		const group = createNativeGroupBinding(
+			registry,
+			id,
+			[el],
+			'choice',
+			{ ...options, label },
+			onDisconnect
+		);
+		return { isConnected: group.isConnected, unbind: group.unbind };
 	}
 
 	let bound: ReturnType<typeof store.register> | undefined;
@@ -874,7 +917,10 @@ export function bindControl(
 	try {
 		bound = store.register(id, handler, {
 			isConnected,
-			onDisconnect: disposeListeners,
+			onDisconnect: () => {
+				disposeListeners();
+				onDisconnect?.();
+			},
 		});
 		store.observe(bound);
 	} catch (error) {
@@ -884,10 +930,38 @@ export function bindControl(
 	}
 
 	const registered = bound;
-	return () => {
-		disposeListeners();
-		store.unregister(id, registered);
+	return {
+		isConnected,
+		unbind() {
+			disposeListeners();
+			store.unregister(id, registered);
+		},
 	};
+}
+
+/**
+ * Bind a single native form control (`input`, `textarea`, `select`), a group of native radio or
+ * checkbox inputs, or a custom element with a stated {@link ControlContract} to `registry`.
+ *
+ * - Validates custom element contracts at bind time (missing or read-only properties, invalid or
+ *   undeclared events fail immediately, not on first write).
+ * - Dispatches the control's change event after programmatic writes while ignoring its own events
+ *   so application listeners see one flow for both a person and an agent.
+ * - Automatically unbinds if a connected element leaves the document.
+ *
+ * @returns An idempotent cleanup function that removes listeners and unregisters the control.
+ */
+export function bindControl(
+	registry: ControlRegistry,
+	element: BindableElement | readonly BindableElement[],
+	options: BindControlOptions = {}
+): () => void {
+	controlStore(registry);
+
+	// Radio or checkbox group passed as an array.
+	if (Array.isArray(element)) return bindNativeGroup(registry, element, options).unbind;
+
+	return bindSingleControl(registry, element as DomElementLike, options).unbind;
 }
 
 // ─── bindControls ────────────────────────────────────────────────────────────
@@ -958,12 +1032,12 @@ export function bindControls(
 	const releaseEntry = (id: string, markDetached = false): void => {
 		const entry = activeUnbinds.get(id);
 		if (!entry) return;
+		activeUnbinds.delete(id);
 		entry.unbind();
 		for (const el of entry.elements) {
 			boundElements.delete(el);
 			if (markDetached) detachedElements.add(el);
 		}
-		activeUnbinds.delete(id);
 	};
 
 	const markBound = (elements: readonly DomElementLike[]): void => {
@@ -978,17 +1052,36 @@ export function bindControls(
 		id: string,
 		elements: readonly DomElementLike[],
 		unbind: () => void,
+		isConnected: () => boolean,
 		group?: BoundEntry['group']
-	): void => {
+	): BoundEntry => {
 		markBound(elements);
 		const entry: BoundEntry = {
 			elements,
-			isConnected: () => true,
+			isConnected,
 			unbind,
 			...(group !== undefined ? { group } : {}),
 		};
-		entry.isConnected = createConnectionTracker(() => entry.elements);
 		activeUnbinds.set(id, entry);
+		return entry;
+	};
+
+	const bindTracked = (
+		id: string,
+		elements: readonly DomElementLike[],
+		bindFn: (onDisconnect: () => void) => {
+			unbind: () => void;
+			isConnected: () => boolean;
+			group?: BoundEntry['group'];
+		}
+	): void => {
+		let entry: BoundEntry | undefined;
+		const { unbind, isConnected, group } = bindFn(() => {
+			if (entry !== undefined && activeUnbinds.get(id) === entry) {
+				releaseEntry(id, true);
+			}
+		});
+		entry = recordBound(id, elements, unbind, isConnected, group);
 	};
 
 	const reportSkip = (skipped: SkippedControl): void => {
@@ -1100,6 +1193,30 @@ export function bindControls(
 			}
 		};
 
+		const bindGroup = (
+			name: string,
+			type: string,
+			groupMembers: readonly DomElementLike[],
+			groupLabel: string,
+			group: string | undefined
+		): void => {
+			runBind(() => {
+				bindTracked(name, groupMembers, (onDisconnect) => {
+					const { unbind, refresh, isConnected } = bindNativeGroup(
+						registry,
+						groupMembers,
+						{
+							id: name,
+							label: groupLabel,
+							...(group !== undefined ? { group } : {}),
+						},
+						onDisconnect
+					);
+					return { unbind, isConnected, group: { type, refresh } };
+				});
+			});
+		};
+
 		const handled = new Set<DomElementLike>();
 		for (const el of pending) {
 			if (handled.has(el)) continue;
@@ -1124,15 +1241,7 @@ export function bindControls(
 						reportSkip({ element: el, id: name, reason: 'no-label' });
 						continue;
 					}
-					const group = resolveGroupOption(options.group, el);
-					runBind(() => {
-						const { unbind, refresh } = bindNativeGroup(registry, groupMembers, {
-							id: name,
-							label: groupLabel,
-							...(group !== undefined ? { group } : {}),
-						});
-						recordBound(name, groupMembers, unbind, { type, refresh });
-					});
+					bindGroup(name, type, groupMembers, groupLabel, resolveGroupOption(options.group, el));
 					continue;
 				}
 				if (type === 'checkbox' && name !== '') {
@@ -1148,15 +1257,7 @@ export function bindControls(
 							reportSkip({ element: el, id: name, reason: 'no-label' });
 							continue;
 						}
-						const group = resolveGroupOption(options.group, el);
-						runBind(() => {
-							const { unbind, refresh } = bindNativeGroup(registry, groupMembers, {
-								id: name,
-								label: groupLabel,
-								...(group !== undefined ? { group } : {}),
-							});
-							recordBound(name, groupMembers, unbind, { type, refresh });
-						});
+						bindGroup(name, type, groupMembers, groupLabel, resolveGroupOption(options.group, el));
 						continue;
 					}
 				}
@@ -1183,12 +1284,18 @@ export function bindControls(
 			}
 			const group = resolveGroupOption(options.group, el);
 			runBind(() => {
-				const unbind = bindControl(registry, el, {
-					id,
-					...(group !== undefined ? { group } : {}),
-					...(contract !== undefined ? { contract } : {}),
-				});
-				recordBound(id, [el], unbind);
+				bindTracked(id, [el], (onDisconnect) =>
+					bindSingleControl(
+						registry,
+						el,
+						{
+							id,
+							...(group !== undefined ? { group } : {}),
+							...(contract !== undefined ? { contract } : {}),
+						},
+						onDisconnect
+					)
+				);
 			});
 		}
 	};
