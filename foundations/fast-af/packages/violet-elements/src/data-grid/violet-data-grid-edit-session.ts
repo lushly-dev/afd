@@ -67,9 +67,10 @@ export class VioletDataGridEditSessionController {
   /**
    * A click that opens an editor renders it under the pointer, so the next press of the same
    * double or triple click lands on the editor and acts on it: a picker's trigger opens its panel
-   * and moves focus to the search field, and a rating sets the star under the pointer. The browser
-   * counts that press in `detail`. The whole gesture only enters edit mode, so the editor never sees
-   * those repeat clicks. A native `<select>` opens on the press itself, which this leaves alone.
+   * and moves focus to the search field, a rating sets the star under the pointer, and a native
+   * `<select>` opens its list on `mousedown` (leaving Escape to dismiss the list instead of the
+   * editor). The browser counts that press in `detail`. The whole gesture only enters edit mode,
+   * so the editor never sees those repeat clicks, or repeat primary presses on a native `<select>`.
    */
   readonly #handleEditorRepeatClick = (event: Event): void => {
     const sessionId = this.#clickEntrySessionId;
@@ -83,6 +84,14 @@ export class VioletDataGridEditSessionController {
     const editor = this.getActiveEditorElement();
     if (!editor || !event.composedPath().includes(editor)) {
       return;
+    }
+    if (event.type === "mousedown") {
+      if (!(editor instanceof HTMLSelectElement)) {
+        return;
+      }
+      if (!(event instanceof MouseEvent) || event.button !== 0) {
+        return;
+      }
     }
     if (!(event instanceof MouseEvent) || event.detail < 2) {
       this.#clickEntrySessionId = null;
@@ -118,6 +127,7 @@ export class VioletDataGridEditSessionController {
   }
 
   public connect(): void {
+    this.#grid.shadowRoot?.addEventListener("mousedown", this.#handleEditorRepeatClick, true);
     this.#grid.shadowRoot?.addEventListener("click", this.#handleEditorRepeatClick, true);
     this.#grid.ownerDocument.addEventListener("pointerup", this.#handleEditorPointerEnd, true);
     this.#grid.ownerDocument.addEventListener("pointercancel", this.#handleEditorPointerEnd, true);
@@ -137,6 +147,7 @@ export class VioletDataGridEditSessionController {
       true,
     );
     this.#editorPointerId = null;
+    this.#grid.shadowRoot?.removeEventListener("mousedown", this.#handleEditorRepeatClick, true);
     this.#grid.shadowRoot?.removeEventListener("click", this.#handleEditorRepeatClick, true);
     this.#clickEntrySessionId = null;
     window.removeEventListener("resize", this.#handleViewportResize);
