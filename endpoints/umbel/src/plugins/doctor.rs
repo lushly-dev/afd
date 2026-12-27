@@ -24,7 +24,7 @@ use super::loader::{LoadedPlugins, Status, TRUST_NOTE};
 use super::manifest::{Bearer, Manifest, PluginKind, Transport};
 use super::packs::{PackOrigin, PackState, check_pack, check_pack_files};
 use super::pipelines::PipelineState;
-use super::skills::check_skill;
+use super::skills::check_skill_files;
 use super::source::{CompiledCatalog, ResolvedSource, resolve_source};
 use crate::access::person_identities;
 use crate::doctor::{Check, NEEDS_CONFIG};
@@ -1168,15 +1168,19 @@ fn skills(loaded: &[Loaded<'_>]) -> Check {
                     ));
                     continue;
                 }
-                Some(_) => continue,
+                Some(_) => {}
                 None => {
                     owners.insert(skill.name.clone(), plugin);
                 }
             }
-            if let Some(files) = dir
-                && let Err(error) = check_skill(&files.root().join(&skill.path))
-            {
-                issues.push(Issue::new(id, entry.required(), &error));
+            // The plugin's own skill is read from the plugin's root, as loading reads it.
+            // Every directory-backed instance is checked (including a second source directory
+            // carrying the same plugin id), matching `loader::read_skills`.
+            if let Some(files) = dir {
+                let label = files.root().join(&skill.path).display().to_string();
+                if let Err(error) = check_skill_files(files, &skill.path, &label, &skill.name) {
+                    issues.push(Issue::new(id, entry.required(), &error));
+                }
             }
         }
     }

@@ -117,6 +117,30 @@ impl Tally {
     }
 }
 
+/// Join `name` under `root` (`.` for the root itself), as a relative path of [`PluginFiles`].
+pub(crate) fn join_path(root: &str, name: &str) -> String {
+    let root = root.trim_end_matches('/');
+    if root == "." {
+        name.to_owned()
+    } else {
+        format!("{root}/{name}")
+    }
+}
+
+/// Paths of `files` under `root`, as [`PluginFiles::list`] finds them under `limits`.
+pub(crate) fn listed_paths(
+    files: &dyn PluginFiles,
+    root: &str,
+    limits: ListLimits,
+) -> Result<Vec<String>, String> {
+    Ok(files
+        .list(root, limits)?
+        .names
+        .into_iter()
+        .map(|name| join_path(root, &name))
+        .collect())
+}
+
 /// Why `rel` is not a path that stays inside a plugin root, judged by its text alone.
 pub(crate) fn lexical_problem(rel: &str) -> Option<&'static str> {
     if rel.is_empty() {

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use toml::{Table, Value};
 
 use super::error::PluginError;
-use super::files::{DirFiles, ListLimits, PluginFiles};
+use super::files::{DirFiles, ListLimits, PluginFiles, join_path, listed_paths};
 use super::manifest::PackDecl;
 use super::{PACK_VERSION, is_kebab_id, is_plugin_id, is_semver};
 use crate::workspace::SpaceId;
@@ -152,7 +152,7 @@ pub(crate) fn check_pack_files(
         .list(root, LIMITS)
         .map_err(|problem| PluginError::pack_invalid(label, problem))?;
     let bytes = files
-        .read_up_to(&join(root, "pack.toml"), MAX_PACK_BYTES)
+        .read_up_to(&join_path(root, "pack.toml"), MAX_PACK_BYTES)
         .map_err(|problem| {
             PluginError::pack_invalid(label, format!("has no readable pack.toml ({problem})"))
         })?;
@@ -192,19 +192,12 @@ pub(crate) fn check_pack_files(
 /// lists, and its `pack.toml`, which is not listed when it links out of the pack. Nor is anything
 /// else a link reaches outside the pack, which the check of a pack only counts.
 pub(crate) fn pack_paths(files: &dyn PluginFiles, root: &str) -> Result<Vec<String>, String> {
-    let mut names = files.list(root, LIMITS)?.names;
-    if !names.iter().any(|name| name == "pack.toml") && files.is_file(&join(root, "pack.toml")) {
-        names.push("pack.toml".to_owned());
+    let mut paths = listed_paths(files, root, LIMITS)?;
+    let manifest = join_path(root, "pack.toml");
+    if !paths.iter().any(|path| path == &manifest) && files.is_file(&manifest) {
+        paths.push(manifest);
     }
-    Ok(names.iter().map(|name| join(root, name)).collect())
-}
-
-fn join(root: &str, name: &str) -> String {
-    if root == "." {
-        name.to_owned()
-    } else {
-        format!("{}/{name}", root.trim_end_matches('/'))
-    }
+    Ok(paths)
 }
 
 /// Where one effective copy of a pack comes from.
@@ -256,11 +249,11 @@ impl PackCopy {
     }
 
     pub(crate) fn len(&self, path: &str) -> Result<u64, String> {
-        self.files_source.len(&join(&self.root, path))
+        self.files_source.len(&join_path(&self.root, path))
     }
 
     pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        self.files_source.read(&join(&self.root, path))
+        self.files_source.read(&join_path(&self.root, path))
     }
 }
 

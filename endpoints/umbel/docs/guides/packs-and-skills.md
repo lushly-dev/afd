@@ -18,6 +18,7 @@ A skill is a directory declared in `[[skills]]` containing `SKILL.md` (with YAML
 
 - **Naming rules:** Skill names are kebab-case (`^[a-z][a-z0-9-]{0,63}$`) and must begin with `<plugin.id>-` (or equal `<plugin.id>`).
 - **Reserved host skill names:** The host reserves `setup-umbel` and `build-umbel-plugins` (D254). Any plugin declaring either name is refused with `SKILL_NAME_RESERVED` at load, in `plugin check`, and in `workspace doctor`, even when `[skills] host = false`.
+- **Checking skills:** `plugin check` and `workspace doctor` check every declared skill as loading does (`SKILL.md`, frontmatter, paths, and the 512-file / 512-folder / 16 MiB / 32-depth caps). A symlink in a skill folder may lead to another place in the plugin outside the skill folder (counted toward the caps, not listed); a link to a file the skill already lists, a loop, or a `SKILL.md` that links elsewhere inside the plugin is refused with `SKILL_INVALID`. A link that leaves the plugin is refused with `SKILL_INVALID` (or `PLUGIN_MANIFEST_INVALID` when the declared skill folder or its `SKILL.md` is itself that link).
 
 ## Three delivery paths
 

@@ -23,7 +23,7 @@ use super::files::{DirFiles, PluginFiles};
 use super::loader::{InstanceReport, Status, embedded_id};
 use super::manifest::{Manifest, PluginKind, Transport};
 use super::packs::{check_pack_files, pack_paths};
-use super::skills::check_skill;
+use super::skills::{check_skill_files, skill_paths};
 use crate::doctor::{Check, CheckStatus};
 use crate::{HostBuilder, HostError};
 
@@ -138,7 +138,7 @@ pub(crate) fn run(path: &Path, spawn: bool, compiled: &[Arc<dyn CompiledPlugin>]
     checked.checks.push(grants(&manifest));
     checked.checks.push(schemas(&manifest, &files));
     checked.checks.push(packs(&dir, &manifest, &files));
-    checked.checks.push(skills(&dir, &manifest));
+    checked.checks.push(skills(&dir, &manifest, &files));
     checked.checks.push(config(&manifest, &files));
     checked.checks.push(component(&manifest, &files));
     checked
@@ -334,7 +334,9 @@ fn packs(dir: &Path, manifest: &Manifest, files: &DirFiles) -> Check {
     )
 }
 
-fn skills(dir: &Path, manifest: &Manifest) -> Check {
+/// Each skill as the loader reads it, from the plugin's root, so a link may lead anywhere in the
+/// plugin and nowhere else.
+fn skills(dir: &Path, manifest: &Manifest, files: &DirFiles) -> Check {
     let mut errors = Vec::new();
     for skill in &manifest.skills {
         if crate::skills::is_reserved_name(&skill.name) {
@@ -344,7 +346,8 @@ fn skills(dir: &Path, manifest: &Manifest) -> Check {
             ));
             continue;
         }
-        if let Err(error) = check_skill(&dir.join(&skill.path)) {
+        let label = dir.join(&skill.path).display().to_string();
+        if let Err(error) = check_skill_files(files, &skill.path, &label, &skill.name) {
             errors.push((true, error));
         }
     }
@@ -523,6 +526,10 @@ fn boot_host(
             // `packs` has reported one that does not list.
             extra.extend(pack_paths(files, &pack.path).unwrap_or_default());
         }
+        for skill in &manifest.skills {
+            // `skills` has reported one that does not list.
+            extra.extend(skill_paths(files, &skill.path).unwrap_or_default());
+        }
         copy_plugin(
             dir,
             &target,
@@ -652,7 +659,7 @@ impl Drop for TempWorkspace {
 /// Copy the plugin directory `from` to `to`, leaving out `.git` and `target` (and
 /// `node_modules` unless the plugin is a mount, whose program may need it), symbolic links and
 /// anything past the copy limits. `extra` files, such as a component built under `target/` or those
-/// of a pack whose folder is a link, are copied even if the walk left them out.
+/// of a pack or skill whose folder is a link, are copied even if the walk left them out.
 fn copy_plugin(
     from: &Path,
     to: &Path,

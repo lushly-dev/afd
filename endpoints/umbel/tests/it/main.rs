@@ -133,6 +133,8 @@ mod plugin_mounted;
 mod plugin_pack_links;
 #[cfg(feature = "cli")]
 mod plugin_scaffold;
+#[cfg(feature = "cli")]
+mod plugin_skill_links;
 mod plugin_spaces;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod preflight_hardening;
