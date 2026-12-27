@@ -55,6 +55,13 @@ afterAll(async () => {
 
 /** Into the toasts by F6, and on to `name` by Tab. */
 async function reachToast(page: Page, name: string) {
+	// A toast shows before its link and its Undo do.
+	await page
+		.locator('loam-toast')
+		.locator('.link, .undo')
+		.filter({ hasText: name, visible: true })
+		.first()
+		.waitFor();
 	for (let step = 0; step < 12; step++) {
 		if ((await focused(page)).tag === 'loam-toast-region') break;
 		await page.keyboard.press('F6');
@@ -87,7 +94,8 @@ it('moves a document from its row by keyboard alone, and undoes it from the toas
 	// Escape leaves it where it was, with focus back on its row.
 	await page.keyboard.press('Escape');
 	await expect.poll(() => role(page), POLL).toBe('treeitem');
-	expect(await dialog(page).count()).toBe(0);
+	// The browser gives focus back before the dialog's own close event takes it off the page.
+	await expect.poll(() => dialog(page).count(), POLL).toBe(0);
 	expect(await placeOf(page, second)).toBe(ids.Atlas);
 
 	// By whose it is, as the Projects page finds one.
