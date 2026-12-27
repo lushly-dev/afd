@@ -16,6 +16,7 @@ import type {
 	Recovery,
 } from '@lushly-dev/afd-core';
 import { isCommandRecovery } from '@lushly-dev/afd-core/errors';
+import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
 import { InvalidExpectationError } from '../types/matchers.js';
 import type {
 	AssertionResult,
@@ -549,7 +550,10 @@ function createRunSignal(
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	if (timeoutMs !== undefined && !controller.signal.aborted) {
-		timer = setTimeout(() => controller.abort(createTimeoutReason(timeoutMs)), timeoutMs);
+		timer = setTimeout(
+			() => controller.abort(createTimeoutReason(timeoutMs)),
+			clampTimerDelay(timeoutMs)
+		);
 	}
 
 	return {

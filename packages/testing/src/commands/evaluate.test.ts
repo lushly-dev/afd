@@ -79,6 +79,24 @@ describe('scenario timeout', () => {
 		expect(clearSpy).toHaveBeenCalled();
 		clearSpy.mockRestore();
 	});
+
+	it('does not time out immediately when timeout exceeds 2^31 - 1 ms', async () => {
+		const handler: CommandHandler = async () => {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			return success({});
+		};
+		const file = await write('long-timeout.scenario.yaml', scenarioYaml('long-job', 'work'));
+
+		const result = await scenarioEvaluate({
+			handler,
+			scenarios: [file],
+			timeout: 2_147_483_648,
+		});
+
+		expect(result.success).toBe(true);
+		expect(result.data?.exitCode).toBe(0);
+		expect(result.data?.report.scenarios[0]?.outcome).toBe('pass');
+	});
 });
 
 describe('failFast', () => {

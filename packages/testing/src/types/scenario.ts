@@ -59,9 +59,10 @@ export interface Scenario {
 	dependsOn?: string[];
 
 	/**
-	 * Per-scenario timeout in milliseconds. When it passes, the running step is
-	 * abandoned, the remaining steps are skipped and the scenario is reported as
-	 * an `error` with a `timeout` error.
+	 * Per-scenario timeout in milliseconds. Values above 2,147,483,647 ms count as
+	 * that maximum. When it passes, the running step is abandoned, the remaining
+	 * steps are skipped and the scenario is reported as an `error` with a `timeout`
+	 * error.
 	 */
 	timeout?: number;
 

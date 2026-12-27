@@ -13,6 +13,7 @@ import type {
 	CommandResult,
 } from '@lushly-dev/afd-core';
 import { ErrorCodes, failure, systemClock, truncateName } from '@lushly-dev/afd-core';
+import { MAX_TIMER_MS } from '@lushly-dev/afd-core/internal/timer';
 import {
 	CLIENT_CAPABILITIES_META_KEY,
 	type McpRequestContext,
@@ -175,7 +176,6 @@ export function patchToolsCallForTasks(server: Server): void {
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const TASK_ID_LENGTH = 26;
 const TASK_ID_RE = /^[a-z2-7]{26}$/;
-const MAX_TIMEOUT_MS = 2_147_483_647;
 const utf8 = new TextEncoder();
 
 /** Generate a 128-bit cryptographic random task id in unpadded lowercase RFC 4648 base32. */
@@ -1325,7 +1325,7 @@ export class TaskRuntime<TCommand extends AnyZodCommandDefinition = AnyZodComman
 			} catch {
 				if (attempt < 2) {
 					await new Promise<void>((resolve) =>
-						setTimeout(resolve, Math.min(this.options.checkIntervalMs, MAX_TIMEOUT_MS))
+						setTimeout(resolve, Math.min(this.options.checkIntervalMs, MAX_TIMER_MS))
 					);
 				}
 			}
@@ -1470,7 +1470,7 @@ export class TaskRuntime<TCommand extends AnyZodCommandDefinition = AnyZodComman
 					? Math.min(job.tokenDeadlineMs, hardDeadline)
 					: hardDeadline;
 			const until = Math.max(1, nearest - now);
-			const waitMs = Math.min(this.options.checkIntervalMs, until, MAX_TIMEOUT_MS);
+			const waitMs = Math.min(this.options.checkIntervalMs, until, MAX_TIMER_MS);
 
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const tickPromise = new Promise<'tick'>((resolve) => {

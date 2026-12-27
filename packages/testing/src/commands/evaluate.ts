@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs';
 import { type CommandResult, failure, success } from '@lushly-dev/afd-core';
+import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
 import { parseScenarioFile } from '../parsers/yaml.js';
 import { type CommandHandler, InProcessExecutor } from '../runner/executor.js';
 import { createTimeoutReason } from '../runner/scenario-runner.js';
@@ -66,9 +67,10 @@ export interface ScenarioEvaluateInput {
 	fixtureRoot?: string;
 
 	/**
-	 * Timeout per scenario in ms. When it passes, the running step is
-	 * abandoned (its handler receives an aborted signal), the remaining steps
-	 * are skipped, and the scenario is reported as an `error` with the message.
+	 * Timeout per scenario in ms. Values above 2,147,483,647 ms count as that
+	 * maximum. When it passes, the running step is abandoned (its handler
+	 * receives an aborted signal), the remaining steps are skipped, and the
+	 * scenario is reported as an `error` with the message.
 	 */
 	timeout?: number;
 
@@ -114,7 +116,10 @@ async function executeWithTimeout(
 	}
 
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(createTimeoutReason(timeout)), timeout);
+	const timer = setTimeout(
+		() => controller.abort(createTimeoutReason(timeout)),
+		clampTimerDelay(timeout)
+	);
 	try {
 		return await executor.execute(scenario, { signal: controller.signal });
 	} finally {

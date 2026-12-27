@@ -159,4 +159,16 @@ describe('CliWrapper CLI contract', () => {
 			},
 		});
 	});
+
+	it('does not time out immediately when timeout exceeds 2^31 - 1 ms', async () => {
+		const result = await wrapper.execute(
+			'todo-create',
+			{ title: 'Long timeout' },
+			{ timeout: 2_147_483_648 }
+		);
+		expect(result).toMatchObject({
+			success: true,
+			result: { success: true, data: { title: 'Long timeout' } },
+		});
+	});
 });

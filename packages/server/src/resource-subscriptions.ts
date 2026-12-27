@@ -5,6 +5,7 @@
  */
 
 import { type Actor, type Clock, systemClock } from '@lushly-dev/afd-core';
+import { MAX_TIMER_MS } from '@lushly-dev/afd-core/internal/timer';
 import { safeParse } from 'zod/v4/core';
 import { type ContextField, contextFieldValues } from './context-fields.js';
 import { issueMessage } from './issue-message.js';
@@ -114,9 +115,6 @@ export interface ResourceSubscriptionHubDeps {
 	readonly devMode: boolean;
 	readonly onError?: (error: Error) => void;
 }
-
-/** Node `setTimeout` caps delays at signed 32-bit max ms; longer lifetimes re-arm in chunks. */
-const MAX_TIMEOUT_MS = 0x7fffffff;
 
 interface ActiveSubscriber {
 	readonly kind: 'modern-http' | 'modern-stdio' | 'legacy-stdio';
@@ -584,8 +582,9 @@ export class ResourceSubscriptionHub {
 
 		if (isHttp && effectiveLifetime !== undefined) {
 			const activeSub = subscriber;
+			// Node `setTimeout` caps delays at MAX_TIMER_MS; longer lifetimes re-arm in chunks.
 			const armLifetimeTimer = (remainingMs: number) => {
-				const step = Math.min(remainingMs, MAX_TIMEOUT_MS);
+				const step = Math.min(remainingMs, MAX_TIMER_MS);
 				activeSub.timer = setTimeout(() => {
 					if (activeSub.closed) return;
 					const nextRemaining = remainingMs - step;

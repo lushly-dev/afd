@@ -115,7 +115,7 @@ export function generateTools(): McpTool[] {
 						type: 'integer',
 						minimum: 1,
 						description:
-							'Timeout per scenario in milliseconds; a timed-out scenario is cancelled and reported as an error',
+							'Timeout per scenario in milliseconds (values above 2,147,483,647 count as that maximum); a timed-out scenario is cancelled and reported as an error',
 					},
 					format: {
 						type: 'string',

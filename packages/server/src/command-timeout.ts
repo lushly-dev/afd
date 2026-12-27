@@ -1,5 +1,6 @@
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import { failure, truncateName } from '@lushly-dev/afd-core';
+import { MAX_TIMER_MS } from '@lushly-dev/afd-core/internal/timer';
 
 /** Normative server-level default per-command deadline in milliseconds (`spec/execution-controls.md`). */
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -157,7 +158,7 @@ function withCommandTimeout(
 				resolve(timeoutFailure(name, effectiveTimeout, state.idempotencyActed));
 				state.controller?.abort();
 			},
-			Math.min(Math.ceil(effectiveTimeout), 2_147_483_647)
+			Math.min(Math.ceil(effectiveTimeout), MAX_TIMER_MS)
 		);
 
 		let pending: Promise<CommandResult>;
