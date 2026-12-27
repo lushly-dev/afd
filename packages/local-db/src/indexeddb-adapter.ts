@@ -819,19 +819,21 @@ async function queryStore(
 	for (const spec of indexSpecs) {
 		if (!store.indexNames.contains(spec.name)) continue;
 		const key = [table];
+		const seen = new Set<string>();
 		for (const field of spec.fields) {
 			const value = keyableFilters.get(field);
 			if (value === undefined) break;
 			key.push(value);
+			seen.add(field);
 		}
 		const matched = key.length - 1;
 		if (matched === spec.fields.length) {
-			if (matched > answered) {
+			if (seen.size > answered) {
 				source = { name: spec.name, key };
-				answered = matched;
+				answered = seen.size;
 			}
 		} else if (
-			matched === filterCount &&
+			seen.size === filterCount &&
 			matched === spec.fields.length - 1 &&
 			spec.fields[matched] === sort
 		) {

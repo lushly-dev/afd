@@ -184,3 +184,86 @@ describe('a list filter on an indexed field that holds no array', () => {
 		}
 	});
 });
+
+describe('an index that repeats a field', () => {
+	const REPEATED_INDEXES: Record<string, IndexDefinition[]> = {
+		'repeated filter field': [['kind', 'kind']],
+		'repeated filter field with sort index': [
+			['kind', 'kind'],
+			['kind', 'kind', 'rank'],
+		],
+		'distinct filter index with repeated-prefix sort index': [
+			['kind', 'status'],
+			['kind', 'kind', 'rank'],
+		],
+	};
+
+	const DATASETS: Record<string, readonly Record<string, unknown>[]> = {
+		numeric: [
+			{ id: 'i1', kind: 'a', status: 'open', rank: 30 },
+			{ id: 'i2', kind: 'a', status: 'closed', rank: 10 },
+			{ id: 'i3', kind: 'a', status: 'open', rank: 20 },
+			{ id: 'i4', kind: 'b', status: 'open', rank: 5 },
+		],
+		mixed: [
+			{ id: 'i1', kind: 'a', status: 'open', rank: 30 },
+			{ id: 'i2', kind: 'a', status: 'closed', rank: 10 },
+			{ id: 'i3', kind: 'a', status: 'open', rank: 20 },
+			{ id: 'i4', kind: 'b', status: 'open', rank: 5 },
+			{ id: 'i5', kind: 'a', status: 'open', rank: 'unranked' },
+		],
+	};
+
+	const QUERIES: QueryParams[] = [
+		{ kind: 'a', status: 'open' },
+		{ kind: 'a', status: 'open', limit: 2 },
+		{ kind: 'a', status: 'open', limit: 2, offset: 1 },
+		{ kind: 'a', status: 'open', sort: 'rank' },
+		{ kind: 'a', status: 'open', sort: 'rank', order: 'desc' },
+		{ kind: 'a', status: 'open', sort: 'rank', limit: 2 },
+		{ kind: 'a', status: 'open', sort: 'rank', order: 'desc', limit: 2 },
+		{ kind: 'a', limit: 2 },
+		{ kind: 'a', sort: 'rank', limit: 2 },
+		{ kind: 'a', sort: 'rank', order: 'desc', limit: 2 },
+	];
+
+	async function expectMatchesMemory(
+		makeAdapter: (name: string, indexes: IndexDefinition[]) => DataAdapter
+	): Promise<void> {
+		for (const [dataset, rows] of Object.entries(DATASETS)) {
+			const memory = createMemoryAdapter();
+			for (const item of rows) await memory.create('items', item);
+
+			for (const [label, indexes] of Object.entries(REPEATED_INDEXES)) {
+				const adapter = makeAdapter(`repeated-${dataset}-${label}`, indexes);
+				for (const item of rows) await adapter.create('items', item);
+
+				for (const query of QUERIES) {
+					expect(
+						await adapter.list('items', query),
+						`${dataset} ${label} ${JSON.stringify(query)}`
+					).toEqual(await memory.list('items', query));
+				}
+			}
+		}
+	}
+
+	it('keeps all filters in IndexedDbAdapter when an index repeats a field', async () => {
+		await expectMatchesMemory((name, indexes) =>
+			createIndexedDbAdapter({
+				name,
+				indexedDB: new IDBFactory(),
+				keyRange: IDBKeyRange,
+				indexes: { items: indexes },
+			})
+		);
+	});
+
+	it('keeps all filters in SqliteAdapter when an index repeats a field', async () => {
+		await expectMatchesMemory((_, indexes) => {
+			const adapter = createSqliteAdapter({ path: ':memory:', indexes: { items: indexes } });
+			open.push(adapter);
+			return adapter;
+		});
+	});
+});
