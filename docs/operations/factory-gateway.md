@@ -554,8 +554,9 @@ credential control until G4/G5 removes the owner credential from cell hosts.
   `.netrc` signs git in to `github.com` (git asks it before any helper), the call refuses
   `READ_ONLY_TOKEN_UNAVAILABLE` before anything reaches GitHub. An interactive session's
   `"session": true` hand-off keeps its own sign-in when the route it inherited is `session` or
-  `owner`. On another route, such as the `foreman` route a lane host's service passes down, it is a
-  cell's call: set `FACTORY_GATEWAY_ROUTE=session` for it, or it takes the read-only token.
+  `owner`. On other routes it takes the cell's read-only token. On the Linux lane host,
+  use the default T3 Code `session` role for an interactive hand-off. A foreman selects
+  its role [for each call](../../.claude/skills/run-fleet/references/runbook.md#host-notes).
 - **A cell's first session:** the brief's line `Factory cell: <branch>`
   ([the cell brief](../../.claude/skills/run-fleet/references/runbook.md#the-cell-brief)) is what
   marks it. Claude Code's `UserPromptSubmit` hook writes `.factory/cell.json` from that line

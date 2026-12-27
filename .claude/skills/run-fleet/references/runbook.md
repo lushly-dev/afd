@@ -19,8 +19,8 @@ step 2 says, two or three reviewers first, one per provider (wait for them in th
 and repairs. Then run prepare-pr in lane mode: it records the review with
 factory-cell's review-record and enqueues with a title and body through factory-cell. End your
 turn once the branch is queued (or held); you are resumed only if it is ejected.
-Your shell inherits the T3 Code service's gateway route (foreman or session), which is not
-yours. factory-cell switches itself to the cell route and your own writer token,
+Keep the cell role. factory-cell switches from the inherited route to the cell route
+and your own writer token,
 .factory/cell.token in this worktree (else ~/.config/factory-gateway/cell.token); for any
 factory-gateway call, put FACTORY_GATEWAY_ROUTE=cell FACTORY_GATEWAY_TOKEN=
 FACTORY_GATEWAY_TOKEN_FILE=<that file> before `uv run`. A WRITER_MISSING refusal means the foreman
@@ -158,9 +158,9 @@ until it is resolved.
 The owner's setup on the lane host, once (an agent creates neither the task nor the secret):
 
 1. Make a secret of at least 16 characters, such as `openssl rand -hex 32`.
-2. Create a T3 Code scheduled task in the AFD project on the lane host: trigger `{type: "webhook"}`, bound to one thread with a fresh session per run (each wake then has the same `session` and renews one lease), with `signature {header: "x-factory-signature", encoding: "hex", prefix: "sha256=", secret}` and `dedupe {replayKey: "{{body.eventId}}"}` (a template; a bare `body.eventId` is literal text, one key for every event, so every event after the first would be dropped) and no `coalesceKey` (it could fold an event into a session that has already read `lane-status`, and no one would see it). Prompt: "You are the AFD fleet foreman, woken by a lane event. Run `run-fleet` from the primary checkout: read `lane-status`, take the lane with a `lane-wait` of `timeout_ms` 0 before anything else, and act only on events still open. End with `foreman-handoff`, passing the `foremanToken` that `lane-wait` returned; if it returned none, end without a hand-over." T3 Connect returns the `webhookUrl` once, on creation.
+2. Create a T3 Code scheduled task in the AFD project on the lane host: trigger `{type: "webhook"}`, bound to one thread with a fresh session per run (each wake then has the same `session` and renews one lease), with `signature {header: "x-factory-signature", encoding: "hex", prefix: "sha256=", secret}` and `dedupe {replayKey: "{{body.eventId}}"}` (a template; a bare `body.eventId` is literal text, one key for every event, so every event after the first would be dropped) and no `coalesceKey` (it could fold an event into a session that has already read `lane-status`, and no one would see it). Prompt: "You are the AFD fleet foreman, woken by a lane event. Run `run-fleet` from the primary checkout. On the Linux lane host, prefix each `factory` and `factory-gateway` call with `~/.local/bin/gateway-as foreman uv run --frozen --project endpoints/botcore/plugins/botcore-factory`. Read `lane-status`, take the lane with a `lane-wait` of `timeout_ms` 0 before anything else, and act only on events still open. End with `foreman-handoff`, passing the `foremanToken` that `lane-wait` returned; if it returned none, end without a hand-over." T3 Connect returns the `webhookUrl` once, on creation.
 3. Write `{"url": "<webhookUrl>", "secret": "<secret>"}` to `webhook.json` in the lane's state directory (`<state>` under [Host notes](#host-notes)), readable by its owner only (`chmod 600`).
-4. `factory call dial-set '{"key": "foreman.webhook", "value": true}'`. `lane-status`'s `webhook` should show `enabled` and `configured`; the next lane event shows `lastPostedAt` and starts a session. Record that run in `STATUS.md` as the proof.
+4. On Linux, use the [foreman command form](#host-notes) for each call below. Run `factory call dial-set '{"key": "foreman.webhook", "value": true}'`. `lane-status`'s `webhook` should show `enabled` and `configured`; the next lane event shows `lastPostedAt` and starts a session. Verify that the woken foreman's first `lane-status` succeeds without sourcing a shell file. Record that run in `STATUS.md` as the proof.
 
 `dial-set foreman.webhook false` returns to the `lane-wait` fallback; the events stay open either way.
 
@@ -215,26 +215,33 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   until #3605 is fixed; without the extra, `factory` and `factory-cell` cannot import `httpx`.
 
 - **Gateway tokens:** the factory's GitHub writes go through the factory gateway (#3645), so
-  the lane host needs `lane` and `foreman` route tokens, and a cell's machine a `cell` one
+  the lane host needs `session`, `lane` and `foreman` route tokens, and a cell's machine a `cell` one
   and the cells' `read-only.token`
   ([Callers and tokens](../../../../docs/operations/factory-gateway.md#callers-and-tokens),
   [Cells' read-only token](../../../../docs/operations/factory-gateway.md#cells-read-only-token-and-hooks)).
   Without one, `lane-status` itself refuses `GATEWAY_UNAVAILABLE`.
 
-- **Linux lane host (`t3code.service` gateway env):** the T3 Code user service on a Linux lane
-  host must carry `FACTORY_GATEWAY_URL`, `FACTORY_GATEWAY_ROUTE=foreman`, and
-  `FACTORY_GATEWAY_TOKEN_FILE` (for example through a systemd drop-in at
-  `~/.config/systemd/user/t3code.service.d/factory-gateway.conf` with a `[Service]` section
-  setting `EnvironmentFile=%h/.config/factory-gateway/t3.env`, mode `0600`, holding only the
-  URL, route, and token file path — never tokens inline or in the repository;
-  [Where callers keep the address](../../../../docs/operations/factory-gateway.md#where-callers-keep-the-address)).
-  `~/.config/environment.d/` loads only when the user manager starts or reloads and only
-  reaches services started after that, and agent sessions and MCP servers inherit the service's
-  environment rather than shell startup files (agent `bash -c` shells are non-login and
-  non-interactive), so relying on either leaves webhook-woken sessions without the variables
-  (#3893). Reload and restart the user service when idle (`systemctl --user daemon-reload` and
-  `systemctl --user restart t3code`), and verify that a webhook-woken foreman session's first
-  `factory call lane-status` succeeds without sourcing any shell file.
+- **Linux lane host.** A plain T3 Code session starts with the `session` gateway role.
+  As foreman, run every `factory` and `factory-gateway` call as
+  `~/.local/bin/gateway-as foreman <command>`, including on webhook wakes. The helper
+  accepts only `session` and `foreman` and looks up the command on `PATH`. From the
+  repository root, let `uv` find the plugin's executable even in a fresh shell.
+
+  ```sh
+  ~/.local/bin/gateway-as foreman uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory call lane-status
+  ```
+
+  For gateway calls, replace `factory call lane-status` with `factory-gateway call <command> --args '<json>'`.
+  The helper changes only that command. The shell and the gateway MCP server keep
+  the `session` role, so use the wrapped CLI for foreman calls, including during triage.
+  Cells keep the `cell` role and their own writer token. The lane keeps its `lane` role.
+
+  The T3 Code user service supplies `FACTORY_GATEWAY_URL`, `FACTORY_GATEWAY_ROUTE=session`
+  and `FACTORY_GATEWAY_TOKEN_FILE` pointing to the `session` token through its systemd drop-in
+  (`~/.config/systemd/user/t3code.service.d/factory-gateway.conf`). Keep only the URL,
+  route and token file path in the mode-`0600` environment file. Webhook wakes inherit
+  the service environment and skip shell startup files (#3893). See
+  [Where callers keep the address](../../../../docs/operations/factory-gateway.md#where-callers-keep-the-address).
 
 - **Linux agent runner:** its T3 Code service carries the same drop-in with
   `FACTORY_GATEWAY_ROUTE=session` and a `session` token, for the interactive sessions there.
