@@ -1,0 +1,11 @@
+---
+"lushly-botcore": patch
+---
+
+### Fixed
+
+- **`pr_status` and `pr_wait` no longer stall on `UNSTABLE` when required checks pass and an optional check fails, and `resolve_pr_target` preserves upstream fork repos and explicit `--repo`** ([#6036](https://github.com/lushly-dev/afd/issues/6036)). When required checks pass and only optional checks fail, `evaluate_readiness` no longer blocks `ready` on `UNSTABLE`, while `pr_status` and `pr_wait` still name the failed optional checks in `failed_checks`, warnings and reasoning. `resolve_pr_target` now passes `--repo` to `gh pr view` when no PR number is given and keeps the PR URL's repository instead of overwriting it with a fork's `origin`.
+- **`cdp_trace_capture` decodes base64 trace streams and fails fast on `IO.read` errors** ([#6036](https://github.com/lushly-dev/afd/issues/6036)). Compressed `base64Encoded` chunks from `IO.read` are decoded and written as raw bytes instead of ASCII base64 text, and read errors reject the capture immediately instead of waiting until `timeout_ms`.
+- **`cdp_trace_summary` avoids false main-thread jank when no main thread exists and still detects real stalls when other threads are busier** ([#6036](https://github.com/lushly-dev/afd/issues/6036)). Threadless slices (`utid=None`) are no longer matched as main-thread long tasks, thread selection scans all trace threads before truncating `topThreads`, and `primaryThreadLongTasks` includes long tasks from the primary thread's own slice query.
+- **`cdp_snapshot` preserves boolean ARIA state attributes** ([#6036](https://github.com/lushly-dev/afd/issues/6036)). Bare bracketed states such as `[disabled]`, `[checked]`, `[selected]`, `[expanded]` and `[pressed]` are now kept in node `attributes` instead of dropped.
+- **Fixed Windows same-drive profile lookup, `cdp_console(tail=0)`, and nested V8 coverage ranges in `perf_coverage`** ([#6036](https://github.com/lushly-dev/afd/issues/6036)). `_default_profile_dir` normalizes drive letters consistently so same-drive Windows workspaces stay under `.botcore`, `cdp_console` returns an empty list for `tail=0` and rejects negative `tail`, and `perf_coverage` flattens nested V8 `CoverageRange` intervals instead of double-counting bytes.

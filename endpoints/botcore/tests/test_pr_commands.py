@@ -766,3 +766,156 @@ async def test_pr_drift_after_rebase_range_diff(tmp_path: Path) -> None:
 
     assert data["range_diff"]["available"] is True
     assert any("add b" in line for line in data["range_diff"]["lines"])
+
+
+async def test_resolve_pr_target_fork_uses_pr_url_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a fork, resolve_pr_target keeps the upstream PR repo from `gh pr view` URL."""
+    from botcore.commands.pr import github
+
+    async def fake_run_git(_cwd: Any, *args: str) -> tuple[int, str, str]:
+        if args == ("remote", "get-url", "origin"):
+            return (0, "https://github.com/alice/afd.git\n", "")
+        return (1, "", "")
+
+    async def fake_run_gh_json(_cwd: Any, *args: str) -> Any:
+        return {"number": 42, "url": "https://github.com/lushly-dev/afd/pull/42"}
+
+    monkeypatch.setattr(github, "run_git", fake_run_git)
+    monkeypatch.setattr(github, "run_gh_json", fake_run_gh_json)
+
+    repo, num = await github.resolve_pr_target(None, None, tmp_path)
+    assert (repo, num) == ("lushly-dev/afd", 42), f"got {(repo, num)}"
+
+
+async def test_resolve_pr_target_passes_explicit_repo_when_number_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit repo passes branch selector to `gh pr view` and retries fork owner:branch."""
+    from botcore.commands.pr import github
+
+    seen_calls: list[tuple[str, ...]] = []
+
+    async def fake_run_git(_cwd: Any, *args: str) -> tuple[int, str, str]:
+        if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return (0, "feat/my-branch\n", "")
+        if args == ("remote", "get-url", "origin"):
+            return (0, "https://github.com/alice/afd.git\n", "")
+        return (1, "", "")
+
+    async def fake_run_gh_json(_cwd: Any, *args: str) -> Any:
+        seen_calls.append(args)
+        # Mirror real `gh pr view --repo`: rejects calls without a positional selector.
+        if "--repo" in args or "-R" in args:
+            if "--" not in args or args[-1] == "--":
+                raise GhCommandError(
+                    "argument required when using the --repo flag", code="GH_FAILED"
+                )
+            selector = args[-1]
+            if selector == "feat/my-branch":
+                raise GhCommandError(
+                    'no pull requests found for branch "feat/my-branch"', code="GH_FAILED"
+                )
+            if selector == "alice:feat/my-branch":
+                return {"number": 77, "url": "https://github.com/upstream/afd/pull/77"}
+        raise AssertionError(f"Unexpected gh args: {args}")
+
+    monkeypatch.setattr(github, "run_git", fake_run_git)
+    monkeypatch.setattr(github, "run_gh_json", fake_run_gh_json)
+
+    repo, num = await github.resolve_pr_target(None, "upstream/afd", tmp_path)
+    assert (repo, num) == ("upstream/afd", 77)
+    assert len(seen_calls) == 2
+    assert seen_calls[0] == (
+        "pr",
+        "view",
+        "--repo",
+        "upstream/afd",
+        "--json",
+        "number,url",
+        "--",
+        "feat/my-branch",
+    )
+    assert seen_calls[1] == (
+        "pr",
+        "view",
+        "--repo",
+        "upstream/afd",
+        "--json",
+        "number,url",
+        "--",
+        "alice:feat/my-branch",
+    )
+
+
+async def test_pr_wait_unstable_optional_check_failure_is_ready_and_named(
+    tmp_path: Path,
+) -> None:
+    """Required checks passing + optional check failing (UNSTABLE) is ready and names the check."""
+    from botcore.commands.pr import github, wait
+
+    raw = _make_raw_pr(merge_state_status="UNSTABLE", reviews=[])
+    checks = {
+        "ci": {"name": "ci", "bucket": "pass", "required": True, "url": "https://ci/pass"},
+        "opt": {"name": "opt", "bucket": "fail", "required": False, "url": "https://ci/opt"},
+    }
+    cfg = PRConfig(gating_bots=[])
+
+    readiness = github.evaluate_readiness(raw, checks, {}, cfg)
+    assert readiness["green"] is True
+    assert readiness["ready"] is True, f"UNSTABLE optional failure blocked ready: {readiness}"
+    assert readiness["blockers"] == []
+    assert [c["name"] for c in readiness["failed_checks"]] == ["opt"]
+
+    merged_status = {
+        "state": raw["state"],
+        "merge_state_status": raw["merge_state_status"],
+        **readiness,
+    }
+    outcome = wait._terminal_outcome(merged_status, "ready", [])
+    assert outcome == ("ready", 0), (
+        f"pr_wait hangs forever on UNSTABLE: blockers={readiness['blockers']}"
+    )
+
+    with (
+        patch("botcore.commands.pr.status.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.pr.status.load_config", return_value=type("C", (), {"pr": cfg})()),
+        patch("botcore.commands.pr.status.resolve_pr_target", return_value=("acme/app", 42)),
+        patch("botcore.commands.pr.status.fetch_pr_raw", return_value=raw),
+        patch("botcore.commands.pr.status.fetch_checks", return_value=(checks, False)),
+        patch("botcore.commands.pr.status.compute_base_overlap", return_value=([], "ccccccc")),
+    ):
+        status_res = await pr_status(pr=42, repo="acme/app")
+        status_data = assert_success(status_res)
+    assert status_data["ready"] is True
+    assert any("opt" in w for w in status_data["warnings"]), status_data["warnings"]
+    assert status_res.warnings and any("opt" in w.message for w in status_res.warnings)
+    assert status_res.reasoning and "opt" in status_res.reasoning
+
+    with (
+        patch("botcore.commands.pr.wait.find_workspace", return_value=tmp_path),
+        patch("botcore.commands.pr.wait.load_config", return_value=type("C", (), {"pr": cfg})()),
+        patch("botcore.commands.pr.wait.resolve_pr_target", return_value=("acme/app", 42)),
+        patch(
+            "botcore.commands.pr.wait.collect_pr_status",
+            return_value=(status_data, raw),
+        ),
+    ):
+        wait_res = await pr_wait(pr=42, repo="acme/app", until="ready", max_polls=1)
+        wait_data = assert_success(wait_res)
+    assert wait_data["outcome"] == "ready"
+    assert wait_data["exit_code"] == 0
+    assert wait_res.reasoning and "opt" in wait_res.reasoning
+    assert wait_res.warnings and any("opt" in w.message for w in wait_res.warnings)
+
+    # A draft PR with UNSTABLE optional check failure still keeps polling like a CLEAN draft.
+    draft_raw = _make_raw_pr(is_draft=True, merge_state_status="UNSTABLE", reviews=[])
+    draft_readiness = github.evaluate_readiness(draft_raw, checks, {}, cfg)
+    assert draft_readiness["ready"] is False
+    draft_status = {
+        "state": draft_raw["state"],
+        "merge_state_status": draft_raw["merge_state_status"],
+        **draft_readiness,
+    }
+    assert wait._terminal_outcome(draft_status, "ready", []) is None

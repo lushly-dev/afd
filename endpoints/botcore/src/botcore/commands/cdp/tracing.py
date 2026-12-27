@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +37,30 @@ DEFAULT_TRACE_CATEGORIES = ",".join(
         "v8.execute",
     ]
 )
+
+
+async def _read_io_stream(cdp_session: Any, stream: str) -> bytes:
+    """Read all chunks from a CDP IO stream, decoding base64 chunks, and close it."""
+    chunks: list[bytes] = []
+    try:
+        while True:
+            chunk = await cdp_session.send("IO.read", {"handle": stream})
+            data = chunk.get("data", "")
+            if data:
+                if chunk.get("base64Encoded"):
+                    chunks.append(base64.b64decode(data))
+                elif isinstance(data, bytes):
+                    chunks.append(data)
+                else:
+                    chunks.append(str(data).encode("utf-8"))
+            if chunk.get("eof"):
+                break
+    finally:
+        try:
+            await cdp_session.send("IO.close", {"handle": stream})
+        except Exception:
+            pass
+    return b"".join(chunks)
 
 
 async def cdp_trace_capture(  # noqa: PLR0913
@@ -80,7 +105,8 @@ async def cdp_trace_capture(  # noqa: PLR0913
             context = getattr(page, "context", None) or browser.contexts[0]
             cdp_session = await context.new_cdp_session(page)
             loop = asyncio.get_running_loop()
-            trace_future: asyncio.Future[str] = loop.create_future()
+            trace_future: asyncio.Future[bytes] = loop.create_future()
+            read_tasks: list[asyncio.Task[None]] = []
 
             async def _read_trace_stream(params: dict[str, Any]) -> None:
                 stream = params.get("stream")
@@ -91,38 +117,44 @@ async def cdp_trace_capture(  # noqa: PLR0913
                         )
                     return
 
-                chunks: list[str] = []
-                while True:
-                    chunk = await cdp_session.send("IO.read", {"handle": stream})
-                    chunks.append(chunk.get("data", ""))
-                    if chunk.get("eof"):
-                        break
+                try:
+                    payload = await _read_io_stream(cdp_session, stream)
+                except Exception as exc:
+                    if not trace_future.done():
+                        trace_future.set_exception(exc)
+                    return
 
-                await cdp_session.send("IO.close", {"handle": stream})
                 if not trace_future.done():
-                    trace_future.set_result("".join(chunks))
+                    trace_future.set_result(payload)
 
             def _handle_tracing_complete(params: dict[str, Any]) -> None:
-                asyncio.create_task(_read_trace_stream(params))
+                read_tasks.append(asyncio.create_task(_read_trace_stream(params)))
 
             cdp_session.on("Tracing.tracingComplete", _handle_tracing_complete)
-            await cdp_session.send(
-                "Tracing.start",
-                {
-                    "categories": categories or DEFAULT_TRACE_CATEGORIES,
-                    "transferMode": "ReturnAsStream",
-                    "streamFormat": stream_format,
-                    "streamCompression": stream_compression,
-                },
-            )
-            if url:
-                await page.goto(url, wait_until=wait_until, timeout=DEFAULT_TIMEOUT_MS)
-            if settle_ms > 0:
-                await page.wait_for_timeout(settle_ms)
-            await cdp_session.send("Tracing.end")
-            trace_data = await asyncio.wait_for(trace_future, timeout=timeout_ms / 1000)
-            trace_path.write_text(trace_data, encoding="utf-8")
-            cdp_session.remove_listener("Tracing.tracingComplete", _handle_tracing_complete)
+            try:
+                await cdp_session.send(
+                    "Tracing.start",
+                    {
+                        "categories": categories or DEFAULT_TRACE_CATEGORIES,
+                        "transferMode": "ReturnAsStream",
+                        "streamFormat": stream_format,
+                        "streamCompression": stream_compression,
+                    },
+                )
+                if url:
+                    await page.goto(url, wait_until=wait_until, timeout=DEFAULT_TIMEOUT_MS)
+                if settle_ms > 0:
+                    await page.wait_for_timeout(settle_ms)
+                await cdp_session.send("Tracing.end")
+                trace_data = await asyncio.wait_for(trace_future, timeout=timeout_ms / 1000)
+                trace_path.write_bytes(trace_data)
+            finally:
+                cdp_session.remove_listener("Tracing.tracingComplete", _handle_tracing_complete)
+                for task in read_tasks:
+                    if not task.done():
+                        task.cancel()
+                if trace_future.done() and not trace_future.cancelled():
+                    trace_future.exception()
     except SelectedPageClosedError as exc:
         return error(
             "CDP_SELECTED_PAGE_CLOSED",

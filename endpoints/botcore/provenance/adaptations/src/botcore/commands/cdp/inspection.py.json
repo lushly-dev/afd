@@ -2,9 +2,9 @@
   "path": "src/botcore/commands/cdp/inspection.py",
   "upstream_sha256": "e7a83b27f8516bf6d79623f77fa753c65dd3456bc0ea18f2147e81e52f28b12a",
   "staged_sha256": "e7a83b27f8516bf6d79623f77fa753c65dd3456bc0ea18f2147e81e52f28b12a",
-  "current_import_sha256": "fee6a5d39756d54d506976cca20d489674c6ab33f3f844958f90e845cc4166f7",
+  "current_import_sha256": "3d69beeaa1224b8ef4eb75c60908f1c0061c2e04e7bc2e26d29b455aa6981027",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Fix cdp and pr command faults (lushly-dev/afd#6036)"
 }

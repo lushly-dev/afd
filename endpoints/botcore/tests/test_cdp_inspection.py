@@ -91,3 +91,58 @@ async def test_cdp_snapshot_errors_when_root_selector_missing(monkeypatch) -> No
 
     assert result.error is not None
     assert "Root element not found" in result.error.message
+
+
+@pytest.mark.asyncio
+async def test_cdp_snapshot_preserves_boolean_aria_attributes(monkeypatch) -> None:
+    """Boolean ARIA states ([disabled], [checked], [selected], [expanded], [pressed]) are kept."""
+    snapshot_text = (
+        '- button "Submit" [disabled]\n'
+        '- checkbox "Remember" [checked]\n'
+        '- tab "Overview" [selected]\n'
+        '- button "Menu" [expanded]\n'
+        '- button "Bold" [pressed]\n'
+        '- checkbox "Locked" [checked] [disabled]\n'
+        '- heading "Section" [level=2] [expanded]\n'
+    )
+    fake_page = _FakePage({"body": _FakeLocator(snapshot_text)})
+
+    async def _fake_with_session_page(action, timeout_ms=30000):
+        return success(data=await action(fake_page))
+
+    monkeypatch.setattr(inspection, "_with_session_page", _fake_with_session_page)
+
+    data = assert_success(await inspection.cdp_snapshot())
+    children = data["snapshot"]["children"]
+
+    assert "attributes" in children[0] and "disabled" in children[0]["attributes"], children[0]
+    assert "attributes" in children[1] and "checked" in children[1]["attributes"], children[1]
+    assert "attributes" in children[2] and "selected" in children[2]["attributes"], children[2]
+    assert "attributes" in children[3] and "expanded" in children[3]["attributes"], children[3]
+    assert "attributes" in children[4] and "pressed" in children[4]["attributes"], children[4]
+    assert children[5]["attributes"].get("checked") and children[5]["attributes"].get("disabled")
+    assert children[6]["attributes"].get("level") == "2"
+    assert children[6]["attributes"].get("expanded")
+
+
+@pytest.mark.asyncio
+async def test_cdp_snapshot_does_not_parse_bracketed_plain_text_as_attributes(monkeypatch) -> None:
+    """Bracketed text in YAML scalar values or unknown brackets must not invent ARIA attributes."""
+    snapshot_text = (
+        '- text: Order [disabled]\n- paragraph: Costs rose [1]\n- button "Submit" [disabled]\n'
+    )
+    fake_page = _FakePage({"body": _FakeLocator(snapshot_text)})
+
+    async def _fake_with_session_page(action, timeout_ms=30000):
+        return success(data=await action(fake_page))
+
+    monkeypatch.setattr(inspection, "_with_session_page", _fake_with_session_page)
+
+    data = assert_success(await inspection.cdp_snapshot())
+    children = data["snapshot"]["children"]
+
+    text_child = children[0]["children"][0]
+    assert text_child == {"role": "Order [disabled]", "name": ""}, text_child
+    para_child = children[1]["children"][0]
+    assert para_child == {"role": "Costs rose [1]", "name": ""}, para_child
+    assert children[2]["attributes"] == {"disabled": "true"}

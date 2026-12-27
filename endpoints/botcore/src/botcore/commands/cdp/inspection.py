@@ -171,54 +171,76 @@ async def cdp_query(selector: str, deep: bool = True) -> CommandResult[dict]:
     return result
 
 
+_ARIA_BOOLEAN_STATES = frozenset(
+    {"disabled", "checked", "selected", "expanded", "pressed", "active"}
+)
+
+
+def _parse_snapshot_label(label: str) -> dict[str, Any]:
+    text = label.strip()
+    attrs: dict[str, str] = {}
+
+    while text.endswith("]") and " [" in text:
+        candidate_text, attr_block = text.rsplit(" [", 1)
+        attr_block = attr_block[:-1]
+        if "=" in attr_block:
+            key, value = attr_block.split("=", 1)
+            key = key.strip()
+            if key and " " not in key:
+                attrs[key] = value.strip().strip('"')
+                text = candidate_text
+                continue
+        else:
+            key = attr_block.strip()
+            if key in _ARIA_BOOLEAN_STATES:
+                attrs[key] = "true"
+                text = candidate_text
+                continue
+        break
+
+    role = text
+    name = ""
+    if ' "' in text and text.endswith('"'):
+        role, name = text.split(' "', 1)
+        name = name[:-1]
+
+    result: dict[str, Any] = {
+        "role": role.strip(),
+        "name": name,
+    }
+    if attrs:
+        result["attributes"] = attrs
+    return result
+
+
+def _to_snapshot_tree(node: Any) -> list[dict[str, Any]]:
+    if node is None:
+        return []
+    if isinstance(node, list):
+        result: list[dict[str, Any]] = []
+        for child in node:
+            result.extend(_to_snapshot_tree(child))
+        return result
+    if isinstance(node, str):
+        return [_parse_snapshot_label(node)]
+    if isinstance(node, dict):
+        entries: list[dict[str, Any]] = []
+        for key, value in node.items():
+            entry = _parse_snapshot_label(str(key))
+            if isinstance(value, str):
+                scalar = value.strip()
+                children = [{"role": scalar, "name": ""}] if scalar else []
+            else:
+                children = _to_snapshot_tree(value)
+            if children:
+                entry["children"] = children
+            entries.append(entry)
+        return entries
+    return [{"role": "unknown", "name": str(node)}]
+
+
 async def cdp_snapshot(root_selector: str | None = None) -> CommandResult[dict]:
     """Take an accessibility tree snapshot of the page."""
-
-    def _parse_snapshot_label(label: str) -> dict[str, Any]:
-        text = label.strip()
-        attrs: dict[str, str] = {}
-
-        while text.endswith("]") and " [" in text:
-            text, attr_block = text.rsplit(" [", 1)
-            attr_block = attr_block[:-1]
-            if "=" in attr_block:
-                key, value = attr_block.split("=", 1)
-                attrs[key.strip()] = value.strip().strip('"')
-
-        role = text
-        name = ""
-        if ' "' in text and text.endswith('"'):
-            role, name = text.split(' "', 1)
-            name = name[:-1]
-
-        result: dict[str, Any] = {
-            "role": role.strip(),
-            "name": name,
-        }
-        if attrs:
-            result["attributes"] = attrs
-        return result
-
-    def _to_snapshot_tree(node: Any) -> list[dict[str, Any]]:
-        if node is None:
-            return []
-        if isinstance(node, list):
-            result: list[dict[str, Any]] = []
-            for child in node:
-                result.extend(_to_snapshot_tree(child))
-            return result
-        if isinstance(node, str):
-            return [_parse_snapshot_label(node)]
-        if isinstance(node, dict):
-            entries: list[dict[str, Any]] = []
-            for key, value in node.items():
-                entry = _parse_snapshot_label(str(key))
-                children = _to_snapshot_tree(value)
-                if children:
-                    entry["children"] = children
-                entries.append(entry)
-            return entries
-        return [{"role": "unknown", "name": str(node)}]
 
     async def _action(page: Any) -> dict:
         if root_selector:
