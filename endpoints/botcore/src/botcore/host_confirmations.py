@@ -16,10 +16,9 @@ commands, and record human elicitation acceptance for handlers via
 
 from __future__ import annotations
 
-import contextlib
 import inspect
 import threading
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Sequence
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -35,56 +34,22 @@ from afd.server.confirmations import (
     current_confirmation_channel,
 )
 
+from botcore.context import (
+    _HUMAN_CONFIRMED_DISPATCH,
+)
+from botcore.context import (
+    is_human_confirmed as is_human_confirmed,
+)
 from botcore.host_inputs import validate_arguments
 
 if TYPE_CHECKING:
     from afd.server.factory import MCPServer as AfdMCPServer
 
-    from botcore.host import CommandHost, CommandPolicy
+    from botcore.host import CommandHost
 
 _ROUTER_LOCK = threading.Lock()
 _IN_PIPELINE: ContextVar[bool] = ContextVar("botcore_confirm_in_pipeline", default=False)
 _CURRENT_PIPE_INPUT: ContextVar[Any] = ContextVar("botcore_confirm_pipe_input", default=None)
-_HUMAN_CONFIRMED_DISPATCH: ContextVar[dict[str, bool] | None] = ContextVar(
-    "botcore_human_confirmed_dispatch", default=None
-)
-_HANDLER_HUMAN_CONFIRMED: ContextVar[bool] = ContextVar(
-    "botcore_handler_human_confirmed", default=False
-)
-
-
-def is_human_confirmed() -> bool:
-    """Whether the current host handler call was confirmed by human MCP elicitation."""
-    return _HANDLER_HUMAN_CONFIRMED.get()
-
-
-@contextlib.contextmanager
-def _bind_handler_human_confirmed(confirmed: bool) -> Iterator[None]:
-    """Expose ``confirmed`` to this handler and clear outer dispatch state for nested calls."""
-    handler_token = _HANDLER_HUMAN_CONFIRMED.set(confirmed)
-    dispatch_token = _HUMAN_CONFIRMED_DISPATCH.set(None)
-    try:
-        yield
-    finally:
-        _HUMAN_CONFIRMED_DISPATCH.reset(dispatch_token)
-        _HANDLER_HUMAN_CONFIRMED.reset(handler_token)
-
-
-def _step_human_confirmed(
-    served: str, policy: CommandPolicy, handler: Callable[..., Any], kwargs: dict[str, Any]
-) -> bool:
-    """Whether ``served`` with ``kwargs`` was individually confirmed by human MCP elicitation."""
-    dispatch_confirmed = _HUMAN_CONFIRMED_DISPATCH.get()
-    if dispatch_confirmed is None or served not in dispatch_confirmed:
-        return False
-    if dispatch_confirmed[served] or policy.confirm is True:
-        return True
-    try:
-        bound = inspect.signature(handler).bind(**kwargs)
-        bound.apply_defaults()
-        return bool(policy.needs_confirmation(dict(bound.arguments)))
-    except Exception:
-        return True
 
 
 class _DynamicReferenceError(Exception):

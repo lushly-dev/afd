@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "3d5601e92a23c6ad6bf3d57e0c3eb935f67bb67f55a9c2e14c3d5dbb02cc6b6e",
+  "current_import_sha256": "6c40641529bc47c5914739a9145e92ee052ccc42d7d2bb67e0bdbadaed33b6d6",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
+  "import_reason": "Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792); Load only the invoked CLI command lazily and build one host per CLI call (#6001)"
 }

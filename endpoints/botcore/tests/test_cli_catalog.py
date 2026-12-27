@@ -438,3 +438,252 @@ def test_fill_form_takes_a_json_object_only(fields: str) -> None:
     result = CliRunner().invoke(cli, ["cdp", "fill-form", fields])
     assert result.exit_code == 2, result.output  # A usage error, before a browser is reached.
     assert "JSON object" in result.output
+
+
+def test_cli_host_commands_match_host_commands() -> None:
+    """The CLI's static host-command list stays in sync with ``botcore.host.HOST_COMMANDS``."""
+    from botcore.cli import _HOST_COMMANDS
+
+    assert _HOST_COMMANDS == tuple(handler.__name__ for handler in HOST_COMMANDS)
+
+
+def test_cli_info_catalog_and_info_docs_serve_full_catalog_and_topics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``info-catalog`` still admits every core command and ``info-docs`` still loads topics."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    catalog_res = CliRunner().invoke(cli, ["info-catalog", "--json"])
+    assert catalog_res.exit_code == 0, catalog_res.output
+    catalog_data = json.loads(catalog_res.output)["data"]
+    names = {row["name"] for row in catalog_data["commands"]}
+    assert set(cli_commands()) <= names
+    assert {"info_catalog", "info_docs"} <= names
+    assert catalog_data["topics"]
+
+    docs_res = CliRunner().invoke(cli, ["info-docs", "--json"])
+    assert docs_res.exit_code == 0, docs_res.output
+    docs_data = json.loads(docs_res.output)["data"]
+    assert docs_data["topic"] == "overview"
+    assert "# botcore — Topics" in docs_data["text"]
+
+
+def test_import_cli_does_not_load_commands_or_host() -> None:
+    """Importing ``botcore.cli`` and running ``--version`` loads neither commands nor host."""
+    import subprocess
+    import sys
+
+    script = """
+import json, sys
+import botcore
+import botcore.cli
+try:
+    botcore.cli.cli.main(["--version"], prog_name="botcore", standalone_mode=False)
+except SystemExit:
+    pass
+forbidden = [
+    "afd",
+    "botcore.host",
+    "botcore.server",
+    "botcore.docs",
+    "botcore.commands",
+    "botcore.commands.failing_tests",
+    "botcore.commands.gate_outcome",
+    "botcore.commands.cdp",
+    "botcore.commands.disk",
+]
+loaded = [name for name in forbidden if name in sys.modules]
+print(json.dumps({"version": botcore.__version__, "loaded": loaded}), file=sys.stderr)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    assert "botcore, version" in done.stdout
+    payload = json.loads(done.stderr.strip().splitlines()[-1])
+    assert payload["version"] in done.stdout
+    assert payload["loaded"] == []
+
+
+def test_running_one_cli_command_loads_only_that_command_and_builds_host_once(
+    tmp_path: Path,
+) -> None:
+    """Running one CLI subcommand loads only its module, builds one host and one schema."""
+    import subprocess
+    import sys
+
+    (tmp_path / ".git").mkdir()
+    script = """
+import json, sys
+import click
+import botcore.cli
+import botcore.host_inputs as host_inputs
+
+described = []
+real_describe = host_inputs.describe_inputs
+def counting_describe(handler):
+    described.append(getattr(handler, "__name__", str(handler)))
+    return real_describe(handler)
+host_inputs.describe_inputs = counting_describe
+
+ctx = click.Context(botcore.cli.cli, info_name="botcore")
+cmd = botcore.cli.cli.get_command(ctx, "failing-tests-read")
+assert cmd is not None
+host_loaded_during_lookup = "botcore.host" in sys.modules
+
+hosts_built = 0
+orig_cli_host = botcore.cli._cli_host
+def wrapped_cli_host(command=None):
+    import botcore.host as host_mod
+    real_init = host_mod.CommandHost.__init__
+    def counting_init(self, *args, **kwargs):
+        global hosts_built
+        hosts_built += 1
+        return real_init(self, *args, **kwargs)
+    host_mod.CommandHost.__init__ = counting_init
+    try:
+        return orig_cli_host(command)
+    finally:
+        host_mod.CommandHost.__init__ = real_init
+botcore.cli._cli_host = wrapped_cli_host
+
+try:
+    botcore.cli.cli.main(
+        ["failing-tests-read", "--exit-code", "1", "--json"],
+        prog_name="botcore",
+        standalone_mode=False,
+    )
+except SystemExit:
+    pass
+
+unrelated = [
+    "afd.server",
+    "botcore.server",
+    "botcore.docs",
+    "botcore.commands.gate_outcome",
+    "botcore.commands.cdp",
+    "botcore.commands.disk",
+    "botcore.commands.dev",
+    "botcore.commands.pr",
+    "botcore.commands.docs",
+    "botcore.commands.skill",
+    "botcore.commands.skill_usage",
+    "botcore.commands.research",
+    "botcore.commands.changeset",
+    "botcore.commands.spec",
+    "botcore.commands.undo",
+    "botcore.commands.info",
+]
+print(
+    json.dumps({
+        "host_loaded_during_lookup": host_loaded_during_lookup,
+        "hosts_built": hosts_built,
+        "described": described,
+        "loaded_target": "botcore.commands.failing_tests" in sys.modules,
+        "loaded_unrelated": [name for name in unrelated if name in sys.modules],
+    }),
+    file=sys.stderr,
+)
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        input="",
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(done.stdout)
+    assert out["success"] is True
+    assert out["data"]["exit_code"] == 1
+    meta = json.loads(done.stderr.strip().splitlines()[-1])
+    assert meta["host_loaded_during_lookup"] is False
+    assert meta["loaded_target"] is True
+    assert meta["loaded_unrelated"] == []
+    assert meta["hosts_built"] == 1
+    assert meta["described"] == ["failing_tests_read"]
+
+
+def test_lazy_exports_preserve_public_imports_and_skill_lint_precedence() -> None:
+    """Lazy ``botcore`` and ``botcore.commands`` exports keep public imports and guard
+    ``botcore.commands.skill_lint`` against being shadowed by the submodule of that name."""
+    import subprocess
+    import sys
+
+    script = """
+import importlib
+import botcore
+import botcore.commands as cmds
+
+# Accessing skill_lint_spec first imports submodule botcore.commands.skill_lint;
+# botcore.commands.skill_lint must still resolve to the command callable, not the module.
+from botcore.commands.skill_lint import skill_lint_spec
+assert callable(skill_lint_spec)
+assert callable(cmds.skill_lint) and cmds.skill_lint.__name__ == "skill_lint"
+assert cmds.skill_lint_spec is skill_lint_spec
+
+assert set(botcore.__all__) <= set(dir(botcore))
+for name in botcore.__all__:
+    assert hasattr(botcore, name), name
+
+assert set(cmds.__all__) <= set(dir(cmds))
+try:
+    getattr(botcore, "no_such_export_xyz")
+except AttributeError:
+    pass
+else:
+    raise AssertionError("expected AttributeError on botcore")
+
+try:
+    getattr(cmds, "no_such_command_xyz")
+except AttributeError:
+    pass
+else:
+    raise AssertionError("expected AttributeError on botcore.commands")
+"""
+    subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+
+    # Reverse order: reading cmds.skill_lint first, then importing botcore.commands.skill_lint.
+    script_reverse = """
+import importlib
+import botcore.commands as cmds
+
+first = cmds.skill_lint
+assert callable(first) and first.__name__ == "skill_lint"
+importlib.import_module("botcore.commands.skill_lint")
+assert cmds.skill_lint is first
+"""
+    subprocess.run(
+        [sys.executable, "-c", script_reverse], capture_output=True, text=True, check=True
+    )
+
+
+def test_lazy_botcore_registry_export_is_not_shadowed_by_submodule() -> None:
+    """Importing ``botcore.registry`` (directly or via ``get_client``) must not shadow
+    the ``botcore.registry`` SimpleRegistry export with the submodule."""
+    import subprocess
+    import sys
+
+    for script in (
+        """
+import types
+from botcore import get_client, registry
+assert callable(get_client)
+assert not isinstance(registry, types.ModuleType)
+assert hasattr(registry, "register") and hasattr(registry, "has_command")
+""",
+        """
+import types
+import botcore.registry  # noqa: F401
+from botcore import registry
+assert not isinstance(registry, types.ModuleType)
+assert hasattr(registry, "register") and hasattr(registry, "has_command")
+""",
+        """
+import types
+from botcore import create_mcp_server, get_client, registry
+assert callable(create_mcp_server) and callable(get_client)
+assert not isinstance(registry, types.ModuleType)
+assert hasattr(registry, "register")
+""",
+    ):
+        subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)

@@ -502,3 +502,22 @@ def test_dev_snapshot_and_pr_cli_commands():
         res_json = runner.invoke(cli, ["pr-wait", "7", "--json"])
         assert res_json.exit_code == 1
         assert json.loads(res_json.output)["data"]["outcome"] == "timeout"
+
+
+def test_lazy_submodule_attribute_access() -> None:
+    """Attribute access on ``botcore`` and ``botcore.commands`` still resolves submodules."""
+    import subprocess
+    import sys
+
+    script = """
+import types
+import botcore
+import botcore.commands as cmds
+
+assert isinstance(botcore.config, types.ModuleType)
+assert isinstance(botcore.host, types.ModuleType)
+assert isinstance(botcore.docs, types.ModuleType)
+assert isinstance(cmds.info, types.ModuleType)
+assert isinstance(cmds.cdp, types.ModuleType)
+"""
+    subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)

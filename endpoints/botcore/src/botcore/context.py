@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from botcore.host import CommandPolicy
 
 #: The effects each execution profile admits; ``None`` admits every declared effect.
 #: ``inspection`` reads only. ``remote-caller`` is for callers a surface has authenticated
@@ -93,3 +98,45 @@ def use_context(context: ExecutionContext):
         yield
     finally:
         _current.reset(token)
+
+
+_HUMAN_CONFIRMED_DISPATCH: ContextVar[dict[str, bool] | None] = ContextVar(
+    "botcore_human_confirmed_dispatch", default=None
+)
+_HANDLER_HUMAN_CONFIRMED: ContextVar[bool] = ContextVar(
+    "botcore_handler_human_confirmed", default=False
+)
+
+
+def is_human_confirmed() -> bool:
+    """Whether the current host handler call was confirmed by human MCP elicitation."""
+    return _HANDLER_HUMAN_CONFIRMED.get()
+
+
+@contextmanager
+def _bind_handler_human_confirmed(confirmed: bool) -> Iterator[None]:
+    """Expose ``confirmed`` to this handler and clear outer dispatch state for nested calls."""
+    handler_token = _HANDLER_HUMAN_CONFIRMED.set(confirmed)
+    dispatch_token = _HUMAN_CONFIRMED_DISPATCH.set(None)
+    try:
+        yield
+    finally:
+        _HUMAN_CONFIRMED_DISPATCH.reset(dispatch_token)
+        _HANDLER_HUMAN_CONFIRMED.reset(handler_token)
+
+
+def _step_human_confirmed(
+    served: str, policy: CommandPolicy, handler: Callable[..., Any], kwargs: dict[str, Any]
+) -> bool:
+    """Whether ``served`` with ``kwargs`` was individually confirmed by human MCP elicitation."""
+    dispatch_confirmed = _HUMAN_CONFIRMED_DISPATCH.get()
+    if dispatch_confirmed is None or served not in dispatch_confirmed:
+        return False
+    if dispatch_confirmed[served] or policy.confirm is True:
+        return True
+    try:
+        bound = inspect.signature(handler).bind(**kwargs)
+        bound.apply_defaults()
+        return bool(policy.needs_confirmation(dict(bound.arguments)))
+    except Exception:
+        return True
