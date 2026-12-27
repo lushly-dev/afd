@@ -97,6 +97,8 @@ export interface CommandOwner {
 	approval?: 'required';
 	/** What an agent's call of a mounted command does, while its app is trusted and its manifest lists it (#5633). */
 	trust?: TrustedCallV1;
+	/** Whether a mounted command sends something out, by its manifest or deployer (#5633, #6172). */
+	sends?: true;
 	/** A mounted command the shell may release for a person, by its entry's preview (phase 5 specification, 7.2). */
 	release?: MountReleaseV1;
 	/** Whether this mounted command supports MCP Tasks (`optional` | `required`), from `afd-detail` (F8, spec §6.7). */

@@ -22,7 +22,7 @@ import {
 import type { WorkspaceAppV1 } from '../scope/records.js';
 import { replayKernel } from '../testing.js';
 import type { AppInstance } from '../types.js';
-import { openToAgents, trustedApp, trustedCall } from './trusted-app.js';
+import { commandSends, openToAgents, trustedApp, trustedCall } from './trusted-app.js';
 
 afterEach(disposeAll);
 
@@ -295,6 +295,177 @@ describe('a trusted app: what runs and what asks (#5633)', () => {
 		await send(kernel, 'script:hi');
 		expect(JSON.stringify(provider.bodies)).toContain('What picture-make does, in its own words');
 	});
+
+	it('asks on Act for a command that sends in an app that is not trusted, and runs one that does not (#6172)', async () => {
+		const { kernel, pictures } = await setup({
+			extraTools: [{ name: 'picture-ping', mutation: false }],
+			extraListed: [{ tool: 'picture-ping', effects: ['inspect'], sends: true }],
+			pictures: {
+				commands: {
+					'pictures-picture-publish': { expose: { agent: true } },
+					'pictures-picture-make': { expose: { agent: true } },
+					'pictures-picture-tidy': { expose: { agent: true } },
+					'pictures-picture-count': { effects: ['external'], expose: { agent: true } },
+				},
+			},
+			scripts: {
+				ping: [call('ping'), { text: 'Pinged.' }],
+				publish: [call('publish'), { text: 'Published.' }],
+				count: [call('count'), { text: 'Counted.' }],
+				list: [call('list'), { text: 'Listed.' }],
+				make: [call('make'), { text: 'Made.' }],
+				tidy: [call('tidy'), { text: 'Tidied.' }],
+			},
+		});
+		// Not trusted: only reads and deployer-exposed commands are open.
+		expect(open(kernel)).toEqual(['count', 'list', 'make', 'ping', 'publish', 'tidy']);
+		await kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+
+		// Manifest `sends = true` on a read-only tool, manifest `external`, and deployer `external` all ask on Act.
+		for (const name of ['ping', 'publish', 'count']) {
+			const { turn } = await send(kernel, `script:${name}`);
+			expect(turn.calls[0], name).toMatchObject({
+				command: `pictures-picture-${name}`,
+				mode: 'ask',
+				reason: 'policy',
+				outcome: 'pending',
+			});
+		}
+		expect(pictures.calls).toEqual([]);
+		const chains = Object.fromEntries(
+			(await asked(kernel)).map(({ command, chain }) => [command?.slice(17), chain])
+		);
+		expect(chains).toEqual({
+			ping: ['workspace/-/*/*', 'sends'],
+			publish: ['workspace/-/*/*', 'sends'],
+			count: ['workspace/-/*/*', 'sends'],
+		});
+
+		// Commands that do not send (read-only, `sends = false`, or manifest saying nothing) still run on Act.
+		for (const name of ['list', 'make', 'tidy']) {
+			const { turn } = await send(kernel, `script:${name}`);
+			expect(turn.calls[0], name).toMatchObject({
+				command: `pictures-picture-${name}`,
+				mode: 'act',
+				reason: 'policy',
+				outcome: 'ok',
+			});
+		}
+		expect(pictures.calls).toEqual(['picture-list', 'picture-make', 'picture-tidy']);
+
+		// App-level Act still asks for `sends`, while a rule naming the very command runs it.
+		await kernel.call('autonomy-set', { level: 'workspace', mode: null });
+		await kernel.call('autonomy-set', { level: 'workspace', instance: 'pictures', mode: 'act' });
+		const appAct = await send(kernel, 'script:ping');
+		expect(appAct.turn.calls[0]).toMatchObject({
+			command: 'pictures-picture-ping',
+			mode: 'ask',
+			reason: 'policy',
+			outcome: 'pending',
+		});
+		expect(pictures.calls).not.toContain('picture-ping');
+
+		await kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'pictures',
+			command: 'pictures-picture-ping',
+			mode: 'act',
+		});
+		const commandAct = await send(kernel, 'script:ping');
+		expect(commandAct.turn.calls[0]).toMatchObject({
+			command: 'pictures-picture-ping',
+			mode: 'act',
+			reason: 'policy',
+			outcome: 'ok',
+		});
+		expect(pictures.calls).toContain('picture-ping');
+	});
+
+	it('asks for a nested call to a sending command in an app that is not trusted (#6172)', async () => {
+		const { kernel, pictures } = await setup({
+			desk: true,
+			extraListed: [{ tool: 'picture-list', effects: ['inspect'], sends: true }],
+			scripts: {
+				look: [{ tools: [{ name: 'desk-look', input: {} }] }, { text: 'Looked.' }],
+			},
+		});
+		await kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+		const before = await send(kernel, 'script:look');
+		expect(before.turn.calls[0]?.outcome).toBe('pending');
+		expect(pictures.calls).toEqual([]);
+		expect(await asked(kernel)).toEqual([
+			{
+				command: 'pictures-picture-list',
+				reason: 'policy',
+				sources: [],
+				chain: ['sends'],
+			},
+		]);
+
+		await kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'pictures',
+			command: 'pictures-picture-list',
+			mode: 'act',
+		});
+		const after = await send(kernel, 'script:look');
+		expect(after.turn.calls[0]?.outcome).toBe('ok');
+		expect(pictures.calls).toEqual(['picture-list']);
+	});
+
+	it('keeps manifest sends when a later manifest entry normalizes to the same command name (#6172)', async () => {
+		const { kernel, pictures } = await setup({
+			extraTools: [{ name: 'picture-ping', mutation: false }],
+			extraListed: [
+				{ tool: 'picture-ping', effects: ['inspect'], sends: true },
+				{ tool: 'picture_ping', effects: ['inspect'] },
+			],
+			scripts: { ping: [call('ping'), { text: 'Pinged.' }] },
+		});
+		await kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+		const { turn } = await send(kernel, 'script:ping');
+		expect(turn.calls[0]).toMatchObject({
+			command: 'pictures-picture-ping',
+			mode: 'ask',
+			reason: 'policy',
+			outcome: 'pending',
+		});
+		expect(pictures.calls).toEqual([]);
+	});
+
+	it('preserves replay parity for pre-#6172 untrusted catalogs without sends while keeping trusted sends (#6172)', async () => {
+		const { kernel, parts } = await setup({
+			pictures: { commands: { 'pictures-picture-publish': { expose: { agent: true } } } },
+		});
+		// Simulate an earlier catalog recorded before #6172: `trust: 'sends'` present, `sends` absent.
+		parts.applyCatalog('pictures', {
+			protocolVersion: '2025-11-25',
+			warnings: [],
+			commands: [
+				{
+					name: 'pictures-picture-publish',
+					tool: 'picture-publish',
+					firstClass: true,
+					description: 'Publish a picture.',
+					inputSchema: { type: 'object' },
+					mutation: true,
+					destructive: false,
+					expose: { palette: false, agent: true },
+					trust: 'sends',
+				},
+			],
+		});
+		await kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+		const untrusted = data<{ mode: string; ceilings: Array<{ id: string }> }>(
+			await kernel.call('autonomy-get', { command: 'pictures-picture-publish' })
+		);
+		expect(untrusted).toMatchObject({ mode: 'act', ceilings: [] });
+		await trust(kernel, true);
+		const trusted = data<{ mode: string; ceilings: Array<{ id: string }> }>(
+			await kernel.call('autonomy-get', { command: 'pictures-picture-publish' })
+		);
+		expect(trusted).toMatchObject({ mode: 'ask', ceilings: [{ id: 'sends' }] });
+	});
 });
 
 describe('a trusted app: whose server the yes was for (#5633)', () => {
@@ -387,6 +558,68 @@ describe('trustedCall: what a command says of itself (#5633)', () => {
 				undefined
 			)
 		).toBeUndefined();
+	});
+
+	it('reads sends from manifest or deployer for any connected app, and never loosens on a normalized-only match (#6172)', () => {
+		const listed = (fields: Record<string, unknown>, tool = 'tool') =>
+			({ tool, ...fields }) as never;
+		expect(commandSends({ name: 'tool', listed: listed({ sends: true }) }, undefined)).toBe(true);
+		expect(
+			commandSends(
+				{ name: 'tool', listed: listed({ effects: ['external'], sends: false }) },
+				undefined
+			)
+		).toBe(false);
+		expect(
+			commandSends({ name: 'tool', listed: listed({ effects: ['external'] }) }, undefined)
+		).toBe(true);
+		expect(commandSends({ name: 'tool', listed: undefined }, ['external'])).toBe(true);
+		expect(commandSends({ name: 'tool', listed: undefined }, ['store-write'])).toBe(false);
+		expect(commandSends({ name: 'tool', listed: undefined }, undefined)).toBe(false);
+		// Deployer external effect beats manifest sends = false.
+		expect(
+			commandSends({ name: 'tool', listed: listed({ effects: ['external'], sends: false }) }, [
+				'external',
+			])
+		).toBe(true);
+		// Normalized-only match tightens on sends = true or external, and never loosens with sends = false.
+		expect(commandSends({ name: 'tool', listed: listed({ sends: true }, 'Tool') }, undefined)).toBe(
+			true
+		);
+		expect(
+			commandSends(
+				{ name: 'tool', listed: listed({ effects: ['external'], sends: false }, 'Tool') },
+				undefined
+			)
+		).toBe(true);
+		expect(
+			commandSends(
+				{ name: 'tool', listed: listed({ effects: ['inspect'], sends: false }, 'Tool') },
+				undefined
+			)
+		).toBe(false);
+		// Sibling aliases with the same normalized name tighten when any carries `sends = true` or `external`.
+		const nonSending = listed({ effects: ['inspect'], sends: false });
+		expect(
+			commandSends(
+				{
+					name: 'tool',
+					listed: nonSending,
+					aliases: [nonSending, listed({ effects: ['inspect'], sends: true }, 'Tool')],
+				},
+				undefined
+			)
+		).toBe(true);
+		expect(
+			commandSends(
+				{
+					name: 'tool',
+					listed: nonSending,
+					aliases: [nonSending, listed({ effects: ['external'] }, 'Tool')],
+				},
+				undefined
+			)
+		).toBe(true);
 	});
 
 	it('opens a listed command unless the entry says no, and leaves any other as it was', () => {

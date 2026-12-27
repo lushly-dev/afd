@@ -1570,8 +1570,11 @@ callee's declaration, which annotates D30.
     exposure does not change.
   - **An agent's call follows the command's own label**, read at discovery and kept in the catalog as `trust`: `held` for
     one that is `destructive` or `approval: 'required'`; else `sends` for one that sends something out (`sends = true`, or
-    `external` in its effects with no `sends = false`); else `unsaid` for a mutation whose manifest and entry give no
+    `external` in its effects with no `sends = false`, with a deployer's `external` effect always counting as sending);
+    else `unsaid` for a mutation whose manifest and entry give no
     effect; else `runs`. `runs` acts and the other three ask ([phase 4's 4.2](../4-settings/spec.md#42-resolution)).
+    Amended by [#6172](https://github.com/lushly-dev/afd/issues/6172): discovery also records `sends: true` on the
+    catalog command for every connected app, trusted or not, so `sends` asks on Act unless a rule names that command.
     A plain MCP server says whether a tool deletes with `destructiveHint`; a mutation where neither it nor the entry's
     `destructive` says is `unsaid` too, since MCP takes a missing hint to mean it may delete
     ([phase 5's 9.7](../5-copilot/spec.md)).

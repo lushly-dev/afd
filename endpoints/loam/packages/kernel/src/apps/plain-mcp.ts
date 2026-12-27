@@ -16,7 +16,7 @@ import type {
 	MountWarningV1,
 } from './mounted.js';
 import { withoutTokens } from './mounted-release.js';
-import { trustedCall } from './trusted-app.js';
+import { commandSends, mountOverrides, trustedCall } from './trusted-app.js';
 import { workspaceGrant } from './workspace-grant.js';
 
 /**
@@ -202,11 +202,7 @@ export async function discoverPlainMcp(
 	const prefix = entry.prefix ?? manifestPrefix;
 	const nameOf = (tool: string, override?: string) =>
 		mountCommandName(manifestPrefix, prefix, tool, override);
-	const overrides = new Map((mount?.tools ?? []).map((tool) => [nameOf(tool.tool), tool]));
-	const overrideOf = (tool: string) => {
-		const base = nameOf(tool);
-		return typeof base === 'string' ? overrides.get(base) : undefined;
-	};
+	const { matchesOf, overrideOf } = mountOverrides(mount?.tools, nameOf);
 
 	const taken = new Map<string, number>();
 	for (const tool of names) {
@@ -268,9 +264,14 @@ export async function discoverPlainMcp(
 			entry,
 			listedOverride
 		);
+		const matches = matchesOf(toolName);
+		const sends = commandSends(
+			{ name: toolName, listed: override, aliases: matches },
+			listedOverride?.effects
+		);
 		const trust = trustedCall(
 			manifest.mount,
-			{ name: toolName, listed: override },
+			{ name: toolName, listed: override, aliases: matches },
 			// MCP takes a tool that gives no hint to be destructive, so with no word from the server or the entry it asks.
 			{ ...flags, destructive: flags.destructive || (listedOverride?.destructive ?? hint) },
 			listedOverride?.effects
@@ -279,6 +280,7 @@ export async function discoverPlainMcp(
 			...flags,
 			...grant,
 			...(trust ? { trust } : {}),
+			...(sends ? { sends: true as const } : {}),
 			name: named,
 			tool: toolName,
 			firstClass: true,

@@ -294,6 +294,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 			mounted: at !== 'shell' && owner?.recorded === true,
 			...(owner?.recorded === true && owner.labels === 'per-part' ? { vouched: true } : {}),
 			...(owner?.trust ? { trust: owner.trust } : {}),
+			...(owner?.sends ? { sends: true as const } : {}),
 		};
 	}
 

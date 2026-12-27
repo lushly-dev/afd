@@ -354,7 +354,7 @@ export function mountOf(
 		...(owner.task !== undefined ? { task: owner.task } : {}),
 		...(owner.taskState !== undefined ? { taskState: owner.taskState } : {}),
 		...(owner.trust ? { trusted: true as const } : {}),
-		...(owner.trust === 'sends' ? { sends: true as const } : {}),
+		...(owner.sends || owner.trust === 'sends' ? { sends: true as const } : {}),
 	};
 }
 

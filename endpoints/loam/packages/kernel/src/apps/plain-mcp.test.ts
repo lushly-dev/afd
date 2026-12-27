@@ -719,4 +719,74 @@ describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 		expect(after.data?.session.taint.map((entry) => entry.source)).toContain('prism');
 		await kernel.dispose();
 	});
+
+	it('asks on Act for a plain-MCP command marked sends in an untrusted app, and runs one that is not (#6172)', async () => {
+		const calls: string[] = [];
+		const { transport } = makePlainTransport({
+			tools: [
+				{ name: 'node.send', inputSchema: { type: 'object' } },
+				{ name: 'node.list', inputSchema: { type: 'object' } },
+			],
+			call: (name) => {
+				calls.push(name);
+				return {
+					structuredContent: { success: true, data: { tool: name } },
+					content: [
+						{ type: 'text', text: JSON.stringify({ success: true, data: { tool: name } }) },
+					],
+				};
+			},
+		});
+		const manifest: ManifestV5 = {
+			...plainManifest({
+				tools: [
+					{ tool: 'node.send', effects: ['inspect'], sends: true },
+					{ tool: 'node.list', effects: ['inspect'] },
+				],
+			}),
+			manifest_version: 5,
+		};
+		const { kernel } = await bootPlain({ manifest, transport: () => transport });
+		await kernel.startInstances();
+		await kernel.call('autonomy-set', { level: 'workspace', instance: 'prism', mode: 'act' });
+		const sent = await kernel.agent.call('prism-node-send', {});
+		expect(sent.error?.code).toBe('CONFIRMATION_PENDING');
+		expect(calls).toEqual([]);
+		const listed = await kernel.agent.call('prism-node-list', {});
+		expect(listed.success, JSON.stringify(listed.error)).toBe(true);
+		expect(calls).toEqual(['node.list']);
+		await kernel.dispose();
+	});
+
+	it('keeps plain-MCP sends when a later manifest entry normalizes to the same command name (#6172)', async () => {
+		const calls: string[] = [];
+		const { transport } = makePlainTransport({
+			tools: [{ name: 'node.send', inputSchema: { type: 'object' } }],
+			call: (name) => {
+				calls.push(name);
+				return {
+					structuredContent: { success: true, data: { tool: name } },
+					content: [
+						{ type: 'text', text: JSON.stringify({ success: true, data: { tool: name } }) },
+					],
+				};
+			},
+		});
+		const manifest: ManifestV5 = {
+			...plainManifest({
+				tools: [
+					{ tool: 'node.send', effects: ['inspect'], sends: true },
+					{ tool: 'node_send', effects: ['inspect'] },
+				],
+			}),
+			manifest_version: 5,
+		};
+		const { kernel } = await bootPlain({ manifest, transport: () => transport });
+		await kernel.startInstances();
+		await kernel.call('autonomy-set', { level: 'workspace', instance: 'prism', mode: 'act' });
+		const sent = await kernel.agent.call('prism-node-send', {});
+		expect(sent.error?.code).toBe('CONFIRMATION_PENDING');
+		expect(calls).toEqual([]);
+		await kernel.dispose();
+	});
 });

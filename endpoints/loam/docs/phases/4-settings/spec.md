@@ -502,7 +502,7 @@ export interface AutonomyRowV1 {
    - **a command project row** against those, the default for that command, and the workspace's rows for its instance and command.
 5. **The person's cap.** Lower the mode to it.
 
-**Amended by [#5633](https://github.com/lushly-dev/afd/issues/5633)** (D251): in a trusted app, a command that `sends` or is `unsaid` is at most `ask` unless the row that decided its mode names that very command. So `act` for a whole app, or for every app, never lets an agent send something out, and an owner can still let one command do it. The chain names the reason, `sends` or `unsaid`, as a ceiling.
+**Amended by [#5633](https://github.com/lushly-dev/afd/issues/5633)** (D251): in a trusted app, a command that `sends` or is `unsaid` is at most `ask` unless the row that decided its mode names that very command. So `act` for a whole app, or for every app, never lets an agent send something out, and an owner can still let one command do it. The chain names the reason, `sends` or `unsaid`, as a ceiling. **Amended by [#6172](https://github.com/lushly-dev/afd/issues/6172):** the `sends` default (`ask`) and `sends` ceiling (from the manifest or deployer) hold for every connected app, trusted or not; `unsaid` stays trusted apps' alone.
 
 **Orphan rows** are ignored, and flagged in `autonomy-list` and in a notice to the owners who may enter the row's project (all owners for a workspace row) (10.2). **Amended (step 8, after its trust review):**
 

@@ -29,6 +29,8 @@ export interface AutonomyCommandV1 {
 	vouched?: boolean;
 	/** A command of a trusted app: whether it runs, or why an agent asks first (#5633). */
 	trust?: TrustedCallV1;
+	/** Whether a connected app's command sends something out, by its manifest or deployer (#5633, #6172). */
+	sends?: true;
 }
 
 /** One step of the explanation: the row (or `default`) that decided the mode, a ceiling that bounded it, the cap. */
@@ -88,25 +90,30 @@ export const above = (mode: AutonomyModeV1, bound: AutonomyModeV1): boolean =>
  * The default (4.2 step 3, D156): act on reads, ask before changes, ask before any tool of a mounted server, but the
  * reads of one whose entry says `labels = "per-part"` (phase 5 specification, 6.1), and `shell-open`, navigation that
  * holds no data (9.3), and the builder's draft commands of phase 7 (`app-create`, `app-draft-write`, `app-check`, and D215's
- * `app-import-chunk` and `app-import-finish`), which act. A trusted app's command follows its own label (#5633): one
- * that reads, makes or edits acts, and one that deletes, sends or does not say asks.
+ * `app-import-chunk` and `app-import-finish`), which act. A connected app's command that sends something out always
+ * defaults to `ask`, even when read-only on a `per-part` instance (#6172). A trusted app's other commands follow their
+ * own labels (#5633): one that reads, makes or edits acts, and one that deletes or does not say asks.
  */
 export const defaultMode = (
-	command: Pick<AutonomyCommandV1, 'mutation' | 'mounted' | 'vouched' | 'trust'> & { name?: string }
+	command: Pick<AutonomyCommandV1, 'mutation' | 'mounted' | 'vouched' | 'trust' | 'sends'> & {
+		name?: string;
+	}
 ): AutonomyModeV1 =>
-	command.trust === 'runs' ||
-	[
-		'shell-open',
-		'app-create',
-		'app-draft-write',
-		'app-check',
-		'app-import-chunk',
-		'app-import-finish',
-	].includes(command.name as string)
-		? 'act'
-		: command.mutation || (command.mounted && command.vouched !== true)
-			? 'ask'
-			: 'act';
+	command.sends === true || command.trust === 'sends'
+		? 'ask'
+		: command.trust === 'runs' ||
+				[
+					'shell-open',
+					'app-create',
+					'app-draft-write',
+					'app-check',
+					'app-import-chunk',
+					'app-import-finish',
+				].includes(command.name as string)
+			? 'act'
+			: command.mutation || (command.mounted && command.vouched !== true)
+				? 'ask'
+				: 'act';
 
 /** The strictest default, a general or instance project row's bound when the workspace sets neither (F8). */
 export const STRICTEST_DEFAULT: AutonomyModeV1 = 'ask';
@@ -197,10 +204,15 @@ export function resolveAutonomy(input: {
 		if (row.command !== undefined && row.command !== command.name) continue;
 		boundBy(row.id, row.mode);
 	}
-	// A trusted app's command that sends something out, or does not say what it does, asks under a row for all of an
-	// app's commands or every app's: only a row for this very command lets it act (#5633).
-	if ((command.trust === 'sends' || command.trust === 'unsaid') && decidedBy?.command === undefined)
-		boundBy(command.trust, 'ask');
+	// A connected app's command that sends something out, or a trusted app's that does not say what it does, asks under
+	// a row for all of an app's commands or every app's: only a row for this very command lets it act (#5633, #6172).
+	const ceiling =
+		command.sends === true || command.trust === 'sends'
+			? 'sends'
+			: command.trust === 'unsaid'
+				? 'unsaid'
+				: undefined;
+	if (ceiling !== undefined && decidedBy?.command === undefined) boundBy(ceiling, 'ask');
 	const cap = input.cap ?? null;
 	if (cap !== null) {
 		chain.push({ id: 'cap', mode: cap, as: 'cap' });
