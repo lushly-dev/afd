@@ -3,8 +3,8 @@
  * person, with who last worked on each, on what and when. Only the definition loads with the kernel: the rows load on its
  * first call, from `project-work-rows.ts` (2.4). Exposed to no app, since it names documents across projects.
  *
- * For room, the definition is in the `late-settings` chunk, which `late` hands what it shares with `project-list`; so it
- * imports only types of `scope-commands.ts`.
+ * Loaded in its own chunk during stage B (`late/index.ts`), which hands it what it shares with `project-list`; so it
+ * imports only types of `scope-commands.ts` and stays out of `late-settings`.
  */
 
 import type { CommandContext } from '@lushly-dev/afd-core';

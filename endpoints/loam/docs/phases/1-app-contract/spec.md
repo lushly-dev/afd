@@ -1640,6 +1640,14 @@ Recorded, not replayable (architecture section 8).
     the run had stored its outcome yet; a withdrawal running at that moment, or an answer as a group's confirm
     passes to its next question, may have either answer, and no other
     ([#5834](https://github.com/lushly-dev/afd/issues/5834)).
+  - A change of person (`auth-sign-in`, `auth-sign-out`, or `session-settle`) that runs while a confirmed call is
+    still in flight skips withdrawing any already-claimed confirmation and records those ids on the entry's
+    `skippedClaims` context field (`dev.loam/skipped-claims`); other journaled confirmation withdrawals (such as
+    disabling an experiment's app) record skipped claimed ids on the same field. During replay, those ids are not
+    withdrawn across that change of person, and the subsequent confirmed call and its confirming act replay under
+    the leaving person's auth session without moving the arriving person's active scope. Journals recorded without
+    `skippedClaims` on the change-of-person entry replay as before
+    ([#6126](https://github.com/lushly-dev/afd/issues/6126)).
   - Everything else re-executes and is compared.
 
   So a journal with mounted calls replays with Umbel stopped. Each such entry's status is `same`, and the kernel's

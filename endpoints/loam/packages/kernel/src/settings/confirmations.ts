@@ -35,6 +35,7 @@ import {
 	bucketOf,
 	CONFIRMATION_TTL_MS,
 	confirmationHeaderOf,
+	createPersonSerial,
 	DECLINE_WINDOW_MS,
 	dedupKeyExtra,
 	ENDED_KEPT,
@@ -44,6 +45,7 @@ import {
 	ID,
 	jsonOf,
 	markStored,
+	newConfirmationId,
 	noteBus,
 	outcomeOf,
 	PENDING_LIMIT,
@@ -59,6 +61,7 @@ import {
 	stateNow,
 	summaryOf,
 	TABLE,
+	withdrawPending,
 } from './confirmation-parts.js';
 import { createPaletteRun } from './palette-run.js';
 
@@ -146,27 +149,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		await batchConfirm([{ op: 'remove', table: TABLE, id: row.id }, putRow(row)], row.id);
 	}
 
-	/** Each person's raising, one at a time (step 5's lesson): the limit's count and the insert never interleave. */
-	const chains = new Map<string, Promise<unknown>>();
-	function serial<T>(person: string, work: () => Promise<T>): Promise<T> {
-		const run = (chains.get(person) ?? Promise.resolve()).then(work, work);
-		const tail = run.then(
-			() => undefined,
-			() => undefined
-		);
-		chains.set(person, tail);
-		void tail.then(() => {
-			if (chains.get(person) === tail) chains.delete(person);
-		});
-		return run;
-	}
-
+	const serial = createPersonSerial();
 	const SERVER_PRUNE_MS = 24 * 60 * 60 * 1000;
-
-	const newId = (context: CommandContext, prefix: 'ntf' | 'sntf' | 'cnf'): string => {
-		const draw = () => (context.random?.next() ?? Math.random()).toString(36).slice(2);
-		return `${prefix}_${`${draw()}${draw()}0000000000000000`.slice(0, 16)}`;
-	};
+	const newId = newConfirmationId;
 
 	// ─── The refusals of 7.2 and 16 ────────────────────────────────────────────────
 
@@ -239,6 +224,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	const consumed = new Set<string>();
 	/** Replay runs by `origin` trace so the outer call answers from it without re-running. */
 	const ran = new Map<string, CommandResult>();
+	/** Live slot confirmations whose handler is currently running, keyed to their person (#6126). */
+	const runningSlots = new Map<string, string>();
+	/** Replay-only: confirmations skipped as already claimed during a change of person (#6126). */
+	const claimedBeforeChange = new Set<string>();
 
 	/**
 	 * Each copilot call's key without its session (phase 5's 10.2.4, T11): every session of a person shares the decline
@@ -332,10 +321,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		scope: ScopeV1,
 		input: unknown,
 		person: string | undefined,
-		context?: CommandContext
+		context?: CommandContext,
+		claimed = false
 	): CommandResult | undefined => {
 		// The person signed in now, the one it was asked of (fifth round, 2): a sign-in or sign-out after Confirm runs nothing.
-		if (deps.personNow(context) !== person) {
+		if (!claimed && deps.personNow(context) !== person) {
 			return fail(
 				'SESSION_CHANGED',
 				'The person changed before this confirmed call could run, so it did not run',
@@ -455,21 +445,27 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			const caller = opener.kind === 'app' ? opener.owner.id : undefined;
 			const asker = personOf(call);
 			// Once on the answer, so a refusal says access as the inbox's does, and again once the chain is retaken.
-			const early = stale(call.actor, name, caller, scope, input, asker, call);
+			const wasClaimed = deps.replaying() && claimedBeforeChange.delete(id);
+			const early = stale(call.actor, name, caller, scope, input, asker, call, wasClaimed);
 			if (early) return unrun(early);
 			let ran = false;
 			let changed: AskedFor['preview'];
 			const run = async (): Promise<CommandResult> => {
-				const late = stale(call.actor, name, caller, scope, input, asker, call);
+				const late = stale(call.actor, name, caller, scope, input, asker, call, wasClaimed);
 				if (late) return late;
 				ran = true;
-				// A released command runs on its held instance once its preview matches (phase 5's 7.2).
-				const released = deps.release
-					? await deps.release(name, input, call, asked.preview, next, async () => {})
-					: await next();
-				if (!(RESHOW in released)) return released;
-				changed = released[RESHOW];
-				return reshown(changed);
+				if (!deps.replaying() && asker !== undefined) runningSlots.set(id, asker);
+				try {
+					// A released command runs on its held instance once its preview matches (phase 5's 7.2).
+					const released = deps.release
+						? await deps.release(name, input, call, asked.preview, next, async () => {})
+						: await next();
+					if (!(RESHOW in released)) return released;
+					changed = released[RESHOW];
+					return reshown(changed);
+				} finally {
+					runningSlots.delete(id);
+				}
 			};
 			const result = chain ? await chain.again(run) : await run();
 			// Changed since the person looked: asked again in the slot, with what it shows now, and nothing ran. The prompt a
@@ -949,9 +945,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		}
 		const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
 		const checkActor = deps.gated ? call.actor : row.cactor;
+		const wasClaimed = deps.replaying() && claimedBeforeChange.delete(id);
 		const refused =
 			(await deps.chainOf(call)?.check()) ??
-			stale(checkActor, matchName, caller, row.scope, matchInput, row.person, call) ??
+			stale(checkActor, matchName, caller, row.scope, matchInput, row.person, call, wasClaimed) ??
 			((await actsElsewhere(deps, row.confirmation, matchInput, { ...call, actor: checkActor }))
 				? declined(matchName, { reason: 'access' })
 				: undefined);
@@ -1020,6 +1017,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const call = context as CommandContext & { confirmation?: string; origin?: string };
 		// The bus's notes are this gate's alone to write (phase 5's 9.2): never a caller's.
 		delete (call as { bus?: unknown }).bus;
+		if (!deps.replaying()) delete (call as { skippedClaims?: unknown }).skippedClaims;
 		let result: CommandResult;
 		if (call.confirmation !== undefined && ID.test(call.confirmation)) {
 			result = await confirmedRun(
@@ -1104,6 +1102,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			if (!row || !allowed) return badSettle();
 			// Consume the replay credit once so it never settles again (#1656).
 			recordedRuns.delete(ended.id);
+			claimedBeforeChange.delete(ended.id);
 			if (deps.replaying() && ran?.origin !== undefined) replayOrigins.note(ran.origin, ended.id);
 			const now = kit.callNow(context);
 			const { claim: _claim, ...kept } = row;
@@ -1460,6 +1459,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			recordedRuns.clear();
 			previewReplay.clear();
 			replayOrigins.clear();
+			claimedBeforeChange.clear();
 		},
 		chain: serial,
 		async pending(person, match, now) {
@@ -1468,29 +1468,26 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					stateNow(row.confirmation, now) === 'pending' && row.claim === undefined && match(row)
 			);
 		},
-		async withdraw(context, match, person) {
+		async withdraw(context, match, person, personChange) {
 			const whose = person ?? personOf(context);
 			if (whose === undefined) return 0;
 			deps.noteInbox(context);
-			return serial(whose, async () => {
-				const now = kit.callNow(context);
-				let count = 0;
-				for (const row of await rowsOf(whose)) {
-					if (stateNow(row.confirmation, now) !== 'pending' || row.claim !== undefined) continue;
-					if (!match(row)) continue;
-					await putBack(
-						{
-							...row,
-							confirmation: { ...row.confirmation, state: 'withdrawn' },
-							...(row.readAt === undefined ? { readAt: now } : {}),
-						},
-						context
-					);
-					await observed(context, 'withdrawn', row);
-					count++;
-				}
-				return count;
-			});
+			return serial(whose, () =>
+				withdrawPending({
+					context,
+					whose,
+					match,
+					personChange,
+					replaying: deps.replaying(),
+					now: kit.callNow(context),
+					rowsOf,
+					putBack,
+					observed,
+					acting,
+					runningSlots,
+					claimedBeforeChange,
+				})
+			);
 		},
 	};
 }

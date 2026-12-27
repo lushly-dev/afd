@@ -78,6 +78,68 @@ interface Held {
 	claim: boolean;
 }
 
+/**
+ * Tracks confirmations skipped as already claimed during a replayed change of person, and the confirming acts whose
+ * runs they belong to, so replay restores the prior person's auth session without moving the new person's active scope
+ * (#6126).
+ */
+export function createPriorPersonTracker() {
+	const skippedClaims = new Set<string>();
+	const skippedOrigins = new Set<string>();
+	const originsByConfirmation = new Map<string, Set<string>>();
+	const rememberRun = (entry: JournalEntry | undefined) => {
+		const confirmation = entry?.context?.confirmation;
+		const origin = entry?.context?.origin;
+		if (typeof confirmation !== 'string' || typeof origin !== 'string') return;
+		const origins = originsByConfirmation.get(confirmation) ?? new Set<string>();
+		origins.add(origin);
+		originsByConfirmation.set(confirmation, origins);
+		if (skippedClaims.has(confirmation)) skippedOrigins.add(origin);
+	};
+	return {
+		clear() {
+			skippedClaims.clear();
+			skippedOrigins.clear();
+			originsByConfirmation.clear();
+		},
+		notePersonChange(entry: JournalEntry | undefined) {
+			if (
+				entry?.result.success !== true ||
+				(entry.command !== 'auth-sign-in' &&
+					entry.command !== 'auth-sign-out' &&
+					entry.command !== 'session-settle')
+			)
+				return;
+			const skipped = entry.context?.skippedClaims;
+			if (!Array.isArray(skipped)) return;
+			for (const id of skipped) {
+				if (typeof id !== 'string') continue;
+				skippedClaims.add(id);
+				const origins = originsByConfirmation.get(id);
+				if (origins) for (const origin of origins) skippedOrigins.add(origin);
+			}
+		},
+		noteRecordedRun(entry: JournalEntry) {
+			rememberRun(entry);
+		},
+		priorActorFor(entry: JournalEntry | undefined): { person?: string } | undefined {
+			rememberRun(entry);
+			const matched =
+				(typeof entry?.context?.confirmation === 'string' &&
+					skippedClaims.has(entry.context.confirmation)) ||
+				(entry?.traceId !== undefined && skippedOrigins.has(entry.traceId));
+			if (!matched) return undefined;
+			const person =
+				entry?.actor?.kind === 'human'
+					? entry.actor.id
+					: entry?.actor?.kind === 'agent'
+						? entry.actor.onBehalfOf
+						: undefined;
+			return typeof person === 'string' ? { person } : {};
+		},
+	};
+}
+
 export function createRunningConfirms(deps: RunningConfirmsDeps): RunningConfirms {
 	const { byTrace, store, table, page, order } = deps;
 	/** By question, the runs its confirms started, in order: the journal's own proof that it was claimed. */
