@@ -102,8 +102,16 @@ async def cdp_console(
             )
         entries = [e for e in entries if pattern.search(e.text)]
 
-    if tail:
-        entries = entries[-tail:]
+    if tail is not None:
+        if tail < 0:
+            return error(
+                "CDP_INVALID_INPUT",
+                f"tail must be >= 0, got {tail}.",
+                suggestion=(
+                    "Pass a non-negative integer for tail, or omit it to return all entries."
+                ),
+            )
+        entries = [] if tail == 0 else entries[-tail:]
 
     return success(
         data={"entries": [e.model_dump() for e in entries], "count": len(entries)},

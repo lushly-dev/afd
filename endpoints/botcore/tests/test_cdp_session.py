@@ -215,3 +215,37 @@ def test_cdp_default_profile_dir_isolated_across_targets_on_windows(
     assert dir_a != dir_b
     assert dir_a.name.startswith("chrome-profile-")
     assert dir_b.name.startswith("chrome-profile-")
+
+
+def test_cdp_default_profile_dir_keeps_same_drive_root_local(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Windows root on the same drive as LOCALAPPDATA must not be relocated to LOCALAPPDATA."""
+    from botcore.commands.cdp import core
+
+    local_app = tmp_path / "AppData" / "Local"
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+
+    class _FakeSameDrivePath:
+        drive = "C:"
+
+        def __init__(self, real: Path) -> None:
+            self._real = real
+
+        def __truediv__(self, part: str) -> Path:
+            return self._real / part
+
+        def resolve(self) -> Path:
+            return self._real.resolve()
+
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\alice\AppData\Local")
+    monkeypatch.setattr(
+        core,
+        "Path",
+        lambda value: local_app if str(value).startswith("C:") else Path(value),
+    )
+
+    got = core._default_profile_dir(_FakeSameDrivePath(repo_root))  # type: ignore[arg-type]
+    assert "AppData" not in str(got), f"same-drive root was relocated to LOCALAPPDATA: {got}"
+    assert got == repo_root / ".botcore" / "chrome-profile"

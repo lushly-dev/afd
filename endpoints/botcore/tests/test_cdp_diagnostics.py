@@ -735,3 +735,491 @@ async def test_cdp_trace_query_runs_off_event_loop(monkeypatch, tmp_path: Path):
     assert_success(result)
     assert worker_threads and worker_threads[0] != loop_thread
     assert ticks == 5
+
+
+@pytest.mark.asyncio
+async def test_cdp_trace_capture_decodes_base64(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cdp_trace_capture decodes base64Encoded gzip chunks into binary trace bytes."""
+    import base64
+    from unittest.mock import AsyncMock
+
+    part1 = b"\x1f\x8b\x08\x00fake-"
+    part2 = b"gzip-payload"
+    raw_bytes = part1 + part2
+
+    class _Base64CdpSession(_FakeCdpSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self._read_idx = 0
+
+        async def send(self, method: str, params: dict | None = None) -> dict:
+            if method == "IO.read":
+                if self._read_idx == 0:
+                    self._read_idx += 1
+                    return {
+                        "data": base64.b64encode(part1).decode("ascii"),
+                        "base64Encoded": True,
+                        "eof": False,
+                    }
+                return {
+                    "data": base64.b64encode(part2).decode("ascii"),
+                    "base64Encoded": True,
+                    "eof": True,
+                }
+            return await super().send(method, params)
+
+    cdp_session = _Base64CdpSession()
+    browser = _FakeBrowser(_FakeContext(cdp_session, _FakePage()))
+    session = CdpSession(
+        cdp_endpoint="http://127.0.0.1:9222",
+        profile_dir=str(tmp_path / "profile"),
+        launched_at="2026-01-01T00:00:00",
+    )
+    monkeypatch.setattr(tracing, "_session_root", lambda: tmp_path)
+    monkeypatch.setattr(tracing, "_load_session", lambda _r: session)
+    monkeypatch.setattr(tracing, "_connect_over_cdp_with_retry", AsyncMock(return_value=browser))
+    monkeypatch.setattr(tracing, "_apply_session_overrides", AsyncMock())
+    monkeypatch.setattr(
+        __import__("playwright.async_api", fromlist=["async_playwright"]),
+        "async_playwright",
+        lambda: _FakePlaywright(),
+    )
+
+    out_path = tmp_path / "trace.json.gz"
+    res = await tracing.cdp_trace_capture(
+        path=str(out_path), stream_compression="gzip", settle_ms=0
+    )
+    assert_success(res)
+    assert out_path.read_bytes() == raw_bytes, "base64Encoded trace was written as raw base64 text"
+
+
+@pytest.mark.asyncio
+async def test_cdp_trace_capture_propagates_read_error_immediately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An IO.read failure fails cdp_trace_capture immediately instead of waiting for timeout."""
+    from unittest.mock import AsyncMock
+
+    class _FailingReadCdpSession(_FakeCdpSession):
+        async def send(self, method: str, params: dict | None = None) -> dict:
+            if method == "IO.read":
+                raise RuntimeError("IO.read stream exploded")
+            return await super().send(method, params)
+
+    cdp_session = _FailingReadCdpSession()
+    browser = _FakeBrowser(_FakeContext(cdp_session, _FakePage()))
+    session = CdpSession(
+        cdp_endpoint="http://127.0.0.1:9222",
+        profile_dir=str(tmp_path / "profile"),
+        launched_at="2026-01-01T00:00:00",
+    )
+    monkeypatch.setattr(tracing, "_session_root", lambda: tmp_path)
+    monkeypatch.setattr(tracing, "_load_session", lambda _r: session)
+    monkeypatch.setattr(tracing, "_connect_over_cdp_with_retry", AsyncMock(return_value=browser))
+    monkeypatch.setattr(tracing, "_apply_session_overrides", AsyncMock())
+    monkeypatch.setattr(
+        __import__("playwright.async_api", fromlist=["async_playwright"]),
+        "async_playwright",
+        lambda: _FakePlaywright(),
+    )
+
+    out_path = tmp_path / "trace.json"
+    res = await tracing.cdp_trace_capture(path=str(out_path), settle_ms=0, timeout_ms=200)
+    err = assert_error(res, "CDP_TRACE_CAPTURE_FAILED")
+    assert "IO.read stream exploded" in err.message, err.message
+
+
+@pytest.mark.asyncio
+async def test_cdp_trace_capture_preserves_trace_when_io_close_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An IO.close error after reading to EOF does not discard the captured trace."""
+    import base64
+    from unittest.mock import AsyncMock
+
+    raw_bytes = b"\x1f\x8b\x08\x00complete-trace"
+
+    class _FailingCloseCdpSession(_FakeCdpSession):
+        async def send(self, method: str, params: dict | None = None) -> dict:
+            if method == "IO.read":
+                return {
+                    "data": base64.b64encode(raw_bytes).decode("ascii"),
+                    "base64Encoded": True,
+                    "eof": True,
+                }
+            if method == "IO.close":
+                raise RuntimeError("IO.close failed after eof")
+            return await super().send(method, params)
+
+    cdp_session = _FailingCloseCdpSession()
+    browser = _FakeBrowser(_FakeContext(cdp_session, _FakePage()))
+    session = CdpSession(
+        cdp_endpoint="http://127.0.0.1:9222",
+        profile_dir=str(tmp_path / "profile"),
+        launched_at="2026-01-01T00:00:00",
+    )
+    monkeypatch.setattr(tracing, "_session_root", lambda: tmp_path)
+    monkeypatch.setattr(tracing, "_load_session", lambda _r: session)
+    monkeypatch.setattr(tracing, "_connect_over_cdp_with_retry", AsyncMock(return_value=browser))
+    monkeypatch.setattr(tracing, "_apply_session_overrides", AsyncMock())
+    monkeypatch.setattr(
+        __import__("playwright.async_api", fromlist=["async_playwright"]),
+        "async_playwright",
+        lambda: _FakePlaywright(),
+    )
+
+    out_path = tmp_path / "trace.json.gz"
+    res = await tracing.cdp_trace_capture(
+        path=str(out_path), stream_compression="gzip", settle_ms=0
+    )
+    assert_success(res)
+    assert out_path.read_bytes() == raw_bytes
+
+
+@pytest.mark.asyncio
+async def test_cdp_trace_summary_main_thread_jank_when_primary_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cdp_trace_summary must not report hasMainThreadJank=True when primaryThread is None."""
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text("{}", encoding="utf-8")
+
+    class _NoThreadsTP:
+        def __init__(self, trace: str) -> None:
+            self.trace = trace
+
+        def __enter__(self) -> _NoThreadsTP:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def query(self, sql: str) -> _FakeQueryResult:
+            if "GROUP BY t.utid" in sql:
+                return _FakeQueryResult([])
+            if "WHERE s.dur >=" in sql:
+                return _FakeQueryResult(
+                    [
+                        {
+                            "name": "PipelineReporter",
+                            "category": "cc",
+                            "dur": 120_000_000,
+                            "ts": 1000,
+                            "utid": None,
+                            "threadName": "[unknown thread]",
+                            "processName": "[unknown process]",
+                            "pid": None,
+                        }
+                    ]
+                )
+            if "FROM trace_bounds" in sql:
+                return _FakeQueryResult([{"start_ts": 0, "end_ts": 200_000_000}])
+            return _FakeQueryResult([])
+
+    monkeypatch.setattr(trace_analysis, "_load_trace_processor", lambda: _NoThreadsTP)
+
+    res = await trace_analysis.cdp_trace_summary(path=str(trace_file))
+    data = assert_success(res)
+    assert data["actors"]["primaryThread"] is None
+    assert data["slices"]["primaryThreadLongTasks"] == []
+    assert data["signals"]["mainThreadLongTaskCount"] == 0
+    assert data["signals"]["hasMainThreadJank"] is False, data["signals"]
+
+
+@pytest.mark.asyncio
+async def test_cdp_trace_summary_worker_only_trace_has_no_main_thread_jank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trace with only worker threads reports no main-thread jank."""
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text("{}", encoding="utf-8")
+
+    class _WorkerOnlyTP:
+        def __init__(self, trace: str) -> None:
+            self.trace = trace
+
+        def __enter__(self) -> _WorkerOnlyTP:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def query(self, sql: str) -> _FakeQueryResult:
+            if "FROM trace_bounds" in sql:
+                return _FakeQueryResult([{"start_ts": 0, "end_ts": 300_000_000}])
+            if "GROUP BY t.utid" in sql:
+                return _FakeQueryResult(
+                    [
+                        {
+                            "utid": 55,
+                            "threadName": "ThreadPoolForegroundWorker",
+                            "processName": "Renderer",
+                            "pid": 123,
+                            "sliceCount": 1,
+                            "totalSliceDurNs": 120_000_000,
+                            "maxSliceDurNs": 120_000_000,
+                        }
+                    ]
+                )
+            if "WHERE s.dur >=" in sql:
+                return _FakeQueryResult(
+                    [
+                        {
+                            "name": "WorkerCompress",
+                            "category": "v8",
+                            "ts": 10_000_000,
+                            "dur": 120_000_000,
+                            "utid": 55,
+                            "threadName": "ThreadPoolForegroundWorker",
+                            "processName": "Renderer",
+                            "pid": 123,
+                        }
+                    ]
+                )
+            if "SELECT COUNT(*) AS count FROM slice" in sql:
+                return _FakeQueryResult([{"count": 1}])
+            return _FakeQueryResult([])
+
+    monkeypatch.setattr(trace_analysis, "_load_trace_processor", lambda: _WorkerOnlyTP)
+
+    res = await trace_analysis.cdp_trace_summary(path=str(trace_file))
+    data = assert_success(res)
+    assert data["actors"]["primaryThread"] is None
+    assert data["slices"]["primaryThreadLongTasks"] == []
+    assert data["signals"]["mainThreadLongTaskCount"] == 0
+    assert data["signals"]["hasMainThreadJank"] is False, data["signals"]
+    assert [s["name"] for s in data["slices"]["otherLongTasks"]] == ["WorkerCompress"]
+
+
+@pytest.mark.asyncio
+async def test_cdp_trace_summary_finds_main_thread_stalls_despite_busier_other_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Main-thread stalls are still found when other threads have longer total or slice work."""
+    import re
+
+    trace_file = tmp_path / "trace.json"
+    trace_file.write_text("{}", encoding="utf-8")
+
+    all_threads = [
+        {
+            "utid": 10,
+            "threadName": "WorkerA",
+            "processName": "Renderer",
+            "pid": 123,
+            "sliceCount": 20,
+            "totalSliceDurNs": 900_000_000,
+            "maxSliceDurNs": 300_000_000,
+        },
+        {
+            "utid": 11,
+            "threadName": "WorkerB",
+            "processName": "Renderer",
+            "pid": 123,
+            "sliceCount": 18,
+            "totalSliceDurNs": 800_000_000,
+            "maxSliceDurNs": 250_000_000,
+        },
+        {
+            "utid": 77,
+            "threadName": "CrRendererMain",
+            "processName": "Renderer",
+            "pid": 123,
+            "sliceCount": 5,
+            "totalSliceDurNs": 100_000_000,
+            "maxSliceDurNs": 80_000_000,
+        },
+    ]
+
+    class _BusyWorkersTP:
+        def __init__(self, trace: str) -> None:
+            self.trace = trace
+
+        def __enter__(self) -> _BusyWorkersTP:
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def query(self, sql: str) -> _FakeQueryResult:
+            norm = " ".join(sql.split())
+            limit_match = re.search(r"\bLIMIT\s+(\d+)\b", norm)
+            limit = int(limit_match.group(1)) if limit_match else None
+
+            if "FROM trace_bounds" in norm:
+                return _FakeQueryResult([{"start_ts": 0, "end_ts": 1_000_000_000}])
+            if "GROUP BY t.utid" in norm:
+                rows = all_threads[:limit] if limit is not None else all_threads
+                return _FakeQueryResult(rows)
+            if "WHERE s.dur >=" in norm:
+                # Global top-2 long tasks belong entirely to WorkerA and WorkerB.
+                rows = [
+                    {
+                        "name": "WorkerTaskA",
+                        "category": "v8",
+                        "ts": 100_000_000,
+                        "dur": 300_000_000,
+                        "utid": 10,
+                        "threadName": "WorkerA",
+                        "processName": "Renderer",
+                        "pid": 123,
+                    },
+                    {
+                        "name": "WorkerTaskB",
+                        "category": "v8",
+                        "ts": 200_000_000,
+                        "dur": 250_000_000,
+                        "utid": 11,
+                        "threadName": "WorkerB",
+                        "processName": "Renderer",
+                        "pid": 123,
+                    },
+                ]
+                return _FakeQueryResult(rows[:limit] if limit is not None else rows)
+            if "WHERE t.utid = 77 AND s.dur > 0" in norm:
+                return _FakeQueryResult(
+                    [
+                        {
+                            "name": "MainStall",
+                            "category": "devtools.timeline",
+                            "ts": 300_000_000,
+                            "dur": 80_000_000,
+                            "utid": 77,
+                            "threadName": "CrRendererMain",
+                            "processName": "Renderer",
+                            "pid": 123,
+                        },
+                        {
+                            "name": "SmallPaint",
+                            "category": "devtools.timeline",
+                            "ts": 400_000_000,
+                            "dur": 12_000_000,
+                            "utid": 77,
+                            "threadName": "CrRendererMain",
+                            "processName": "Renderer",
+                            "pid": 123,
+                        },
+                    ]
+                )
+            if "SELECT COUNT(*) AS count FROM slice" in norm:
+                return _FakeQueryResult([{"count": 3}])
+            return _FakeQueryResult([])
+
+    monkeypatch.setattr(trace_analysis, "_load_trace_processor", lambda: _BusyWorkersTP)
+
+    res = await trace_analysis.cdp_trace_summary(
+        path=str(trace_file), top_slices_limit=2, long_task_threshold_ms=50.0
+    )
+    data = assert_success(res)
+    assert data["actors"]["primaryThread"]["utid"] == 77
+    assert data["actors"]["primaryThread"]["threadName"] == "CrRendererMain"
+    assert len(data["actors"]["topThreads"]) == 2
+    assert data["signals"]["hasMainThreadJank"] is True, data["signals"]
+    assert data["signals"]["mainThreadLongTaskCount"] == 1
+    assert [s["name"] for s in data["slices"]["primaryThreadLongTasks"]] == ["MainStall"]
+
+
+@pytest.mark.asyncio
+async def test_cdp_console_tail_zero_returns_empty_and_rejects_negative(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """cdp_console(tail=0) returns no entries rather than all entries; negative tail errors."""
+    session = CdpSession(
+        cdp_endpoint="http://127.0.0.1:9222",
+        profile_dir=str(tmp_path / "profile"),
+        launched_at="2026-01-01T00:00:00",
+        console_log=[
+            ConsoleEntry(timestamp="2026-01-01T00:00:01", level="log", text="first"),
+            ConsoleEntry(timestamp="2026-01-01T00:00:02", level="log", text="second"),
+            ConsoleEntry(timestamp="2026-01-01T00:00:03", level="log", text="third"),
+        ],
+    )
+    monkeypatch.setattr(diagnostics, "_session_root", lambda: tmp_path)
+    monkeypatch.setattr(diagnostics, "_load_session", lambda _r: session)
+
+    zero = assert_success(await diagnostics.cdp_console(tail=0))
+    assert zero["entries"] == []
+    assert zero["count"] == 0
+
+    one = assert_success(await diagnostics.cdp_console(tail=1))
+    assert [e["text"] for e in one["entries"]] == ["third"]
+
+    all_entries = assert_success(await diagnostics.cdp_console(tail=None))
+    assert all_entries["count"] == 3
+
+    assert_error(await diagnostics.cdp_console(tail=-1), "CDP_INVALID_INPUT")
+
+
+@pytest.mark.asyncio
+async def test_cdp_perf_coverage_handles_nested_v8_ranges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """perf_coverage flattens nested V8 CoverageRange intervals instead of double-counting."""
+    from afd import success
+
+    from botcore.commands import cdp_perf
+
+    class _FakeCovClient:
+        async def send(self, method: str, _params: dict | None = None) -> dict:
+            if method == "Profiler.takePreciseCoverage":
+                return {
+                    "result": [
+                        {
+                            "url": "https://app.test/a.js",
+                            "functions": [
+                                {
+                                    "functionName": "foo",
+                                    "ranges": [
+                                        {"startOffset": 0, "endOffset": 100, "count": 1},
+                                        {"startOffset": 20, "endOffset": 60, "count": 0},
+                                    ],
+                                }
+                            ],
+                        },
+                        {
+                            "url": "https://app.test/nested.js",
+                            "functions": [
+                                {
+                                    "functionName": "",
+                                    "ranges": [
+                                        {"startOffset": 0, "endOffset": 200, "count": 1},
+                                    ],
+                                },
+                                {
+                                    "functionName": "outer",
+                                    "ranges": [
+                                        {"startOffset": 40, "endOffset": 140, "count": 0},
+                                        {"startOffset": 60, "endOffset": 80, "count": 2},
+                                    ],
+                                },
+                            ],
+                        },
+                    ]
+                }
+            return {}
+
+    class _FakeCovContext:
+        async def new_cdp_session(self, _page: object) -> _FakeCovClient:
+            return _FakeCovClient()
+
+    class _FakeCovPage:
+        context = _FakeCovContext()
+
+    async def _fake_with_page(fn):
+        return success(data=await fn(_FakeCovPage()))
+
+    monkeypatch.setattr(cdp_perf, "_with_session_page", _fake_with_page)
+    cov = assert_success(await cdp_perf.perf_coverage())
+    by_url = {s["url"]: s for s in cov["scripts"]}
+
+    script_a = by_url["https://app.test/a.js"]
+    assert script_a["total_bytes"] == 100 and script_a["covered_bytes"] == 60, script_a
+    assert script_a["coverage_percent"] == pytest.approx(60.0)
+
+    script_nested = by_url["https://app.test/nested.js"]
+    assert script_nested["total_bytes"] == 200 and script_nested["covered_bytes"] == 120, (
+        script_nested
+    )
+    assert script_nested["coverage_percent"] == pytest.approx(60.0)

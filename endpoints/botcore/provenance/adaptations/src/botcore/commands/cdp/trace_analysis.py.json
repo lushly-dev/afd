@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "8a7ef8e5edbd32f63185db19c63992292d1e86a7c35fd49f0ad00515769c7660",
+  "current_import_sha256": "4d2f7ea9277380cec7c71350d83e53a229c9cb4f39fac3de88543c0c801929a4",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778)"
+  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Fix cdp and pr command faults (lushly-dev/afd#6036)"
 }

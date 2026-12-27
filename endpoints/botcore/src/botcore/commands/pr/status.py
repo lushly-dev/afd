@@ -14,6 +14,7 @@ from botcore.commands.pr.github import (
     evaluate_readiness,
     fetch_checks,
     fetch_pr_raw,
+    optional_failed_check_names,
     resolve_pr_target,
     summarize_bots,
 )
@@ -56,6 +57,11 @@ async def collect_pr_status(
     if used_rest_checks and not used_rest_pr:
         warnings_list.append(
             "Check runs loaded via REST fallback; required-check flags unavailable"
+        )
+    optional_failed_names = optional_failed_check_names(readiness)
+    if optional_failed_names:
+        warnings_list.append(
+            f"Optional check(s) failed (non-blocking): {', '.join(optional_failed_names)}"
         )
 
     data: dict[str, Any] = {
@@ -109,9 +115,16 @@ async def pr_status(
         return error(exc.code, str(exc), suggestion=suggestion)
 
     afd_warnings = [AfdWarning(code="PR_STATUS_WARNING", message=msg) for msg in data["warnings"]]
-    summary_msg = f"{data['repo']}#{data['number']} ({data['state']}): " + (
-        "ready" if data["ready"] else "; ".join(data["blockers"]) or "not ready"
-    )
+    if data["ready"]:
+        optional_failed_names = optional_failed_check_names(data)
+        detail = (
+            f"ready (optional check(s) failed: {', '.join(optional_failed_names)})"
+            if optional_failed_names
+            else "ready"
+        )
+    else:
+        detail = "; ".join(data["blockers"]) or "not ready"
+    summary_msg = f"{data['repo']}#{data['number']} ({data['state']}): {detail}"
     return success(
         data=data,
         reasoning=summary_msg,

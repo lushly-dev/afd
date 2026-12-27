@@ -56,7 +56,7 @@ def _pick_primary_thread(threads: list[dict[str, Any]]) -> dict[str, Any] | None
         for thread in threads:
             if thread.get("threadName") == preferred_name:
                 return thread
-    return threads[0] if threads else None
+    return None
 
 
 def _is_metric_span(row: dict[str, Any]) -> bool:
@@ -203,7 +203,7 @@ def _cdp_trace_summary_sync(
         ORDER BY totalSliceDurNs DESC
         LIMIT {top_slices_limit}
     """
-    threads_sql = f"""
+    threads_sql = """
         SELECT
             t.utid AS utid,
             COALESCE(t.name, '[unknown thread]') AS threadName,
@@ -218,7 +218,6 @@ def _cdp_trace_summary_sync(
         LEFT JOIN process p USING (upid)
         GROUP BY t.utid
         ORDER BY totalSliceDurNs DESC
-        LIMIT {top_slices_limit}
     """
     categories_sql = f"""
         SELECT
@@ -333,9 +332,32 @@ def _cdp_trace_summary_sync(
         else None
     )
 
-    primary_thread_long_tasks = [
-        row for row in long_task_rows if row.get("utid") == (primary_thread or {}).get("utid")
-    ]
+    primary_utid = primary_thread.get("utid") if primary_thread else None
+    if primary_utid is None:
+        primary_thread_long_tasks: list[dict[str, Any]] = []
+    else:
+        from_primary_top = [
+            row
+            for row in primary_thread_top_rows
+            if (row.get("dur") or 0) >= long_task_threshold_ns
+        ]
+        seen_primary_keys = {
+            (row.get("ts"), row.get("dur"), row.get("name"), row.get("utid"))
+            for row in from_primary_top
+        }
+        from_global_long = [
+            row
+            for row in long_task_rows
+            if row.get("utid") == primary_utid
+            and (row.get("ts"), row.get("dur"), row.get("name"), row.get("utid"))
+            not in seen_primary_keys
+        ]
+        primary_thread_long_tasks = sorted(
+            [*from_primary_top, *from_global_long],
+            key=lambda row: row.get("dur") or 0,
+            reverse=True,
+        )[:top_slices_limit]
+
     metric_spans = [row for row in top_slice_rows if _is_metric_span(row)]
     browser_pipeline_long_tasks = [
         row
@@ -345,7 +367,7 @@ def _cdp_trace_summary_sync(
     other_long_tasks = [
         row
         for row in long_task_rows
-        if row not in primary_thread_long_tasks
+        if not (primary_utid is not None and row.get("utid") == primary_utid)
         and row not in browser_pipeline_long_tasks
         and row not in metric_spans
     ]
@@ -399,7 +421,9 @@ def _cdp_trace_summary_sync(
         },
         "actors": {
             "topProcesses": [_decorate_actor(row) for row in process_rows],
-            "topThreads": [_decorate_actor(row, include_utid=True) for row in thread_rows],
+            "topThreads": [
+                _decorate_actor(row, include_utid=True) for row in thread_rows[:top_slices_limit]
+            ],
             "primaryThread": _decorate_actor(primary_thread, include_utid=True)
             if primary_thread
             else None,

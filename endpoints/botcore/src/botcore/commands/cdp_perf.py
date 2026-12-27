@@ -14,6 +14,7 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import heapq
 from typing import Any
 
 from afd import CommandResult, error
@@ -171,6 +172,60 @@ async def perf_profile_memory() -> CommandResult[dict[str, Any]]:
     return await _with_session_page(_action)
 
 
+def _calculate_script_coverage(functions: list[dict[str, Any]]) -> tuple[int, int]:
+    """Compute (total_bytes, covered_bytes) from nested V8 CoverageRange intervals.
+
+    In V8 precise coverage, narrower inner ranges override the execution count of their
+    enclosing outer ranges. Each covered offset is counted once using the innermost range.
+    """
+    events_by_pos: dict[int, list[tuple[int, int]]] = {}
+    lengths: list[int] = []
+    counts: list[int] = []
+    range_id = 0
+
+    for func in functions:
+        for range_data in func.get("ranges", []):
+            start = int(range_data.get("startOffset", 0))
+            end = int(range_data.get("endOffset", 0))
+            if end <= start:
+                continue
+            count = int(range_data.get("count", 0))
+            lengths.append(end - start)
+            counts.append(count)
+            events_by_pos.setdefault(start, []).append((1, range_id))
+            events_by_pos.setdefault(end, []).append((0, range_id))
+            range_id += 1
+
+    if not events_by_pos:
+        return 0, 0
+
+    positions = sorted(events_by_pos)
+    active: set[int] = set()
+    # Min-heap ordered by narrowest range first; on identical spans, later range wins.
+    heap: list[tuple[int, int, int]] = []
+    total_bytes = 0
+    covered_bytes = 0
+
+    for idx, pos in enumerate(positions[:-1]):
+        for kind, rid in events_by_pos[pos]:
+            if kind == 0:
+                active.discard(rid)
+            else:
+                active.add(rid)
+                heapq.heappush(heap, (lengths[rid], -rid, rid))
+
+        while heap and heap[0][2] not in active:
+            heapq.heappop(heap)
+
+        if heap:
+            seg_len = positions[idx + 1] - pos
+            total_bytes += seg_len
+            if counts[heap[0][2]] > 0:
+                covered_bytes += seg_len
+
+    return total_bytes, covered_bytes
+
+
 async def perf_coverage() -> CommandResult[dict[str, Any]]:
     """Get JavaScript code coverage report."""
 
@@ -193,16 +248,7 @@ async def perf_coverage() -> CommandResult[dict[str, Any]]:
             if not url or url.startswith("extensions://"):
                 continue
 
-            functions = script.get("functions", [])
-            total_bytes = 0
-            covered_bytes = 0
-
-            for func in functions:
-                for range_data in func.get("ranges", []):
-                    size = range_data.get("endOffset", 0) - range_data.get("startOffset", 0)
-                    total_bytes += size
-                    if range_data.get("count", 0) > 0:
-                        covered_bytes += size
+            total_bytes, covered_bytes = _calculate_script_coverage(script.get("functions", []))
 
             if total_bytes > 0:
                 scripts.append(

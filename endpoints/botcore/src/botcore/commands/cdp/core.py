@@ -10,7 +10,7 @@ import subprocess
 import threading
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, TypeVar
 
 from afd import CommandResult, error, success
@@ -103,10 +103,11 @@ def _ensure_session_dir(root: Path) -> Path:
 
 
 def _default_profile_dir(root: Path) -> Path:
-    root_drive = root.drive.rstrip("\\").lower()
-    localapp_drive = os.getenv("LOCALAPPDATA", "").split(":")[0].lower()
+    root_drive = root.drive.rstrip("\\:").lower()
+    localapp = os.getenv("LOCALAPPDATA", "")
+    localapp_drive = PureWindowsPath(localapp).drive.rstrip("\\:").lower() if localapp else ""
     if root_drive and localapp_drive and root_drive != localapp_drive:
-        profile_root = Path(os.getenv("LOCALAPPDATA", "")) / "botcore" / "chrome-profiles"
+        profile_root = Path(localapp) / "botcore" / "chrome-profiles"
         profile_root.mkdir(parents=True, exist_ok=True)
         # Scope each workspace/target to its own profile so separate targets never share
         # cookies, logins or Chrome's SingletonLock on Windows.

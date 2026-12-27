@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from afd import CommandResult, error, success
+from afd.core.metadata import Warning as AfdWarning
 
 from botcore.commands.disk.lock import LockHeld, RunLock
 from botcore.commands.pr.github import (
     FAILED_BUCKETS,
     GhCommandError,
     classify_bot,
+    optional_failed_check_names,
     resolve_pr_target,
 )
 from botcore.commands.pr.status import collect_pr_status
@@ -476,6 +478,18 @@ async def _poll_loop(  # noqa: PLR0913 - internal poll coordinator
             terminal = _terminal_outcome(status, until, poll_events)
             if terminal is not None:
                 outcome, exit_code = terminal
+                optional_failed_names = optional_failed_check_names(status)
+                reasoning = f"{resolved_repo}#{number}: {outcome} after {polls} poll(s)"
+                afd_warnings: list[AfdWarning] = []
+                if optional_failed_names and outcome in ("ready", "green"):
+                    joined = ", ".join(optional_failed_names)
+                    reasoning += f" (optional check(s) failed: {joined})"
+                    afd_warnings.append(
+                        AfdWarning(
+                            code="PR_STATUS_WARNING",
+                            message=f"Optional check(s) failed (non-blocking): {joined}",
+                        )
+                    )
                 return success(
                     data={
                         "repo": resolved_repo,
@@ -487,7 +501,8 @@ async def _poll_loop(  # noqa: PLR0913 - internal poll coordinator
                         "events": tracker.events,
                         "status": status,
                     },
-                    reasoning=f"{resolved_repo}#{number}: {outcome} after {polls} poll(s)",
+                    reasoning=reasoning,
+                    warnings=afd_warnings or None,
                 )
 
         if max_polls is not None and polls >= max_polls:

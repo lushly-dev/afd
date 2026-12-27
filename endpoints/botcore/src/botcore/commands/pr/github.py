@@ -257,8 +257,14 @@ def parse_owner_repo(remote_url: str) -> str | None:
     return slug if OWNER_REPO_RE.match(slug) else None
 
 
-async def _resolve_branch_pr_rest(repo: str, cwd: Path) -> int:
-    """Resolve the current branch's open PR number via REST (GraphQL-free)."""
+async def _origin_repo(cwd: Path) -> str | None:
+    """Parse owner/name from git origin remote, or return None."""
+    rc, out, _ = await run_git(cwd, "remote", "get-url", "origin")
+    return parse_owner_repo(out) if rc == 0 else None
+
+
+async def _current_branch(cwd: Path) -> str:
+    """Return the checked-out branch name, or raise PR_NOT_FOUND on detached HEAD."""
     rc, branch_out, err = await run_git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
     branch = branch_out.strip()
     if rc != 0 or not branch or branch == "HEAD":
@@ -266,19 +272,84 @@ async def _resolve_branch_pr_rest(repo: str, cwd: Path) -> int:
             f"Cannot infer current branch PR (detached HEAD or git error: {err})",
             code="PR_NOT_FOUND",
         )
-    owner = repo.split("/", 1)[0]
-    head_query = urllib.parse.quote(f"{owner}:{branch}", safe="")
-    pulls = await run_gh_json(
-        cwd,
-        "api",
-        f"repos/{repo}/pulls?head={head_query}&state=open&per_page=10",
-    )
-    if isinstance(pulls, list) and pulls:
-        return int(pulls[0]["number"])
+    return branch
+
+
+async def _resolve_branch_pr_rest(repo: str, cwd: Path) -> int:
+    """Resolve the current branch's open PR number via REST (GraphQL-free)."""
+    branch = await _current_branch(cwd)
+    owners = [repo.split("/", 1)[0]]
+    origin_repo = await _origin_repo(cwd)
+    if origin_repo:
+        origin_owner = origin_repo.split("/", 1)[0]
+        if origin_owner not in owners:
+            owners.append(origin_owner)
+    for owner in owners:
+        head_query = urllib.parse.quote(f"{owner}:{branch}", safe="")
+        pulls = await run_gh_json(
+            cwd,
+            "api",
+            f"repos/{repo}/pulls?head={head_query}&state=open&per_page=10",
+        )
+        if isinstance(pulls, list) and pulls:
+            return int(pulls[0]["number"])
     raise GhCommandError(
         f"No open pull request found for branch {branch!r} in {repo}",
         code="PR_NOT_FOUND",
     )
+
+
+async def _view_branch_pr_in_repo(repo: str, cwd: Path) -> dict[str, Any]:
+    """Resolve the current branch's PR in an explicit repo via `gh pr view`.
+
+    `gh pr view --repo <repo>` requires a positional selector; try the bare branch first
+    (same-repo PRs) and fall back to `<origin-owner>:<branch>` for cross-fork PRs.
+    """
+    branch = await _current_branch(cwd)
+    refs = [branch]
+    origin_repo = await _origin_repo(cwd)
+    if origin_repo:
+        origin_owner = origin_repo.split("/", 1)[0]
+        repo_owner = repo.split("/", 1)[0]
+        if origin_owner.lower() != repo_owner.lower():
+            refs.append(f"{origin_owner}:{branch}")
+
+    last_exc: GhCommandError | None = None
+    for ref in refs:
+        try:
+            data = await run_gh_json(
+                cwd, "pr", "view", "--repo", repo, "--json", "number,url", "--", ref
+            )
+            if isinstance(data, dict):
+                return data
+            raise GhCommandError(f"Unexpected gh pr view payload for {repo}", code="GH_FAILED")
+        except GhCommandError as exc:
+            if exc.rate_limited:
+                raise
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
+
+
+def _parse_pr_input(pr: int | str | None) -> tuple[str | None, int | None]:
+    """Parse an explicit PR number or URL into (optional_url_repo, optional_number)."""
+    if isinstance(pr, int):
+        if pr <= 0:
+            raise GhCommandError(f"PR number must be positive, got {pr}", code="INVALID_INPUT")
+        return None, pr
+    if isinstance(pr, str) and pr.strip():
+        text = pr.strip()
+        url_match = PR_URL_RE.search(text)
+        if url_match:
+            return url_match.group(1), int(url_match.group(2))
+        digits = text.lstrip("#")
+        if not digits.isdigit() or int(digits) <= 0:
+            raise GhCommandError(
+                f"Invalid PR identifier {pr!r}: pass a PR number or GitHub PR URL",
+                code="INVALID_INPUT",
+            )
+        return None, int(digits)
+    return None, None
 
 
 async def resolve_pr_target(
@@ -287,45 +358,35 @@ async def resolve_pr_target(
     cwd: Path,
 ) -> tuple[str, int]:
     """Resolve (owner/name, pr_number) from explicit input, URL, or current branch."""
-    resolved_repo = repo
-    resolved_num: int | None = None
-
-    if isinstance(pr, int):
-        if pr <= 0:
-            raise GhCommandError(f"PR number must be positive, got {pr}", code="INVALID_INPUT")
-        resolved_num = pr
-    elif isinstance(pr, str) and pr.strip():
-        text = pr.strip()
-        url_match = PR_URL_RE.search(text)
-        if url_match:
-            resolved_repo = resolved_repo or url_match.group(1)
-            resolved_num = int(url_match.group(2))
-        else:
-            digits = text.lstrip("#")
-            if not digits.isdigit() or int(digits) <= 0:
-                raise GhCommandError(
-                    f"Invalid PR identifier {pr!r}: pass a PR number or GitHub PR URL",
-                    code="INVALID_INPUT",
-                )
-            resolved_num = int(digits)
-
-    if not resolved_repo:
-        rc, out, _ = await run_git(cwd, "remote", "get-url", "origin")
-        if rc == 0:
-            resolved_repo = parse_owner_repo(out)
+    explicit_repo = repo.strip() if isinstance(repo, str) and repo.strip() else None
+    if explicit_repo and not OWNER_REPO_RE.match(explicit_repo):
+        raise GhCommandError(
+            f"Invalid repository slug {explicit_repo!r}; expected owner/name",
+            code="INVALID_INPUT",
+        )
+    url_repo, resolved_num = _parse_pr_input(pr)
+    resolved_repo = explicit_repo or url_repo
 
     if resolved_num is None:
         try:
-            data = await run_gh_json(cwd, "pr", "view", "--json", "number,url")
+            if explicit_repo:
+                data = await _view_branch_pr_in_repo(explicit_repo, cwd)
+            else:
+                data = await run_gh_json(cwd, "pr", "view", "--json", "number,url")
             resolved_num = int(data["number"])
             url_match = PR_URL_RE.search(str(data.get("url", "")))
-            if url_match and not resolved_repo:
+            if url_match and not explicit_repo:
                 resolved_repo = url_match.group(1)
         except GhCommandError as exc:
-            if exc.rate_limited and resolved_repo:
-                resolved_num = await _resolve_branch_pr_rest(resolved_repo, cwd)
-            else:
+            if not exc.rate_limited:
                 raise
+            resolved_repo = resolved_repo or await _origin_repo(cwd)
+            if not resolved_repo:
+                raise
+            resolved_num = await _resolve_branch_pr_rest(resolved_repo, cwd)
+
+    if not resolved_repo:
+        resolved_repo = await _origin_repo(cwd)
 
     if not resolved_repo:
         data = await run_gh_json(cwd, "repo", "view", "--json", "nameWithOwner")
@@ -852,6 +913,16 @@ def summarize_bots(
     return bot_state
 
 
+def optional_failed_check_names(status: dict[str, Any]) -> list[str]:
+    """Return sorted names of failed checks that are non-gating (optional)."""
+    gating_failed_names = {
+        c["name"] for c in status.get("gating_failed_checks", status.get("failed_checks", []))
+    }
+    return sorted(
+        c["name"] for c in status.get("failed_checks", []) if c["name"] not in gating_failed_names
+    )
+
+
 def evaluate_readiness(  # noqa: C901, PLR0912 - unified readiness truth table
     raw: dict[str, Any],
     checks: dict[str, dict[str, Any]],
@@ -925,6 +996,9 @@ def evaluate_readiness(  # noqa: C901, PLR0912 - unified readiness truth table
         blockers.append("branch protection blocks merge (BLOCKED)")
     elif merge_state == "UNKNOWN":
         blockers.append("mergeability not yet computed (UNKNOWN)")
+    elif merge_state == "UNSTABLE":
+        if not (required_checks and green):
+            blockers.append("merge state is UNSTABLE")
     elif merge_state not in ("CLEAN", "HAS_HOOKS"):
         blockers.append(f"merge state is {merge_state}")
 
