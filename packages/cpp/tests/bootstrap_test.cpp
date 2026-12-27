@@ -387,11 +387,110 @@ TEST_CASE("generate_input_types maps arrays and objects, quoting keys and docume
                  {"required", Json::array({"first-name"})},
                  {"additionalProperties", {{"type", "number"}}}}) ==
         "{\n\t/** Given *\\/ name line two */\n\t\"first-name\": string;\n\ttags?: "
-        "Array<string>;\n\t[key: string]: number;\n}");
+        "Array<string>;\n\t/** Extra keys have type number; the index signature also covers the "
+        "named fields. */\n\t[key: string]: number | string | Array<string> | undefined;\n}");
     CHECK(type_of({{"type", "object"}, {"additionalProperties", true}}) ==
           "{\n\t[key: string]: unknown;\n}");
     CHECK(type_of({{"type", "object"}, {"properties", Json::object()}}) == "Record<string, never>");
     CHECK(type_of({{"properties", {{"a", {{"type", "string"}}}}}}) == "{\n\ta?: string;\n}");
+}
+
+TEST_CASE("generate_input_types widens typed extra-key index signatures beside named fields") {
+    // Plain object (control) and non-widened boundaries beside widened cases from #6073 / #6219.
+    CHECK(type_of(
+              {{"type", "object"},
+               {"properties", {{"name", {{"type", "string"}}}, {"count", {{"type", "number"}}}}},
+               {"required", Json::array({"name"})}}) == "{\n\tcount?: number;\n\tname: string;\n}");
+
+    CHECK(type_of({{"type", "object"},
+                   {"properties", {{"name", {{"type", "string"}}}}},
+                   {"required", Json::array({"name"})},
+                   {"additionalProperties", {{"type", "number"}}}}) ==
+          "{\n\tname: string;\n\t/** Extra keys have type number; the index signature also covers "
+          "the named fields. */\n\t[key: string]: number | string;\n}");
+
+    CHECK(
+        type_of({{"type", "object"},
+                 {"properties",
+                  {{"name", {{"type", "string"}}},
+                   {"count", {{"type", "number"}}},
+                   {"status", {{"type", "string"}, {"enum", Json::array({"draft", "live"})}}}}},
+                 {"required", Json::array({"name"})},
+                 {"additionalProperties", {{"type", "boolean"}}}}) ==
+        "{\n\tcount?: number;\n\tname: string;\n\tstatus?: \"draft\" | \"live\";\n\t/** Extra "
+        "keys have type boolean; the index signature also covers the named fields. "
+        "*/\n\t[key: string]: boolean | number | string | (\"draft\" | \"live\") | undefined;\n}");
+
+    CHECK(type_of({{"type", "object"},
+                   {"properties", {{"count", {{"type", "number"}}}}},
+                   {"additionalProperties", {{"type", "number"}}}}) ==
+          "{\n\tcount?: number;\n\t/** Extra keys have type number; the index signature also "
+          "covers the named fields. */\n\t[key: string]: number | undefined;\n}");
+
+    CHECK(type_of({{"type", "object"},
+                   {"properties", {{"count", {{"type", "number"}}}}},
+                   {"required", Json::array({"count"})},
+                   {"additionalProperties", {{"type", "number"}}}}) ==
+          "{\n\tcount: number;\n\t[key: string]: number;\n}");
+
+    CHECK(type_of({{"type", "object"},
+                   {"properties", {{"name", {{"type", "string"}}}}},
+                   {"required", Json::array({"name"})},
+                   {"additionalProperties", Json::object()}}) ==
+          "{\n\tname: string;\n\t[key: string]: unknown;\n}");
+
+    CHECK(type_of({{"type", "object"}, {"additionalProperties", {{"type", "number"}}}}) ==
+          "{\n\t[key: string]: number;\n}");
+}
+
+TEST_CASE("generate_input_types handles nested objects and escaped comments in widened extra-key "
+          "types") {
+    const Json schema{
+        {"type", "object"},
+        {"properties",
+         {{"name", {{"type", "string"}}},
+          {"nested",
+           {{"type", "object"},
+            {"properties", {{"label", {{"type", "string"}}}}},
+            {"required", Json::array({"label"})},
+            {"additionalProperties", {{"type", "number"}}}}}}},
+        {"required", Json::array({"name", "nested"})},
+        {"additionalProperties",
+         {{"type", "object"},
+          {"properties", {{"score", {{"type", "number"}, {"description", "Score */ value"}}}}},
+          {"required", Json::array({"score"})}}}};
+    CHECK(type_of(schema) ==
+          "{\n\tname: string;\n\tnested: {\n\t\tlabel: string;\n\t\t/** Extra keys have type "
+          "number; the index signature also covers the named fields. */\n\t\t[key: string]: "
+          "number | string;\n\t};\n\t/** Extra keys have type { /** Score *\\/ value *\\/ score: "
+          "number; }; the index signature also covers the named fields. */\n\t[key: string]: "
+          "{\n\t\t/** Score *\\/ value */\n\t\tscore: number;\n\t} | string | {\n\t\tlabel: "
+          "string;\n\t\t/** Extra keys have type number; the index signature also covers the "
+          "named fields. */\n\t\t[key: string]: number | string;\n\t};\n}");
+}
+
+TEST_CASE("afd-schema widens typed extra-key index signatures end to end") {
+    afd::CommandRegistry registry;
+    REQUIRE_FALSE(registry.register_command(
+        {.name = "item-tag",
+         .description = "Tag",
+         .input_schema = {{"type", "object"},
+                          {"properties", {{"count", {{"type", "number"}}}}},
+                          {"required", Json::array({"count"})},
+                          {"additionalProperties", {{"type", "string"}}}},
+         .handler = echo(),
+         .expose = {.mcp = true}}));
+    REQUIRE_FALSE(afd::register_bootstrap_commands(registry));
+    const Json typed = run(registry, "afd-schema", {{"format", "typescript"}});
+    REQUIRE(typed["success"] == true);
+    const auto source = typed["data"]["typescript"].get<std::string>();
+    CHECK(source.find("/** Input of `item-tag`: Tag */\n"
+                      "export type ItemTagInput = {\n"
+                      "\tcount: number;\n"
+                      "\t/** Extra keys have type string; the index signature also covers the "
+                      "named fields. */\n"
+                      "\t[key: string]: string | number;\n"
+                      "};\n") != std::string::npos);
 }
 
 TEST_CASE("generate_input_types falls back to unknown for refs, unknown types and deep nesting") {
