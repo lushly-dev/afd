@@ -15,6 +15,7 @@
 
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 
+import { openContextMenu } from '../elements/events.js';
 import { quietButton } from '../elements/styles.js';
 import { deepFocus } from './group-order.js';
 
@@ -500,22 +501,24 @@ export class LoamEditorGroup extends FASTElement {
 		event.preventDefault();
 		const item = this.tabButton(tab.id)?.parentElement;
 		if (!item) return false;
-		for (const each of this.shadowRoot?.querySelectorAll<HTMLElement>('.item') ?? []) {
-			each.style.removeProperty('anchor-name');
-		}
-		item.style.setProperty('anchor-name', '--loam-editor-tab');
-		this.menu.style.setProperty('position-anchor', '--loam-editor-tab');
-		this.menuTab = tab;
-		this.#menuFor = tab.id;
-		// Named before focus enters it, so a screen reader hears whose actions they are.
-		this.menu.setAttribute('aria-label', `Actions for ${tab.title}`);
 		// A pointer's menu gives focus back to what had it; the keyboard's, to the tab (APG Menu Button).
-		this.#returnTo =
+		const active =
+			(this.shadowRoot?.activeElement as HTMLElement | null) ?? deepFocus(this.ownerDocument);
+		const returnTo =
 			event instanceof KeyboardEvent
 				? null
-				: ((this.shadowRoot?.activeElement as HTMLElement | null) ?? deepFocus(this.ownerDocument));
-		this.menu.showPopover();
-		this.#items()[0]?.focus();
+				: active && this.menu.contains(active)
+					? (this.#returnTo ?? (this.#menuFor !== null ? this.tabButton(this.#menuFor) : null))
+					: active;
+		openContextMenu(this.menu, item, '--loam-editor-tab', event, () => {
+			const current = this.tabs.find((each) => each.id === tab.id) ?? tab;
+			this.menuTab = current;
+			this.#menuFor = current.id;
+			// Named before focus enters it, so a screen reader hears whose actions they are.
+			this.menu.setAttribute('aria-label', `Actions for ${current.title}`);
+			this.#returnTo = returnTo;
+			return this.#items()[0];
+		});
 		return false;
 	}
 

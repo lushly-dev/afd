@@ -18,6 +18,7 @@
 
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
 import { edgeMark } from '../elements/edge-mark.js';
+import { openContextMenu } from '../elements/events.js';
 import '@lushly-dev/violet-elements/tree/define';
 import type { VioletTree } from '@lushly-dev/violet-elements/tree';
 import type { VioletTreeItem } from '@lushly-dev/violet-elements/tree-item';
@@ -511,7 +512,7 @@ export class LoamTree extends FASTElement {
 						if (event.target !== item && !item?.contains(event.target as Node)) return;
 						event.preventDefault();
 						event.stopPropagation();
-						this.openMenu(node.id, item as HTMLElement, false);
+						this.openMenu(node.id, item as HTMLElement, false, event);
 					});
 				}
 			}
@@ -559,33 +560,32 @@ export class LoamTree extends FASTElement {
 	}
 
 	/** Open the row's menu; from the keyboard, focus goes to its first action, and back to the row. */
-	openMenu(id: string, anchor: HTMLElement, keyboard: boolean): void {
-		const actions = this.menu?.(id) ?? [];
-		if (actions.length === 0) return;
-		const menu = this.#menu;
-		const doc = this.ownerDocument;
-		this.#menuFor = id;
-		const title = this.#find(id)?.title ?? '';
-		this.menuLabel = `Actions for ${title}`;
-		menu.replaceChildren(
-			...actions.map(({ action, label }) => {
-				const button = doc.createElement('button');
-				button.type = 'button';
-				button.setAttribute('role', 'menuitem');
-				button.tabIndex = -1;
-				button.dataset.action = action;
-				button.textContent = label;
-				button.addEventListener('click', () => this.#choose(action));
-				return button;
-			})
-		);
-		const name = `--loam-tree-menu-${Math.random().toString(36).slice(2, 8)}`;
-		anchor.style.setProperty('anchor-name', name);
-		menu.style.setProperty('position-anchor', name);
-		menu.showPopover();
-		if (keyboard || doc.activeElement !== null) {
-			(menu.firstElementChild as HTMLElement | null)?.focus();
-		}
+	openMenu(id: string, anchor: HTMLElement, keyboard: boolean, event?: Event): void {
+		if ((this.menu?.(id).length ?? 0) === 0) return;
+		openContextMenu(this.#menu, anchor, '--loam-tree-menu', event, () => {
+			const actions = this.menu?.(id) ?? [];
+			if (actions.length === 0) return false;
+			const doc = this.ownerDocument;
+			this.#menuFor = id;
+			const label = `Actions for ${this.#find(id)?.title ?? ''}`;
+			this.menuLabel = label;
+			this.#menu.setAttribute('aria-label', label);
+			this.#menu.replaceChildren(
+				...actions.map(({ action, label }) => {
+					const button = doc.createElement('button');
+					button.type = 'button';
+					button.setAttribute('role', 'menuitem');
+					button.tabIndex = -1;
+					button.dataset.action = action;
+					button.textContent = label;
+					button.addEventListener('click', () => this.#choose(action));
+					return button;
+				})
+			);
+			return keyboard || doc.activeElement !== null
+				? (this.#menu.firstElementChild as HTMLElement | null)
+				: null;
+		});
 	}
 
 	#choose(action: string): void {

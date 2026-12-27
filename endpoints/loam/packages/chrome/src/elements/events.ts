@@ -62,3 +62,87 @@ export function tellAnswered(
 ): void {
 	for (const listener of [...(answered.get(host) ?? [])]) listener(overlayId, result, asked);
 }
+
+const pendingContextMenus = new WeakMap<HTMLElement, () => void>();
+const contextMenuAnchors = new WeakMap<HTMLElement, WeakRef<HTMLElement>>();
+const CAPTURE = { capture: true } as const;
+
+/**
+ * Open a `popover="auto"` menu anchored to `anchor`, waiting for button release when `contextmenu` fires
+ * while a pointer button is still held down (#5789). On macOS and Linux, `contextmenu` precedes `pointerup`,
+ * so a popover opened synchronously is light-dismissed on release. Waiting for that `pointerup` (and yielding
+ * one task past its post-dispatch light-dismiss via `MessageChannel`) keeps the menu open with no fixed delay,
+ * while Windows right-click (`buttons === 0`), Shift+F10, ContextMenu and button clicks still open at once.
+ * Lives in first paint alongside `hearAnswers`, so the lazy `editor` and `documents` chunks share it without
+ * cross-importing or exceeding `editor`'s ceiling. `prepare` returns the element to focus after opening,
+ * `null`/`undefined` to focus nothing, or `false` to abort.
+ */
+export function openContextMenu(
+	menu: HTMLElement,
+	anchor: HTMLElement,
+	anchorName: string,
+	event: Event | undefined,
+	prepare: () => HTMLElement | null | undefined | false
+): void {
+	pendingContextMenus.get(menu)?.();
+	const show = () => {
+		if (!menu.isConnected || !anchor.isConnected) return;
+		const target = prepare();
+		if (target === false) return;
+		const previous = contextMenuAnchors.get(menu)?.deref();
+		if (previous && previous !== anchor) previous.style.removeProperty('anchor-name');
+		contextMenuAnchors.set(menu, new WeakRef(anchor));
+		anchor.style.setProperty('anchor-name', anchorName);
+		menu.style.setProperty('position-anchor', anchorName);
+		if (!menu.matches(':popover-open')) menu.showPopover();
+		target?.focus();
+	};
+	const held =
+		event !== undefined &&
+		event.type === 'contextmenu' &&
+		typeof (event as MouseEvent).buttons === 'number' &&
+		(event as MouseEvent).buttons !== 0;
+	const win = menu.ownerDocument?.defaultView;
+	if (!held || !win) {
+		show();
+		return;
+	}
+	let channel: MessageChannel | null = null;
+	const stop = () => {
+		if (pendingContextMenus.get(menu) === stop) pendingContextMenus.delete(menu);
+		win.removeEventListener('pointerup', onUp, CAPTURE);
+		win.removeEventListener('pointercancel', stop, CAPTURE);
+		win.removeEventListener('pointerdown', stop, CAPTURE);
+		win.removeEventListener('keydown', onKey, CAPTURE);
+		win.removeEventListener('blur', stop);
+		if (channel) {
+			channel.port1.onmessage = null;
+			channel.port1.close();
+			channel.port2.close();
+			channel = null;
+		}
+	};
+	const onKey = (keyEvent: KeyboardEvent) => {
+		if (keyEvent.key === 'Escape') stop();
+	};
+	const onUp = () => {
+		if (!menu.isConnected || !anchor.isConnected) {
+			stop();
+			return;
+		}
+		win.removeEventListener('pointerup', onUp, CAPTURE);
+		win.removeEventListener('pointercancel', stop, CAPTURE);
+		channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			stop();
+			show();
+		};
+		channel.port2.postMessage(undefined);
+	};
+	pendingContextMenus.set(menu, stop);
+	win.addEventListener('pointerup', onUp, CAPTURE);
+	win.addEventListener('pointercancel', stop, CAPTURE);
+	win.addEventListener('pointerdown', stop, CAPTURE);
+	win.addEventListener('keydown', onKey, CAPTURE);
+	win.addEventListener('blur', stop);
+}
