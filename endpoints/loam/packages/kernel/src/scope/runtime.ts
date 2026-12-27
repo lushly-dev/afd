@@ -4,6 +4,7 @@
  * learns of its scope.
  */
 
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { MountedUiSlotV1 } from '../types.js';
 import { type AccessActorV1, decideAccess, type MembershipV1 } from './access.js';
@@ -74,6 +75,12 @@ export interface ScopeRuntime {
 	 * (#5769): set in the step that lets go of the projects held before, so none is ever here and there.
 	 */
 	closed?: { person: string | null } & ClosedProjectsV1;
+	/**
+	 * `SESSION_CHANGED` once the person `call` is for is no longer the one signed in (phase 3 specification, 4.4; #6171).
+	 * A command that waited asks it right before it moves main; `applyScopeChange` asks it for a change of scope. Set by
+	 * `session-settle`'s chunk, which hears who is signed in, so absent on a kernel with no screen to move.
+	 */
+	left?(call: CommandContext): CommandResult<never> | undefined;
 	/** The active scope: an input to each in-process call, never connection state (D4). */
 	active(): ScopeV1;
 	setActive(scope: ScopeV1): void;

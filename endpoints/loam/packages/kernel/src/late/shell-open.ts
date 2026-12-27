@@ -171,7 +171,8 @@ export function createShellOpen(
 				`'${name}' is not loaded`,
 				'Reload to try again'
 			) as CommandResult<never>;
-		return handler(input, context);
+		// Called directly, not through the kernel's chain, so nothing else asks after `open`'s own waits (#6171).
+		return deps.scope.left?.(context) ?? handler(input, context);
 	};
 	/**
 	 * The mounted view the slot shows, by instance and URI, transient: a reload shows none (9.3). Another call that moves
@@ -204,14 +205,9 @@ export function createShellOpen(
 	};
 
 	/** Move to the target's scope first, when it is another, through `scope-set` (its own checks and undo). */
-	const into = async (target: ScopeV1, context: CommandContext, app?: string | null) => {
-		const active = deps.scope.active();
-		if (active.project === target.project && app === undefined) return undefined;
-		const moved = await run(
-			'scope-set',
-			{ project: target.project ?? null, ...(app !== undefined ? { app } : {}) },
-			context
-		);
+	const into = async (target: ScopeV1, context: CommandContext) => {
+		if (deps.scope.active().project === target.project) return undefined;
+		const moved = await run('scope-set', { project: target.project ?? null }, context);
 		return moved.success ? undefined : moved;
 	};
 
@@ -232,7 +228,8 @@ export function createShellOpen(
 			const at = where();
 			const result = await open(input.target as ResourceLinkV2, context);
 			// Main moved, by `into()`'s `scope-set`, and then the open failed: the slot's view belongs to where it left (9.3).
-			if (!result.success && where() !== at) drop(context.traceId);
+			// Not once another person is here: what main shows then, and the slot, are theirs.
+			if (!result.success && where() !== at && !deps.scope.left?.(context)) drop(context.traceId);
 			return result;
 		},
 	}) as unknown as ZodCommandDefinition;
@@ -382,14 +379,6 @@ export function createShellOpen(
 				// and not from when `settled` drops it (#4893). Read before the fetch, which may outlast their session.
 				const opener = personNow();
 				stayed = () => personNow() === opener;
-				const left = () =>
-					!recorded && !stayed()
-						? (kernelFailure(
-								'SESSION_CHANGED',
-								'Who is signed in changed before the view opened',
-								'Open the view again'
-							) as CommandResult<never>)
-						: undefined;
 				opened = recorded
 					? recorded.success
 						? success({})
@@ -403,7 +392,8 @@ export function createShellOpen(
 							);
 				// Into the target's scope, as every other kind moves, once the view is known to open (9.3).
 				if (opened.success) {
-					const moved = left() ?? (await into(target.scope, context)) ?? left();
+					// The person may have left during the fetch or the move, and the slot is theirs alone.
+					const moved = (await into(target.scope, context)) ?? deps.scope.left?.(context);
 					if (moved) return moved as CommandResult<never>;
 				}
 				break;

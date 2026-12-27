@@ -105,8 +105,10 @@ export function personalWrites(
 		key: keyOf,
 		orderedWrites: store.orderedWrites,
 		get: async (table: string, id: string) => {
-			const row = await store.get<object>(table, keyOf(id));
-			return row && { ...row, id };
+			const at = keyOf(id);
+			const row = await store.get<object>(table, at);
+			// Read for a person who left meanwhile: it is no record of the one here now (#6171).
+			return row && at === keyOf(id) ? { ...row, id } : null;
 		},
 		async list(table: string, params?: Parameters<DataAdapter['list']>[1]) {
 			const listed = await store.list<{ id: string }>(table, params);

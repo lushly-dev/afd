@@ -53,6 +53,8 @@ export interface EditorCommandDeps {
 	state: ShellState;
 	store: DataAdapter;
 	overlays: OverlayStore;
+	/** The person the shell is settled for, whose tabs these are. */
+	shellPerson(): string | undefined;
 	apps(): AppsRuntime;
 	lateScope: LateScope;
 	check: DocumentCheck;
@@ -93,7 +95,10 @@ export interface EditorParts {
 		at: ScopeV1,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
-	/** Close every open tab of `instance`'s document types across all scopes, when its experiment holds it out (#2113). */
+	/**
+	 * Close every open tab of `instance`'s document types across all scopes, when its experiment holds it out (#2113), or
+	 * none once the person whose tabs it read has left (#6171).
+	 */
 	closeApp(instance: string, context?: CommandContext): Promise<{ dirty: boolean }>;
 	/** `section-get`, with a document's id as the documents section's path: the active tab's (5.1). */
 	sectionGet(boot: AnyZodCommandDefinition): AnyZodCommandDefinition;
@@ -268,14 +273,17 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 
 	/**
 	 * The call's scope's record, registered and read before anything writes it, handed to `then` in the same
-	 * step as the read: no other call's write lands between a command's read and its write.
+	 * step as the read: no other call's write lands between a command's read and its write. Tab ids repeat per person, so
+	 * a call whose person left while it read is refused rather than run on the next person's tabs (#6171).
 	 */
 	async function read<T>(
 		context: CommandContext,
 		then: (before: EditorStateV1, project: string | undefined) => T
-	): Promise<Awaited<T>> {
+	): Promise<Awaited<T> | CommandResult<never>> {
 		const project = here(context).project;
 		await ensure(project);
+		const gone = scope.left?.(context);
+		if (gone) return gone;
 		return then(editors.peek(project) as EditorStateV1, project) as Awaited<T>;
 	}
 
@@ -395,19 +403,28 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 					'Turn the experiment on with experiment-enable or in Settings > Experiments, then retry'
 				);
 			}
+			const to = record.scope;
+			// Every read comes before the first move, so a call whose person left is refused with nothing moved, and a replay,
+			// which answers that refusal from its entry, moves nothing either (#6171). Asked before the editor's read too,
+			// which registers the scope's record, and before the app's check, which asks what main shows.
+			const left = scope.left?.(context);
+			if (left) return left;
+			await ensure(to.project);
 			// An app never switches another's screen: only the active app or the editor owner opens one, and only
 			// in the scope main shows, so it never runs scope-set (11).
-			if (
+			const inactive =
 				app !== undefined &&
-				(!sameScope(from, scope.active()) || (app !== state.activeApp() && app !== (await owner())))
-			) {
+				(!sameScope(from, scope.active()) ||
+					(app !== state.activeApp() && app !== (await owner())));
+			const gone = scope.left?.(context);
+			if (gone) return gone;
+			if (inactive) {
 				return kernelFailure(
 					'DOCUMENT_OPEN_NOT_ACTIVE',
 					`The app '${app}' is not active, so it cannot open a document`,
 					'Open it from the active app, or ask the person to open it'
 				);
 			}
-			const to = record.scope;
 			// Only a person's or an agent's call in this page has a screen to move: a server's holds no active
 			// scope, so it writes the document's record alone (scope and projects specification, 3.3).
 			const screen = marked(context) && !stay;
@@ -423,7 +440,6 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 				setMain(deps.viewState, { active: null, section: 'documents', path: '' });
 			}
 			const moved = scope.seen.get(context.traceId as string)?.scopeChanged;
-			await ensure(to.project);
 			// After the last wait: `stay` opens only where main shows, so it never moves the person.
 			if (stay && !showing(to)) return stayRefused();
 			const before = editors.peek(to.project) as EditorStateV1;
@@ -690,6 +706,7 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 		async handler(input, context) {
 			const record = await read(context, (before) => recordOf(before, input.tab, here(context)));
 			if (!record) return refusal(unknownTab(input.tab));
+			if (isRefusal(record)) return record;
 			if (!selectionFits(input.selection, record.binding.selection)) {
 				return kernelFailure(
 					'EDITOR_SELECTION_INVALID',
@@ -765,6 +782,7 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 			}
 		},
 		async closeApp(instance, context) {
+			const person = deps.shellPerson();
 			let types: Set<string>;
 			try {
 				types = new Set(
@@ -805,7 +823,7 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 				}
 				if (closing.size > 0) byScope.set(project, closing);
 			}
-			if (allClosing.size === 0) return { dirty: false };
+			if (allClosing.size === 0 || deps.shellPerson() !== person) return { dirty: false };
 			// After the last await and before mutating any editor record, re-check dirty state so a concurrent
 			// editor-dirty-set during the reads defers the unload instead of losing unsaved work (R14).
 			for (const document of allClosing) {

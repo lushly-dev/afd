@@ -581,6 +581,17 @@ describe('personalRecordId and the personal store (phase 3 specification, 4.5)',
 		);
 	});
 
+	it('gives the next person no record read for the one who left meanwhile (#6171)', async () => {
+		const store = new MemoryAdapter();
+		let person = BEA;
+		const mine = personalStore(store, () => person);
+		personalWrites(mine, store, new ViewStateRegistry(), () => person);
+		await mine.create('settings', { id: 'loam.editor.prj_a', value: 'bea' });
+		const reading = mine.get('settings', 'loam.editor.prj_a');
+		person = OLU;
+		expect(await reading).toBeNull();
+	});
+
 	it("reads and lists only the person's own rows, under their own ids", async () => {
 		const store = new MemoryAdapter();
 		let person: string | undefined = BEA;

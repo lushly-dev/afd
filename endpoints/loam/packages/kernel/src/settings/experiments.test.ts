@@ -1503,6 +1503,48 @@ describe('held-out app closes its documents tabs and unregisters its types (#211
 		).toBe(false);
 	});
 
+	it('closes no tab of a person who signed in while an experiment’s unload read the tabs (#6171)', async () => {
+		const store = new MemoryAdapter();
+		const membership: MembershipV1 = {
+			mode: 'provider',
+			members: new Map([
+				[BEA, 'member'],
+				[OLU, 'owner'],
+			]),
+			digest: 'd1',
+		};
+		const { kernel } = await workspace({ store, identity: PROVIDER, membership, empty: true });
+		await signIn(kernel, 'olu@example.com');
+		await kernel.call('experiment-enable', { experiment: BETA, audience: 'person' });
+		const doc = (await kernel.call<{ id: string }>('document-create', { type: 'probe' })).data
+			?.id as string;
+		expect((await kernel.call('document-open', { document: doc })).success).toBe(true);
+		await signIn(kernel, 'bea@example.com');
+		await kernel.call('experiment-enable', { experiment: BETA, audience: 'person' });
+		expect((await kernel.call('document-open', { document: doc })).success).toBe(true);
+
+		const reached = Promise.withResolvers<void>();
+		const go = Promise.withResolvers<void>();
+		const get = store.get.bind(store);
+		let held = false;
+		store.get = (async (table: string, id: string) => {
+			if (table === 'document' && id === doc && !held) {
+				held = true;
+				reached.resolve();
+				await go.promise;
+			}
+			return get(table, id);
+		}) as typeof store.get;
+		const disabling = kernel.call('experiment-disable', { experiment: BETA, audience: 'person' });
+		await reached.promise;
+		// Olu's sign-in settles after the unload it meets, so it is let go once Olu's tabs are here.
+		const arriving = signIn(kernel, 'olu@example.com');
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		go.resolve();
+		await Promise.all([disabling, arriving]);
+		expect(await tabsOf(kernel)).toEqual([doc]);
+	});
+
 	it('preserves an arriving person’s enabled gated tabs and closes disabled ones/layouts on person switch in provider mode (#2113, #2112)', async () => {
 		const store = new MemoryAdapter();
 		const SAM = 'mock-user-sam@example.com';

@@ -9,19 +9,22 @@ import { type ExperimentHostDeps, experimentHost } from './experiment-host.js';
 
 const hostOver = (seen: Map<string, ScopeSeen>) => {
 	const close = vi.fn();
+	const dismiss = vi.fn();
+	const here = { person: 'bea' };
 	const note = vi.fn((traceId: string | undefined, extra: ScopeSeen) => {
 		const held = seen.get(traceId as string);
 		if (held) Object.assign(held, extra);
 	});
 	const deps = {
 		apps: () => ({ close }),
-		overlays: { list: () => [] },
+		overlays: { list: () => [{ kind: 'modal', overlayId: 'o1' }], close: dismiss },
 		state: { activeApp: () => 'probe' },
 		closeTabs: async () => ({ dirty: false }),
 		confirmations: { withdraw: async () => 0 },
 		scope: { seen, note },
+		person: () => here.person,
 	} as unknown as ExperimentHostDeps;
-	return { host: experimentHost(deps), close, note };
+	return { host: experimentHost(deps), deps, here, close, dismiss, note };
 };
 
 describe('experimentHost: an unload that closes the active app', () => {
@@ -39,5 +42,26 @@ describe('experimentHost: an unload that closes the active app', () => {
 		await host.unload('probe', { traceId: 't-2' });
 		expect(seen.get('t-2')?.mainChanged).toBe('push');
 		expect(note).not.toHaveBeenCalled();
+	});
+
+	it('leaves the app and its overlays to a person who signed in while it closed tabs (#6171)', async () => {
+		const { host, deps, here, close, dismiss } = hostOver(new Map());
+		deps.closeTabs = async () => {
+			here.person = 'olu';
+			return { dirty: false };
+		};
+		expect(await host.unload('probe', { traceId: 't-3' })).toBe(false);
+		expect(dismiss).not.toHaveBeenCalled();
+		expect(close).not.toHaveBeenCalled();
+	});
+
+	it('leaves the app open for a person who signed in while it withdrew what was pending (#6171)', async () => {
+		const { host, deps, here, close } = hostOver(new Map());
+		deps.confirmations.withdraw = async () => {
+			here.person = 'olu';
+			return 0;
+		};
+		await host.unload('probe', { traceId: 't-4' });
+		expect(close).not.toHaveBeenCalled();
 	});
 });

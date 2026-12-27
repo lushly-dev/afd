@@ -134,13 +134,15 @@ export function experimentHost(deps: ExperimentHostDeps) {
 		 * then cancels open dialogs/questions, withdraws pending confirmations, and closes the app if active.
 		 */
 		async unload(instance: string, context: CommandContext | undefined): Promise<boolean> {
+			// A change of person while it waits leaves the overlays and main to whoever is here now (#6171).
+			const person = deps.person();
 			const closed = await deps.closeTabs(instance, context);
-			if (closed.dirty) return false;
+			if (closed.dirty || deps.person() !== person) return false;
 			for (const overlay of deps.overlays.list(instance)) {
 				if (overlay.kind !== 'toast') deps.overlays.close(overlay.overlayId, 'cancel', 'withdrawn');
 			}
 			if (context) await deps.confirmations.withdraw(context, owns(instance));
-			if (deps.state.activeApp() === instance) {
+			if (deps.state.activeApp() === instance && deps.person() === person) {
 				deps.apps().close();
 				// Main moved, noted on the call as `app-open`'s close is, so what follows main hears it (the mounted view, 9.3);
 				// a move the call already noted keeps its own history (`editor-close`'s `push`, whose settle unloads).
