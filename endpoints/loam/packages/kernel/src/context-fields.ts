@@ -17,6 +17,7 @@ export const KERNEL_CONTEXT_FIELDS: NonNullable<DirectRegistryOptions['contextFi
 		{ name: 'caller', meta: 'dev.loam/caller', schema: id, journal: true },
 		{ name: 'app', meta: 'dev.loam/app', schema: id, journal: true },
 		{ name: 'instance', meta: 'dev.loam/instance', schema: id, journal: true },
+		{ name: 'copy', meta: 'dev.loam/copy', schema: z.literal('preview'), journal: true },
 		{ name: 'replay', meta: 'dev.loam/replay', schema: z.literal('recorded'), journal: true },
 		{ name: 'parent', meta: 'dev.loam/parent', schema: id, journal: true },
 		SCOPE_FIELD,

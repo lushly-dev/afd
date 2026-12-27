@@ -182,8 +182,8 @@ export interface LateParts {
 		build: (
 			iface: Exclude<KernelInterface, 'apps'>,
 			held: readonly AnyZodCommandDefinition[]
-		) => DirectCommandRegistry
-	): DirectCommandRegistry | undefined;
+		) => PreviewRegistry
+	): PreviewRegistry | undefined;
 	/** The stage's view of an open preview (phase 7's 7.2), its calls in `scope`, or why not: the builder's `previewView`. */
 	previewView(artifact: string, scope: ScopeV1): WorkerViewBroker | CommandResult<never>;
 	/** The person left the builder's stage (7.2): its preview of `artifact` ends. */
@@ -254,4 +254,10 @@ export interface LateParts {
 export interface Presented {
 	inspector: { open: boolean };
 	compact: { drawer: string | null };
+}
+
+/** Keep the schemas that built this registry for matching nested calls during replay. */
+export interface PreviewRegistry {
+	registry: DirectCommandRegistry;
+	commands: readonly AnyZodCommandDefinition[];
 }

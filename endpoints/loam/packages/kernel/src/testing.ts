@@ -15,6 +15,7 @@ import {
 import {
 	type CommandContext,
 	type CommandResult,
+	failure,
 	type JournalEntry,
 	type JournalRecord,
 	MemoryJournalSink,
@@ -34,6 +35,7 @@ import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { AppearanceV0 } from './appearance.js';
 import { oversizedInput } from './apps/mounted.js';
+import { runtimeUnavailable } from './apps-runtime.js';
 import { redactBuilderResultData, redactDraftReadData } from './builder/redact.js';
 import { BOOT_ONLY } from './commands.js';
 import type { CopilotOptionsV1 } from './copilot/types.js';
@@ -870,15 +872,22 @@ export async function replayKernel(
 			const { registries } = parts;
 			// Boot's own work is in a registry of its own, which only boot and a replay reach (2.2). An app's call to
 			// another app's command replays on the `apps` registry with its recorded caller, re-checking the grant (9.1).
+			const preview =
+				entry?.context?.copy === 'preview' &&
+				context.interface !== 'apps' &&
+				context.interface !== 'mcp';
 			const registry = admitted
 				? admitted
-				: BOOT_ONLY.includes(name)
-					? registries.boot
-					: context.interface === 'agent'
-						? registries.agent
-						: context.interface === 'apps'
-							? (registries.apps ?? registries.palette)
-							: registries.palette;
+				: preview
+					? parts.previewRegistry(context.interface === 'agent' ? 'agent' : 'palette')
+					: BOOT_ONLY.includes(name)
+						? registries.boot
+						: context.interface === 'agent'
+							? registries.agent
+							: context.interface === 'apps'
+								? (registries.apps ?? registries.palette)
+								: registries.palette;
+			if (!registry) return failure(runtimeUnavailable('no app has loaded yet'));
 			let replayPrincipal: import('./scope/principal.js').KernelPrincipalV1 | undefined;
 			let restoreSession: { had: string | null } | undefined;
 			if (options.gate === 'principal') {

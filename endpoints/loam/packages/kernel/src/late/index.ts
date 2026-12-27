@@ -6,7 +6,6 @@
 import { createAuthMutationCommands } from '@lushly-dev/afd-auth/commands';
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import * as z from 'zod/mini';
 import { APPEARANCE_DENSITIES, APPEARANCE_THEMES } from '../appearance.js';
@@ -84,7 +83,7 @@ import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
 import { createTasks } from './tasks.js';
-import type { LateCommandDeps, LateParts, Presented } from './types.js';
+import type { LateCommandDeps, LateParts, Presented, PreviewRegistry } from './types.js';
 
 export { createOverlayStore } from '../overlays/store.js';
 export { withBootActions } from './boot-actions.js';
@@ -188,7 +187,7 @@ export async function createLateParts(
 	/** The connections of agents outside Loam, which the desktop's dispatcher fills (phase 6's 10.8). */
 	const connections: InboundFactsV1['connections'] = {};
 	/** The registries `copy: 'preview'` reaches, by interface, built again once a preview opens or ends (7.2). */
-	let previewRegistries: Map<string, DirectCommandRegistry> | undefined;
+	let previewRegistries: Map<string, PreviewRegistry> | undefined;
 	const shellPersonOrLocal = personOrLocalOf(deps, () => shellPerson());
 	const humanOnly = humanOnlyOf(HUMAN_COMMANDS, OWNER_COMMANDS);
 	const builder = createArtifactParts({

@@ -8,8 +8,9 @@
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GROCERIES } from '../../scenarios/p7-drafts.js';
-import { p7Base, type SeededKernel } from '../../scenarios/seeds.js';
+import { builderOptions, p5Base, p7Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { createWorkerLog, WORKER_LOG_LIMITS } from '../apps/worker.js';
+import { replayKernel } from '../testing.js';
 import { type PreviewFactsV1, previewAsks } from './preview.js';
 import {
 	ARTIFACT_BASELINE_TABLE,
@@ -117,6 +118,41 @@ const answerOf = (result: CommandResult): CommandResult =>
 	(result.data as { answer: CommandResult }).answer;
 
 describe('P7-A4: worker apps and preview, in the kernel', () => {
+	it('replays a preview write in each of two projects', async () => {
+		seeded = await p5Base({ provider: false, builder: true });
+		const { kernel, journal, deployment, ports } = seeded;
+		const { id, revision } = await probe(kernel);
+		for (const project of ['orchard', 'garden']) {
+			expect((await kernel.call('project-create', { name: project })).success).toBe(true);
+			expect((await kernel.call('scope-set', { project })).success).toBe(true);
+			expect((await kernel.call('app-preview', { artifact: id, revision })).success).toBe(true);
+			expect(await kernel.call('probe-keep', { text: project }, { copy: 'preview' })).toMatchObject(
+				{ success: true }
+			);
+			kernel.previewEnd(id);
+		}
+		const entries = await journal.read();
+		const { appCheck } = await builderOptions();
+		const { report } = await replayKernel(entries, { deployment, ports, appCheck });
+		expect(report.diverged, JSON.stringify(report)).toBe(false);
+		expect(entries.filter((e) => e.command === 'probe-keep').map((e) => e.context?.copy)).toEqual([
+			'preview',
+			'preview',
+		]);
+	});
+
+	it('replays an agent preview call that invokes another command in the draft', async () => {
+		seeded = await p5Base({ provider: false, builder: true });
+		const { kernel, journal, deployment, ports } = seeded;
+		const { id, revision } = await probe(kernel);
+		expect((await kernel.call('app-preview', { artifact: id, revision })).success).toBe(true);
+		const outer = await kernel.agent.call('probe-call', { name: 'throw' }, { copy: 'preview' });
+		expect(answerOf(outer).error?.code).toBe('HANDLER_THREW');
+		const { appCheck } = await builderOptions();
+		const { report } = await replayKernel(await journal.read(), { deployment, ports, appCheck });
+		expect(report.diverged, JSON.stringify(report)).toBe(false);
+	});
+
 	it('P7-A4: a preview runs its own commands, named without the domain from a handler, on its own store namespace (artifact, person, preview)', async () => {
 		const { kernel, store } = await seed();
 		const opened = await kernel.call('app-preview', {
