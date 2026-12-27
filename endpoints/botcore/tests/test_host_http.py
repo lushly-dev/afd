@@ -457,6 +457,9 @@ def test_one_upload_at_a_time_beyond_the_limit_is_rate_limited(tmp_path):
     assert first["success"] is True
 
 
+_TEST_SERVER_POLL_INTERVAL = 0.01
+
+
 class _Recorder:
     """Plain HTTP servers: one that redirects, one that records and one that stalls."""
 
@@ -465,6 +468,7 @@ class _Recorder:
 
         self.seen: list[dict] = []
         self.redirect_status = 307
+        self._release = threading.Event()
         recorder = self
 
         class Target(BaseHTTPRequestHandler):
@@ -512,22 +516,33 @@ class _Recorder:
 
         class Staller(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
-                time.sleep(1.5)
+                recorder._release.wait(10)
 
             def log_message(self, *args):
                 pass
 
         self.redirector = ThreadingHTTPServer(("127.0.0.1", 0), Redirector)
         self.staller = ThreadingHTTPServer(("127.0.0.1", 0), Staller)
+        self._threads: list[threading.Thread] = []
         for server in (self.target, self.redirector, self.staller):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            thread = threading.Thread(
+                target=server.serve_forever,
+                kwargs={"poll_interval": _TEST_SERVER_POLL_INTERVAL},
+                daemon=True,
+            )
+            thread.start()
+            self._threads.append(thread)
 
     def url(self, server) -> str:
         return f"http://127.0.0.1:{server.server_address[1]}"
 
     def close(self) -> None:
+        self._release.set()
         for server in (self.target, self.redirector, self.staller):
             server.shutdown()
+            server.server_close()
+        for thread in self._threads:
+            thread.join(timeout=5)
 
 
 def test_the_client_never_follows_a_redirect_with_its_token():
@@ -1219,7 +1234,11 @@ def test_stdio_mcp_proxy_modern_discover_and_protocol_errors(live):
             pass
 
     edge_server = ThreadingHTTPServer(("127.0.0.1", 0), EdgeHandler)
-    edge_thread = threading.Thread(target=edge_server.serve_forever, daemon=True)
+    edge_thread = threading.Thread(
+        target=edge_server.serve_forever,
+        kwargs={"poll_interval": _TEST_SERVER_POLL_INTERVAL},
+        daemon=True,
+    )
     edge_thread.start()
     try:
         edge_url = f"http://127.0.0.1:{edge_server.server_address[1]}"
@@ -1252,6 +1271,8 @@ def test_stdio_mcp_proxy_modern_discover_and_protocol_errors(live):
         assert trunc["error"]["data"]["error"]["code"] == "GATEWAY_UNAVAILABLE"
     finally:
         edge_server.shutdown()
+        edge_server.server_close()
+        edge_thread.join(timeout=5)
 
 
 def test_stdio_mcp_proxy_sse_bounds_reset_and_concurrency(tmp_path):
@@ -1453,7 +1474,11 @@ def test_stdio_mcp_proxy_envelope_validation_modern_refusal_and_control_pool(tmp
             pass
 
     edge = ThreadingHTTPServer(("127.0.0.1", 0), CheckEdgeHandler)
-    edge_t = threading.Thread(target=edge.serve_forever, daemon=True)
+    edge_t = threading.Thread(
+        target=edge.serve_forever,
+        kwargs={"poll_interval": _TEST_SERVER_POLL_INTERVAL},
+        daemon=True,
+    )
     edge_t.start()
     try:
         edge_client = HostClient(
@@ -1475,6 +1500,8 @@ def test_stdio_mcp_proxy_envelope_validation_modern_refusal_and_control_pool(tmp
         assert dual_reply["error"]["data"]["error"]["code"] == "GATEWAY_UNAVAILABLE"
     finally:
         edge.shutdown()
+        edge.server_close()
+        edge_t.join(timeout=5)
 
     # 3. Modern 2026-07-28 tools/call refusal on unreachable gateway emits resultType='complete'.
     down = StdioMcpProxy(
