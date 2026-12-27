@@ -55,6 +55,13 @@ _LEFTHOOK = re.compile(
 )
 _GIT_SECONDS = 30.0
 _DEPTH = 4  # scripts followed from a step's command to `lefthook run`
+_YAML_LOADER: type[yaml.SafeLoader] | type[yaml.CSafeLoader] = getattr(
+    yaml, "CSafeLoader", yaml.SafeLoader
+)
+
+
+def _load_yaml(text: str) -> object:
+    return yaml.load(text, Loader=_YAML_LOADER)
 
 
 def check_id(*parts: str) -> str:
@@ -266,6 +273,30 @@ def _commit(root: Path, ref: str) -> str | None:
     return commit or None
 
 
+def _commits(root: Path, refs: tuple[str, ...]) -> dict[str, str]:
+    """Resolve each ref in `refs` to its commit SHA in one git call."""
+    stdin = "".join(f"{ref}^{{commit}}\n" for ref in refs)
+    try:
+        out = git_out(
+            root,
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype)",
+            stdin=stdin,
+            timeout=_GIT_SECONDS,
+        )
+    except GitError:
+        return {ref: sha for ref in refs if (sha := _commit(root, ref)) is not None}
+    lines = out.splitlines()
+    if len(lines) != len(refs):
+        return {ref: sha for ref in refs if (sha := _commit(root, ref)) is not None}
+    found: dict[str, str] = {}
+    for ref, line in zip(refs, lines, strict=True):
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "commit":  # noqa: PLR2004
+            found[ref] = parts[0]
+    return found
+
+
 def _contains(root: Path, newer: str, older: str) -> bool:
     """Whether `older` is `newer` or one of its ancestors."""
     try:
@@ -281,21 +312,55 @@ def default_ref(root: Path) -> tuple[str, str] | None:
     """The default branch's tip: the hourly job's own ref (OWN_REF) when it is there and newer
     than the checkout's landing branch, which it is when it holds it; otherwise origin's HEAD,
     origin/main, origin/master, main or master, the first that is there."""
-    found = next(
-        ((ref, commit) for ref in DEFAULT_REFS if (commit := _commit(root, ref)) is not None),
-        None,
-    )
-    own = _commit(root, OWN_REF)
+    commits = _commits(root, (*DEFAULT_REFS, OWN_REF))
+    found = next(((ref, commits[ref]) for ref in DEFAULT_REFS if ref in commits), None)
+    own = commits.get(OWN_REF)
     if own is not None and (found is None or (own != found[1] and _contains(root, own, found[1]))):
         return OWN_REF, own
     return found
 
 
-def _show(root: Path, commit: str, path: str) -> str | None:
-    try:
-        return git_out(root, "show", f"{commit}:{path}", timeout=_GIT_SECONDS)
-    except GitError:
-        return None
+def _batch_read(root: Path, specs: dict[str, str]) -> dict[str, str | None]:
+    """Read git blobs for each `key -> rev-spec` in one `git cat-file --batch` call.
+
+    Missing objects and non-blob objects (such as trees) map to None.
+    """
+    if not specs:
+        return {}
+    unique = list(dict.fromkeys(specs.values()))
+    stdin = "".join(f"{spec}\n" for spec in unique)
+    raw = git_out(root, "cat-file", "--batch", stdin=stdin, timeout=_GIT_SECONDS).encode(
+        "utf-8", errors="surrogateescape"
+    )
+    by_spec: dict[str, str | None] = {}
+    at = 0
+    for spec in unique:
+        end = raw.find(b"\n", at)
+        if end < 0:
+            raise GitError(f"git cat-file --batch: truncated output before {spec}")
+        header = raw[at:end]
+        at = end + 1
+        prefix = f"{spec} ".encode("utf-8", errors="surrogateescape")
+        if header.startswith(prefix) and header[len(prefix) :] in (b"missing", b"ambiguous"):
+            by_spec[spec] = None
+            continue
+        parts = header.split(b" ")
+        if len(parts) != 3 or not parts[2].isdigit():  # noqa: PLR2004
+            raise GitError(f"git cat-file --batch: unexpected header {header[:80]!r}")
+        obj_type = parts[1]
+        size = int(parts[2])
+        body_end = at + size
+        if body_end + 1 > len(raw) or raw[body_end : body_end + 1] != b"\n":
+            raise GitError(f"git cat-file --batch: truncated body for {spec}")
+        by_spec[spec] = (
+            raw[at:body_end].decode("utf-8", errors="surrogateescape")
+            if obj_type == b"blob"
+            else None
+        )
+        at = body_end + 1
+    if at != len(raw):
+        raise GitError("git cat-file --batch: unexpected trailing output")
+    return {key: by_spec[spec] for key, spec in specs.items()}
 
 
 def read_known(root: Path) -> Known:
@@ -313,7 +378,6 @@ def read_known(root: Path) -> Known:
             "ls-tree",
             "-z",
             "--full-tree",
-            "--name-only",
             commit,
             "--",
             WORKFLOWS,
@@ -322,20 +386,40 @@ def read_known(root: Path) -> Known:
     except GitError as exc:
         known.error = f"the workflows at {ref} could not be listed: {exc}"
         return known
-    paths = sorted(p for p in listed.split("\0") if p.endswith((".yml", ".yaml")))
-    texts = {path: _show(root, commit, path) for path in paths}
-    scripts, groups, hook_runs = _hooks(root, commit, known)
+    paths: list[str] = []
+    workflow_oids: dict[str, str] = {}
+    for entry in listed.split("\0"):
+        about, sep, path = entry.partition("\t")
+        if not sep or not path.endswith((".yml", ".yaml")):
+            continue
+        paths.append(path)
+        _mode, kind, oid = (*about.split(), "", "", "")[:3]
+        if kind == "blob" and oid:
+            workflow_oids[path] = oid
+    paths.sort()
+    specs: dict[str, str] = {path: workflow_oids[path] for path in paths if path in workflow_oids}
+    specs["package.json"] = f"{commit}:package.json"
+    for name in LEFTHOOK_FILES:
+        specs[name] = f"{commit}:{name}"
+    specs[LOCAL_SUITES] = f"{commit}:{LOCAL_SUITES}"
+    try:
+        blobs = _batch_read(root, specs)
+    except GitError as exc:
+        known.error = f"the workflows at {ref} could not be read: {exc}"
+        return known
+    parsed: dict[str, dict | None] = {path: _parse(blobs.get(path)) for path in paths}
+    scripts, groups, hook_runs = _hooks(blobs, known)
     for path in paths:
-        data = _parse(texts[path])
+        data = parsed[path]
         if data is None:
             known.problems.append(f"{path} at {ref} could not be read as a workflow")
             continue
         if _only_called(data):
             continue  # a reusable workflow: its jobs are read where a workflow calls it
-        reader = _Reader(path.rsplit("/", 1)[-1], texts, scripts, groups, known)
+        reader = _Reader(path.rsplit("/", 1)[-1], parsed, scripts, groups, known)
         known.jobs.extend(reader.jobs(data))
         known.filters[path.rsplit("/", 1)[-1]] = path_filters(data)
-    suites_text = _show(root, commit, LOCAL_SUITES)
+    suites_text = blobs.get(LOCAL_SUITES)
     entries, suite_commands = local_suite_info(suites_text)
     known.local_entries = entries
     known.local = sorted(entries)
@@ -466,8 +550,8 @@ def _parse(text: str | None) -> dict | None:
     if text is None:
         return None
     try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError:
+        data = _load_yaml(text)
+    except (yaml.YAMLError, UnicodeError):
         return None
     return data if isinstance(data, dict) and isinstance(data.get("jobs"), dict) else None
 
@@ -485,11 +569,11 @@ def _only_called(data: dict) -> bool:
 
 
 def _hooks(
-    root: Path, commit: str, known: Known
+    blobs: dict[str, str | None], known: Known
 ) -> tuple[dict[str, str], dict[str, tuple], set[str]]:
     """The root package.json's scripts and each hook group's commands and runs, at the commit."""
     scripts: dict[str, str] = {}
-    text = _show(root, commit, "package.json")
+    text = blobs.get("package.json")
     if text is not None:
         try:
             found = json.loads(text).get("scripts")
@@ -501,12 +585,12 @@ def _hooks(
     groups: dict[str, tuple] = {}
     hook_runs: set[str] = set()
     for name in LEFTHOOK_FILES:
-        text = _show(root, commit, name)
+        text = blobs.get(name)
         if text is None:
             continue
         try:
-            data = yaml.safe_load(text)
-        except yaml.YAMLError:
+            data = _load_yaml(text)
+        except (yaml.YAMLError, UnicodeError):
             known.problems.append(f"{name} could not be read")
             break
         for group, spec in (data or {}).items() if isinstance(data, dict) else []:
@@ -661,10 +745,10 @@ class _Reader:
     """One workflow file's jobs, with those of the workflows it calls."""
 
     def __init__(  # noqa: PLR0913 - what a file's jobs are read against
-        self, file: str, texts: dict[str, str | None], scripts: dict[str, str],
+        self, file: str, parsed: dict[str, dict | None], scripts: dict[str, str],
         groups: dict[str, tuple], known: Known,
     ) -> None:  # fmt: skip
-        self.file, self.texts, self.scripts, self.groups = file, texts, scripts, groups
+        self.file, self.parsed, self.scripts, self.groups = file, parsed, scripts, groups
         self.known = known
 
     def jobs(self, data: dict, prefix: str = "", depth: int = 0) -> list[Job]:
@@ -708,7 +792,7 @@ class _Reader:
         prefix: str, depth: int,
     ) -> list[Job]:  # fmt: skip
         path = uses.removeprefix("./").split("@", 1)[0]
-        data = _parse(self.texts.get(path)) if path.startswith(WORKFLOWS) else None
+        data = self.parsed.get(path) if path.startswith(WORKFLOWS) else None
         if data is None or depth >= 2 or pattern is not None or len(names) != 1:  # noqa: PLR2004
             if path.startswith(WORKFLOWS) and data is None:
                 self.known.problems.append(f"{path}, which {self.file} calls, could not be read")
