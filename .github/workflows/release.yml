@@ -116,8 +116,18 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # The suites a merge group may have left to their daily run, on this commit (#5962).
+  full-set:
+    name: Full set
+    needs: hosts-needed
+    if: needs.hosts-needed.outputs.publishable == 'true'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/full-set.yml
+
   release:
-    needs: [hosts-needed, specimen-hosts]
+    needs: [hosts-needed, specimen-hosts, full-set]
     # Runs only with publishable intent, so only such a run waits for the npm environment's
     # approval (#4037); when no host was needed or every host built, never after a failed build.
     if: >-
@@ -153,6 +163,12 @@ jobs:
         shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
 
     steps:
+      # `!cancelled()` above starts this job after a failed full set too, so nothing comes before this.
+      - name: Require the full set on this commit
+        run: test "$RESULT" = success || { echo "::error::The full set ended as '$RESULT', so nothing is published. See the Full set jobs of this run."; exit 1; }
+        env:
+          RESULT: ${{ needs.full-set.result }}
+
       # No credential stays in git config, where the gate, the packs and the installed code they run
       # could read it; only the tag push gets one, through its environment (#4278).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

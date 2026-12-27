@@ -1,0 +1,43 @@
+{
+	"format": 2,
+	"id": "loam-walk-daily",
+	"kind": "moved-to-daily",
+	"date": "2026-12-25",
+	"target": {
+		"workflow": "loam.yml",
+		"job": "walk"
+	},
+	"schedule": "17 9 * * *",
+	"approved": {
+		"by": "owner",
+		"at": "2026-12-25",
+		"how": "issue #5962, step 1, relayed by staff"
+	},
+	"replay": {
+		"days": 30,
+		"runs_considered": 4536,
+		"runs_skipped": 4163,
+		"minutes": 71099,
+		"failures": 2,
+		"not_replayed": 0,
+		"events": [
+			"schedule",
+			"push",
+			"workflow_dispatch"
+		]
+	},
+	"files": [
+		".github/workflows/loam.yml",
+		"scripts/moved-tests.mjs",
+		"scripts/policy/moved-tests.json"
+	],
+	"evidence": [
+		"The replay leaves out every pull request and merge group run, so it is the most the move can skip. It adds the job's two names, Editor walk until December 4 and three shards since; no run has both.",
+		"From November 26 to December 25 the walk's tests failed on no pull request and in no merge group. Its failed jobs stopped in setup, the build or the browser install; the replay's 2 failures are browser installs in one run that passed when rerun.",
+		"The long walk, which already runs daily, failed on one seed in 6 runs this month."
+	],
+	"expected": "With LIGHT_MERGE_TESTS_STEP_1 on, a merge group whose change is outside the walk's unit skips it: 17% of loam.yml's merge group machine time over the same 30 days. Off, nothing changes.",
+	"look_again": "2027-01-25",
+	"replaces": null,
+	"digest": "f20d96924546b9a0de29f6a6167072c1592b30b158178efdb588464f7b22f4fc"
+}

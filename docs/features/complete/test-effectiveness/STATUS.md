@@ -28,6 +28,11 @@ the decisions taken since.
 
 - Who approves a narrower trigger or a move to daily (3): accepted by the owner on 2026-11-29
   as recommended (item 2). The owner approves each one, on the replay's output.
+  For one round the owner approved the moves together, on 2026-12-25, in
+  [#5962](https://github.com/lushly-dev/afd/issues/5962): the Loam editor walk, the Botcore factory
+  plugin's versions, Umbel's store tests on PostgreSQL and Loam's Chromium suite. That approval
+  stands in for the per-move approval of those four and no others. The replay of each still goes in
+  its pull request.
 
 - What every session does that it does not do today (4): accepted by the owner on 2026-11-28,
   all three as recommended. Every session records each finding through a script, runs the proof

@@ -69,6 +69,20 @@ Nothing refreshes this pull request. When either package's source changes or ano
 
 The check compares declared APIs, not events. A fragment marked `minor` may change or remove an event. A pass is not proof of compatibility; the owner's approval of the exact list covers those changes. Nothing compares the credits' pull request numbers and authors with GitHub either.
 
+## The full set before a release
+
+A merge group may leave a few suites to their daily run ([When a test runs](../../CONTRIBUTING.md#when-a-test-runs)). So every release workflow calls `full-set.yml` on the commit it publishes, and its publishing job waits for that. `full-set.yml` runs each moved suite whole, whether or not the lighter set is on: a merge group whose change doesn't reach a suite never ran it.
+
+| Workflow | The job that waits |
+| --- | --- |
+| `release.yml` (npm) | `release`. After a failed set it still asks for the `npm` environment's approval, then fails at its first step. `full-set` runs only with a publishable intent |
+| `publish-python.yml`, `publish-botcore.yml` | `build`, which `publish` needs |
+| `publish-rust.yml` | `package`, which `publish` needs |
+| `publish-cpp.yml` | `attach-release` |
+| `publish-umbel.yml` | `publish`, which `registry` needs |
+
+`release.yml`'s recovery jobs don't call it: a recovery finishes a release whose `release` job had already claimed it, after the full set passed on that commit. If the full set fails, nothing has been claimed or uploaded. Rerun the failed jobs for a flaky failure. After a real one, fix `main` first. npm then needs a reviewed replacement intent, because only the push that brought an intent publishes it. A native route needs its next version, because its tag can't move. The set takes as long as its slowest suite. A native route runs it beside its own checks. npm's own gate runs in the `release` job, so it starts after the set.
+
 ## Native routes
 
 Existing Python and Rust tag routes remain distinct. Each checks exact admitted unit/route, triggering tag and checked-out source, manifest identity/version, and packaged metadata before authentication/upload. Python validates its complete wheel/sdist set and hashes; Rust validates its packaged Cargo identity and VCS/source data, then rechecks before `cargo publish`. Cargo repackages source during upload, so the local archive receipt is trace evidence rather than proof of the registry's exact bytes.

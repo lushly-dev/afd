@@ -279,6 +279,7 @@ test('a push landing after the version PR cannot replace its release run (#4162)
 	assert.deepEqual(groups, {
 		'hosts-needed': null,
 		'specimen-hosts': null,
+		'full-set': null,
 		release: 'Release-refs/heads/main-publish',
 		'version-prs': 'Release-refs/heads/main-version-prs',
 		'recover-preflight': null,
@@ -428,7 +429,8 @@ test('release jobs keep no credential in git config; only the tag push gives git
 	);
 	assert.deepEqual(
 		new Set(checkouts.map(([name]) => name)),
-		new Set(Object.keys(jobs)),
+		// `full-set` calls a workflow, so it has no step of its own.
+		new Set(Object.keys(jobs).filter((name) => name !== 'full-set')),
 		'the checkout of every job is read'
 	);
 	// version-prs runs main's tip, not the frozen source, and pushes its branches with the persisted
@@ -524,7 +526,7 @@ test('an approved Specimen release builds and stages every prebuilt host before 
 		'stage the hosts after the gate, before packing'
 	);
 	// Without the hosts the release job still publishes; after a failed host build it does not run.
-	assert.match(workflow, /needs: \[hosts-needed, specimen-hosts\]/);
+	assert.match(workflow, /needs: \[hosts-needed, specimen-hosts, full-set\]/);
 	assert.match(
 		workflow,
 		/contains\(fromJSON\('\["success", "skipped"\]'\), needs\.specimen-hosts\.result\)/
@@ -909,7 +911,7 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 	for (const [job, output] of [
 		['loam', 'run'],
 		['chromium', 'run'],
-		['walk', 'run'],
+		['walk', 'walk'],
 		['walk-long', 'run'],
 		['firefox', 'run'],
 		['webkit', 'run'],
@@ -926,7 +928,10 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 		const expectedIf =
 			job === 'walk-long'
 				? `^ {4}if: needs\\.scope\\.outputs\\.${output} == 'true' && \\(github\\.event_name == 'schedule' \\|\\| github\\.event_name == 'workflow_dispatch'\\)$`
-				: `^ {4}if: needs\\.scope\\.outputs\\.${output} == 'true'$`;
+				: job === 'walk'
+					? // It fails towards running: moved-tests.test.mjs holds why.
+						`^ {4}if: needs\\.scope\\.outputs\\.walk != 'false'$`
+					: `^ {4}if: needs\\.scope\\.outputs\\.${output} == 'true'$`;
 		assert.match(block, new RegExp(expectedIf, 'm'), job);
 		assert.match(
 			loam,

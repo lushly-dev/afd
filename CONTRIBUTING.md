@@ -171,6 +171,25 @@ Authors write tests by these rules, and reviewers ask for tests only by them. Th
 - Prefer the real collaborator or a shared fake (`createMockServer` in `@lushly-dev/afd-testing`, a language's injectable clock); mock only at a boundary the test cannot own (the network, another process, a third-party service), and assert on a call only when the call is the behaviour.
 - Write a browser test only for behaviour that needs a real browser: layout, focus, pointer and keyboard input, and accessibility checks such as axe on a story. Logic a component calls gets a unit test.
 - Prove a fix the way its bug needs. A logic, contract or protocol bug gets a test seen failing before the fix: put its output against the parent commit in the pull request, or for a new test case the `Added test proof` section of `node scripts/report-test-changes.mjs --prove-added`. A purely visual bug is shown by before and after captures in the pull request, not by a test of markup or styles.
+- Say when a new test runs. A fast one runs on every merge. A new slow suite or a further platform or version starts daily, unless the first group below covers it.
+
+#### When a test runs
+
+Every suite is in one of three groups. The owner set them on December 25, 2026 ([#5962](https://github.com/lushly-dev/afd/issues/5962)), and only the owner moves a suite out of the first ([gate decisions](scripts/policy/gate-decisions/README.md)).
+
+1. **On every merge that reaches it.** Whatever guards sign-in, permissions, privacy, saved data, database changes and releases; an area where past failures show real breaks; and a test added for a bug that happened, unless a cheaper test catches the same break. Every suite not named below is here.
+2. **With a change to its unit, and daily.** A suite that has moved. Editing the test, the code it is for or its workflow still runs it before the merge. [`scripts/policy/moved-tests.json`](scripts/policy/moved-tests.json) lists those paths and [`scripts/moved-tests.mjs`](scripts/moved-tests.mjs) reads them:
+   - **The Loam editor walk** (`loam.yml`).
+   - **The Botcore factory plugin on macOS and Windows** (`botcore-factory.yml`). Ubuntu stays on every merge with both Python versions: it runs lint, the type checks and the Linux service tests, and takes under ten minutes. A plugin change runs macOS too. It also runs Windows unless every plugin file it touches is under `notWindowsSensitive`, so a file on neither list runs Windows. Put a new file there only when it handles no lock, state file, path, text encoding or process.
+3. **Daily only.** A long version of a suite above, such as the long editor walk.
+
+Everything in groups 2 and 3 runs once a day on `main`, where a failure opens an issue. A release runs all of group 2 on the commit it publishes, and publishes nothing unless it passes ([`full-set.yml`](.github/workflows/full-set.yml)).
+
+**The way back.** A suite returns to every merge after two real problems in a month that it would have caught before the merge, or one that was costly to fix. The count starts the day the switch goes on, and a flaky failure doesn't count. Take it out of `scripts/moved-tests.mjs`, and record it with `node scripts/gate-decisions.mjs add restored`, which needs no approval.
+
+**The switch.** The repository variable `LIGHT_MERGE_TESTS_STEP_1` turns the lighter set on, with no code change. The Factory Manager sets it. With `on`, pull requests and merge groups leave group 2 to the daily run unless its unit changed. With anything else, or with no variable, they run everything as before. A release runs group 2 either way.
+
+`pnpm verify` doesn't read the switch: it still runs the editor walk, and the factory plugin's suite on your own system.
 
 ### Linting & Formatting
 

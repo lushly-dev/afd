@@ -84,9 +84,18 @@ jobs:
       issues: read
     uses: ./.github/workflows/umbel.yml
 
+  # The suites a merge group may have left to their daily run, on this commit (#5962).
+  full-set:
+    name: Full set
+    needs: version
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/full-set.yml
+
   publish:
     name: Publish GitHub Release and two-platform GHCR image index
-    needs: [version, build-and-smoke, check]
+    needs: [version, build-and-smoke, check, full-set]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment:

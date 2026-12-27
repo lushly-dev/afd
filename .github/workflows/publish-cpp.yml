@@ -80,9 +80,17 @@ jobs:
           path: ${{ runner.temp }}/cpp-dist/
           if-no-files-found: error
 
+  # The suites a merge group may have left to their daily run, on this commit (#5962).
+  full-set:
+    name: Full set
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/full-set.yml
+
   attach-release:
     name: Attach source archive to GitHub Release
-    needs: package-and-verify
+    needs: [package-and-verify, full-set]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

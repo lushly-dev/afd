@@ -1,0 +1,43 @@
+{
+	"format": 2,
+	"id": "botcore-factory-macos-windows-daily",
+	"kind": "moved-to-daily",
+	"date": "2026-12-26",
+	"target": {
+		"workflow": "botcore-factory.yml",
+		"job": "plugin"
+	},
+	"schedule": "27 7 * * *",
+	"approved": {
+		"by": "owner",
+		"at": "2026-12-25",
+		"how": "issue #5962, step 1, relayed by staff"
+	},
+	"replay": {
+		"days": 30,
+		"runs_considered": 3159,
+		"runs_skipped": 2848,
+		"minutes": 59601,
+		"failures": 20,
+		"not_replayed": 0,
+		"events": [
+			"schedule",
+			"push",
+			"workflow_dispatch"
+		]
+	},
+	"files": [
+		".github/workflows/botcore-factory.yml",
+		"scripts/moved-tests.mjs",
+		"scripts/policy/moved-tests.json"
+	],
+	"evidence": [
+		"Only macOS and Windows move. Ubuntu stays on every merge with both Python versions: since #6024 the second costs about 6 minutes, 1% of a merge group's machine time, and never the wall time. The replay adds the two moved versions and leaves out every pull request and merge group run, so it is the most the move can skip.",
+		"The tests of the moved versions failed 22 times before a merge from November 26 to December 25: Windows 20, macOS 2. By this rule 14 would still have come before the merge, because a plugin change still runs them.",
+		"The other 8, all on Windows, were on changes outside the plugin: a lease race 5 times (#5525), a lost maintenance acknowledgment twice (#5476) and a foreman wait once. The first two were bugs already on main."
+	],
+	"expected": "With LIGHT_MERGE_TESTS_STEP_1 on, a merge group whose change is outside the plugin runs Linux alone: 39% of botcore-factory.yml's merge group machine time over the same 30 days, with Ubuntu at its time since #6024. Off, nothing changes.",
+	"look_again": "2027-01-25",
+	"replaces": null,
+	"digest": "86a267734ea70a3e6a3254084bd22071b2ccb394753c05c82f477c121c1ced6d"
+}

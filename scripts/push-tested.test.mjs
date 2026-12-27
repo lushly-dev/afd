@@ -114,6 +114,31 @@ test('main writes run=false for a commit with a merge-group verdict and no cache
 	assert.match(calls[0], /head_sha=a{40}&event=merge_group&status=success/);
 });
 
+test('main runs the suites a release on main calls, whatever the queue passed', async () => {
+	const { impl, calls } = fakeFetch([]);
+	const called = {
+		WORKFLOW_FILE: 'loam.yml',
+		GITHUB_WORKFLOW_REF: 'lushly-dev/afd/.github/workflows/release.yml@refs/heads/main',
+	};
+	const decision = await main(env(called), impl);
+	assert.equal(decision.run, true);
+	assert.match(decision.reason, /release\.yml/);
+	assert.equal(calls.length, 0);
+	// A suite's own push names itself, and is decided as before.
+	const own = fakeFetch([
+		[
+			'/actions/workflows/ci-ok.yml/runs?',
+			{ workflow_runs: [{ head_sha: SHA, conclusion: 'success' }] },
+		],
+		['/compare/', { files: [{ filename: 'packages/core/src/a.ts' }] }],
+	]);
+	const itself = {
+		...called,
+		GITHUB_WORKFLOW_REF: 'lushly-dev/afd/.github/workflows/loam.yml@refs/heads/main',
+	};
+	assert.equal((await main(env(itself), own.impl)).run, false);
+});
+
 test('main runs the suites when a read fails or finds no verdict', async () => {
 	const failing = fakeFetch([['/actions/workflows/', { status: 403 }]]);
 	assert.equal((await main(env(), failing.impl)).run, true);

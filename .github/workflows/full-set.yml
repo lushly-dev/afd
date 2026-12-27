@@ -1,0 +1,28 @@
+name: Full set
+
+# The suites a merge group may leave to their daily run (#5962), whole, on the commit a release
+# publishes. Every release workflow calls this, and its publishing job waits for it, so nothing is
+# published on the lighter set's word. It reads no switch: a merge group whose change does not reach
+# a suite never ran it, whatever the switch said. "When a test runs" in CONTRIBUTING.md has the list.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  walk:
+    name: Editor walk
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/loam.yml
+    with:
+      walk_only: true
+
+  factory:
+    name: Botcore factory plugin
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/botcore-factory.yml

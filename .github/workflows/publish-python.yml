@@ -76,9 +76,18 @@ jobs:
       contents: read
     uses: ./.github/workflows/python.yml
 
+  # The suites a merge group may have left to their daily run, on this commit (#5962).
+  full-set:
+    name: Full set
+    needs: version
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/full-set.yml
+
   build:
     name: Build Package
-    needs: [version, test]
+    needs: [version, test, full-set]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:

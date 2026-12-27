@@ -139,7 +139,11 @@ export const WORKFLOW_GRAPH = {
 		extra: [
 			'docs/features/active/software-factory/scenarios/**',
 			'docs/features/active/factory-gateway/scenarios/**',
+			'docs/features/active/local-trunk/scenarios/**',
 			'docs/features/complete/outside-trust/scenarios/**',
+			// The rule for what a merge group leaves to the daily run (#5962).
+			'scripts/moved-tests.mjs',
+			'scripts/policy/moved-tests.json',
 			'scripts/issue-labels.mjs',
 			'scripts/policy/trusted-authors.json',
 			'scripts/pre-push.mjs',
@@ -327,6 +331,9 @@ export const WORKFLOW_GRAPH = {
 			'playwrightAction',
 		],
 		extra: [
+			// The rule for what a merge group leaves to the daily run (#5962).
+			'scripts/moved-tests.mjs',
+			'scripts/policy/moved-tests.json',
 			'foundations/violet/**',
 			'foundations/specimen/**',
 			'integrations/specimen-afd-runner/**',

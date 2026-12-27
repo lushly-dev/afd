@@ -256,6 +256,7 @@ main_checks = [
     "!Prepare stranded recovery source",
     "!Reconcile held npm publication",
     "!Specimen host (*",
+    "!Full set*",
     "!deploy",
     "!Publish to *",
     "!workflow: Release",
@@ -331,6 +332,8 @@ gate_paths = [
     "scripts/gate-decisions.mjs",
     "scripts/gate-decisions-workflows.mjs",
     "scripts/gate-decisions-base.mjs",
+    # What a merge group leaves to the daily run (#5962); its lists are under scripts/policy/**.
+    "scripts/moved-tests.mjs",
     "scripts/findings-lists.mjs",
     "scripts/found-by.mjs",
     "scripts/commit-credit.mjs",
