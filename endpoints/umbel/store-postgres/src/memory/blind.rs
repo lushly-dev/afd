@@ -819,6 +819,9 @@ impl PgMemoryStore {
     }
 
     pub(super) fn purge_expired_erase_state(&self, now: Millis) -> Result<(), StoreError> {
+        if !self.cleanup_due(expired_erase_requests(self.ctx.schema.as_str()), [now])? {
+            return Ok(());
+        }
         let hint = self.ctx.read_head_hint()?;
         require_provisioned(&hint)?;
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
@@ -842,6 +845,10 @@ impl PgMemoryStore {
     }
 }
 
+fn expired_erase_requests(s: &str) -> String {
+    format!("FROM {s}.memory_erase_requests WHERE expires_at OPERATOR(pg_catalog.<=) $1")
+}
+
 async fn purge_expired_erase_in_tx(
     tx: &Transaction<'_>,
     s: &str,
@@ -851,10 +858,7 @@ async fn purge_expired_erase_in_tx(
 ) -> Result<(), StoreError> {
     let rows = tx
         .query(
-            &format!(
-                "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
-                 WHERE expires_at OPERATOR(pg_catalog.<=) $1"
-            ),
+            &format!("SELECT {ERASE_REQ_SELECT} {}", expired_erase_requests(s)),
             &[&now],
         )
         .await

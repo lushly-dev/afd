@@ -1349,3 +1349,34 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
         bad_dup_wrapped,
     );
 }
+
+#[test]
+fn a_frozen_document_space_refuses_its_first_memory_write_without_provisioning() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc-1", &["space"], "before freeze", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    space
+        .admin
+        .freeze(FreezeMark {
+            move_id: "mv-1".into(),
+            target_backend: "pg-main".into(),
+            frozen_at: "2026-11-29T12:00:00.000Z".into(),
+        })
+        .unwrap();
+    let db = backend.space_dir("main").join("store/memory.sqlite3");
+    assert!(!db.exists());
+    let entry = samples::memory_entry(1, "human:ada", &["space"], "fact", "first");
+    let batch = samples::memory_batch(samples::MEMORY_AT, vec![entry]);
+    assert_eq!(space.memory.write(batch.clone()), Err(StoreError::Frozen));
+    assert!(!db.exists());
+    space.admin.thaw().unwrap();
+    assert_eq!(space.memory.write(batch).unwrap().to_rev, Some(1));
+    assert!(db.is_file());
+}

@@ -58,14 +58,14 @@ fn setup_memory_space_with_ks(
     Arc<TestKeyService>,
     Arc<PostgresKeyring>,
 ) {
-    setup_memory_space_inner(space_name, salt, false)
+    setup_memory_space_inner(space_name, [salt; 32], false)
 }
 
 /// `statement_logging` turns `log_statement = 'all'` on for the content cluster before any
 /// connection to it is opened.
 fn setup_memory_space_inner(
     space_name: &str,
-    salt: u8,
+    salt: [u8; 32],
     statement_logging: bool,
 ) -> (
     PgCluster,
@@ -87,7 +87,7 @@ fn setup_memory_space_inner(
     migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
     migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
 
-    let schema = SchemaName::for_space(&[salt; 32], space_name);
+    let schema = SchemaName::for_space(&salt, space_name);
     migrate_space(
         &content_admin,
         &schema,
@@ -150,7 +150,6 @@ fn setup_memory_space(
 /// uses starts with it and nothing depends on when a reload reaches a backend.
 fn setup_logged_memory_space(
     space_name: &str,
-    salt: u8,
 ) -> (
     PgCluster,
     PgCluster,
@@ -158,6 +157,8 @@ fn setup_logged_memory_space(
     PgSpaceContext,
     PgMemoryStore,
 ) {
+    let mut salt = [0; 32];
+    getrandom::fill(&mut salt).expect("test schema salt");
     let (c, k, s, ctx, mem, _ks, _pg_kr) = setup_memory_space_inner(space_name, salt, true);
     (c, k, s, ctx, mem)
 }
@@ -1643,7 +1644,7 @@ fn review_empty_v2_sealed_version_rejected_by_get_and_check() {
 /// SQL query per returned hit.
 #[test]
 fn review_recall_batches_author_lookups_in_bounded_statements() {
-    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("rev-recall-a6", 0x7b);
+    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("rev-recall-a6");
     let ada = ada_reader();
 
     let entries: Vec<_> = (1..=10u64)
@@ -3536,7 +3537,7 @@ fn review_snippet_matches_unicode61_private_use_and_diacritics() {
 /// and preserving exact authenticated `access`, `capture_key` and `agent_id`.
 #[test]
 fn review_blind_erase_plan_and_commit_succeed_keyless_without_querying_memory_keys() {
-    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("rev-blind-keyless", 0xa1);
+    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("rev-blind-keyless");
 
     let mut batch = samples::memory_batch(
         samples::MEMORY_AT,
@@ -5358,7 +5359,7 @@ fn review_live_rotation_rejects_damaged_keyed_v1_record_and_version_envelopes() 
 /// row in a partition chunk into one `Vec<Row>`.
 #[test]
 fn review_recall_unindexed_scan_paginates_in_bounded_pages() {
-    let (cc, _kc, schema, ctx, memory) = setup_logged_memory_space("rev-unidx-page", 0xc7);
+    let (cc, _kc, schema, ctx, memory) = setup_logged_memory_space("rev-unidx-page");
     let admin = PgSpaceAdmin::new(ctx.clone());
     let bounded = PgMemoryStore::new(ctx).with_recall_ceiling(2);
     let ada = ada_reader();
@@ -6081,7 +6082,7 @@ fn review_import_rejects_empty_sealed_body_for_v1_and_v2_and_leaves_space_empty(
 /// -> 3 queries).
 #[test]
 fn review_recall_statement_count_matches_contract() {
-    let (cc, _kc, schema, ctx, memory) = setup_logged_memory_space("rev-stmt-cnt", 0xd0);
+    let (cc, _kc, schema, ctx, memory) = setup_logged_memory_space("rev-stmt-cnt");
     let admin = PgSpaceAdmin::new(ctx.clone());
     let ada = ada_reader();
 
@@ -6535,4 +6536,60 @@ fn review_recall_rejects_pending_overlapping_indexed_and_unindexed_versions() {
         matches!(&res, Err(StoreError::Corrupt(m)) if m.contains("(indexed and unindexed)")),
         "recall must reject pending overlapping indexed + unindexed versions with distinct Corrupt message, got {res:?}"
     );
+}
+
+#[test]
+fn no_cleanup_write_transactions_when_nothing_is_due() {
+    let (cc, _kc, schema, _ctx, memory) = setup_logged_memory_space("write-count");
+    let at = samples::MEMORY_AT;
+    let write = |n| {
+        let entry = make_entry(
+            "write-count",
+            n,
+            "human:ada",
+            &["space"],
+            "note",
+            &format!("entry {n}"),
+        );
+        memory
+            .write(samples::memory_batch(at, vec![entry]))
+            .unwrap();
+    };
+    write(1);
+    let mut counts = Vec::new();
+    for pending in [false, true] {
+        if pending {
+            memory
+                .erase_request_create(
+                    umbel_store::memory::EraseRequest {
+                        id: "x-00000000000000000001".into(),
+                        target: "human:ada".into(),
+                        plan: erase_plan(&[]),
+                        first: "human:ops1".into(),
+                        at,
+                        expires_at: at + 600_000,
+                    },
+                    at,
+                )
+                .unwrap();
+        }
+        let offset = server_log_len(&cc);
+        let start = Instant::now();
+        for n in 2..102 {
+            write(n + 100 * u64::from(pending));
+        }
+        eprintln!(
+            "PostgreSQL pending={pending} {:?}/write",
+            start.elapsed() / 100
+        );
+        let log = std::fs::read_to_string(cc.log_file()).unwrap();
+        let head = format!("FROM {}.head ", schema.as_str());
+        counts.push(
+            log[offset..]
+                .lines()
+                .filter(|line| line.contains(&head) && line.contains("FOR UPDATE"))
+                .count(),
+        );
+    }
+    assert_eq!(counts, [100, 100]);
 }

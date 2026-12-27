@@ -72,13 +72,27 @@ fn has_requests(conn: &Connection) -> Result<bool, Fail> {
     )?)
 }
 
+const EXPIRED_REQUESTS: &str = "FROM erase_requests WHERE expires_at <= ?1";
+const EXPIRED_DRY_RUNS: &str = "FROM erase_dry_runs WHERE expires_at <= ?1";
+
+fn has_expired(conn: &Connection, now: Millis) -> Result<bool, Fail> {
+    Ok((has_requests(conn)?
+        && conn
+            .prepare(&format!("SELECT 1 {EXPIRED_REQUESTS}"))?
+            .exists([now])?)
+        || (has_dry_runs(conn)?
+            && conn
+                .prepare(&format!("SELECT 1 {EXPIRED_DRY_RUNS}"))?
+                .exists([now])?))
+}
+
 /// Delete the requests and dry runs expired at `now`, from the tables that exist.
 fn purge_expired(conn: &Connection, now: Millis) -> Result<(), Fail> {
     if has_requests(conn)? {
-        conn.execute("DELETE FROM erase_requests WHERE expires_at <= ?1", [now])?;
+        conn.execute(&format!("DELETE {EXPIRED_REQUESTS}"), [now])?;
     }
     if has_dry_runs(conn)? {
-        conn.execute("DELETE FROM erase_dry_runs WHERE expires_at <= ?1", [now])?;
+        conn.execute(&format!("DELETE {EXPIRED_DRY_RUNS}"), [now])?;
     }
     Ok(())
 }
@@ -419,8 +433,11 @@ impl SqliteMemoryStore {
     /// the sweep and each write (so a request no one touches again does not outlive its window
     /// for long). Best effort: a busy lock leaves it for the next.
     pub(super) fn purge_erase_state(&self, now: Millis) -> Result<(), StoreError> {
+        if !self.cleanup_due(|conn| has_expired(conn, now))? {
+            return Ok(());
+        }
         let result = self.pool.write(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = super::write::begin_write(conn)?;
             purge_expired(&tx, now)?;
             tx.commit()?;
             Ok(())
