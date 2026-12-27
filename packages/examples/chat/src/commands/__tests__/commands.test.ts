@@ -258,6 +258,82 @@ describe('chat-send', () => {
 		}
 	});
 
+	it('refuses a session that chat-disconnect has ended', async () => {
+		const connectResult = await chatConnect.handler(
+			{ roomId: 'general', nickname: 'TestUser' },
+			{}
+		);
+		const sessionId = connectResult.data?.credentials?.sessionId;
+		if (!sessionId) throw new Error('Expected sessionId');
+		const disconnectResult = await chatDisconnect.handler({ sessionId }, {});
+		expect(disconnectResult.success).toBe(true);
+
+		const sent = vi.fn();
+		const stop = chatService.onMessage(sent);
+		try {
+			const result = await chatSend.handler({ roomId: 'general', text: 'Hello', sessionId }, {});
+
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('SESSION_NOT_FOUND');
+			expect(result.error?.suggestion).toContain('chat-connect');
+			expect(result.error?.suggestion).toContain('connect again');
+			expect(result.error?.suggestion).toContain('leave out sessionId');
+			expect(chatService.getMessages({ roomId: 'general' }), 'saved').toEqual([]);
+			expect(sent, 'sent to the room').not.toHaveBeenCalled();
+		} finally {
+			stop();
+		}
+	});
+
+	it('names the target room when refusing an ended session from another room', async () => {
+		const connectResult = await chatConnect.handler({ roomId: 'random', nickname: 'TestUser' }, {});
+		const sessionId = connectResult.data?.credentials?.sessionId;
+		if (!sessionId) throw new Error('Expected sessionId');
+		const disconnectResult = await chatDisconnect.handler({ sessionId }, {});
+		expect(disconnectResult.success).toBe(true);
+
+		const sent = vi.fn();
+		const stop = chatService.onMessage(sent);
+		try {
+			const result = await chatSend.handler({ roomId: 'general', text: 'Hello', sessionId }, {});
+
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('SESSION_NOT_FOUND');
+			expect(result.error?.suggestion).toContain('chat-connect');
+			expect(result.error?.suggestion).toContain('connect again');
+			expect(result.error?.suggestion).toContain('general');
+			expect(result.error?.suggestion).toContain('leave out sessionId');
+			expect(chatService.getMessages({ roomId: 'general' }), 'saved in target room').toEqual([]);
+			expect(chatService.getMessages({ roomId: 'random' }), 'saved in session room').toEqual([]);
+			expect(sent, 'sent to any room').not.toHaveBeenCalled();
+		} finally {
+			stop();
+		}
+	});
+
+	it('refuses a session that belongs to another room', async () => {
+		const connectResult = await chatConnect.handler({ roomId: 'random', nickname: 'TestUser' }, {});
+		const sessionId = connectResult.data?.credentials?.sessionId;
+		if (!sessionId) throw new Error('Expected sessionId');
+
+		const sent = vi.fn();
+		const stop = chatService.onMessage(sent);
+		try {
+			const result = await chatSend.handler({ roomId: 'general', text: 'Hello', sessionId }, {});
+
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('SESSION_NOT_FOUND');
+			expect(result.error?.suggestion).toContain('chat-connect');
+			expect(result.error?.suggestion).toContain('general');
+			expect(result.error?.suggestion).toContain('leave out sessionId');
+			expect(chatService.getMessages({ roomId: 'general' }), 'saved in target room').toEqual([]);
+			expect(chatService.getMessages({ roomId: 'random' }), 'saved in session room').toEqual([]);
+			expect(sent, 'sent to any room').not.toHaveBeenCalled();
+		} finally {
+			stop();
+		}
+	});
+
 	it('sends as "Agent" without a session', async () => {
 		const result = await chatSend.handler({ roomId: 'general', text: 'Hello' }, {});
 

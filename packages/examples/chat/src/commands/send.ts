@@ -17,7 +17,12 @@ const inputSchema = z.object({
 		.min(1)
 		.max(2000)
 		.describe('Message text, trimmed before it is checked and sent; cannot be blank'),
-	sessionId: z.string().optional().describe('Optional session ID for attribution'),
+	sessionId: z
+		.string()
+		.optional()
+		.describe(
+			'Optional session ID for attribution; must be active and belong to this room. Leave out to send as "Agent"'
+		),
 });
 
 interface SendResult {
@@ -57,6 +62,20 @@ export const chatSend = defineCommand<typeof inputSchema, SendResult>({
 					createError('SESSION_NOT_FOUND', 'Session does not exist', {
 						suggestion:
 							'Use chat-connect to create a new session, or leave out sessionId to send as "Agent"',
+					})
+				);
+			}
+			if (session.ended) {
+				return failure(
+					createError('SESSION_NOT_FOUND', 'Session has ended', {
+						suggestion: `Use chat-connect to connect again to room "${input.roomId}", or leave out sessionId to send as "Agent"`,
+					})
+				);
+			}
+			if (session.roomId !== input.roomId) {
+				return failure(
+					createError('SESSION_NOT_FOUND', `Session does not belong to room "${input.roomId}"`, {
+						suggestion: `Use chat-connect to connect to room "${input.roomId}", or leave out sessionId to send as "Agent"`,
 					})
 				);
 			}
