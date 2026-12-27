@@ -628,6 +628,10 @@ fn test_command_to_mcp_tool() {
         vec![
             CommandParameter::required_string("name", "Test name"),
             CommandParameter::optional_string("description", "Test description"),
+            CommandParameter {
+                schema: Some(JsonSchema::default()),
+                ..CommandParameter::optional_string("extra", "Any value")
+            },
         ],
         TestHandler,
     );
@@ -638,6 +642,11 @@ fn test_command_to_mcp_tool() {
     assert_eq!(tool.input_schema.required, vec!["name"]);
     assert!(tool.input_schema.properties.contains_key("name"));
     assert!(tool.input_schema.properties.contains_key("description"));
+    let wire = serde_json::to_value(tool).unwrap();
+    assert_eq!(
+        wire["inputSchema"]["properties"]["extra"],
+        serde_json::json!({})
+    );
 }
 
 #[test]

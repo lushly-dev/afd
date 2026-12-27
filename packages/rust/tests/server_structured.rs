@@ -61,13 +61,29 @@ fn item_schema() -> JsonSchema {
         schema_type: Some(JsonSchemaType::Object),
         required: Some(vec!["id".to_owned()]),
         properties: Some(
-            [(
-                "id".to_owned(),
-                JsonSchema {
-                    schema_type: Some(JsonSchemaType::String),
-                    ..JsonSchema::default()
-                },
-            )]
+            [
+                (
+                    "default".to_owned(),
+                    JsonSchema {
+                        default: Some(json!({"type": null})),
+                        ..JsonSchema::default()
+                    },
+                ),
+                (
+                    "enum".to_owned(),
+                    JsonSchema {
+                        enum_values: Some(vec![json!({"type": null})]),
+                        ..JsonSchema::default()
+                    },
+                ),
+                (
+                    "id".to_owned(),
+                    JsonSchema {
+                        schema_type: Some(JsonSchemaType::String),
+                        ..JsonSchema::default()
+                    },
+                ),
+            ]
             .into(),
         ),
         ..JsonSchema::default()
@@ -82,6 +98,8 @@ fn server() -> McpServer {
             .with_returns(item_schema()),
         CommandDefinition::new("item-wrong", "Wrong shape", vec![], Wrong)
             .with_returns(item_schema()),
+        CommandDefinition::new("item-any", "Any value", vec![], Item)
+            .with_returns(JsonSchema::default()),
         CommandDefinition::new("item-plain", "No returns", vec![], Item),
     ];
     for mut command in commands {
@@ -144,6 +162,9 @@ fn a_command_with_returns_advertises_the_envelope_with_data_typed_by_returns() {
         schema["properties"]["data"]["properties"]["id"],
         json!({ "type": "string" })
     );
+    let properties = &schema["properties"]["data"]["properties"];
+    assert_eq!(properties["default"], json!({"default": {"type": null}}));
+    assert_eq!(properties["enum"], json!({"enum": [{"type": null}]}));
     // A command without `returns` advertises none.
     assert!(output_schema(&tool_of(&tools, "item-plain")).is_none());
 }
@@ -317,6 +338,16 @@ fn grouped_and_lazy_tools_advertise_no_output_schema_as_in_typescript() {
     for strategy in [ToolStrategy::Grouped, ToolStrategy::Lazy] {
         let tools = server().with_tool_strategy(strategy).tools();
         assert!(!tools.is_empty());
+        if strategy == ToolStrategy::Grouped {
+            let group = tools.iter().find(|tool| tool["name"] == "item").unwrap();
+            let action = group["_meta"]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|action| action["command"] == "item-any")
+                .unwrap();
+            assert_eq!(action["outputSchema"], json!({}));
+        }
         assert!(
             tools.iter().all(|tool| tool.get("outputSchema").is_none()),
             "{strategy:?}"
@@ -358,6 +389,8 @@ async fn every_route_carries_the_whole_result_as_structured_content() {
         .with_tool_strategy(ToolStrategy::Grouped)
         .with_contexts(vec![ContextConfig::new("items")])
         .unwrap();
+    let (detail, _) = structured(&server, "afd-detail", json!({"command": "item-any"})).await;
+    assert_eq!(detail["data"][0]["outputSchema"], json!({}), "{detail}");
     let cases = [
         ("item-get", json!({}), false, "success"),
         ("item", json!({ "action": "get" }), false, "success"),
