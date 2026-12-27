@@ -50,7 +50,7 @@ _NAME_MAX = 300
 _DIGEST_TOKEN = re.compile(r"digest:[0-9a-f]{16}")
 _PYTEST_ID = re.compile(
     r"(?:[A-Za-z0-9_./@-]+/)?[A-Za-z0-9_.-]+\.py"
-    r"(?:::(?:[^\s\[]+|\[[^\]\x00-\x1f]{1,80}\])+)?"
+    r"(?:::(?:[^\s\[]|\[[^\]\x00-\x1f]{1,80}\])+)?"
 )
 _VITEST_ID = re.compile(
     r"(?:[A-Za-z0-9_./@-]+/)?[A-Za-z0-9_.-]+\.[cm]?[jt]sx?"
@@ -87,10 +87,11 @@ _CARGO_RUNNING = re.compile(
 _CARGO_DOCTESTS = re.compile(r"^\s*Doc-tests (\S+)")
 _CARGO_OK = re.compile(r"^test (.+?) \.\.\. ok$")
 _CARGO_IGNORED = re.compile(r"^test (.+?) \.\.\. ignored$")
-_PYTEST_PASS_POST = re.compile(r"^(\S+?\.py::\S+?)\s+PASSED\b")
-_PYTEST_PASS_PRE = re.compile(r"^PASSED\s+(\S+?\.py::\S+?)(?:\s|$)")
-_PYTEST_SKIP_POST = re.compile(r"^(\S+?\.py::\S+?)\s+(?:SKIPPED|XFAIL)\b")
-_PYTEST_SKIP_PRE = re.compile(r"^(?:SKIPPED|XFAIL)\s+(?:\[\d+\]\s+)?(\S+?\.py::\S+?)(?:\s|$)")
+_PYTEST_NODE = r"\S+?\.py::(?:[^\s\[]|\[[^\]\x00-\x1f]*\])+"
+_PYTEST_PASS_POST = re.compile(rf"^({_PYTEST_NODE})\s+PASSED\b")
+_PYTEST_PASS_PRE = re.compile(rf"^PASSED\s+({_PYTEST_NODE})(?:\s|$)")
+_PYTEST_SKIP_POST = re.compile(rf"^({_PYTEST_NODE})\s+(?:SKIPPED|XFAIL)\b")
+_PYTEST_SKIP_PRE = re.compile(rf"^(?:SKIPPED|XFAIL)\s+(?:\[\d+\]\s+)?({_PYTEST_NODE})(?:\s|$)")
 _VITEST_PASS = re.compile(
     r"^\s*[✓✔√]\s+(?:\|([^|]+)\|\s+)?(\S+\.[cm]?[jt]sx?)\s*(>\s*.+?)(?:\s+\d+\s*m?s)?\s*$"
 )

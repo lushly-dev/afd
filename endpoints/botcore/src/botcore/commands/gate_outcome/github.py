@@ -189,11 +189,12 @@ class GitHub:
     def _allowance_due(self, resource: str = "core") -> None:
         at = self.checked_at if resource == "core" else self.graphql_checked_at
         if at is None or self.used - at >= CHECK_EVERY:
-            if resource == "core":
-                self.checked_at = self.used
-            else:
-                self.graphql_checked_at = self.used
+            before = self.used
             self.check_allowance(resource)
+            if resource == "core":
+                self.checked_at = before
+            else:
+                self.graphql_checked_at = before
 
     def graphql(self, query: str) -> dict:
         """The `data` of a GraphQL query: one request, counted like any other. A field that
@@ -207,6 +208,7 @@ class GitHub:
             if answer.status >= 500:  # noqa: PLR2004
                 raise ServiceUnavailable(f"GitHub answered {answer.status} for graphql")
         if answer.status in (403, 429) and _RATE.search(answer.message):  # noqa: PLR2004
+            self.graphql_checked_at = None
             raise Stop("allowance")
         body = _mapping(answer.body)
         errors = body.get("errors")
@@ -214,6 +216,7 @@ class GitHub:
             str(e.get("type") or "unknown") for e in errors if isinstance(e, dict)
         } if isinstance(errors, list) else set()  # fmt: skip
         if "RATE_LIMITED" in kinds:
+            self.graphql_checked_at = None
             raise Stop("allowance")
         if kinds - {"NOT_FOUND"}:  # a number that names nothing is answered null; not these
             raise SourceUnreadable(
@@ -240,6 +243,7 @@ class GitHub:
         if answer.status in (404, 410):  # noqa: PLR2004
             raise NotFound(endpoint)
         if answer.status in (403, 429) and _RATE.search(answer.message):  # noqa: PLR2004
+            self.checked_at = None
             raise Stop("allowance")
         if answer.status != 200:  # noqa: PLR2004
             raise LogUnreadable(f"GitHub answered {answer.status} for {endpoint}")
@@ -274,6 +278,7 @@ class GitHub:
         if answer.status == 404:  # noqa: PLR2004
             raise NotFound(endpoint)
         if answer.status in (403, 429) and _RATE.search(answer.message):  # noqa: PLR2004
+            self.checked_at = None
             raise Stop("allowance")
         if answer.status != 200 or not isinstance(answer.body, (dict, list)):  # noqa: PLR2004
             raise SourceUnreadable(

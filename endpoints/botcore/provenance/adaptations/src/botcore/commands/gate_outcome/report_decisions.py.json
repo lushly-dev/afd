@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "9ba97afb125c972e015fa195eed6c57cda214e25e3692fe218b4210670914e7e",
+  "current_import_sha256": "1c1fde9a12c91bb6e799ef967b1d1270a11d9fe90c4ce2df2173d19118ed98c1",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; Skip proved archive moves in gate-outcome-report's undecided narrowings, matching Node's proof (#5423)"
+  "import_reason": "Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking; Skip proved archive moves in gate-outcome-report's undecided narrowings, matching Node's proof (#5423); Fix five gate-outcome faults affecting allowance stop, diff weakening, spaced pytest IDs, matrix include expansion, and decision savings (lushly-dev/afd#6033)"
 }

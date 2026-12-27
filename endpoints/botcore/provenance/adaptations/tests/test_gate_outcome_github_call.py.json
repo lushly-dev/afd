@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "cc643a5ab820be34e647612e52478cc21cbed1dcfc31ee28797d5b432630cafc",
+  "current_import_sha256": "e30f214794ff7693d6b7a7ebc69dfbb8d144bc60697ad38c69fa9d4eda025d96",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log"
+  "import_reason": "gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log; Fix five gate-outcome faults affecting allowance stop, diff weakening, spaced pytest IDs, matrix include expansion, and decision savings (lushly-dev/afd#6033)"
 }
