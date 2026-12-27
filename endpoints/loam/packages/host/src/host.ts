@@ -10,7 +10,7 @@
  * `<base>api/<name>/*` (phase 5's 10.2.1, step 17). In a `local` deployment those paths answer 404 (3.3).
  */
 
-import { constants as fsConstants, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { open as openFile, readFile as readFileAsync } from 'node:fs/promises';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Server as HttpsServer } from 'node:https';
@@ -61,7 +61,7 @@ import {
 	splitModulePath,
 } from './module.js';
 import type { HostProvider } from './provider.js';
-import { accessFindings, type ResolvedSecrets } from './secrets.js';
+import { type ResolvedSecrets, readTlsKey } from './secrets.js';
 import { type SiteAnswer, serveSite, sitePath } from './site.js';
 import {
 	type BoundAddresses,
@@ -803,71 +803,6 @@ async function releaseAll(
 	if (failures.length > 1) throw new AggregateError(failures, 'Modules failed to close');
 }
 
-/**
- * Reads a TLS private key file safely without a check-then-read race (Astra B2): on POSIX, opens the file once with
- * `O_NOFOLLOW`, validates ownership and mode (`0600`, no group/world bits) on that exact descriptor via `fstat`, and
- * reads the key bytes from the same handle. On Windows, verifies the file's ACL via `accessFindings` before reading.
- */
-async function readCheckedTlsKey(
-	keyPath: string
-): Promise<
-	| { readonly ok: true; readonly key: Buffer }
-	| { readonly ok: false; readonly code: string; readonly message: string }
-> {
-	if (process.platform === 'win32') {
-		const [perm] = accessFindings([{ path: keyPath, key: 'tls.key_file', kind: 'file' }]);
-		if (perm) return { ok: false, code: perm.code, message: perm.message };
-		const key = await readFileAsync(keyPath);
-		return { ok: true, key };
-	}
-	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-	let handle: Awaited<ReturnType<typeof openFile>> | undefined;
-	try {
-		handle = await openFile(keyPath, flags);
-		const stat = await handle.stat();
-		if (!stat.isFile()) {
-			return {
-				ok: false,
-				code: 'HOST_SECRET_PERMISSIONS',
-				message: '`tls.key_file` is not a regular file.',
-			};
-		}
-		const uid = process.getuid?.();
-		if (uid !== undefined && stat.uid !== uid) {
-			return {
-				ok: false,
-				code: 'HOST_SECRET_PERMISSIONS',
-				message: '`tls.key_file` is not owned by the current user.',
-			};
-		}
-		if ((stat.mode & 0o077) !== 0) {
-			return {
-				ok: false,
-				code: 'HOST_SECRET_PERMISSIONS',
-				message: `\`tls.key_file\` has mode 0${(stat.mode & 0o777).toString(8)}; expected owner-only (0600).`,
-			};
-		}
-		const key = await handle.readFile();
-		return { ok: true, key };
-	} catch (cause) {
-		const code = (cause as NodeJS.ErrnoException | undefined)?.code;
-		if (code === 'ELOOP') {
-			return {
-				ok: false,
-				code: 'HOST_SECRET_PERMISSIONS',
-				message: '`tls.key_file` must not be a symbolic link.',
-			};
-		}
-		return {
-			ok: false,
-			code: 'HOST_CONFIG_INVALID',
-			message: cause instanceof Error ? cause.message : String(cause),
-		};
-	} finally {
-		await handle?.close().catch(() => {});
-	}
-}
-
 function bindHost(listen: string): string {
 	return splitListen(listen).host.replace(/^\[(.*)\]$/, '$1');
 }
@@ -1110,11 +1045,11 @@ async function construct(
 			return { ok: false, code: 'HOST_CLOSED', message: 'The host is closed.' };
 		}
 		if (!server.tls) return { ok: true };
-		const keyRead = await readCheckedTlsKey(server.tls.key_file);
-		if (!keyRead.ok) {
-			if (!closed && logWriter)
-				logHostEvent(logWriter, 'tls-reload-failed', { code: keyRead.code });
-			return keyRead;
+		const keyRead = readTlsKey(server.tls.key_file);
+		if ('refusal' in keyRead) {
+			const { code, message } = keyRead.refusal;
+			if (logWriter) logHostEvent(logWriter, 'tls-reload-failed', { code });
+			return { ok: false, code, message };
 		}
 		try {
 			const cert = await readFileAsync(server.tls.cert_file);
