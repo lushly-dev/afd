@@ -20,7 +20,7 @@ Loam is the soil: the layer everything grows in and nothing is.
 
 ## Status
 
-In development. Phases 0 to 7 have all met their exit criteria on `main`:
+In development. Phases 0 to 8 have all met their exit criteria on `main`:
 
 - **Phase 0, kernel, chrome and design foundation.** The kernel with its
   command registries and journal, the chrome as FAST-AF elements, Loam's
@@ -47,10 +47,11 @@ In development. Phases 0 to 7 have all met their exit criteria on `main`:
   manifest version 5), live draft checking and preview, personal and team
   publication, export/import, kit document types, automations and
   affordance grading.
+- **Phase 8, guides and the first consumer.** Authoring guides and skills,
+  shell-emitted MCP skills, and the local desktop Loam running Mail as a
+  managed `.loam-plugin` with no change to Loam.
 
-Phase 8 (authoring guides, shell-emitted MCP skills and the local desktop
-proof with Mail; epic [#4986](https://github.com/lushly-dev/afd/issues/4986))
-follows, and the collaboration service has not started.
+The collaboration service has not started.
 [STATUS.md](docs/STATUS.md) says exactly what is done and what is not; this
 summary only orients. See the [Loam guides](docs/guides/README.md) to build, test, deploy, or operate Loam apps and plugins.
 
