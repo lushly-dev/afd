@@ -187,7 +187,10 @@ export class LoamProjectHub extends FASTElement {
 		if (this.held === null) {
 			adoptAvatarStyles(this.shadowRoot);
 			const search = this.#ref<VioletTextField>('search');
-			if (search) search.value = host.choices.query;
+			// The field can take input before the section sets host. forget() clears it on a change of person.
+			if (search?.value && !host.choices.query) {
+				host.choices = { ...host.choices, query: search.value };
+			} else if (search) search.value = host.choices.query;
 		}
 		this.held = this.#work.length + closed.total;
 		await this.paint();

@@ -344,6 +344,27 @@ describe('the project hub (#5769)', () => {
 		await opened.context.close();
 	});
 
+	it('uses a search typed before the projects section sets the hub’s host', async () => {
+		const opened = await hubOf(TEAM);
+		const { page } = opened;
+		// Keep a fresh hub in the frame before the section gives it a host.
+		await hub(page).evaluate((element) =>
+			element.replaceWith(document.createElement('loam-project-hub'))
+		);
+		await search(page).fill('shelf');
+		await section(page).evaluate(async (element) => {
+			const fresh = element.shadowRoot?.querySelector('loam-project-hub') as unknown as {
+				host: Element;
+				read(): Promise<void>;
+			};
+			fresh.host = element;
+			await fresh.read();
+		});
+		expect(await search(page).inputValue()).toBe('shelf');
+		expect(await names(page)).toEqual(['Labels']);
+		await opened.context.close();
+	});
+
 	it('keeps what a person chose while they visit a project, and gives the next person none of it', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
