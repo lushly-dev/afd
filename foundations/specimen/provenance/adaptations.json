@@ -2712,11 +2712,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "61957237083f72913d1e4ffa6e898e931c048829b9339a9201d9fb852aec64e5",
+      "current_import_sha256": "874d6ab85e93a2ece627b550c83030208e476e5938d293125a8af6a4cb38ef71",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 2: suites with filters, worker limits and the once-only retry; the macOS rebuild fix; T06 step 3: specimen-a11y and native accessibility exceptions"
+      "import_reason": "T06 step 2: suites with filters, worker limits and the once-only retry; the macOS rebuild fix; T06 step 3: specimen-a11y and native accessibility exceptions; Confirm empty filter.ids matches nothing in selectEntries, selectStories, selectSuiteCases (including gate cases), runSuite, and recordBaseline (#5915)"
     },
     {
       "path": "foundations/specimen/src/suite.ts",
@@ -5681,11 +5681,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "ac3633a1d19f4ef20a68fc0e5f5f12b5bb4be3051ef3953cc8583485b95d5243",
+      "current_import_sha256": "2e762f919c0e37f4800b0e516c9c4bac1442d72dab3290c9e12b69f301c850c2",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Screens from Jobs Phase 4 (#2038): job commands, set-backed render/a11y, runner-backed capture, and drain-safe bench config lookup"
+      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Screens from Jobs Phase 4 (#2038): job commands, set-backed render/a11y, runner-backed capture, and drain-safe bench config lookup; Add failing-first regression for empty filter.ids refusal and omitted-ids whole-set check in set-backed a11y (#5915)"
     },
     {
       "path": "foundations/specimen/src/jobs.ts",
@@ -5693,11 +5693,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "6bf45fce5ef9783a2f9d7cf58f9587a1c5f76294c43a9855157f5b661c1a160c",
+      "current_import_sha256": "6d0e2f2b0cb89e58a0c390b77df0b3f7914e391eab3fb4cdec600f7a263c400b",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration"
+      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Refuse empty filter.ids in readA11yFromSet with SPECIMEN_NOT_FOUND and a suggestion matching job-coverage (#5915)"
     },
     {
       "path": "foundations/specimen/src/browser/job-runtime.ts",
@@ -8962,11 +8962,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f9c46c07626ddc7989b34c2664cd2e043a29ed6cc118895f575d1da5f9e88bbd",
+      "current_import_sha256": "7a1e5acd18fcc692547c20f76072c27a14841d3f6cffef9bab44265b1fbd21bf",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures"
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915)"
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",
