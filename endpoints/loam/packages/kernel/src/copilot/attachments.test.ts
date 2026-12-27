@@ -1553,4 +1553,55 @@ describe('copilot-message-send attachments (#1508; 3.5, 5.1, 5.2, 5.3)', () => {
 		expect(res.error?.code).toBe('HANDLER_RESULT_INVALID');
 		expect((await sessionOf(kernel, session)).taint).toEqual([]);
 	});
+
+	it('refuses document and app attachments at once when another kernel restricts their project (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await setupDocuments({ hi: [{ text: 'Ok.' }] }, { store });
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'pw',
+		});
+		const atlas = data<{ id: string }>(
+			await windowA.kernel.call('project-create', { name: 'Atlas' })
+		).id;
+		const atlasScope = { workspace: windowA.workspace, project: atlas };
+		const doc = data<DocumentRecordV1>(
+			await windowA.kernel.call(
+				'document-create',
+				{ type: 'probe', title: 'Atlas secret' },
+				{ scope: atlasScope }
+			)
+		);
+		const windowB = await setupDocuments({ hi: [{ text: 'Ok.' }] }, { store });
+		await windowB.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'pw',
+		});
+		const bobId = windowB.auth.getSession().user?.id as string;
+		data(
+			await windowB.kernel.call('project-update', {
+				project: atlas,
+				access: { mode: 'restricted', members: [bobId] },
+			})
+		);
+
+		const session = data<{ session: CopilotSessionV1 }>(
+			await windowA.kernel.call('copilot-session-start', {})
+		).session.id;
+		const docAttach = await windowA.kernel.call('copilot-message-send', {
+			session,
+			text: 'script:hi',
+			attach: [{ kind: 'document', document: doc.id, scope: atlasScope }],
+		});
+		expect(docAttach.error?.code).toBe('DOCUMENT_NOT_FOUND');
+
+		const appAttach = await windowA.kernel.call('copilot-message-send', {
+			session,
+			text: 'script:hi',
+			attach: [{ kind: 'app', instance: 'probe', scope: atlasScope }],
+		});
+		expect(appAttach.error?.code).toBe('PROJECT_NOT_FOUND');
+	});
 });

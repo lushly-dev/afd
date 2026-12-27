@@ -2,10 +2,12 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
+import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTaint } from '../copilot/taint.js';
 import {
 	createScopedWorkspace,
+	createTestKernel,
 	replayKernel,
 	type ScopedWorkspace,
 	type ScopedWorkspaceOptions,
@@ -307,5 +309,50 @@ describe('where a project stands', () => {
 			expect(await sources(`cps_0000000000000b0${at}`)).toEqual(['mail']);
 			await store.update('document', document, { writers: {} } as never);
 		}
+	});
+
+	it('does not admit a project created in another kernel in list, search, open or work-list (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await createScopedWorkspace({ store, ...probe() });
+		kernels.push(windowA.kernel);
+		const windowB = await createTestKernel({ store, ...probe() });
+		kernels.push(windowB.kernel);
+
+		const newbie = await windowB.kernel.call<ProjectV1>('project-create', { name: 'Newbie' });
+		expect(newbie.error).toBeFalsy();
+		const newbieScope = { workspace: 'personal', project: (newbie.data as ProjectV1).id };
+		const newbieDoc = (
+			await windowB.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Newbie plan' },
+				{ scope: newbieScope }
+			)
+		).data as DocumentRecordV1;
+
+		expect(
+			(
+				await windowA.kernel.call<{ documents: DocumentRecordV1[] }>('document-list', {
+					project: 'all',
+				})
+			).data?.documents.map((doc) => doc.id)
+		).toEqual([]);
+		expect(
+			(
+				await windowA.kernel.call<{ items: Array<{ kind?: string }> }>('palette-search', {
+					query: 'Newbie plan',
+				})
+			).data?.items.filter((item) => item.kind === 'document')
+		).toEqual([]);
+		expect(
+			(await windowA.kernel.call('document-get', { document: newbieDoc.id })).error?.code
+		).toBe('DOCUMENT_NOT_FOUND');
+		expect(
+			(await windowA.kernel.call('document-open', { document: newbieDoc.id })).error?.code
+		).toBe('DOCUMENT_NOT_FOUND');
+		expect(
+			(await windowA.kernel.call<ProjectWorkListV1>('project-work-list', {})).data?.projects.map(
+				(p) => p.id
+			)
+		).not.toContain(newbieScope.project);
 	});
 });

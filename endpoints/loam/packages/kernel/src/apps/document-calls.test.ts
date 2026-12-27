@@ -1037,4 +1037,65 @@ describe('cross-app document lifecycle under [[calls]].documents (#882)', () => 
 			asked: { reason: 'taint', sources: ['mailfix'] },
 		});
 	});
+
+	it('refuses cross-app document calls against the shared store when another kernel restricts the project (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const { deployment, ports } = buildFixture();
+		const { kernel: windowA } = await createTestKernel({ store, deployment, ports });
+		try {
+			await windowA.call('auth-sign-in', {
+				method: 'credentials',
+				email: 'alice@example.com',
+				password: 'x',
+			});
+			const atlas = (await windowA.call<ProjectV1>('project-create', { name: 'Atlas' }))
+				.data as ProjectV1;
+			const beacon = (await windowA.call<ProjectV1>('project-create', { name: 'Beacon' }))
+				.data as ProjectV1;
+			const { kernel: windowB } = await createTestKernel({ store, deployment, ports });
+			try {
+				await windowB.call('auth-sign-in', {
+					method: 'credentials',
+					email: 'bob@example.com',
+					password: 'x',
+				});
+				const atlasScope = { workspace: 'personal', project: atlas.id };
+				const doc = (
+					await windowA.call<DocumentRecordV1>(
+						'document-create',
+						{ type: 'probe', title: 'Atlas doc' },
+						{ scope: atlasScope }
+					)
+				).data as DocumentRecordV1;
+				expect(
+					(
+						await windowB.call('project-update', {
+							project: 'atlas',
+							access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+						})
+					).error
+				).toBeFalsy();
+
+				await windowA.call('scope-set', { project: atlas.id });
+				await windowA.call('app-open', { instance: 'driver' });
+				const driver = windowA.appPort('driver');
+				// Must return DOCUMENT_NOT_FOUND (not SCOPE_NOT_GRANTED) even when moving to another project.
+				const moved = await driver.call('document-move', {
+					document: doc.id,
+					project: beacon.id,
+				});
+				expect(moved.error?.code).toBe('DOCUMENT_NOT_FOUND');
+				// Creating a document in the newly restricted project is also refused before confirmation.
+				const created = await driver.call('document-create', {
+					type: 'probe',
+					title: 'Blocked',
+				});
+				expect(created.error?.code).toBe('PROJECT_NOT_FOUND');
+			} finally {
+				await windowB.dispose();
+			}
+		} finally {
+			await windowA.dispose();
+		}
+	});
 });

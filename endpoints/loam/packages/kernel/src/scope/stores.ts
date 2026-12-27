@@ -84,6 +84,9 @@ export function createShellStores(store: DataAdapter, scope: ScopeRuntime): Shel
 		},
 		putWorkspace: (record, also) => put(WORKSPACE_TABLE, record, workspaces, also),
 		putWorkspaceApp: (record) => put(WORKSPACE_APP_TABLE, record, scope.workspaceApps),
-		putProject: (record, onPublish) => put(PROJECT_TABLE, record, scope.projects, [], onPublish),
+		putProject: (record, onPublish) => {
+			const write = () => put(PROJECT_TABLE, record, scope.projects, [], onPublish);
+			return scope.projectGate ? scope.projectGate.write(write) : write();
+		},
 	};
 }

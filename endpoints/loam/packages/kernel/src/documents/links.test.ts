@@ -427,4 +427,59 @@ describe('P2-D6: the link commands through a port', () => {
 			);
 		}
 	});
+
+	it("replays window A's journal cleanly after another kernel restricts a project (#6170)", async () => {
+		const store = new MemoryAdapter();
+		const windowA = await documents({ store });
+		const windowB = await documents({ store, empty: true });
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'x',
+		});
+		await windowB.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+		const atlasDoc = await created(windowA, 'Atlas note', windowA.scopes.atlas);
+		const beaconDoc = await created(windowA, 'Beacon note', windowA.scopes.beacon);
+		expect(
+			(
+				await windowA.kernel.call('document-link-add', {
+					from: beaconDoc.id,
+					to: atlasDoc.id,
+				})
+			).error
+		).toBeFalsy();
+		expect(
+			(
+				await windowB.kernel.call('project-update', {
+					project: 'atlas',
+					access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+				})
+			).error
+		).toBeFalsy();
+
+		expect((await windowA.kernel.call('document-get', { document: atlasDoc.id })).error?.code).toBe(
+			'DOCUMENT_NOT_FOUND'
+		);
+		expect((await windowA.kernel.call('document-list', { project: 'atlas' })).error?.code).toBe(
+			'PROJECT_NOT_FOUND'
+		);
+		expect(
+			(
+				await windowA.kernel.call<{ out: LinkRowV1[] }>('document-link-list', {
+					document: beaconDoc.id,
+				})
+			).data?.out
+		).toEqual([]);
+
+		const { report } = await replayKernel(await windowA.journal.read(), {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.diverged).toBe(false);
+		for (const entry of report.entries) expect(entry.status, entry.command).not.toBe('different');
+	});
 });

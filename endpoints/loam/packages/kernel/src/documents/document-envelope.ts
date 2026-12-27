@@ -31,8 +31,11 @@ export type ImportedDocumentV1 = DocumentRecordV1 & {
 export interface EnvelopeShared {
 	deps: DocumentCommandDeps;
 	kit: DocumentKit;
-	target(named: string | null | undefined, context: CommandContext): ScopeV1 | CommandResult<never>;
-	archived(at: ScopeV1): CommandResult<never> | undefined;
+	target(
+		named: string | null | undefined,
+		context: CommandContext
+	): Promise<ScopeV1 | CommandResult<never>>;
+	archived(at: ScopeV1, context: CommandContext): Promise<CommandResult<never> | undefined>;
 	typeOf(type: string): RegisteredTypeV1 | CommandResult<never>;
 	levelRefusal(type: RegisteredTypeV1, at: ScopeV1): CommandResult<never> | undefined;
 	titleRefusal(title: string): CommandResult<never> | undefined;
@@ -144,7 +147,7 @@ export function documentEnvelopes({
 					'Pass what document-export answered'
 				);
 			}
-			const at = target(input.project, context);
+			const at = await target(input.project, context);
 			if (isRefusal(at)) return at;
 			const type = typeOf(input.type);
 			if (isRefusal(type)) return type;
@@ -171,7 +174,8 @@ export function documentEnvelopes({
 					`Ask the owner of '${type.instance}' to declare import_command`
 				);
 			}
-			const refused = archived(at) ?? levelRefusal(type, at) ?? check.opens(type, at);
+			const refused =
+				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at);
 			if (refused) return refused;
 			const title =
 				input.title ?? (typeof envelope.title === 'string' ? envelope.title : type.title);

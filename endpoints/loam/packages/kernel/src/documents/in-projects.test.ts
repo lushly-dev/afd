@@ -13,6 +13,7 @@ import {
 	documentsDeployment,
 	documentsPorts,
 	PROBE_DOCUMENTS_MANIFEST,
+	replayKernel,
 	type ScopedWorkspaceOptions,
 } from '../testing.js';
 import { PROBE_DOCUMENTS_DEFINITION } from '../testing-documents.js';
@@ -174,5 +175,113 @@ describe('a document is made in a project', () => {
 		// Between projects it is undone as before.
 		const next = await kernel.call('document-move', { document, project: 'beacon' }, at);
 		expect(next.undoCommand).toBe('document-move');
+	});
+
+	it('refuses document-create, document-move and document-import into a project restricted in another kernel (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await workspaceOf({ store });
+		const windowB = await workspaceOf({ store, empty: true });
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'x',
+		});
+		await windowB.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+		const beaconDoc = (
+			await windowA.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Beacon doc' },
+				{ scope: windowA.scopes.beacon }
+			)
+		).data as DocumentRecordV1;
+		expect(
+			(
+				await windowB.kernel.call('project-update', {
+					project: 'atlas',
+					access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+				})
+			).error
+		).toBeFalsy();
+
+		expect(
+			(await windowA.kernel.call('document-create', { type: 'probe', project: 'atlas' })).error
+				?.code
+		).toBe('PROJECT_NOT_FOUND');
+		expect(
+			(await windowA.kernel.call('document-move', { document: beaconDoc.id, project: 'atlas' }))
+				.error?.code
+		).toBe('PROJECT_NOT_FOUND');
+		expect(
+			(
+				await windowA.kernel.call('document-import', {
+					type: 'probe',
+					project: 'atlas',
+					envelope: {
+						loam_document: 1,
+						type: 'probe',
+						content_version: 2,
+						title: 'Imported',
+						tags: [],
+						content: { text: 'Blocked' },
+					},
+				})
+			).error?.code
+		).toBe('PROJECT_NOT_FOUND');
+	});
+
+	it('keeps a cached-archived project archived and replays cleanly when another kernel restores or renames it (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await createScopedWorkspace({
+			store,
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		const windowB = await createScopedWorkspace({
+			store,
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		kernels.push(windowA.kernel, windowB.kernel);
+
+		const doc = (
+			await windowA.kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', title: 'Archived doc' },
+				{ scope: windowA.scopes.atlas }
+			)
+		).data as DocumentRecordV1;
+		expect((await windowA.kernel.call('project-archive', { project: 'atlas' })).error).toBeFalsy();
+
+		// Window B restores Atlas, renames it, and leaves it restored in the shared store.
+		expect((await windowB.kernel.call('project-restore', { project: 'atlas' })).error).toBeFalsy();
+		expect(
+			(await windowB.kernel.call('project-update', { project: 'atlas', name: 'Atlas Restored' }))
+				.error
+		).toBeFalsy();
+
+		// Narrow-only: Window A's cache still has Atlas archived, so writes refuse with PROJECT_ARCHIVED
+		// using Window A's cached name and replay identically.
+		const created = await windowA.kernel.call('document-create', {
+			type: 'probe',
+			project: 'atlas',
+		});
+		expect(created.error?.code).toBe('PROJECT_ARCHIVED');
+		const renamed = await windowA.kernel.call(
+			'document-rename',
+			{ document: doc.id, title: 'Blocked rename' },
+			{ scope: windowA.scopes.atlas }
+		);
+		expect(renamed.error?.code).toBe('PROJECT_ARCHIVED');
+
+		const { report } = await replayKernel(await windowA.journal.read(), {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.diverged).toBe(false);
+		for (const entry of report.entries) expect(entry.status, entry.command).not.toBe('different');
 	});
 });

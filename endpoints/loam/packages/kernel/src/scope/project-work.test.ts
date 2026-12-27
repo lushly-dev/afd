@@ -845,4 +845,132 @@ describe('the work in each project', () => {
 		});
 		expect(report.diverged).toBe(false);
 	});
+
+	it('keeps journal replay exact when a project write commits beside concurrent store-backed reads (#6170)', async () => {
+		const backing = new MemoryAdapter();
+		let interceptProjectBatch = false;
+		let batchCommitted: (() => void) | undefined;
+		let releaseBatch: (() => void) | undefined;
+		const committed = new Promise<void>((resolve) => {
+			batchCommitted = resolve;
+		});
+		const store = new Proxy(backing, {
+			get(target, prop, receiver) {
+				if (prop === 'batchTyped') {
+					return async (ops: Parameters<NonNullable<MemoryAdapter['batchTyped']>>[0]) => {
+						const result = await target.batchTyped(ops);
+						if (interceptProjectBatch && ops.some((op) => op.table === 'project')) {
+							interceptProjectBatch = false;
+							batchCommitted?.();
+							await new Promise<void>((resolve) => {
+								releaseBatch = resolve;
+							});
+						}
+						return result;
+					};
+				}
+				const value = Reflect.get(target, prop, receiver);
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		const held = await createScopedWorkspace({
+			store,
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		kernels.push(held.kernel);
+		await held.kernel.call(
+			'document-create',
+			{ type: 'probe', title: 'Race doc' },
+			{ scope: held.scopes.atlas }
+		);
+		// Warm the late command modules so concurrent reads reach the store immediately.
+		expect((await held.kernel.call('project-work-list', {})).error).toBeFalsy();
+		expect((await held.kernel.call('project-review-get', { project: 'atlas' })).error).toBeFalsy();
+
+		interceptProjectBatch = true;
+		const update = held.kernel.call('project-update', { project: 'atlas', name: 'Renamed' });
+		await committed;
+		const worked = held.kernel.call('project-work-list', {});
+		const reviewed = held.kernel.call('project-review-get', { project: 'atlas' });
+		await Promise.race([
+			Promise.all([worked, reviewed]),
+			new Promise((resolve) => setTimeout(resolve, 30)),
+		]);
+		releaseBatch?.();
+		expect((await update).error).toBeFalsy();
+		expect((await worked).error).toBeFalsy();
+		expect((await reviewed).error).toBeFalsy();
+
+		const { report } = await replayKernel(await held.journal.read(), {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.diverged).toBe(false);
+		for (const entry of report.entries) expect(entry.status, entry.command).not.toBe('different');
+	});
+
+	it('keeps a cached-restricted project in closed and replays cleanly when another kernel opens it (#6170)', async () => {
+		const store = new MemoryAdapter();
+		const windowA = await createScopedWorkspace({
+			store,
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		const windowB = await createScopedWorkspace({
+			store,
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		kernels.push(windowA.kernel, windowB.kernel);
+
+		// Sign in as Bob in both windows so Atlas is restricted to Bob in window A's cache too.
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+		expect(
+			(
+				await windowA.kernel.call('project-update', {
+					project: 'atlas',
+					access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+				})
+			).error
+		).toBeFalsy();
+		await windowA.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'alice@example.com',
+			password: 'x',
+		});
+
+		// Window B (as Bob) opens Atlas back to the workspace.
+		await windowB.kernel.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'bob@example.com',
+			password: 'x',
+		});
+		expect(
+			(
+				await windowB.kernel.call('project-update', {
+					project: 'atlas',
+					access: { mode: 'workspace' },
+				})
+			).error
+		).toBeFalsy();
+
+		// Narrow-only: Window A's cache still sees Atlas as restricted, so Atlas stays in `closed`
+		// rather than vanishing from both `projects` and `closed`, and replay stays exact.
+		const listed = await windowA.kernel.call<ProjectWorkListV1>('project-work-list', {});
+		expect(listed.error).toBeFalsy();
+		expect(listed.data?.projects.map((p) => p.id)).not.toContain(windowA.scopes.atlas.project);
+		expect(listed.data?.closed.names).toContain('Atlas');
+
+		const { report } = await replayKernel(await windowA.journal.read(), {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.diverged).toBe(false);
+		for (const entry of report.entries) expect(entry.status, entry.command).not.toBe('different');
+	});
 });

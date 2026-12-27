@@ -26,27 +26,22 @@ export function createDocumentRows(
 	scope: ScopeRuntime,
 	titleOf: (type: string) => string | undefined
 ): DocumentRows {
-	let built: Promise<{ index: PaletteIndex; records: Map<string, DocumentRecordV1> }> | undefined;
+	let built: Promise<PaletteIndex> | undefined;
 	/** Raised by every write: a build that began before one is not answered from. */
 	let generation = 0;
+	const ws = scope.workspace.id;
 	const build = async () => {
-		const records = new Map(
-			// The equality keys, for the desktop's file to filter in SQL (phase 6 specification, 10.5).
-			(
-				await store.list<DocumentRecordV1>(DOCUMENT_TABLE, {
-					workspace: scope.workspace.id,
-					status: 'active',
-				})
-			).data
-				.filter((record) => record.workspace === scope.workspace.id && record.status === 'active')
-				.map((record) => [record.id, record])
+		// The equality keys, for the desktop's file to filter in SQL (phase 6 specification, 10.5).
+		const { data } = await store.list<DocumentRecordV1>(DOCUMENT_TABLE, {
+			workspace: ws,
+			status: 'active',
+		});
+		return createPaletteIndex(
+			data
+				.filter((r) => r.workspace === ws && r.status === 'active')
+				.map((r) => ({ name: r.id, title: r.title, description: '' })),
+			['title']
 		);
-		const entries = [...records.values()].map((record) => ({
-			name: record.id,
-			title: record.title,
-			description: '',
-		}));
-		return { index: createPaletteIndex(entries, ['title']), records };
 	};
 	return {
 		changed() {
@@ -58,7 +53,6 @@ export function createDocumentRows(
 			// A failed read is tried again at the next query, rather than kept; a write during a build builds again,
 			// so a title just restricted, renamed or trashed never shows from the older read.
 			let index: PaletteIndex;
-			let records: Map<string, DocumentRecordV1>;
 			for (;;) {
 				const at = generation;
 				built ??= build().catch((cause) => {
@@ -66,18 +60,36 @@ export function createDocumentRows(
 					throw cause;
 				});
 				const held = built;
-				({ index, records } = await held);
+				index = await held;
 				if (at === generation) break;
 				if (built === held) built = undefined;
 			}
+			const matches = index.search(query, index.size);
+			if (matches.length === 0) return [];
+			// Re-read matched records first, then projects, so a document moved into a restricted project or trashed
+			// in another window is left out even from a warm index, and access only narrows past `scope.projects` (#6170).
+			const current = await Promise.all(
+				matches.map((item) => store.get<DocumentRecordV1>(DOCUMENT_TABLE, item.name))
+			);
+			const projects = current.some(
+				(r) => r?.workspace === ws && r.status === 'active' && r.scope.project !== undefined
+			)
+				? await scope.projectGate?.list(store)
+				: undefined;
 			const rows: PaletteItem[] = [];
-			for (const item of index.search(query, index.size)) {
-				const record = records.get(item.name) as DocumentRecordV1;
-				if (!scope.allows(actor, record.scope)) continue;
-				const project =
-					record.scope.project === undefined ? undefined : scope.projects.get(record.scope.project);
+			for (let i = 0; i < matches.length; i++) {
+				const record = current[i];
+				if (!record || record.workspace !== ws || record.status !== 'active') continue;
+				const pid = record.scope.project;
+				const project = pid === undefined ? undefined : projects?.get(pid);
+				if (
+					!scope.allows(actor, record.scope) ||
+					(pid !== undefined && !scope.allows(actor, record.scope, project ?? null))
+				)
+					continue;
 				rows.push({
-					...item,
+					...(matches[i] as PaletteItem),
+					title: record.title,
 					kind: 'document',
 					description: `${titleOf(record.type) ?? 'Document'} in ${project ? project.name : 'the workspace'}`,
 				});
