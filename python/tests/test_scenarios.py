@@ -338,6 +338,40 @@ steps:
         assert result.success is False
         assert "YAML" in result.error or "parse" in result.error.lower()
 
+    @pytest.mark.parametrize(
+        "yaml_str",
+        [
+            "name: Bad Date\ndescription: d\njob: j\nsteps:\n  - command: c\n    input: {due: 2026-02-30}\n    expect: {success: true}\n",
+            "name: Bad Bool\ndescription: d\njob: j\nsteps:\n  - command: c\n    input: {flag: !!bool maybe}\n    expect: {success: true}\n",
+            "name: Bad Timestamp\ndescription: d\njob: j\nsteps:\n  - command: c\n    input: {at: !!timestamp foo}\n    expect: {success: true}\n",
+            "[" * 1500,
+        ],
+    )
+    def test_parse_invalid_calendar_date_returns_parse_error(self, yaml_str):
+        result = parse_scenario(yaml_str, file_path="bad.scenario.yaml")
+        assert result.success is False
+        assert result.path == "bad.scenario.yaml"
+        assert "YAML parse error" in result.error
+
+    def test_parse_yaml_syntax_error_does_not_echo_source_contents(self):
+        result = parse_scenario(
+            "API_KEY: sk-secret-value: oops\n",
+            file_path="leak.scenario.yaml",
+        )
+        assert result.success is False
+        assert result.line == 1
+        assert "YAML parse error" in result.error
+        assert "sk-secret-value" not in result.error
+        assert "API_KEY" not in result.error
+
+    def test_parse_scenario_file_invalid_utf8_returns_parse_error(self, tmp_path):
+        filepath = tmp_path / "bad-utf8.scenario.yaml"
+        filepath.write_bytes(b"name: x\ndescription: d\njob: j\n# \xff\n")
+        result = parse_scenario_file(str(filepath))
+        assert result.success is False
+        assert result.path == str(filepath)
+        assert "Failed to read file" in result.error
+
     def test_parse_scenario_file_not_found(self):
         result = parse_scenario_file("/nonexistent/path.yaml")
         assert result.success is False

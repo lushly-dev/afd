@@ -160,6 +160,26 @@ class TestGenerateTestReportHints:
         hints = generate_test_report_hints(report)
         assert any("2 failed scenario" in step for step in hints.next_steps)
 
+    @pytest.mark.parametrize("outcome", ["partial", "fail"])
+    def test_partial_and_fail_scenarios_counted_as_failed(self, outcome):
+        """Partial scenarios should be counted as failed alongside fail scenarios."""
+        report = {
+            "summary": {"pass_rate": 0.5},
+            "scenarios": [{"outcome": outcome, "step_results": []}],
+        }
+        hints = generate_test_report_hints(report)
+        assert any("Review 1 failed" in step for step in hints.next_steps)
+
+    @pytest.mark.parametrize("step", [{"outcome": "pass", "error": None}, {"outcome": "pass"}])
+    def test_step_with_null_error_does_not_crash(self, step):
+        """A step with error: None should not raise AttributeError."""
+        report = {
+            "summary": {"pass_rate": 1.0},
+            "scenarios": [{"outcome": "pass", "step_results": [step]}],
+        }
+        hints = generate_test_report_hints(report)
+        assert hints.low_confidence_steps is None
+
     def test_verbose_suggestion_on_failure(self):
         """Should suggest verbose mode when failures exist."""
         report = {
@@ -395,6 +415,19 @@ class TestGenerateCoverageHints:
         )
         assert any("Priority" in step and "todo.create" in step for step in hints.next_steps)
         assert any("Priority" in step and "todo.delete" in step for step in hints.next_steps)
+
+    def test_priority_mutation_commands_kebab_case(self):
+        """Should flag kebab-case -create and -delete commands as priority."""
+        hints = generate_coverage_hints(
+            tested=["todo-list"],
+            untested=["todo-create", "todo-delete", "todo-created"],
+            coverage_percent=25.0,
+        )
+        priority_steps = [step for step in hints.next_steps if "Priority" in step]
+        assert len(priority_steps) == 1
+        assert "todo-create" in priority_steps[0]
+        assert "todo-delete" in priority_steps[0]
+        assert "todo-created" not in priority_steps[0]
 
     def test_no_priority_without_mutation_commands(self):
         """Should not add priority message when no create/delete commands."""

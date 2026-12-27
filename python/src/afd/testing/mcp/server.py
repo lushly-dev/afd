@@ -9,6 +9,7 @@ Port of packages/testing/src/mcp/server.ts
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import sys
 from collections.abc import Callable
@@ -23,6 +24,18 @@ from afd.testing.mcp.tools import create_tool_registry, generate_tools
 
 SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
 UNSUPPORTED_PROTOCOL_VERSION = -32022
+
+
+def _json_default(value: Any) -> Any:
+    """Serialize dataclasses (such as AgentHints) and Pydantic models to JSON objects."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(
+            value,
+            dict_factory=lambda items: {k: v for k, v in items if v is not None},
+        )
+    if hasattr(value, "model_dump") and not isinstance(value, type):
+        return value.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return str(value)
 
 
 def _requested_modern_version(params: Any) -> str | None:
@@ -74,8 +87,12 @@ class McpTestingServer:
         if self._verbose:
             print("[MCP Testing]", *args, file=sys.stderr)
 
-    async def handle_request(self, request: Any) -> dict[str, Any]:
-        """Handle a JSON-RPC request."""
+    async def handle_request(self, request: Any) -> dict[str, Any] | None:
+        """Handle a JSON-RPC request.
+
+        A notification (a request object without an ``id`` member) is processed
+        without returning a response (``None``).
+        """
         if not isinstance(request, dict):
             return {
                 "jsonrpc": "2.0",
@@ -86,6 +103,7 @@ class McpTestingServer:
                 },
             }
 
+        is_notification = "id" not in request
         req_id = request.get("id")
         method = request.get("method")
         if not isinstance(method, str):
@@ -131,10 +149,15 @@ class McpTestingServer:
             elif method == "tools/call":
                 result = await self._handle_tools_call(params)
             else:
+                if is_notification:
+                    return None
                 raise _JsonRpcError(
                     JSON_RPC_ERRORS["METHOD_NOT_FOUND"],
                     f"Unknown method: {method}",
                 )
+
+            if is_notification:
+                return None
 
             if modern is not None and method != "server/discover":
                 result = {
@@ -149,12 +172,18 @@ class McpTestingServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
         except _JsonRpcError as e:
+            if is_notification:
+                self._log("notification failed:", method, e)
+                return None
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": e.code, "message": e.message, "data": e.data},
             }
         except Exception as e:
+            if is_notification:
+                self._log("notification failed:", method, e)
+                return None
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -230,7 +259,9 @@ class McpTestingServer:
         result = await self.execute_tool(tool_name, tool_args)
 
         return {
-            "content": [{"type": "text", "text": json.dumps(result, default=str, indent=2)}],
+            "content": [
+                {"type": "text", "text": json.dumps(result, default=_json_default, indent=2)}
+            ],
             "isError": not result.get("success", False),
         }
 
@@ -284,10 +315,12 @@ async def run_stdio_server(
         try:
             request = json.loads(line)
             response = await server.handle_request(request)
-            print(json.dumps(response), flush=True)
+            if response is not None:
+                print(json.dumps(response), flush=True)
         except json.JSONDecodeError:
             error_response = {
                 "jsonrpc": "2.0",
+                "id": None,
                 "error": {
                     "code": JSON_RPC_ERRORS["PARSE_ERROR"],
                     "message": "Invalid JSON",

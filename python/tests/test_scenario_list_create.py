@@ -282,6 +282,31 @@ class TestScenarioList:
         assert result.success is True
         assert result.data["total"] == 1
 
+    def test_reports_unparseable_files_in_parse_errors_and_warnings(self, tmp_path):
+        """Broken scenario files are named in parse_errors and warnings without dropping good ones."""
+        _write_scenario(str(tmp_path), "a.scenario.yaml", VALID_SCENARIO_YAML)
+        broken = _write_scenario(str(tmp_path), "b.scenario.yaml", "name: broken\nsteps: [\n")
+        result = scenario_list({"directory": str(tmp_path)})
+        assert result.success is True
+        assert result.data["total"] == 1
+        assert len(result.data["parse_errors"]) == 1
+        assert result.data["parse_errors"][0]["path"] == broken
+        assert "YAML" in result.data["parse_errors"][0]["error"]
+        assert result.warnings is not None
+        assert result.warnings[0].code == "PARSE_ERROR"
+        assert broken in result.warnings[0].message
+
+    def test_handles_non_utf8_file_without_crashing(self, tmp_path):
+        """A scenario file with non-UTF-8 bytes produces a parse_error instead of crashing."""
+        _write_scenario(str(tmp_path), "a.scenario.yaml", VALID_SCENARIO_YAML)
+        bad_path = tmp_path / "b.scenario.yaml"
+        bad_path.write_bytes(VALID_SCENARIO_YAML.encode() + b"# \xff\n")
+        result = scenario_list({"directory": str(tmp_path)})
+        assert result.success is True
+        assert result.data["total"] == 1
+        assert len(result.data["parse_errors"]) == 1
+        assert result.data["parse_errors"][0]["path"] == str(bad_path)
+
 
 class TestScenarioCreate:
     """Tests for the scenario-create command."""

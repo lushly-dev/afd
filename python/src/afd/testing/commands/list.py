@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from afd.core.metadata import Warning
 from afd.core.result import CommandResult, error, success
 from afd.testing.commands._files import find_scenario_files, project_root, resolve_inside
 from afd.testing.scenarios.parser import parse_scenario_file
@@ -76,6 +77,7 @@ def scenario_list(
         )
 
     scenarios: list[dict[str, Any]] = []
+    parse_errors: list[dict[str, str]] = []
     for filepath in files:
         result = parse_scenario_file(filepath)
         if result.success:
@@ -91,6 +93,8 @@ def scenario_list(
                     "has_fixture": sc.fixture is not None,
                 }
             )
+        else:
+            parse_errors.append({"path": filepath, "error": result.error})
 
     total = len(scenarios)
 
@@ -122,11 +126,22 @@ def scenario_list(
     else:
         filtered.sort(key=lambda s: s["name"].lower(), reverse=reverse)
 
+    reasoning = f"Found {total} scenario(s), {len(filtered)} after filtering."
+    if parse_errors:
+        reasoning += f" {len(parse_errors)} file(s) could not be parsed."
+
+    warnings = (
+        [Warning(code="PARSE_ERROR", message=f"{e['path']}: {e['error']}") for e in parse_errors]
+        if parse_errors
+        else None
+    )
+
     return success(
         {
             "total": total,
             "filtered": len(filtered),
             "scenarios": filtered,
+            "parse_errors": parse_errors,
             "filters": {
                 "directory": directory,
                 "tags": tags_filter,
@@ -135,6 +150,7 @@ def scenario_list(
                 "search": search_term,
             },
         },
-        reasoning=f"Found {total} scenario(s), {len(filtered)} after filtering.",
+        reasoning=reasoning,
         confidence=0.95,
+        warnings=warnings,
     )

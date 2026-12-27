@@ -1,5 +1,6 @@
 """Tests for MCP testing server tool calls, execution, factory, and error handling."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -9,6 +10,7 @@ from afd.testing.mcp.server import (
     JSON_RPC_ERRORS,
     McpTestingServer,
     create_mcp_testing_server,
+    run_stdio_server,
 )
 from afd.testing.mcp.tools import (
     create_tool_registry,
@@ -106,6 +108,39 @@ class TestHandleRequestToolsCallValid:
         parsed = json.loads(content_text)
         assert parsed["success"] is True
         assert parsed["data"]["mocked"] is True
+
+    @pytest.mark.asyncio
+    async def test_tools_call_serializes_agent_hints_as_object(self, tmp_path):
+        """_agent_hints should be serialized as a JSON object, not a dataclass repr string."""
+        server = McpTestingServer(cwd=str(tmp_path))
+        response = await server.handle_request(
+            _jsonrpc_request("tools/call", {"name": "scenario-evaluate", "arguments": {}})
+        )
+        assert response is not None
+        parsed = json.loads(response["result"]["content"][0]["text"])
+        assert isinstance(parsed["_agent_hints"], dict)
+        assert parsed["_agent_hints"]["should_retry"] is False
+        assert "HANDLER_NOT_CONFIGURED" in parsed["_agent_hints"]["error_codes"]
+
+    @pytest.mark.asyncio
+    async def test_tools_call_json_default_handles_pydantic_model_class(self):
+        """_json_default should fall back to str() for a Pydantic model class without raising."""
+        from pydantic import BaseModel
+
+        class DummyModel(BaseModel):
+            x: int = 1
+
+        server = McpTestingServer()
+        server._registry["scenario-list"] = AsyncMock(
+            return_value={"success": True, "data": {"cls": DummyModel}}
+        )
+        response = await server.handle_request(
+            _jsonrpc_request("tools/call", {"name": "scenario-list", "arguments": {}})
+        )
+        assert response is not None
+        assert "error" not in response
+        parsed = json.loads(response["result"]["content"][0]["text"])
+        assert "DummyModel" in parsed["data"]["cls"]
 
 
 # ==============================================================================
@@ -401,18 +436,62 @@ class TestInternalErrorHandling:
 
     @pytest.mark.asyncio
     async def test_missing_id_in_request(self):
-        """Should handle requests without an id field gracefully."""
+        """A message without an id field is a JSON-RPC notification and gets no response."""
         server = McpTestingServer()
         response = await server.handle_request({"jsonrpc": "2.0", "method": "ping"})
-        assert response["id"] is None
-        assert response["result"] == {}
+        assert response is None
 
     @pytest.mark.asyncio
     async def test_null_id_preserved(self):
         """Should preserve a null id in the response."""
         server = McpTestingServer()
         response = await server.handle_request({"jsonrpc": "2.0", "id": None, "method": "ping"})
+        assert response is not None
         assert response["id"] is None
+
+    @pytest.mark.asyncio
+    async def test_notifications_return_none(self):
+        """Notifications (including notifications/initialized and failing ones) get no reply."""
+        server = McpTestingServer()
+        assert (
+            await server.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            is None
+        )
+        assert await server.handle_request({"jsonrpc": "2.0", "method": "no/such/method"}) is None
+        assert (
+            await server.handle_request({"jsonrpc": "2.0", "method": "tools/call", "params": "bad"})
+            is None
+        )
+
+    @pytest.mark.asyncio
+    async def test_run_stdio_server_notifications_and_invalid_json(self, monkeypatch, capsys):
+        """Stdio server skips notifications, answers requests, and sets id: null on invalid JSON."""
+        lines = [
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+            "not json",
+        ]
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+
+        loop = asyncio.get_running_loop()
+
+        async def fake_connect_read_pipe(protocol_factory, _pipe):
+            protocol = protocol_factory()
+            protocol.data_received(payload)
+            protocol.eof_received()
+            return None, protocol
+
+        monkeypatch.setattr(loop, "connect_read_pipe", fake_connect_read_pipe)
+        await run_stdio_server(McpTestingServer())
+
+        out_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+        assert len(out_lines) == 2
+        first = json.loads(out_lines[0])
+        second = json.loads(out_lines[1])
+        assert first == {"jsonrpc": "2.0", "id": 1, "result": {}}
+        assert second["jsonrpc"] == "2.0"
+        assert "id" in second and second["id"] is None
+        assert second["error"]["code"] == JSON_RPC_ERRORS["PARSE_ERROR"]
 
 
 # ==============================================================================

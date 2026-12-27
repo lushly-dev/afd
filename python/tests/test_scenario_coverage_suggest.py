@@ -242,6 +242,28 @@ class TestScenarioCoverage:
         assert result.success is False
         assert result.error.code == "NOT_FOUND"
 
+    def test_coverage_reports_unparseable_files(self, tmp_path):
+        """Broken scenario files are returned in parse_errors and warnings while good ones are analyzed."""
+        _write_scenario(str(tmp_path), "a.scenario.yaml", VALID_SCENARIO_YAML)
+        broken = _write_scenario(str(tmp_path), "b.scenario.yaml", "name: broken\nsteps: [\n")
+        result = scenario_coverage_cmd({"directory": str(tmp_path)})
+        assert result.success is True
+        assert result.data["summary"]["total_scenarios"] == 1
+        assert len(result.data["parse_errors"]) == 1
+        assert result.data["parse_errors"][0]["path"] == broken
+        assert result.warnings is not None
+        assert result.warnings[0].code == "PARSE_ERROR"
+        assert broken in result.warnings[0].message
+
+    def test_coverage_only_unparseable_file_reports_parse_error(self, tmp_path):
+        """A directory with only a broken file reports parse_errors instead of NOT_FOUND."""
+        broken = _write_scenario(str(tmp_path), "broken.scenario.yaml", "name: broken\nsteps: [\n")
+        result = scenario_coverage_cmd({"directory": str(tmp_path)})
+        assert result.success is True
+        assert result.data["summary"]["total_scenarios"] == 0
+        assert len(result.data["parse_errors"]) == 1
+        assert result.data["parse_errors"][0]["path"] == broken
+
 
 class TestScenarioSuggest:
     """Tests for the scenario-suggest command."""

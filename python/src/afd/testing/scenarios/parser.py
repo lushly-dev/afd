@@ -552,17 +552,39 @@ def _parse_verification(raw: Any) -> Verification | ParseError | None:
 # ============================================================================
 
 
+def _describe_yaml_error(exc: Exception) -> tuple[str, int | None]:
+    """Describe a YAML parse or constructor error without echoing file contents."""
+    if isinstance(exc, yaml.MarkedYAMLError):
+        problem = (exc.problem or "invalid YAML").splitlines()[0][:200]
+        line = exc.problem_mark.line + 1 if exc.problem_mark is not None else None
+        if line is not None:
+            return f"YAML parse error at line {line}: {problem}", line
+        return f"YAML parse error: {problem}", None
+    raw_msg = str(exc)
+    first_line = (raw_msg.splitlines()[0] if raw_msg else type(exc).__name__)[:200]
+    return f"YAML parse error: {first_line}", None
+
+
 def parse_scenario(yaml_str: str, file_path: str = "<string>") -> ParseResult:
     """Parse a scenario from a YAML string."""
     try:
         raw = yaml.safe_load(yaml_str)
-        return _validate_scenario_yaml(raw, file_path)
-    except yaml.YAMLError as e:
+    except (
+        yaml.YAMLError,
+        ValueError,
+        OverflowError,
+        LookupError,
+        AttributeError,
+        RecursionError,
+    ) as e:
+        message, line = _describe_yaml_error(e)
         return ParseError(
             success=False,
-            error=f"YAML parse error: {e}",
+            error=message,
             path=file_path,
+            line=line,
         )
+    return _validate_scenario_yaml(raw, file_path)
 
 
 def parse_scenario_file(path: str) -> ParseResult:
@@ -570,13 +592,13 @@ def parse_scenario_file(path: str) -> ParseResult:
     try:
         with open(path, encoding="utf-8") as f:
             content = f.read()
-        return parse_scenario(content, path)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         return ParseError(
             success=False,
             error=f"Failed to read file: {e}",
             path=path,
         )
+    return parse_scenario(content, path)
 
 
 def parse_scenario_dir(dir_path: str) -> list[ParseResult]:

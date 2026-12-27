@@ -9,10 +9,13 @@ Port of packages/testing/src/mcp/hints.ts
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
 T = TypeVar("T")
+
+_PRIORITY_MUTATION_RE = re.compile(r"[-.](create|delete)\b")
 
 
 @dataclass
@@ -70,7 +73,7 @@ def generate_test_report_hints(report: dict[str, Any]) -> AgentHints:
         interpretation_confidence=pass_rate,
     )
 
-    failed_scenarios = [s for s in scenarios if s.get("outcome") in ("fail", "error")]
+    failed_scenarios = [s for s in scenarios if s.get("outcome") in ("fail", "error", "partial")]
 
     if failed_scenarios:
         hints.next_steps.append(f"Review {len(failed_scenarios)} failed scenario(s)")
@@ -81,7 +84,7 @@ def generate_test_report_hints(report: dict[str, Any]) -> AgentHints:
         for scenario in failed_scenarios:
             for step in scenario.get("step_results", []):
                 step_error = step.get("error")
-                if step_error and step_error.get("type"):
+                if isinstance(step_error, dict) and step_error.get("type"):
                     error_types.add(step_error["type"])
         if error_types:
             hints.error_codes = list(error_types)
@@ -90,7 +93,8 @@ def generate_test_report_hints(report: dict[str, Any]) -> AgentHints:
     step_index = 0
     for scenario in scenarios:
         for step in scenario.get("step_results", []):
-            if step.get("error", {}).get("type") == "expectation_mismatch":
+            step_error = step.get("error")
+            if isinstance(step_error, dict) and step_error.get("type") == "expectation_mismatch":
                 mismatch_steps.append(step_index)
             step_index += 1
     if mismatch_steps:
@@ -129,7 +133,7 @@ def generate_coverage_hints(
         hints.next_steps.append(f"{len(untested)} command(s) have no test coverage")
         hints.next_steps.append("Consider using scenario-create to generate test templates")
 
-        priority_commands = [cmd for cmd in untested if ".create" in cmd or ".delete" in cmd]
+        priority_commands = [cmd for cmd in untested if _PRIORITY_MUTATION_RE.search(cmd)]
         if priority_commands:
             hints.next_steps.append(
                 f"Priority: Test {', '.join(priority_commands)} (mutation commands)"

@@ -13,6 +13,7 @@ import logging
 import os
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from afd.core.result import CommandResult, error, success
@@ -26,6 +27,7 @@ from afd.testing.scenarios.executor import InProcessExecutor, InProcessExecutorC
 from afd.testing.scenarios.parser import parse_scenario_file
 from afd.testing.scenarios.types import (
     Scenario,
+    ScenarioError,
     ScenarioResult,
     TestReport,
     calculate_summary,
@@ -112,7 +114,7 @@ async def scenario_evaluate(
                 "'scenarios' must be a list of file paths",
                 suggestion="Pass scenario file paths relative to the project root.",
             )
-        resolved_files: list[str] = []
+        resolved_paths: list[Path] = []
         for scenario_file in scenario_files:
             resolved = resolve_inside(scenario_file, base)
             if not scenario_file.endswith(SCENARIO_SUFFIXES) or resolved is None:
@@ -125,8 +127,14 @@ async def scenario_evaluate(
                     ),
                     details={"field": "scenarios"},
                 )
-            resolved_files.append(str(resolved))
-        files = resolved_files
+            resolved_paths.append(resolved)
+        if not any(path.is_file() for path in resolved_paths):
+            return error(
+                "NOT_FOUND",
+                f"Scenario file not found: {scenario_files[0][:200]}",
+                suggestion="Check that the scenario file exists inside the project root.",
+            )
+        files = [str(path) for path in resolved_paths]
     else:
         scenario_dir = (
             resolve_inside(directory, base) if isinstance(directory, (str, os.PathLike)) else None
@@ -151,8 +159,8 @@ async def scenario_evaluate(
             suggestion="Check that the directory contains .scenario.yaml files.",
         )
 
-    # Parse scenarios
-    parsed_scenarios = []
+    # Parse scenarios; keep unparseable files so they are reported as error scenarios.
+    entries: list[tuple[Scenario | None, str, str | None]] = []
     for filepath in files:
         result = parse_scenario_file(filepath)
         if result.success:
@@ -162,9 +170,11 @@ async def scenario_evaluate(
                 continue
             if tags_filter and not all(t in scenario.tags for t in tags_filter):
                 continue
-            parsed_scenarios.append((scenario, filepath))
+            entries.append((scenario, filepath, None))
+        else:
+            entries.append((None, filepath, result.error))
 
-    if not parsed_scenarios:
+    if not entries:
         return error(
             "NOT_FOUND",
             "No scenarios matched the given filters",
@@ -181,7 +191,27 @@ async def scenario_evaluate(
     )
     executor = InProcessExecutor(config)
 
-    async def run_one(scenario: Scenario, filepath: str) -> ScenarioResult:
+    async def run_one(
+        scenario: Scenario | None, filepath: str, parse_error: str | None
+    ) -> ScenarioResult:
+        if scenario is None:
+            now = datetime.now(UTC)
+            return ScenarioResult(
+                scenario_path=filepath,
+                job_name="",
+                outcome="error",
+                duration_ms=0,
+                step_results=[],
+                passed_steps=0,
+                failed_steps=0,
+                skipped_steps=0,
+                started_at=now,
+                completed_at=now,
+                error=ScenarioError(
+                    type="parse_error",
+                    message=parse_error or "Scenario could not be parsed",
+                ),
+            )
         try:
             if timeout is None:
                 result = await executor.execute(scenario)
@@ -206,11 +236,11 @@ async def scenario_evaluate(
         return result
 
     # Run in batches of `concurrency`; fail_fast stops after the failing batch.
-    for i in range(0, len(parsed_scenarios), concurrency):
-        batch = parsed_scenarios[i : i + concurrency]
-        batch_results = await asyncio.gather(*(run_one(s, p) for s, p in batch))
+    for i in range(0, len(entries), concurrency):
+        batch = entries[i : i + concurrency]
+        batch_results = await asyncio.gather(*(run_one(s, p, e) for s, p, e in batch))
         results.extend(batch_results)
-        if fail_fast and any(r.outcome in ("fail", "error") for r in batch_results):
+        if fail_fast and any(r.outcome in ("fail", "partial", "error") for r in batch_results):
             break
 
     total_duration = int((time.monotonic() - start_time) * 1000)
@@ -232,6 +262,14 @@ async def scenario_evaluate(
         formatted_output = _format_markdown(report)
 
     exit_code = 0 if summary.failed_scenarios == 0 and summary.error_scenarios == 0 else 1
+
+    reasoning = (
+        f"Executed {summary.total_scenarios} scenario(s): "
+        f"{summary.passed_scenarios} passed, {summary.failed_scenarios} failed"
+    )
+    if summary.error_scenarios:
+        reasoning += f", {summary.error_scenarios} error(s)"
+    reasoning += "."
 
     return success(
         {
@@ -258,6 +296,11 @@ async def scenario_evaluate(
                         "passed_steps": r.passed_steps,
                         "failed_steps": r.failed_steps,
                         "skipped_steps": r.skipped_steps,
+                        **(
+                            {"error": {"type": r.error.type, "message": r.error.message}}
+                            if r.error is not None
+                            else {}
+                        ),
                     }
                     for r in results
                 ],
@@ -265,7 +308,7 @@ async def scenario_evaluate(
             "exit_code": exit_code,
             "formatted_output": formatted_output,
         },
-        reasoning=f"Executed {summary.total_scenarios} scenario(s): {summary.passed_scenarios} passed, {summary.failed_scenarios} failed.",
+        reasoning=reasoning,
         confidence=0.95,
     )
 
@@ -278,7 +321,10 @@ def _format_terminal(report: TestReport) -> str:
     lines.append("=" * len(report.title))
     for r in report.scenarios:
         icon = {"pass": "✓", "fail": "✗", "error": "⚠", "partial": "◐"}.get(r.outcome, "○")
-        lines.append(f"  {icon} {r.job_name} ({r.duration_ms}ms)")
+        label = r.job_name or r.scenario_path
+        lines.append(f"  {icon} {label} ({r.duration_ms}ms)")
+        if r.error is not None:
+            lines.append(f"    └─ {r.error.type}: {r.error.message}")
     lines.append("")
     lines.append(
         f"Results: {s.passed_scenarios}/{s.total_scenarios} passed "
@@ -304,5 +350,14 @@ def _format_markdown(report: TestReport) -> str:
     lines.append("| Job | Outcome | Duration |")
     lines.append("|-----|---------|----------|")
     for r in report.scenarios:
-        lines.append(f"| {r.job_name} | {r.outcome} | {r.duration_ms}ms |")
+        label = r.job_name or r.scenario_path
+        lines.append(f"| {label} | {r.outcome} | {r.duration_ms}ms |")
+    error_rows = [r for r in report.scenarios if r.error is not None]
+    if error_rows:
+        lines.append("")
+        lines.append("## Errors")
+        for r in error_rows:
+            assert r.error is not None
+            label = r.job_name or r.scenario_path
+            lines.append(f"- **{label}**: `{r.error.type}` — {r.error.message}")
     return "\n".join(lines)
