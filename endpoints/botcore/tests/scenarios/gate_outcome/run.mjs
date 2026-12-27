@@ -6,26 +6,32 @@
  *
  * Usage: node run.mjs <scenario.yaml>...
  *
- * Each scenario gets its own empty run directory, which `harness.py prepare` fills with the
+ * Each scenario gets its own empty run directory and runs up to four concurrently, preserving
+ * input order in the JSON report. `harness.py prepare` fills each run directory with the
  * scenario's world: a git checkout of the invented repository (the working directory of every
  * step) and the recorded GitHub answers. Every step then runs `cli.mjs call <command> <json>
  * --format json`, which hands it to `harness.py call` with the run directory in
  * GATE_OUTCOME_RUN, so the record is the run's own. GATE_OUTCOME_PYTHON names the interpreter
- * that has Botcore installed (default: python).
+ * that has Botcore installed (default: python), and GATE_OUTCOME_HARNESS overrides the harness
+ * script (default: `harness.py` beside this file).
  *
  * Prints one JSON report: each scenario's outcome and every assertion that did not pass. Exit 0
  * when every scenario passed, 1 when one did not, 2 when the runner could not start.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const MAX_CONCURRENCY = 4;
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const root = resolve(here, '../../../../..');
 const testingEntry = join(root, 'packages/testing/dist/index.js');
-const harness = join(here, 'harness.py');
+const harness = process.env.GATE_OUTCOME_HARNESS
+	? resolve(process.env.GATE_OUTCOME_HARNESS)
+	: join(here, 'harness.py');
 const python = process.env.GATE_OUTCOME_PYTHON || 'python';
 
 function fail(message) {
@@ -61,18 +67,40 @@ function failures(step) {
 		.map(({ path, matcher, description }) => ({ path, matcher, description }));
 }
 
+function prepareScenario(runDir, file) {
+	return new Promise((resolvePrepare) => {
+		const child = spawn(python, [harness, 'prepare', runDir, basename(file)], {
+			stdio: ['ignore', 'ignore', 'pipe'],
+			windowsHide: true,
+		});
+		let stderr = '';
+		child.stderr.setEncoding('utf-8');
+		child.stderr.on('data', (chunk) => {
+			stderr += chunk;
+		});
+		child.on('error', (error) => {
+			resolvePrepare({ status: null, stderr, error });
+		});
+		child.on('close', (code, signal) => {
+			resolvePrepare({
+				status: code,
+				stderr: stderr || (signal ? `prepare terminated by signal ${signal}` : ''),
+				error: null,
+			});
+		});
+	});
+}
+
 async function runOne(file) {
 	const runDir = mkdtempSync(join(tmpdir(), 'gate-outcome-scenario-'));
 	try {
-		const prepared = spawnSync(python, [harness, 'prepare', runDir, basename(file)], {
-			encoding: 'utf-8',
-			windowsHide: true,
-		});
+		const prepared = await prepareScenario(runDir, file);
 		if (prepared.status !== 0) {
 			return {
 				file,
 				outcome: 'error',
-				error: prepared.stderr || prepared.error?.message,
+				error:
+					prepared.stderr || prepared.error?.message || `prepare exited with ${prepared.status}`,
 				steps: [],
 			};
 		}
@@ -104,11 +132,33 @@ async function runOne(file) {
 			})),
 		};
 	} finally {
-		rmSync(runDir, { recursive: true, force: true });
+		rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 }
 
-const scenarios = [];
-for (const file of files) scenarios.push(await runOne(file));
+const scenarios = new Array(files.length);
+const workers = Math.min(
+	files.length,
+	Math.max(1, Math.min(availableParallelism(), MAX_CONCURRENCY))
+);
+let next = 0;
+await Promise.all(
+	Array.from({ length: workers }, async () => {
+		while (next < files.length) {
+			const index = next++;
+			const file = files[index];
+			try {
+				scenarios[index] = await runOne(file);
+			} catch (error) {
+				scenarios[index] = {
+					file,
+					outcome: 'error',
+					error: error instanceof Error ? error.message : String(error),
+					steps: [],
+				};
+			}
+		}
+	})
+);
 process.stdout.write(`${JSON.stringify({ scenarios }, null, 2)}\n`);
 process.exitCode = scenarios.every((scenario) => scenario.outcome === 'pass') ? 0 : 1;
