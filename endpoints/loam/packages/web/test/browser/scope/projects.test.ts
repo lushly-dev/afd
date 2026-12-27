@@ -120,6 +120,8 @@ const appErrors = (opened: ShellPage) => opened.errors.filter((error) => error !
 
 const section = (page: Page) => page.locator('loam-main loam-projects-section');
 const heading = (page: Page) => section(page).locator('h1');
+/** The hub's rows, a project each. */
+const rowsOf = (page: Page) => section(page).locator('loam-project-hub li');
 /** The section's region, which is busy while it reads. */
 const region = (page: Page) => section(page).locator('section.section');
 
@@ -166,13 +168,25 @@ const focusedName = (page: Page) =>
 	});
 
 async function create(page: Page, name: string, slug = ''): Promise<void> {
-	// New project is a toggle, and an empty list opens the form itself (7.7).
+	// New project is a toggle, and an empty list opens the form itself (7.7): once the list is read, or the press
+	// may close the form it has just opened.
+	await expect
+		.poll(() =>
+			section(page)
+				.locator('loam-project-hub')
+				.evaluate((hub) => (hub as unknown as { held?: number | null }).held ?? null)
+		)
+		.not.toBeNull();
 	if ((await section(page).locator('form#create').count()) === 0) {
 		await section(page).locator('violet-button', { hasText: 'New project' }).click();
 	}
 	await fill(page, 'Name', name);
 	if (slug) await fill(page, 'Slug', slug);
 	await section(page).locator('violet-button', { hasText: 'Create' }).click();
+	// Saved or refused: the journal may be still for a moment before it.
+	await expect
+		.poll(() => section(page).evaluate((it) => (it as unknown as { busy: boolean }).busy))
+		.toBe(false);
 	await settle(page);
 }
 
@@ -188,11 +202,13 @@ describe('who a project is for, and what it is for (#5769)', () => {
 		await fill(page, 'Purpose', 'Sell candles online before the holidays');
 		expect(await axe(page), 'the form').toEqual([]);
 		await page.keyboard.press('Enter');
-		const rows = section(page).locator('tbody tr');
+		const rows = rowsOf(page);
 		await expect.poll(() => rows.count()).toBe(2);
-		expect(await rows.nth(1).locator('td').nth(1).textContent()).toBe('Coast Candles');
-		// None is asked for: a project of the team's own has an empty cell, and sent nothing.
-		expect(await rows.nth(0).locator('td').nth(1).textContent()).toBe('');
+		// None is asked for: a project with no customer is the team's own, and sent nothing.
+		expect(await section(page).locator('loam-project-hub section h2').allTextContents()).toEqual([
+			'Coast Candles 1',
+			'Our own 1',
+		]);
 		const made = (await journal(page)).filter(({ command }) => command === 'project-create');
 		expect(made.map(({ input }) => input)).toEqual([
 			{ name: 'Annual report' },
@@ -203,9 +219,10 @@ describe('who a project is for, and what it is for (#5769)', () => {
 			},
 		]);
 
-		// The filter finds words of either, as `project-list` does.
-		await fill(page, 'Filter', 'holidays CANDLES');
+		// The search finds words of either, as `project-list` does, and shows the purpose it found one in.
+		await fill(page, 'Find a project', 'holidays CANDLES');
 		await expect.poll(() => rows.count()).toBe(1);
+		expect(await rows.locator('p').textContent()).toBe('Sell candles online before the holidays');
 		await section(page).locator('a', { hasText: 'Winter shop' }).click();
 		await expect.poll(() => heading(page).textContent()).toBe('Winter shop');
 		const purpose = section(page).locator('p.purpose');
@@ -550,7 +567,6 @@ describe('who a project is for, and what it is for (#5769)', () => {
 		const make = await holding(page, 'project-create');
 		await fill(page, 'Name', 'A secret');
 		await fill(page, 'Purpose', 'Not yet told');
-		await fill(page, 'Filter', 'A secret customer');
 		await kernelCall(page, 'auth-sign-in', {
 			method: 'credentials',
 			email: 'someone@example.com',
@@ -559,7 +575,6 @@ describe('who a project is for, and what it is for (#5769)', () => {
 		await expect.poll(() => section(page).locator('form#create').count()).toBe(1);
 		expect(await value(page, 'Name')).toBe('');
 		expect(await value(page, 'Purpose')).toBe('');
-		await expect.poll(() => value(page, 'Filter')).toBe('');
 		await fill(page, 'Name', 'Mine');
 		await press(page, 'Create');
 		await make.held(1);
@@ -615,7 +630,7 @@ describe('P2-E9: the projects section', () => {
 		await create(page, 'Atlas');
 		// Its row takes focus once the list has it.
 		await expect.poll(async () => (await focused(page)).label).toBe('Atlas');
-		expect(await section(page).locator('tbody tr').count()).toBe(1);
+		expect(await rowsOf(page).count()).toBe(1);
 		// A taken slug, beside its field, which takes focus; nothing created.
 		await create(page, 'Another', 'atlas');
 		const slug = section(page).locator('violet-text-field[invalid]');
@@ -654,7 +669,7 @@ describe('P2-E9: the projects section', () => {
 		await expect.poll(async () => (await stateOf(page)).scope.project).toBeUndefined();
 		await expect.poll(() => heading(page).textContent()).toBe('Projects');
 		await expect.poll(async () => (await focused(page)).tag).toBe('h1');
-		expect(await section(page).locator('tbody tr').count()).toBe(0);
+		expect(await rowsOf(page).count()).toBe(0);
 		// What the archive did is said across the scope move it caused, which shows the list (N1).
 		await expect
 			.poll(() => section(page).locator('.said').textContent())
@@ -675,8 +690,10 @@ describe('P2-E9: the projects section', () => {
 		})) as { error?: { code: string } };
 		expect(archived.error?.code).toBe('PROJECT_ARCHIVED');
 
-		// Restore, from its home: `Show archived` finds it.
-		await section(page).locator('label.check input').check();
+		// Restore, from its home: showing the archived ones finds it.
+		const show = section(page).locator('violet-select[data-ref="status"]');
+		await show.locator('button.trigger').click();
+		await show.locator('violet-option[value="archived"]').click();
 		await section(page).locator('a', { hasText: 'Atlas North' }).click();
 		await expect.poll(() => heading(page).textContent()).toBe('Atlas North');
 		expect(await section(page).locator('.facts').textContent()).toContain('Archived');
@@ -930,7 +947,7 @@ describe("P2-E8: the projects section's shape, under `/` and `/loam/`", () => {
 				expect(await heading(page).textContent()).toBe('Projects');
 				await kernelCall(page, 'project-create', { name: 'Beacon' });
 				await settle(page);
-				await expect.poll(() => section(page).locator('tbody tr').count()).toBe(1);
+				await expect.poll(() => rowsOf(page).count()).toBe(1);
 				expect(await section(page).locator('a', { hasText: 'Beacon' }).getAttribute('href')).toBe(
 					`${served.root}personal/p/beacon`
 				);
@@ -1072,54 +1089,42 @@ describe('P2-E12: the projects section under axe, in every theme and density, an
 });
 
 describe('the accessibility review of step 7 (A3 to A11)', () => {
-	it('A4, A7, A8: create clears a filter that hides the row, a filter says its result, and an empty filter says why nothing shows', async () => {
+	it('A4, A7, A8: create clears a search that hides the row, a search says its result, and an empty list says why nothing shows', async () => {
 		const opened = await openProjects();
 		const { page } = opened;
 		await create(page, 'Atlas');
-		await section(page)
-			.locator('violet-text-field', { hasText: '' })
-			.filter({ has: page.locator('label:text-is("Filter")') })
-			.locator('input')
-			.fill('zzz');
+		await fill(page, 'Find a project', 'zzz');
 		await expect
 			.poll(() => section(page).locator('.said').textContent(), { timeout: 3_000 })
 			.toBe('No project matches');
-		await section(page)
-			.locator('violet-text-field')
-			.filter({ has: page.locator('label:text-is("Filter")') })
-			.locator('input')
-			.fill('atl');
+		await fill(page, 'Find a project', 'atl');
 		await expect
 			.poll(() => section(page).locator('.said').textContent(), { timeout: 3_000 })
-			.toBe('1 of 1 projects');
-		await section(page)
-			.locator('violet-text-field')
-			.filter({ has: page.locator('label:text-is("Filter")') })
-			.locator('input')
-			.fill('zzz');
-		// A new project the filter would hide: the filter clears, and its row takes focus.
+			.toBe('1 project');
+		await fill(page, 'Find a project', 'zzz');
+		// A new project the search would hide: the search clears, and its row takes focus.
 		await create(page, 'Beacon');
 		await expect.poll(async () => (await focused(page)).label).toBe('Beacon');
-		expect(await section(page).locator('tbody tr').count()).toBe(2);
-		// The cleared filter's timer, 500 ms, leaves what create said alone (N3).
+		expect(await rowsOf(page).count()).toBe(2);
+		// The cleared search's timer, 500 ms, leaves what create said alone (N3).
 		expect(await section(page).locator('.said').textContent()).toBe('Beacon created');
 		await page.waitForTimeout(800);
 		expect(await section(page).locator('.said').textContent()).toBe('Beacon created');
-		// Every project archived, with no filter: the list says why it shows none.
+		// Every project archived, with nothing searched: the list says why it shows none.
 		for (const slug of ['atlas', 'beacon'])
 			await kernelCall(page, 'project-archive', { project: slug });
 		await expect
-			.poll(() => section(page).locator('p.empty').textContent())
-			.toBe('No active projects. Show archived to see 2.');
+			.poll(() => section(page).locator('p.count').textContent())
+			.toBe('No active projects');
 		await opened.context.close();
 	}, 60_000);
 
-	it("A7: a filter's result is not said once the person has opened a project", async () => {
+	it("A7: a search's count is not said once the person has opened a project", async () => {
 		const opened = await openProjects();
 		const { page } = opened;
 		await create(page, 'Atlas');
-		await fill(page, 'Filter', 'atl');
-		// Opened before typing has paused for the 500 ms after which the result is said.
+		await fill(page, 'Find a project', 'atl');
+		// Opened before typing has paused for the 500 ms after which the count is said.
 		await section(page).locator('a', { hasText: 'Atlas' }).click();
 		await expect.poll(() => heading(page).textContent()).toBe('Atlas');
 		const heard = await section(page)

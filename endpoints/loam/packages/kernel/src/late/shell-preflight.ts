@@ -202,7 +202,8 @@ export async function shellTargets(
 	}
 
 	if (WORKSPACE_ACTS.has(name)) at.add(null);
-	if (ALL_NOTICES.has(name) && arg.all === true) every();
+	// `project-work-list` tells of the latest work in each project it finds.
+	if (name === 'project-work-list' || (ALL_NOTICES.has(name) && arg.all === true)) every();
 	if (arg.document !== undefined) await document(arg.document);
 	if (name === 'document-list' && arg.project === 'all') every();
 	else if (arg.project !== undefined) project(arg.project);

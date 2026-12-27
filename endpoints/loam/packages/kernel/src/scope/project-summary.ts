@@ -14,11 +14,10 @@ import {
 import * as z from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelCallFields, KernelFieldContext } from '../context-fields.js';
-import { kernelFailure } from '../errors.js';
 import type { AppSummary, CallOptions } from '../types.js';
 import { projectNotFound } from './middleware.js';
 import type { ScopeRuntime } from './runtime.js';
-import { forApp } from './scope-commands.js';
+import { forApp, notLoaded } from './scope-commands.js';
 
 export interface ProjectSummaryDeps {
 	scope: ScopeRuntime;
@@ -68,12 +67,7 @@ export function createProjectSummaryCommand(deps: ProjectSummaryDeps): ZodComman
 			try {
 				rows = await import('./project-summary-rows.js');
 			} catch {
-				return kernelFailure(
-					'LATE_COMMANDS_UNAVAILABLE',
-					"The project's summaries could not load",
-					'Reload to try again, and check that the deployment serves its assets',
-					{ retryable: true }
-				);
+				return notLoaded(context, "The project's summaries");
 			}
 			const shown =
 				(context as KernelFieldContext).caller === undefined ? project : forApp(project);

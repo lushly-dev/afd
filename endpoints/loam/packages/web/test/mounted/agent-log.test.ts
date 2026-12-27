@@ -847,7 +847,8 @@ describe('the log of an agent outside Loam (#5745)', () => {
 				password: 'x',
 			});
 			await expect.poll(() => seen(page), POLL).toEqual([]);
-			expect(await log(page).locator('.places').isVisible()).toBe(false);
+			// The box goes with the next drawing, just after its lines.
+			await expect.poll(() => log(page).locator('.places').isVisible(), POLL).toBe(false);
 		});
 	});
 

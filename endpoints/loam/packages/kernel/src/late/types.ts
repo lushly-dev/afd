@@ -249,3 +249,9 @@ export interface LateParts {
 	/** How each agent's calls go, as they go (#5635). */
 	activity: import('../types.js').ActivityFeedV1;
 }
+
+/** What a layout read shows of the inspector: whether it is open, and the compact class's drawer. */
+export interface Presented {
+	inspector: { open: boolean };
+	compact: { drawer: string | null };
+}

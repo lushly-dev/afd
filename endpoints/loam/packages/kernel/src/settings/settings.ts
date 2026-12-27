@@ -66,6 +66,7 @@ import type {
 	SettingsKit,
 } from './types.js';
 
+export { createProjectWorkCommand } from '../scope/project-work.js';
 export { createAutonomy } from './autonomy.js';
 export { resolveAutonomy } from './autonomy-rules.js';
 export {

@@ -1,8 +1,7 @@
 /**
  * @fileoverview `loam-projects-section` (phase 2 specification, 7.7), in the `sections` chunk: main's
- * projects section. At workspace level, the list: `h1` Projects, a filter, a table of name, customer, status and
- * updated, each row a link to the project's home, `Show archived`, and `New project`'s inline form, whose
- * refusal shows beside its field. In a project, its home: the name, what it is for and who for, its status and
+ * projects section. At workspace level, the list: `h1` Projects, the hub (`project-hub.ts`), which finds and groups the
+ * projects and says who last worked on each, and `New project`'s inline form, whose refusal shows beside its field. In a project, its home: the name, what it is for and who for, its status and
  * access, Edit, Archive or Restore, then one card per app with a summary, from `project-summary-get`.
  *
  * Trust (13, architecture section 7): the shell never reads an app's resources, only what each summary
@@ -19,7 +18,6 @@ import type {
 	ProjectV1,
 	ResourceLinkV1,
 } from '@lushly-dev/loam-kernel';
-import { searchProjects } from '@lushly-dev/loam-kernel/project-search';
 import type { CommandResult, DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/text-field/define';
@@ -33,12 +31,13 @@ import {
 	type DocumentsCardView,
 	dateOf,
 	documentsCardOf,
-	el,
 	isoOf,
 	numberOf,
 	REPORT,
 	sentences,
 } from './cards.js';
+import { changesDocuments } from './dom.js';
+import type { HubChoices, HubHost, LoamProjectHub } from './project-hub.js';
 import { styles } from './section-styles.js';
 
 const SLUG_HELP =
@@ -55,6 +54,9 @@ const NO_ERRORS: Readonly<Record<Field | 'form', string>> = {
 	slug: '',
 	form: '',
 };
+
+/** What the hub shows a person who has chosen nothing. */
+const ALL: HubChoices = { query: '', status: 'active', arrange: 'customer' };
 
 /** Where a `project-create` or `project-update` refusal belongs. */
 const FIELD_OF: Readonly<Record<string, Field>> = {
@@ -118,53 +120,21 @@ const createForm = html<LoamProjectsSection>`
 	</form>
 `;
 
+/** The list is the hub's, whose chunk upgrades it: the button is beside its search, and the form under both. */
 const list = html<LoamProjectsSection>`
-	<header class="head">
-		<h1 id="heading" tabindex="-1">Projects</h1>
+	<h1 id="heading" tabindex="-1">Projects</h1>
+	<loam-project-hub data-ref="hub">
 		<violet-button
+			slot="action"
 			data-ref="newButton"
 			appearance="primary"
 			aria-expanded="${(x) => String(x.formOpen)}"
 			@click="${(x) => x.openForm()}"
 			><violet-icon slot="before" icon="system/plus" decorative></violet-icon>New project</violet-button
 		>
-	</header>
-	${when((x) => x.formOpen, createForm)}
-	<div class="tools">
-		<violet-text-field
-			label="Filter"
-			placeholder="Name, customer or purpose"
-			type="search"
-			:value="${(x) => x.filter}"
-			@input="${(x, c) => {
-				x.filter = (c.event.target as VioletTextField).value;
-			}}"
-		></violet-text-field>
-		<label class="check"
-			><input
-				type="checkbox"
-				?checked="${(x) => x.showArchived}"
-				@change="${(x, c) => x.setArchived((c.event.target as HTMLInputElement).checked)}"
-			/>Show archived</label
-		>
-	</div>
-	${when(
-		(x) => x.loaded && x.projects.length === 0,
-		html<LoamProjectsSection>`<p class="empty">No projects yet</p>`
-	)}
-	${when(
-		(x) => x.shown.length > 0,
-		html<LoamProjectsSection>`<table aria-labelledby="heading">
-			<thead>
-				<tr><th scope="col">Name</th><th scope="col">Customer</th><th scope="col">Status</th><th scope="col">Updated</th></tr>
-			</thead>
-			<tbody data-ref="rows"></tbody>
-		</table>`
-	)}
-	${when(
-		(x) => x.projects.length > 0 && x.shown.length === 0,
-		html<LoamProjectsSection>`<p class="empty">${(x) => x.noneShown}</p>`
-	)}
+		${when((x) => x.formOpen, createForm)}
+		${when((x) => x.empty, html<LoamProjectsSection>`<p class="empty">No projects yet</p>`)}
+	</loam-project-hub>
 `;
 
 const editForm = html<LoamProjectsSection>`
@@ -277,13 +247,16 @@ export class LoamProjectsSection extends FASTElement {
 	/** `list` at workspace level; `home` in a project, which is the active one. */
 	declare view: 'list' | 'home';
 	declare project: ProjectV1 | null;
-	declare projects: ProjectV1[];
+	/** Every project the person can open, on a home: what its links name. */
+	projects: ProjectV1[] = [];
 	declare cards: CardView[];
 	/** The home's `Documents` card, the shell's, not an app's summary (documents specification, 8.3). */
 	declare documents: DocumentsCardView | null;
 	declare loaded: boolean;
-	declare filter: string;
-	declare showArchived: boolean;
+	/** Whether there is no project for the person to open. */
+	declare empty: boolean;
+	/** What the person chose in the hub, kept while they visit a project. */
+	choices: HubChoices = ALL;
 	declare formOpen: boolean;
 	declare busy: boolean;
 	declare errors: Record<Field | 'form', string>;
@@ -321,12 +294,12 @@ export class LoamProjectsSection extends FASTElement {
 	}
 
 	#reads = 0;
+	/** A read soon to begin or still running, and whether something changed since it began. */
+	#later: ReturnType<typeof setTimeout> | undefined;
+	#stale = false;
 	#unsubscribe: (() => void) | null = null;
-	/** The project a create made, whose row takes focus once the list has it. */
-	#created: string | null = null;
 	/** Whether the empty list opened its form already, so a person's Cancel keeps it closed (A3). */
 	#emptyOpened = false;
-	#filterTimer: ReturnType<typeof setTimeout> | undefined;
 	/** What the section's own archive said, kept across the scope move it causes, which clears the rest. */
 	#carried = '';
 	/** Whether this home's first read says what it found, once it has ended and focus is in the section. */
@@ -345,12 +318,10 @@ export class LoamProjectsSection extends FASTElement {
 		this.workspace = '';
 		this.view = 'list';
 		this.project = null;
-		this.projects = [];
 		this.cards = [];
 		this.documents = null;
 		this.loaded = false;
-		this.filter = '';
-		this.showArchived = false;
+		this.empty = false;
 		this.failure = '';
 		this.#left();
 	}
@@ -363,34 +334,14 @@ export class LoamProjectsSection extends FASTElement {
 	override disconnectedCallback(): void {
 		this.#unsubscribe?.();
 		this.#unsubscribe = null;
+		clearTimeout(this.#later);
+		this.#later = undefined;
 		super.disconnectedCallback();
-	}
-
-	/** What the list shows: what `project-list` finds for the filter, and the archived ones only when asked. */
-	get shown(): ProjectV1[] {
-		return searchProjects(
-			this.projects.filter((project) => this.showArchived || project.status !== 'archived'),
-			{ query: this.filter }
-		).rows;
-	}
-
-	/** Why the list shows no row while it holds projects: the filter, or only archived ones (A8). */
-	get noneShown(): string {
-		if (this.filter.trim()) return 'No project matches';
-		const archived = this.projects.filter((project) => project.status === 'archived').length;
-		return `No active projects. Show archived to see ${numberOf(archived)}.`;
 	}
 
 	get allUrl(): string {
 		return formatRoute(
 			{ kind: 'section', workspace: this.workspace, section: 'projects', rest: [] },
-			this.base
-		);
-	}
-
-	homeOf(project: ProjectV1): string {
-		return formatRoute(
-			{ kind: 'project', workspace: this.workspace, project: project.slug },
 			this.base
 		);
 	}
@@ -429,18 +380,24 @@ export class LoamProjectsSection extends FASTElement {
 		if (!kernel) return;
 		const read = ++this.#reads;
 		try {
-			// Every project the actor may enter, active and archived, so the filter and the checkbox need no read.
-			const listed = await kernel.call<{ projects: ProjectV1[] }>('project-list', {
-				status: 'all',
-			});
-			if (read !== this.#reads) return;
-			this.projects = listed.data?.projects ?? [];
-			// "No projects yet, with the form open" (7.7): opened once, with focus left where it is (A3).
-			if (this.view === 'list' && this.projects.length === 0 && !this.#emptyOpened) {
-				this.#emptyOpened = true;
-				this.formOpen = true;
-			}
-			if (this.view === 'home' && this.project) {
+			if (this.view === 'list') {
+				const hub = await this.#hub();
+				// The hub's chunk, still loading, may let two reads go on in either order: only the latest asks.
+				if (!hub || read !== this.#reads) return;
+				const held = await hub.read();
+				if (read !== this.#reads) return;
+				if (held !== undefined) this.empty = held === 0;
+				// "No projects yet, with the form open" (7.7): opened once, with focus left where it is (A3).
+				if (this.empty && !this.#emptyOpened) {
+					this.#emptyOpened = true;
+					this.formOpen = true;
+				}
+			} else if (this.project) {
+				const listed = await kernel.call<{ projects: ProjectV1[] }>('project-list', {
+					status: 'all',
+				});
+				if (read !== this.#reads) return;
+				this.projects = listed.data?.projects ?? [];
 				const summary = await kernel.call<ProjectSummaryResult>('project-summary-get', {
 					project: this.project.id,
 				});
@@ -457,8 +414,8 @@ export class LoamProjectsSection extends FASTElement {
 			}
 			this.failure = '';
 		} catch (cause) {
-			// The section says it could not read, and is no longer loading, whatever threw (T1).
 			if (read !== this.#reads) return;
+			// The section says so, and is no longer loading, whatever threw (T1).
 			this.failure = `The projects could not be read: ${String((cause as Error)?.message ?? cause).slice(0, 200)}`;
 			reportError(cause);
 		}
@@ -470,15 +427,36 @@ export class LoamProjectsSection extends FASTElement {
 			if (this.matches(':focus-within')) this.#sayCount();
 			else if (!this.#focusing) this.#announce = false;
 		}
-		if (this.#created !== null) {
-			const id = this.#created;
-			this.#created = null;
-			// Its row, or New project if none shows it, never the page (A4).
-			(
-				this.shadowRoot?.querySelector<HTMLElement>(`a[data-project="${CSS.escape(id)}"]`) ??
-				this.newButton
-			)?.focus();
-		}
+	}
+
+	/**
+	 * Read again, soon: a person typing in a document changes it often. One read at a time, and what changes during one asks
+	 * for another after it, so a slow one is still shown.
+	 */
+	#readSoon(): void {
+		this.#stale = true;
+		this.#later ??= setTimeout(async () => {
+			this.#stale = false;
+			await this.read();
+			this.#later = undefined;
+			if (this.#stale && this.isConnected) this.#readSoon();
+		}, 1000);
+	}
+
+	/** For the hub, whose words the section's live region says. */
+	say(text: string): void {
+		this.status = text;
+	}
+
+	/** The list's hub, once its chunk has loaded; none once the person has left the list, or the section. */
+	async #hub(): Promise<LoamProjectHub | null> {
+		const { defineHub } = await import('./project-hub.js');
+		await defineHub();
+		await Updates.next();
+		// Outside the page, its element has not become a hub: it does when the person is back, and is asked then.
+		const hub = this.isConnected ? this.#ref<LoamProjectHub>('hub') : null;
+		if (hub && this.kernel) hub.host = this as HubHost;
+		return hub;
 	}
 
 	/**
@@ -543,60 +521,16 @@ export class LoamProjectsSection extends FASTElement {
 	/** The table's rows and the home's cards, built again from what the section holds. */
 	async paint(): Promise<void> {
 		await Updates.next();
-		this.#ref('rows')?.replaceChildren(
-			...this.shown.map((project) =>
-				el(
-					'tr',
-					{},
-					el(
-						'td',
-						{},
-						el(
-							'a',
-							{ href: this.homeOf(project), 'data-project': project.id, dir: 'auto' },
-							el('violet-icon', { icon: 'system/folder', decorative: '' }),
-							project.name
-						)
-					),
-					el('td', { dir: 'auto' }, project.customer ?? ''),
-					el('td', {}, project.status === 'archived' ? 'Archived' : 'Active'),
-					el('td', {}, dateOf(project.updatedAt))
-				)
-			)
-		);
 		this.#ref('cards')?.replaceChildren(...this.cards.map(cardOf));
 		this.#ref('documents')?.replaceChildren(
 			...(this.documents ? [documentsCardOf(this.documents)] : [])
 		);
 	}
 
-	projectsChanged(): void {
-		void this.paint();
-	}
 	cardsChanged(): void {
 		void this.paint();
 	}
 	documentsChanged(): void {
-		void this.paint();
-	}
-	filterChanged(previous?: string): void {
-		void this.paint();
-		if (previous === undefined) return;
-		// The result, said once typing pauses (A7), and not of the filter the section opens with.
-		clearTimeout(this.#filterTimer);
-		this.#filterTimer = setTimeout(() => {
-			const pool = this.projects.filter(
-				(project) => this.showArchived || project.status !== 'archived'
-			).length;
-			const shown = this.shown.length;
-			this.status = !this.filter.trim()
-				? ''
-				: shown === 0
-					? 'No project matches'
-					: `${numberOf(shown)} of ${numberOf(pool)} projects`;
-		}, 500);
-	}
-	showArchivedChanged(): void {
 		void this.paint();
 	}
 	viewChanged(): void {
@@ -657,8 +591,8 @@ export class LoamProjectsSection extends FASTElement {
 			this.#person = {};
 			this.#carried = '';
 			this.#left();
-			this.filter = '';
-			clearTimeout(this.#filterTimer);
+			this.choices = ALL;
+			this.#ref<LoamProjectHub>('hub')?.forget?.();
 		} else if (event.actorChanged) {
 			// The same person with another role, which may settle at any moment, inside their own create too: they keep the
 			// form they type in, and not the line, which may name a project now closed to them.
@@ -671,6 +605,13 @@ export class LoamProjectsSection extends FASTElement {
 			(this.view === 'home' && event.command.startsWith('document-'))
 		)
 			void this.read();
+		// The list says who last worked on what, as they work. A hosted page's new copy of the server's projects may leave
+		// out one closed to the person.
+		else if (
+			event.command === 'trust-record-settle' ||
+			(this.view === 'list' && changesDocuments(event))
+		)
+			this.#readSoon();
 	}
 
 	/** The person is somewhere else in the section, a new form or none, so a write still running holds up nothing here. */
@@ -691,8 +632,6 @@ export class LoamProjectsSection extends FASTElement {
 		}
 		this.#emptyOpened = false;
 		this.actionError = '';
-		// A filter's result, still to be said, is of the list it was typed in.
-		clearTimeout(this.#filterTimer);
 		this.status = this.#carried;
 		this.#carried = '';
 	}
@@ -821,6 +760,7 @@ export class LoamProjectsSection extends FASTElement {
 		const customer = this.customerField?.value.trim();
 		const purpose = this.purposeField?.value.trim();
 		const typed = this.#typed();
+		const chosen = this.choices;
 		const input = {
 			name,
 			...(slug ? { slug } : {}),
@@ -835,13 +775,18 @@ export class LoamProjectsSection extends FASTElement {
 		// The next one, begun before this one was made, keeps its form and its words.
 		if (!ended.here || typed !== this.#typed()) return;
 		this.#moved();
-		// A filter that would hide the new row is cleared, so its row can take focus (A4).
-		this.filter = '';
-		// Clearing the filter starts its timer, which would replace what create said (N3).
-		clearTimeout(this.#filterTimer);
-		// Its row takes focus once the list has read it.
-		this.#created = created.id;
-		await this.read();
+		this.empty = false;
+		const place = this.#place;
+		await Updates.next();
+		// The form took its focus with it. A person whose focus is somewhere else, or who has begun another form, is left there.
+		const here = () => {
+			const { activeElement, body } = this.ownerDocument;
+			return place === this.#place && (!activeElement || activeElement === body);
+		};
+		// Its row, with any choice that hides it cleared, unless the person chose while it was saved; or New project, never
+		// the page (A4). What the save says to every page reads the list again.
+		if (await this.#ref<LoamProjectHub>('hub')?.reveal(created, chosen, here)) return;
+		if (here()) this.newButton?.focus();
 	}
 
 	/** Save the fields the person changed; an empty customer or purpose is none. */
@@ -906,20 +851,14 @@ export class LoamProjectsSection extends FASTElement {
 		await Updates.next();
 		if (here && !archived) this.archiveButton?.focus();
 	}
-
-	setArchived(checked: boolean): void {
-		this.showArchived = checked;
-	}
 }
 observable(LoamProjectsSection.prototype, 'workspace');
 observable(LoamProjectsSection.prototype, 'view');
 observable(LoamProjectsSection.prototype, 'project');
-observable(LoamProjectsSection.prototype, 'projects');
 observable(LoamProjectsSection.prototype, 'cards');
 observable(LoamProjectsSection.prototype, 'documents');
 observable(LoamProjectsSection.prototype, 'loaded');
-observable(LoamProjectsSection.prototype, 'filter');
-observable(LoamProjectsSection.prototype, 'showArchived');
+observable(LoamProjectsSection.prototype, 'empty');
 observable(LoamProjectsSection.prototype, 'formOpen');
 observable(LoamProjectsSection.prototype, 'busy');
 observable(LoamProjectsSection.prototype, 'errors');

@@ -43,7 +43,7 @@ import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
 import { createProjectSummaryCommand } from '../scope/project-summary.js';
 import type { QueuedTicket } from '../scope/runtime.js';
-import { createScopeCommands, UNAPPLIED } from '../scope/scope-commands.js';
+import { createScopeCommands, LIST_KIT, UNAPPLIED } from '../scope/scope-commands.js';
 import { createShellStores } from '../scope/stores.js';
 import { emptyMeets } from '../settings/empty-meets.js';
 import { experimentHost, isManifestTypeGated, sha256 } from '../settings/experiment-host.js';
@@ -72,12 +72,6 @@ import {
 /** `DOCUMENTS_LAYOUT_ID` literal, avoiding an extra first-paint export (`literals.test.ts` holds equal). */
 export const DOCUMENTS_LAYOUT = 'loam.layout.~documents';
 
-/** What a layout read shows of the inspector: whether it is open, and the compact class's drawer. */
-interface Presented {
-	inspector: { open: boolean };
-	compact: { drawer: string | null };
-}
-
 import { landsInInbox, type OverlayOwner, SHELL } from '../overlays/store.js';
 import type { Confirmations } from '../settings/confirmations.js';
 import { overBound } from '../settings/input-bound.js';
@@ -90,7 +84,7 @@ import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
 import { createTasks } from './tasks.js';
-import type { LateCommandDeps, LateParts } from './types.js';
+import type { LateCommandDeps, LateParts, Presented } from './types.js';
 
 export { createOverlayStore } from '../overlays/store.js';
 export { withBootActions } from './boot-actions.js';
@@ -154,6 +148,7 @@ export async function createLateParts(
 			clientOpener,
 			createKeybindingCommands,
 			createLimitCommands,
+			createProjectWorkCommand,
 			KEYBINDING_RESOLVER,
 			limitNotice,
 			isHumanGesture,
@@ -1018,6 +1013,7 @@ export async function createLateParts(
 			}),
 			...scoped,
 			createProjectSummaryCommand(deps),
+			createProjectWorkCommand(deps, LIST_KIT),
 			...createDocumentCommands(
 				{
 					...deps,

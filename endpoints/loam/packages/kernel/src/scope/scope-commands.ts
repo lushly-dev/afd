@@ -84,6 +84,24 @@ export function forApp(project: ProjectV1) {
 	return shown;
 }
 
+/** A refusal that says nothing of the projects, which a replay answers from its record, since there it may not happen. */
+const unwritten = (
+	context: CommandContext,
+	...refusal: Parameters<typeof kernelFailure>
+): CommandResult<never> => {
+	(context as CommandContext & KernelFieldContext).replay = 'recorded';
+	return kernelFailure(...refusal);
+};
+/** A command whose chunk did not load. */
+export const notLoaded = (context: CommandContext, what: string): CommandResult<never> =>
+	unwritten(
+		context,
+		'LATE_COMMANDS_UNAVAILABLE',
+		`${what} could not load`,
+		'Reload to try again, and check that the deployment serves its assets',
+		{ retryable: true }
+	);
+
 export const now = (context: CommandContext): number => context.clock?.now() ?? Date.now();
 
 /** A slug from a name: lower-cased, runs of anything else as `-`, trimmed (4.3). */
@@ -151,14 +169,24 @@ const updateInput = z.strictObject({
 	purpose: orNull(PURPOSE),
 });
 const PROJECT_SORTS = ['created', 'updated', 'name', 'customer'] as const;
-const listInput = z.strictObject({
+/** What `project-list` and `project-work-list` are both asked. */
+const LIST_FIELDS = {
 	status: z.optional(z.enum(['active', 'archived', 'all'])),
 	query: z.optional(z.string().check(z.maxLength(200))).check(z.describe(QUERY)),
 	customer: orNull(FOR),
-	sort: z.optional(z.enum(PROJECT_SORTS)),
 	limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
 	offset: z.optional(z.number().check(z.int(), z.minimum(0))),
-});
+};
+const LIST_JSON: Record<keyof typeof LIST_FIELDS, JsonSchema> = {
+	status: { type: 'string', enum: ['active', 'archived', 'all'] },
+	query: { type: 'string', maxLength: 200, description: QUERY },
+	customer: { ...OR_NULL('string'), description: FOR },
+	limit: { type: 'integer', minimum: 1, maximum: 200 },
+	offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+};
+/** What `project-work-list` is asked too, and how a chunk that did not load is said (`project-work.ts`). */
+export const LIST_KIT = { LIST_FIELDS, LIST_JSON, notLoaded };
+const listInput = z.strictObject({ ...LIST_FIELDS, sort: z.optional(z.enum(PROJECT_SORTS)) });
 const scopeSetInput = z.strictObject({
 	project: z.nullable(ref),
 	app: z.optional(z.nullable(ref)),
@@ -298,14 +326,6 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	// On the call's membership: on the server, its principal's alone (9.5).
 	const ownerOf = (context: CommandContext): boolean =>
 		isOwner(scope.membershipOf(context), personKey(context.actor));
-	/** A refusal that says nothing of the projects, which a replay answers from its record, since there it may not happen. */
-	const unwritten = (
-		context: CommandContext,
-		...refusal: Parameters<typeof kernelFailure>
-	): CommandResult<never> => {
-		(context as CommandContext & KernelFieldContext).replay = 'recorded';
-		return kernelFailure(...refusal);
-	};
 	/**
 	 * The project writes, each started once the one before has ended (#5769): what a write reads, a slug that is free or
 	 * the project it changes, is what the last one wrote, and a replay, which runs them one by one, agrees.
@@ -339,13 +359,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		try {
 			({ projectWrites } = await import('./project-writes.js'));
 		} catch {
-			return unwritten(
-				context,
-				'LATE_COMMANDS_UNAVAILABLE',
-				'What changes a project could not load',
-				'Reload to try again, and check that the deployment serves its assets',
-				{ retryable: true }
-			);
+			return notLoaded(context, 'What changes a project');
 		}
 		return inTurn(context, () => write(projectWrites({ deps, named, ownerOf, writerOf })));
 	};
@@ -407,14 +421,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: listInput,
 		jsonSchema: {
 			type: 'object',
-			properties: {
-				status: { type: 'string', enum: ['active', 'archived', 'all'] },
-				query: { type: 'string', maxLength: 200, description: QUERY },
-				customer: { ...OR_NULL('string'), description: FOR },
-				sort: { type: 'string', enum: [...PROJECT_SORTS] },
-				limit: { type: 'integer', minimum: 1, maximum: 200 },
-				offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-			},
+			properties: { ...LIST_JSON, sort: { type: 'string', enum: [...PROJECT_SORTS] } },
 			additionalProperties: false,
 		},
 		async handler(input, context) {

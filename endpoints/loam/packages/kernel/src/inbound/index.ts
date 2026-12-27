@@ -119,6 +119,7 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	'document-type-list',
 	'new-list',
 	'project-summary-get',
+	'project-work-list',
 	// Phase 5's step 10 (D170): what changed since a cursor, as `loam-inbound` may read it.
 	'event-list',
 	// And `shell-open`, governed by the agent's autonomy, default `act` (D170).
@@ -293,7 +294,7 @@ function failedData(cause: unknown) {
 	return {
 		code: 'COMMAND_FAILED',
 		message: cause instanceof Error ? cause.message : String(cause),
-		suggestion: 'Retry the call; if it persists, reload Loam',
+		suggestion: 'Retry; if it persists, reload Loam',
 	};
 }
 

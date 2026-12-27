@@ -139,13 +139,13 @@ describe('P3-E4: a session ends with no command, in Chromium (#854, #864)', () =
 		const section = page.locator('loam-main loam-projects-section');
 		await expect.poll(() => section.locator('h1').textContent()).toBe('Projects');
 		await expect
-			.poll(() => section.locator('tbody tr').allTextContents())
+			.poll(() => section.locator('loam-project-hub li').allTextContents())
 			.toEqual([expect.stringContaining('Vault')]);
 
 		await expire(page);
 		// The section re-read on the settle's event alone: nothing the test or the person called.
 		await expect.poll(() => deepText(page)).not.toContain('Vault');
-		expect(await section.locator('tbody tr').count()).toBe(0);
+		expect(await section.locator('loam-project-hub li').count()).toBe(0);
 		const { settles, after } = await settlesOf(page);
 		expect(settles.map((entry) => entry.input)).toEqual([
 			{ person: null, role: null, membershipDigest: null, reason: 'expiry' },

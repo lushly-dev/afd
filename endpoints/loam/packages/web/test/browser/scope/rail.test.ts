@@ -369,8 +369,9 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		const heading = page.locator('loam-main loam-projects-section h1');
 		await expect.poll(() => heading.textContent()).toBe('Projects');
 		await expect
-			.poll(() => page.locator('loam-projects-section tbody a').allTextContents())
-			.toEqual(['Atlas', 'Beacon']);
+			.poll(() => page.locator('loam-project-hub a[data-project]').allTextContents())
+			// The one made last first: no document says who worked on either.
+			.toEqual(['Beacon', 'Atlas']);
 		await expect.poll(async () => (await focused(page)).tag).toBe('h1');
 		expect(await deepText(page)).not.toContain('Only in Atlas');
 		await opened.context.close();
