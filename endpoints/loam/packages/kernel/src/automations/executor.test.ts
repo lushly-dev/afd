@@ -65,6 +65,7 @@ function makeOptions(
 		deps,
 		list: async () => [AUTO],
 		claim: async () => ({ claims: [], failing: [] }),
+		check: async () => ({ pending: true }),
 		settle: async () => ({ state: 'done' }),
 		hosted: () => false,
 		assemble: (_mapping, payload) => payload,

@@ -168,6 +168,32 @@ export function createRevocation(deps: RevokeDeps) {
 		return run;
 	}
 
+	/**
+	 * `reconcile`, then word of a revocation saved here to the automations' executors, this tab's own included (#5991): its
+	 * app has stopped by then, so that one leaves the automation on for the person's other devices, and a stop that fails
+	 * still tells the rest. It names no version and never throws, so it neither fails nor delays the revocation.
+	 */
+	async function stopAndTell(saved: boolean, now?: ReadonlySet<string>): Promise<void> {
+		try {
+			await reconcile(now);
+		} finally {
+			if (saved && !deps.internals?.replaying) tell();
+		}
+	}
+	/** On the channel `automations/automation-executor.ts` listens on, named here as the builder imports nothing of it. */
+	function tell(): void {
+		try {
+			const channel = new BroadcastChannel(`loam-automations:${workspace}`);
+			try {
+				channel.postMessage('revoked');
+			} finally {
+				channel.close();
+			}
+		} catch {
+			// An executor reads again when its tab is next shown, and before every claim.
+		}
+	}
+
 	async function reconcileNow(now: ReadonlySet<string>): Promise<void> {
 		const apps = deps.apps();
 		if (!apps.stopArtifact || !apps.installArtifact) return;
@@ -249,13 +275,15 @@ export function createRevocation(deps: RevokeDeps) {
 				Number.isSafeInteger(row.version)
 		);
 		if (named.length === 0) return;
-		await deps.teamLock(async () => {
+		const saved = await deps.teamLock(async () => {
 			const ops = await revokedOps(named);
-			if (ops.length === 0) return;
+			if (ops.length === 0) return false;
 			const { summary } = await runBatch(store, ops);
 			if (summary.failed > 0) throw new Error('The store could not record the revocation');
+			return true;
 		});
-		await reconcile(
+		await stopAndTell(
+			saved,
 			new Set(named.map((row) => teamVersionKey(workspace, row.artifact, row.version)))
 		);
 	}
@@ -317,6 +345,7 @@ export function createRevocation(deps: RevokeDeps) {
 		const notify = deps.ownCopy();
 		const next = (rows as TeamVersionV1[]).filter((row) => row.workspace === workspace);
 		const ops = await revokedOps(next.filter((row) => row.revoked !== undefined));
+		const recorded = ops.length > 0;
 		const stale = await staleRow();
 		if (stale !== undefined && staleSince !== undefined && stale.refusedAt === staleSince)
 			ops.push(
@@ -330,7 +359,7 @@ export function createRevocation(deps: RevokeDeps) {
 			ops,
 			async done(context) {
 				// The stops first, so a notice that cannot be written never leaves a revoked install running.
-				await reconcile();
+				await stopAndTell(recorded);
 				const person = deps.person();
 				if (person && notify && deps.notice && newly.length > 0) {
 					// Each person with an install naming a newly revoked version, once: the publisher heard already (`team.ts`).
@@ -484,7 +513,7 @@ export function createRevocation(deps: RevokeDeps) {
 			});
 			if ('refusal' in done) return done.refusal;
 			// The author's own install of it stops here at once (10.6).
-			await reconcile(new Set([teamVersionKey(workspace, input.artifact, input.version)]));
+			await stopAndTell(true, new Set([teamVersionKey(workspace, input.artifact, input.version)]));
 			return kit.success(
 				{ version: shownVersion(done.version) },
 				{ reasoning: `Revoked version ${input.version}` }

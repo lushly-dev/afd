@@ -18,6 +18,7 @@ import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import {
 	AUTOMATION_LIMITS,
+	type AutomationClaimInputV1,
 	type AutomationMappingV1,
 	type AutomationV1,
 	type AutomationWriteV1,
@@ -703,6 +704,21 @@ export function createAutomationParts(deps: AutomationDeps) {
 
 	/** The executor, loaded once the person holds an automation (13.2's runs): started at most once. */
 	type Running = ReturnType<typeof import('./automation-executor.js').createAutomationExecutor>;
+	/** A claim or a check, on the server on the hosted lane; undefined when it did not answer. */
+	async function claimRound(
+		person: string,
+		input: AutomationClaimInputV1
+	): Promise<Partial<AutomationClaimRoundV1> | undefined> {
+		const trust = hosted();
+		if (!trust) return store.claimRound(person, input, deps.now());
+		const answer = (await trust.send('automation-claim', input, {
+			scope: { workspace: deps.workspace },
+		} as CommandContext)) as CommandResult<Partial<AutomationClaimRoundV1>>;
+		if (answer.success) return answer.data ?? {};
+		if (input.notified?.length) throw new Error(answer.error?.message ?? 'claim failed');
+		return undefined;
+	}
+
 	let executor: Promise<Running | undefined> | undefined;
 	let ended = false;
 	const inFlight = new Map<string, { person: string; deadline: number; started?: true }>();
@@ -722,22 +738,23 @@ export function createAutomationParts(deps: AutomationDeps) {
 					return answer?.success ? (answer.data?.automations ?? []) : undefined;
 				},
 				claim: async (person, input) => {
-					const trust = hosted();
-					if (!trust) return store.claimRound(person, input, deps.now());
-					const answer = (await trust.send('automation-claim', input, {
-						scope: { workspace: deps.workspace },
-					} as CommandContext)) as CommandResult<Partial<AutomationClaimRoundV1>>;
-					if (!answer.success) {
-						if (input.notified?.length) throw new Error(answer.error?.message ?? 'claim failed');
-						return { claims: [], failing: [] };
-					}
-					const { claims = [], failing = [], more, retryAt } = answer.data ?? {};
+					const {
+						claims = [],
+						failing = [],
+						more,
+						retryAt,
+					} = (await claimRound(person, input)) ?? {};
 					return {
 						claims,
 						failing,
 						...(more === true ? { more } : {}),
 						...(typeof retryAt === 'number' ? { retryAt } : {}),
 					};
+				},
+				check: async (person, input) => {
+					// A check that failed claims nothing: the next poll asks again.
+					const { pending, retryAt } = (await claimRound(person, input)) ?? { pending: false };
+					return { pending, ...(typeof retryAt === 'number' ? { retryAt } : {}) };
 				},
 				settle: async (person, input) => {
 					const trust = hosted();

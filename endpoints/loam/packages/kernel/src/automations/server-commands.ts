@@ -182,6 +182,16 @@ function claimProblem(input: AutomationClaimInputV1): string | undefined {
 		return 'A claim names at most 50 automations';
 	if (input.automations.some((each) => !short(each, 64))) return 'An automation is not an id';
 	if (
+		input.check !== undefined &&
+		(!Array.isArray(input.check) ||
+			input.check.length > AUTOMATION_LIMITS.perPerson ||
+			input.check.some((each) => !short(each, 64)) ||
+			[input.automations, input.disable, input.notified, input.revoked].some(
+				(each) => each?.length
+			))
+	)
+		return 'A check names at most 50 automations, and nothing to claim or write';
+	if (
 		input.disable !== undefined &&
 		(!Array.isArray(input.disable) || input.disable.some((each) => !short(each, 64)))
 	)

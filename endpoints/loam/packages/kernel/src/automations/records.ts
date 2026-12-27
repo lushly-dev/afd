@@ -180,6 +180,11 @@ export interface AutomationClaimInputV1 {
 	executor: string;
 	/** The owner's automations whose action's instance is loaded in this kernel. */
 	automations: string[];
+	/**
+	 * Ask only whether any of these has something to claim, writing nothing: the answer's `pending` (#5991). `automations`
+	 * is empty beside it, so a server from before this field claims nothing and answers no `pending`.
+	 */
+	check?: string[];
 	/** Versions revoked: their events are passed over, the cursor moving past them with no run. */
 	revoked?: Array<{ artifact: string; version: number }>;
 	/** Automations whose action's instance runs a revoked version: turned off, `disabledReason: 'revoked'`. */

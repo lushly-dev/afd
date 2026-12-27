@@ -5,7 +5,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GROCERIES, P7_MEMBER, P7_OWNER, P7_SEEDS } from '../../scenarios/p7-drafts.js';
 import { builderOptions } from '../../scenarios/seeds.js';
 import {
@@ -503,6 +503,108 @@ describe('P7-B4: revocation (T7)', () => {
 		expect((await apps(adaTab))?.active).not.toBe('groceries');
 		expect(listed(adaTab)).toEqual({ palette: false, agent: false });
 		expect(code(await call(adaTab, 'groceries-item-list'))).toBe('APP_VERSION_REVOKED');
+	});
+
+	it('tells the automations’ executors once each revocation is saved, by app-revoke, by app-revoke-self and by a refresh that brings one (#5991)', async () => {
+		const harness = await installed();
+		const [ada, bea] = [await harness.browser(ADA), await harness.browser(BEA)];
+		const heard: unknown[] = [];
+		const channel = new BroadcastChannel('loam-automations:personal');
+		channel.onmessage = (event) => heard.push(event.data);
+		const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+		try {
+			expect(code(await call(ada, 'app-revoke', { ...V1, reason: REASON }))).toBe('ok');
+			await settled();
+			// The word alone: which version is read from the store.
+			expect(heard).toEqual(['revoked']);
+			await bea.focus();
+			await settled();
+			expect(
+				await bea.store.get(TEAM_REVOKED_TABLE, teamVersionKey('personal', ART, 1))
+			).toBeTruthy();
+			expect(heard).toEqual(['revoked', 'revoked']);
+			// A refresh that brings none says nothing.
+			await bea.focus();
+			await settled();
+			expect(heard).toHaveLength(2);
+			const version = await publish(bea, 'Two.');
+			const own = { artifact: ART, version, reason: REASON };
+			expect(code(await call(bea, 'app-revoke-self', own))).toBe('ok');
+			await settled();
+			expect(heard).toHaveLength(3);
+			// One refused saves nothing, and says nothing.
+			expect(code(await call(bea, 'app-revoke-self', own))).toBe('APP_VERSION_NOT_REVOCABLE');
+			await settled();
+			expect(heard).toHaveLength(3);
+		} finally {
+			channel.close();
+		}
+	});
+
+	it('revokes though the executors cannot be told (#5991)', async () => {
+		const harness = await installed();
+		const ada = await harness.browser(ADA);
+		const post = vi.fn(() => {
+			throw new Error('The channel is closed');
+		});
+		vi.stubGlobal(
+			'BroadcastChannel',
+			class {
+				postMessage = post;
+				close() {}
+			}
+		);
+		try {
+			expect(code(await call(ada, 'app-revoke', { ...V1, reason: REASON }))).toBe('ok');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		expect(post).toHaveBeenCalledOnce();
+		expect(code(await call(ada, 'groceries-item-list'))).toBe('APP_VERSION_REVOKED');
+	});
+
+	it('tells the executors though the app’s stop here failed (#5991)', async () => {
+		const ada = await (await installed()).browser(ADA);
+		const post = vi.fn();
+		vi.stubGlobal(
+			'BroadcastChannel',
+			class {
+				postMessage = post;
+				close() {}
+			}
+		);
+		const { list } = ada.store;
+		ada.store.list = (async (table: string, filter: never) => {
+			const saved = await ada.store.get(TEAM_REVOKED_TABLE, teamVersionKey('personal', ART, 1));
+			if (saved && table === ARTIFACT_INSTALL_TABLE) throw new Error('The store is closed');
+			return list.call(ada.store, table, filter);
+		}) as never;
+		try {
+			expect(code(await call(ada, 'app-revoke', { ...V1, reason: REASON }))).not.toBe('ok');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		expect(post.mock.calls).toEqual([['revoked']]);
+	});
+
+	it('closes the channel it could not tell the executors on (#5991)', async () => {
+		const ada = await (await installed()).browser(ADA);
+		const close = vi.fn();
+		vi.stubGlobal(
+			'BroadcastChannel',
+			class {
+				postMessage() {
+					throw new Error('The channel is closed');
+				}
+				close = close;
+			}
+		);
+		try {
+			expect(code(await call(ada, 'app-revoke', { ...V1, reason: REASON }))).toBe('ok');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		expect(close).toHaveBeenCalledOnce();
 	});
 
 	it('app-revoke-self of a version whose offer’s answer was lost is APP_VERSION_NOT_REVOCABLE, and its result is journaled with its manifest as a digest', async () => {

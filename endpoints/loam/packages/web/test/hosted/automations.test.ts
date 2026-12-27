@@ -166,6 +166,8 @@ const must = async <T = unknown>(page: ShellPage, name: string, input: unknown =
 /** One `automation-claim` a device sent, when it sent it, and what the server answered. */
 interface ClaimSeen {
 	sentAt: number;
+	/** Sent to ask whether anything waits, claiming nothing (#5991). */
+	check: boolean;
 	success: boolean;
 	claims: Array<{ run: string; automation: string }>;
 	retryAt?: number;
@@ -182,6 +184,10 @@ const isClaim = (request: Request) =>
 	request.url().endsWith(`${BASE}api/kernel/call`) &&
 	(request.postDataJSON() as { command?: string } | null)?.command === 'automation-claim';
 
+/** Whether an `automation-claim` only asks whether anything waits (#5991). */
+const isCheck = (request: Request) =>
+	(request.postDataJSON() as { input?: { check?: unknown } }).input?.check !== undefined;
+
 /** Each `automation-claim` the page sends the server, as it answered. */
 function watchClaims(page: Page, claims: ClaimSeen[]): void {
 	const sent = new Map<Request, number>();
@@ -197,6 +203,7 @@ function watchClaims(page: Page, claims: ClaimSeen[]): void {
 		const data = body?.result?.data;
 		claims.push({
 			sentAt,
+			check: isCheck(response.request()),
 			success: body?.result?.success === true,
 			claims: data?.claims ?? [],
 			...(typeof data?.retryAt === 'number' ? { retryAt: data.retryAt } : {}),
@@ -232,14 +239,14 @@ async function device(name: (typeof PEOPLE)[number]): Promise<Device> {
 }
 
 /**
- * Holds each `automation-claim` the page sends once `arm` is called, until `release` sends them all, so the test can
- * let two devices' claims reach the server together.
+ * Holds each claim the page sends once `arm` is called, until `release` sends them all, so the test can let two
+ * devices' claims reach the server together. An `automation-claim` that only checks goes through.
  */
 async function claimGate(page: Page) {
 	const held: Route[] = [];
 	let armed = false;
 	await page.route(`**${BASE}api/kernel/call`, (route) => {
-		if (armed && isClaim(route.request())) held.push(route);
+		if (armed && isClaim(route.request()) && !isCheck(route.request())) held.push(route);
 		else void route.fallback();
 	});
 	// A held claim its page abandoned (a reload) is not one the server will see.
@@ -340,7 +347,9 @@ describe('P7-C2: automations with two browsers on the hosted lane (13.2, T15)', 
 				])
 			);
 		// Both held claims were answered: each device's executor took part.
-		const after = [first.claims.slice(before.first), second.claims.slice(before.second)];
+		const after = [first.claims.slice(before.first), second.claims.slice(before.second)].map(
+			(seen) => seen.filter((each) => !each.check)
+		);
 		expect(after.map((seen) => seen[0]?.success)).toEqual([true, true]);
 
 		// Each automation ran once: one run, one call answered, handed to one claim across both devices.
@@ -415,7 +424,7 @@ describe('P7-C2: automations with two browsers on the hosted lane (13.2, T15)', 
 				.toEqual(['done']);
 			// Its first claim after the publish ran it: sent at its poll, within 30 seconds of the publish (and a list's
 			// round trip, which the poll's pass reads first), and the call answered at once after it.
-			const won = idle.claims.find((seen) => seen.sentAt >= publishedAt);
+			const won = idle.claims.find((seen) => seen.sentAt >= publishedAt && !seen.check);
 			expect(won?.claims.map((claim) => claim.automation)).toEqual([made]);
 			// Its poll, not another wake: about 30 seconds after the claim before the publish.
 			const last = idle.claims.filter((seen) => seen.sentAt < publishedAt).at(-1);

@@ -181,6 +181,8 @@ export interface AutomationClaimRoundV1 {
 	more?: true;
 	/** The earliest live lease it skipped, when a claim past it would interrupt that run. */
 	retryAt?: number;
+	/** The answer to a `check`: whether a claim has an event to read or a run to end. */
+	pending?: boolean;
 }
 
 interface HeadRowV1 {
@@ -541,6 +543,8 @@ export function createAutomationStore(
 		let more = false;
 		let retryAt: number | undefined;
 		let eventHead: HeadRowV1 | undefined;
+		const { check } = input;
+		let pending = false;
 		const revoked = new Set(
 			(input.revoked ?? []).map((each) => `${each.artifact}@${each.version}`)
 		);
@@ -564,7 +568,7 @@ export function createAutomationStore(
 				'An automation kept changing, so its failing notice was not recorded',
 				'Send the claim again'
 			);
-		for (const automation of new Set([...input.automations, ...disable])) {
+		for (const automation of new Set(check ?? [...input.automations, ...disable])) {
 			const row = await store.get<StoredAutomationV1>(AUTOMATION_TABLE, automation);
 			if (!own(row, person)) continue;
 			const record = row as StoredAutomationV1;
@@ -590,7 +594,12 @@ export function createAutomationStore(
 			if (state.open) {
 				// One at a time, in order: a live lease skips it; a lapsed one is interrupted, never run again.
 				const open = state.open;
-				if (await store.get(AUTOMATION_RUN_END_TABLE, open.run)) {
+				const over = await store.get(AUTOMATION_RUN_END_TABLE, open.run);
+				if (check && (over || open.leaseUntil <= now)) {
+					pending = true;
+					break;
+				}
+				if (over) {
 					const { open: _, ...rest } = state;
 					state = { ...rest, cursor: Math.max(state.cursor, open.seq) };
 					stateDirty = true;
@@ -614,6 +623,11 @@ export function createAutomationStore(
 			}
 			eventHead ??= await headOf(person);
 			const { head, oldest } = eventHead;
+			if (check) {
+				pending = state.cursor < head || state.cursor + 1 < oldest;
+				if (pending) break;
+				continue;
+			}
 			const ops: TypedBatchOperation[] = [];
 			const added: string[] = [];
 			// Events pruned unseen: one run `missed` says how many, and the cursor moves to `oldest - 1`.
@@ -765,6 +779,7 @@ export function createAutomationStore(
 			failing,
 			...(more ? { more: true as const } : {}),
 			...(retryAt !== undefined ? { retryAt } : {}),
+			...(check ? { pending } : {}),
 		};
 	}
 
