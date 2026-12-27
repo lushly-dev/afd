@@ -5,7 +5,7 @@
  * `loamLintTokens.stateProperties` lists the same names. The title bar measures its actions and the editor measures their overlap.
  */
 
-export const STATE_PROPERTIES = Object.freeze([
+export const STATE_PROPERTIES = /* @__PURE__ */ Object.freeze([
 	'--_sidebar-width',
 	'--_inspector-width',
 	'--_panel-height',

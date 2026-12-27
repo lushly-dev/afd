@@ -117,10 +117,12 @@ export type HostKernel =
 export async function createHostKernel(options: HostKernelOptions): Promise<HostKernel> {
 	// The desktop's store file first (phase 6 specification, 10.5), from a chunk of its own, which falls back to IndexedDB.
 	if (options.desktop) {
-		return (await import('./desktop-store.js')).desktopKernel(
-			options as HostKernelOptions & { desktop: DesktopInvoke },
-			ready,
-			createBrowserKernel
+		return import('./desktop-store.js').then((m) =>
+			m.desktopKernel(
+				options as HostKernelOptions & { desktop: DesktopInvoke },
+				ready,
+				createBrowserKernel
+			)
 		);
 	}
 	return createBrowserKernel(options);
@@ -195,20 +197,20 @@ export async function ready(
 ): Promise<BrowserHostKernel & { kind: 'ready' }> {
 	const { kernel, inboundCommands } = await createKernelParts({
 		store,
-		...(localWorkspace ? { localWorkspace } : {}),
+		localWorkspace,
 		storeKind,
 		journal,
 		auth: options.auth ?? new LocalAuthAdapter(),
-		...(options.membership ? { membership: options.membership } : {}),
-		...(options.identityPorts ? { identityPorts: options.identityPorts } : {}),
+		membership: options.membership,
+		identityPorts: options.identityPorts,
 		environment: options.environment,
 		host: 'browser',
 		// With `boot`, stage B, the late commands and the apps, runs after the first frame (2.2).
-		...(options.boot ? { boot: options.boot } : {}),
-		...(options.appsLoader ? { appsLoader: options.appsLoader } : {}),
-		...(options.initialScope ? { initialScope: options.initialScope } : {}),
-		...(options.copilot ? { copilot: options.copilot } : {}),
-		...(options.overlayAnchors ? { overlayAnchors: options.overlayAnchors } : {}),
+		boot: options.boot,
+		appsLoader: options.appsLoader,
+		initialScope: options.initialScope,
+		copilot: options.copilot,
+		overlayAnchors: options.overlayAnchors,
 		// `app-check`'s check, from a chunk of its own when the command first runs (phase 7 specification, D213).
 		appCheck: () => import('./app-check.js'),
 	});

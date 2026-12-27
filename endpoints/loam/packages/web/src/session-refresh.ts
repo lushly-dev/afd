@@ -20,7 +20,7 @@ export function createSessionRefresh(base: string, desktopInvoke?: DesktopInvoke
 		},
 		/** The `mount` chunk's transports, the relay's given the refresh: what stage B's reader loads. */
 		async mountChunk() {
-			return (await import('./mount.js')).mountPorts(refreshSession, desktopInvoke);
+			return import('./mount.js').then((m) => m.mountPorts(refreshSession, desktopInvoke));
 		},
 		/**
 		 * The identity ports, and in a hosted deployment the two transports' ports, each chunk loaded on its first call:
@@ -33,9 +33,8 @@ export function createSessionRefresh(base: string, desktopInvoke?: DesktopInvoke
 			const port =
 				(path: string): ServerCallV1 =>
 				async (request) =>
-					(await import('./server-call.js')).serverCall(
-						{ url: new URL(path, base).href, refreshSession },
-						request
+					import('./server-call.js').then((m) =>
+						m.serverCall({ url: new URL(path, base).href, refreshSession }, request)
 					);
 			return hosted
 				? { ...ports, serverCall: port('api/kernel/call'), copilotCall: port('api/copilot/call') }

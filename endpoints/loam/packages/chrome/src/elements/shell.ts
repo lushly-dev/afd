@@ -485,8 +485,9 @@ export class LoamShell extends FASTElement {
 		this.#listen(this, SWITCHER_OPEN_EVENT, (event) => {
 			const switcher = event.composedPath()[0] as LoamProjectSwitcher;
 			const closing = (event as CustomEvent<SwitcherOpenDetail | null>).detail?.closing === true;
+			// Read off the module (`m.open…`), here and below: Vite wraps a destructured import in a longer preload (#4668).
 			void import('../rail/switcher.js')
-				.then(({ openSwitcher }) => openSwitcher(this, switcher, closing))
+				.then((m) => m.openSwitcher(this, switcher, closing))
 				.catch(reportError);
 		});
 		this.#listen(this, 'resize-preview', (event) => this.#onResize(event, false));
@@ -606,8 +607,8 @@ export class LoamShell extends FASTElement {
 		}
 		// The title bar's inbox count and its announcements, a chunk of its own, apps or none (phase 4's 10.3).
 		void import('../apps/inbox-bell.js')
-			.then(({ watchInbox }) => {
-				if (current()) this.#cleanup.push(watchInbox(this, kernel));
+			.then((m) => {
+				if (current()) this.#cleanup.push(m.watchInbox(this, kernel));
 			})
 			.catch((cause: unknown) => {
 				if (current() && !this.#unloading) reportError(cause);
@@ -659,7 +660,7 @@ export class LoamShell extends FASTElement {
 	 * call tries again, and nothing else of stage B waits on it: the app surfaces still start.
 	 */
 	#url(task: (url: UrlSyncV1) => unknown): Promise<unknown> {
-		this.#urlSync ??= import('../url-sync.js').then(({ createUrlSync }) => createUrlSync(this));
+		this.#urlSync ??= import('../url-sync.js').then((m) => m.createUrlSync(this));
 		return this.#urlSync.then(task).catch((cause: unknown) => {
 			this.#urlSync = null;
 			reportError(cause);
@@ -709,8 +710,8 @@ export class LoamShell extends FASTElement {
 		const load = new AbortController();
 		this.#cleanup.push(() => load.abort());
 		this.#appsLoad = import('../apps/surfaces.js')
-			.then(async ({ attachSurfaces }) => {
-				const apps = await attachSurfaces(this, kernel, load.signal);
+			.then(async (m) => {
+				const apps = await m.attachSurfaces(this, kernel, load.signal);
 				if (this.kernel !== kernel) load.abort();
 				if (!load.signal.aborted) this.apps = apps;
 			})
@@ -1031,7 +1032,7 @@ export class LoamShell extends FASTElement {
 	preparePalette(): Promise<LoamPalette | null> {
 		// A failed load is tried again at the next call.
 		this.#paletteHost ??= import('./palette-host.js')
-			.then(({ ShellPalette }) => new ShellPalette(this, definePalette))
+			.then((m) => new m.ShellPalette(this, definePalette))
 			.catch((cause: unknown) => {
 				this.#paletteHost = null;
 				throw cause;
@@ -1053,9 +1054,9 @@ export class LoamShell extends FASTElement {
 	ensureTasksWatcher(kernel: LoamKernel | null = this.kernel): Promise<void> {
 		if (!kernel) return Promise.resolve();
 		this.#tasksWatcher ??= import('../tasks/task-watcher.js')
-			.then(({ watchTasks }) => {
+			.then((m) => {
 				if (this.kernel === kernel && this.$fastController.isConnected) {
-					this.#cleanup.push(watchTasks(this, kernel));
+					this.#cleanup.push(m.watchTasks(this, kernel));
 				} else {
 					this.#tasksWatcher = null;
 				}
@@ -1078,6 +1079,7 @@ export class LoamShell extends FASTElement {
 		if (customElements.get('loam-palette') && this.palette?.isOpen) {
 			await this.kernel.call('palette-close');
 		}
+		// Destructured, so the panel's chunk keeps only what is read here.
 		const { toggleTasksPanel } = await import('../tasks/task-panel.js');
 		await toggleTasksPanel(this, forceOpen);
 	}
@@ -1138,7 +1140,7 @@ export class LoamShell extends FASTElement {
 				void this.openPalette();
 				break;
 			case 'new-app':
-				void import('../builder/new-app.js').then(({ runApp }) => runApp(this)).catch(reportError);
+				void import('../builder/new-app.js').then((m) => m.runApp(this)).catch(reportError);
 				break;
 			case 'toggle':
 				void this.toggle(detail.part).then(() => {
@@ -1158,9 +1160,7 @@ export class LoamShell extends FASTElement {
 				// A `provider` deployment's dialog, in a chunk of its own (phase 3 specification, 5.2); the Mock's
 				// address in `local` mode, as phases 0 to 2 have it.
 				if (this.identity) {
-					void import('../identity/sign-in.js')
-						.then(({ openSignIn }) => openSignIn(this))
-						.catch(reportError);
+					void import('../identity/sign-in.js').then((m) => m.openSignIn(this)).catch(reportError);
 				} else {
 					void this.kernel?.call('auth-sign-in', {
 						method: 'credentials',
@@ -1170,14 +1170,14 @@ export class LoamShell extends FASTElement {
 				break;
 			case 'account-menu':
 				void import('../identity/account-menu.js')
-					.then(({ openAccountMenu }) => openAccountMenu(this, detail.key))
+					.then((m) => m.openAccountMenu(this, detail.key))
 					.catch(reportError);
 				break;
 			case 'invitations':
 				// A person who is no member, and their invitations (phase 3 specification, 5.3), from the `account` chunk.
 				void import('../identity/account.js')
-					.then(({ showInvitations }) =>
-						showInvitations(this, () => {
+					.then((m) =>
+						m.showInvitations(this, () => {
 							// The next call waits for the membership the acceptance brought (4.4); then main shows it.
 							void this.kernel?.call('account-get').then(() => this.#readSession());
 						})

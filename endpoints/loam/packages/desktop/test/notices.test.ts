@@ -17,9 +17,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import { build } from 'vite';
 import { afterAll, describe, expect, it } from 'vitest';
 // Both builds' record writer (#3064), so a change to how it writes shows here, not first at `build:notices`.
-import { writeModuleRecord } from '../../renderer/scripts/module-record.mjs';
+import { recordModules, writeModuleRecord } from '../../renderer/scripts/module-record.mjs';
+import { narrowFastMessages } from '../../web/scripts/narrow-fast-messages.mjs';
+import { narrowPreload } from '../../web/scripts/narrow-preload.mjs';
 import {
 	APPIMAGE_SYSTEM_NOTICES_FILE,
 	appImageBundledFiles,
@@ -349,6 +352,40 @@ describe('#2808: third-party notices', () => {
 				repoRoot: repo,
 			})
 		).toThrow(/outside the repository/);
+	});
+
+	it("#2808: finds the packages of a record the web build's own plugins had a part in", async () => {
+		const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+		const web = at('../../web');
+		const file = join(root, 'web-record/modules.json');
+		// The chrome's notice, as the page loads it: a lazy import, over the library whose error codes are narrowed.
+		await build({
+			configFile: false,
+			logLevel: 'silent',
+			root: web,
+			base: './',
+			publicDir: false,
+			plugins: [narrowFastMessages(), narrowPreload(), recordModules(file, web)],
+			build: {
+				outDir: join(root, 'web-record/dist'),
+				modulePreload: false,
+				rolldownOptions: {
+					input: at('../../chrome/dist/elements/notice-loader.js'),
+					preserveEntrySignatures: 'strict',
+				},
+			},
+		});
+		const record = readModuleRecord(file);
+		expect(moduleRecordMismatches(record)).toEqual([]);
+		// Both plugins had something to change, and the library's own file still stands for its codes.
+		expect(record.modules).toContain('\0vite/preload-helper.js');
+		expect(record.modules.some((id) => /\/fast-element\/dist\/esm\/interfaces\.js$/.test(id))).toBe(
+			true
+		);
+		const found = npmPackages([record], { repoRoot: at('../../../../..') });
+		expect(found.map(({ name }) => name)).toEqual(
+			expect.arrayContaining(['vite', '@lushly-dev/fast-element'])
+		);
 	});
 
 	it('#3127: names a recorded module that is missing, with the repository reached through a link', () => {

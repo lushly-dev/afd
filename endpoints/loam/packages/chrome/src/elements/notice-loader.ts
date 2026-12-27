@@ -6,8 +6,8 @@
 let loading: Promise<void> | null = null;
 
 export function defineNotice(): Promise<void> {
-	loading ??= import('./notice.js').then(async ({ LoamNotice, noticeDefinition }) => {
-		if (!customElements.get(noticeDefinition.name)) await LoamNotice.define(noticeDefinition);
+	loading ??= import('./notice.js').then(async (m) => {
+		if (!customElements.get(m.noticeDefinition.name)) await m.LoamNotice.define(m.noticeDefinition);
 	});
 	return loading;
 }
