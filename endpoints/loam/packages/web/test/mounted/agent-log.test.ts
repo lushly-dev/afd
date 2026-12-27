@@ -796,11 +796,31 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		it('keeps the project whole in a narrow window, and calls in view in a low one', async () => {
 			const { page } = await desktop();
 			await project(page, 'Atlas');
-			await outside(page, 'initialize', {}, 'claude-code', ONE);
-			await outside(page, 'connection-project-set', { project: 'atlas' }, 'claude-code', ONE);
+			// As long as a line gets: record ONE on another day so `placeWords` formats its full date from real data.
+			const expectedUsed = await page.evaluate(() => {
+				const real = Date.now;
+				const earlier = new Date(real() - 2 * 86_400_000);
+				earlier.setHours(23, 53, 0, 0);
+				const stamp = earlier.getTime();
+				(window as unknown as { restoreNow?: () => void }).restoreNow = () => {
+					Date.now = real;
+				};
+				Date.now = () => stamp;
+				return `Last used ${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(stamp)}`;
+			});
+			try {
+				await outside(page, 'initialize', {}, 'claude-code', ONE);
+				await outside(page, 'connection-project-set', { project: 'atlas' }, 'claude-code', ONE);
+				await outside(page, 'pictures-picture-make', {}, 'claude-code', ONE);
+			} finally {
+				await page.evaluate(() => {
+					const host = window as unknown as { restoreNow?: () => void };
+					host.restoreNow?.();
+					delete host.restoreNow;
+				});
+			}
 			for (let each = 0; each < 3; each += 1)
 				await outside(page, 'initialize', {}, 'claude-code', `${each}`.padEnd(22, 'x'));
-			await outside(page, 'pictures-picture-make', {}, 'claude-code', ONE);
 			await expect.poll(() => places(page).count(), POLL).toBe(4);
 			for (const height of [420, 300]) {
 				await page.setViewportSize({ width: 1280, height });
@@ -820,24 +840,30 @@ describe('the log of an agent outside Loam (#5745)', () => {
 			}
 			await page.setViewportSize({ width: 360, height: 640 });
 			await kernelCall(page, 'layout-set', { compact: { drawer: 'agents' } });
-			await expect.poll(() => places(page).last().isVisible(), POLL).toBe(true);
-			// As long as a line gets: one that was last used on another day.
-			// Read again until it is drawn: the list is made anew whenever the agents are read.
+			await page.locator('loam-agents dialog[open]').waitFor(POLL);
+			// Find and measure in one step, retrying if a redraw or layout leaves no lines yet.
+			let measured = { lines: 0, at: '', used: '' };
 			await expect
-				.poll(
-					() =>
-						places(page)
-							.last()
-							.evaluate((item) => {
-								const [, at, used] = item.children as unknown as HTMLElement[];
-								(used as HTMLElement).textContent = 'Last used Dec 25, 2026, 9:53 PM';
-								const range = item.ownerDocument.createRange();
-								range.selectNodeContents(at as HTMLElement);
-								return new Set([...range.getClientRects()].map(({ top }) => top)).size;
-							}),
-					POLL
-				)
-				.toBe(1);
+				.poll(async () => {
+					measured = await log(page).evaluate((element) => {
+						const item = element.shadowRoot?.querySelector('.places li:last-child');
+						const at = item?.querySelector<HTMLElement>('.at');
+						const used = item?.querySelector<HTMLElement>('.used');
+						if (!at || !used) return { lines: 0, at: '', used: '' };
+						const range = element.ownerDocument.createRange();
+						range.selectNodeContents(at);
+						return {
+							lines: new Set([...range.getClientRects()].map(({ top }) => top)).size,
+							at: at.textContent ?? '',
+							used: used.textContent ?? '',
+						};
+					});
+					return measured.lines;
+				}, POLL)
+				.toBeGreaterThan(0);
+			expect(measured.at).toBe('Works in “Atlas”');
+			expect(measured.used).toBe(expectedUsed);
+			expect(measured.lines).toBe(1);
 		});
 
 		it('leaves the next person nothing of the last one’s', async () => {
