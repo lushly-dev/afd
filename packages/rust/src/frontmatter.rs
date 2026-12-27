@@ -404,13 +404,13 @@ fn resolve_plain(text: &str) -> Result<Value, String> {
         return Err(format!("{text}, which is not a finite number"));
     }
     if regex(&INTEGER, r"^[-+]?[0-9]+$").is_match(text) {
-        return Ok(integer(text.strip_prefix('+').unwrap_or(text), 10, text));
+        return integer(text.strip_prefix('+').unwrap_or(text), 10, text);
     }
     if let Some(octal) = text.strip_prefix("0o").filter(|rest| is_digits(rest, 8)) {
-        return Ok(integer(octal, 8, text));
+        return integer(octal, 8, text);
     }
     if let Some(hex) = text.strip_prefix("0x").filter(|rest| is_digits(rest, 16)) {
-        return Ok(integer(hex, 16, text));
+        return integer(hex, 16, text);
     }
     if regex(
         &FLOAT,
@@ -432,17 +432,16 @@ fn is_digits(text: &str, radix: u32) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_digit(radix))
 }
 
-/// An integer in `radix`; one too large for 64 bits becomes the nearest float, which is still a
-/// finite number.
-fn integer(digits: &str, radix: u32, original: &str) -> Value {
+/// Keep integers exact when they fit in 64 bits, otherwise require a finite float.
+fn integer(digits: &str, radix: u32, original: &str) -> Result<Value, String> {
     let negative = digits.starts_with('-');
     let magnitude = digits.trim_start_matches('-');
     if let Ok(unsigned) = u64::from_str_radix(magnitude, radix) {
         if !negative {
-            return Value::Number(unsigned.into());
+            return Ok(Value::Number(unsigned.into()));
         }
         if let Some(signed) = 0i64.checked_sub_unsigned(unsigned) {
-            return Value::Number(signed.into());
+            return Ok(Value::Number(signed.into()));
         }
     }
     let float = magnitude.chars().fold(0f64, |sum, c| {
@@ -451,7 +450,7 @@ fn integer(digits: &str, radix: u32, original: &str) -> Value {
     let float = if negative { -float } else { float };
     Number::from_f64(float)
         .map(Value::Number)
-        .unwrap_or_else(|| Value::String(original.to_owned()))
+        .ok_or_else(|| format!("{original}, which is not a finite number"))
 }
 
 #[cfg(test)]
@@ -538,6 +537,26 @@ mod tests {
         assert_eq!(parsed["max"], json!(18_446_744_073_709_551_615u64));
         assert_eq!(parsed["min"], json!(i64::MIN));
         assert!(parsed["big"].as_f64().is_some_and(f64::is_finite));
+        let small = frontmatter("decimal: 42\nhex: 0x1F\n").unwrap();
+        assert_eq!(small["decimal"], 42);
+        assert_eq!(small["hex"], 31);
+
+        let huge = format!("1{}", "0".repeat(309));
+        for raw in [
+            huge.clone(),
+            format!("-{huge}"),
+            format!("0o1{}", "0".repeat(342)),
+            format!("0x1{}", "0".repeat(256)),
+        ] {
+            assert_eq!(
+                forbidden_what(&format!("limit: {raw}\n")),
+                format!("{raw}, which is not a finite number")
+            );
+        }
+        assert_eq!(
+            forbidden_what(&format!("{huge}: value\n")),
+            format!("{huge}, which is not a finite number")
+        );
     }
 
     fn forbidden_what(yaml: &str) -> String {

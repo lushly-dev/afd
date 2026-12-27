@@ -711,6 +711,11 @@ mod tests {
     fn checks_names_paths_and_descriptions() {
         let one =
             |path: &str, text: &str| catalog(vec![Skill::new(path).with_file("SKILL.md", text)]);
+        let overflow = format!(
+            "---\nname: a\ndescription: x\nlimit: 1{}\n---\n",
+            "0".repeat(309)
+        );
+        assert!(one("a", &overflow).is_err());
         let long_name = "a".repeat(65);
         assert!(one(&long_name, &skill_md(&long_name)).is_err());
         let longest = "a".repeat(64);

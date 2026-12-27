@@ -59,7 +59,7 @@ pub enum JsonSchemaType {
 #[serde(rename_all = "camelCase")]
 pub struct JsonSchema {
     /// The type of the value.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub schema_type: Option<JsonSchemaType>,
 
     /// Human-readable description.
