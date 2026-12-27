@@ -176,6 +176,424 @@ async function create(page: Page, name: string, slug = ''): Promise<void> {
 	await settle(page);
 }
 
+describe('who a project is for, and what it is for (#5769)', () => {
+	it('is asked for with a new project, shown and searched in the list, and changed from its home', async () => {
+		const opened = await openProjects();
+		const { page } = opened;
+		await create(page, 'Annual report');
+		await expect.poll(async () => (await focused(page)).label).toBe('Annual report');
+		await section(page).locator('violet-button', { hasText: 'New project' }).click();
+		await fill(page, 'Name', 'Winter shop');
+		await fill(page, 'Customer', ' Coast  Candles ');
+		await fill(page, 'Purpose', 'Sell candles online before the holidays');
+		expect(await axe(page), 'the form').toEqual([]);
+		await page.keyboard.press('Enter');
+		const rows = section(page).locator('tbody tr');
+		await expect.poll(() => rows.count()).toBe(2);
+		expect(await rows.nth(1).locator('td').nth(1).textContent()).toBe('Coast Candles');
+		// None is asked for: a project of the team's own has an empty cell, and sent nothing.
+		expect(await rows.nth(0).locator('td').nth(1).textContent()).toBe('');
+		const made = (await journal(page)).filter(({ command }) => command === 'project-create');
+		expect(made.map(({ input }) => input)).toEqual([
+			{ name: 'Annual report' },
+			{
+				name: 'Winter shop',
+				customer: 'Coast  Candles',
+				purpose: 'Sell candles online before the holidays',
+			},
+		]);
+
+		// The filter finds words of either, as `project-list` does.
+		await fill(page, 'Filter', 'holidays CANDLES');
+		await expect.poll(() => rows.count()).toBe(1);
+		await section(page).locator('a', { hasText: 'Winter shop' }).click();
+		await expect.poll(() => heading(page).textContent()).toBe('Winter shop');
+		const purpose = section(page).locator('p.purpose');
+		await expect.poll(() => purpose.textContent()).toBe('Sell candles online before the holidays');
+		const facts = section(page).locator('.facts');
+		expect(await facts.textContent()).toMatch(/Customer\s*Coast Candles/);
+
+		// Edit starts from what it has, and sends only what changed.
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await fill(page, 'Purpose', '');
+		await page.keyboard.press('Enter');
+		await expect.poll(() => section(page).locator('.said').textContent()).toBe('Saved Winter shop');
+		expect(await purpose.count()).toBe(0);
+		const updates = async () =>
+			(await journal(page)).filter(({ command }) => command === 'project-update');
+		expect((await updates()).map(({ input }) => input)).toEqual([
+			{ project: expect.stringMatching(/^prj_/), purpose: null },
+		]);
+		// With nothing changed, it closes and sends nothing.
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await expect.poll(() => section(page).locator('form#edit').count()).toBe(1);
+		await section(page).locator('violet-button', { hasText: 'Save' }).click();
+		await expect.poll(() => section(page).locator('form#edit').count()).toBe(0);
+		expect((await updates()).length).toBe(1);
+
+		// A refusal shows beside its field, which takes focus.
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await section(page)
+			.locator('violet-text-field[data-ref="customerField"] input')
+			.evaluate((input: HTMLInputElement) => input.removeAttribute('maxlength'));
+		await fill(page, 'Customer', 'x'.repeat(81));
+		await section(page).locator('violet-button', { hasText: 'Save' }).click();
+		const refused = section(page).locator('violet-text-field[invalid]');
+		await expect.poll(() => refused.count()).toBe(1);
+		expect(await refused.locator('[part="label"]').textContent()).toBe('Customer');
+		expect(await refused.locator('[part="error-message"]').textContent()).toContain(
+			"A project's customer is 1 to 80 characters"
+		);
+		// The person's place is in that field, not in Name, and its error describes it.
+		const described = await page.evaluate(() => {
+			let active: Element | null = document.activeElement;
+			while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+			return {
+				name: (active as HTMLInputElement).labels?.[0]?.textContent?.trim(),
+				says: [
+					...(active?.ariaDescribedByElements ?? []),
+					...(active?.ariaErrorMessageElements ?? []),
+				]
+					.map((each) => each.textContent?.trim())
+					.join(' '),
+			};
+		});
+		expect(described.name).toBe('Customer');
+		expect(described.says).toContain('1 to 80 characters');
+		expect(await axe(page), 'the refusal').toEqual([]);
+		expect(appErrors(opened)).toEqual([]);
+		expect(opened.violations).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('keeps what a person types while the project changes, and saves only what they changed', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await kernelCall(page, 'project-create', { name: 'Shop', purpose: 'Sell' });
+		await kernelCall(page, 'scope-set', { project: 'shop' });
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await fill(page, 'Purpose', 'Sell candles online');
+		await kernelCall(page, 'project-update', {
+			project: 'shop',
+			name: 'The shop',
+			customer: 'Coast',
+		});
+		// The home has read the change, and the form still holds the person's words and what it opened with.
+		await expect.poll(() => heading(page).textContent()).toBe('The shop');
+		const value = (label: string) =>
+			section(page)
+				.locator('violet-text-field')
+				.filter({ has: page.locator(`label:text-is("${label}")`) })
+				.locator('input')
+				.inputValue();
+		expect(await value('Purpose')).toBe('Sell candles online');
+		expect(await value('Name')).toBe('Shop');
+		await section(page).locator('violet-button', { hasText: 'Save' }).click();
+		await expect
+			.poll(() => section(page).locator('p.purpose').textContent())
+			.toBe('Sell candles online');
+		expect(await heading(page).textContent()).toBe('The shop');
+		expect(await section(page).locator('.facts').textContent()).toContain('Coast');
+		await opened.context.close();
+	});
+
+	/**
+	 * Hold each answer of the section's `command` until `release` is told to let the first held one go. `closed` answers
+	 * its `project-get` as the kernel does once the person is no member of the project, which only another person can do.
+	 */
+	const holding = async (page: Page, command: string) => {
+		await section(page).evaluate((element, held) => {
+			const section = element as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			};
+			const real = section.kernel;
+			const waiting: Array<() => void> = [];
+			Object.assign(window, { waiting, shut: false });
+			section.kernel = {
+				...real,
+				call: async (name: string, ...rest: unknown[]) => {
+					const asked = (window as unknown as { shut: boolean }).shut && name === 'project-get';
+					const answer = await real.call(name, ...(asked ? [{ project: 'missing' }] : rest));
+					if (name === held) await new Promise<void>((resolve) => waiting.push(resolve));
+					return answer;
+				},
+			};
+		}, command);
+		type Held = { waiting: Array<() => void> };
+		const held = (count: number) =>
+			page.waitForFunction((n) => (window as unknown as Held).waiting.length === n, count);
+		const release = async () => {
+			await page.evaluate(() => (window as unknown as Held).waiting.shift()?.());
+			await settle(page);
+		};
+		const closed = (is: boolean) =>
+			page.evaluate((value) => Object.assign(window, { shut: value }) && undefined, is);
+		return { held, release, closed };
+	};
+	const press = (page: Page, name: string) =>
+		section(page).locator('violet-button', { hasText: name }).click();
+	const value = (page: Page, label: string) =>
+		section(page)
+			.locator('violet-text-field')
+			.filter({ has: page.locator(`label:text-is("${label}")`) })
+			.locator('input')
+			.inputValue();
+	const said = (page: Page) => section(page).locator('.said').textContent();
+	const home = async (project: string, names: string[]) => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		for (const name of names) await kernelCall(page, 'project-create', { name });
+		await kernelCall(page, 'scope-set', { project });
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		await expect.poll(async () => (await heading(page).textContent())?.toLowerCase()).toBe(project);
+		return opened;
+	};
+
+	it('only says what a save did once the person is on another project, refused or not', async () => {
+		const opened = await home('one', ['One', 'Two']);
+		const { page } = opened;
+		const save = await holding(page, 'project-update');
+		for (const [purpose, says] of [
+			['First', 'Saved One'],
+			['', 'One: A project name is 1 to 80 characters'],
+		] as const) {
+			await press(page, 'Edit');
+			await fill(page, purpose ? 'Purpose' : 'Name', purpose);
+			await press(page, 'Save');
+			await save.held(1);
+			await kernelCall(page, 'scope-set', { project: 'two' });
+			await expect.poll(() => heading(page).textContent()).toBe('Two');
+			await press(page, 'Edit');
+			await fill(page, 'Purpose', 'Second');
+			await save.release();
+			await expect.poll(() => said(page)).toContain(says);
+			expect(await heading(page).textContent()).toBe('Two');
+			expect(await value(page, 'Purpose')).toBe('Second');
+			expect((await focused(page)).tag).toBe('input');
+			expect(await section(page).locator('violet-text-field[invalid]').count()).toBe(0);
+			await kernelCall(page, 'scope-set', { project: 'one' });
+			await expect.poll(() => heading(page).textContent()).toBe('One');
+		}
+		await opened.context.close();
+	});
+
+	it('saves the next project while the last one is still being saved', async () => {
+		const opened = await home('one', ['One', 'Two']);
+		const { page } = opened;
+		const save = await holding(page, 'project-update');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'First');
+		await press(page, 'Save');
+		await save.held(1);
+		await kernelCall(page, 'scope-set', { project: 'two' });
+		await expect.poll(() => heading(page).textContent()).toBe('Two');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'Second');
+		await page.keyboard.press('Enter');
+		await save.held(2);
+		await save.release();
+		await save.release();
+		await expect.poll(() => section(page).locator('p.purpose').textContent()).toBe('Second');
+		await expect.poll(() => said(page)).toBe('Saved Two');
+		await opened.context.close();
+	});
+
+	it('keeps what a person types while the same project is saved, in the form left open and in the next', async () => {
+		const opened = await home('one', ['One']);
+		const { page } = opened;
+		const save = await holding(page, 'project-update');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'First');
+		await press(page, 'Save');
+		await save.held(1);
+		// Typed on in the open form: it stays, and saves the rest next.
+		await fill(page, 'Customer', 'Coast');
+		await save.release();
+		await expect.poll(() => said(page)).toBe('Saved One');
+		expect(await value(page, 'Customer')).toBe('Coast');
+		await press(page, 'Save');
+		await save.held(1);
+		// Closed and opened again before it ends: the new form is another.
+		await press(page, 'Cancel');
+		await press(page, 'Edit');
+		await fill(page, 'Name', 'One more');
+		await save.release();
+		expect(await value(page, 'Name')).toBe('One more');
+		const sent = (await journal(page)).filter(({ command }) => command === 'project-update');
+		expect(sent.map(({ input }) => input)).toEqual([
+			{ project: expect.any(String), purpose: 'First' },
+			{ project: expect.any(String), customer: 'Coast' },
+		]);
+		await opened.context.close();
+	});
+
+	it('undoes nothing another writer changed when a person types on while their change is saved', async () => {
+		const opened = await home('one', ['One']);
+		const { page } = opened;
+		const save = await holding(page, 'project-update');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'First');
+		await kernelCall(page, 'project-update', { project: 'one', name: 'The one' });
+		await press(page, 'Save');
+		await save.held(1);
+		// With two spaces, which the project keeps as one: it is saved all the same, and not sent again.
+		await fill(page, 'Customer', 'Coast  Candles');
+		await save.release();
+		await expect.poll(() => said(page)).toBe('Saved The one');
+		await press(page, 'Save');
+		await save.held(1);
+		await fill(page, 'Purpose', 'Second');
+		await kernelCall(page, 'project-update', { project: 'one', customer: 'Another' });
+		await save.release();
+		await expect.poll(() => section(page).locator('form#edit').count()).toBe(1);
+		await press(page, 'Save');
+		await save.held(1);
+		await save.release();
+		await expect.poll(() => section(page).locator('p.purpose').textContent()).toBe('Second');
+		await expect.poll(() => section(page).locator('.facts').textContent()).toContain('Another');
+		expect(await heading(page).textContent()).toBe('The one');
+		await opened.context.close();
+	});
+
+	it('keeps the newest of two answers for one project, whichever comes last', async () => {
+		const opened = await home('one', ['One']);
+		const { page } = opened;
+		const purpose = () => section(page).locator('p.purpose').textContent();
+		const save = await holding(page, 'project-update');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'First');
+		await press(page, 'Save');
+		await save.held(1);
+		await press(page, 'Cancel');
+		await kernelCall(page, 'project-update', { project: 'one', purpose: 'Second' });
+		await expect.poll(purpose).toBe('Second');
+		await save.release();
+		await expect.poll(() => said(page)).toBe('Saved One');
+		expect(await purpose()).toBe('Second');
+		await opened.context.close();
+	});
+
+	it("leaves focus and the next page's words alone when a restore or an archive ends late", async () => {
+		const opened = await home('one', ['One', 'Two']);
+		const { page } = opened;
+		await kernelCall(page, 'project-archive', { project: 'one' });
+		await kernelCall(page, 'scope-set', { project: 'one' });
+		await expect.poll(() => heading(page).textContent()).toBe('One');
+		const restore = await holding(page, 'project-restore');
+		await press(page, 'Restore');
+		await restore.held(1);
+		await kernelCall(page, 'scope-set', { project: 'two' });
+		await expect.poll(() => heading(page).textContent()).toBe('Two');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'Second');
+		await restore.release();
+		await expect.poll(() => said(page)).toBe('One restored');
+		expect((await focused(page)).tag).toBe('input');
+		// What it said is not said again on the page after.
+		await kernelCall(page, 'scope-set', { project: 'one' });
+		await expect.poll(() => heading(page).textContent()).toBe('One');
+		expect(await said(page)).not.toContain('restored');
+		await opened.context.close();
+	});
+
+	it('says a late archive once, and shows the project as it is since', async () => {
+		const opened = await home('one', ['One', 'Two']);
+		const { page } = opened;
+		const archive = await holding(page, 'project-archive');
+		await press(page, 'Archive');
+		await archive.held(1);
+		// It ran, and moved the person to the list. They restore the project and are on its home again when it answers.
+		await expect.poll(() => heading(page).textContent()).toBe('Projects');
+		await kernelCall(page, 'project-restore', { project: 'one' });
+		await kernelCall(page, 'scope-set', { project: 'one' });
+		await expect.poll(() => heading(page).textContent()).toBe('One');
+		const facts = () => section(page).locator('.facts').textContent();
+		await expect.poll(facts).toContain('Active');
+		await archive.release();
+		await expect.poll(() => said(page)).toBe('One archived');
+		expect(await facts()).toContain('Active');
+		await kernelCall(page, 'scope-set', { project: 'two' });
+		await expect.poll(() => heading(page).textContent()).toBe('Two');
+		expect(await said(page)).not.toContain('archived');
+		await opened.context.close();
+	});
+
+	it('names no project the person can no longer open, whether its save was refused or not', async () => {
+		const opened = await home('one', ['One', 'Two']);
+		const { page } = opened;
+		const save = await holding(page, 'project-update');
+		// Saved, then refused.
+		for (const name of ['Uno', '']) {
+			await press(page, 'Edit');
+			await fill(page, 'Name', name);
+			await press(page, 'Save');
+			await save.held(1);
+			await kernelCall(page, 'scope-set', { project: 'two' });
+			await expect.poll(() => heading(page).textContent()).toBe('Two');
+			await save.closed(true);
+			await save.release();
+			expect(await said(page), name).toBe('');
+			await save.closed(false);
+			await kernelCall(page, 'scope-set', { project: 'one' });
+			await expect.poll(() => heading(page).textContent()).toBe('Uno');
+		}
+		await opened.context.close();
+	});
+
+	it("shows the next person nothing of the last one's form, and holds up nothing they make", async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		// The empty list opened its form; what is typed in it is the first person's.
+		await expect.poll(() => section(page).locator('form#create').count()).toBe(1);
+		const make = await holding(page, 'project-create');
+		await fill(page, 'Name', 'A secret');
+		await fill(page, 'Purpose', 'Not yet told');
+		await fill(page, 'Filter', 'A secret customer');
+		await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'someone@example.com',
+			password: 'x',
+		});
+		await expect.poll(() => section(page).locator('form#create').count()).toBe(1);
+		expect(await value(page, 'Name')).toBe('');
+		expect(await value(page, 'Purpose')).toBe('');
+		await expect.poll(() => value(page, 'Filter')).toBe('');
+		await fill(page, 'Name', 'Mine');
+		await press(page, 'Create');
+		await make.held(1);
+		// The next person again, while that one is being made: they can make theirs at once.
+		await kernelCall(page, 'auth-sign-out', {});
+		await expect
+			.poll(() =>
+				section(page).evaluate((element) => (element as unknown as { busy: boolean }).busy)
+			)
+			.toBe(false);
+		await make.release();
+		expect(await said(page)).toBe('');
+		await opened.context.close();
+	});
+
+	it('says nothing to the next person of what the last one was saving', async () => {
+		const opened = await home('one', ['One']);
+		const { page } = opened;
+		const save = await holding(page, 'project-update');
+		await press(page, 'Edit');
+		await fill(page, 'Purpose', 'First');
+		await press(page, 'Save');
+		await save.held(1);
+		await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'someone@example.com',
+			password: 'x',
+		});
+		await save.release();
+		expect(await said(page)).not.toContain('One');
+		await opened.context.close();
+	});
+});
+
 describe('P2-E9: the projects section', () => {
 	it('P2-E9: creates from the form, shows a refused slug beside its field, renames keeping the URL, archives, refuses a change in it and restores', async () => {
 		const opened = await openProjects();
@@ -222,13 +640,13 @@ describe('P2-E9: the projects section', () => {
 			'Everyone in the workspace'
 		);
 
-		// Rename: the URL stays, as a slug is fixed; focus returns to Rename.
-		await section(page).locator('violet-button', { hasText: 'Rename' }).click();
+		// A new name: the URL stays, as a slug is fixed; focus returns to Edit.
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
 		await fill(page, 'Name', 'Atlas North');
 		await page.keyboard.press('Enter');
 		await expect.poll(() => heading(page).textContent()).toBe('Atlas North');
 		expect(new URL(page.url()).pathname).toBe('/personal/p/atlas');
-		await expect.poll(async () => (await focusedName(page)).text).toBe('Rename');
+		await expect.poll(async () => (await focusedName(page)).text).toBe('Edit');
 
 		// Archive: the active project, so the scope moves to the workspace and the list shows (4.3); its
 		// heading takes focus. A change in it is refused.
@@ -586,6 +1004,8 @@ describe('P2-E12: the projects section under axe, in every theme and density, an
 		const { page } = opened;
 		const created = (await kernelCall(page, 'project-create', {
 			name: 'Atlas',
+			customer: 'C'.repeat(80),
+			purpose: 'P'.repeat(280),
 		})) as CommandResult<ProjectV1>;
 		expect(created.success).toBe(true);
 		if (!created.data) throw new Error('Atlas project is missing');
@@ -637,7 +1057,7 @@ describe('P2-E12: the projects section under axe, in every theme and density, an
 		await expect.poll(() => heading(page).textContent()).toBe('Atlas');
 		await expect.poll(() => section(page).locator('.card').count()).toBe(3);
 		const overflowing = await section(page)
-			.locator('.card')
+			.locator('.card, p.purpose, .facts, section.section')
 			.evaluateAll((cards) =>
 				cards.flatMap((card) =>
 					[card, ...card.querySelectorAll('*')]
@@ -694,20 +1114,42 @@ describe('the accessibility review of step 7 (A3 to A11)', () => {
 		await opened.context.close();
 	}, 60_000);
 
+	it("A7: a filter's result is not said once the person has opened a project", async () => {
+		const opened = await openProjects();
+		const { page } = opened;
+		await create(page, 'Atlas');
+		await fill(page, 'Filter', 'atl');
+		// Opened before typing has paused for the 500 ms after which the result is said.
+		await section(page).locator('a', { hasText: 'Atlas' }).click();
+		await expect.poll(() => heading(page).textContent()).toBe('Atlas');
+		const heard = await section(page)
+			.locator('.said')
+			.evaluate(async (said) => {
+				const each = new Set<string>();
+				for (const end = performance.now() + 800; performance.now() < end; ) {
+					each.add(said.textContent ?? '');
+					await new Promise(requestAnimationFrame);
+				}
+				return [...each];
+			});
+		expect(heard.filter((text) => text.includes('project'))).toEqual([]);
+		await opened.context.close();
+	}, 60_000);
+
 	it('A5, Escape and the toggle: a refused archive says why beside the actions, and Escape or a second press closes a form', async () => {
 		const opened = await openProjects();
 		const { page } = opened;
 		await create(page, 'Atlas');
 		await kernelCall(page, 'scope-set', { project: 'atlas' });
 		await expect.poll(() => heading(page).textContent()).toBe('Atlas');
-		await section(page).locator('violet-button', { hasText: 'Rename' }).click();
-		await expect.poll(() => section(page).locator('form#rename').count()).toBe(1);
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await expect.poll(() => section(page).locator('form#edit').count()).toBe(1);
 		await page.keyboard.press('Escape');
-		await expect.poll(() => section(page).locator('form#rename').count()).toBe(0);
-		await expect.poll(async () => (await focusedName(page)).text).toBe('Rename');
-		await section(page).locator('violet-button', { hasText: 'Rename' }).click();
-		await section(page).locator('violet-button', { hasText: 'Rename' }).click();
-		await expect.poll(() => section(page).locator('form#rename').count()).toBe(0);
+		await expect.poll(() => section(page).locator('form#edit').count()).toBe(0);
+		await expect.poll(async () => (await focusedName(page)).text).toBe('Edit');
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await section(page).locator('violet-button', { hasText: 'Edit' }).click();
+		await expect.poll(() => section(page).locator('form#edit').count()).toBe(0);
 		// A refusal the kernel would give, answered here, as no person can provoke one for their own project.
 		await page.evaluate(() => {
 			const element = document

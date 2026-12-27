@@ -37,6 +37,8 @@ export interface CopilotDeps {
 	>;
 	/** Whether the call's actor may enter its scope (6.1's order: access before the mode). Absent: every scope. */
 	enterable?(context: CommandContext): boolean;
+	/** Lets go of what a call has read so far, by its trace ID (`journal-order.ts`'s `suspend`). */
+	suspendOrder?(traceId: string, decided: true): void;
 	isMutation(name: string): boolean;
 	/** A mounted instance's command: its result is the server's, `content` whole unless its entry says `per-part` (5.1). */
 	isMounted(name: string): boolean;

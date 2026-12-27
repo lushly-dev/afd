@@ -491,15 +491,11 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 					`Report this to the owner of the app '${owned.instance}': its documents outgrow what one command carries`
 				);
 			}
-			const found = await find(
-				(input as { document?: unknown } | null)?.document,
-				name,
-				call,
-				owned.type
-			);
-			if ('success' in found) return found;
-			checked.set(call, found.id);
-			return undefined;
+			const id = (input as { document?: unknown } | null)?.document;
+			const found = await find(id, name, call, owned.type);
+			// Noted when it is refused too, for a replay that runs a decided call past this (`late/scope-change.ts`; #5769).
+			if (typeof id === 'string') checked.set(call, id);
+			return 'success' in found ? found : undefined;
 		},
 		async after(name, call, succeeded) {
 			const id = checked.get(call);

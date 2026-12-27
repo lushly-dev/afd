@@ -597,6 +597,7 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 			decided: () => undefined,
 			nestedRaised: () => undefined,
 			enterable: () => true,
+			letGo: () => {},
 			projectNotFound: () => ({
 				success: false,
 				error: {
@@ -790,6 +791,7 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 			decided: () => undefined,
 			nestedRaised: () => undefined,
 			enterable: () => true,
+			letGo: () => {},
 			projectNotFound: () => ({
 				success: false,
 				error: {
@@ -1111,6 +1113,47 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 		expect(refused?.error?.code).toBe('APP_NOT_FOUND');
 	});
 
+	it('takes the time once the notice is read, so a confirmation that ends meanwhile holds nothing back', async () => {
+		const id = 'ntf_0000000000000001';
+		for (const [end, code] of [
+			[10, undefined],
+			[11, 'HUMAN_REQUIRED'],
+		] as const) {
+			let now = 0;
+			const store = {
+				get: async () => {
+					now = 10;
+					return {
+						id,
+						person: 'local',
+						workspace: 'personal',
+						scope: { workspace: 'personal' },
+						kind: 'confirmation',
+						confirmation: { state: 'pending', expiresAt: end },
+					};
+				},
+			};
+			const answer = await runShellPreflight(
+				'notification-read',
+				{ notification: id },
+				{
+					actor: { kind: 'agent', id: 'copilot', onBehalfOf: 'local' },
+					clock: { now: () => now },
+				} as never,
+				{
+					deps: {
+						store: store as never,
+						scope: { workspace: { id: 'personal' }, allows: () => true } as never,
+						apps: () => ({}) as never,
+					},
+					documents: { order: () => undefined } as never,
+					kit: { docKit: DOCUMENT_KIT } as never,
+				}
+			);
+			expect(answer?.error?.code, `ends at ${end}`).toBe(code);
+		}
+	});
+
 	it('allows shell-open mounted-ui in gated state to match mountedView', async () => {
 		const env = {
 			deps: {
@@ -1270,6 +1313,17 @@ describe('#3577: shell resource checks run before autonomy enforcement', () => {
 		expect(
 			(await kernel.agent.call('project-create', { name: 'Bad', slug: 'BAD SLUG!' })).error?.code
 		).toBe('PROJECT_SLUG_INVALID');
+		expect(
+			(await kernel.agent.call('project-create', { name: 'Bad', customer: ' ' })).error?.code
+		).toBe('PROJECT_CUSTOMER_INVALID');
+		expect(
+			(
+				await kernel.agent.call('project-update', {
+					project: 'public-slug',
+					purpose: 'x'.repeat(281),
+				})
+			).error?.code
+		).toBe('PROJECT_PURPOSE_INVALID');
 		const visibleDup = await kernel.agent.call('project-create', {
 			name: 'Again',
 			slug: 'public-slug',

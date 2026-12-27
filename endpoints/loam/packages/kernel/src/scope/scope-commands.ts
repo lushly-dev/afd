@@ -15,7 +15,6 @@ import {
 	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
-import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
@@ -27,28 +26,15 @@ import { personKey, personOf } from './access.js';
 import { canOpenInboxTarget } from './inbox-target.js';
 import { canOpen, setMain } from './main-state.js';
 import { type LateScope, projectNotFound } from './middleware.js';
-import { isOwner, teamListed } from './owners.js';
-import type {
-	ProjectAccessV1,
-	ProjectV1,
-	ScopeV1,
-	WorkspaceAppV1,
-	WorkspaceV1,
-} from './records.js';
+import { isOwner } from './owners.js';
+import { type ProjectCustomerV1, searchProjects } from './project-search.js';
+import type { ProjectV1, ScopeV1, WorkspaceAppV1, WorkspaceV1 } from './records.js';
 import type { ScopeRuntime } from './runtime.js';
 import type { ShellStores } from './stores.js';
 
-/**
- * #852's rules (phase 3 specification, 7.3; D87, D110): who may create a project a team instance serves, and who may
- * change a project's members. In a browser they are right answers for honest people, and they bind a team from step
- * 10, when the hosted server's kernel holds `ProjectV1.access` (2.5).
- */
-const OWNER_LISTED =
-	'Only an owner can create or change the members of a project a team instance serves';
-const OWNER_MEMBERS = "Only an owner or the project's creator can change who is in it";
-const ASK_OWNER = 'Ask an owner of the workspace';
-/** Agent ids, and the agent interface's names, that a project's members never hold: persons only (7.3). */
-const NOT_A_PERSON = /^(agt_|shell-agent$|signed-out$)/;
+type ProjectWrites = typeof import('./project-writes.js').projectWrites;
+
+export const ASK_OWNER = 'Ask an owner of the workspace';
 
 export interface ScopeCommandDeps {
 	scope: ScopeRuntime;
@@ -84,17 +70,21 @@ export const UNAPPLIED = 'unapplied';
 /** A project's slug: the URL and what a deployment names (4.3). */
 export const PROJECT_SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
-/** A project as an app sees it: no members, and no one who wrote it (5). */
+/** A project as an app sees it: no members, no one who wrote it (5), and nothing of its customer or purpose (#5769). */
 export function forApp(project: ProjectV1) {
-	const { access: _a, memberEpoch: _m, createdBy: _c, updatedBy: _u, ...shown } = project;
+	const {
+		access: _a,
+		memberEpoch: _m,
+		createdBy: _c,
+		updatedBy: _u,
+		customer: _for,
+		purpose: _why,
+		...shown
+	} = project;
 	return shown;
 }
 
-const now = (context: CommandContext): number => context.clock?.now() ?? Date.now();
-
-/** `prj_` and ten base-36 characters from the command's random, so a replay reproduces it (4). */
-const projectId = (context: CommandContext): string =>
-	`prj_${`${(context.random?.next() ?? Math.random()).toString(36).slice(2)}0000000000`.slice(0, 10)}`;
+export const now = (context: CommandContext): number => context.clock?.now() ?? Date.now();
 
 /** A slug from a name: lower-cased, runs of anything else as `-`, trimmed (4.3). */
 export const slugOf = (name: string): string =>
@@ -112,6 +102,15 @@ const PROJECT_INPUT_JSON: JsonSchema = {
 	required: ['project'],
 	additionalProperties: false,
 };
+const OR_NULL = (type: string): JsonSchema => ({ type: [type, 'null'] }) as unknown as JsonSchema;
+const CUSTOMER = "Who it is for, 1 to 80 characters; null for the team's own";
+const PURPOSE = 'What it is for, in a sentence of 1 to 280 characters; null for none';
+const QUERY = 'Words that are each in the name, slug, customer or purpose';
+const FOR = "One customer's, or null for the team's own";
+const CUSTOMER_JSON: JsonSchema = { ...OR_NULL('string'), description: CUSTOMER };
+const PURPOSE_JSON: JsonSchema = { ...OR_NULL('string'), description: PURPOSE };
+const orNull = (description: string) =>
+	z.optional(z.nullable(z.string())).check(z.describe(description));
 const access = z.union([
 	z.strictObject({ mode: z.literal('workspace') }),
 	z.strictObject({ mode: z.literal('restricted'), members: z.array(z.string()) }),
@@ -140,15 +139,23 @@ const createInput = z.strictObject({
 	slug: z.optional(z.string()),
 	icon: z.optional(z.string()),
 	access: z.optional(access),
+	customer: orNull(CUSTOMER),
+	purpose: orNull(PURPOSE),
 });
 const updateInput = z.strictObject({
 	project: ref,
 	name: z.optional(z.string()),
 	icon: z.optional(z.string()),
 	access: z.optional(access),
+	customer: orNull(CUSTOMER),
+	purpose: orNull(PURPOSE),
 });
+const PROJECT_SORTS = ['created', 'updated', 'name', 'customer'] as const;
 const listInput = z.strictObject({
 	status: z.optional(z.enum(['active', 'archived', 'all'])),
+	query: z.optional(z.string().check(z.maxLength(200))).check(z.describe(QUERY)),
+	customer: orNull(FOR),
+	sort: z.optional(z.enum(PROJECT_SORTS)),
 	limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
 	offset: z.optional(z.number().check(z.int(), z.minimum(0))),
 });
@@ -191,7 +198,6 @@ const appSetInput = z.strictObject({
 	order: z.optional(z.nullable(z.number())),
 	title: z.optional(z.nullable(z.string())),
 });
-const OR_NULL = (type: string): JsonSchema => ({ type: [type, 'null'] }) as unknown as JsonSchema;
 
 const text = z.optional(z.string());
 const texts = z.optional(z.array(z.string()));
@@ -289,116 +295,60 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	const writerOf = (context: CommandContext): string =>
 		context.actor?.kind === 'agent' ? `agent:${context.actor.id}` : personOf(context);
 
-	/**
-	 * The workspace row, created from the projection's values when no deployment wrote it yet (4.1). Its
-	 * generation is the projection's only when stage B applied it, or it was empty: otherwise a row that
-	 * claimed it would keep every later stage B from applying it.
-	 */
-	async function ensureWorkspace(context: CommandContext): Promise<void> {
-		if (await stores.workspace()) return;
-		const at = now(context);
-		await stores.putWorkspace({
-			id: workspaceId,
-			name: scope.workspace.name,
-			generation: deps.applied() ? deps.generation() : UNAPPLIED,
-			trashDays: 30,
-			organization: null,
-			tenant: null,
-			createdAt: at,
-			updatedAt: at,
-			updatedBy: writerOf(context),
-		});
-	}
-
-	/** Whether `slug` is one a `workspace-app` record still listed names in `projects` (7.3). */
-	const listedSlug = (slug: string): boolean => teamListed(scope.workspaceApps.all(), slug);
 	// On the call's membership: on the server, its principal's alone (9.5).
 	const ownerOf = (context: CommandContext): boolean =>
 		isOwner(scope.membershipOf(context), personKey(context.actor));
-	/**
-	 * An owner's exemptions from the members rules (D96): leaving themselves out of a restricted project, and finding
-	 * one they cannot see to add themselves. `provider` mode's: in `local` mode every actor is an owner, and phase 2's
-	 * rules stand unchanged (2.1, E12).
-	 */
-	const exemptOwner = (context: CommandContext): boolean =>
-		scope.membershipOf(context).mode === 'provider' && ownerOf(context);
-	/**
-	 * An agent's `project-create` of a listed slug, and any agent's `project-create` or `project-update` whose input has
-	 * `access`, is `HUMAN_REQUIRED` (3.4's fifth row): no agent changes who is in a project, however Q2 was answered.
-	 */
-	const agentRefusal = (
+	/** A refusal that says nothing of the projects, which a replay answers from its record, since there it may not happen. */
+	const unwritten = (
 		context: CommandContext,
-		asks: boolean
-	): CommandResult<never> | undefined =>
-		asks && context.actor?.kind === 'agent'
-			? kernelFailure(
-					'HUMAN_REQUIRED',
-					'An agent cannot choose who is in a project, or create one a team instance serves',
-					'A person must do this in the shell'
-				)
-			: undefined;
-
+		...refusal: Parameters<typeof kernelFailure>
+	): CommandResult<never> => {
+		(context as CommandContext & KernelFieldContext).replay = 'recorded';
+		return kernelFailure(...refusal);
+	};
 	/**
-	 * A member list that names someone twice (the review of step 4's B1): refused for every caller, so no rule that reads
-	 * the list, D110's "remove only yourself" above all, is decided on a count.
+	 * The project writes, each started once the one before has ended (#5769): what a write reads, a slug that is free or
+	 * the project it changes, is what the last one wrote, and a replay, which runs them one by one, agrees.
 	 */
-	const duplicateRefusal = (
-		asked: ProjectAccessV1 | undefined
-	): CommandResult<never> | undefined =>
-		asked?.mode === 'restricted' && new Set(asked.members).size !== asked.members.length
-			? kernelFailure(
-					'VALIDATION_ERROR',
-					"A project's members name each person once",
-					'List each member once, with no repeated id'
-				)
-			: undefined;
-
-	/** Name, icon and access, each checked; a refusal, or undefined. */
-	function checkFields(
-		fields: { name?: string; icon?: string; access?: ProjectAccessV1 },
+	let writing: Promise<unknown> = Promise.resolve();
+	const inTurn = <T>(
 		context: CommandContext,
-		selfExempt = false
-	): CommandResult<never> | undefined {
-		const { name, icon, access: asked } = fields;
-		const repeated = duplicateRefusal(asked);
-		if (repeated) return repeated;
-		if (name !== undefined && (name.trim() === '' || name.length > 80)) {
-			return kernelFailure(
-				'PROJECT_NAME_INVALID',
-				'A project name is 1 to 80 characters',
-				'Give the project a shorter, nonempty name'
+		write: () => Promise<CommandResult<T>>
+	): Promise<CommandResult<T>> => {
+		const mine = writing.then(async () => {
+			const result = context.signal?.aborted
+				? unwritten(context, 'CALL_ABORTED', 'The call was aborted', 'Run it again')
+				: await write();
+			// A refusal's entry follows the writes before it: one of them may have caused it, a slug now held, or made the
+			// project that a replay's gates look for before they reach the recorded answer.
+			if (!result.success) deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+			return result;
+		});
+		writing = mine.catch(() => {});
+		return mine;
+	};
+	/**
+	 * A project's writes, in a chunk of their own: a page reads projects at every start and seldom makes one. Loaded
+	 * before the turn is taken, so one that never loads holds up no other write.
+	 */
+	const written = async <T>(
+		context: CommandContext,
+		write: (writes: ReturnType<ProjectWrites>) => Promise<CommandResult<T>>
+	): Promise<CommandResult<T>> => {
+		let projectWrites: ProjectWrites;
+		try {
+			({ projectWrites } = await import('./project-writes.js'));
+		} catch {
+			return unwritten(
+				context,
+				'LATE_COMMANDS_UNAVAILABLE',
+				'What changes a project could not load',
+				'Reload to try again, and check that the deployment serves its assets',
+				{ retryable: true }
 			);
 		}
-		if (icon !== undefined && !ICONS_V1.includes(icon)) {
-			return kernelFailure(
-				'VALIDATION_ERROR',
-				`'${icon.slice(0, 64)}' is not an icon the shell has`,
-				'Use one of ICONS_V1, such as system/folder'
-			);
-		}
-		if (asked?.mode === 'restricted' && asked.members.some((member) => NOT_A_PERSON.test(member))) {
-			return kernelFailure(
-				'PROJECT_MEMBER_NOT_PERSON',
-				"A project's members are people: an agent member enters through its own access",
-				'List person ids in members; give an agent member access to the project with agent-member-update'
-			);
-		}
-		// An owner may leave themselves out, since an owner can always enter (D96); a member removing only themselves
-		// may too (D110).
-		if (
-			asked?.mode === 'restricted' &&
-			!selfExempt &&
-			!exemptOwner(context) &&
-			!asked.members.includes(personOf(context))
-		) {
-			return kernelFailure(
-				'PROJECT_MEMBER_SELF_REQUIRED',
-				'A restricted project must list you among its members',
-				'Add yourself to members, or keep the workspace access: nobody could change it afterwards'
-			);
-		}
-		return undefined;
-	}
+		return inTurn(context, () => write(projectWrites({ deps, named, ownerOf, writerOf })));
+	};
 
 	const setStatus = async (
 		project: ProjectV1,
@@ -420,7 +370,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	const projectCreate = defineCommandWithSchema<typeof createInput, ProjectV1>({
 		name: 'project-create',
 		title: 'Create a project',
-		description: 'Create a project in the workspace, with a slug for its URL',
+		description: 'Create a project in the workspace: its name, who it is for and what it is for',
 		category: 'project',
 		mutation: true,
 		undoable: true,
@@ -428,69 +378,29 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: createInput,
 		jsonSchema: {
 			type: 'object',
-			properties: { name: STRING, slug: STRING, icon: STRING, access: ACCESS_JSON },
+			properties: {
+				name: STRING,
+				slug: STRING,
+				icon: STRING,
+				access: ACCESS_JSON,
+				customer: CUSTOMER_JSON,
+				purpose: PURPOSE_JSON,
+			},
 			required: ['name'],
 			additionalProperties: false,
 		},
 		async handler(input, context) {
-			const slug = input.slug ?? slugOf(input.name);
-			const listed = listedSlug(slug);
-			const agent = agentRefusal(context, listed || input.access !== undefined);
-			if (agent) return agent;
-			if (listed && !ownerOf(context)) {
-				return kernelFailure('OWNER_REQUIRED', OWNER_LISTED, ASK_OWNER);
-			}
-			const refused = checkFields(input, context);
-			if (refused) return refused;
-			if (!PROJECT_SLUG.test(slug)) {
-				return kernelFailure(
-					'PROJECT_SLUG_INVALID',
-					`'${slug.slice(0, 64)}' is not a project slug`,
-					'Use 1 to 63 lower-case letters, digits and inner hyphens, other than all'
-				);
-			}
-			// One answer for a slug any project holds, visible or restricted, and a reserved one (7.3): a non-member
-			// learns only that the slug is held, never by what (accepted by the coordinator).
-			if (slug === 'all' || scope.projects.all().some((project) => project.slug === slug)) {
-				return kernelFailure(
-					'PROJECT_SLUG_UNAVAILABLE',
-					"That slug can't be used. Choose another",
-					'Choose another slug; a slug cannot change once created'
-				);
-			}
-			await ensureWorkspace(context);
-			const at = now(context);
-			const actor = writerOf(context);
-			const project: ProjectV1 = {
-				id: projectId(context),
-				workspace: workspaceId,
-				slug,
-				name: input.name,
-				icon: input.icon ?? 'system/folder',
-				status: 'active',
-				access: input.access ?? { mode: 'workspace' },
-				memberEpoch: 0,
-				createdAt: at,
-				updatedAt: at,
-				createdBy: actor,
-				updatedBy: actor,
-			};
-			await stores.putProject(project, () =>
-				deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
-			);
-			return success(project, {
-				undoCommand: 'project-archive',
-				undoArgs: { project: project.id },
-			});
+			return written(context, (writes) => writes.create(input, context));
 		},
 	});
 
 	const projectList = defineCommandWithSchema<
 		typeof listInput,
-		{ projects: unknown[]; total: number }
+		{ projects: unknown[]; total: number; customers?: ProjectCustomerV1[] }
 	>({
 		name: 'project-list',
-		description: 'List the projects you can open, active by default',
+		description:
+			'List or search the projects you can open, active by default, with how many each customer has',
 		category: 'project',
 		mutation: false,
 		executionTime: 'instant',
@@ -499,6 +409,9 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			type: 'object',
 			properties: {
 				status: { type: 'string', enum: ['active', 'archived', 'all'] },
+				query: { type: 'string', maxLength: 200, description: QUERY },
+				customer: { ...OR_NULL('string'), description: FOR },
+				sort: { type: 'string', enum: [...PROJECT_SORTS] },
 				limit: { type: 'integer', minimum: 1, maximum: 200 },
 				offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
 			},
@@ -507,18 +420,31 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		async handler(input, context) {
 			deps.recordOrder?.(context.traceId, 'record:project')?.read();
 			const status = input.status ?? 'active';
-			const rows = scope.projects
-				.all()
-				.filter(
-					(project) => (status === 'all' || project.status === status) && named(project.id, context)
-				)
-				.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+			// An app is not told whose a project is (4.3), so nor by what it may ask.
+			const app = (context as KernelFieldContext).caller !== undefined;
+			if (app && (input.customer !== undefined || input.sort === 'customer')) {
+				return kernelFailure(
+					'VALIDATION_ERROR',
+					'An app cannot ask whose a project is',
+					'Call project-list with no customer, sorted by created, updated or name'
+				);
+			}
+			// What the caller may see of each, so a search tells an app nothing the rows do not.
+			const found = searchProjects(
+				scope.projects
+					.all()
+					.filter(
+						(project) =>
+							(status === 'all' || project.status === status) && named(project.id, context)
+					)
+					.map((project) => shown(project, context)),
+				input
+			);
 			const offset = input.offset ?? 0;
 			return success({
-				projects: rows
-					.slice(offset, offset + (input.limit ?? rows.length))
-					.map((project) => shown(project, context)),
-				total: rows.length,
+				projects: found.rows.slice(offset, offset + (input.limit ?? found.rows.length)),
+				total: found.rows.length,
+				...(app ? {} : { customers: found.customers }),
 			});
 		},
 	});
@@ -540,8 +466,9 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 
 	const projectUpdate = defineCommandWithSchema<typeof updateInput, ProjectV1>({
 		name: 'project-update',
-		title: 'Rename a project',
-		description: "Change a project's name, icon or access; its slug, and so its URL, stay",
+		title: 'Change a project',
+		description:
+			"Change a project's name, customer, purpose, icon or access; its slug, and so its URL, stay",
 		category: 'project',
 		mutation: true,
 		undoable: true,
@@ -549,64 +476,19 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: updateInput,
 		jsonSchema: {
 			type: 'object',
-			properties: { project: REF_JSON, name: STRING, icon: STRING, access: ACCESS_JSON },
+			properties: {
+				project: REF_JSON,
+				name: STRING,
+				icon: STRING,
+				access: ACCESS_JSON,
+				customer: CUSTOMER_JSON,
+				purpose: PURPOSE_JSON,
+			},
 			required: ['project'],
 			additionalProperties: false,
 		},
 		async handler(input, context) {
-			const agent = agentRefusal(context, input.access !== undefined);
-			if (agent) return agent;
-			const owner = ownerOf(context);
-			// An owner may add themselves to any project, a restricted one they cannot see included (D96).
-			const project =
-				named(input.project, context) ??
-				(exemptOwner(context) && input.access !== undefined
-					? scope.project(input.project)
-					: undefined);
-			if (!project) return projectNotFound();
-			let selfExempt = false;
-			const repeated = duplicateRefusal(input.access);
-			if (repeated) return repeated;
-			if (input.access !== undefined && !owner) {
-				if (listedSlug(project.slug))
-					return kernelFailure('OWNER_REQUIRED', OWNER_LISTED, ASK_OWNER);
-				// D110: the project's creator; any other member may only remove themselves.
-				const person = personOf(context);
-				const held = project.access.mode === 'restricted' ? project.access.members : [];
-				const asked = input.access;
-				// As sets: what was held, less the caller, is exactly what is asked (B1).
-				const kept = new Set(held.filter((member) => member !== person));
-				const wanted = new Set(asked.mode === 'restricted' ? asked.members : []);
-				const leavesOnly =
-					project.access.mode === 'restricted' &&
-					asked.mode === 'restricted' &&
-					held.includes(person) &&
-					!wanted.has(person) &&
-					wanted.size === kept.size &&
-					[...wanted].every((member) => kept.has(member));
-				if (project.createdBy !== person && !leavesOnly) {
-					return kernelFailure('OWNER_REQUIRED', OWNER_MEMBERS, ASK_OWNER);
-				}
-				selfExempt = leavesOnly;
-			}
-			const refused = checkFields(input, context, selfExempt);
-			if (refused) return refused;
-			const { project: _ref, ...changes } = input;
-			const next: ProjectV1 = {
-				...project,
-				...changes,
-				...(changes.access !== undefined ? { memberEpoch: project.memberEpoch + 1 } : {}),
-				updatedAt: now(context),
-				updatedBy: writerOf(context),
-			};
-			await stores.putProject(next, () =>
-				deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
-			);
-			const undoArgs: Record<string, unknown> = { project: project.id };
-			for (const key of Object.keys(changes) as Array<keyof typeof changes>) {
-				undoArgs[key] = project[key];
-			}
-			return success(next, { undoCommand: 'project-update', undoArgs });
+			return written(context, (writes) => writes.update(input, context));
 		},
 	});
 
@@ -623,23 +505,24 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		executionTime: 'instant',
 		input: projectInput,
 		jsonSchema: PROJECT_INPUT_JSON,
-		async handler(input, context) {
-			const project = named(input.project, context);
-			if (!project) return projectNotFound();
-			if (scope.active().project === project.id) {
-				// Archiving the active project moves the active scope to the workspace, in this command.
-				const refused = lateScope.applyScopeChange(
-					{ workspace: workspaceId },
-					'project-archive',
-					context
+		handler: (input, context) =>
+			inTurn(context, async () => {
+				const project = named(input.project, context);
+				if (!project) return projectNotFound();
+				if (scope.active().project === project.id) {
+					// Archiving the active project moves the active scope to the workspace, in this command.
+					const refused = lateScope.applyScopeChange(
+						{ workspace: workspaceId },
+						'project-archive',
+						context
+					);
+					if (refused) return refused;
+				}
+				return success(
+					{ project: await setStatus(project, 'archived', context), scope: scope.active() },
+					{ undoCommand: 'project-restore', undoArgs: { project: project.id } }
 				);
-				if (refused) return refused;
-			}
-			return success(
-				{ project: await setStatus(project, 'archived', context), scope: scope.active() },
-				{ undoCommand: 'project-restore', undoArgs: { project: project.id } }
-			);
-		},
+			}),
 	});
 
 	const projectRestore = defineCommandWithSchema<typeof projectInput, { project: ProjectV1 }>({
@@ -652,14 +535,15 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		executionTime: 'instant',
 		input: projectInput,
 		jsonSchema: PROJECT_INPUT_JSON,
-		async handler(input, context) {
-			const project = named(input.project, context);
-			if (!project) return projectNotFound();
-			return success(
-				{ project: await setStatus(project, 'active', context) },
-				{ undoCommand: 'project-archive', undoArgs: { project: project.id } }
-			);
-		},
+		handler: (input, context) =>
+			inTurn(context, async () => {
+				const project = named(input.project, context);
+				if (!project) return projectNotFound();
+				return success(
+					{ project: await setStatus(project, 'active', context) },
+					{ undoCommand: 'project-archive', undoArgs: { project: project.id } }
+				);
+			}),
 	});
 
 	const scopeSet = defineCommandWithSchema<

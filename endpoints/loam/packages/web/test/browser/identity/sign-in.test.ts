@@ -17,6 +17,7 @@ import {
 	type DeploymentSite,
 	deploymentEntry,
 	focused,
+	journal,
 	kernelCall,
 	launchForDevHost,
 	measureFirstPaint,
@@ -716,6 +717,44 @@ describe('P6-E9: only a hosted provider shell loads `late-hosted` (phase 6 speci
 			expect(probe.cleared).toEqual([]);
 		} finally {
 			db?.prepare("UPDATE member SET role = 'member' WHERE userId = ?").run(beaId);
+		}
+	});
+
+	it('keeps the project a person is typing when their role alone changes, and tells them why it was refused (#5769)', async () => {
+		const { page } = await open();
+		await signInWithPassword(page, BEA);
+		const taken = (await kernelCall(page, 'project-create', { name: 'Role taken' })) as {
+			success: boolean;
+		};
+		expect(taken.success).toBe(true);
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		const section = page.locator('loam-main loam-projects-section');
+		const field = (label: string) =>
+			section
+				.locator('violet-text-field')
+				.filter({ has: page.locator(`label:text-is("${label}")`) })
+				.locator('input');
+		await section.locator('violet-button', { hasText: 'New project' }).click();
+		await field('Name').fill('Role taken');
+		await field('Purpose').fill('Long thought over');
+		const settles = async () =>
+			(await journal(page)).filter(({ command }) => command === 'session-settle').length;
+		const before = await settles();
+		const db = site.authHost?.db({ writable: true });
+		const role = db?.prepare('UPDATE member SET role = ? WHERE userId = ?');
+		role?.run('owner', site.authHost?.people[BEA] as string);
+		try {
+			// The create reads the membership first, and settles it before it runs.
+			await section.locator('violet-button', { hasText: 'Create' }).click();
+			await expect
+				.poll(() =>
+					section.locator('violet-text-field[invalid] [part="error-message"]').allTextContents()
+				)
+				.toEqual([expect.stringContaining("That slug can't be used")]);
+			expect(await settles()).toBe(before + 1);
+			expect(await field('Purpose').inputValue()).toBe('Long thought over');
+		} finally {
+			role?.run('member', site.authHost?.people[BEA] as string);
 		}
 	});
 });

@@ -89,6 +89,28 @@ const slugOf = (name: string): string =>
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-+|-+$/g, '');
 
+/** `project-create`'s and `-update`'s own refusal of a customer or a purpose (`scope/project-writes.ts`, #5769). */
+function projectTextRefusal(
+	arg: Record<string, unknown>,
+	kernelFailure: ShellPreflightKit['docKit']['kernelFailure']
+): CommandResult<never> | undefined {
+	for (const [key, most, code] of [
+		['customer', 80, 'PROJECT_CUSTOMER_INVALID'],
+		['purpose', 280, 'PROJECT_PURPOSE_INVALID'],
+	] as const) {
+		const text = arg[key];
+		if (typeof text !== 'string') continue;
+		const { length } = text.trim().replace(/\s+/g, ' ');
+		if (length === 0 || length > most)
+			return kernelFailure(
+				code,
+				`A project's ${key} is 1 to ${most} characters`,
+				`Give a shorter, nonempty ${key}, or null for none`
+			);
+	}
+	return undefined;
+}
+
 /** Shell commands naming one project in `input.project` that refuse missing or restricted targets. */
 const PROJECT_PREFLIGHT = new Set([
 	'project-update',
@@ -302,12 +324,16 @@ export async function runShellPreflight(
 	};
 
 	if (PROJECT_PREFLIGHT.has(name)) {
-		// Register WAR read on `record:project` for `project-get`, matching its handler and lineFour (#2117).
-		if (name === 'project-get') documents.order(context, 'record:project')?.read();
 		const found = typeof arg.project === 'string' ? scope.project(arg.project) : undefined;
-		return found && scope.allows(actor, { workspace: ws, project: found.id })
-			? undefined
-			: projectNotFound();
+		const refusal =
+			found && scope.allows(actor, { workspace: ws, project: found.id })
+				? projectTextRefusal(arg, kernelFailure)
+				: projectNotFound();
+		// A refusal is this call's answer, which a replay gives by checking again, so it keeps its place, as one in the
+		// handler does (#5769). `project-get`'s read is its handler's too (#2117).
+		if (refusal || name === 'project-get')
+			documents.order(context, 'record:project')?.read(refusal !== undefined);
+		return refusal;
 	}
 
 	if (DOC_FIND_PREFLIGHT.has(name)) {
@@ -575,6 +601,8 @@ export async function runShellPreflight(
 				'Give the project a shorter, nonempty name'
 			);
 		}
+		const text = projectTextRefusal(arg, kernelFailure);
+		if (text) return text;
 		const slug =
 			typeof arg.slug === 'string'
 				? arg.slug
@@ -589,6 +617,7 @@ export async function runShellPreflight(
 			);
 		}
 		if (slug === 'all' || scope.projects.all().some((project) => project.slug === slug)) {
+			documents.order(context, 'record:project')?.read(true);
 			return kernelFailure(
 				'PROJECT_SLUG_UNAVAILABLE',
 				"That slug can't be used. Choose another",
@@ -675,6 +704,8 @@ export async function runShellPreflight(
 				'notification',
 				arg.notification
 			);
+			// Before any refusal: a replay whose project has closed meanwhile reads the clock as often as it was read (#5769).
+			const now = context.clock?.now() ?? deps.clock?.now() ?? Date.now();
 			if (
 				!row ||
 				row.person !== person ||
@@ -688,7 +719,6 @@ export async function runShellPreflight(
 					'List your notices with notification-list'
 				);
 			}
-			const now = context.clock?.now() ?? deps.clock?.now() ?? Date.now();
 			if (
 				row.kind === 'confirmation' &&
 				row.confirmation?.state === 'pending' &&

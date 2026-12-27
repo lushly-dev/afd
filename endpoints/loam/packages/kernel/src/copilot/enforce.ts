@@ -203,6 +203,8 @@ export interface EnforcementDeps {
 	nestedRaised(trace: CopilotTraceV1, notification: string): void;
 	/** Whether the call's actor may enter the call's scope (`decideAccess`): nothing is asked or suggested otherwise. */
 	enterable(context: CommandContext): boolean;
+	/** Lets go of what the call has read so far: its entry waits for no write, and none for it (`journal-order.ts`). */
+	letGo(context: CommandContext): void;
 	/**
 	 * Whether this hosted browser defers confirmation/execution to `POST <base>api/copilot/call` (phase 5, 10.2.5):
 	 * `suggest` is still recorded locally; `ask` and `act` skip the local `confirmations.gate` so only one `sntf_*`
@@ -548,18 +550,27 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const handedOff = await deps.handOff(name, input, context);
 		if (handedOff) return handedOff;
 		const deferred = deps.deferredToServer?.(name, input, context) === true;
+		// A replay takes the decision its entry journaled, as the call was decided live (#1936), and the session's taint
+		// with it (#2118): an entry that journaled none read none. A decision is journaled only once the checks below it
+		// passed, so what they refuse now is not taken: a write journaled in between may have changed what they check
+		// (#5769). They run all the same, for the readings of the clock some of them take.
+		const recorded = (call as unknown as Record<symbol, unknown>)[RECORDED_AUTONOMY];
+		const replayed = recorded === 'act' || recorded === 'ask' || recorded === 'suggest';
 		let targetName = name;
 		let targetInput = input;
 		let taskTarget: { command: string; input: unknown } | undefined;
 		if (name === 'task-start' && deps.taskPreflight) {
 			const pre = await deps.taskPreflight(input, context);
-			if (!pre.ok) return pre.result;
-			targetName = pre.command;
-			targetInput = pre.input;
-			taskTarget = { command: pre.command, input: pre.input };
+			if (!pre.ok && !replayed) return pre.result;
+			const asked = input as { command: string; input?: unknown };
+			taskTarget = pre.ok
+				? { command: pre.command, input: pre.input }
+				: { command: asked.command, input: asked.input ?? {} };
+			targetName = taskTarget.command;
+			targetInput = taskTarget.input;
 		} else if (!deferred) {
 			const before = await runPreflight(name, input, context);
-			if (before) return before;
+			if (before && !replayed) return before;
 		}
 		// No row governs a toast or a notice, tainted or not: taint's ask is its only bound.
 		// An app's command runs in its call's scope; a shell command may act on another project, whose rule it meets too.
@@ -583,27 +594,19 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const chain: ConfirmationAskedV1['chain'] = resolved
 			? structuredClone(resolved.chain)
 			: [{ id: 'default', mode, as: 'mode' }];
+		/** The call is at most `ask`, for the reason `id` names, whatever the rows say. */
+		const atMostAsk = (id: string) => {
+			chain.push({ id, mode: 'ask', as: 'ceiling' });
+			if (mode === 'act') mode = 'ask';
+		};
 		// Destructive and approval-held commands are at most `ask` for an agent, under any row (6.1).
 		const held = deps.heldBy(targetName);
-		if (held) {
-			chain.push({ id: held, mode: 'ask', as: 'ceiling' });
-			if (mode === 'act') mode = 'ask';
-		}
-		if (outsideAsks(call, targetName, targetInput)) {
-			chain.push({ id: 'outside', mode: 'ask', as: 'ceiling' });
-			if (mode === 'act') mode = 'ask';
-		}
-		if (!targets) {
-			chain.push({ id: 'target', mode: 'ask', as: 'ceiling' });
-			if (mode === 'act') mode = 'ask';
-		}
+		if (held) atMostAsk(held);
+		if (outsideAsks(call, targetName, targetInput)) atMostAsk('outside');
+		if (!targets) atMostAsk('target');
 		// Taint (5.3): a tainted session's call outside what its sources vouch for is at most `ask`, whatever the rows say.
 		let reason: DecisionV1['reason'] = unit ? 'unit' : 'policy';
 		let sources: string[] = [];
-		// A replay takes the decision its entry journaled, as the call was decided live (#1936), and the session's taint
-		// with it (#2118): an entry that journaled none read none.
-		const recorded = (call as unknown as Record<symbol, unknown>)[RECORDED_AUTONOMY];
-		const replayed = recorded === 'act' || recorded === 'ask' || recorded === 'suggest';
 		if (trace !== undefined) {
 			const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
 			const session = replayed
@@ -627,8 +630,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				)
 			) {
 				sources = named;
-				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
-				if (mode === 'act') mode = 'ask';
+				atMostAsk('taint');
 				// No setting removes a taint's ask, so it is counted apart from the policy's (6.3).
 				if (mode === 'ask') reason = 'taint';
 			}
@@ -647,8 +649,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			const named = counted(hostedSources);
 			if (lowering(hostedSources) && lowers(targetName, targetInput, named)) {
 				sources = named.length > 0 ? named : hostedSources;
-				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
-				if (mode === 'act') mode = 'ask';
+				atMostAsk('taint');
 				if (mode === 'ask') reason = 'taint';
 			}
 		}
@@ -659,10 +660,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			lowering(call.taint ?? [])
 		);
 		if (ceiling) {
-			chain.push({ id: ceiling, mode: 'ask', as: 'ceiling' });
+			atMostAsk(ceiling);
 			// An agent's automation is asked, never suggested (phase 7's 13.4): a person who ran a suggestion would make
 			// the record theirs, without the session's taint.
-			if (mode === 'act' || (ceiling === 'automation' && mode === 'suggest')) mode = 'ask';
+			if (ceiling === 'automation' && mode === 'suggest') mode = 'ask';
 		}
 		if (replayed) mode = recorded;
 		// An automation's call (phase 7's 13.2) is the executor's own, for the run's owner and within its lease; a replay
@@ -703,11 +704,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		}
 		// No confirmation or suggestion for a project the caller may not enter (6.1's order): a shell command that ignores
 		// its scope would otherwise put the project's name in a header, and the person in front of a call that fails.
-		if (mode !== 'act' && !deps.enterable(context)) return deps.projectNotFound();
+		if (mode !== 'act' && !replayed && !deps.enterable(context)) return deps.projectNotFound();
 		// A hosted browser handles `suggest` locally without calling the server, so run preflight before storing a suggestion.
 		if (deferred && mode === 'suggest' && !taskTarget) {
 			const before = await runPreflight(name, input, context);
-			if (before) return before;
+			if (before && !replayed) return before;
 		}
 		const decision: DecisionV1 = { mode, reason };
 		// Journaled with the call (#1936): a replay that answers it from its record runs this gate again all the same.
@@ -776,6 +777,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			const refused = admit(true);
 			if (refused) return refused;
 		}
+		// What was read to decide it gives its entry no place (#5769): the decision is journaled, and the handler marks
+		// what it reads, so no write waits while it does. A question keeps its place, since a replay asks it again.
+		if (mode === 'act' && !deps.declares(targetName)) deps.letGo(context);
 		const result = await next();
 		const raised = (call as unknown as Record<symbol, unknown>)[RAISED];
 		if (typeof raised === 'string') decision.notification = raised;

@@ -16,7 +16,7 @@ import { type DocumentCheck, sameScope } from '../documents/document-types.js';
 import { kernelFailure } from '../errors.js';
 import { gatedByLineZero, lineZero } from '../identity/auth-gate.js';
 import type { SessionSettle } from '../identity/session-settle.js';
-import { RECORDED_ANSWER, type StoreOrderV1 } from '../journal-order.js';
+import { RECORDED_ANSWER, RECORDED_AUTONOMY, type StoreOrderV1 } from '../journal-order.js';
 import { byAgent } from '../journal-redact.js';
 import type { OverlayStore } from '../overlays/store.js';
 import { shellModalOpen } from '../overlays/store.js';
@@ -398,8 +398,10 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			// and be `active`, act for its sponsor, and hold the scope. A shell command that does not act at the call's scope
 			// is decided at the workspace's, so naming a project it may enter never lends it a workspace-level command (the
 			// review's B1). Decided on the stamped actor, after afd-auth's middleware (step 5's B1); an actor acting for no
-			// member is left to line 0, whose refusal says so.
-			const agentRefusal = lineFour(call, name, input);
+			// member is left to line 0, whose refusal says so. A replay does not decide again a call whose entry holds what
+			// the enforcement gate said of it: it had passed this first, whatever has closed since (#5769).
+			const decided = (call as Record<symbol, unknown>)[RECORDED_AUTONOMY] !== undefined;
+			const agentRefusal = decided ? undefined : lineFour(call, name, input);
 			if (agentRefusal) return agentRefusal;
 			const session = deps.session?.();
 			if (session) {
@@ -417,22 +419,24 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			if (prepared) return prepared;
 			const apps = deps.apps();
 			const owner = apps.owners.get(name)?.instance;
+			// A decided one had entered its scope, in an app that was on, as line 4 above has it.
+			const allowed = decided || scope.allows(call.actor, requested);
 			// A shell command that acts at the call's scope: the access decision on that scope first, so a
 			// project an actor may not enter answers as a missing one, on every path, MCP's `_meta` too (3.4).
 			if (
 				owner === undefined &&
 				AT_CALL_SCOPE.test(name) &&
 				!BOOT_ONLY.includes(name) &&
-				!scope.allows(call.actor, requested)
+				!allowed
 			) {
 				return projectNotFound();
 			}
 			if (owner !== undefined) {
 				// A gate, not an omission, so it takes effect at once and replays the same (4.1).
-				const off = disabledRefusal(scope, owner);
+				const off = decided ? undefined : disabledRefusal(scope, owner);
 				if (off) return off;
 				// Line 2: the access decision, before anything else about the call.
-				if (!scope.allows(call.actor, requested)) return projectNotFound();
+				if (!allowed) return projectNotFound();
 				// Line 3: the owning app's levels.
 				const levels = apps.scopeLevelsOf(name) ?? ['workspace'];
 				if (!levels.includes('workspace') && requested.project === undefined) {
@@ -490,8 +494,10 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			}
 			const rest = async () => {
 				if (owner === undefined) return next();
+				// Nor is a decided one refused here for where its document has gone since: the gate, inside this, let go of
+				// what was read. It is run all the same, for what it notes of the document.
 				const refused = await resources();
-				if (refused) return refused;
+				if (refused && !decided) return refused;
 				const done = await next();
 				if (!retaken) await deps.documents?.after(name, call, done.success);
 				return done;

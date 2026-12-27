@@ -1,9 +1,9 @@
 /**
  * @fileoverview `loam-projects-section` (phase 2 specification, 7.7), in the `sections` chunk: main's
- * projects section. At workspace level, the list: `h1` Projects, a filter, a table of name, status and
+ * projects section. At workspace level, the list: `h1` Projects, a filter, a table of name, customer, status and
  * updated, each row a link to the project's home, `Show archived`, and `New project`'s inline form, whose
- * refusal shows beside its field. In a project, its home: the name, its status and access, Rename, Archive
- * or Restore, then one card per app with a summary, from `project-summary-get`.
+ * refusal shows beside its field. In a project, its home: the name, what it is for and who for, its status and
+ * access, Edit, Archive or Restore, then one card per app with a summary, from `project-summary-get`.
  *
  * Trust (13, architecture section 7): the shell never reads an app's resources, only what each summary
  * returns, which the kernel read by hand. Every text here is a binding, never markup, and every link is
@@ -19,7 +19,8 @@ import type {
 	ProjectV1,
 	ResourceLinkV1,
 } from '@lushly-dev/loam-kernel';
-import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
+import { searchProjects } from '@lushly-dev/loam-kernel/project-search';
+import type { CommandResult, DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/text-field/define';
 import '@lushly-dev/violet-elements/progress/define';
@@ -45,12 +46,41 @@ const SLUG_HELP =
 
 const NAME_HELP = '1 to 80 characters.';
 
+const FIELDS = ['name', 'customer', 'purpose', 'slug'] as const;
+type Field = (typeof FIELDS)[number];
+const NO_ERRORS: Readonly<Record<Field | 'form', string>> = {
+	name: '',
+	customer: '',
+	purpose: '',
+	slug: '',
+	form: '',
+};
+
 /** Where a `project-create` or `project-update` refusal belongs. */
-const FIELD_OF: Readonly<Record<string, 'name' | 'slug'>> = {
+const FIELD_OF: Readonly<Record<string, Field>> = {
 	PROJECT_NAME_INVALID: 'name',
+	PROJECT_CUSTOMER_INVALID: 'customer',
+	PROJECT_PURPOSE_INVALID: 'purpose',
 	PROJECT_SLUG_INVALID: 'slug',
 	PROJECT_SLUG_UNAVAILABLE: 'slug',
 };
+
+/** A field that both forms have. No text is bound: a read while a person types would write over it (`openForm`). */
+const field = (key: 'customer' | 'purpose', label: string, most: number, help: string) =>
+	html<LoamProjectsSection>`
+		<violet-text-field
+			data-ref="${key}Field"
+			label="${label}"
+			maxlength="${most}"
+			?invalid="${(x) => x.errors[key] !== ''}"
+			supporting-text="${help}"
+			error-text="${(x) => (x.errors[key] ? `Error: ${x.errors[key]}` : '')}"
+		></violet-text-field>
+	`;
+const forWhom = html<LoamProjectsSection>`
+	${field('customer', 'Customer', 80, "Who it is for. Leave it empty for the team's own work.")}
+	${field('purpose', 'Purpose', 280, 'What it is for, in a sentence.')}
+`;
 
 const createForm = html<LoamProjectsSection>`
 	<form
@@ -70,6 +100,7 @@ const createForm = html<LoamProjectsSection>`
 			supporting-text="${NAME_HELP}"
 			error-text="${(x) => (x.errors.name ? `Error: ${x.errors.name}` : '')}"
 		></violet-text-field>
+		${forWhom}
 		<violet-text-field
 			data-ref="slugField"
 			label="Slug"
@@ -102,7 +133,7 @@ const list = html<LoamProjectsSection>`
 	<div class="tools">
 		<violet-text-field
 			label="Filter"
-			placeholder="Name or slug"
+			placeholder="Name, customer or purpose"
 			type="search"
 			:value="${(x) => x.filter}"
 			@input="${(x, c) => {
@@ -125,7 +156,7 @@ const list = html<LoamProjectsSection>`
 		(x) => x.shown.length > 0,
 		html<LoamProjectsSection>`<table aria-labelledby="heading">
 			<thead>
-				<tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Updated</th></tr>
+				<tr><th scope="col">Name</th><th scope="col">Customer</th><th scope="col">Status</th><th scope="col">Updated</th></tr>
 			</thead>
 			<tbody data-ref="rows"></tbody>
 		</table>`
@@ -136,28 +167,28 @@ const list = html<LoamProjectsSection>`
 	)}
 `;
 
-const renameForm = html<LoamProjectsSection>`
+const editForm = html<LoamProjectsSection>`
 	<form
-		id="rename"
+		id="edit"
 		class="form"
-		aria-labelledby="rename-heading"
-		@submit="${(x, c) => x.submitRename(c.event)}"
-		@keydown="${(x, c) => x.formKey(c.event as KeyboardEvent, () => x.rename())}"
+		aria-labelledby="edit-heading"
+		@submit="${(x, c) => x.submitEdit(c.event)}"
+		@keydown="${(x, c) => x.formKey(c.event as KeyboardEvent, () => x.edit())}"
 	>
-		<h2 id="rename-heading">Rename</h2>
+		<h2 id="edit-heading">Edit project</h2>
 		<violet-text-field
-			data-ref="renameField"
+			data-ref="nameField"
 			label="Name"
 			required
 			maxlength="80"
-			:value="${(x) => x.project?.name ?? ''}"
 			?invalid="${(x) => x.errors.name !== ''}"
 			supporting-text="Its address stays the same."
 			error-text="${(x) => (x.errors.name ? `Error: ${x.errors.name}` : '')}"
 		></violet-text-field>
+		${forWhom}
 		<p class="failure" role="alert" ?hidden="${(x) => !x.errors.form}">${(x) => x.errors.form}</p>
 		<div class="actions">
-			<violet-button appearance="primary" ?disabled="${(x) => x.busy}" @click="${(x) => x.rename()}"
+			<violet-button appearance="primary" ?disabled="${(x) => x.busy}" @click="${(x) => x.edit()}"
 				>Save</violet-button
 			>
 			<violet-button appearance="secondary" @click="${(x) => x.closeForm()}">Cancel</violet-button>
@@ -170,11 +201,11 @@ const home = html<LoamProjectsSection>`
 		<h1 id="heading" tabindex="-1" dir="auto">${(x) => x.project?.name}</h1>
 		<div class="actions">
 			<violet-button
-				data-ref="renameButton"
+				data-ref="editButton"
 				appearance="secondary"
 				aria-expanded="${(x) => String(x.formOpen)}"
 				@click="${(x) => x.openForm()}"
-				>Rename</violet-button
+				>Edit</violet-button
 			>
 			${when(
 				(x) => x.project?.status !== 'archived',
@@ -189,7 +220,6 @@ const home = html<LoamProjectsSection>`
 			${when(
 				(x) => x.project?.status === 'archived',
 				html<LoamProjectsSection>`<violet-button
-					data-ref="restoreButton"
 					appearance="primary"
 					?disabled="${(x) => x.busy}"
 					@click="${(x) => x.setStatus('project-restore')}"
@@ -199,7 +229,12 @@ const home = html<LoamProjectsSection>`
 		</div>
 		<p class="failure action-error" role="alert" ?hidden="${(x) => !x.actionError}">${(x) => x.actionError}</p>
 	</header>
+	${when(
+		(x) => Boolean(x.project?.purpose),
+		html<LoamProjectsSection>`<p class="purpose" dir="auto">${(x) => x.project?.purpose}</p>`
+	)}
 	<dl class="facts">
+		<div><dt>Customer</dt><dd dir="auto">${(x) => x.project?.customer ?? "None: the team's own work"}</dd></div>
 		<div><dt>Status</dt><dd>${(x) => (x.project?.status === 'archived' ? 'Archived: it refuses changes until it is restored' : 'Active')}</dd></div>
 		<div>
 			<dt>Access</dt>
@@ -207,7 +242,7 @@ const home = html<LoamProjectsSection>`
 		</div>
 	</dl>
 	<p class="all"><a href="${(x) => x.allUrl}">All projects</a></p>
-	${when((x) => x.formOpen, renameForm)}
+	${when((x) => x.formOpen, editForm)}
 	${when(
 		(x) => !x.loaded,
 		// Indeterminate (`value=""`); its label is the visible text and the bar's name, so reduced motion,
@@ -251,7 +286,7 @@ export class LoamProjectsSection extends FASTElement {
 	declare showArchived: boolean;
 	declare formOpen: boolean;
 	declare busy: boolean;
-	declare errors: { name: string; slug: string; form: string };
+	declare errors: Record<Field | 'form', string>;
 	/** The section's own live region: what an action did, which focus alone would not say. */
 	declare status: string;
 	/** Why the section could not read, shown in place of what it would have (T1). */
@@ -269,20 +304,20 @@ export class LoamProjectsSection extends FASTElement {
 	get slugField() {
 		return this.#ref<VioletTextField>('slugField');
 	}
-	get renameField() {
-		return this.#ref<VioletTextField>('renameField');
+	get customerField() {
+		return this.#ref<VioletTextField>('customerField');
+	}
+	get purposeField() {
+		return this.#ref<VioletTextField>('purposeField');
 	}
 	get newButton() {
 		return this.#ref('newButton');
 	}
-	get renameButton() {
-		return this.#ref('renameButton');
+	get editButton() {
+		return this.#ref('editButton');
 	}
 	get archiveButton() {
 		return this.#ref('archiveButton');
-	}
-	get restoreButton() {
-		return this.#ref('restoreButton');
 	}
 
 	#reads = 0;
@@ -298,6 +333,12 @@ export class LoamProjectsSection extends FASTElement {
 	#announce = false;
 	/** Whether the sync that showed this home moves focus to its heading, which may come after the read. */
 	#focusing = false;
+	/** Another at each list or home shown and each form opened or closed: whether a write ends where it was asked for. */
+	#place = {};
+	/** Another once the actor changes: what a write did is told to the person who asked for it alone (T3). */
+	#person = {};
+	/** The project as Edit opened with it: what the person changed is told from this, never from a later read. */
+	#editing: ProjectV1 | null = null;
 
 	constructor() {
 		super();
@@ -310,12 +351,8 @@ export class LoamProjectsSection extends FASTElement {
 		this.loaded = false;
 		this.filter = '';
 		this.showArchived = false;
-		this.formOpen = false;
-		this.busy = false;
-		this.errors = { name: '', slug: '', form: '' };
-		this.status = '';
 		this.failure = '';
-		this.actionError = '';
+		this.#left();
 	}
 
 	override connectedCallback(): void {
@@ -329,14 +366,12 @@ export class LoamProjectsSection extends FASTElement {
 		super.disconnectedCallback();
 	}
 
-	/** What the list shows: the filter's matches, by name or slug, and the archived ones only when asked. */
+	/** What the list shows: what `project-list` finds for the filter, and the archived ones only when asked. */
 	get shown(): ProjectV1[] {
-		const filter = this.filter.trim().toLowerCase();
-		return this.projects.filter(
-			(project) =>
-				(this.showArchived || project.status !== 'archived') &&
-				(!filter || project.name.toLowerCase().includes(filter) || project.slug.includes(filter))
-		);
+		return searchProjects(
+			this.projects.filter((project) => this.showArchived || project.status !== 'archived'),
+			{ query: this.filter }
+		).rows;
 	}
 
 	/** Why the list shows no row while it holds projects: the filter, or only archived ones (A8). */
@@ -375,18 +410,13 @@ export class LoamProjectsSection extends FASTElement {
 		this.view = view;
 		this.project = project;
 		if (changed) {
-			this.formOpen = false;
+			this.#left();
 			this.cards = [];
 			this.documents = null;
 			this.loaded = false;
-			this.status = this.#carried;
-			this.#carried = '';
 			this.#announce = view === 'home';
 			this.#focusing = focusing;
 			this.failure = '';
-			this.actionError = '';
-			this.#emptyOpened = false;
-			this.#clearErrors();
 		}
 		// Not awaited: a summary may take its whole deadline, and the section follows the next change meanwhile.
 		void this.read();
@@ -528,6 +558,7 @@ export class LoamProjectsSection extends FASTElement {
 							project.name
 						)
 					),
+					el('td', { dir: 'auto' }, project.customer ?? ''),
 					el('td', {}, project.status === 'archived' ? 'Archived' : 'Active'),
 					el('td', {}, dateOf(project.updatedAt))
 				)
@@ -548,9 +579,10 @@ export class LoamProjectsSection extends FASTElement {
 	documentsChanged(): void {
 		void this.paint();
 	}
-	filterChanged(): void {
+	filterChanged(previous?: string): void {
 		void this.paint();
-		// The result, said once typing pauses (A7).
+		if (previous === undefined) return;
+		// The result, said once typing pauses (A7), and not of the filter the section opens with.
 		clearTimeout(this.#filterTimer);
 		this.#filterTimer = setTimeout(() => {
 			const pool = this.projects.filter(
@@ -621,9 +653,16 @@ export class LoamProjectsSection extends FASTElement {
 		if (!event.success || !event.mutation) return;
 		// What an action said goes with the actor that made it: a signed-out person sees no restricted name (T3),
 		// nor does the next person after a change no command made (phase 3 specification, 4.4; #864).
-		if (event.actorChanged || event.command.startsWith('auth-')) {
-			this.status = '';
+		if (event.personChanged || event.command.startsWith('auth-')) {
+			this.#person = {};
 			this.#carried = '';
+			this.#left();
+			this.filter = '';
+			clearTimeout(this.#filterTimer);
+		} else if (event.actorChanged) {
+			// The same person with another role, which may settle at any moment, inside their own create too: they keep the
+			// form they type in, and not the line, which may name a project now closed to them.
+			this.status = this.#carried = '';
 		}
 		// A home's documents card follows every document's change too (documents specification, 8.3).
 		if (
@@ -634,27 +673,100 @@ export class LoamProjectsSection extends FASTElement {
 			void this.read();
 	}
 
-	#clearErrors(): void {
-		this.errors = { name: '', slug: '', form: '' };
+	/** The person is somewhere else in the section, a new form or none, so a write still running holds up nothing here. */
+	#moved(formOpen = false): void {
+		this.#place = {};
+		this.busy = false;
+		this.formOpen = formOpen;
+		this.errors = NO_ERRORS;
 	}
 
-	/** New project and Rename are toggles: a second press closes the form. */
+	/** Another list, home or person: nothing of the last one's form, its words or what was said stays. */
+	#left(): void {
+		this.#moved();
+		// Blank as well as closed, since the empty list may open the form again before it is gone.
+		for (const key of FIELDS) {
+			const field = this[`${key}Field`];
+			if (field) field.value = '';
+		}
+		this.#emptyOpened = false;
+		this.actionError = '';
+		// A filter's result, still to be said, is of the list it was typed in.
+		clearTimeout(this.#filterTimer);
+		this.status = this.#carried;
+		this.#carried = '';
+	}
+
+	/** Show what a write answered on the project's home, unless the home has read something newer since. */
+	#took(saved: ProjectV1): void {
+		if (this.project?.id === saved.id && this.project.updatedAt <= saved.updatedAt)
+			this.project = saved;
+	}
+
+	/** What the form's fields hold, to tell whether the person typed on while it was saved. */
+	#typed(): string {
+		return JSON.stringify(FIELDS.map((key) => this[`${key}Field`]?.value));
+	}
+
+	/**
+	 * Run a write of `name`, and say `here` when it ends where it was asked for. One that ends elsewhere, its form closed
+	 * or its page left, says in the status line what it did and changes nothing else; `null` when there is no more to do,
+	 * as when that is of a project the person can no longer open, whose name the line must not hold.
+	 */
+	async #write<T>(
+		command: string,
+		input: { project?: string; name?: string },
+		name: string
+	): Promise<{ result: CommandResult<T>; here: boolean } | null> {
+		const kernel = this.kernel;
+		if (!kernel || this.busy) return null;
+		const place = this.#place;
+		const person = this.#person;
+		this.busy = true;
+		let result: CommandResult<T>;
+		try {
+			result = await kernel.call<T>(command, input);
+		} finally {
+			if (place === this.#place) this.busy = false;
+		}
+		const { project } = input;
+		if (
+			place !== this.#place &&
+			project &&
+			!(await kernel.call('project-get', { project })).success
+		)
+			return null;
+		if (person !== this.#person) return null;
+		const here = place === this.#place;
+		if (!result.success && !here) {
+			this.status = `${name}: ${sentences(result.error?.message ?? 'That did not work', result.error?.suggestion)}`;
+			return null;
+		}
+		return { result, here };
+	}
+
+	/** New project and Edit are toggles: a second press closes the form. */
 	async openForm(): Promise<void> {
 		if (this.formOpen) {
 			await this.closeForm();
 			return;
 		}
-		this.#clearErrors();
-		this.formOpen = true;
+		this.#moved(true);
+		const project = this.project;
+		this.#editing = project;
 		await Updates.next();
-		(this.view === 'list' ? this.nameField : this.renameField)?.focus();
+		if (project)
+			for (const key of ['name', 'customer', 'purpose'] as const) {
+				const field = this[`${key}Field`];
+				if (field) field.value = project[key] ?? '';
+			}
+		this.nameField?.focus();
 	}
 
 	async closeForm(): Promise<void> {
-		this.formOpen = false;
-		this.#clearErrors();
+		this.#moved();
 		await Updates.next();
-		(this.view === 'list' ? this.newButton : this.renameButton)?.focus();
+		(this.view === 'list' ? this.newButton : this.editButton)?.focus();
 	}
 
 	submitCreate(event: Event): void {
@@ -662,9 +774,9 @@ export class LoamProjectsSection extends FASTElement {
 		void this.create();
 	}
 
-	submitRename(event: Event): void {
+	submitEdit(event: Event): void {
 		event.preventDefault();
-		void this.rename();
+		void this.edit();
 	}
 
 	/**
@@ -698,68 +810,67 @@ export class LoamProjectsSection extends FASTElement {
 		const message = derived
 			? 'The name gives no address of its own. Type a slug of up to 63 lower-case letters, digits and inner hyphens.'
 			: sentences(error?.message ?? 'That did not work', error?.suggestion);
-		this.errors = {
-			name: field === 'name' ? message : '',
-			slug: field === 'slug' ? message : '',
-			form: field === undefined ? message : '',
-		};
+		this.errors = { ...NO_ERRORS, [field ?? 'form']: message };
 		await Updates.next();
-		const target =
-			field === 'slug' ? this.slugField : this.view === 'list' ? this.nameField : this.renameField;
-		target?.focus();
+		this[`${field ?? 'name'}Field`]?.focus();
 	}
 
 	async create(): Promise<void> {
-		const kernel = this.kernel;
-		if (!kernel || this.busy) return;
 		const name = this.nameField?.value ?? '';
 		const slug = this.slugField?.value.trim() ?? '';
-		this.busy = true;
-		try {
-			const result = await kernel.call<ProjectV1>('project-create', {
-				name,
-				...(slug ? { slug } : {}),
-			});
-			if (!result.success) {
-				await this.#refused(result.error);
-				return;
-			}
-			const created = result.data as ProjectV1;
-			this.formOpen = false;
-			this.#clearErrors();
-			// A filter that would hide the new row is cleared, so its row can take focus (A4).
-			this.filter = '';
-			// Clearing the filter starts its timer, which would replace what create said (N3).
-			clearTimeout(this.#filterTimer);
-			this.status = `${created.name} created`;
-			// Its row takes focus once the list has read it.
-			this.#created = created.id;
-			await this.read();
-		} finally {
-			this.busy = false;
-		}
+		const customer = this.customerField?.value.trim();
+		const purpose = this.purposeField?.value.trim();
+		const typed = this.#typed();
+		const input = {
+			name,
+			...(slug ? { slug } : {}),
+			...(customer ? { customer } : {}),
+			...(purpose ? { purpose } : {}),
+		};
+		const ended = await this.#write<ProjectV1>('project-create', input, name);
+		if (!ended) return;
+		if (!ended.result.success) return this.#refused(ended.result.error);
+		const created = ended.result.data as ProjectV1;
+		this.status = `${created.name} created`;
+		// The next one, begun before this one was made, keeps its form and its words.
+		if (!ended.here || typed !== this.#typed()) return;
+		this.#moved();
+		// A filter that would hide the new row is cleared, so its row can take focus (A4).
+		this.filter = '';
+		// Clearing the filter starts its timer, which would replace what create said (N3).
+		clearTimeout(this.#filterTimer);
+		// Its row takes focus once the list has read it.
+		this.#created = created.id;
+		await this.read();
 	}
 
-	async rename(): Promise<void> {
-		const kernel = this.kernel;
-		const project = this.project;
-		if (!kernel || !project || this.busy) return;
-		this.busy = true;
-		try {
-			const result = await kernel.call<ProjectV1>('project-update', {
-				project: project.id,
-				name: this.renameField?.value ?? '',
-			});
-			if (!result.success) {
-				await this.#refused(result.error);
-				return;
-			}
-			this.project = result.data as ProjectV1;
-			this.status = `Renamed ${this.project.name}`;
-			await this.closeForm();
-		} finally {
-			this.busy = false;
+	/** Save the fields the person changed; an empty customer or purpose is none. */
+	async edit(): Promise<void> {
+		const project = this.#editing;
+		if (!project) return;
+		const name = this.nameField?.value ?? '';
+		const changes: Record<string, string | null> = name === project.name ? {} : { name };
+		for (const key of ['customer', 'purpose'] as const) {
+			const text = this[`${key}Field`]?.value.trim() || null;
+			if (text !== (project[key] ?? null)) changes[key] = text;
 		}
+		if (Object.keys(changes).length === 0) return this.closeForm();
+		const typed = this.#typed();
+		const ended = await this.#write<ProjectV1>(
+			'project-update',
+			{ project: project.id, ...changes },
+			project.name
+		);
+		if (!ended) return;
+		if (!ended.result.success) return this.#refused(ended.result.error);
+		const saved = ended.result.data as ProjectV1;
+		this.#took(saved);
+		this.status = `Saved ${saved.name}`;
+		if (!ended.here) return;
+		if (typed === this.#typed()) return this.closeForm();
+		// Typed on since: the form stays, and saves next what differs from what it opened with and has sent since. The rest
+		// of the answer may be another writer's, which the form does not show and must not undo.
+		this.#editing = { ...project, ...changes };
 	}
 
 	/**
@@ -768,32 +879,32 @@ export class LoamProjectsSection extends FASTElement {
 	 * focus on Archive, which replaces Restore.
 	 */
 	async setStatus(command: Status): Promise<void> {
-		const kernel = this.kernel;
 		const project = this.project;
-		if (!kernel || !project || this.busy) return;
-		this.busy = true;
+		if (!project) return;
 		this.actionError = '';
-		try {
-			const result = await kernel.call<{ project: ProjectV1 }>(command, { project: project.id });
-			if (!result.success) {
-				// Beside the actions, seen and heard (A5).
-				this.actionError = `Error: ${sentences(result.error?.message ?? 'That did not work', result.error?.suggestion)}`;
-				return;
-			}
-			const done = result.data?.project ?? project;
-			const said =
-				command === 'project-archive' ? `${done.name} archived` : `${done.name} restored`;
-			// An archive of the home's project moves the scope (4.3); the list it shows says this still.
-			if (command === 'project-archive' && this.view === 'home') this.#carried = said;
-			this.status = said;
-			if (this.view === 'home' && this.project?.id === done.id) this.project = done;
-		} finally {
-			this.busy = false;
+		const ended = await this.#write<{ project: ProjectV1 }>(
+			command,
+			{ project: project.id },
+			project.name
+		);
+		if (!ended) return;
+		const { result, here } = ended;
+		if (!result.success) {
+			// Beside the actions, seen and heard (A5).
+			this.actionError = `Error: ${sentences(result.error?.message ?? 'That did not work', result.error?.suggestion)}`;
+			return;
 		}
+		const done = result.data?.project ?? project;
+		const archived = command === 'project-archive';
+		const said = `${done.name} ${archived ? 'archived' : 'restored'}`;
+		this.status = said;
+		// An archive of the home's project moves the scope (4.3); the list it shows says this still.
+		if (here && archived) this.#carried = said;
+		this.#took(done);
 		// Once enabled again: Archive replaces Restore and takes focus. An archive leaves the home for the
 		// list (4.3), whose heading the section's sync focuses.
 		await Updates.next();
-		if (command === 'project-restore') this.archiveButton?.focus();
+		if (here && !archived) this.archiveButton?.focus();
 	}
 
 	setArchived(checked: boolean): void {

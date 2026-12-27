@@ -139,8 +139,8 @@ export type LateCommandDeps = ShellCommandDeps &
 		instanceFields?: KernelCallFields;
 		/** Record-level journal ordering for confirmations, documents and projects (#2117). */
 		recordOrder?(traceId: string, resource: string): StoreOrderV1;
-		/** Drop pre-wait reads when a call suspends for human confirmation (#2117). */
-		suspendOrder?(traceId: string): void;
+		/** Drop pre-wait reads when a call suspends for human confirmation (#2117), or the gate's when it is `decided`. */
+		suspendOrder?(traceId: string, decided?: boolean): void;
 		/** Emit a kernel event to subscribers (cross-tab sync, #2108). */
 		emit?(event: KernelEvent): void;
 		/** The kernel's journal sink, optional for unit fixtures that omit it (D184, #2771). */

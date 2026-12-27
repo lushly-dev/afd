@@ -490,6 +490,7 @@ describe('a call whose project cannot be worked out', () => {
 			decided: () => undefined,
 			nestedRaised: () => undefined,
 			enterable: () => true,
+			letGo: () => {},
 			projectNotFound: () => ({ success: false }),
 			kernelFailure: (code, message, suggestion) => ({
 				success: false,

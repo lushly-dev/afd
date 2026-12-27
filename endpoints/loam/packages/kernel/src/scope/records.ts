@@ -78,6 +78,10 @@ export interface ProjectV1 {
 	/** 1 to 80 characters. */
 	name: string;
 	icon: string;
+	/** Who it is for, 1 to 80 characters (#5769). One with none is the team's own. */
+	customer?: string | null;
+	/** What it is for, in a sentence of 1 to 280 characters (#5769). */
+	purpose?: string | null;
 	status: 'active' | 'archived';
 	access: ProjectAccessV1;
 	/** Raised when `access` changes. Unused until the collaboration service (D46). */

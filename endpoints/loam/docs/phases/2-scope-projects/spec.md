@@ -956,6 +956,8 @@ export interface ProjectV1 {
 	slug: string;            // `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, unique, not `all`, and fixed once created
 	name: string;            // 1 to 80 characters
 	icon: string;            // one of ICONS_V1, default 'system/folder'
+	customer?: string | null; // who it is for, 1 to 80 characters; none, the team's own (#5769)
+	purpose?: string | null; // what it is for, in a sentence of 1 to 280 characters (#5769)
 	status: 'active' | 'archived';
 	access: { mode: 'workspace' } | { mode: 'restricted'; members: string[] };
 	/** Raised when `access` changes. Unused until the collaboration service revalidates a session on it (D46). */
@@ -967,17 +969,20 @@ export interface ProjectV1 {
 }
 ```
 
-- **A slug is fixed.** It is the URL and what a deployment's `projects` and `space` name, so `project-update` changes `name` and `icon`, and has no `slug`. A rename keeps the URL. Changing one, with redirects, is a follow-up. `all` is refused, since `document-list` takes it. `PROJECT_SLUG_TAKEN` says a slug exists, including a restricted project's: accepted for phase 2, where one person holds the store, and named for phase 3.
+- **A slug is fixed.** It is the URL and what a deployment's `projects` and `space` name, so `project-update` changes the other fields, and has no `slug`. A rename keeps the URL. Changing one, with redirects, is a follow-up. `all` is refused, since `document-list` takes it. `PROJECT_SLUG_TAKEN` says a slug exists, including a restricted project's: accepted for phase 2, where one person holds the store, and named for phase 3.
 - **Membership.** Inherited from the workspace unless the project restricts it (architecture section 7). `members` holds actor ids; `project-create` and `project-update` refuse a `restricted` list without the caller, `PROJECT_MEMBER_SELF_REQUIRED`, since nobody could fix it afterwards in phase 2. Phase 3 replaces who may change this.
 - **The cache.** `ProjectCache`, in first paint, is a `Map` loaded by one `list` at stage A and written through by the late commands. `decideAccess` and the rail read it, so a call costs no store read. A hosted host's second writer is phase 6's concern, and the cache's interface is the seam.
+- **Who it is for, and what it is for** ([#5769](https://github.com/lushly-dev/afd/issues/5769)). A project has at most one `customer`; one with none is the team's own. Both texts are kept as typed but for extra spaces, and `null` clears one. Two spellings that differ only in case or accents are one customer wherever projects are found or counted, shown as most of them spell it; so nobody's words are changed as they are saved, and correcting a spelling is a plain edit. Neither text goes to an app, and an app cannot search, filter or sort by either: the `projects` grant names a project, not whose work it is.
+- **One write at a time** ([#5769](https://github.com/lushly-dev/afd/issues/5769)). `project-create`, `-update`, `-archive` and `-restore` run one after another, so two at once never take one slug or undo each other's field. A replay agrees: a refused one is journaled after the write that caused it, also when its call is stopped meanwhile. An agent's call that was decided passed its checks first, so a replay takes the decision its entry journaled, whatever those checks say then. One its check refused was not decided, so it goes after the writes that caused the refusal and before later ones, stopped or not, and holds up no read. One stopped while it waits its turn answers `CALL_ABORTED` and writes nothing. A turn has no time limit: a write whose store never answers holds up the next, as it holds up its own call.
+- **Finding one** ([#5769](https://github.com/lushly-dev/afd/issues/5769)). `project-list` takes `query`, words that must each be in the name, slug, customer or purpose, without case or accents (a Latin, Greek or Cyrillic letter's; another script's marks are part of its letters; a Greek sigma is one letter wherever it stands); `customer`, or `null` for the team's own; and `sort`. It counts the projects each customer has among those the words found. It searches only what the caller may see, so a search, like a list, says nothing of a project it leaves out. The Projects page's filter is the same function.
 - **Archive.** No delete in phase 2: nothing here needs one, and a project's resources would need a retention rule. `project-archive` hides it from the switcher and refuses mutations in it ([3.4](#34-the-order-of-a-call-d72), step 6); reads stay, so `project-get` and its documents can be read, and `project-restore` is its undo. Archiving the active project moves the active scope to the workspace, in the same command.
 
 | Command | Kind | Input | Result data |
 | --- | --- | --- | --- |
-| `project-create` | mutation | `{ name; slug?; icon?; access? }`. A missing `slug` comes from `name`, lower-cased, with runs of anything else as `-`, and leading and trailing `-` trimmed | `ProjectV1`. Undo: `project-archive` |
-| `project-list` | query | `{ status?: 'active' \| 'archived' \| 'all'; limit?: 1 to 200; offset? }`, default `active` | `{ projects: ProjectV1[], total }`, only those `decideAccess` allows. Through a port, each row is `AppProjectV1`, with no `access`, `memberEpoch`, `createdBy` or `updatedBy` |
+| `project-create` | mutation | `{ name; slug?; icon?; access?; customer?; purpose? }`. A missing `slug` comes from `name`, lower-cased, with runs of anything else as `-`, and leading and trailing `-` trimmed | `ProjectV1`. Undo: `project-archive` |
+| `project-list` | query | `{ status?: 'active' \| 'archived' \| 'all'; query?; customer?: string \| null; sort?: 'created' \| 'updated' \| 'name' \| 'customer'; limit?: 1 to 200; offset? }`, default `active` and `created` | `{ projects: ProjectV1[], total, customers: { customer: string \| null, projects: number }[] }`, only those `decideAccess` allows. Through a port, each row is `AppProjectV1`, with no `access`, `memberEpoch`, `createdBy`, `updatedBy`, `customer` or `purpose` |
 | `project-get` | query | `{ project }`, an `id` or a slug | `ProjectV1`, or through a port `AppProjectV1` |
-| `project-update` | mutation | `{ project; name?; icon?; access? }` | `ProjectV1`. Undo restores the previous values |
+| `project-update` | mutation | `{ project; name?; icon?; access?; customer?: string \| null; purpose?: string \| null }` | `ProjectV1`. Undo restores the previous values |
 | `project-archive` | mutation | `{ project }` | `{ project, scope }`. Undo: `project-restore` |
 | `project-restore` | mutation | `{ project }` | `{ project }`. Undo: `project-archive` |
 | `project-summary-get` | query | `{ project }` | [7.7](#77-project-summary) |
@@ -1187,8 +1192,8 @@ The rail's lists scroll with `overflow-block: auto` and `scrollbar-width: thin`.
 
 **The section.** `loam-projects-section`, in main, on `/<workspace>/~/projects` and `/<workspace>/p/<project>`. Main shows it when `section-get` says so, and no app is active: `app-open` clears the section and `section-open` clears the active app, in `loam.apps`, which gains `section: string | null`, and a persisted record with none reads `null`. Its declared parts are none but main, so `loam.layout.~projects` has every other part closed.
 
-- **The list.** `h1` `Projects`; a filter field; a table of name, status, updated; `New project` opens an inline form of name and slug, with the slug's rule in its help text, calling `project-create`, whose failure shows beside its field; each row links to the home. A checkbox `Show archived`. Empty: `No projects yet`, with the form open.
-- **The home.** `h1`, the project's name, its status, whether its access is the workspace's or restricted, with `Rename`, `Archive` or `Restore`; and then one card per app with a summary, then one card, `Documents`, by type ([documents specification](../2-documents/spec.md#83-in-a-project)).
+- **The list.** `h1` `Projects`; a filter field; a table of name, customer, status, updated; `New project` opens an inline form of name, customer, purpose and slug, with the slug's rule in its help text, calling `project-create`, whose failure shows beside its field; each row links to the home. A checkbox `Show archived`. Empty: `No projects yet`, with the form open.
+- **The home.** `h1`, the project's name, what it is for, its customer, its status, whether its access is the workspace's or restricted, with `Edit` of the name, customer and purpose, `Archive` or `Restore`; and then one card per app with a summary, then one card, `Documents`, by type ([documents specification](../2-documents/spec.md#83-in-a-project)).
 
 **The surface.** `ui.project_summary = { command = "tasks-summary" }`, for `native` and `view` manifests whose levels include `project`. The command takes `{}`, must have `effects = ["inspect"]`, and must need no input, else `MANIFEST_SUMMARY_INVALID`. It runs at the project's scope. It returns:
 
@@ -1430,7 +1435,7 @@ Every code has a suggestion and is added to `LoamKernelErrorCode` or the deploym
 | `SCOPE_MISMATCH` | [3.5](#35-a-resource-in-another-project), and the documents specification's | A failure, journaled | For a person, the right project, by name and slug; for an agent, only what it sent |
 | `SCOPE_NOT_GRANTED` | An app's port asked for a scope other than its own | A failure, journaled through the internal `app-scope-refuse` | Scope is the shell's |
 | `PROJECT_ARCHIVED` | Line 6 | A failure, journaled | `project-restore` |
-| `PROJECT_SLUG_TAKEN`, `PROJECT_SLUG_INVALID`, `PROJECT_NAME_INVALID`, `PROJECT_MEMBER_SELF_REQUIRED` | `project-create`, `project-update` | A failure | Per row |
+| `PROJECT_SLUG_TAKEN`, `PROJECT_SLUG_INVALID`, `PROJECT_NAME_INVALID`, `PROJECT_CUSTOMER_INVALID`, `PROJECT_PURPOSE_INVALID`, `PROJECT_MEMBER_SELF_REQUIRED` | `project-create`, `project-update` | A failure | Per row |
 | `PROJECT_SUMMARY_TIMEOUT`, `PROJECT_SUMMARY_INVALID` | [7.7](#77-project-summary) | That row of the result | Report to the app's owner |
 | `MOUNT_PROJECT_NOT_LISTED` | [9.2](#92-a-call) | A failure, journaled | The slugs it serves |
 | `INSTANCE_PROJECT_UNKNOWN`, `INSTANCE_LEVELS_OVERRIDDEN`, `TEAM_INSTANCE_WHOLE_WORKSPACE` | [9.1](#91-an-instance-and-its-projects-d55), [4.2](#42-the-deployment-file-version-2) | A warning | Per row |
