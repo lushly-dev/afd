@@ -82,12 +82,31 @@ async function signedIn(email: string): Promise<ShellPage> {
 	const page = await openShell(browser, host.root, {}, context);
 	requested.set(page, urls);
 	opened.push(page);
+	// Sign-in starts `apps.start()` -> `startInstances()` -> `automations.begin()` -> `automation-list` on
+	// `api/kernel/call`, whose answer carries the server's latest snapshot generation; wait for it to finish
+	// before returning so another tab's later write cannot race it into an unexpected refresh (#6142).
+	const automationList = page.page.waitForEvent('requestfinished', (request) => {
+		if (new URL(request.url()).pathname !== `${BASE}api/kernel/call`) return false;
+		try {
+			return (
+				(JSON.parse(request.postData() ?? '') as { command?: string }).command === 'automation-list'
+			);
+		} catch {
+			return false;
+		}
+	});
+	automationList.catch(() => undefined);
 	const answer = (await kernelCall(page.page, 'auth-sign-in', {
 		method: 'credentials',
 		email,
 		password: PASSWORD,
 	})) as { success: boolean; error?: unknown };
 	expect(answer.success, JSON.stringify(answer.error)).toBe(true);
+	const response = await (await automationList).response();
+	expect(response?.status()).toBe(200);
+	expect(((await response?.json()) as { result?: { success?: boolean } })?.result?.success).toBe(
+		true
+	);
 	for (const cookie of await page.context.cookies(host.origin))
 		if (cookie.value.length >= 16) seenSecrets.add(cookie.value);
 	return page;
