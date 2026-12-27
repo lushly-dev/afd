@@ -122,4 +122,6 @@ When desktop inbound MCP (`loam-desktop mcp` / `loam-inbound`) is enabled, Loam 
 
 An agent connected this way starts in the workspace. It says once which project it works in, with `connection-project-set`, and its later calls on that connection run there. After Loam reloads or restarts, a call that names no scope of its own is refused until the agent chooses again. Each `afd call` is a new connection, so it starts in the workspace: use `afd shell`, or name the scope on each call with `--meta`.
 
+To see which project each connected agent works in, choose **Agents** in the title bar, then the tab beside Copilot. It has the agent's name, or says Outside agents. You cannot move an agent from there. If one has no project, ask it, in its own window, to choose one or to work in the workspace. An agent that you closed stays in the list until Loam reloads, and "Last used" tells you which are old. After a reload, an agent is listed again once it calls.
+
 For desktop SQLite backups, restore, and data directory locations, see [The desktop's store file](desktop-store.md).

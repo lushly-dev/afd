@@ -98,6 +98,19 @@ export const PALETTE_SEARCH_LIMIT = { max: 50, default: 20 } as const;
 /** What says whose each command is, and whether its app is open. */
 type InboundAppsV1 = Pick<AppsRuntime, 'owners' | 'summaries'>;
 
+/** One outside connection as `connection-list` shows it to the person (#5682). Its id is never here. */
+export interface InboundConnectionRowV1 {
+	/** The client's name as its session has it, or `null` for one that gives none. */
+	client: string | null;
+	/** Which of the person's whose names read alike it is, from 1: the same until it becomes another person's. */
+	number: number;
+	/** `unset` when its next call is refused until it chooses a project. */
+	state: 'workspace' | 'project' | 'unset';
+	project: { id: string; slug: string; name: string } | null;
+	/** When it connected or last ran a tool, whichever is later, in epoch milliseconds. */
+	usedAt: number;
+}
+
 /** What the dispatcher decides an outside agent's calls from, which only `late/` has: `inbound/rules.ts` reads it. */
 export interface InboundFactsV1 {
 	readonly scope: ScopeRuntime;
@@ -108,6 +121,8 @@ export interface InboundFactsV1 {
 	readonly listed: CopilotParts['listed'];
 	/** Line 0's refusal of a person who is signed out or no member (phase 3 specification, 3.3). */
 	refused(actor: AccessActorV1): CommandResult<never> | undefined;
+	/** Where the dispatcher, which alone holds the connections, puts how `connection-list` reads them. */
+	readonly connections: { list?: () => InboundConnectionRowV1[] };
 }
 
 /** What `KernelParts` gains for the desktop's inbound dispatcher (10.8). */

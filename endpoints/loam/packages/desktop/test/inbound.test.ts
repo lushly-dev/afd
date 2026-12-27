@@ -332,23 +332,37 @@ describe('P6-D6: inbound MCP', () => {
 		const get = async (session: string) => (await run(session, 'connection-project-get')).data;
 		const choose = () => run(one, 'connection-project-set', { project: 'outside-work' });
 		const held = { state: 'project', project: { id: project, slug: 'outside-work' } };
+		/** Where the person reads that this test's two work, the newest first. */
+		const seen = async () =>
+			(
+				(await desktop.call('connection-list')).data as {
+					connections: Array<{ client: string; number: number; state: string }>;
+				}
+			).connections
+				.filter(({ client }) => client === 'one-tool')
+				.map(({ number, state }) => `${number}: ${state}`);
 		expect((await choose()).data).toEqual(held);
 		// Two connections with one name each hold their own.
 		expect([await get(one), await get(two)]).toEqual([held, { state: 'workspace', project: null }]);
+		expect(await seen()).toEqual(['2: workspace', '1: project']);
 		expect((await run(one, 'document-list')).success).toBe(true);
 		// A project that is not there leaves none chosen, never the last one.
 		const missing = await run(one, 'connection-project-set', { project: 'nowhere' });
 		expect(missing.success).toBe(false);
 		expect(await get(one)).toEqual({ state: 'unset', project: null });
+		expect(await seen()).toEqual(['2: workspace', '1: unset']);
 		expect((await choose()).data).toEqual(held);
 		// The new page knows no connection, and refuses rather than going on in the workspace.
 		await reloadPage(desktop);
 		await untilReady(connection);
+		expect(await seen()).toEqual([]);
 		for (const session of [one, two]) {
 			const refused = await run(session, 'document-list');
 			expect(refused.error?.code).toBe('HOST_LOAM_CONNECTION_PROJECT_UNSET');
 			expect((await run(session, 'project-list')).success).toBe(true);
 		}
+		// Each is listed again once it calls.
+		expect(await seen()).toEqual(['2: unset', '1: unset']);
 		expect((await choose()).data).toEqual(held);
 		expect((await run(one, 'document-list')).success).toBe(true);
 		const text = await storedText(desktop.browser);

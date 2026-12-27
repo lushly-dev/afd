@@ -26,14 +26,14 @@ const LOG_WAIT_MS = 2_000;
  * Hears what agents outside Loam do, from before the first call (#5745), and answers with what tells the desktop's host
  * that the page is ready for their calls. The host answers `true` when it serves such agents, and only then have they a
  * place in the panel. A log that is slow to load holds up no agent. Here for the `inbound` chunk, as `loadedDeployment`
- * is: that chunk is at its size limit.
+ * is: that chunk is at its size limit. `heard` is for the page to say that an agent connected or ran a tool (#5682).
  */
 export async function readyForAgents(
 	kernel: LoamKernel,
 	invoke: DesktopInvoke,
 	report: (error: unknown) => void,
 	wait: (ms: number) => Promise<void>
-): Promise<() => Promise<unknown>> {
+): Promise<{ ready(): Promise<unknown>; heard(): void }> {
 	const log = import('@lushly-dev/loam-chrome/agent-log')
 		.then(async ({ agentLogOf }) => {
 			const made = agentLogOf(kernel);
@@ -42,10 +42,13 @@ export async function readyForAgents(
 		})
 		.catch(report);
 	await Promise.race([log, wait(LOG_WAIT_MS)]);
-	return async () => {
-		const answer = await invoke('inbound_reply', { ready: true });
-		if (answer === true) void log.then((made) => made?.serve());
-		return answer;
+	return {
+		async ready() {
+			const answer = await invoke('inbound_reply', { ready: true });
+			if (answer === true) void log.then((made) => made?.serve());
+			return answer;
+		},
+		heard: () => void log.then((made) => made?.connected()),
 	};
 }
 

@@ -86,6 +86,8 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	'app-uninstall',
 	// Its step 13 (10.2): an author revokes a version of their own.
 	'app-revoke-self',
+	// Phase 6's 10.8 (#5682): which project each agent outside Loam works in.
+	'connection-list',
 ]);
 
 /**

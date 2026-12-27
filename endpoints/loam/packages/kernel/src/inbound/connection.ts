@@ -3,9 +3,12 @@
  * session the Rust host issued, in this page's memory alone, the two commands that read and set it, and the scope a
  * call that names none runs in.
  *
- * **Never a guess.** A connection with no record is `unset`: the page reloaded, the record was dropped past
- * {@link CONNECTIONS_MAX}, its last choice was refused here, or its person may no longer enter the project. A call that
- * would use its project is then refused, and never runs in the workspace instead.
+ * **Never a guess.** A connection with no record is `unset`, since the page reloaded or the record was dropped past
+ * {@link CONNECTIONS_MAX}, and so is one whose record holds none, since its last choice was refused here or its person
+ * may no longer enter the project. A call that would use its project is then refused, and never runs in the workspace
+ * instead.
+ *
+ * The person reads the same records with `connection-list` (`late/mcp-options.ts`), which never holds a connection's id.
  */
 
 import {
@@ -20,10 +23,15 @@ import {
 	success,
 } from '@lushly-dev/afd-server/define';
 import * as z from 'zod/mini';
+import type { InboundConnectionRowV1 } from '../commands.js';
+import { agentName } from '../owner-title.js';
 import type { ScopeV1 } from '../types.js';
 import type { InboundEntryV1, InboundRulesV1 } from './rules.js';
 
-/** The connections kept: past it, the least used that holds no project goes first, then the least used. */
+/**
+ * The connections kept: past it, the least used that has to choose goes first, then the least used that holds no project,
+ * then the least used.
+ */
 export const CONNECTIONS_MAX = 256;
 
 /** The id the Rust host mints at `initialize`: 16 random bytes in base64url. */
@@ -36,6 +44,22 @@ type HeldV1 = InboundEntryV1;
 export interface InboundConnectionV1 {
 	readonly key: string;
 	/** `null` is the workspace; undefined is `unset`, which a check that fails makes it for the rest of the call. */
+	project: HeldV1 | null | undefined;
+}
+
+/** What the page remembers of one connection. */
+interface RecordV1 {
+	/** As its session has it: '' for a client that gives none. */
+	client: string;
+	/** Which of its person's connections whose names read alike it is. */
+	number: number;
+	/** How many connections came before it. */
+	place: number;
+	/** Whose it is: who chose its project, else who was signed in when it was last used. */
+	person: string | undefined;
+	/** When it was last used. */
+	usedAt: number;
+	/** As {@link InboundConnectionV1}'s. */
 	project: HeldV1 | null | undefined;
 }
 
@@ -136,25 +160,63 @@ const where = (project: HeldV1 | null | undefined) =>
 
 export function createConnections(rules: () => InboundRulesV1 | undefined) {
 	/** Each connection by its id and its client's name together, the least used first. */
-	const held = new Map<string, HeldV1 | null>();
+	const held = new Map<string, RecordV1>();
+	let places = 0;
 
-	function put(key: string, project: HeldV1 | null): void {
+	/** The number after the highest of `person`'s whose names read as `client`'s does. */
+	function nextNumber(client: string, person: string | undefined): number {
+		const name = agentName(client);
+		const alike = [...held.values()].filter(
+			(each) => each.person === person && agentName(each.client) === name
+		);
+		return Math.max(0, ...alike.map(({ number }) => number)) + 1;
+	}
+
+	/** Note that `key` is used, now working in `project`. One with none to keep never drops another that works. */
+	function put(key: string, project: HeldV1 | null | undefined): void {
+		const known = held.get(key);
+		const client = key.slice(key.indexOf('.') + 1);
 		held.delete(key);
 		if (held.size >= CONNECTIONS_MAX) {
-			const [idle] = [...held].find(([, each]) => each === null) ?? held.keys();
-			held.delete(idle as string);
+			const least = (at: null | undefined) =>
+				[...held.keys()].find((each) => held.get(each)?.project === at);
+			const [used] = held.keys();
+			const idle = least(undefined) ?? (project === undefined ? undefined : (least(null) ?? used));
+			if (idle === undefined) return;
+			held.delete(idle);
 		}
-		held.set(key, project);
+		const now = rules()?.now();
+		const person = project ? project.person : now?.person;
+		held.set(key, {
+			client,
+			// Another person's from now on is counted among theirs.
+			number: known && known.person === person ? known.number : nextNumber(client, person),
+			place: known?.place ?? ++places,
+			person,
+			usedAt: now?.usedAt ?? 0,
+			project,
+		});
+	}
+
+	/** `key` has no project until it chooses one. */
+	function unset(key: string): void {
+		if (held.has(key)) put(key, undefined);
+	}
+
+	/** `project` as it is now, or undefined once its person may not enter it or is another. */
+	function open(project: HeldV1): HeldV1 | undefined {
+		const now = rules()?.enters(project.id).data;
+		return now && now.person === project.person ? now : undefined;
 	}
 
 	/** Where a call works: its project as it is now, or `unset` once its person may not enter it or is another. */
 	function checked(connection: InboundConnectionV1): HeldV1 | null | undefined {
 		const { key, project } = connection;
 		if (!project) return project;
-		const now = rules()?.enters(project.id);
-		if (now?.data && now.data.person === project.person) return now.data;
+		const now = open(project);
+		if (now) return now;
 		// Unless the connection has moved since the call that found out arrived.
-		if (held.get(key) === project) held.delete(key);
+		if (held.get(key)?.project === project) unset(key);
 		connection.project = undefined;
 		return undefined;
 	}
@@ -170,11 +232,11 @@ export function createConnections(rules: () => InboundRulesV1 | undefined) {
 		 * A choice begins with none, so one that is refused leaves none: an agent that missed the refusal would go on where it
 		 * was.
 		 */
-		forget: (key: string) => held.delete(key),
+		forget: unset,
 
 		/** What a refused choice answers, which is true though another was made while it was decided. */
 		unchosen(key: string, { error, ...rest }: CommandResult): CommandResult {
-			held.delete(key);
+			unset(key);
 			const next = `Until ${SET} succeeds, this connection has no project and its calls are refused`;
 			const said = error?.suggestion?.replace(/\.$/, '');
 			return {
@@ -183,11 +245,31 @@ export function createConnections(rules: () => InboundRulesV1 | undefined) {
 			};
 		},
 
-		/** What a call that arrived on `key` knows of it. */
+		/** What a call that arrived on `key` knows of it. One the page lost is listed again, with no project. */
 		arrive(key: string): InboundConnectionV1 {
-			const project = held.get(key);
-			if (project !== undefined) put(key, project);
+			const project = held.get(key)?.project;
+			put(key, project);
 			return { key, project };
+		},
+
+		/**
+		 * The connections of the person signed in, the newest first, for `connection-list`.
+		 */
+		list(): InboundConnectionRowV1[] {
+			const now = rules()?.now();
+			return [...held.values()]
+				.filter(({ person }) => now && person === now.person)
+				.sort((a, b) => b.place - a.place)
+				.map(({ client, number, usedAt, project }) => {
+					const at = project && open(project);
+					return {
+						client: client || null,
+						number,
+						state: at ? 'project' : project === null ? 'workspace' : 'unset',
+						project: at ? { id: at.id, slug: at.slug, name: at.name } : null,
+						usedAt,
+					};
+				});
 		},
 
 		/** The scope `command` runs in where its call names none, or the refusal when nobody can say. */

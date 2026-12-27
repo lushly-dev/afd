@@ -13,7 +13,7 @@ import { APPEARANCE_DENSITIES, APPEARANCE_THEMES } from '../appearance.js';
 import { createAppCommands } from '../apps/app-commands.js';
 import { appCallable } from '../apps/port-callable.js';
 import { createPortRefusals } from '../apps/port-refusals.js';
-import { BOOT_ONLY, INTERNAL_COMMANDS } from '../commands.js';
+import { BOOT_ONLY, INTERNAL_COMMANDS, type InboundFactsV1 } from '../commands.js';
 import type { CopilotParts } from '../copilot/commands.js';
 import { createDocumentCheck, DOCUMENT_TABLE } from '../documents/document-types.js';
 import type { EditorParts } from '../documents/editor-commands.js';
@@ -85,7 +85,7 @@ import type { ActionVerdict } from '../settings/notifications.js';
 import { withActivity } from './activity.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
-import { buildMcpOptions, inboundFacts } from './mcp-options.js';
+import { buildMcpOptions, connectionList, hiddenApps, inboundFacts } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
@@ -187,6 +187,8 @@ export async function createLateParts(
 	};
 	endIfDisposed();
 	const packs = createPacksRuntime({ scope: deps.scope });
+	/** The connections of agents outside Loam, which the desktop's dispatcher fills (phase 6's 10.8). */
+	const connections: InboundFactsV1['connections'] = {};
 	/** The registries `copy: 'preview'` reaches, by interface, built again once a preview opens or ends (7.2). */
 	let previewRegistries: Map<string, DirectCommandRegistry> | undefined;
 	const shellPersonOrLocal = personOrLocalOf(deps, () => shellPerson());
@@ -1054,6 +1056,7 @@ export async function createLateParts(
 			...automations.commands,
 			...tasks.commands,
 			tasks.settleCommand,
+			connectionList(connections),
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
 			...(deps.localWorkspace && localWorkspaceModule
@@ -1332,12 +1335,8 @@ export async function createLateParts(
 				{ human: HUMAN_COMMANDS, owner: OWNER_COMMANDS },
 				reportLate
 			),
-		// Phase 7's 10.6: a revoked or stale install stays callable by name, and leaves the lists with refused apps.
-		hidden: (apps) =>
-			new Set(
-				apps.filter((app) => !app.available || app.state === 'refused').map((app) => app.instance)
-			),
-		inboundFacts: (apps) => inboundFacts(deps, apps, copilot.listed),
+		hidden: hiddenApps,
+		inboundFacts: (apps) => inboundFacts(deps, apps, copilot.listed, connections),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
 		pagehideSaves,

@@ -5,8 +5,8 @@
  * call, so none goes unseen whether or not the panel is open.
  */
 
-import type { ActivityV1, LoamKernel } from '@lushly-dev/loam-kernel';
-import { saysShellName } from '@lushly-dev/loam-kernel/owner-title';
+import type { ActivityV1, InboundConnectionRowV1, LoamKernel } from '@lushly-dev/loam-kernel';
+import { agentName } from '@lushly-dev/loam-kernel/owner-title';
 
 /** How many lines are kept: the oldest that ended goes first. */
 export const LINES_MAX = 200;
@@ -28,19 +28,45 @@ export interface AgentLogChangeV1 {
 	line?: AgentLineV1;
 	/** The first call after a quiet time, so an agent starts to work. */
 	starts?: boolean;
+	/** No line changed, but where the connected agents work may have: `connection-list` says (#5682). */
+	connections?: true;
 }
 
-/** What an agent that gives no name, or one that is not its to give, is called. */
-export const UNNAMED_AGENT = 'Outside agent';
+/** One connection in the person's words. */
+export interface PlaceV1 {
+	who: string;
+	at: string;
+	used: string;
+	state: InboundConnectionRowV1['state'];
+}
 
-/** An agent's name as words: `claude-code`, the endpoint's form of what it calls itself, is "Claude Code". */
-export function agentName(client: string | undefined): string {
-	const words = (client ?? '')
-		.split('-')
-		.filter((word) => word !== '' && !/^(mcp|client|cli)$/.test(word))
-		.map((word) => (word === 'ai' ? 'AI' : word.charAt(0).toUpperCase() + word.slice(1)));
-	const name = words.join(' ');
-	return name === '' || saysShellName(name) || /\bcopilot\b/i.test(name) ? UNNAMED_AGENT : name;
+const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+/**
+ * Where each connection works, in words. Those whose names read alike have their numbers, in brackets, and a project's
+ * name is in quotation marks: a client's name can hold neither, and a project may be named for the workspace.
+ */
+export function placeWords(
+	rows: readonly InboundConnectionRowV1[],
+	now: number = Date.now()
+): PlaceV1[] {
+	const names = rows.map(({ client }) => agentName(client));
+	const today = new Date(now).toDateString();
+	return rows.map(({ number, state, project, usedAt }, index) => {
+		const name = names[index] as string;
+		const twin = names.indexOf(name) !== names.lastIndexOf(name);
+		return {
+			who: twin ? `${name} (${number})` : name,
+			at: project
+				? `Works in “${project.name}”`
+				: state === 'workspace'
+					? 'Works in the workspace'
+					: 'Has no project: ask it to choose one',
+			used: `Last used ${(new Date(usedAt).toDateString() === today ? time : day).format(usedAt)}`,
+			state,
+		};
+	});
 }
 
 /** Whether the call goes on: it runs, or waits for the person. */
@@ -81,6 +107,9 @@ export class AgentLog {
 				// The next person never sees what the last one's agents did.
 				if (event.actorChanged || (event.success && /^auth-sign-(in|out)$/.test(event.command)))
 					this.#clear();
+				// A project's new name, or who may enter it. A query changes nothing, and the list is read by one.
+				else if (event.success && event.mutation && event.command.startsWith('project-'))
+					this.connected();
 			});
 			await this.#kernel.activity?.subscribe((message) => this.#hear(message));
 		})();
@@ -90,6 +119,11 @@ export class AgentLog {
 	subscribe(listener: (change: AgentLogChangeV1) => void): () => void {
 		this.#listeners.add(listener);
 		return () => this.#listeners.delete(listener);
+	}
+
+	/** An agent connected or ran a tool, which may have been to say where it works. */
+	connected(): void {
+		this.#tell({ connections: true });
 	}
 
 	#tell(change: AgentLogChangeV1): void {

@@ -49,26 +49,27 @@ async function desktop(serves: true | null = true) {
 }
 
 let last = 0;
-/** One tool call by an agent outside Loam, and what it is answered. */
-async function outside(page: Page, name: string, input: unknown = {}, client = 'claude-code') {
+/** One tool call by an agent outside Loam, and what it is answered. `initialize` begins a connection instead. */
+async function outside(
+	page: Page,
+	name: string,
+	input: unknown = {},
+	client = 'claude-code',
+	connection?: string
+) {
 	last += 1;
+	const message =
+		name === 'initialize'
+			? { method: name, params: { protocolVersion: '2025-06-18' } }
+			: { method: 'tools/call', params: { name, arguments: input } };
 	await page.evaluate(
-		({ id, client, name, input }) =>
+		({ id, client, connection, message }) =>
 			window.dispatchEvent(
 				new CustomEvent('loam:inbound', {
-					detail: {
-						id,
-						client,
-						message: {
-							jsonrpc: '2.0',
-							id,
-							method: 'tools/call',
-							params: { name, arguments: input },
-						},
-					},
+					detail: { id, client, connection, message: { jsonrpc: '2.0', id, ...message } },
 				})
 			),
-		{ id: last, client, name, input }
+		{ id: last, client, connection, message }
 	);
 	const answered = await page.waitForFunction(
 		(id) => (window as unknown as { answered: Record<number, unknown> }).answered[id],
@@ -654,6 +655,200 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		await expect.poll(() => lines(page).count(), POLL).toBe(24);
 		await expect.poll(() => atEnd(page), POLL).toBe(true);
 		expect(await active(page)).toBe('');
+	});
+
+	describe('where each connected agent works (#5682)', () => {
+		const ONE = 'one'.padEnd(22, '1');
+		const TWO = 'two'.padEnd(22, '2');
+		const places = (page: Page) => log(page).locator('.places li');
+		/** Each agent and where it works, without when it was last used. */
+		const seen = (page: Page) =>
+			places(page).evaluateAll((items) =>
+				items.map((item) => [...item.children].slice(0, 2).map((part) => part.textContent))
+			);
+		const project = async (page: Page, name: string) => {
+			const made = (await kernelCall(page, 'project-create', { name })) as { success: boolean };
+			expect(made.success).toBe(true);
+		};
+
+		it('shows each agent’s project as it connects, chooses and is refused, by keyboard too', async () => {
+			const { page, violations, errors } = await desktop();
+			await project(page, 'Atlas');
+			await tabs(page).nth(1).click();
+			expect(await log(page).locator('.places').isVisible()).toBe(false);
+			await outside(page, 'initialize', {}, 'claude-code', ONE);
+			await expect
+				.poll(() => seen(page), POLL)
+				.toEqual([['Claude Code', 'Works in the workspace']]);
+			// It is connected, so how to connect one is no longer said.
+			expect(await log(page).locator('.empty').isVisible()).toBe(false);
+			expect(await places(page).locator('.used').textContent()).toMatch(/^Last used \S/);
+
+			await outside(page, 'connection-project-set', { project: 'atlas' }, 'claude-code', ONE);
+			await expect.poll(() => seen(page), POLL).toEqual([['Claude Code', 'Works in “Atlas”']]);
+			// A second window of the same tool: both are numbered, the newest first.
+			await outside(page, 'initialize', {}, 'claude-code', TWO);
+			await expect
+				.poll(() => seen(page), POLL)
+				.toEqual([
+					['Claude Code (2)', 'Works in the workspace'],
+					['Claude Code (1)', 'Works in “Atlas”'],
+				]);
+			await outside(page, 'connection-project-set', { project: 'nowhere' }, 'claude-code', TWO);
+			await expect
+				.poll(async () => (await seen(page))[0], POLL)
+				.toEqual(['Claude Code (2)', 'Has no project: ask it to choose one']);
+			// A project's new name shows with no call by an agent.
+			await kernelCall(page, 'project-update', { project: 'atlas', name: 'Orchard' });
+			await expect
+				.poll(async () => (await seen(page))[1], POLL)
+				.toEqual(['Claude Code (1)', 'Works in “Orchard”']);
+			await log(page).locator('.places').focus();
+			expect(await focused(page)).toContain('Claude Code (2)');
+			await outside(page, 'pictures-picture-make', {}, 'claude-code', ONE);
+			await expect.poll(() => lines(page).count(), POLL).toBe(1);
+			for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+				await setTheme(page, theme);
+				expect(await axe(page), theme).toEqual([]);
+			}
+			// The id of neither is anywhere in the page.
+			const text = await page.evaluate(() => {
+				const all = (root: ParentNode): string =>
+					[...root.querySelectorAll('*')]
+						.map((each) => each.outerHTML + (each.shadowRoot ? all(each.shadowRoot) : ''))
+						.join('');
+				return all(document);
+			});
+			expect(text).toContain('Claude Code (2)');
+			expect(text).not.toContain(ONE);
+			expect(text).not.toContain(TWO);
+			expect(violations).toEqual([]);
+			expect(errors).toEqual([]);
+		});
+
+		it('reads where they work when the tab is opened, though they came before', async () => {
+			const { page } = await desktop();
+			await outside(page, 'initialize', {}, 'claude-code', ONE);
+			expect(await shown(page)).toBe('Copilot');
+			await tabs(page).nth(1).click();
+			await expect
+				.poll(() => seen(page), POLL)
+				.toEqual([['Claude Code', 'Works in the workspace']]);
+		});
+
+		it('keeps room for the calls when many are connected, in the lowest window', async () => {
+			const { page } = await desktop();
+			// The lowest the desktop allows.
+			await page.setViewportSize({ width: 1280, height: 480 });
+			for (let each = 0; each < 12; each += 1)
+				await outside(page, 'initialize', {}, 'claude-code', `${each}`.padEnd(22, 'x'));
+			const newest = '11'.padEnd(22, 'x');
+			await outside(page, 'pictures-picture-delete', { picture: 'pic_7' }, 'claude-code', newest);
+			await expect.poll(() => places(page).count(), POLL).toBe(12);
+			// While it waits, the agents' list gives half its room to the question: without that the calls have 163 px.
+			await expect
+				.poll(
+					() =>
+						log(page)
+							.locator('.lines')
+							.evaluate((list) => list.clientHeight),
+					POLL
+				)
+				.toBeGreaterThan(180);
+			await lines(page).last().getByRole('button', { name: 'Decline' }).click({ timeout: 5_000 });
+			await expect
+				.poll(() => lines(page).locator('.state').allInnerTexts(), POLL)
+				.toEqual(['Not run']);
+			// A read that fails takes none of them away.
+			const asked = await log(page).evaluate(async (element) => {
+				const own = element as unknown as { kernel: unknown; show(which: string): void };
+				const { kernel } = own;
+				const calls: string[] = [];
+				own.kernel = {
+					call: async (name: string) => {
+						calls.push(name);
+						return { success: false };
+					},
+				};
+				own.show('outside');
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				own.kernel = kernel;
+				return calls;
+			});
+			expect(asked).toEqual(['connection-list']);
+			expect(await places(page).count()).toBe(12);
+			// The newest is in view, and the rest are reached by the keyboard.
+			expect((await seen(page))[0]?.[0]).toBe('Claude Code (12)');
+			await log(page).locator('.places').focus();
+			await page.keyboard.press('End');
+			await expect.poll(() => places(page).last().isVisible(), POLL).toBe(true);
+			await expect
+				.poll(
+					() =>
+						log(page)
+							.locator('.places')
+							.evaluate((list) => list.scrollTop),
+					POLL
+				)
+				.toBeGreaterThan(0);
+		});
+
+		it('keeps the project whole in a narrow window, and calls in view in a low one', async () => {
+			const { page } = await desktop();
+			await project(page, 'Atlas');
+			await outside(page, 'initialize', {}, 'claude-code', ONE);
+			await outside(page, 'connection-project-set', { project: 'atlas' }, 'claude-code', ONE);
+			for (let each = 0; each < 3; each += 1)
+				await outside(page, 'initialize', {}, 'claude-code', `${each}`.padEnd(22, 'x'));
+			await outside(page, 'pictures-picture-make', {}, 'claude-code', ONE);
+			await expect.poll(() => places(page).count(), POLL).toBe(4);
+			for (const height of [420, 300]) {
+				await page.setViewportSize({ width: 1280, height });
+				const line = lines(page).first();
+				await line.scrollIntoViewIfNeeded();
+				// Two calls' room at least, however little the pane has.
+				await expect
+					.poll(
+						() =>
+							log(page)
+								.locator('.lines')
+								.evaluate((list) => list.clientHeight),
+						POLL
+					)
+					.toBeGreaterThanOrEqual(48);
+				await expect.poll(() => line.locator('summary').isVisible(), POLL).toBe(true);
+			}
+			await page.setViewportSize({ width: 360, height: 640 });
+			await kernelCall(page, 'layout-set', { compact: { drawer: 'agents' } });
+			await expect.poll(() => places(page).last().isVisible(), POLL).toBe(true);
+			// As long as a line gets: one that was last used on another day.
+			const wide = await places(page)
+				.last()
+				.evaluate((item) => {
+					const [, at, used] = item.children as unknown as HTMLElement[];
+					(used as HTMLElement).textContent = 'Last used Dec 25, 2026, 9:53 PM';
+					const range = item.ownerDocument.createRange();
+					range.selectNodeContents(at as HTMLElement);
+					return new Set([...range.getClientRects()].map(({ top }) => top)).size;
+				});
+			expect(wide).toBe(1);
+		});
+
+		it('leaves the next person nothing of the last one’s', async () => {
+			const { page } = await desktop();
+			await project(page, 'Atlas');
+			await tabs(page).nth(1).click();
+			await outside(page, 'initialize', {}, 'claude-code', ONE);
+			await outside(page, 'connection-project-set', { project: 'atlas' }, 'claude-code', ONE);
+			await expect.poll(() => seen(page), POLL).toEqual([['Claude Code', 'Works in “Atlas”']]);
+			await kernelCall(page, 'auth-sign-in', {
+				method: 'credentials',
+				email: 'person@example.com',
+				password: 'x',
+			});
+			await expect.poll(() => seen(page), POLL).toEqual([]);
+			expect(await log(page).locator('.places').isVisible()).toBe(false);
+		});
 	});
 
 	it('has no tabs, and loads none, where this Loam takes no agents from outside', async () => {

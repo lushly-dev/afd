@@ -41,6 +41,7 @@ export type {
 export {
 	BOOT_ONLY,
 	INTERNAL_COMMANDS,
+	type InboundConnectionRowV1,
 	PALETTE_SEARCH_LIMIT,
 	SHELL_EXPOSE,
 } from './commands.js';
