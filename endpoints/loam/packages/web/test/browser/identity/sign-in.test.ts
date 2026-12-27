@@ -420,8 +420,8 @@ describe('P3-E11: the sign-in dialog and the account menu, under axe and by keyb
 		await page.page.keyboard.press('Enter');
 		await shadow(page.page, 'loam-account-menu [role="menu"]').waitFor();
 		expect(await button.getAttribute('aria-expanded')).toBe('true');
-		// The persona switch's first item, `default` (phase 3 specification, step 5).
-		expect((await focused(page.page)).role).toBe('menuitemradio');
+		// The persona switch's first item, `default` (phase 3 specification, step 5), focused once `persona-list` answers.
+		await expect.poll(async () => (await focused(page.page)).role).toBe('menuitemradio');
 		expect(await axe(page.page)).toEqual([]);
 		await page.page.keyboard.press('Escape');
 		expect(await button.getAttribute('aria-expanded')).toBe('false');
