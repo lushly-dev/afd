@@ -50,21 +50,24 @@ async function savingNote() {
 	};
 	editor.context = {
 		client: {
-			call: async (name: string, input: { text: string; embeds: string[]; link: string }) => {
+			call: async (name: string, input: { text: string; embeds?: string[]; link: string }) => {
 				if (name === 'document-link-remove') removed.push(input.link);
 				if (name.startsWith('document-link')) return { success: true };
 				if (name === 'notes-content-set') {
+					// As the command does: the embeds stored keep theirs when the call leaves them out.
+					let landed = embeds;
 					const success = await new Promise<boolean>((answer) =>
 						gates.push({
 							land: () => {
 								stored = input.text;
-								embeds = input.embeds;
+								embeds = input.embeds ?? embeds;
+								landed = embeds;
 							},
 							answer,
 						})
 					);
 					return success
-						? { success, data: { text: input.text, embeds: [] } }
+						? { success, data: { text: input.text, embeds: landed } }
 						: { success, error: { code: 'TIMEOUT', message: 'no answer' } };
 				}
 				if (fails) return { success: false, error: { code: 'TIMEOUT', message: 'no answer' } };

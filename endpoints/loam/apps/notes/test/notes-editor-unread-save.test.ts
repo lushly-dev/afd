@@ -76,10 +76,11 @@ function heldNote(text: string, embeds: string[] = []) {
 	editor.document = { id: 'doc-1', title: 'Alpha', type: 'notes', readOnly: false } as never;
 	editor.context = {
 		client: {
-			call: async (name: string, input: { text: string; embeds: string[] }) => {
+			call: async (name: string, input: { text: string; embeds?: string[] }) => {
 				if (name === 'notes-content-set') {
 					store.text = input.text;
-					store.embeds = input.embeds;
+					// As the command does: left out, the stored embeds stay.
+					store.embeds = input.embeds ?? store.embeds;
 				} else if (!(await new Promise<boolean>((resolve) => reads.push(resolve))))
 					return { success: false, error: { code: 'TIMEOUT', message: 'no answer' } };
 				return { success: true, data: { ...store } };
@@ -160,6 +161,8 @@ describe('saving a note whose first read failed', () => {
 		await answer(false);
 		editor.embeds = ['doc-3'];
 		const saved = editor.save();
+		await answer(true);
+		// The embeds changed, so the save reads the note's again just before it writes.
 		await answer(true);
 		await saved;
 		expect(area.value).toBe('Stored text');
