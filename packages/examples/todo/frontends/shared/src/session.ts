@@ -341,12 +341,13 @@ export class TodoSession {
 	}
 
 	async add(title: string, priority: Priority = 'medium', description?: string) {
+		const markVersion = this.controls.markVersion;
 		const result = await this.run('todo-create', {
 			title,
 			priority,
 			...(description && { description }),
 		});
-		if (result.success) this.controls.clearMarks();
+		if (result.success) this.controls.clearMarks(markVersion);
 		return result;
 	}
 
