@@ -42,7 +42,13 @@ export async function chooseMove(page: Page) {
 	await expect.poll(() => dialog(page).isVisible(), POLL).toBe(true);
 }
 export async function moveFrom(page: Page, from: ReturnType<typeof row>) {
-	await from.focus();
+	// A row takes no focus until its group shows, a moment after its section opens.
+	await expect
+		.poll(async () => {
+			await from.focus();
+			return from.evaluate((element) => element.matches(':focus'));
+		}, POLL)
+		.toBe(true);
 	await page.keyboard.press('Shift+F10');
 	await chooseMove(page);
 }

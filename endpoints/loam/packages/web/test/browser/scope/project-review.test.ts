@@ -230,8 +230,9 @@ describe('what a project opens on (#5769)', () => {
 	it('lists the parts of a project that has none, then renames, orders, adds and takes out from the keyboard', async () => {
 		const { page, home, errors, context } = await openHome([]);
 		await home();
-		expect(await story(page)).toBe('No work to show yet.');
-		expect(await section(page).locator('#card-documents').count()).toBe(1);
+		await expect.poll(() => story(page), POLL).toBe('No work to show yet.');
+		// Its documents are read once the sentence shows.
+		await expect.poll(() => section(page).locator('#card-documents').count(), POLL).toBe(1);
 		await button(page, 'List its parts').click();
 		const fields = review(page).locator('form input:not([type="checkbox"])');
 		await expect.poll(async () => (await focused(page)).tag).toBe('input');
