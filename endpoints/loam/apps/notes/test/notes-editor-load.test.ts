@@ -99,7 +99,7 @@ describe('NotesEditor initial load (#3399)', () => {
 		editor.keepMine();
 		expect(editor.pendingSave()).toEqual({
 			command: 'notes-content-set',
-			input: { document: 'doc-1', text: 'Typed before load', embeds: [] },
+			input: { document: 'doc-1', text: 'Typed before load' },
 		});
 	});
 
@@ -123,7 +123,7 @@ describe('NotesEditor initial load (#3399)', () => {
 		expect(editor.dirty).toBe(true);
 		expect(editor.pendingSave()).toEqual({
 			command: 'notes-content-set',
-			input: { document: 'doc-1', text: 'First draft', embeds: [] },
+			input: { document: 'doc-1', text: 'First draft' },
 		});
 	});
 });

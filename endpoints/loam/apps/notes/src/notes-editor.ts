@@ -60,6 +60,26 @@ function refusal(
 /** The most embeds a note holds, as `notes-content-set` takes them. */
 const MAX_EMBEDS = 20;
 
+/**
+ * The embeds to write when the person changed theirs from `base` to `mine` and the note now holds `stored`: the
+ * stored list with the person's removals and additions applied, in its order. When the person also reordered the
+ * ones they had, their order wins for those, and the embeds added elsewhere go at the end. It cuts nothing: a
+ * list over the most a note holds is the save's to refuse.
+ */
+export function combineEmbeds(stored: string[], base: string[], mine: string[]): string[] {
+	const had = mine.filter((id) => base.includes(id));
+	const reordered = had.join(' ') !== base.filter((id) => mine.includes(id)).join(' ');
+	return reordered
+		? [
+				...mine.filter((id) => stored.includes(id) || !base.includes(id)),
+				...stored.filter((id) => !mine.includes(id) && !base.includes(id)),
+			]
+		: [
+				...stored.filter((id) => mine.includes(id) || !base.includes(id)),
+				...mine.filter((id) => !base.includes(id) && !stored.includes(id)),
+			];
+}
+
 const template = html<NotesEditor>`
 	<div class="conflict" role="alert" ?hidden="${(x) => !x.conflict}">
 		<p>This note changed elsewhere</p>
@@ -381,6 +401,24 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 		return { content: { text: result.data.text, embeds: result.data.embeds ?? [] }, turn };
 	}
 
+	/**
+	 * The embeds the note holds now, read just before a save that changes them, so one added elsewhere since the
+	 * last read is kept. It changes nothing a read of the text does. Unread, the save is refused: an older list
+	 * would remove what was added since.
+	 */
+	async #storedEmbeds(id: string): Promise<string[]> {
+		const result = await this.context?.client.call<{ embeds?: unknown }>('notes-content-get', {
+			document: id,
+		});
+		const embeds = result?.success ? result.data?.embeds : undefined;
+		if (Array.isArray(embeds) && embeds.every((each) => typeof each === 'string')) return embeds;
+		throw refusal({
+			code: result?.error?.code,
+			message: `This note's embeds could not be read, so it was not saved: ${result?.error?.message ?? 'no answer'}`,
+			suggestion: 'Save again once the note can be read.',
+		});
+	}
+
 	/** The note holds what this read found, unless one begun after it has already answered. */
 	#hold({ content, turn }: NoteRead): boolean {
 		if (turn < this.#answered) return false;
@@ -538,9 +576,20 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	pendingSave(): EditorPendingSaveV1 | null {
 		const id = this.document?.id;
 		if (!id || !this.#loaded || !this.dirty || this.#undecided) return null;
+		// The embeds only when the person changed them, as a save sends them, combined with the newest the editor
+		// has read, since it cannot read the note now. Too many to stage, the text goes alone and the stored stay;
+		// with no text to save either, nothing is staged, so no old text is written on the next boot.
+		const base = this.#savedEmbeds ? this.#savedEmbeds.split(' ') : [];
+		const embeds =
+			this.embeds.join(' ') === this.#savedEmbeds
+				? undefined
+				: combineEmbeds(this.#note?.embeds ?? base, base, this.embeds);
+		const fits = !embeds || embeds.length <= MAX_EMBEDS;
+		if (!fits && this.draft === this.#saved) return null;
+		const staged = embeds && fits ? { embeds } : {};
 		return {
 			command: 'notes-content-set',
-			input: { document: id, text: this.draft, embeds: [...this.embeds] },
+			input: { document: id, text: this.draft, ...staged },
 		};
 	}
 
@@ -570,22 +619,55 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 				suggestion: 'Choose Keep mine or Use theirs, then save again.',
 			});
 		}
-		const text = this.draft;
-		const embeds = [...this.embeds];
-		const before = this.#savedEmbeds.split(' ');
-		const sent: NoteContent = { text, embeds };
+		let text = this.draft;
+		const mine = [...this.embeds];
+		const before = this.#savedEmbeds ? this.#savedEmbeds.split(' ') : [];
+		// Embeds go with the text only when the person changed them, combined with what the note holds now; left
+		// out, the command keeps the stored ones, whoever added them since this editor last read the note.
+		const changed = mine.join(' ') !== this.#savedEmbeds;
+		let sent: NoteContent = { text, embeds: mine };
+		// The save is under way from here: a change read meanwhile is one it has not settled.
 		this.#saving = sent;
 		this.#other = this.#answered;
 		this.#met = false;
 		let known = true;
 		let note = sent;
 		try {
-			const result = await this.context.client.call('notes-content-set', {
-				document: id,
-				text,
-				embeds,
-			});
+			if (changed) {
+				const embeds = combineEmbeds(await this.#storedEmbeds(id), before, mine);
+				if (this.#undecided) {
+					throw refusal({
+						code: 'CONFLICT',
+						message: 'This note changed elsewhere before it was saved, so it was not saved',
+						suggestion: 'Choose Keep mine or Use theirs, then save again.',
+					});
+				}
+				if (embeds.length > MAX_EMBEDS) {
+					throw refusal({
+						code: 'NOTE_EMBEDS_FULL',
+						message: `With the embeds added elsewhere this note would hold ${embeds.length}, more than ${MAX_EMBEDS}, so it was not saved`,
+						suggestion: 'Remove an embed, then save again.',
+					});
+				}
+				// The draft as it is now, Use theirs or typing during the read included.
+				text = this.draft;
+				sent = { text, embeds };
+				note = sent;
+				this.#saving = sent;
+			}
+			const { embeds } = sent;
+			const result = await this.context.client.call<{ text?: unknown; embeds?: unknown }>(
+				'notes-content-set',
+				{ document: id, text, ...(changed ? { embeds } : {}) }
+			);
 			if (!result.success) throw refusal(result.error);
+			// What the save stored, read in the same step as its write.
+			const stored = result.data?.embeds;
+			if (Array.isArray(stored) && stored.every((each) => typeof each === 'string')) {
+				sent = { text, embeds: stored };
+				note = sent;
+				this.#saving = sent;
+			}
 			await this.#reread();
 			// Whether the other change came before this save or after it, only the note can say.
 			while (this.#met) {
@@ -600,14 +682,12 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			this.#saving = null;
 		}
 		this.#saved = text;
-		this.#savedEmbeds = (known ? note : sent).embeds.join(' ');
-		// Read back, the note's embeds, with what this save added and without what it removed.
-		if (known && note !== sent && this.embeds.join(' ') === embeds.join(' ')) {
-			this.embeds = [
-				...note.embeds.filter((each) => embeds.includes(each) || !before.includes(each)),
-				...embeds.filter((each) => !before.includes(each) && !note.embeds.includes(each)),
-			].slice(0, MAX_EMBEDS);
-		}
+		// Unread back, what the save's own answer said it stored.
+		const held = (known ? note : sent).embeds;
+		this.#savedEmbeds = held.join(' ');
+		// The note's embeds, with what the person added and without what they removed, and any change they made to
+		// the embeds while it saved applied to that, so an embed added elsewhere does not read as one they removed.
+		this.embeds = combineEmbeds(combineEmbeds(held, before, mine), mine, this.embeds);
 		this.#note = known ? note : null;
 		if (note.text !== text && note.text === this.draft) {
 			this.#saved = known ? note.text : null;
