@@ -11,8 +11,9 @@ Epic: [#4986](https://github.com/lushly-dev/afd/issues/4986) (sub-issue of [#154
 
 ## Status
 
-- **State:** **approved 2026-12-12** ([#4985](https://github.com/lushly-dev/afd/pull/4985), epic [#4986](https://github.com/lushly-dev/afd/issues/4986)), written 2026-12-12 after phase 7 exited on 2026-12-09 ([phase 7 exit run](../7-builder/spec.md#phase-7-exit-2026-12-09)), revised after two-model independent review (Gemini 4 Neon `high` + GPT-6.2 Astra `high`; [Review 2026-12-12](#review-2026-12-12)), and approved by the owner with [Q1 to Q5](#10-questions-for-the-owner) all answered **(a)** and recorded as **D240 to D243** in [decisions.md](../../decisions.md). Nothing of phase 8 is built yet; step 1 is next.
-- **Last verified:** 2026-12-12 against `main` at `819893c2`, from this evidence read in the repository:
+- **Exited:** 2026-12-27; `--phase 8` exits 0 on manual runs on `main` at `d93e1b9b` ([the exit run](#phase-8-exit-2026-12-27)).
+- **State:** **approved 2026-12-12** ([#4985](https://github.com/lushly-dev/afd/pull/4985), epic [#4986](https://github.com/lushly-dev/afd/issues/4986)), written 2026-12-12 after phase 7 exited on 2026-12-09 ([phase 7 exit run](../7-builder/spec.md#phase-7-exit-2026-12-09)), revised after two-model independent review (Gemini 4 Neon `high` + GPT-6.2 Astra `high`; [Review 2026-12-12](#review-2026-12-12)), and approved by the owner with [Q1 to Q5](#10-questions-for-the-owner) all answered **(a)** and recorded as **D240 to D243** in [decisions.md](../../decisions.md). Each step's state is its line in [STATUS.md](../../STATUS.md#8-guides-and-the-first-consumer).
+- **Last verified:** 2026-12-12 against `main` at `819893c2`, the baseline before step 1, from this evidence read in the repository; the steps have since changed much of it, and the exit is verified by [the exit run](#phase-8-exit-2026-12-27):
   - **CLI scaffolds (`packages/cli/src/`):** `templates.ts:14-51,194-209,229-254` writes `manifest_version = 1` for `native`, `view` (frame HTML, building via `vite build --mode main && vite build --mode handlers`) and `mounted` only, with no v5 worker-view scaffold and no document-type scaffold, and emits caret devDependencies (`vite`, `vitest`, `typescript`, `@types/node`); `app-new.ts:31` defaults `--dep-spec` to `'workspace:*'`; `cli.ts:35-102` exposes `app new|check|pack`, `deployment check|write`, `plugin check|pack`, `pack check` and `copilot key set`.
   - **Test kit (`packages/testing/src/`):** `index.ts:101-191` (`createAppTestKernel`) writes `'<!doctype html>'` for `manifest.view.handlers` and `ui.resources[].path` (lines 136-141) and explicitly refuses `kind === 'mounted'` with `MOUNT_TRANSPORT_UNAVAILABLE` (line 114); `createFixturePorts` (`packages/kernel/src/testing-probe.ts:245-331`) lacks `openHandlerWorker`, so `packages/kernel/src/apps/index.ts:494` refuses v5 worker apps with `APP_WORKER_UNAVAILABLE`; `scaffold.test.ts:17,26` tests `native` and `view` only, symlinking `node_modules` for offline Vitest runs; `index.ts:28-33` exports `gradeAffordance`.
   - **Manifest catalogs & schemas (`packages/manifest/`):** `src/catalogs.ts:35-180` holds `SURFACE_CATALOG_V1` (22 surfaces), `GRANT_CATALOG_V1` (11 grants), `COMPOSITIONS_V1` (7 compositions, 2 served: `console`, `list-detail`); `src/core-rules.ts:375-394` enforces `skill.name === plugin.id || skill.name.startsWith(plugin.id + '-')` and path-tail equality; `src/document-rules.ts:164-170,244-291` requires `store` grant (`:254-264`), `content_version` and `instance_commands` for non-kit document types and permits kit types on any non-mounted kind; `schemas/server.v1.json`, `deployment.v4.json`, `deployment.v5.json`, `projection.v4.json` and `projection.v5.json` are closed (`additionalProperties: false`); `src/check-projection.ts:56-63,171-200` (`hostAdmitted`) validates `host` keys by hand and `src/host.test.ts:193` holds schema parity. `cli/src/file-rules.ts:175-187,231-235` checks `SKILL.md` presence via `checkPath` without rejecting internal symlinks or checking non-`SKILL.md` files/frontmatter; `cli/src/tree.ts:54` reads UTF-8 with lossy replacement (`readFile(..., 'utf8')`); `deployment/src/tree.ts:83-94,104-110` (`listCopy`) follows internal symlinks; `deployment/src/deployment.ts:746` copies packed apps into `site/apps/<instance>/`.
@@ -21,8 +22,8 @@ Epic: [#4986](https://github.com/lushly-dev/afd/issues/4986) (sub-issue of [#154
   - **Existing guides and README:** `endpoints/loam/docs/guides/` holds `deploy.md` (phase 6) and `desktop-store.md` (phase 6 10.5, containing 3 unmarked shell fences); `endpoints/loam/README.md:23-40` still reports phases 3 to 6 as in progress and phase 7 as not started.
   - **First consumer (local desktop Loam, Mail first):** `endpoints/loam/plugins/mail/loam-plugin.toml` declares `mail` + `mailapp` + `loam-mail` (`http-service`, `mode = "approver"`, `tasks = true`), with a placeholder SHA-256 for `darwin-arm64`; `packages/desktop/src-tauri/src/plugins_cli.rs:53-61` and `materialize.rs:493-520` require a plugin bundle (`loam-plugin.toml` / `.loam-plugin`, `[engine]` optional) for `loam-desktop plugin install`; `packages/desktop/src-tauri/src/engine_run.rs:94` strips environment variables via `apply_clean_env` and `plugins_engine.rs:219` rejects `test-doubles` binaries without debug admission; `docs/features/active/mail/STATUS.md` records phases B to E, F0 to F7k, F8 (MCP Tasks, `#4075`) and F9a (`loam-batch-review`, `#4076`) merged, with F9b in review and F7l–F7m (HTML content frame, N1) unbuilt; `packages/desktop/test/mail.test.ts` runs `P5-A9`, `A-T5`, `A-T7`, `A-T11` and `A-T14` through a CLI-written deployment, not a `.loam-plugin` archive installed in managed mode.
   - **Bundles and inventory:** `web/scripts/budget.mjs` sets `jsMinified: 374_050`, `jsGzip: 112_170`, `inboundMinified: 46_110` (measured `45,197`), `copilotBuilderMinified: 22_820` (measured `22,452`); every `@lushly-dev/loam-*` package is `private: true` (D112), and every unit listed in `scripts/release/inventory.json` is quarantined (`loam-renderer` is private and not listed in the inventory).
-- **Done:** nothing of phase 8; prerequisites (phases 0 to 7) all exited on `main`; the first consumer's generic-needs ledger is recorded in [STATUS.md](../../STATUS.md#8-guides-and-the-first-consumer).
-- **Not done:** all steps in [section 9](#9-implementation-plan).
+- **Done:** steps 1 to 6 and the exit; prerequisites (phases 0 to 7) all exited on `main`; the first consumer's generic-needs ledger is recorded in [STATUS.md](../../STATUS.md#8-guides-and-the-first-consumer).
+- **Not done:** nothing the exit needs; the open items are the [follow-ups](#11-follow-ups).
 - **Follow-ups:** [section 11](#11-follow-ups).
 
 ## What this phase serves
@@ -428,6 +429,28 @@ Each step is one pull request, lands through the merge queue, and updates its ow
   - *Tradeoff:* Public web docs immediately, at the cost of site layout/design work and maintaining sync.
 
 **Recommendation:** (a). **Confidence:** high.
+
+## Phase 8 exit, 2026-12-27
+
+**Phase 8 has exited.** Steps 1 to 5 and step 6's exit check ([#5414](https://github.com/lushly-dev/afd/pull/5414)) are merged, each on its line in [STATUS.md](../../STATUS.md#8-guides-and-the-first-consumer). Newcomer trials A and B passed with no hints ([session record](../../sessions/2026-12-19-t3-loam-p8-step6-trials.md), with the transcript summaries 6.2 asks for), and the fixes for every stall they found are merged ([#5475](https://github.com/lushly-dev/afd/pull/5475)).
+
+**Earlier readings.** Two sets of manual runs on `main` at `c138fab` (2026-12-20) failed the check outside phase 8's rows: the long Editor walk's seed 702 (#5471; #5477 fixed a reduced reproduction, and the long walk passed on the exit run), the hosted P3-H4 count (#5480, fixed by #5483) and `ci.yml`'s Node 22 job, whose Violet tests timed out because each in-memory database made its own `AsyncLocalStorage` (#5372; its root cause, #6054, fixed in #5505). Every `P8-` row and every bundle row passed in both sets.
+
+**The exit run.** Manual `workflow_dispatch` runs on `main` at `d93e1b9b` (`d93e1b9bf`, 2026-12-27): `loam.yml` ([52081039071](https://github.com/lushly-dev/afd/actions/runs/52081039071), attempt 1, all 17 jobs `success`), `ci.yml` ([52081042014](https://github.com/lushly-dev/afd/actions/runs/52081042014), attempt 1, Node 22.x, 24.x and 26.x `success`; `Pull request title` skipped by design) and `loam-desktop.yml` ([52081044767](https://github.com/lushly-dev/afd/actions/runs/52081044767), attempt 1, Linux, Windows and macOS `success`). `node scripts/loam-exit-check.mjs 52081039071 52081042014 52081044767 --phase 8` exits 0 against `scripts/loam-exit-check.p8.minimums.json`:
+
+| Row | Counts |
+| --- | --- |
+| P8-G1 | Units 20 |
+| P8-G2 | Units 2 |
+| P8-G3 | Units 4; Chromium 1 |
+| P8-G4 | Chromium 1 |
+| P8-S1 | Units 4 |
+| P8-S2 | Units 18; Units, `loam-host` 5; Hosted 1 |
+| P8-S3 | Units 15; Desktop on Linux 1; Desktop on Windows 1 |
+| P8-C1 | Desktop on Linux 4; Desktop on Windows 4 |
+| P8-C2 | Units 2 |
+
+Every bundle row is within its ceiling, among them JavaScript minified 324,871 of 333,880, gzip 101,110 of 102,330, the builder chunk 22,362 of 22,400 and the desktop's lazy `inbound-skills` chunk 119,135 of 119,260; the nearest row to its ceiling is the `automations` chunk at 4,404 of 4,415. The architecture's exit criterion is met by Trial A with P8-G3 and P8-G4 (an app built and loaded from the guide alone), Trial B (from the builder alone) and P8-C1 and P8-C2 (the local Loam runs Mail and an app-only plugin, with no change to Loam). Follow-ups are [section 11](#11-follow-ups).
 
 ## Review 2026-12-12
 
