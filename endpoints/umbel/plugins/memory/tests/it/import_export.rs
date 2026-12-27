@@ -474,6 +474,82 @@ async fn an_export_pages_and_moves_past_a_record_too_large_for_its_budget() {
 }
 
 #[tokio::test]
+async fn an_export_reaches_older_records_past_unreadable_ones() {
+    // Case 1: newest record's key is lost (restored older `memory.keys`), limit = 2.
+    let mut fx = Fx::new();
+    for i in 1..=4i64 {
+        fx.at(NOW + i * 1_000);
+        fx.remember(fact(
+            &format!("Keep {i}"),
+            &format!("Keep body {i}."),
+            json!({}),
+        ))
+        .await;
+    }
+    let keys_before_5 = fx.copy_out("memory.keys");
+    fx.at(NOW + 5_000);
+    fx.remember(fact("Lost 5", "Lost body 5.", json!({}))).await;
+    fx.put_back("memory.keys", &keys_before_5);
+    fx.at(NOW + 10_000);
+
+    let mut records = Vec::new();
+    let mut unreadable = 0u64;
+    let mut ask = json!({ "limit": 2 });
+    for _ in 0..10 {
+        let result = as_cli(&fx, human("ada"), "memory-export", ask.clone()).await;
+        let d = data(&result).clone();
+        unreadable += d["unreadable"].as_u64().unwrap();
+        records.extend(d["records"].as_array().unwrap().iter().cloned());
+        match d["next"].as_str() {
+            Some(next) => ask["after"] = json!(next),
+            None => break,
+        }
+    }
+    assert_eq!(subjects(&records), ["Keep 1", "Keep 2", "Keep 3", "Keep 4"]);
+    assert_eq!(unreadable, 1);
+
+    // Case 2: an entire first page + lookahead (3 newest records) is unreadable, limit = 2.
+    let mut fx = Fx::new();
+    for i in 1..=2i64 {
+        fx.at(NOW + i * 1_000);
+        fx.remember(fact(
+            &format!("Old {i}"),
+            &format!("Old body {i}."),
+            json!({}),
+        ))
+        .await;
+    }
+    let keys_before_page = fx.copy_out("memory.keys");
+    for i in 3..=5i64 {
+        fx.at(NOW + i * 1_000);
+        fx.remember(fact(
+            &format!("Lost {i}"),
+            &format!("Lost body {i}."),
+            json!({}),
+        ))
+        .await;
+    }
+    fx.put_back("memory.keys", &keys_before_page);
+    fx.at(NOW + 10_000);
+
+    let mut records = Vec::new();
+    let mut unreadable = 0u64;
+    let mut ask = json!({ "limit": 2 });
+    for _ in 0..10 {
+        let result = as_cli(&fx, human("ada"), "memory-export", ask.clone()).await;
+        let d = data(&result).clone();
+        unreadable += d["unreadable"].as_u64().unwrap();
+        records.extend(d["records"].as_array().unwrap().iter().cloned());
+        match d["next"].as_str() {
+            Some(next) => ask["after"] = json!(next),
+            None => break,
+        }
+    }
+    assert_eq!(subjects(&records), ["Old 1", "Old 2"]);
+    assert_eq!(unreadable, 3);
+}
+
+#[tokio::test]
 async fn an_export_with_nothing_written_is_empty_and_creates_no_file() {
     let fx = Fx::new();
     let result = as_cli(&fx, human("ada"), "memory-export", json!({})).await;

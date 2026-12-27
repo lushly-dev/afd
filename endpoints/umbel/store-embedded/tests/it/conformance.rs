@@ -45,7 +45,7 @@ fn the_suite_certifies_the_embedded_backend() {
         ("quota", 7),
         ("graph", 10),
         ("index", 13),
-        ("memory_erase", 8),
+        ("memory_erase", 9),
         ("exactness", 7),
         ("memory_exactness", 3),
         ("admin", 9),
