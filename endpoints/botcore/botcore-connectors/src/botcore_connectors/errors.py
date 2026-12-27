@@ -120,6 +120,70 @@ def outcome_unknown(detail: str) -> CommandResult[dict[str, Any]]:
     )
 
 
+def write_redirected(
+    status_code: int,
+    location: str | None = None,
+) -> CommandResult[dict[str, Any]]:
+    """A write received a redirect and was not repeated at the new address."""
+    suggestion = (
+        f"The service redirected to {location}; verify the target address and retry explicitly"
+        if location
+        else "Verify whether the target resource moved or was renamed and retry explicitly"
+    )
+    return error(
+        "WRITE_REDIRECTED",
+        f"HTTP {status_code}: write was redirected; nothing was written",
+        suggestion=suggestion,
+        retryable=False,
+    )
+
+
+def github_write_redirected(
+    status_code: int,
+    location: str | None = None,
+) -> CommandResult[dict[str, Any]]:
+    """A GitHub write received a redirect, typically for a renamed repository."""
+    suggestion = (
+        f"GitHub redirected to {location}; verify the repository name and retry explicitly"
+        if location
+        else "Verify whether the repository was renamed and retry explicitly with the new name"
+    )
+    return error(
+        "WRITE_REDIRECTED",
+        (
+            f"HTTP {status_code}: GitHub redirected this write; nothing was written "
+            "(the repository may have been renamed)"
+        ),
+        suggestion=suggestion,
+        retryable=False,
+    )
+
+
+def redirect_error(
+    status_code: int | None,
+    reason: str,
+    *,
+    location: str | None = None,
+) -> CommandResult[dict[str, Any]]:
+    """A read redirect could not be followed safely."""
+    suggestion = (
+        f"Verify the target address ({location}) and check whether the resource moved"
+        if location
+        else "Check whether the target resource moved or the server returned an incomplete redirect"
+    )
+    message = (
+        f"HTTP {status_code}: redirect not followed ({reason})"
+        if status_code is not None
+        else f"Redirect not followed ({reason})"
+    )
+    return error(
+        "REDIRECT_ERROR",
+        message,
+        suggestion=suggestion,
+        retryable=False,
+    )
+
+
 def github_auth_missing() -> CommandResult[dict[str, Any]]:
     """No GitHub credentials could be resolved."""
     return error(
