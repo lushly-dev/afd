@@ -4627,10 +4627,32 @@ describe('prove-added', { concurrency: 4 }, () => {
 				"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
 		);
 
+		// Only the hanging file gets the 1s limit for its verdict; the passing file keeps the default
+		// limit so `node --test` startup has room on a busy machine (#6112). Passing both files
+		// (hanging first) to the 1s call still checks that the engine continues past a timed-out file.
 		const proof = await proveAddedTests({
 			root,
 			base: 'main',
-			prover: (options) => proveAddedJsFiles({ ...options, timeoutSeconds: 1 }),
+			prover: async (options) => {
+				const hangFile = 'src/hang.test.mjs';
+				const otherFiles = options.files.filter((file) => file !== hangFile);
+				const hangRun = await proveAddedJsFiles({
+					...options,
+					files: [hangFile, ...otherFiles],
+					timeoutSeconds: 1,
+				});
+				for (const file of otherFiles) {
+					assert.equal(hangRun.byFile.get(file)?.check, 'node --test');
+				}
+				const passRun = await proveAddedJsFiles({
+					...options,
+					files: otherFiles,
+					timeoutSeconds: undefined,
+				});
+				return {
+					byFile: new Map([[hangFile, hangRun.byFile.get(hangFile)], ...passRun.byFile]),
+				};
+			},
 		});
 		const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
 		assert.equal(byName.get('added tautology')?.result, 'passed-without-the-change');
