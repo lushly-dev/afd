@@ -841,3 +841,177 @@ fn memory_selection_windows_projects_pages_and_purge_boundaries() {
     q.as_of = AsOf::at(recorded);
     check(&q, &[(3, 1)]);
 }
+
+#[test]
+fn write_cleanup_survives_refusal_replay_and_mid_batch_failure() {
+    use umbel_store::memory::{EraseDryRun, EraseRequest, WriteRefusal, erase_plan};
+
+    let env = PgTestEnv::start();
+    let both = BothMemory::open(&env, "mem-cleanup");
+    let rdr = reader(&["space"]);
+    let note = |n| both.make_entry(n, OWNER, &["space"], "note", &format!("note {n}"));
+    let plan = erase_plan(&[]);
+    let request = "x-00000000000000000001";
+    for store in [&both.embedded as &dyn MemoryStore, &both.pg] {
+        let mut capture = plain_batch(T0, vec![note(1)]);
+        capture.capture_key = Some("h:s:w".into());
+        store.write(capture.clone()).unwrap();
+        store
+            .forget(Forget {
+                owner: OWNER.into(),
+                equivalents: vec![],
+                selector: ForgetSelector::Ids(vec![samples::memory_id(1)]),
+                at: T0 + 1,
+                trace_id: None,
+            })
+            .unwrap();
+
+        let mut original = plain_batch(T0 + 2, vec![note(2)]);
+        original.idempotency = Some("original".into());
+        store.write(original.clone()).unwrap();
+
+        // Exercise each outcome once with only an expiry due, then once with
+        // only an invalidation due. Neither predicate can mask a missing one.
+        let cutoff = |n: u64| T0 + n as i64 * DAY_MS;
+        let mut entries = (3..9).map(note).collect::<Vec<_>>();
+        for (n, entry) in (3..6).zip(&mut entries) {
+            entry.expires_at = cutoff(n);
+        }
+        store.write(plain_batch(T0 + 3, entries)).unwrap();
+        for n in 6..9 {
+            let at = cutoff(n);
+            store
+                .invalidate(
+                    Invalidate {
+                        id: samples::memory_id(n),
+                        at,
+                        valid_until: at,
+                        by: OWNER.into(),
+                        reason: InvalidationReason::Outdated,
+                        note: None,
+                        expect_version: Some(1),
+                        trace_id: None,
+                    },
+                    &rdr,
+                )
+                .unwrap();
+        }
+        for n in 3..9 {
+            let now = cutoff(n) + 90 * DAY_MS + 1;
+            store
+                .erase_request_create(
+                    EraseRequest {
+                        id: request.into(),
+                        target: OWNER.into(),
+                        plan: plan.clone(),
+                        first: OTHER_OWNER.into(),
+                        at: now - 10,
+                        expires_at: now,
+                    },
+                    now - 10,
+                )
+                .unwrap();
+            let head = store.head().unwrap();
+            match n {
+                3 | 6 => {
+                    capture.at = now;
+                    capture.entries = vec![note(20)];
+                    assert_eq!(
+                        store.write(capture.clone()).unwrap().refused,
+                        Some(WriteRefusal::Erased)
+                    );
+                }
+                4 | 7 => {
+                    original.at = now;
+                    assert!(store.write(original.clone()).unwrap().replayed);
+                }
+                _ => {
+                    // The first insert succeeds before the existing id rejects the second.
+                    let mut reused = note(2);
+                    reused.text = "different".into();
+                    let batch = plain_batch(now, vec![note(20), reused]);
+                    assert!(matches!(store.write(batch), Err(StoreError::Invalid(_))));
+                }
+            }
+            let changes = store.changes(head, 10, &rdr, None).unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].kind, MemoryChangeKind::Purged);
+            assert_eq!(changes[0].id, samples::memory_id(n));
+            assert!(store.history(&changes[0].id, &rdr).unwrap().is_empty());
+            // Reading at expiry would perform cleanup itself.
+            assert!(store.erase_request(request, now - 1).unwrap().is_none());
+            assert!(
+                store
+                    .history(&samples::memory_id(20), &rdr)
+                    .unwrap()
+                    .is_empty()
+            );
+            let keys = store.key_status().unwrap();
+            assert_eq!((keys.absent, keys.orphans), (0, 0));
+        }
+
+        let now = original.at + 2 * DAY_MS;
+        store
+            .erase_dry_run_record(EraseDryRun {
+                eraser: OTHER_OWNER.into(),
+                target: OWNER.into(),
+                plan: plan.clone(),
+                at: now - 10,
+                expires_at: now,
+            })
+            .unwrap();
+        original.at = now;
+        assert!(store.write(original.clone()).unwrap().replayed);
+        assert!(
+            !store
+                .erase_dry_run(OTHER_OWNER, OWNER, &plan, now - 1, false)
+                .unwrap()
+        );
+
+        // Even with no record due, sweep must retire the old receipt.
+        let swept = store
+            .sweep(Sweep {
+                now,
+                limit: 10,
+                retention: Retention::default(),
+            })
+            .unwrap();
+        assert_eq!((swept.purged, swept.remaining), (0, 0));
+        original.entries = vec![note(20)];
+        assert!(!store.write(original).unwrap().replayed);
+    }
+}
+
+#[test]
+fn write_cleanup_competing_writers_purge_each_record_once() {
+    let env = PgTestEnv::start();
+    let both = BothMemory::open(&env, "mem-race");
+    let note = |n| both.make_entry(n, OWNER, &["space"], "note", &format!("note {n}"));
+    let mut entries = vec![note(1), note(2)];
+    for entry in &mut entries {
+        entry.expires_at = T0 + DAY_MS;
+    }
+    both.write_both(plain_batch(T0, entries));
+    for store in [&both.embedded as &dyn MemoryStore, &both.pg] {
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for n in [3, 4] {
+                let start = &start;
+                let batch = plain_batch(T0 + 92 * DAY_MS, vec![note(n)]);
+                scope.spawn(move || {
+                    start.wait();
+                    store.write(batch).unwrap();
+                });
+            }
+        });
+        let changes = store.changes(2, 10, &reader(&["space"]), None).unwrap();
+        assert_eq!(changes.len(), 4);
+        let mut purged: Vec<_> = changes
+            .into_iter()
+            .filter(|c| c.kind == MemoryChangeKind::Purged)
+            .map(|c| c.id)
+            .collect();
+        purged.sort();
+        assert_eq!(purged, [samples::memory_id(1), samples::memory_id(2)]);
+    }
+}

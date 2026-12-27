@@ -445,7 +445,7 @@ impl SqliteMemoryStore {
         let timeout = self.pool.timeout();
         self.pool.write(|conn| {
             self.pool.keys(|kc| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let tx = super::write::begin_write(conn)?;
                 let mut sql = due(now, retention);
                 sql.push(" ORDER BY r.id LIMIT ").bind(i64::from(limit));
                 // A record a forget already marked, whose removal a crash interrupted, is left to
@@ -516,6 +516,18 @@ impl SqliteMemoryStore {
         })
     }
 
+    /// A negative probe leaves cleanup to the next writer. Roll-forward may have
+    /// met a busy first provision, so let the write itself report availability.
+    pub(super) fn cleanup_due(
+        &self,
+        check: impl FnOnce(&mut Connection) -> Result<bool, Fail>,
+    ) -> Result<bool, StoreError> {
+        match self.pool.read(check) {
+            Err(StoreError::NotProvisioned | StoreError::Busy) => Ok(false),
+            result => result,
+        }
+    }
+
     /// The purge before a write: at most `limit` records, with no wait after the commit.
     pub(super) fn purge_committed(
         &self,
@@ -523,6 +535,15 @@ impl SqliteMemoryStore {
         retention: Retention,
         limit: u32,
     ) -> Result<u64, StoreError> {
+        if !self.cleanup_due(|conn| {
+            let sql = due(now, retention);
+            Ok(conn
+                .prepare(&sql.text)?
+                .exists(params_from_iter(sql.params.iter()))?)
+        })? {
+            return Ok(0);
+        }
+        // Select again under the write lock. Another writer may have purged first.
         self.purge(now, retention, limit, false).map(|(n, _)| n)
     }
 

@@ -24,10 +24,20 @@ use super::rows::{
 use super::seal::{Part, RecordKey, Seal};
 use crate::error::{Fail, to_i64};
 
+/// The memory database transaction for a write or either of its independent cleanups.
+/// Count only these transactions in tests, excluding the separate key file.
+pub(super) fn begin_write(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    #[cfg(test)]
+    WRITE_TRANSACTIONS.set(WRITE_TRANSACTIONS.get() + 1);
+    Ok(tx)
+}
+
 impl SqliteMemoryStore {
     pub(super) fn do_write(&self, batch: MemoryBatch) -> Result<MemoryReceipt, StoreError> {
         let (owner, authority, hashes) = batch.check(&self.space)?;
-        self.pool.write(|_| Ok(()))?;
+        umbel_store::blocking::check()?;
+        self.pool.check_writable_side_effect_free()?;
         // First, outside the write's transaction: finish any forget or purge a crash or a busy
         // checkpoint left unsettled.
         self.roll_forward()?;
@@ -42,7 +52,7 @@ impl SqliteMemoryStore {
         self.purge_erase_state(batch.at)?;
         self.pool.write(|conn| {
             self.pool.keys(|kc| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let tx = begin_write(conn)?;
                 let mut fresh = Vec::new();
                 let receipt = apply(
                     &tx,
@@ -486,4 +496,62 @@ fn check_quota(
         )?;
         Ok(oldest)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static WRITE_TRANSACTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn no_cleanup_write_transactions_when_nothing_is_due() {
+    use umbel_store::conformance::samples;
+    use umbel_store::memory::{EraseRequest, MemoryStore, erase_plan};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteMemoryStore::open(
+        dir.path(),
+        "main",
+        crate::StoreOptions {
+            lock_timeout_ms: 200,
+        },
+    )
+    .unwrap();
+    let at = samples::MEMORY_AT;
+    let write = |n| {
+        let entry =
+            samples::memory_entry(n, "human:ada", &["space"], "note", &format!("entry {n}"));
+        store.write(samples::memory_batch(at, vec![entry]))
+    };
+    write(1).unwrap();
+    let mut counts = Vec::new();
+    for pending in [false, true] {
+        if pending {
+            store
+                .erase_request_create(
+                    EraseRequest {
+                        id: "x-00000000000000000001".into(),
+                        target: "human:ada".into(),
+                        plan: erase_plan(&[]),
+                        first: "human:ops1".into(),
+                        at,
+                        expires_at: at + 600_000,
+                    },
+                    at,
+                )
+                .unwrap();
+        }
+        WRITE_TRANSACTIONS.set(0);
+        let start = std::time::Instant::now();
+        for n in 2..102 {
+            write(n + 100 * u64::from(pending)).unwrap();
+        }
+        counts.push(WRITE_TRANSACTIONS.get());
+        eprintln!("SQLite pending={pending} {:?}/write", start.elapsed() / 100);
+    }
+    let holder = Connection::open(dir.path().join("store/memory.sqlite3")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(write(202), Err(StoreError::Busy)));
+    eprintln!("SQLite Busy {:?}", start.elapsed());
+    assert_eq!(counts, [100, 100]);
 }

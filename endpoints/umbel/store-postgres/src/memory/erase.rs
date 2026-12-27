@@ -13,10 +13,10 @@ use umbel_store::memory::{
 use umbel_store::{Rev, StoreError};
 
 use crate::epoch_retry::{EpochNeed, TxPlan};
-use crate::error::map_pg_error;
+use crate::error::{map_pg_error, map_pool_error};
 use crate::seal::{LookupDomain, lookup_value};
 use crate::space::{EpochKeyMap, crash_point};
-use crate::tx::TxMode;
+use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
 use super::codec::{
     KEY_SELECT, MARKER_CAPTURE_ERASURE, MARKER_IDEMPOTENCY, MARKER_SELECT, MARKER_TOMBSTONE_FORGET,
@@ -41,6 +41,34 @@ pub(crate) struct ResolvedTarget {
     pub(crate) capture_key: Option<String>,
     pub(crate) agent_id: Option<String>,
     pub(crate) latest_version: u32,
+}
+
+fn purge_cutoffs(now: Millis, retention: Retention) -> [Millis; 3] {
+    [
+        MemoryClass::Episodic,
+        MemoryClass::Semantic,
+        MemoryClass::Procedural,
+    ]
+    .map(|class| now.saturating_sub(retention.purge_after_ms(class)))
+}
+
+/// Shared by the unlocked probe, the locked selection and the sweep's remaining count.
+fn due_records(s: &str) -> String {
+    format!(
+        "FROM {s}.memory_records r \
+         JOIN {s}.memory_versions v \
+           ON v.record_lookup OPERATOR(pg_catalog.=) r.record_lookup \
+          AND v.recorded_until IS NULL \
+         WHERE \
+         (r.expires_at OPERATOR(pg_catalog.<) (CASE r.class \
+             WHEN 'episodic' THEN $1::pg_catalog.int8 \
+             WHEN 'semantic' THEN $2::pg_catalog.int8 \
+             ELSE $3::pg_catalog.int8 END) \
+          OR (v.inv_at IS NOT NULL AND v.recorded_at OPERATOR(pg_catalog.<) (CASE r.class \
+             WHEN 'episodic' THEN $1::pg_catalog.int8 \
+             WHEN 'semantic' THEN $2::pg_catalog.int8 \
+             ELSE $3::pg_catalog.int8 END)))"
+    )
 }
 
 impl PgMemoryStore {
@@ -148,12 +176,53 @@ impl PgMemoryStore {
         Ok(SweepReceipt { purged, remaining })
     }
 
+    /// Probe only for existence. Erase mode sees every owner's candidates under RLS.
+    /// A positive result still requires selection and verification under the head lock.
+    pub(super) fn cleanup_due<const N: usize>(
+        &self,
+        from: String,
+        cutoffs: [Millis; N],
+    ) -> Result<bool, StoreError> {
+        use tokio_postgres::types::{ToSql, Type};
+
+        let ctx = self.ctx.clone();
+        self.ctx.pool.runtime().block_on(async move {
+            let mut client = ctx
+                .pool
+                .inner()
+                .get()
+                .await
+                .map_err(|e| map_pool_error(&e))?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Erase, true).await?;
+            let head = ctx.check_readable_head_auth(&tx).await?;
+            if head.frozen_move_id.is_some() {
+                return Err(StoreError::Frozen);
+            }
+            require_provisioned(&head)?;
+            let params = cutoffs
+                .each_ref()
+                .map(|v| (v as &(dyn ToSql + Sync), Type::INT8));
+            let row = tx
+                .query_typed_one(&format!("SELECT EXISTS (SELECT 1 {from})"), &params)
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(row.get(0))
+        })
+    }
+
     pub(super) fn purge_committed(
         &self,
         now: Millis,
         retention: Retention,
         limit: u32,
     ) -> Result<u64, StoreError> {
+        if !self.cleanup_due(
+            due_records(self.ctx.schema.as_str()),
+            purge_cutoffs(now, retention),
+        )? {
+            return Ok(0);
+        }
         self.purge_inner(now, retention, limit, false)
             .map(|(n, _)| n)
     }
@@ -175,36 +244,21 @@ impl PgMemoryStore {
         let space_id = self.ctx.space_id.clone();
 
         let tx_plan = TxPlan::write(TxMode::Erase, EpochNeed::Live).check(require_provisioned);
-        self.ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
-            let schema_c = schema;
-            let space_c = space_id;
-            Box::pin(async move {
-                let s = schema_c.as_str();
-                let ep_line = now.saturating_sub(retention.purge_after_ms(MemoryClass::Episodic));
-                let sem_line = now.saturating_sub(retention.purge_after_ms(MemoryClass::Semantic));
-                    let proc_line =
-                        now.saturating_sub(retention.purge_after_ms(MemoryClass::Procedural));
+        self.ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
+                    let s = schema_c.as_str();
+                    let [ep_line, sem_line, proc_line] = purge_cutoffs(now, retention);
                     let lim_i64 = i64::from(limit);
-
-                    let due_where = "\
-                        (r.expires_at OPERATOR(pg_catalog.<) (CASE r.class \
-                            WHEN 'episodic' THEN $1::pg_catalog.int8 \
-                            WHEN 'semantic' THEN $2::pg_catalog.int8 \
-                            ELSE $3::pg_catalog.int8 END) \
-                         OR (v.inv_at IS NOT NULL AND v.recorded_at OPERATOR(pg_catalog.<) (CASE r.class \
-                            WHEN 'episodic' THEN $1::pg_catalog.int8 \
-                            WHEN 'semantic' THEN $2::pg_catalog.int8 \
-                            ELSE $3::pg_catalog.int8 END)))";
+                    let due = due_records(s);
 
                     let rows = tx
                         .query(
                             &format!(
                                 "SELECT {RECORD_SELECT_ALIASED}, {VERSION_SELECT_ALIASED} \
-                                 FROM {s}.memory_records r \
-                                 JOIN {s}.memory_versions v \
-                                   ON v.record_lookup OPERATOR(pg_catalog.=) r.record_lookup \
-                                  AND v.recorded_until IS NULL \
-                                 WHERE {due_where} \
+                                 {due} \
                                  ORDER BY r.created_rev ASC LIMIT $4"
                             ),
                             &[&ep_line, &sem_line, &proc_line, &lim_i64],
@@ -330,13 +384,7 @@ impl PgMemoryStore {
 
                         let rem_i64: i64 = tx
                             .query_one(
-                                &format!(
-                                    "SELECT COUNT(*) FROM {s}.memory_records r \
-                                     JOIN {s}.memory_versions v \
-                                       ON v.record_lookup OPERATOR(pg_catalog.=) r.record_lookup \
-                                      AND v.recorded_until IS NULL \
-                                     WHERE {due_where}"
-                                ),
+                                &format!("SELECT COUNT(*) {due}"),
                                 &[&ep_line, &sem_line, &proc_line],
                             )
                             .await
@@ -347,7 +395,7 @@ impl PgMemoryStore {
 
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
                     Ok((purged, remaining))
-            })
+                })
             })
     }
 
