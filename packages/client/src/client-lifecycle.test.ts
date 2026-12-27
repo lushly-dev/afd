@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CommandContext, CommandResult, McpRequest } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -502,4 +502,192 @@ describe('McpClient connect timeout bounds', () => {
 			await expect(client.connect()).resolves.toMatchObject({ serverInfo: { name: 't' } });
 		});
 	}
+});
+
+describe('McpClient SSE drop during tools/list (#6071)', () => {
+	const cleanups: Array<() => unknown> = [];
+	afterEach(async () => {
+		for (const cleanup of cleanups.splice(0)) await cleanup();
+	});
+
+	/** An AFD-like SSE server; `dropLists` says how many `tools/list` calls drop the event stream. */
+	async function sseServer(drop: boolean | number) {
+		const dropCount = typeof drop === 'number' ? drop : drop ? 1 : 0;
+		const streams: ServerResponse[] = [];
+		let opened = 0;
+		let lists = 0;
+		const http = createServer(async (req, res) => {
+			if (req.method === 'GET') {
+				opened++;
+				res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+				res.write(': ok\n\n');
+				streams.push(res);
+				return;
+			}
+			let body = '';
+			for await (const chunk of req) body += chunk;
+			const { id, method } = JSON.parse(body);
+			if (method === 'tools/list' && ++lists <= dropCount) {
+				for (const stream of streams.splice(0)) stream.destroy();
+				await new Promise((resolve) => setTimeout(resolve, 100));
+			}
+			const result =
+				method === 'initialize'
+					? {
+							protocolVersion: '2024-11-05',
+							serverInfo: { name: 't', version: '1' },
+							capabilities: {},
+						}
+					: { tools: [] };
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+		});
+		await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+		cleanups.push(() => {
+			http.closeAllConnections();
+			http.close();
+		});
+		return {
+			url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/sse`,
+			drop: () => {
+				for (const stream of streams.splice(0)) stream.destroy();
+			},
+			opened: () => opened,
+		};
+	}
+
+	function sseClient(url: string, extra: Partial<McpClientConfig> = {}) {
+		const client = new McpClient({
+			url,
+			transport: 'sse',
+			reconnectDelay: 10,
+			maxReconnectDelay: 20,
+			...extra,
+		});
+		client.on('error', () => {});
+		cleanups.push(() => client.disconnect());
+		return client;
+	}
+
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
+
+	it('reconnects when the event stream drops after connect() (control)', async () => {
+		const server = await sseServer(false);
+		const client = sseClient(server.url);
+		await client.connect();
+		server.drop();
+		await settle();
+		expect({ connected: client.isConnected(), opened: server.opened() }).toEqual({
+			connected: true,
+			opened: 2,
+		});
+	});
+
+	it('does not end disconnected-but-"connected" when the event stream drops during tools/list', async () => {
+		const server = await sseServer(true);
+		const client = sseClient(server.url);
+		const outcome = await client.connect().then(
+			() => 'resolved',
+			() => 'rejected'
+		);
+		await settle();
+		expect(outcome === 'rejected' || client.isConnected()).toBe(true);
+	});
+
+	it('reconnects to a live connection when the event stream drops during tools/list with autoReconnect', async () => {
+		const server = await sseServer(true);
+		const client = sseClient(server.url, { autoReconnect: true });
+		const reconnecting = vi.fn();
+		const connected = vi.fn();
+		client.on('reconnecting', reconnecting);
+		client.on('connected', connected);
+
+		await expect(client.connect()).resolves.toMatchObject({ serverInfo: { name: 't' } });
+
+		expect(client.isConnected()).toBe(true);
+		expect(client.getStatus().state).toBe('connected');
+		expect(server.opened()).toBe(2);
+		expect(reconnecting).toHaveBeenCalledWith(1, 5);
+		expect(connected).toHaveBeenCalledOnce();
+	});
+
+	it('rejects without reconnecting when the event stream drops during tools/list with autoReconnect: false', async () => {
+		const server = await sseServer(true);
+		const client = sseClient(server.url, { autoReconnect: false });
+		const connected = vi.fn();
+		const errors = vi.fn();
+		client.on('connected', connected);
+		client.on('error', errors);
+
+		await expect(client.connect()).rejects.toThrow();
+		await settle();
+
+		expect(client.isConnected()).toBe(false);
+		expect(client.getStatus().state).toBe('error');
+		expect(server.opened()).toBe(1);
+		expect(connected).not.toHaveBeenCalled();
+		expect(errors).toHaveBeenCalledOnce();
+	});
+
+	it('rejects after exhausting maxReconnectAttempts when the stream keeps dropping during tools/list', async () => {
+		const server = await sseServer(Number.POSITIVE_INFINITY);
+		const client = sseClient(server.url, { autoReconnect: true, maxReconnectAttempts: 2 });
+		const reconnecting = vi.fn();
+		const errors = vi.fn();
+		client.on('reconnecting', reconnecting);
+		client.on('error', errors);
+
+		await expect(client.connect()).rejects.toThrow('Max reconnection attempts reached');
+
+		expect(client.isConnected()).toBe(false);
+		expect(client.getStatus().state).toBe('error');
+		expect(server.opened()).toBe(3);
+		expect(reconnecting.mock.calls.map(([attempt]) => attempt)).toEqual([1, 2]);
+		expect(errors).toHaveBeenCalledOnce();
+	});
+
+	it('rejects cleanly when disconnect() interrupts a reconnect triggered by a drop during tools/list', async () => {
+		const server = await sseServer(true);
+		const client = sseClient(server.url, {
+			autoReconnect: true,
+			reconnectDelay: 5_000,
+			maxReconnectDelay: 5_000,
+		});
+		const errors = vi.fn();
+		client.on('error', errors);
+		const reconnecting = new Promise<void>((resolve) => {
+			client.on('reconnecting', () => resolve());
+		});
+
+		const connecting = client.connect();
+		await reconnecting;
+		await client.disconnect();
+
+		await expect(connecting).rejects.toThrow('Connection attempt is no longer current');
+		expect(client.isConnected()).toBe(false);
+		expect(client.getStatus().state).toBe('disconnected');
+		expect(errors).not.toHaveBeenCalled();
+	});
+
+	it('rejects without waiting out backoff when a reconnecting listener calls disconnect() synchronously', async () => {
+		const server = await sseServer(true);
+		const client = sseClient(server.url, {
+			autoReconnect: true,
+			reconnectDelay: 2_000,
+			maxReconnectDelay: 2_000,
+		});
+		const errors = vi.fn();
+		client.on('error', errors);
+		let disconnectAt = 0;
+		client.on('reconnecting', () => {
+			disconnectAt = Date.now();
+			void client.disconnect();
+		});
+
+		await expect(client.connect()).rejects.toThrow('Connection attempt is no longer current');
+		expect(Date.now() - disconnectAt).toBeLessThan(1_000);
+		expect(client.isConnected()).toBe(false);
+		expect(client.getStatus().state).toBe('disconnected');
+		expect(errors).not.toHaveBeenCalled();
+	});
 });

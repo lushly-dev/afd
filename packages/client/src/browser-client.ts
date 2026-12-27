@@ -26,7 +26,11 @@ import type {
 } from '@lushly-dev/afd-core';
 import { AFD_IDEMPOTENCY_KEY_META_KEY, createMcpRequest } from '@lushly-dev/afd-core';
 import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
-import { InsufficientScopeError, SdkHttpError } from '@modelcontextprotocol/client';
+import {
+	InsufficientScopeError,
+	SdkHttpError,
+	UnauthorizedError,
+} from '@modelcontextprotocol/client';
 import {
 	HttpStatusError,
 	JsonRpcResponseError,
@@ -289,6 +293,10 @@ export class BrowserMcpClient {
 				throw new HttpStatusError(error.status, error.statusText || error.message, {
 					cause: error,
 				});
+			}
+			// The SDK throws this for a 401 when the authProvider has no onUnauthorized to refresh with.
+			if (error instanceof UnauthorizedError) {
+				throw new HttpStatusError(401, error.message || 'Unauthorized', { cause: error });
 			}
 			if (error instanceof InsufficientScopeError) {
 				throw new HttpStatusError(403, error.message || 'Forbidden', { cause: error });
