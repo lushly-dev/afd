@@ -35,6 +35,7 @@ mod memory_conformance;
 mod memory_erase;
 mod memory_erasure_bytes;
 mod memory_keyfile;
+mod memory_list_paging;
 mod memory_machine_backup;
 mod memory_multiprocess;
 mod memory_outbox;

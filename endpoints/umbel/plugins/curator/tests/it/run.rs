@@ -309,6 +309,68 @@ async fn the_scan_rotates_so_every_record_is_reached_across_runs() {
 }
 
 #[tokio::test]
+async fn the_rotating_scan_reaches_older_records_past_unreadable_ones() {
+    // Helper: write record `n` at timestamp `T0 + n * 1000` in session s1 and observe it in s2.
+    let write_plain_at = |fx: &mut Fx, n: u64| {
+        let entry = fact(
+            n,
+            "human:ada",
+            &["space"],
+            &format!("Subject {n}"),
+            &format!("Text {n}."),
+        );
+        let observed = again(&entry, n + 100, "s2");
+        let at = T0 + (n as i64) * 1_000;
+        fx.remember_at(at, vec![entry]);
+        fx.remember_at(at + 3_600_000, vec![observed]);
+    };
+
+    // Case 1: newest record (5) has its key missing; rotating scan with max_records = 2 must
+    // still reach older records 4, 3, 2, 1 across runs instead of wrapping after [4, 3].
+    let mut fx = Fx::new();
+    for n in 1..=4 {
+        write_plain_at(&mut fx, n);
+    }
+    let keys_path = fx.space_dir("main").join("store/memory.keys");
+    let keys_before_5 = std::fs::read(&keys_path).unwrap();
+    write_plain_at(&mut fx, 5);
+    std::fs::write(&keys_path, &keys_before_5).unwrap();
+    fx.pack(|pack| pack.replace("max_records = 5000", "max_records = 2"));
+    fx.at(day(8));
+
+    let mut drafted = 0u64;
+    for _ in 0..2 {
+        let report = fx.report().await;
+        drafted += report["counts"]["drafted"].as_u64().unwrap();
+    }
+    assert_eq!(drafted, 4, "all four older readable records drafted");
+    assert_eq!(fx.stubs().len(), 4);
+    let cand = fx.candidates().await;
+    assert_eq!(data(&cand)["counts"]["unopened"], 1, "{cand}");
+
+    // Case 2: an entire page + lookahead (records 5, 4, 3) is unreadable; the scan must still
+    // reach older records 2 and 1.
+    let mut fx = Fx::new();
+    for n in 1..=2 {
+        write_plain_at(&mut fx, n);
+    }
+    let keys_path = fx.space_dir("main").join("store/memory.keys");
+    let keys_before_page = std::fs::read(&keys_path).unwrap();
+    for n in 3..=5 {
+        write_plain_at(&mut fx, n);
+    }
+    std::fs::write(&keys_path, &keys_before_page).unwrap();
+    fx.pack(|pack| pack.replace("max_records = 5000", "max_records = 2"));
+    fx.at(day(8));
+
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["drafted"], 2, "{report}");
+    assert_eq!(fx.stubs().len(), 2);
+    let cand = fx.candidates().await;
+    assert_eq!(data(&cand)["counts"]["unopened"], 3, "{cand}");
+}
+
+#[tokio::test]
 async fn curator_status_reports_the_last_run_and_overdue() {
     let mut fx = Fx::new();
     plain(&mut fx, 1);

@@ -52,6 +52,9 @@ fn keys_of<'a>(kc: &Connection, rows: impl Iterator<Item = &'a RecordRow>) -> Re
     keys::lookup(kc, &ids)
 }
 
+/// Maximum candidate rows fetched per SQLite round-trip in [`SqliteMemoryStore::read_list`].
+const MAX_LIST_FETCH: i64 = 1024;
+
 /// Whether a failure is a body that does not open, which a list or recall counts and skips.
 fn unopenable(fail: &Fail) -> bool {
     matches!(
@@ -128,70 +131,108 @@ impl SqliteMemoryStore {
     ) -> Result<MemoryPage, StoreError> {
         refuse_derivation(reader)?;
         check_limit("list", query.limit, MAX_MEMORY_LIST_LIMIT)?;
+        let limit = query.limit as usize;
         self.pool.read(|conn| {
             self.pool.keys(|kc| {
-                let mut sql = select_records();
-                sql.and_memory_readable(reader)
-                    .and_as_of(query.as_of)
-                    .and_flags(query.flags)
-                    .and_scope(&query.scope)
-                    .and_classes(&query.classes)
-                    .and_tags(&query.tags)
-                    .and_authorities(&query.authorities);
-                if let Some(push) = &query.push {
-                    sql.and_push(push, &query.scope.project);
-                }
-                if let Some(after) = &query.after {
-                    sql.push(" AND (v.recorded_at < ")
-                        .bind(after.recorded_at)
-                        .push(" OR (v.recorded_at = ")
-                        .bind(after.recorded_at)
-                        .push(" AND r.id > ")
-                        .bind(&after.id)
-                        .push("))");
-                }
-                sql.push(" ORDER BY v.recorded_at DESC, r.id LIMIT ")
-                    .bind(i64::from(query.limit) + 1);
-                let mut items = Vec::new();
-                let mut unreadable = 0;
+                // One read snapshot across bounded fetches so concurrent writes cannot shift rows
+                // across the continuation cursor between batches.
+                let tx = conn.transaction()?;
+                let mut items = Vec::with_capacity(limit);
+                let mut unreadable: u64 = 0;
+                let mut trailing_unreadable: u64 = 0;
                 let mut more = false;
-                let found = rows(conn, &sql)?;
-                let keys = keys_of(kc, found.iter().map(|(r, _)| r))?;
-                for (rec, v) in found {
-                    if items.len() == query.limit as usize {
-                        more = true;
+                let mut cursor = query.after.clone();
+                let mut fetch_limit = i64::from(query.limit) + 1;
+
+                'scan: loop {
+                    let mut sql = select_records();
+                    sql.and_memory_readable(reader)
+                        .and_as_of(query.as_of)
+                        .and_flags(query.flags)
+                        .and_scope(&query.scope)
+                        .and_classes(&query.classes)
+                        .and_tags(&query.tags)
+                        .and_authorities(&query.authorities);
+                    if let Some(push) = &query.push {
+                        sql.and_push(push, &query.scope.project);
+                    }
+                    if let Some(after) = &cursor {
+                        sql.push(" AND (v.recorded_at < ")
+                            .bind(after.recorded_at)
+                            .push(" OR (v.recorded_at = ")
+                            .bind(after.recorded_at)
+                            .push(" AND r.id > ")
+                            .bind(&after.id)
+                            .push("))");
+                    }
+                    sql.push(" ORDER BY v.recorded_at DESC, r.id LIMIT ")
+                        .bind(fetch_limit);
+
+                    let found = rows(&tx, &sql)?;
+                    let Some((last_rec, last_ver)) = found.last() else {
+                        break;
+                    };
+                    let exhausted =
+                        found.len() < usize::try_from(fetch_limit).unwrap_or(usize::MAX);
+                    let batch_last = MemoryCursor {
+                        recorded_at: last_ver.recorded_at,
+                        id: last_rec.id.clone(),
+                    };
+                    let keys = keys_of(kc, found.iter().map(|(r, _)| r))?;
+                    for (rec, v) in found {
+                        // A destroyed marker: forgotten, so neither listed nor counted.
+                        if keys.destroyed(&rec.id).is_some() {
+                            continue;
+                        }
+                        match keys
+                            .require(&rec.id)
+                            .and_then(|key| rec.meta(&self.space, key, &v))
+                        {
+                            Ok(meta) => {
+                                // Guard against drift in the SQL predicates after LIMIT.
+                                // Dropping a mismatch here would
+                                // silently shorten it and could lose the continuation cursor.
+                                if !query.as_of.matches(
+                                    (meta.recorded_at, v.recorded_until),
+                                    (meta.valid_from, meta.valid_until),
+                                ) || !query.scope.admits(&meta.scope)
+                                    || cursor.as_ref().is_some_and(|after| {
+                                        !after.precedes(meta.recorded_at, &meta.id)
+                                    })
+                                {
+                                    return Err(StoreError::Corrupt(
+                                        "memory list selection disagrees with metadata".into(),
+                                    )
+                                    .into());
+                                }
+                                if items.len() == limit {
+                                    more = true;
+                                    break 'scan;
+                                }
+                                items.push(meta);
+                            }
+                            Err(fail) if unopenable(&fail) => {
+                                // Count unreadable rows passed while filling this page; rows seen
+                                // only while probing past `limit` belong to the next page when
+                                // `more` is true, and to this final page when rows run out.
+                                if items.len() < limit {
+                                    unreadable += 1;
+                                } else {
+                                    trailing_unreadable += 1;
+                                }
+                            }
+                            Err(fail) => return Err(fail),
+                        }
+                    }
+                    if exhausted {
                         break;
                     }
-                    // A destroyed marker: forgotten, so neither listed nor counted.
-                    if keys.destroyed(&rec.id).is_some() {
-                        continue;
-                    }
-                    match keys
-                        .require(&rec.id)
-                        .and_then(|key| rec.meta(&self.space, key, &v))
-                    {
-                        Ok(meta) => {
-                            // Guard against drift in the SQL predicates after LIMIT.
-                            // Dropping a mismatch here would
-                            // silently shorten it and could lose the continuation cursor.
-                            if !query.as_of.matches(
-                                (meta.recorded_at, v.recorded_until),
-                                (meta.valid_from, meta.valid_until),
-                            ) || !query.scope.admits(&meta.scope)
-                                || query.after.as_ref().is_some_and(|after| {
-                                    !after.precedes(meta.recorded_at, &meta.id)
-                                })
-                            {
-                                return Err(StoreError::Corrupt(
-                                    "memory list selection disagrees with metadata".into(),
-                                )
-                                .into());
-                            }
-                            items.push(meta);
-                        }
-                        Err(fail) if unopenable(&fail) => unreadable += 1,
-                        Err(fail) => return Err(fail),
-                    }
+                    cursor = Some(batch_last);
+                    fetch_limit = fetch_limit.saturating_mul(2).min(MAX_LIST_FETCH);
+                }
+
+                if !more {
+                    unreadable += trailing_unreadable;
                 }
                 let next = if more {
                     items.last().map(|m| MemoryCursor {

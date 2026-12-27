@@ -5,7 +5,8 @@
 //! every instance, each instance's progress its own; and an erasure stopped once its keys are
 //! destroyed is in the outbox, once, at the first read, before any writer rolls it forward,
 //! while one stopped before them is in it exactly when its records are gone; for a forget and an
-//! erase alike.
+//! erase alike. A list pages past a stopped erasure without hiding older records and leaves
+//! forgotten records uncounted.
 
 use super::super::{CaseResult, Ctx, Env, Fresh, ensure, ensure_eq, pass, reader, samples, skip};
 use super::{CRASH_BEFORE_KEYS, CRASH_FORGET_KEYS, ENV_CRASH_AT, KIND_ERASE, KIND_FORGET, Running};
@@ -38,6 +39,10 @@ pub(super) const CASES: &[(&str, super::super::CaseFn)] = &[
     (
         "an_erasure_stopped_before_its_keys_is_in_the_outbox_only_if_gone",
         before_keys,
+    ),
+    (
+        "list_pages_past_stopped_erasures",
+        list_pages_past_stopped_erasures,
     ),
 ];
 
@@ -582,6 +587,71 @@ fn before_keys(env: &Env<'_>) -> CaseResult {
             "the store answers after the stop",
         )?;
         ensure_eq(m.key_status().ctx("key_status")?.unsettled, 0, "settled")?;
+        drop(guard);
+    }
+    pass()
+}
+
+fn list_pages_past_stopped_erasures(env: &Env<'_>) -> CaseResult {
+    let Some(spawn) = env.spawn_writer else {
+        return skip("the backend supplied no spawn_writer");
+    };
+    let everyone = reader(&["space", "principal:human:corp/bo", "principal:human:bo"]);
+    let now = T0 + 2;
+    // Records 1..=4 share T0, so `list` orders them 1, 2, 3, 4 by id.
+    // - `KIND_FORGET` stops after destroying record 1's key: with `limit: 2`, record 1 is the
+    //   first row and must not consume the lookahead slot and hide record 4.
+    // - `KIND_ERASE` stops after destroying records 1 and 2's keys: with `limit: 1`, both rows
+    //   of the initial `limit + 1` fetch are skipped and paging must still reach records 3 and 4.
+    let scenarios: [(&str, u32, &[u64]); 2] =
+        [(KIND_FORGET, 2, &[2, 3, 4]), (KIND_ERASE, 1, &[3, 4])];
+    for (kind, limit, expected_nums) in scenarios {
+        let Some((guard, m)) = stopped_at(env, spawn, kind, CRASH_FORGET_KEYS)? else {
+            return skip("the backend's stores carry no memory store");
+        };
+        let mut after = None;
+        let mut listed = Vec::new();
+        let mut unreadable_total = 0u64;
+        for _ in 0..10 {
+            let query = crate::memory::MemoryList {
+                scope: crate::memory::ScopeQuery::default(),
+                classes: Vec::new(),
+                tags: Vec::new(),
+                authorities: Vec::new(),
+                push: None,
+                as_of: AsOf::at(now),
+                flags: ReadFlags::at(now),
+                order: crate::memory::MemoryOrder::Recorded,
+                after,
+                limit,
+            };
+            let page = m.list(&query, &everyone).ctx("list")?;
+            unreadable_total += page.unreadable;
+            ensure(
+                !page.items.is_empty(),
+                &format!("{kind}: a page must not come back empty while readable records remain"),
+            )?;
+            listed.extend(page.items.into_iter().map(|item| item.id));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        ensure(after.is_none(), &format!("{kind}: paging must terminate"))?;
+        let expected: Vec<String> = expected_nums
+            .iter()
+            .map(|n| samples::memory_id(*n))
+            .collect();
+        ensure_eq(
+            listed,
+            expected,
+            &format!("{kind}: list reaches every remaining readable record"),
+        )?;
+        ensure_eq(
+            unreadable_total,
+            0,
+            &format!("{kind}: forgotten records stay uncounted"),
+        )?;
         drop(guard);
     }
     pass()
