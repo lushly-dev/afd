@@ -229,6 +229,18 @@ describe('GitHubConnector', () => {
 			);
 		});
 
+		it('issueList asks gh for every state (control)', async () => {
+			mockExec.mockResolvedValue({
+				stdout: '[]',
+				stderr: '',
+				exitCode: 0,
+				durationMs: 1,
+			});
+
+			await new GitHubConnector().issueList('owner/repo', { state: 'all' });
+			expect(mockExec.mock.lastCall?.[0]).toContain('--state=all');
+		});
+
 		it('throws on exec error', async () => {
 			mockExec.mockResolvedValue({
 				stdout: '',
@@ -357,6 +369,22 @@ describe('GitHubConnector', () => {
 			);
 			expect(prs).toHaveLength(1);
 			expect(prs[0]?.state).toBe('open');
+		});
+
+		it('prList asks gh for every state', async () => {
+			mockExec.mockResolvedValue({
+				stdout: '[]',
+				stderr: '',
+				exitCode: 0,
+				durationMs: 1,
+			});
+
+			await new GitHubConnector().prList('owner/repo', { state: 'all' });
+			expect(mockExec.mock.lastCall?.[0]).toContain('--state=all');
+			expect(mockExec).toHaveBeenCalledWith(
+				['gh', 'pr', 'list', '--repo=owner/repo', '--json=number,title,state,url', '--state=all'],
+				{}
+			);
 		});
 
 		it('throws on exec error', async () => {

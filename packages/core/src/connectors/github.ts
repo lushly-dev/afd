@@ -272,7 +272,7 @@ export class GitHubConnector {
 			flag('json', 'number,title,state,url'),
 		];
 
-		if (filters?.state && filters.state !== 'all') {
+		if (filters?.state) {
 			cmd.push(flag('state', filters.state));
 		}
 
