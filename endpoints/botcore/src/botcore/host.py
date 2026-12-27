@@ -38,23 +38,17 @@ from afd.core.commands import (
 )
 from afd.core.result import ResultMetadata
 from afd.direct import CommandInfo, DirectContext
-from afd.server.journal import run_off_tape
-from afd.server.middleware import compose_middleware
 
 from botcore.context import (
     PROFILE_EFFECTS,
     ExecutionContext,
+    _bind_handler_human_confirmed,
+    _step_human_confirmed,
     current_call,
     use_call,
     use_context,
 )
-from botcore.host_confirmations import (
-    _bind_handler_human_confirmed,
-    _step_human_confirmed,
-)
-from botcore.host_confirmations import (
-    is_human_confirmed as is_human_confirmed,
-)
+from botcore.context import is_human_confirmed as is_human_confirmed
 from botcore.host_inputs import check_arguments, describe_inputs, summary, validate_arguments
 
 VERDICTS = {"passed", "failed", "skipped", "unavailable", "error"}
@@ -698,15 +692,20 @@ class CommandHost:
                 async def run() -> Any:
                     if not self.middleware:
                         return await invoke()
+                    from afd.server.middleware import compose_middleware
+
                     return await compose_middleware(*self.middleware)(
                         served, kwargs, cast(CommandContext, call), dispatch.bind(invoke)
                     )
 
                 # A secret call reads no recording parent's tape, even when no journal is in
                 # the host's own chain (an outer journal records the call that runs it).
-                result = (
-                    await run_off_tape(call, run) if policy.secret and not isolated else await run()
-                )
+                if policy.secret and not isolated:
+                    from afd.server.journal import run_off_tape
+
+                    result = await run_off_tape(call, run)
+                else:
+                    result = await run()
             if not isinstance(result, CommandResult):
                 return error(
                     "INVALID_COMMAND_RESULT",
@@ -1327,6 +1326,7 @@ def build_host(
     policies: dict[str, CommandPolicy] | None = None,
     core_commands: tuple[str, ...] = tuple(CORE_POLICIES),
     kebab_names: bool = False,
+    include_docs: bool = True,
 ) -> CommandHost:
     """Explicit plugins only. Unadapted plugin commands fail catalog construction.
 
@@ -1339,7 +1339,6 @@ def build_host(
     from botcore import commands
     from botcore.config import load_config
     from botcore.plugin import PluginRegistry, discover_plugins, load_plugins
-    from botcore.server import build_docs
 
     registry = PluginRegistry(cli_name=name, mcp_name=name)
     loaded_config: list[Any] = []
@@ -1378,7 +1377,10 @@ def build_host(
         # Seeding writes at the worktree's root, whatever folder the host targets.
         seeded_dir=context.workspace / config.skills.source_dir,
     )
-    host.docs = build_docs(registry)
+    if include_docs:
+        from botcore.server import build_docs
+
+        host.docs = build_docs(registry)
     host.middleware = registry.middleware
     explicit = policies or {}
     command_policies = {**CORE_POLICIES, **TOOL_POLICIES, **CDP_POLICIES, **explicit}

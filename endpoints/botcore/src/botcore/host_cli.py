@@ -19,7 +19,11 @@ from typing import Any
 import click
 from click.core import ParameterSource
 
-from botcore.host import kebab_name
+
+def _kebab_name(name: str) -> str:
+    """AFD's kebab-case spelling of a command name: ``issue_claim`` is ``issue-claim``."""
+    return name.replace("_", "-")
+
 
 #: Runs one command: ``(command name, arguments, json mode, shape)``.
 Invoke = Callable[[str, dict[str, Any], bool, "CliShape"], None]
@@ -56,7 +60,7 @@ class CliShape:
         if self.name:
             return self.name
         bare = command[len(prefix) :] if prefix and command.startswith(prefix) else command
-        return kebab_name(bare)
+        return _kebab_name(bare)
 
 
 class JsonParam(click.ParamType):
@@ -168,7 +172,7 @@ def _parameters(
             continue
         kind, kind_type = param_kind(prop)
         default = prop.get("default")
-        declarations = shape.options.get(name, (f"--{kebab_name(name)}",))
+        declarations = shape.options.get(name, (f"--{_kebab_name(name)}",))
         text = shape.help.get(name) or prop.get("description")
         if kind == "flag":
             if not any("/" in declaration for declaration in declarations) and default is False:

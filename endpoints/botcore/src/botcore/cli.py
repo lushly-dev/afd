@@ -9,8 +9,6 @@ surface's tokens and ``docs`` reads every installed plugin's topics).
 
 from __future__ import annotations
 
-import asyncio
-import functools
 import json
 import os
 import sys
@@ -21,8 +19,6 @@ from typing import Any
 import click
 
 import botcore
-from botcore import commands
-from botcore.context import ExecutionContext
 from botcore.host_cli import CatalogGroup, CliShape, catalog_command, json_requested
 
 _SUPPORTED_LANGUAGES = ["python", "typescript", "rust"]
@@ -32,6 +28,8 @@ _SUPPORTED_LANGUAGES = ["python", "typescript", "rust"]
 
 def _run_async(coro: Any) -> Any:
     """Bridge async commands to sync Click handlers."""
+    import asyncio
+
     try:
         return asyncio.run(coro)
     except RuntimeError as exc:
@@ -710,6 +708,12 @@ SHAPES: dict[str, CliShape] = {
 #: CommandResult, which no host surface serves yet.
 _OFF_CLI = frozenset({"research_stream"})
 _CDP_PREFIX = "cdp_"
+#: Host commands served by every ``build_host`` host (must match ``botcore.host.HOST_COMMANDS``).
+_HOST_COMMANDS = ("info_catalog", "info_docs")
+#: Additional core commands a command invokes through the serving host's DirectClient.
+_COMMAND_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "docs_preflight": ("docs_check_changelog", "docs_check_agents"),
+}
 
 
 def _stdin_log() -> dict[str, Any]:
@@ -722,43 +726,30 @@ def _stdin_log() -> dict[str, Any]:
 
 def cli_commands() -> tuple[str, ...]:
     """The core commands the CLI's host admits: every command with a policy."""
-    from botcore.host import CDP_POLICIES, CORE_POLICIES, TOOL_POLICIES
+    from botcore import commands
 
-    return (*CORE_POLICIES, *TOOL_POLICIES, *CDP_POLICIES)
+    return tuple(commands.__all__)
 
 
-@functools.cache
-def _catalog() -> tuple[dict[str, dict[str, Any]], dict[str, Callable[..., Any]]]:
-    """The CLI host's catalog rows and handlers, keyed by command name.
+def _real_handler(command: str) -> Callable[..., Any]:
+    """Load the defining handler for ``command``, without importing unrelated commands.
 
-    Read from a host holding the handlers as botcore.cli first imported them, with no
-    workspace or configuration, so ``--help`` works anywhere and the flags stay those
-    of the real commands.
+    Reads the defining module directly so test patches on ``botcore.commands.<name>`` do
+    not obscure the real command's CLI signature and options.
     """
-    from botcore.host import HOST_COMMANDS as host_commands
-    from botcore.host import CommandHost, CommandPolicy
+    if command in _HOST_COMMANDS:
+        import botcore.host as host_module
 
-    host = CommandHost("botcore", ExecutionContext(Path.cwd()))
-    policies = _all_policies()
-    for name, handler in _HANDLERS.items():
-        host.register(name, handler, policies[name])
-    for handler in host_commands:
-        host.register(handler.__name__, handler, CommandPolicy())
-    rows = {row["name"]: row for row in host.catalog()}
-    return rows, {name: host.handler(name) for name in rows}
+        handler: Callable[..., Any] = getattr(host_module, command)
+        return handler
+    from botcore.commands import load_command
 
-
-def _all_policies() -> dict[str, Any]:
-    from botcore.host import CDP_POLICIES, CORE_POLICIES, TOOL_POLICIES
-
-    return {**CORE_POLICIES, **TOOL_POLICIES, **CDP_POLICIES}
+    return load_command(command)
 
 
 def _entries(group: str | None) -> dict[str, str]:
     """Each generated subcommand name in ``group`` (``None`` for the top level)."""
-    from botcore.host import HOST_COMMANDS as host_commands
-
-    names = [*cli_commands(), *(handler.__name__ for handler in host_commands)]
+    names = (*cli_commands(), *_HOST_COMMANDS)
     entries: dict[str, str] = {}
     for command in names:
         if command in _OFF_CLI or command.startswith(_CDP_PREFIX) != (group == "cdp"):
@@ -770,21 +761,28 @@ def _entries(group: str | None) -> dict[str, str]:
 
 
 def _build_command(cli_name: str, command: str) -> click.Command:
-    rows, handlers = _catalog()
+    from botcore.host_inputs import describe_inputs
+
+    handler = _real_handler(command)
+    description, input_schema = describe_inputs(handler)
+    row = {"name": command, "description": description, "input_schema": input_schema}
     shape = SHAPES.get(command, CliShape())
-    built = catalog_command(rows[command], handlers[command], _invoke, shape, name=cli_name)
+    built = catalog_command(row, handler, _invoke, shape, name=cli_name)
     built.hidden = cli_name in shape.aliases  # An alias works but is not listed twice.
     return built
 
 
-def _cli_host() -> Any:
-    """The host a CLI call runs on: every core command, trusted-local.
+def _cli_host(command: str | None = None) -> Any:
+    """The host a CLI call runs on: trusted-local, loading only the command being run.
 
+    ``info_catalog`` admits every core command so its catalog matches the full CLI;
+    ``docs_preflight`` also admits the checks its pipeline calls through the serving host.
     Its target is the workspace, the nearest folder above the working directory with a
     workspace marker, as ``find_workspace()`` gives it outside a host; its worktree is the
     nearest folder at or above that holding ``.git``, so a command that reads the worktree
     (docs-lint's link boundary) sees the repository, not only the unit.
     """
+    from botcore.context import ExecutionContext
     from botcore.host import build_host
     from botcore.utils.workspace import find_workspace
 
@@ -793,14 +791,25 @@ def _cli_host() -> Any:
         (folder for folder in (target, *target.parents) if (folder / ".git").exists()), target
     )
     context = ExecutionContext(worktree, target, profile="trusted-local")
-    return build_host("botcore", context, core_commands=cli_commands())
+    if command is None or command == "info_catalog":
+        selected: tuple[str, ...] = cli_commands()
+    elif command in _HOST_COMMANDS:
+        selected = ()
+    else:
+        selected = (command, *_COMMAND_DEPENDENCIES.get(command, ()))
+    return build_host(
+        "botcore",
+        context,
+        core_commands=selected,
+        include_docs=command is None or command in _HOST_COMMANDS,
+    )
 
 
 def _invoke(command: str, arguments: dict[str, Any], json_mode: bool, shape: CliShape) -> None:
     from afd import error
 
     try:
-        host = _cli_host()
+        host = _cli_host(command)
     except Exception as exc:  # A workspace config that fails to load, for one.
         _format_result(
             error(
@@ -843,11 +852,6 @@ def cdp_group(**_kwargs: Any) -> None:
 
 
 cli.add_command(cdp_group)
-
-#: The handlers as this module first imported them, which the generated flags describe.
-_HANDLERS: dict[str, Callable[..., Any]] = {
-    name: getattr(commands, name) for name in cli_commands()
-}
 
 from botcore.cli_docs import docs_command  # noqa: E402
 
