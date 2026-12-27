@@ -99,6 +99,18 @@
 			"exportName": "InspectorOverlay"
 		},
 		{
+			"id": "agents",
+			"title": "Loam/Chrome/Agents",
+			"module": "./chrome.specimens.ts",
+			"exportName": "Agents"
+		},
+		{
+			"id": "agents-overlay",
+			"title": "Loam/Chrome/AgentsOverlay",
+			"module": "./chrome.specimens.ts",
+			"exportName": "AgentsOverlay"
+		},
+		{
 			"id": "main",
 			"title": "Loam/Chrome/Main",
 			"module": "./chrome.specimens.ts",

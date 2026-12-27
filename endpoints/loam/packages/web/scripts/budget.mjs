@@ -452,7 +452,7 @@ async function measurePage() {
 		throw new Error('budget: the build has no `copilot-builder` chunk to measure');
 	const sizeOf = (files) =>
 		[...files].reduce((sum, name) => sum + Buffer.byteLength(chunks.get(name).code), 0);
-	// The copilot's panel (phase 5 specification, 16), loaded when the panel part first opens, after the surfaces:
+	// The copilot's panel (phase 5 specification, 16), loaded when the agents' pane first opens, after the surfaces:
 	// a gzip row, as 16 sets it from the spike's measurement.
 	const copilotPanel = closure(/^assets\/copilot-panel-/, afterSurfaces);
 	if (copilotPanel.size === 0)

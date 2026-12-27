@@ -3,7 +3,7 @@
  * Tauri's IPC is there, and each call comes as the desktop's host passes it, a `loam:inbound` event.
  */
 
-import { type Browser, chromium, type Page } from 'playwright';
+import { type Browser, chromium, type Locator, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { axe, kernelCall, newEngineContext, openShell, setTheme } from '../browser/harness';
 import { type PicturesSite, servePictures } from './pictures';
@@ -42,7 +42,7 @@ async function desktop(serves: true | null = true) {
 	const { page } = opened;
 	await untilInstance(page, 'pictures', 'ready');
 	await kernelCall(page, 'workspace-app-set', { instance: 'pictures', trusted: true });
-	await kernelCall(page, 'layout-set', { panel: { open: true, height: 420 } });
+	await kernelCall(page, 'layout-set', { agents: { open: true } });
 	await copilot(page).waitFor({ state: 'visible' });
 	if (serves) await log(page).waitFor({ state: 'visible' });
 	return opened;
@@ -80,10 +80,10 @@ async function outside(page: Page, name: string, input: unknown = {}, client = '
 	return answer.result?.structuredContent;
 }
 
-const log = (page: Page) => page.locator('loam-panel loam-agent-log');
+const log = (page: Page) => page.locator('loam-agents loam-agent-log');
 const tabs = (page: Page) => log(page).locator('violet-tab');
 const lines = (page: Page) => log(page).locator('.lines > li');
-const copilot = (page: Page) => page.locator('loam-panel loam-copilot-panel');
+const copilot = (page: Page) => page.locator('loam-agents loam-copilot-panel');
 /** What the element in the log that has focus says. */
 const focused = (page: Page) =>
 	log(page).evaluate(
@@ -98,6 +98,12 @@ const atEnd = (page: Page) =>
 				? undefined
 				: list.scrollHeight - list.scrollTop - list.clientHeight < 8
 		);
+/** The app that shows, if one does. */
+const active = (page: Page) =>
+	page.evaluate(() => {
+		const shell = document.querySelector('loam-shell')?.shadowRoot;
+		return shell?.querySelector<HTMLElement>('loam-main')?.dataset.app ?? '';
+	});
 const shown = async (page: Page) =>
 	(await log(page).locator('violet-tab[aria-selected="true"]').textContent())?.trim();
 
@@ -322,12 +328,12 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		for (let call = 0; call < 24; call += 1) await outside(page, 'pictures-picture-list');
 		await expect.poll(() => lines(page).count(), POLL).toBe(24);
 		await expect.poll(() => atEnd(page), POLL).toBe(true);
-		// Calls that came while the copilot's side showed, or the panel was closed, are at the end too.
+		// Calls that came while the copilot's side showed, or the pane was closed, are at the end too.
 		await tabs(page).nth(0).click();
 		await outside(page, 'pictures-picture-list');
 		await tabs(page).nth(1).click();
 		await expect.poll(() => atEnd(page), POLL).toBe(true);
-		const toggle = page.getByRole('button', { name: 'Panel', exact: true });
+		const toggle = page.getByRole('button', { name: 'Agents', exact: true });
 		await toggle.click();
 		await expect.poll(() => log(page).isVisible(), POLL).toBe(false);
 		await outside(page, 'pictures-picture-list');
@@ -348,7 +354,7 @@ describe('the log of an agent outside Loam (#5745)', () => {
 
 	it('shows a waiting call’s buttons, and still follows the next call', async () => {
 		const { page } = await desktop();
-		await kernelCall(page, 'layout-set', { panel: { height: 240 } });
+		await page.setViewportSize({ width: 1280, height: 420 });
 		for (let call = 0; call < 8; call += 1) await outside(page, 'pictures-picture-list');
 		await outside(page, 'pictures-picture-delete', { picture: 'pic_7' });
 		await lines(page).last().getByRole('button', { name: 'Decline' }).waitFor();
@@ -360,7 +366,7 @@ describe('the log of an agent outside Loam (#5745)', () => {
 
 	it('keeps an opened line where the person reads it', async () => {
 		const { page } = await desktop();
-		await kernelCall(page, 'layout-set', { panel: { height: 320 } });
+		await page.setViewportSize({ width: 1280, height: 500 });
 		for (let call = 0; call < 12; call += 1) await outside(page, 'pictures-picture-list');
 		await expect.poll(() => atEnd(page), POLL).toBe(true);
 		const line = lines(page).nth(8).locator('summary');
@@ -387,11 +393,116 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		expect(await composer.inputValue()).toBe('Half a thought');
 	});
 
-	it('keeps the tab as the panel closes and opens, and gives way to a message for the copilot', async () => {
+	it('follows the agent to the app it works in, once the person asks for that', async () => {
 		const { page } = await desktop();
 		await outside(page, 'pictures-picture-make');
 		await expect.poll(() => shown(page), POLL).toBe('Claude Code');
-		const toggle = page.getByRole('button', { name: 'Panel', exact: true });
+		expect(await active(page)).toBe('');
+		await log(page).getByRole('switch').click();
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+		// The app has no part for the log, which stays in view beside it (#5767).
+		expect(await log(page).isVisible()).toBe(true);
+		// The person looked elsewhere meanwhile: the next call leads back.
+		await kernelCall(page, 'app-close', {});
+		await expect.poll(() => active(page), POLL).toBe('');
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+	});
+
+	it('leaves no drawer open on the page it follows the agent from, in a compact window (#5767)', async () => {
+		const { page } = await desktop();
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => shown(page), POLL).toBe('Claude Code');
+		await page.setViewportSize({ width: 390, height: 844 });
+		await kernelCall(page, 'layout-set', { compact: { drawer: 'agents' } });
+		const drawer = page.locator('loam-agents dialog[open]');
+		await drawer.waitFor();
+		await log(page).getByRole('switch').click();
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+		await expect.poll(() => drawer.count(), POLL).toBe(0);
+		await kernelCall(page, 'app-close', {});
+		await expect.poll(() => active(page), POLL).toBe('');
+		const kept = await kernelCall(page, 'layout-get', {});
+		expect(kept).toMatchObject({ data: { compact: { drawer: null } } });
+	});
+
+	it('does not move the page under a person who writes, though they follow the agent (#5767)', async () => {
+		const { page } = await desktop();
+		await outside(page, 'pictures-picture-make');
+		await log(page).getByRole('switch').click();
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+		await kernelCall(page, 'app-close', {});
+		await tabs(page).nth(0).click();
+		const composer = copilot(page).locator('violet-chat-composer textarea');
+		await composer.fill('Half a thought');
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => lines(page).count(), POLL).toBe(2);
+		await page.waitForTimeout(300);
+		expect(await active(page)).toBe('');
+		// Once they have left the field, the next call leads there again.
+		await composer.blur();
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+	});
+
+	it('follows the latest call, however long the place of an earlier one took to find (#5767)', async () => {
+		const { page } = await desktop();
+		await outside(page, 'pictures-picture-make');
+		await log(page).getByRole('switch').click();
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+		await kernelCall(page, 'app-close', {});
+		// The first of the reads from here waits until it is let go.
+		await log(page).evaluate((element) => {
+			const { kernel } = element as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			};
+			const call = kernel.call.bind(kernel);
+			const held = new Promise<void>((resolve) => {
+				(window as unknown as { letGo: () => void }).letGo = resolve;
+			});
+			kernel.call = async (name, ...rest) => {
+				if (name !== 'section-get') return call(name, ...rest);
+				kernel.call = call;
+				const answer = await call(name, ...rest);
+				await held;
+				return answer;
+			};
+		});
+		await outside(page, 'pictures-picture-make');
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+		await kernelCall(page, 'app-close', {});
+		await page.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+		await page.waitForTimeout(300);
+		expect(await active(page)).toBe('');
+	});
+
+	it('reaches a call’s details by Tab in a compact window, both ways round (#5767)', async () => {
+		const { page } = await desktop();
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => shown(page), POLL).toBe('Claude Code');
+		await page.setViewportSize({ width: 390, height: 844 });
+		await kernelCall(page, 'layout-set', { compact: { drawer: 'agents' } });
+		await page.locator('loam-agents dialog[open]').waitFor();
+		const close = page.locator('loam-agents button.close');
+		const atClose = () => close.evaluate((each) => each.matches(':focus'));
+		const summary = lines(page).last().locator('summary');
+		const atSummary = () => summary.evaluate((each) => each.matches(':focus'));
+		await close.focus();
+		await page.keyboard.press('Shift+Tab');
+		expect(await atSummary()).toBe(true);
+		await page.keyboard.press('Tab');
+		expect(await atClose()).toBe(true);
+		for (let press = 0; press < 8 && !(await atSummary()); press += 1)
+			await page.keyboard.press('Tab');
+		expect(await atSummary()).toBe(true);
+	});
+
+	it('keeps the tab as the pane closes and opens, and gives way to a message for the copilot', async () => {
+		const { page } = await desktop();
+		await outside(page, 'pictures-picture-make');
+		await expect.poll(() => shown(page), POLL).toBe('Claude Code');
+		const toggle = page.getByRole('button', { name: 'Agents', exact: true });
 		await toggle.click();
 		await expect.poll(() => log(page).isVisible(), POLL).toBe(false);
 		await toggle.click();
@@ -423,9 +534,8 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		expect(await copilot(page).isVisible()).toBe(true);
 	});
 
-	it('keeps room for a question of the copilot’s below the tabs, in a panel of the height it first has', async () => {
+	it('keeps room below the tabs for a question of the copilot’s, and for a note, in a low window', async () => {
 		const { page } = await desktop();
-		await kernelCall(page, 'layout-set', { panel: { height: 240 } });
 		// The copilot's side again, over a kernel that holds one question and records what it is told.
 		await copilot(page).evaluate(async (old) => {
 			const host = window as unknown as { told: unknown[] };
@@ -443,7 +553,7 @@ describe('the log of an agent outside Loam (#5745)', () => {
 				asked: { mode: 'ask', reason: 'policy', sources: [], chain: [] },
 				expiresAt: Date.now() + 600_000,
 			};
-			const session = { id: 'cps_aaaaaaaaaaaaaaaa', taint: [] };
+			const session = { id: 'cps_aaaaaaaaaaaaaaaa', taint: [{ source: 'mail' }] };
 			const answers: Record<string, unknown> = {
 				'copilot-session-start': { session },
 				'copilot-session-get': {
@@ -474,18 +584,32 @@ describe('the log of an agent outside Loam (#5745)', () => {
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			await side.refresh();
 		});
-		const card = copilot(page).locator('.cards violet-approval-card');
+		const cards = copilot(page).locator('.cards');
+		const card = cards.locator('violet-approval-card');
 		await card.waitFor({ state: 'attached' });
+		// In a window with room: a label the scroller's edge cuts in half reads to axe as one without contrast.
 		expect(await axe(page)).toEqual([]);
+		// Lower than the desktop allows, as a browser's window or a page zoomed in may be.
+		await page.setViewportSize({ width: 1280, height: 300 });
+		const room = () => cards.evaluate(({ clientHeight }) => clientHeight);
+		await expect.poll(room, POLL).toBeGreaterThan(80);
 		await card.getByRole('button', { name: 'Decline' }).click({ timeout: 5_000 });
 		await expect
 			.poll(() => page.evaluate(() => (window as unknown as { told: unknown[] }).told), POLL)
 			.toEqual([{ notification: 'ntf_aaaaaaaaaaaaaaaa', answer: 'decline' }]);
-		// Once answered it gives the room back to the message box.
-		const cards = copilot(page).locator('.cards');
+		// Once it is answered what is left keeps a line, and no more.
+		await expect.poll(room, POLL).toBeLessThan(40);
+		expect(await room()).toBeGreaterThanOrEqual(16);
+		// In the lowest window the desktop allows, all of the message box shows again.
+		await page.setViewportSize({ width: 1280, height: 480 });
+		const bottom = async (at: Locator) => {
+			const box = await at.boundingBox();
+			return box ? box.y + box.height : Number.NaN;
+		};
+		const pane = await bottom(page.locator('loam-agents'));
 		await expect
-			.poll(() => cards.evaluate(({ clientHeight }) => clientHeight), POLL)
-			.toBeLessThan(40);
+			.poll(() => bottom(copilot(page).locator('violet-chat-composer')), POLL)
+			.toBeLessThanOrEqual(pane);
 	});
 
 	it('leaves the next person nothing of the last one’s', async () => {
@@ -503,6 +627,33 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		await outside(page, 'pictures-picture-list');
 		await expect.poll(() => lines(page).count(), POLL).toBe(1);
 		expect(await lines(page).locator('.what').allTextContents()).toEqual(['Picture list']);
+	});
+
+	it('starts the next person at the end of their list, with nothing followed (#5767)', async () => {
+		const { page } = await desktop();
+		for (let call = 0; call < 24; call += 1) await outside(page, 'pictures-picture-list');
+		await expect.poll(() => atEnd(page), POLL).toBe(true);
+		await log(page).getByRole('switch').click();
+		await expect.poll(() => active(page), POLL).toBe('pictures');
+		await kernelCall(page, 'app-close', {});
+		// The last one reads further up as they leave.
+		await log(page)
+			.locator('.lines')
+			.evaluate((list) => {
+				list.scrollTop = 0;
+			});
+		await page.waitForTimeout(100);
+		const signedIn = await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'person@example.com',
+			password: 'x',
+		});
+		expect(signedIn).toMatchObject({ success: true });
+		await expect.poll(() => lines(page).count(), POLL).toBe(0);
+		for (let call = 0; call < 24; call += 1) await outside(page, 'pictures-picture-list');
+		await expect.poll(() => lines(page).count(), POLL).toBe(24);
+		await expect.poll(() => atEnd(page), POLL).toBe(true);
+		expect(await active(page)).toBe('');
 	});
 
 	it('has no tabs, and loads none, where this Loam takes no agents from outside', async () => {

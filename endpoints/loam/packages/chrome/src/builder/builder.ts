@@ -282,10 +282,7 @@ export class LoamBuilder extends HTMLElement {
 	 * The copilot's panel, opened (7.2), once it is there; null once the stage shows another artifact, or none, so what
 	 * was for this one goes to no session, or when it did not open.
 	 */
-	async #copilot(): Promise<{
-		submit(text: string): Promise<void>;
-		focusInput(): void;
-	} | null> {
+	async #copilot(): Promise<{ submit(text: string): Promise<void> } | null> {
 		const artifact = this.#artifact;
 		const shell = this.shell;
 		await this.kernel?.call('layout-set', copilotOpening(shell?.dataset.layoutClass));
@@ -293,7 +290,6 @@ export class LoamBuilder extends HTMLElement {
 			if (this.#artifact !== artifact) return null;
 			const panel = shell?.shadowRoot?.querySelector('loam-copilot-panel') as {
 				submit(text: string): Promise<void>;
-				focusInput(): void;
 				front?(): void;
 			} | null;
 			if (panel?.submit) {
@@ -591,7 +587,9 @@ export class LoamBuilder extends HTMLElement {
 				...(this.shell?.copilot
 					? [
 							Object.assign(
-								this.#button('Ask the copilot', async () => (await this.#copilot())?.focusInput()),
+								this.#button('Ask the copilot', async () =>
+									this.shell?.toggle('agents', () => this.#copilot())
+								),
 								// The head is drawn again on every read, and keeps focus on a control by its id.
 								{ id: 'builder-do-ask' }
 							),

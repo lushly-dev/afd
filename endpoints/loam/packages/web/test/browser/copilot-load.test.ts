@@ -93,7 +93,7 @@ describe(`the copilot’s code that did not load, in ${ENGINE} (#5855)`, () => {
 			await refused;
 			return route.abort();
 		});
-		await agentCall(page, 'layout-set', { panel: { open: true } });
+		await agentCall(page, 'layout-set', { agents: { open: true } });
 		await page.waitForFunction(() =>
 			Boolean(document.querySelector('loam-shell')?.shadowRoot?.querySelector('loam-copilot-panel'))
 		);

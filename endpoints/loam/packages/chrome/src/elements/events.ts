@@ -3,11 +3,14 @@
  * `loam-action` event, and `loam-shell` turns it into a command.
  */
 
+/** A part the person opens and closes: an app's three, and the agents' pane, which is the shell's (#5767). */
+export type ShellPart = 'sidebar' | 'inspector' | 'panel' | 'agents';
+
 export type ChromeAction =
 	| { action: 'palette-open' }
 	| { action: 'new-app' }
-	| { action: 'toggle'; part: 'sidebar' | 'inspector' | 'panel' }
-	| { action: 'close'; part: 'sidebar' | 'inspector' | 'panel' }
+	| { action: 'toggle'; part: ShellPart }
+	| { action: 'close'; part: ShellPart }
 	| { action: 'maximize'; maximized: boolean }
 	| { action: 'sign-in' }
 	| { action: 'sign-out' }

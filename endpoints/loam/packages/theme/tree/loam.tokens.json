@@ -955,6 +955,35 @@
       }
     },
     "size": {
+      "agents": {
+        "default": {
+          "$type": "dimension",
+          "$value": "360px",
+          "$extensions": {
+            "dev.lushly.violet": {
+              "category": "spacing"
+            }
+          }
+        },
+        "max": {
+          "$type": "dimension",
+          "$value": "640px",
+          "$extensions": {
+            "dev.lushly.violet": {
+              "category": "spacing"
+            }
+          }
+        },
+        "min": {
+          "$type": "dimension",
+          "$value": "280px",
+          "$extensions": {
+            "dev.lushly.violet": {
+              "category": "spacing"
+            }
+          }
+        }
+      },
       "drawer": {
         "max": {
           "$type": "dimension",

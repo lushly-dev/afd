@@ -91,12 +91,7 @@ function createFakeShell(options: {
 	return {
 		ready: options.ready,
 		landing: '',
-		presentation: {
-			sidebar: 'inline',
-			inspector: 'closed',
-			panel: 'closed',
-			layoutClass: 'expanded',
-		},
+		drawerOpen: () => false,
 		rail: {
 			fresh: vi.fn(async () => ({ active: null, apps: [] })),
 		},

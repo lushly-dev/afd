@@ -44,9 +44,9 @@ Three layers, read in one direction:
 | --- | --- | --- |
 | Primitives | `ref.color.<family>.<step>`, `ref.space.<px>`, `ref.type.<step>.{size,line}`, `ref.radius.<px>`, `ref.target.<px>` | Only the tree's semantic tokens. No export contains them, and the lint fails any component that reads or sets a `--violet-ref-*` or `--ref-*` property |
 | Component ids | 104 ids under `color.*`, `size.*`, `space.*`, `radius.*`, `shadow.*`, `duration.*`, `easing.*`, `type.*`, `weight.*`, `z-index.*` | The shared `violet-elements` components and every Loam component |
-| Shell ids | 19 ids under `shell.size.*` and `shell.color.*` | `@lushly-dev/loam-chrome` only; the lint fails a shell id read or set anywhere else |
+| Shell ids | 22 ids under `shell.size.*` and `shell.color.*` | `@lushly-dev/loam-chrome` only; the lint fails a shell id read or set anywhere else |
 
-- **The contract** is version 3: 123 ids, each with its custom property, type
+- **The contract** is version 3: 126 ids, each with its custom property, type
   and kind (`component` or `shell`), in `contract/tokens.json`. Version 1 was
   `violet-elements`' registry with no rename; version 2 kept its ids and moved
   every property under the `violet-` prefix; version 3 (Scales, #1111) added
@@ -61,8 +61,8 @@ Three layers, read in one direction:
   style attribute is used.
 - **Private aliases** (`--_name`) are allowed when declared in the same
   stylesheet from a contract id, from another sound alias, or from a state
-  property. The shell sets `--_sidebar-width`, `--_inspector-width` and `--_panel-height`
-  through CSSOM from layout state. The title bar reports `--_actions-width` to the shell.
+  property. The shell sets `--_sidebar-width`, `--_inspector-width`, `--_agents-width` and
+  `--_panel-height` through CSSOM from layout state. The title bar reports `--_actions-width` to the shell.
   The editor narrows this value on main to just the overlap with the actions. The measurement is local to the view.
 - **Changing a value** is an edit to the DTCG tree (`tree/*.tokens.json`), then
   `theme:check` and `theme`'s `test`. A value never changes in component CSS.
@@ -299,10 +299,11 @@ equal are at their floors, and are shown so the scale reads whole:
 | sidebar (`loam-sidebar`) | inline `--_sidebar-width`, default `shell.size.sidebar.default` (260px) | `shell.size.sidebar.min` to `.max` (200 to 480px) | The active app's navigation |
 | main (`loam-main`) | the remaining track | at least `shell.size.main.min` (360px) | Content |
 | inspector (`loam-inspector`) | inline `--_inspector-width`, default `shell.size.inspector.default` (300px) | `shell.size.inspector.min` to `.max` (240 to 520px) | Properties of the selection |
+| agents (`loam-agents`) | inline `--_agents-width`, default `shell.size.agents.default` (360px) | `shell.size.agents.min` to `.max` (280 to 640px) | The copilot, and what agents outside Loam do: the shell's own, whichever app is open |
 | panel (`loam-panel`) | block `--_panel-height`, default `shell.size.panel.default` (240px) | at least `shell.size.panel.min` (120px); rendered at most main's height less that minimum | Output, logs, terminals |
 | status bar (`loam-statusbar`) | block `shell.size.statusbar` (24px in both) | fixed | Status items; targets `size.target.compact` (24px) |
 | tab bar (`loam-tabbar`) | block `shell.size.tabbar` (56px, 48px) | fixed | Entries; targets `size.target.comfortable` (44px, 32px) |
-| drawer (compact class) | inline `min(85vw, var(--violet-shell-size-drawer-max))` (at most 320px) | | The sidebar or inspector |
+| drawer (compact class) | inline `min(85vw, var(--violet-shell-size-drawer-max))` (at most 320px) | | The sidebar, inspector or agents |
 | sheet (compact class) | block between `40dvh` and `80dvh` | | The panel |
 
 - A bar is never smaller than the targets it holds: 40 ≥ 32 and 32 ≥ 28 in
@@ -310,14 +311,14 @@ equal are at their floors, and are shown so the scale reads whole:
   tab bar, 24 ≥ 24 in the status bar.
 - The size defaults are also the kernel's `LAYOUT_DEFAULTS_V0`; `theme:check`
   fails when the two disagree. Width and height values from state enter CSS
-  only through the three persisted layout properties on `loam-shell`.
+  only through the four persisted layout properties on `loam-shell`.
 
 ### Surfaces and boundaries
 
 | Part | Background | Text |
 | --- | --- | --- |
 | title bar, rail, tab bar, status bar | `color.surface.subtle` | `color.text.secondary`; `color.text.muted` only for status text that is not interactive |
-| sidebar, inspector, panel | `color.surface.card` | `color.text.primary` |
+| sidebar, inspector, agents, panel | `color.surface.card` | `color.text.primary` |
 | main | `color.surface.page` | `color.text.primary` |
 | drawer, sheet, overlay drawer | `color.surface.floating`, with `shadow.floating` | `color.text.primary` |
 | palette | `color.surface.floating`, `shadow.floating`, `radius.floating` | `color.text.primary` |
@@ -339,7 +340,7 @@ equal are at their floors, and are shown so the scale reads whole:
 
 | Where | Token |
 | --- | --- |
-| A part's content inset (sidebar, inspector, panel, drawer, sheet) | `space.layout.panel` (12px) |
+| A part's content inset (sidebar, inspector, agents, panel, drawer, sheet) | `space.layout.panel` (12px) |
 | Main's content inset, and the gap between groups in main | `space.layout.page` (24px) |
 | A bar's inline padding | `space.inline.group` (8px, 6px compact) |
 | The gap between items in a bar | `space.inline.tight` (4px, 2px compact) |
@@ -425,8 +426,8 @@ boundary on main's side, so it is inside the part's landmark.
   2px (`violet-button`'s outline, `violet-checkbox`'s ring); they cannot read
   `shell.size.focus`, so their ring stays 2px in high contrast.
 - **Moving focus:** F6 and Shift+F6 move between the present parts, in the
-  order title bar, rail or tab bar, sidebar, main, inspector, panel, status
-  bar (spec section 7). A modal (the palette, a compact drawer, an app's modal)
+  order title bar, rail or tab bar, sidebar, main, inspector, panel, agents,
+  status bar (spec section 7). A modal (the palette, a compact drawer, an app's modal)
   traps focus and returns it to its opener when it closes. When a surface
   holding focus leaves on an app switch, focus moves to main.
 
@@ -520,9 +521,9 @@ root (spec 5.3, D33):
 
 | Class | Viewport width | Parts |
 | --- | --- | --- |
-| `expanded` | ≥ 1024px | Every open part inline. If they would leave main narrower than `shell.size.main.min`, the inspector becomes a non-modal overlay drawer from inline-end, then the sidebar from inline-start, without changing state |
-| `medium` | 640 to 1023px | Sidebar and panel inline; an open inspector is a non-modal overlay drawer from inline-end |
-| `compact` | < 640px | The rail becomes the tab bar at the bottom (`shell.size.tabbar`) and the status bar hides. The sidebar or inspector is a modal drawer (`<dialog>`, `showModal()`), `min(85vw, var(--violet-shell-size-drawer-max))` wide; the panel is a bottom sheet above the tab bar, `40dvh` to `80dvh` high |
+| `expanded` | ≥ 1024px | Every open part inline. If they would leave main narrower than `shell.size.main.min`, the inspector becomes a non-modal overlay drawer from inline-end, then the sidebar from inline-start, then the agents' pane from inline-end, without changing state |
+| `medium` | 640 to 1023px | Sidebar and panel inline; an open inspector or agents' pane is a non-modal overlay drawer from inline-end, the inspector beside the pane when both are open, each narrowed so both fit the window |
+| `compact` | < 640px | The rail becomes the tab bar at the bottom (`shell.size.tabbar`) and the status bar hides. The sidebar, inspector or agents' pane is a modal drawer (`<dialog>`, `showModal()`), `min(85vw, var(--violet-shell-size-drawer-max))` wide; the panel is a bottom sheet above the tab bar, `40dvh` to `80dvh` high |
 
 - **Breakpoints** are written as lengths in `@media` conditions (640px,
   1024px), which cannot read custom properties. The lint does not check
@@ -630,8 +631,8 @@ a fixture in `packages/chrome/specimens/chrome.specimens.ts`, or for what apps a
 
 | Element | What | Merged |
 | --- | --- | --- |
-| `loam-shell` | The grid that hosts the parts, and the controller that binds them to the kernel: it reads the three persisted layout sizes, renders the parts once the first appearance is read, and turns every action into a command. From phase 2 it holds a visually hidden `role="status"` that announces a change of scope, `Project: Atlas` or `No project`, and what was left, and sets `document.title` to `<app or section> · <project> · <workspace>` | Step 7 (this pull request); the live region and the title in phase 2 step 6 |
-| `loam-titlebar` | `banner`, "Loam": the Loam mark alone with the name on the banner’s accessible label, the palette's search icon below the mark on desktop and beside it on compact screens, with its shortcut in the tooltip, the running-tasks indicator while any background task runs (Mail step F8e, `#4075`, opening `loam-task-panel`), Inbox with its unread count, and the sidebar, panel and inspector toggle icons (`aria-pressed`) | Step 7 (this pull request); running-tasks indicator in Mail step F8e (`#4075`) |
+| `loam-shell` | The grid that hosts the parts, and the controller that binds them to the kernel: it reads the four persisted layout sizes, renders the parts once the first appearance is read, and turns every action into a command. From phase 2 it holds a visually hidden `role="status"` that announces a change of scope, `Project: Atlas` or `No project`, and what was left, and sets `document.title` to `<app or section> · <project> · <workspace>` | Step 7 (this pull request); the live region and the title in phase 2 step 6 |
+| `loam-titlebar` | `banner`, "Loam": the Loam mark alone with the name on the banner’s accessible label, the palette's search icon below the mark on desktop and beside it on compact screens, with its shortcut in the tooltip, the running-tasks indicator while any background task runs (Mail step F8e, `#4075`, opening `loam-task-panel`), Inbox with its unread count, and the sidebar, panel, inspector and agents toggle icons (`aria-pressed`) | Step 7 (this pull request); running-tasks indicator in Mail step F8e (`#4075`) |
 | `loam-rail` | `navigation`, "Apps", except in the compact class. Two bands with a divider (`color.border.subtle`, `aria-hidden`), each a `ul`: "Project apps", which opens with Projects, the project switcher and Documents, and "Workspace apps". The New app plus follows the apps and opens the builder on its Title field. The account circle above Settings opens the account menu with the workspace and signed-in identity or Sign in. Account and Settings stay pinned. The bands and plus scroll (`scrollbar-width: thin`), and one `loam-tooltip` in its shadow root serves every entry | Step 7 (this pull request); the bands in phase 2 step 6, which amended the empty rail |
 | `loam-tabbar` | `navigation`, "Apps", in the compact class in place of the rail: the same bands on one scrolling line, the divider vertical, each entry with a visible label | Step 7 (this pull request); the bands in phase 2 step 6 |
 | `loam-section-entry` | Opens Projects, Documents or Settings from the rail or tab bar. The open section has `aria-current="page"` and an inset mark. Settings follows the bands in its own named list. The workspace sidebar closes its compact drawer before opening a project. | Phase 2 step 6 |
@@ -642,7 +643,8 @@ a fixture in `packages/chrome/specimens/chrome.specimens.ts`, or for what apps a
 | `loam-sidebar` | `complementary`, "Sidebar": inline, a non-modal overlay drawer, or in the compact class a modal drawer (`<dialog>`) that traps Tab and returns focus. The workspace sidebar offers accessible projects and All projects. A project's home and document pages show its documents. The inline project switcher shares the pane’s background with no divider beneath it. The mark above the rail has no divider either. Drawers keep a heading and close button | Step 7 (this pull request) |
 | `loam-main` | `main`, with one `h1`. "Choose an app" groups entries by workspace and project using the rail’s order within each group. An unavailable scope has a visible reason. With no apps it shows "No apps yet" and the palette shortcut, or "Nothing here" and a link home on any other path | Step 7 (this pull request) |
 | `loam-inspector` | `complementary`, "Inspector", as the sidebar from inline-end | Step 7 (this pull request) |
-| `loam-panel` | `region`, "Panel": inline below main, maximized over main's area, or the compact class's non-modal sheet; a header with Maximize (`aria-pressed`) and close; opened by the title bar's Panel toggle, it moves focus to the copilot's message box when the copilot is there (phase 8's Trial B). The copilot fills the body, at least `shell.size.panel.min`, and never grows with its conversation; while a turn runs, its stream open or the kernel's turn running on, a `role="status"` line says "The copilot is working…", and its cards region is named "Waiting for you" only while a confirmation or suggestion waits ("About this conversation" otherwise), focusable so a long set scrolls by keyboard; while one waits the region keeps room for at least `shell.size.panel.min` of it, so a low panel's body scrolls | Step 7 (this pull request) |
+| `loam-agents` | `complementary`, "Agents", as the inspector and after it: the shell's own pane, which no app declares, closes or fills. Opened by its toggle or Mod+Alt+A, it moves focus to the copilot's message box when the copilot is there (phase 8's Trial B). The copilot fills the body and never grows with its conversation; while a turn runs, its stream open or the kernel's turn running on, a `role="status"` line says "The copilot is working…", and its cards region is named "Waiting for you" only while a confirmation or suggestion waits ("About this conversation" otherwise), focusable so a long set scrolls by keyboard; while one waits the region keeps room for at least `shell.size.panel.min` of it, so a low pane's body scrolls | [#5767](https://github.com/lushly-dev/afd/issues/5767) |
+| `loam-panel` | `region`, "Panel": inline below main, maximized over main's area, or the compact class's non-modal sheet; a header with Maximize (`aria-pressed`) and close. It holds what the open app puts there | Step 7 (this pull request) |
 | `loam-statusbar` | `contentinfo`, "Status", except in the compact class. The shell shows the journal's last sequence number alongside any app contributions. The project switcher and account menu supply project and identity details | Step 7 (this pull request) |
 | `loam-resize-handle` | `separator` on a resizable part's boundary with main: drag, arrows, Home and End, and a click that steps through the preset sizes | Step 7 (this pull request) |
 | `loam-palette` | A `violet-dialog` with a `combobox` field and a `violet-listbox` of results; Enter runs, failures show in its `status` footer; loads after first paint. Rows that open a place come first when the query asks for one: "Open inbox", and "Open builder" for a start of its name or of "builder", "build" or "apps" (phase 8's Trial B) | Step 7 (this pull request) |
@@ -934,7 +936,7 @@ a fixture in `packages/chrome/specimens/chrome.specimens.ts`, or for what apps a
   property moves to `--violet-<id>` with the same ids, the rule shared with
   Violet's runtime and exporter ([the `violet-` prefix](#the-violet-prefix)).
 - **2026-11-24. Scales two-stage ramps and purpose-named tokens (#1111, #2197).**
-  Contract version 3 (123 ids: 104 component, 19 shell), component export version 2,
+  Contract version 3 (126 ids: 104 component, 22 shell), component export version 2,
   and `violet-elements` interface version 5 (96 ids). Added Stage 1 `ref.space.*`,
   `ref.radius.*`, `ref.target.*` and `ref.type.*` ramps plus ten inherited Violet
   constraints (nine `ramp` rules including `pairWith` and the four shell bars, plus

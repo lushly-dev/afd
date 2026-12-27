@@ -8,6 +8,7 @@
 export interface LayoutDefaultsV0 {
 	readonly sidebar: { readonly default: 260; readonly min: 200; readonly max: 480 };
 	readonly inspector: { readonly default: 300; readonly min: 240; readonly max: 520 };
+	readonly agents: { readonly default: 360; readonly min: 280; readonly max: 640 };
 	readonly panel: { readonly default: 240; readonly min: 120 };
 	readonly mainMin: 360;
 }
@@ -19,6 +20,7 @@ export interface LayoutDefaultsV0 {
 export const LAYOUT_DEFAULTS_V0: LayoutDefaultsV0 = {
 	sidebar: { default: 260, min: 200, max: 480 },
 	inspector: { default: 300, min: 240, max: 520 },
+	agents: { default: 360, min: 280, max: 640 },
 	panel: { default: 240, min: 120 },
 	mainMin: 360,
 };

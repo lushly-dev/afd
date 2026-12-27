@@ -1,7 +1,7 @@
 /**
  * @fileoverview `loam-copilot-panel` (phase 5 specification, 3.2 and step 1): a FAST element over TanStack AI's
- * `ChatClient`, with Violet's conversation components, in the shell's panel part. It loads when the panel first
- * opens, never in first paint.
+ * `ChatClient`, with Violet's conversation components, in the shell's agents' pane (#5767). It loads when the pane
+ * first opens, never in first paint.
  *
  * - **A message reaches the runtime only through `copilot-message-send`**, a human command the panel calls on the
  *   palette interface; the client's own copy of the history is never sent (3.2). Stopping is `copilot-turn-stop`.
@@ -180,15 +180,16 @@ const styles = css`
 		position: absolute;
 	}
 	/* The cards wait below the thread, above the composer; a long set scrolls in a focusable region of its own, even
-	   one of text alone, as a taint mark is. */
+	   one of text alone, as a taint mark is, which keeps a line's height in a low pane. */
 	.cards {
 		display: flex;
 		flex-direction: column;
 		gap: var(--violet-space-stack-group);
+		min-block-size: var(--violet-type-body-line);
 		max-block-size: 50%;
 		overflow-y: auto;
 	}
-	/* One that waits for the person keeps its room in a low panel, whose body then scrolls: squeezed between the tabs
+	/* One that waits for the person keeps its room in a low pane, whose body then scrolls: squeezed between the tabs
 	   and the composer, a question had no height at all, so it could not be seen or pressed. */
 	.cards[data-waits] {
 		flex-shrink: 0;

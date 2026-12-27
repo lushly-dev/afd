@@ -446,9 +446,9 @@ describe("P7-A6: the builder's slice in Chromium, against the built shell", () =
 	}
 });
 
-/** The copilot's panel in the shell's panel part, once it has loaded. */
+/** The copilot's panel in the shell's agents' pane, once it has loaded. */
 async function openPanel(page: Page): Promise<void> {
-	await inPage(page, { kind: 'person', command: 'layout-set', input: { panel: { open: true } } });
+	await inPage(page, { kind: 'person', command: 'layout-set', input: { agents: { open: true } } });
 	await page.locator('loam-copilot-panel violet-chat-composer textarea').waitFor();
 	await surfacesIdle(page);
 }

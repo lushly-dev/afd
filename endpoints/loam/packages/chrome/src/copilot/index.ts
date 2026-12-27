@@ -1,6 +1,6 @@
 /**
  * @lushly-dev/loam-chrome/copilot: the copilot's panel (phase 5 specification, 2 and 3.2), a chunk of its own that
- * the shell loads when its panel part first opens.
+ * the shell loads when its agents' pane first opens (#5767).
  */
 
 import type { FASTElement } from '@lushly-dev/fast-element';
@@ -17,6 +17,7 @@ import {
 export { requestShellReload } from '../elements/reload-guard.js';
 export { type ConversationViewV1, CopilotConversation } from './conversation.js';
 export { LoamDesktopModelEmpty, mountDesktopEmptyModel } from './empty-model.js';
+export { focusCopilot } from './focus.js';
 export {
 	type CopilotPanelHostV1,
 	type CopilotPanelKernelV1,
@@ -41,7 +42,7 @@ function besideAgents<T extends CopilotSideV1>(copilot: T, kernel: CopilotPanelK
 
 type DesktopSetupInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
-/** Define the panel once, and put it in the shell's panel part in place of its empty state. */
+/** Define the panel once, and put it in the shell's agents' pane in place of its empty state. */
 export async function mountCopilotPanel(
 	part: HTMLElement,
 	options: {

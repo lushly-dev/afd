@@ -8,6 +8,7 @@ import type { LayoutStateV0 } from '../layout.js';
 import {
 	createFixedEnvironment,
 	createFixturePorts,
+	createScopedWorkspace,
 	createTestKernel,
 	PROBE_MANIFEST,
 	probeDefinition,
@@ -106,6 +107,110 @@ describe('per-app layout (4.5)', () => {
 		expect(reset.data?.sidebar.width).toBe(300);
 		await kernel.call('app-close');
 		expect((await layoutOf(kernel)).sidebar.width).toBe(260);
+	});
+});
+
+describe("the agents' pane, the shell's own (#5767)", () => {
+	it('is one for the person: open, and as wide, in every app and in none', async () => {
+		const { kernel } = await boot();
+		await kernel.call('app-open', { instance: 'probe' });
+		// No app declares it, so none is asked.
+		const set = await kernel.call('layout-set', { agents: { open: true, width: 420 } });
+		expect(set.success).toBe(true);
+		const kept = { open: true, width: 420 };
+		expect((await layoutOf(kernel)).agents).toEqual(kept);
+		await kernel.call('app-close');
+		expect((await layoutOf(kernel)).agents).toEqual(kept);
+		for (const section of ['projects', 'documents', 'account']) {
+			expect((await kernel.call('section-open', { section })).success, section).toBe(true);
+			expect((await layoutOf(kernel)).agents, section).toEqual(kept);
+		}
+		await kernel.call('layout-set', { agents: { width: 500 } });
+		await kernel.call('app-open', { instance: 'probe' });
+		expect((await layoutOf(kernel)).agents).toEqual({ open: true, width: 500 });
+		const read = await kernel.call<{ state: LayoutStateV0 }>('view-state-get', {
+			id: 'loam.layout',
+		});
+		expect(read.data?.state.agents).toEqual({ open: true, width: 500 });
+	});
+
+	it('has a drawer of its own in the compact class, which no app need declare', async () => {
+		const { kernel } = await boot();
+		await kernel.call('app-open', { instance: 'probe' });
+		expect((await kernel.call('layout-set', { compact: { drawer: 'agents' } })).success).toBe(true);
+		expect((await layoutOf(kernel)).compact.drawer).toBe('agents');
+	});
+
+	it('is not the app’s to put back, and an undo puts it back as it was', async () => {
+		const { kernel } = await boot();
+		await kernel.call('app-open', { instance: 'probe' });
+		const set = await kernel.call('layout-set', { agents: { open: true, width: 420 } });
+		await kernel.call('layout-reset');
+		expect((await layoutOf(kernel)).agents).toEqual({ open: true, width: 420 });
+		const { undoCommand, undoArgs } = set;
+		await kernel.call(undoCommand as string, undoArgs);
+		expect((await layoutOf(kernel)).agents).toEqual({ open: false, width: 360 });
+	});
+
+	it('comes back when a `view-state-set` over an open app is undone, and nothing else moves', async () => {
+		const { kernel } = await boot();
+		await kernel.call('app-open', { instance: 'probe' });
+		const before = await layoutOf(kernel);
+		const set = await kernel.call<{ state: LayoutStateV0; previous: LayoutStateV0 }>(
+			'view-state-set',
+			{ id: 'loam.layout', state: { agents: { open: true, width: 420 }, sidebar: { width: 222 } } }
+		);
+		expect(set.data?.previous).toEqual(before);
+		expect(set.data?.state).toEqual(await layoutOf(kernel));
+		expect(set.data?.state.agents).toEqual({ open: true, width: 420 });
+		await kernel.call('layout-set', { panel: { open: true } });
+		expect((await kernel.call(set.undoCommand as string, set.undoArgs)).success).toBe(true);
+		expect(await layoutOf(kernel)).toEqual({ ...before, panel: { ...before.panel, open: true } });
+	});
+
+	it('is left alone by the undo of an app’s own changes', async () => {
+		const { kernel } = await boot();
+		await kernel.call('app-open', { instance: 'probe' });
+		await kernel.call('layout-set', { sidebar: { width: 450 } });
+		const reset = await kernel.call('layout-reset');
+		const narrowed = await kernel.call('view-state-set', {
+			id: 'loam.layout',
+			state: { sidebar: { width: 222 } },
+		});
+		await kernel.call('layout-set', { agents: { open: true, width: 500 } });
+		for (const [{ undoCommand, undoArgs }, width] of [
+			[narrowed, 300],
+			[reset, 450],
+		] as const) {
+			expect((await kernel.call(undoCommand as string, undoArgs)).success).toBe(true);
+			expect(await layoutOf(kernel)).toMatchObject({
+				sidebar: { width },
+				agents: { open: true, width: 500 },
+			});
+		}
+	});
+
+	it('opens while a project’s layout is still being read', async () => {
+		const { kernel, store, scopes } = await createScopedWorkspace();
+		kernels.push(kernel);
+		await kernel.call('app-open', { instance: 'dual' });
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const get = store.get.bind(store);
+		const reads: string[] = [];
+		store.get = (async (table: string, id: string) => {
+			reads.push(id);
+			if (id.endsWith(`@${scopes.atlas.project}`)) await held;
+			return get(table, id);
+		}) as typeof store.get;
+		const elsewhere = kernel.call('layout-get', {}, { scope: scopes.atlas });
+		await expect.poll(() => reads.join()).toContain(`@${scopes.atlas.project}`);
+		await kernel.call('layout-set', { agents: { open: true, width: 420 } });
+		release();
+		expect((await elsewhere).success).toBe(true);
+		expect((await layoutOf(kernel)).agents).toEqual({ open: true, width: 420 });
 	});
 });
 
@@ -219,6 +324,52 @@ describe('persistence', () => {
 		]);
 		await second.call('app-close');
 		expect((await second.call<LayoutStateV0>('layout-get')).data?.sidebar.width).toBe(410);
+	});
+
+	it("reopens the agents' pane as it was left, whichever app was open then (#5767)", async () => {
+		const store = new MemoryAdapter();
+		// Saved before there was a pane.
+		await store.update('settings', 'loam.layout', {
+			id: 'loam.layout',
+			category: 'view-state',
+			value: { sidebar: { width: 410 }, panel: { open: true } },
+		});
+		const first = await persisted(store);
+		expect((await layoutOf(first)).agents).toEqual({ open: false, width: 360 });
+		await first.call('app-open', { instance: 'probe' });
+		await first.call('layout-set', { agents: { open: true, width: 420 } });
+		await first.call('layout-set', { sidebar: { width: 222 } });
+		await first.flush();
+		const second = await persisted(store);
+		expect((await layoutOf(second)).agents).toEqual({ open: true, width: 420 });
+		await second.call('app-close');
+		expect(await layoutOf(second)).toMatchObject({
+			sidebar: { width: 410 },
+			agents: { open: true, width: 420 },
+		});
+		// What an app's own record holds of it does not come back.
+		await second.call('layout-set', { agents: { open: false } });
+		await second.flush();
+		const third = await persisted(store);
+		await third.call('app-open', { instance: 'probe' });
+		expect((await layoutOf(third)).agents.open).toBe(false);
+	});
+
+	it("saves the agents' pane in one record, and no app's for it (#5767)", async () => {
+		const store = new MemoryAdapter();
+		const kernel = await persisted(store);
+		await kernel.call('app-open', { instance: 'probe' });
+		await kernel.call('layout-set', { agents: { open: true, width: 420 } });
+		await kernel.flush();
+		const saved = async (id: string) =>
+			((await store.get('settings', id)) as { value?: Record<string, unknown> } | null)?.value;
+		expect((await saved('loam.layout'))?.agents).toEqual({ open: true, width: 420 });
+		// The app's own layout is as nobody changed it, so a later version of the app may still set its first one.
+		expect(await saved('loam.layout.probe')).toBeUndefined();
+		await kernel.call('layout-set', { sidebar: { width: 222 } });
+		await kernel.flush();
+		expect(await saved('loam.layout.probe')).toMatchObject({ sidebar: { width: 222 } });
+		expect(await saved('loam.layout.probe')).not.toHaveProperty('agents');
 	});
 
 	it('closes a part a persisted record holds open, once the manifest no longer declares it', async () => {

@@ -98,10 +98,10 @@ const RECORDS = {
 
 /** Put a second panel beside the shell's, over a kernel that records what it is called with, and draw its cards. */
 async function mountCards(page: Page, records: unknown = RECORDS): Promise<void> {
-	await agentCall(page, 'layout-set', { panel: { open: true } });
+	await agentCall(page, 'layout-set', { agents: { open: true } });
 	await page.waitForFunction(() => Boolean(customElements.get('loam-copilot-panel')));
 	// The shell's own panel goes again, so the one under test is the page's only "Copilot" landmark.
-	await agentCall(page, 'layout-set', { panel: { open: false } });
+	await agentCall(page, 'layout-set', { agents: { open: false } });
 	await page.evaluate(async (given) => {
 		const rec = given as { session: { id: string } };
 		const calls: Array<{ name: string; input: unknown }> = [];
@@ -386,11 +386,11 @@ describe('P5-A8: the panel’s cards, from the kernel’s records (6.2)', () => 
 		const openedPartial = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 900 },
 		});
-		await agentCall(openedPartial.page, 'layout-set', { panel: { open: true } });
+		await agentCall(openedPartial.page, 'layout-set', { agents: { open: true } });
 		await openedPartial.page.waitForFunction(() =>
 			Boolean(customElements.get('loam-copilot-panel'))
 		);
-		await agentCall(openedPartial.page, 'layout-set', { panel: { open: false } });
+		await agentCall(openedPartial.page, 'layout-set', { agents: { open: false } });
 		await openedPartial.page.evaluate(async () => {
 			let settled = false;
 			const makeCard = (id: string, title: string) => ({
@@ -487,11 +487,11 @@ describe('P5-A8: the panel’s cards, from the kernel’s records (6.2)', () => 
 		const openedRefusal = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 900 },
 		});
-		await agentCall(openedRefusal.page, 'layout-set', { panel: { open: true } });
+		await agentCall(openedRefusal.page, 'layout-set', { agents: { open: true } });
 		await openedRefusal.page.waitForFunction(() =>
 			Boolean(customElements.get('loam-copilot-panel'))
 		);
-		await agentCall(openedRefusal.page, 'layout-set', { panel: { open: false } });
+		await agentCall(openedRefusal.page, 'layout-set', { agents: { open: false } });
 		await openedRefusal.page.evaluate(async () => {
 			let resolveGroup!: (value: unknown) => void;
 			const makeCard = (id: string, title: string) => ({

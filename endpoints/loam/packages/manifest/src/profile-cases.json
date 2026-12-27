@@ -8792,6 +8792,17 @@
 			"suggestion": "another chord"
 		},
 		{
+			"id": "chord-reserved-Mod+Alt+A",
+			"base": "native",
+			"set": {
+				"/ui/surfaces/keybindings/0/chord": "Mod+Alt+A"
+			},
+			"accepted": false,
+			"code": "KEYBINDING_RESERVED",
+			"key": "ui.surfaces.keybindings[0].chord",
+			"suggestion": "another chord"
+		},
+		{
 			"id": "chord-reserved-F6",
 			"base": "native",
 			"set": {

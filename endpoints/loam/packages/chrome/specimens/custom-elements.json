@@ -28,6 +28,18 @@
 					],
 					"slots": [{ "name": "" }, { "name": "handle" }],
 					"events": [{ "name": "loam-action" }]
+				},
+				{
+					"kind": "class",
+					"name": "LoamAgents",
+					"customElement": true,
+					"tagName": "loam-agents",
+					"attributes": [
+						{ "name": "heading", "type": { "text": "string" } },
+						{ "name": "mode", "type": { "text": "'inline' | 'overlay' | 'drawer' | 'closed'" } }
+					],
+					"slots": [{ "name": "" }, { "name": "handle" }],
+					"events": [{ "name": "loam-action" }]
 				}
 			]
 		},

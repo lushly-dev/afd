@@ -5,7 +5,7 @@
  *   uncollapsed D54 native full-shell-trust disclosure, per-part vouching notice, and approver previews).
  * - Untrusted strings in plugin proposals render strictly as text nodes (zero HTML injection).
  * - An upgrade's consent shows each change to the installed engine policy previous → new, `views` included (#2965).
- * - Desktop `main` empty-model CTA loads lazily inside `loam-panel` and invokes `setup_open({ section: 'models' })`.
+ * - Desktop `main` empty-model CTA loads lazily inside `loam-agents` and invokes `setup_open({ section: 'models' })`.
  * - `loam-shell.requestReload()` reloads cleanly when all tabs are clean and opens Save & Reload /
  *   Discard & Reload / Cancel when any tab is dirty (Cancel keeps the page usable).
  */
@@ -466,18 +466,18 @@ describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model
 				shell: Boolean(document.querySelector('loam-shell')),
 			}))
 		).toEqual({ asked: true, shell: true });
-		await agentCall(page, 'layout-set', { panel: { open: true } });
+		await agentCall(page, 'layout-set', { agents: { open: true } });
 		await settle(page);
 
-		// Wait for lazy desktop empty-model notice inside `loam-panel` and click Configure model...
+		// Wait for lazy desktop empty-model notice inside `loam-agents` and click Configure model...
 		await page.waitForFunction(() => {
 			const shell = document.querySelector('loam-shell');
-			const panel = shell?.shadowRoot?.querySelector('loam-panel');
+			const panel = shell?.shadowRoot?.querySelector('loam-agents');
 			return Boolean(panel?.querySelector('loam-desktop-model-empty'));
 		});
 		await page.evaluate(() => {
 			const shell = document.querySelector('loam-shell');
-			const empty = shell?.shadowRoot?.querySelector('loam-panel loam-desktop-model-empty');
+			const empty = shell?.shadowRoot?.querySelector('loam-agents loam-desktop-model-empty');
 			empty?.shadowRoot?.querySelector<HTMLButtonElement>('button.configure')?.click();
 		});
 		const calls = await page.evaluate(

@@ -1,5 +1,5 @@
 /**
- * @fileoverview The reserved chords (phase 0 specification, section 7; phase 4's 8.4 adds Mod+Alt+P) and the keybindings registry
+ * @fileoverview The reserved chords (phase 0 specification, section 7; phase 4's 8.4 adds Mod+Alt+P and #5767 Mod+Alt+A) and the keybindings registry
  * (phase 1 specification, 4.2), with the active app's bindings as its second band.
  */
 
@@ -10,9 +10,9 @@ export interface ShellKeybindingV0 {
 	command: string | null;
 	/**
 	 * For `layout-set` chords, the part whose open state the chord toggles. In the compact class
-	 * the sidebar and inspector chords toggle `compact.drawer` and the panel chord `compact.sheet`.
+	 * the sidebar, inspector and agents chords toggle `compact.drawer` and the panel chord `compact.sheet`.
 	 */
-	toggle?: 'sidebar' | 'inspector' | 'panel';
+	toggle?: 'sidebar' | 'inspector' | 'panel' | 'agents';
 	/** For `F6` and `Shift+F6`, the direction focus moves between present parts. */
 	focus?: 'next' | 'previous';
 	/**
@@ -32,6 +32,7 @@ const BINDINGS: ShellKeybindingV0[] = [
 	{ chord: 'Mod+B', command: 'layout-set', toggle: 'sidebar' },
 	{ chord: 'Mod+Alt+B', command: 'layout-set', toggle: 'inspector' },
 	{ chord: 'Mod+J', command: 'layout-set', toggle: 'panel' },
+	{ chord: 'Mod+Alt+A', command: 'layout-set', toggle: 'agents' },
 	{ chord: 'F6', command: null, focus: 'next' },
 	{ chord: 'Shift+F6', command: null, focus: 'previous' },
 	{ chord: 'Mod+S', command: null, save: true },

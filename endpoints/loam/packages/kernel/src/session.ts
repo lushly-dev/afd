@@ -245,6 +245,7 @@ export const SESSION_50: readonly SessionCall[] = Object.freeze([
 			version: 0,
 			sidebar: { open: true, width: 300 },
 			inspector: { open: true, width: 520 },
+			agents: { open: false, width: 360 },
 			panel: { open: false, height: 240, maximized: false },
 			compact: { drawer: null, sheet: false },
 		},

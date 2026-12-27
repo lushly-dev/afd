@@ -126,6 +126,7 @@ describe('P4-E9: keybinding-list (8.5)', () => {
 		const shell = await list(kernel);
 		expect(shell.map(({ keys }) => keys)).toEqual([
 			'F6',
+			'Mod+Alt+A',
 			'Mod+Alt+B',
 			'Mod+Alt+P',
 			'Mod+B',
@@ -163,6 +164,7 @@ describe('P4-E9: keybinding-list (8.5)', () => {
 			'Mod+B',
 			'Mod+Alt+B',
 			'Mod+J',
+			'Mod+Alt+A',
 			'F6',
 			'Shift+F6',
 			'Mod+S',
@@ -579,7 +581,7 @@ describe("step 7's reviews", () => {
 			expect(refused.error, JSON.stringify(value)).toMatchObject({
 				code: 'VALIDATION_ERROR',
 				suggestion:
-					"Give a target only to section-open, a section, or layout-set, one of 'sidebar', 'inspector' or 'panel'",
+					"Give a target only to section-open, a section, or layout-set, one of 'sidebar', 'inspector', 'panel' or 'agents'",
 			});
 		}
 	});

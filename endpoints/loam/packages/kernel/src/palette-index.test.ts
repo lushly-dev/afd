@@ -117,6 +117,7 @@ describe('SHELL_KEYBINDINGS_V0', () => {
 			['Mod+B', 'layout-set'],
 			['Mod+Alt+B', 'layout-set'],
 			['Mod+J', 'layout-set'],
+			['Mod+Alt+A', 'layout-set'],
 			['F6', null],
 			['Shift+F6', null],
 			['Mod+S', null],

@@ -1,18 +1,15 @@
 /**
- * @fileoverview `loam-sidebar` and `loam-inspector`: `complementary` parts that render inline, as a
- * non-modal overlay drawer, or in the compact class as a modal drawer, a `<dialog>` opened with
- * `showModal()` (5.3). The shell sets `mode`; the part never changes layout state itself, it asks
- * with a `loam-action` event.
+ * @fileoverview `loam-sidebar`, `loam-inspector` and `loam-agents`: `complementary` parts that render inline, as a
+ * non-modal overlay drawer, or in the compact class as a modal drawer (`side-drawer.ts`) (5.3). The shell sets
+ * `mode`; the part never changes layout state itself, it asks with a `loam-action` event.
  */
 
 import { attr, css, FASTElement, html, ref } from '@lushly-dev/fast-element';
 import type { SideMode } from '../layout-class.js';
-import { deepActiveElement, dispatchAction } from './events.js';
-import { trapTab } from './focus.js';
+import { dispatchAction, type ShellPart } from './events.js';
 import { registerChromeIcons } from './icons.js';
+import type { SideDrawer } from './side-drawer.js';
 import { partHeader, partHost, quietButton } from './styles.js';
-
-type SidePart = 'sidebar' | 'inspector';
 
 // The shell names the part here. Its visible heading can instead be the active project's name.
 const closeLabel = (part: LoamSidePart) =>
@@ -35,18 +32,9 @@ const template = html<LoamSidePart>`
 		<div class="body"><slot></slot></div>
 	</div>
 	<slot name="handle"></slot>
-	<dialog
-		class="drawer"
-		${ref('drawer')}
-		aria-label="${(x) => x.heading}"
-		@cancel="${(x, c) => x.handleCancel(c.event)}"
-		@close="${(x) => x.handleDrawerClosed()}"
-		@keydown="${(x, c) => x.handleDrawerKeydown(c.event as KeyboardEvent)}"
-		@click="${(x, c) => x.handleDrawerClick(c.event as MouseEvent)}"
-	></dialog>
 `;
 
-const styles = (side: SidePart) => [
+const styles = (side: ShellPart) => [
 	partHost,
 	quietButton,
 	partHeader,
@@ -66,6 +54,10 @@ const styles = (side: SidePart) => [
 		:host([mode='drawer']) {
 			display: contents;
 		}
+		/* Until the drawer that is to hold it has loaded. */
+		:host([mode='drawer']) > .frame {
+			display: none;
+		}
 		.frame {
 			display: flex;
 			flex-direction: column;
@@ -80,56 +72,12 @@ const styles = (side: SidePart) => [
 		.body {
 			flex: 1;
 		}
-		.drawer {
-			box-sizing: border-box;
-			position: fixed;
-			inset-block: 0;
-			margin: 0;
-			inline-size: min(85vw, var(--violet-shell-size-drawer-max));
-			max-inline-size: none;
-			block-size: 100dvh;
-			max-block-size: none;
-			padding: 0;
-			border: 0;
-			background: var(--violet-color-surface-floating);
-			box-shadow: var(--violet-shadow-floating);
-			color: var(--violet-color-text-primary);
-			font: inherit;
-			opacity: 0;
-			transition:
-				opacity var(--violet-duration-fast) var(--violet-easing-standard),
-				display var(--violet-duration-fast) var(--violet-easing-standard) allow-discrete,
-				overlay var(--violet-duration-fast) var(--violet-easing-standard) allow-discrete;
-		}
-		.drawer[open] {
-			opacity: 1;
-			transition:
-				opacity var(--violet-duration-base) var(--violet-easing-emphasized),
-				display var(--violet-duration-base) var(--violet-easing-emphasized) allow-discrete,
-				overlay var(--violet-duration-base) var(--violet-easing-emphasized) allow-discrete;
-		}
-		@starting-style {
-			.drawer[open] {
-				opacity: 0;
-			}
-		}
-		.drawer::backdrop {
-			background: color-mix(in srgb, var(--violet-color-surface-page) 60%, transparent);
-		}
-		@media (prefers-reduced-motion: reduce) {
-			.drawer,
-			.drawer[open] {
-				transition-duration: var(--violet-duration-fast);
-			}
-		}
 		@media (forced-colors: active) {
-			:host,
-			.drawer {
+			:host {
 				background: Canvas;
 				color: CanvasText;
 			}
-			:host([mode='overlay']),
-			.drawer {
+			:host([mode='overlay']) {
 				border: 1px solid CanvasText;
 			}
 		}
@@ -139,18 +87,10 @@ const styles = (side: SidePart) => [
 				::slotted([slot='handle']) {
 					inset-inline-end: 0;
 				}
-				.drawer {
-					inset-inline-start: 0;
-					inset-inline-end: auto;
-				}
 			`
 		: css`
 				::slotted([slot='handle']) {
 					inset-inline-start: 0;
-				}
-				.drawer {
-					inset-inline-start: auto;
-					inset-inline-end: 0;
 				}
 			`,
 ];
@@ -159,8 +99,10 @@ export class LoamSidePart extends FASTElement {
 	declare mode: SideMode;
 	declare heading: string;
 	declare frame: HTMLElement;
-	declare drawer: HTMLDialogElement;
-	#opener: Element | null = null;
+	/** What the drawer gave focus to as it opened, so focus anywhere else is where the person put it. */
+	entered?: Element | null;
+	/** The compact class's modal drawer, in a chunk of its own that loads when the part first opens as one. */
+	#drawer: SideDrawer | undefined;
 
 	constructor() {
 		super();
@@ -169,8 +111,8 @@ export class LoamSidePart extends FASTElement {
 		this.heading = '';
 	}
 
-	get shellPart(): SidePart {
-		return this.localName === 'loam-inspector' ? 'inspector' : 'sidebar';
+	get shellPart(): ShellPart {
+		return this.localName.slice(5) as ShellPart;
 	}
 
 	override connectedCallback(): void {
@@ -181,76 +123,46 @@ export class LoamSidePart extends FASTElement {
 	}
 
 	override disconnectedCallback(): void {
-		if (this.drawer?.open) this.drawer.close();
+		this.#drawer?.dialog.close();
 		super.disconnectedCallback();
 	}
 
 	modeChanged(): void {
 		// The shell sets `mode` and `hidden` in one update; open the drawer once both are in, since a
-		// dialog inside a hidden part cannot take focus. Opening waits one microtask more than
-		// closing, so when one drawer replaces the other, the old one has closed and returned focus.
-		queueMicrotask(() => {
-			if (this.mode === 'drawer') queueMicrotask(() => this.#sync());
-			else this.#sync();
-		});
+		// dialog inside a hidden part cannot take focus. Opening waits for the drawer's chunk, so when
+		// one drawer replaces another, the old one has closed and returned focus.
+		queueMicrotask(() => this.#sync());
 	}
 
 	headingChanged(): void {
-		if (this.$fastController?.isConnected) this.setAttribute('aria-label', this.heading);
+		if (!this.$fastController?.isConnected) return;
+		this.setAttribute('aria-label', this.heading);
+		this.#drawer?.dialog.setAttribute('aria-label', this.heading);
 	}
 
 	requestClose(): void {
 		dispatchAction(this, { action: 'close', part: this.shellPart });
 	}
 
-	handleDrawerKeydown(event: KeyboardEvent): boolean {
-		trapTab(event, this.drawer);
-		return true;
-	}
-
-	/**
-	 * The browser closed the drawer itself (Chromium does after a second Escape whose `cancel` it
-	 * would not let the page keep); ask the shell, so the layout state follows.
-	 */
-	handleDrawerClosed(): void {
-		if (this.mode === 'drawer') this.requestClose();
-	}
-
-	handleCancel(event: Event): void {
-		event.preventDefault();
-		this.requestClose();
-	}
-
-	/** A click on the backdrop lands on the dialog itself, outside its box. */
-	handleDrawerClick(event: MouseEvent): boolean {
-		if (event.target !== this.drawer) return true;
-		const box = this.drawer.getBoundingClientRect();
-		const inside =
-			event.clientX >= box.left &&
-			event.clientX <= box.right &&
-			event.clientY >= box.top &&
-			event.clientY <= box.bottom;
-		if (!inside) this.requestClose();
-		return true;
-	}
-
 	/** Move the frame into the drawer and open it modally, or back into the part and close it. */
 	#sync(): void {
-		if (!this.$fastController?.isConnected || !this.frame || !this.drawer) return;
-		if (this.mode === 'drawer') {
-			if (this.drawer.open || this.hidden) return;
-			this.#opener = deepActiveElement(this.ownerDocument);
-			this.drawer.append(this.frame);
-			this.drawer.showModal();
-		} else {
-			if (this.frame.parentNode !== this.shadowRoot) this.shadowRoot?.prepend(this.frame);
-			if (this.drawer.open) {
-				this.drawer.close();
-				const opener = this.#opener;
-				this.#opener = null;
-				if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
-			}
-		}
+		if (this.mode !== 'drawer') this.#drawer?.close();
+		else if (this.#shows())
+			void import('./side-drawer.js')
+				.then(({ SideDrawer }) => {
+					if (!this.#shows()) return;
+					this.#drawer ??= new SideDrawer(this);
+					this.#drawer.open();
+				})
+				.catch((cause) => {
+					// No drawer came, so the part is closed again rather than open and nowhere.
+					if (this.#shows()) this.requestClose();
+					reportError(cause);
+				});
+	}
+
+	#shows(): boolean {
+		return this.$fastController?.isConnected && this.mode === 'drawer' && !this.hidden;
 	}
 }
 attr(LoamSidePart.prototype, 'mode');
@@ -258,6 +170,8 @@ attr(LoamSidePart.prototype, 'heading');
 
 export class LoamSidebar extends LoamSidePart {}
 export class LoamInspector extends LoamSidePart {}
+/** The agents' pane (#5767): the shell's own, so no app declares, closes or fills it. */
+export class LoamAgents extends LoamSidePart {}
 
 export const sidebarDefinition = {
 	name: 'loam-sidebar',
@@ -268,4 +182,25 @@ export const inspectorDefinition = {
 	name: 'loam-inspector',
 	template,
 	styles: styles('inspector'),
+} as const;
+export const agentsDefinition = {
+	name: 'loam-agents',
+	template,
+	styles: [
+		...styles('agents'),
+		// An agent's side fills the pane, and what is in it scrolls: the message box stays in view.
+		css`
+			.body {
+				display: flex;
+				flex-direction: column;
+				padding: 0;
+			}
+			/* What the tabs leave, however long its conversation is: 100% of the pane cut the message box off below. */
+			::slotted(loam-copilot-panel) {
+				flex: 1 0 var(--violet-shell-size-panel-min);
+				block-size: auto;
+				min-block-size: 0;
+			}
+		`,
+	],
 } as const;

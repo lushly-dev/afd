@@ -16,8 +16,10 @@ export interface LayoutStateV0 {
 	version: 0;
 	sidebar: { open: boolean; width: number };
 	inspector: { open: boolean; width: number };
+	/** The agents' pane (#5767), the shell's own: one for the person, the same whichever app is open. */
+	agents: { open: boolean; width: number };
 	panel: { open: boolean; height: number; maximized: boolean };
-	compact: { drawer: 'sidebar' | 'inspector' | null; sheet: boolean };
+	compact: { drawer: 'sidebar' | 'inspector' | 'agents' | null; sheet: boolean };
 }
 
 /**
@@ -28,6 +30,7 @@ export interface LayoutPatchV0 {
 	version?: 0;
 	sidebar?: Partial<LayoutStateV0['sidebar']>;
 	inspector?: Partial<LayoutStateV0['inspector']>;
+	agents?: Partial<LayoutStateV0['agents']>;
 	panel?: Partial<LayoutStateV0['panel']>;
 	compact?: Partial<LayoutStateV0['compact']>;
 }
@@ -73,6 +76,7 @@ export function createDefaultLayout(): LayoutStateV0 {
 		version: 0,
 		sidebar: { open: true, width: LAYOUT_DEFAULTS_V0.sidebar.default },
 		inspector: { open: false, width: LAYOUT_DEFAULTS_V0.inspector.default },
+		agents: { open: false, width: LAYOUT_DEFAULTS_V0.agents.default },
 		panel: { open: false, height: LAYOUT_DEFAULTS_V0.panel.default, maximized: false },
 		compact: { drawer: null, sheet: false },
 	};
@@ -85,35 +89,21 @@ export type LayoutValidation =
 
 type FieldRule =
 	| { kind: 'boolean' }
-	| { kind: 'size'; min: number; max?: number; example: number }
+	| { kind: 'size'; default: number; min: number; max?: number }
 	| { kind: 'drawer' };
 
+const side = (part: 'sidebar' | 'inspector' | 'agents'): Record<string, FieldRule> => ({
+	open: { kind: 'boolean' },
+	width: { kind: 'size', ...LAYOUT_DEFAULTS_V0[part] },
+});
+
 const RULES: Record<Exclude<keyof LayoutStateV0, 'version'>, Record<string, FieldRule>> = {
-	sidebar: {
-		open: { kind: 'boolean' },
-		width: {
-			kind: 'size',
-			min: LAYOUT_DEFAULTS_V0.sidebar.min,
-			max: LAYOUT_DEFAULTS_V0.sidebar.max,
-			example: LAYOUT_DEFAULTS_V0.sidebar.default,
-		},
-	},
-	inspector: {
-		open: { kind: 'boolean' },
-		width: {
-			kind: 'size',
-			min: LAYOUT_DEFAULTS_V0.inspector.min,
-			max: LAYOUT_DEFAULTS_V0.inspector.max,
-			example: LAYOUT_DEFAULTS_V0.inspector.default,
-		},
-	},
+	sidebar: side('sidebar'),
+	inspector: side('inspector'),
+	agents: side('agents'),
 	panel: {
 		open: { kind: 'boolean' },
-		height: {
-			kind: 'size',
-			min: LAYOUT_DEFAULTS_V0.panel.min,
-			example: LAYOUT_DEFAULTS_V0.panel.default,
-		},
+		height: { kind: 'size', ...LAYOUT_DEFAULTS_V0.panel },
 		maximized: { kind: 'boolean' },
 	},
 	compact: {
@@ -121,6 +111,8 @@ const RULES: Record<Exclude<keyof LayoutStateV0, 'version'>, Record<string, Fiel
 		sheet: { kind: 'boolean' },
 	},
 };
+
+const DRAWERS: readonly unknown[] = ['sidebar', 'inspector', 'agents'];
 
 const PARTS = Object.keys(RULES) as (keyof typeof RULES)[];
 
@@ -167,12 +159,12 @@ function checkField(field: string, rule: FieldRule, value: unknown): LayoutValid
 						`Set ${field} to true or false`
 					);
 		case 'drawer':
-			return value === null || value === 'sidebar' || value === 'inspector'
+			return value === null || DRAWERS.includes(value)
 				? null
 				: invalid(
 						field,
-						`${field} must be "sidebar", "inspector" or null; got ${describe(value)}`,
-						`Set ${field} to "sidebar", "inspector" or null`
+						`${field} must be "sidebar", "inspector", "agents" or null; got ${describe(value)}`,
+						`Set ${field} to "sidebar", "inspector", "agents" or null`
 					);
 		case 'size': {
 			const inRange =
@@ -184,7 +176,7 @@ function checkField(field: string, rule: FieldRule, value: unknown): LayoutValid
 			return invalid(
 				field,
 				`${field} must be an integer ${rangeText(rule)} CSS pixels; got ${describe(value)}`,
-				`Use a whole number ${rangeText(rule)}, e.g. ${rule.example}`,
+				`Use a whole number ${rangeText(rule)}, e.g. ${rule.default}`,
 				{ min: rule.min, ...(rule.max !== undefined ? { max: rule.max } : {}), value }
 			);
 		}
@@ -298,6 +290,7 @@ export function cloneLayout(state: LayoutStateV0): LayoutStateV0 {
 		version: 0,
 		sidebar: { ...state.sidebar },
 		inspector: { ...state.inspector },
+		agents: { ...state.agents },
 		panel: { ...state.panel },
 		compact: { ...state.compact },
 	};
@@ -316,12 +309,6 @@ export function layoutUndoPatch(state: LayoutStateV0, patch: LayoutPatchV0): Lay
 		undo[part] = Object.fromEntries(Object.keys(fields).map((name) => [name, previous[name]]));
 	}
 	return undo as LayoutPatchV0;
-}
-
-/** `state` without `version`, as `layout-set` takes it. */
-export function layoutAsPatch(state: LayoutStateV0): LayoutPatchV0 {
-	const { version: _version, ...rest } = cloneLayout(state);
-	return rest;
 }
 
 const APP_PARTS: readonly LayoutPart[] = ['sidebar', 'inspector', 'panel'];

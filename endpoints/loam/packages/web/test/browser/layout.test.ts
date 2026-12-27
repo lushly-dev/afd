@@ -65,11 +65,13 @@ async function expectDomMatches(page: Page): Promise<Layout> {
 	if (dom.layoutClass === 'compact') {
 		expect(dom.sidebar.present).toBe(layout.compact.drawer === 'sidebar');
 		expect(dom.inspector.present).toBe(layout.compact.drawer === 'inspector');
+		expect(dom.agents.present).toBe(layout.compact.drawer === 'agents');
 		expect(dom.panel.present).toBe(layout.compact.sheet);
 		return layout;
 	}
 	side(dom.sidebar, layout.sidebar);
 	side(dom.inspector, layout.inspector);
+	side(dom.agents, layout.agents);
 	expect(dom.panel.present).toBe(layout.panel.open);
 	if (dom.panel.mode === 'inline') expect(dom.panel.height).toBe(layout.panel.height);
 	if (dom.panel.mode === 'maximized') {
@@ -118,14 +120,17 @@ describe('P2-E13: E1: every layout change is a journaled command', () => {
 		await change(page, 'layout-set', () => page.keyboard.press('ControlOrMeta+B'));
 		await change(page, 'layout-set', () => page.keyboard.press('ControlOrMeta+Alt+B'));
 		await change(page, 'layout-set', () => page.keyboard.press('ControlOrMeta+J'));
+		await change(page, 'layout-set', () => page.keyboard.press('ControlOrMeta+Alt+A'));
 		const layout = await expectDomMatches(page);
-		expect([layout.sidebar.open, layout.inspector.open, layout.panel.open]).toEqual([
+		const { sidebar, inspector, panel, agents } = layout;
+		expect([sidebar, inspector, panel, agents].map(({ open }) => open)).toEqual([
+			true,
 			true,
 			true,
 			true,
 		]);
 
-		for (const part of ['sidebar', 'panel', 'inspector']) {
+		for (const part of ['sidebar', 'panel', 'inspector', 'agents']) {
 			await expectPressedToggle(page.locator(`loam-titlebar [data-toggle="${part}"]`));
 		}
 		await change(page, 'layout-set', () => page.locator('loam-panel button.maximize').click());

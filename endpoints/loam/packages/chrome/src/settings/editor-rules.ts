@@ -60,7 +60,7 @@ export interface OverrideV1 {
 }
 
 /**
- * The chords the shell keeps (phase 0's seven and 8.4's Mod+Alt+P, `SHELL_KEYBINDINGS_V0`, held equal by a unit), and Escape: an override
+ * The chords the shell keeps (phase 0's seven and 8.4's Mod+Alt+P, and #5767's Mod+Alt+A, `SHELL_KEYBINDINGS_V0`, held equal by a unit), and Escape: an override
  * on one shadows it, and F6, Shift+F6 and Escape no override may take (8.3, `KEYBINDING_RESERVED`).
  */
 export const SHELL_CHORDS: readonly string[] = [
@@ -68,6 +68,7 @@ export const SHELL_CHORDS: readonly string[] = [
 	'Mod+B',
 	'Mod+Alt+B',
 	'Mod+J',
+	'Mod+Alt+A',
 	'F6',
 	'Shift+F6',
 	'Mod+S',
@@ -280,9 +281,9 @@ export function overridesRefused(list: readonly OverrideV1[]): string | undefine
 		if (
 			target !== undefined &&
 			command !== 'section-open' &&
-			!(command === 'layout-set' && ['sidebar', 'inspector', 'panel'].includes(target))
+			!(command === 'layout-set' && ['sidebar', 'inspector', 'panel', 'agents'].includes(target))
 		)
-			return 'Give a target only to section-open, a section, or layout-set, sidebar, inspector or panel.';
+			return 'Give a target only to section-open, a section, or layout-set, sidebar, inspector, panel or agents.';
 		if (keys !== null) {
 			const chords = keys.split(' ');
 			if (chords.length > 2 || !chords.every(isChord))

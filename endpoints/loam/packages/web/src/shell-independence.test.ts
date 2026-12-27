@@ -35,7 +35,7 @@ const ALLOWED: ReadonlyArray<{ file: string; line: string }> = [
 		line: `\t/** A mounted entry's \`${APP}\` opt-in (Mail F8, ${APP}/spec.md §7.4). */`,
 	},
 	{
-		file: 'kernel/src/scope/scope-commands.ts',
+		file: 'kernel/src/scope/deployment-record.ts',
 		line: `\t'${APP}',`,
 	},
 	{

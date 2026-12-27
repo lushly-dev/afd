@@ -305,12 +305,12 @@ const serverRows = <T>(table: string): T[] =>
 	).map((row) => JSON.parse(row.value) as T);
 
 async function openCopilotPanel(page: Page): Promise<void> {
-	await agentCall(page, 'layout-set', { panel: { open: true } });
+	await agentCall(page, 'layout-set', { agents: { open: true } });
 	await page.waitForFunction(() =>
 		Boolean(
 			document
 				.querySelector('loam-shell')
-				?.shadowRoot?.querySelector('loam-panel loam-copilot-panel')
+				?.shadowRoot?.querySelector('loam-agents loam-copilot-panel')
 		)
 	);
 	await surfacesIdle(page);

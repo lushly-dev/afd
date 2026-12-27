@@ -779,7 +779,8 @@ export interface Layout {
 	sidebar: { open: boolean; width: number };
 	inspector: { open: boolean; width: number };
 	panel: { open: boolean; height: number; maximized: boolean };
-	compact: { drawer: 'sidebar' | 'inspector' | null; sheet: boolean };
+	agents: { open: boolean; width: number };
+	compact: { drawer: 'sidebar' | 'inspector' | 'agents' | null; sheet: boolean };
 }
 
 /** `layout-get` through `kernel.agent` (journaled, so read it after counting entries). */
@@ -804,6 +805,7 @@ export type PartName =
 	| 'main'
 	| 'inspector'
 	| 'panel'
+	| 'agents'
 	| 'statusbar';
 export type Parts = Record<PartName, PartBox> & { layoutClass: string };
 
@@ -821,6 +823,7 @@ export function parts(page: Page): Promise<Parts> {
 			'main',
 			'inspector',
 			'panel',
+			'agents',
 			'statusbar',
 		]) {
 			const element = root.querySelector(`loam-${tag}`) as HTMLElement | null;

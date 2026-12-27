@@ -8,6 +8,7 @@
 export const STATE_PROPERTIES = /* @__PURE__ */ Object.freeze([
 	'--_sidebar-width',
 	'--_inspector-width',
+	'--_agents-width',
 	'--_panel-height',
 	'--_actions-width',
 ] as const);

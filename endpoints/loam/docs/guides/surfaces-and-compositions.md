@@ -49,7 +49,7 @@ Dialogs, drawers, and popovers belong to the app session that opened them (or to
 - **Settings (`ui.settings`):** declare typed settings fields in the manifest; the shell renders the Settings UI, persists values, and scopes them cleanly.
 - **Experiments (`ui.experiments`):** declare feature flags in the manifest so users and operators can toggle them from one consistent surface.
 - **Notifications:** every app can emit notifications through the shell's `notification-push` command with no manifest grant required — never declare a `notifications` grant (`GRANT_UNKNOWN`), and do not build custom toast containers.
-- **Keybindings (`ui.surfaces.keybindings`):** declare app-local chords that automatically deactivate when the user switches away. Never claim any chord in `SHELL_RESERVED_CHORDS_V1` (`Mod+K`, `Mod+B`, `Mod+Alt+B`, `Mod+J`, `F6`, `Shift+F6`, `Mod+S`, `Mod+Alt+P`) — `loam app check` refuses collisions.
+- **Keybindings (`ui.surfaces.keybindings`):** declare app-local chords that automatically deactivate when the user switches away. Never claim any chord in `SHELL_RESERVED_CHORDS_V1` (`Mod+K`, `Mod+B`, `Mod+Alt+B`, `Mod+J`, `Mod+Alt+A`, `F6`, `Shift+F6`, `Mod+S`, `Mod+Alt+P`) — `loam app check` refuses collisions.
 
 ## 7. Violet tokens, icons, and accessibility
 

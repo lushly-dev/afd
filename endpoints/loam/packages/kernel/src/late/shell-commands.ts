@@ -47,7 +47,6 @@ import {
 	type LayoutPart,
 	type LayoutPatchV0,
 	type LayoutStateV0,
-	layoutAsPatch,
 	layoutUndoPatch,
 	undeclaredOpening,
 	validateLayoutPatch,
@@ -159,9 +158,12 @@ const pixels = () => z.optional(z.number()).check(z.describe(PIXELS));
 const widthPart = () =>
 	z.optional(z.strictObject({ open: z.optional(z.boolean()), width: pixels() }));
 
+const DRAWERS = ['sidebar', 'inspector', 'agents'] as const;
+
 const layoutPatchInput = z.strictObject({
 	sidebar: widthPart(),
 	inspector: widthPart(),
+	agents: widthPart(),
 	panel: z.optional(
 		z.strictObject({
 			open: z.optional(z.boolean()),
@@ -171,7 +173,7 @@ const layoutPatchInput = z.strictObject({
 	),
 	compact: z.optional(
 		z.strictObject({
-			drawer: z.optional(z.nullable(z.enum(['sidebar', 'inspector']))),
+			drawer: z.optional(z.nullable(z.enum(DRAWERS))),
 			sheet: z.optional(z.boolean()),
 		})
 	),
@@ -188,6 +190,7 @@ const LAYOUT_PATCH_JSON: JsonSchema = {
 	properties: {
 		sidebar: WIDTH_PART_JSON,
 		inspector: WIDTH_PART_JSON,
+		agents: WIDTH_PART_JSON,
 		panel: {
 			type: 'object',
 			properties: {
@@ -201,7 +204,7 @@ const LAYOUT_PATCH_JSON: JsonSchema = {
 			type: 'object',
 			properties: {
 				drawer: {
-					anyOf: [{ type: 'string', enum: ['sidebar', 'inspector'] }, { type: 'null' }],
+					anyOf: [{ type: 'string', enum: [...DRAWERS] }, { type: 'null' }],
 				} as JsonSchema,
 				sheet: { type: 'boolean' },
 			},
@@ -238,6 +241,16 @@ async function layoutRecordId(
 	return id === LAYOUT_VIEW_STATE_ID ? scopedLayout(context, deps) : id;
 }
 
+/** Write a checked patch: the agents' pane to `loam.layout`, which holds it for every owner (#5767), the rest to `id`. */
+function writeLayout(
+	{ viewState }: ShellCommandDeps,
+	id: string,
+	{ agents, ...own }: LayoutPatchV0
+): void {
+	if (agents) viewState.set(LAYOUT_VIEW_STATE_ID, { agents });
+	if (Object.keys(own).length > 0) viewState.set(id, own);
+}
+
 /** The record `layout-*` reads and writes: `context.scope`'s, not the active scope's (3.4). */
 const scopedLayout = (context: CommandContext, deps: ShellCommandDeps): Promise<string> =>
 	deps.state.scopedLayoutId(callScope(context).project, takesProject(deps.apps));
@@ -256,8 +269,12 @@ function routeViewStateGet(
 		async handler(input, context) {
 			const { id } = input as { id: string };
 			if (!mayRead(id, context, deps)) return unregistered(id);
-			const result = await original({ id: await layoutRecordId(id, context, deps) }, context);
-			return result.success ? { ...result, data: { ...(result.data as object), id } } : result;
+			const recordId = await layoutRecordId(id, context, deps);
+			const result = await original({ id: recordId }, context);
+			const state = deps.state.layoutOf(recordId);
+			return result.success
+				? { ...result, data: { ...(result.data as object), id, ...(state && { state }) } }
+				: result;
 		},
 	};
 }
@@ -306,14 +323,25 @@ function guardViewStateSet(
 			if (isLayoutId(recordId)) {
 				// A project's record read on first use is read before this writes it, as `layout-*` waits (7.6).
 				await deps.state.whenRead(recordId);
-				const current = deps.state.layoutOf(recordId);
-				if (current) {
+				const previous = deps.state.layoutOf(recordId);
+				if (previous) {
 					const checked = replace
-						? validateLayoutState(state)
-						: validateLayoutPatch(current, state);
+						? validateLayoutState({ agents: previous.agents, ...state })
+						: validateLayoutPatch(previous, state);
 					if (!checked.valid) return failure(checked.error);
 					const undeclared = undeclaredOpening(state, deps.state.declaredParts(recordId));
 					if (undeclared) return partUndeclared(undeclared);
+					const answer = () => ({ id, state: deps.state.layoutOf(recordId), previous });
+					if (replace || !state.agents) {
+						const result = await original({ ...(input as object), id: recordId }, context);
+						return result.success ? { ...result, data: answer() } : result;
+					}
+					// Two records, so the undo names the fields: a replacement would restore the owner's alone.
+					writeLayout(deps, recordId, state);
+					return success(answer(), {
+						undoCommand: 'view-state-set',
+						undoArgs: { id: recordId, state: layoutUndoPatch(previous, state) },
+					});
 				}
 			} else if (id === APPEARANCE_VIEW_STATE_ID) {
 				const previous = deps.state.appearance();
@@ -462,7 +490,7 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 			if (!checked.valid) return failure(checked.error);
 			const undeclared = undeclaredOpening(patch, state.declaredParts(id));
 			if (undeclared) return partUndeclared(undeclared);
-			viewState.set(id, patch as Record<string, unknown>);
+			writeLayout(deps, id, patch);
 			return success(state.layoutOf(id) as LayoutStateV0, {
 				undoCommand: 'layout-set',
 				undoArgs: layoutUndoPatch(previous, patch) as Record<string, unknown>,
@@ -482,11 +510,13 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler(_input, context) {
 			const id = await scopedLayout(context, deps);
-			const previous = state.layoutOf(id) as LayoutStateV0;
-			viewState.replace(id, state.layoutInitial() as unknown as Record<string, unknown>);
+			const { version: _version, ...undoArgs } = viewState.replace(
+				id,
+				state.layoutInitial() as unknown as Record<string, unknown>
+			);
 			return success(state.layoutOf(id) as LayoutStateV0, {
 				undoCommand: 'layout-set',
-				undoArgs: layoutAsPatch(previous) as Record<string, unknown>,
+				undoArgs,
 			});
 		},
 	});

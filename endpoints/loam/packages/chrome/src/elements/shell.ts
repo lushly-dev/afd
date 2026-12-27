@@ -47,7 +47,7 @@ import type { StateProperty } from '../state-properties.js';
 import { applyAppearance } from '../theme.js';
 import type { MainStateV1, UrlSyncV1 } from '../url-sync.js';
 import { APP_OPEN_EVENT, SECTION_OPEN_EVENT } from './app-entry.js';
-import { ACTION_EVENT, type ChromeAction, deepActiveElement } from './events.js';
+import { ACTION_EVENT, type ChromeAction, deepActiveElement, type ShellPart } from './events.js';
 import { focusPart } from './focus.js';
 import { defineNotice } from './notice-loader.js';
 import type { LoamPalette } from './palette.js';
@@ -121,7 +121,10 @@ const sideEmpty = {
 	sidebar: "The active app's navigation will appear here.",
 	inspector: 'Properties of the selection will appear here.',
 	panel: 'Output and logs will appear here.',
+	agents: 'No agent is set up here.',
 };
+
+const PARTS = ['sidebar', 'inspector', 'panel', 'agents'] as const;
 
 const template = html<LoamShell>`
 	${when(
@@ -162,7 +165,6 @@ const template = html<LoamShell>`
 				<loam-resize-handle
 					slot="handle"
 					class="sidebar-handle"
-					${ref('sidebarHandle')}
 					growth="end"
 					label="Resize sidebar"
 					data-resizes="sidebar"
@@ -201,7 +203,6 @@ const template = html<LoamShell>`
 				<loam-resize-handle
 					slot="handle"
 					class="inspector-handle"
-					${ref('inspectorHandle')}
 					growth="start"
 					label="Resize inspector"
 					data-resizes="inspector"
@@ -221,7 +222,6 @@ const template = html<LoamShell>`
 				<loam-resize-handle
 					slot="handle"
 					class="panel-handle"
-					${ref('panelHandle')}
 					growth="up"
 					label="Resize panel"
 					data-resizes="panel"
@@ -232,6 +232,26 @@ const template = html<LoamShell>`
 					?hidden="${(x) => x.presentation.panel !== 'inline'}"
 				></loam-resize-handle>
 			</loam-panel>
+			<loam-agents
+				data-part="agents"
+				heading="Agents"
+				mode="${(x) => x.presentation.agents}"
+				?hidden="${(x) => x.presentation.agents === 'closed'}"
+			>
+				<loam-empty-state message="${() => sideEmpty.agents}"></loam-empty-state>
+				<loam-resize-handle
+					slot="handle"
+					class="agents-handle"
+					growth="start"
+					label="Resize agents"
+					data-resizes="agents"
+					value="${(x) => x.layout.agents.width}"
+					min="${() => LAYOUT_DEFAULTS_V0.agents.min}"
+					max="${() => LAYOUT_DEFAULTS_V0.agents.max}"
+					preset="${() => LAYOUT_DEFAULTS_V0.agents.default}"
+					?hidden="${(x) => x.presentation.agents !== 'inline'}"
+				></loam-resize-handle>
+			</loam-agents>
 			<loam-statusbar
 				data-part="statusbar"
 				?hidden="${(x) => x.presentation.layoutClass === 'compact'}"
@@ -265,9 +285,6 @@ export class LoamShell extends FASTElement {
 	/** True once the first appearance, layout and session reads are in, so parts render themed. */
 	declare booted: boolean;
 	declare palette: LoamPalette;
-	declare sidebarHandle: LoamResizeHandle;
-	declare inspectorHandle: LoamResizeHandle;
-	declare panelHandle: LoamResizeHandle;
 
 	/** Main's landing heading: the empty shell's until the app surfaces say otherwise. */
 	declare landing: string;
@@ -312,8 +329,8 @@ export class LoamShell extends FASTElement {
 	/** Where the shell reads the journal's last sequence number at boot. */
 	journal: JournalReader | null = null;
 	/**
-	 * The copilot's panel, which loads into the panel part when it first opens (phase 5 specification, 3.2), with the
-	 * host's side it hears. Null: the panel part keeps its empty state (or desktop empty-model CTA when set).
+	 * The copilot, which loads into the agents' pane when it first opens (phase 5 specification, 3.2), with the
+	 * host's side it hears. Null: the pane keeps its empty state (or desktop empty-model CTA when set).
 	 */
 	copilot: {
 		host?: import('../copilot/panel.js').CopilotPanelHostV1;
@@ -391,14 +408,7 @@ export class LoamShell extends FASTElement {
 
 	/** The parts shown now, for the title bar's toggles. */
 	get shownParts(): string {
-		const p = this.presentation;
-		return [
-			p.sidebar !== 'closed' ? 'sidebar' : '',
-			p.inspector !== 'closed' ? 'inspector' : '',
-			p.panel !== 'closed' ? 'panel' : '',
-		]
-			.filter(Boolean)
-			.join(' ');
+		return PARTS.filter((part) => this.presentation[part] !== 'closed').join(' ');
 	}
 
 	/** Resolves once the shell has read the kernel's state and bound its listeners. */
@@ -479,7 +489,7 @@ export class LoamShell extends FASTElement {
 		// The rail's sections, and its switcher, whose list is the `switcher` chunk's (7.2).
 		this.#listen(this, SECTION_OPEN_EVENT, async (event) => {
 			// Settings shares the landing page's layout. Close its modal before the section takes focus.
-			if (this.#drawerOpen()) await this.#closeDrawer();
+			if (this.drawerOpen()) await this.#closeDrawer();
 			void kernel.call('section-open', (event as CustomEvent<{ section: string }>).detail);
 		});
 		this.#listen(this, SWITCHER_OPEN_EVENT, (event) => {
@@ -563,9 +573,9 @@ export class LoamShell extends FASTElement {
 			// What E1 reads: everything requested before this mark is the first paint (2.2).
 			view.performance?.mark?.('loam-stage-b');
 			void kernel.startApps();
-			// A panel restored open: boot's `#present` ran before the part rendered, so the copilot mounts here,
+			// A pane restored open: boot's `#present` ran before the part rendered, so the copilot mounts here,
 			// after first paint (phase 8's Trial B found it pressed and empty after a reload).
-			if (this.presentation.panel !== 'closed') this.#openCopilot();
+			if (this.presentation.agents !== 'closed') this.#openCopilot();
 			// Its chunk loads beside stage B; it starts once stage B ends.
 			if (this.appCount > 0) void this.#loadApps();
 			whenIdle(view, () => {
@@ -888,23 +898,17 @@ export class LoamShell extends FASTElement {
 		const layout = this.layout;
 		this.#setState('--_sidebar-width', layout.sidebar.width);
 		this.#setState('--_inspector-width', layout.inspector.width);
+		this.#setState('--_agents-width', layout.agents.width);
 		this.#setState('--_panel-height', layout.panel.height);
 		const rail =
 			Number.parseFloat(getComputedStyle(this).getPropertyValue('--violet-shell-size-rail')) || 48;
 		const presentation = presentLayout(layout, this.#layoutClass, { width: this.#width, rail });
 		this.presentation = presentation;
 		this.dataset.layoutClass = presentation.layoutClass;
-		this.dataset.sidebar = presentation.sidebar;
-		this.dataset.inspector = presentation.inspector;
-		this.dataset.panel = presentation.panel;
+		for (const part of PARTS) this.dataset[part] = presentation[part];
 		this.#measurePanelMax();
-		if (
-			this.tasksOpen &&
-			(presentation.sidebar === 'drawer' || presentation.inspector === 'drawer')
-		) {
-			this.closeTasks(false);
-		}
-		if (presentation.panel !== 'closed') this.#openCopilot();
+		if (this.tasksOpen && this.drawerOpen()) this.closeTasks(false);
+		if (presentation.agents !== 'closed') this.#openCopilot();
 	}
 
 	#copilotChunk() {
@@ -915,41 +919,15 @@ export class LoamShell extends FASTElement {
 		return this.shadowRoot?.querySelector<T>(selector) ?? null;
 	}
 
-	/** The copilot's chunk, once, the first time the panel part opens: never in first paint (phase 5's 2). */
-	#openCopilot(): void {
-		const part = this.#q('loam-panel');
-		if (!this.copilot || this.#copilot || !this.kernel || !part) return;
+	/** The copilot's chunk, once, the first time the agents' pane opens: never in first paint (phase 5's 2). */
+	#openCopilot(): Promise<void> | undefined {
+		const part = this.#q('loam-agents');
+		if (!this.copilot || !this.kernel || !part) return;
 		const { kernel, copilot } = this;
-		this.#copilot = this.#copilotChunk()
+		this.#copilot ??= this.#copilotChunk()
 			.then(({ mountCopilotPanel }) => mountCopilotPanel(part, { kernel, ...copilot }))
-			.then(
-				() => undefined,
-				(error: unknown) => reportError(error)
-			);
-	}
-
-	/**
-	 * Focus the copilot's message box once its panel has mounted; with no copilot, nothing moves. The part, the chunk and
-	 * the composer's own field each arrive in their own time, so it tries until focus lands, for a few seconds at most, and
-	 * stops once the panel closes or focus has moved anywhere else: where the person put it, it stays.
-	 */
-	async #focusCopilot(): Promise<void> {
-		if (!this.copilot) return;
-		const from = deepActiveElement(this.ownerDocument);
-		const until = performance.now() + 5000;
-		// Read afresh after each wait: the person can close the panel, or the shell leave the page, meanwhile.
-		const closed = () => !this.$fastController.isConnected || this.presentation.panel === 'closed';
-		while (performance.now() < until && !closed()) {
-			this.#openCopilot();
-			await this.#copilot;
-			if (closed() || deepActiveElement(this.ownerDocument) !== from) return;
-			const panel = this.#q('loam-panel > loam-copilot-panel') as {
-				focusInput?(): boolean;
-			} | null;
-			if (panel?.focusInput?.()) return;
-			// A timer, not a frame: a page the browser does not paint runs no frames.
-			await new Promise((resolve) => setTimeout(resolve, 50));
-		}
+			.then(() => {}, reportError);
+		return this.#copilot;
 	}
 
 	/** Safe reload guard called by desktop `setup_apply_reload` (phase 5 no-terminal amendment, 9.2 step 6). */
@@ -1091,19 +1069,27 @@ export class LoamShell extends FASTElement {
 		panel?.close?.(restoreFocus);
 	}
 
-	async toggle(part: 'sidebar' | 'inspector' | 'panel'): Promise<void> {
-		if (this.apps?.undeclared(part)) return;
-		await this.#changePart(part, 'toggle');
+	/** Open or close `part`, by `change` when the caller has its own way to open it. */
+	async toggle(
+		part: ShellPart,
+		change: () => Promise<unknown> = () => this.#changePart(part, 'toggle')
+	): Promise<void> {
+		if (part !== 'agents' && this.apps?.undeclared(part)) return;
+		const from = deepActiveElement(this.ownerDocument);
+		await change();
+		await this.#layoutRead;
+		// Opened from its button or its chord, the pane takes focus to the copilot's message box: left on the button, the
+		// person's Enter closed it again (phase 8's Trial B).
+		if (part !== 'agents' || this.presentation.agents === 'closed') return;
+		await this.#openCopilot();
+		if (this.copilot) (await this.#copilotChunk()).focusCopilot(this, from);
 	}
 
 	/**
 	 * Close or toggle a part. When it held focus and was not a modal drawer (which returns focus itself),
 	 * focus moves to the part's toggle in the title bar rather than to the page.
 	 */
-	async #changePart(
-		part: 'sidebar' | 'inspector' | 'panel',
-		action: 'toggle' | 'close'
-	): Promise<void> {
+	async #changePart(part: ShellPart, action: 'toggle' | 'close'): Promise<void> {
 		const mode = this.presentation[part];
 		const element = this.#q(`loam-${part}`);
 		const active = deepActiveElement(this.ownerDocument);
@@ -1143,12 +1129,7 @@ export class LoamShell extends FASTElement {
 				void import('../builder/new-app.js').then((m) => m.runApp(this)).catch(reportError);
 				break;
 			case 'toggle':
-				void this.toggle(detail.part).then(() => {
-					// Opening the panel from its button moves focus to the copilot's message box: left on the button, the
-					// person's Enter closed the panel again (phase 8's Trial B).
-					if (detail.part === 'panel' && this.presentation.panel !== 'closed')
-						void this.#focusCopilot();
-				});
+				void this.toggle(detail.part);
 				break;
 			case 'close':
 				void this.#changePart(detail.part, 'close');
@@ -1199,17 +1180,11 @@ export class LoamShell extends FASTElement {
 	#onResize(event: Event, commit: boolean): void {
 		// The listener is on the host, so the target is retargeted to it; the handle is first on the path.
 		const handle = event.composedPath()[0] as LoamResizeHandle;
-		const part = handle.dataset.resizes as 'sidebar' | 'inspector' | 'panel' | undefined;
+		const part = handle.dataset.resizes as ShellPart | undefined;
 		const { value } = (event as CustomEvent<ResizeDetail>).detail;
 		if (!part) return;
 		if (!commit) {
-			const property: StateProperty =
-				part === 'panel'
-					? '--_panel-height'
-					: part === 'sidebar'
-						? '--_sidebar-width'
-						: '--_inspector-width';
-			this.#setState(property, value);
+			this.#setState(part === 'panel' ? '--_panel-height' : `--_${part}-width`, value);
 			return;
 		}
 		void this.#change(() =>
@@ -1313,9 +1288,14 @@ export class LoamShell extends FASTElement {
 			else if (binding.command) this.#run(binding.command, {});
 			return;
 		}
-		if (event.key === 'Escape' && !paletteOpen && !this.#drawerOpen()) {
+		if (event.key === 'Escape' && !paletteOpen) {
 			const p = this.presentation;
-			if (p.inspector === 'overlay') void this.#changePart('inspector', 'close');
+			// An open drawer hears Escape itself; one still loading cannot, and must not open after it.
+			if (this.drawerOpen()) {
+				if (!this.#q('[mode="drawer"]')?.shadowRoot?.querySelector('[open]'))
+					void this.#closeDrawer();
+			} else if (p.agents === 'overlay') void this.#changePart('agents', 'close');
+			else if (p.inspector === 'overlay') void this.#changePart('inspector', 'close');
 			else if (p.panel === 'sheet') void this.#changePart('panel', 'close');
 			else if (p.sidebar === 'overlay') void this.#changePart('sidebar', 'close');
 		}
@@ -1365,7 +1345,7 @@ export class LoamShell extends FASTElement {
 	): boolean {
 		if (action === 'shell-save') return this.#saver?.(path, repeat) ?? false;
 		if (action === 'shell-project-switcher') return this.#pressSwitcher();
-		if (this.#drawerOpen() || this.apps?.modalOpen) return false;
+		if (this.drawerOpen() || this.apps?.modalOpen) return false;
 		return this.#moveFocus(action === 'shell-focus-next' ? 'next' : 'previous');
 	}
 
@@ -1382,8 +1362,9 @@ export class LoamShell extends FASTElement {
 		return false;
 	}
 
-	#drawerOpen(): boolean {
-		return this.presentation.sidebar === 'drawer' || this.presentation.inspector === 'drawer';
+	/** Whether the compact class shows a part as its modal drawer, or is about to. */
+	drawerOpen(): boolean {
+		return PARTS.some((part) => this.presentation[part] === 'drawer');
 	}
 
 	/** The parts present now, in F6's order. */

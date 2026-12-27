@@ -71,7 +71,7 @@ describe("Loam's Violet tree", () => {
 		const componentCount = entries.filter((entry) => entry.kind === 'component').length;
 		const shellCount = entries.filter((entry) => entry.kind === 'shell').length;
 		expect(componentCount).toBe(104);
-		expect(shellCount).toBe(19);
+		expect(shellCount).toBe(22);
 		expect(contractIds).toHaveLength(componentCount + shellCount);
 		for (const id of contractIds) expect(id.startsWith('ref.')).toBe(false);
 	});
@@ -294,6 +294,7 @@ describe('theme:check', () => {
 		const layoutDefaults = {
 			sidebar: { default: 260, min: 200, max: 480 },
 			inspector: { default: 300, min: 240, max: 520 },
+			agents: { default: 360, min: 280, max: 640 },
 			panel: { default: 240, min: 120 },
 			mainMin: 360,
 		};
@@ -313,6 +314,7 @@ describe('theme:check', () => {
 		const layoutDefaults = {
 			sidebar: { default: 260, min: 200, max: 480 },
 			inspector: { default: 300, min: 240, max: 520 },
+			agents: { default: 360, min: 280, max: 640 },
 			panel: { default: 240, min: 120 },
 			mainMin: 400,
 		};
@@ -367,6 +369,7 @@ describe('theme:check', () => {
 		const spec = {
 			sidebar: { default: 260, min: 200, max: 480 },
 			inspector: { default: 300, min: 240, max: 520 },
+			agents: { default: 360, min: 280, max: 640 },
 			panel: { default: 240, min: 120 },
 			mainMin: 360,
 		};
@@ -377,7 +380,7 @@ describe('theme:check', () => {
 		expect(errors[0]).toMatch(
 			/shell\.size\.sidebar\.max is 480px in loam, but .*sidebar\.max is 500/
 		);
-		expect(compareLayoutDefaults(resolved, {})).toHaveLength(9);
+		expect(compareLayoutDefaults(resolved, {})).toHaveLength(12);
 	});
 
 	it('reports a broken reference', async () => {
@@ -393,6 +396,7 @@ describe('theme:check', () => {
 		const layoutDefaults = {
 			sidebar: { default: 260, min: 200, max: 480 },
 			inspector: { default: 300, min: 240, max: 520 },
+			agents: { default: 360, min: 280, max: 640 },
 			panel: { default: 240, min: 120 },
 			mainMin: 360,
 		};
@@ -518,7 +522,7 @@ describe('DTCG tree files (#1974)', () => {
 			motion: 5,
 			typography: 34,
 			radius: 8,
-			spacing: 42,
+			spacing: 45,
 			shadow: 4,
 			'z-index': 7,
 		});
