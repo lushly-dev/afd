@@ -374,7 +374,7 @@ sequenceDiagram
 - **Shell commands, minimum.** `app-list`, `app-get`, `app-open`, `app-close`,
   `app-command-list`, `app-instance-list`, `app-instance-refresh`,
   `app-selection-get`, `app-selection-set`; `status-item-set`; `project-create`,
-  `project-list`, `project-get`, `project-update`, `project-archive`, `project-restore`, `project-summary-get`;
+  `project-list`, `project-work-list`, `project-get`, `project-update`, `project-archive`, `project-restore`, `project-summary-get`;
   `connection-list`, with `connection` among the shell's domains (phase 6's 10.8);
   `scope-get`, `scope-set`; `workspace-get`, `workspace-app-list`, `workspace-app-set`; `section-open`, `section-get`; `app-route-set`; `view-state-get`, `view-state-set`,
   `view-state-list`; `layout-get`, `layout-set`, `layout-reset`;

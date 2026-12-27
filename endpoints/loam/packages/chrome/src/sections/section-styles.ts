@@ -9,6 +9,10 @@ export const styles = css`
 		font-size: var(--violet-type-body-size);
 		line-height: var(--violet-type-body-line);
 	}
+	/* The form in it shows before the hub's chunk is here. */
+	loam-project-hub:not(:defined) {
+		display: block;
+	}
 	.section {
 		display: grid;
 		gap: var(--violet-space-layout-page);
@@ -83,29 +87,6 @@ export const styles = css`
 		border-radius: var(--violet-radius-control);
 		background: var(--violet-color-surface-card);
 	}
-	.tools {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: end;
-		gap: var(--violet-space-inline-group);
-	}
-	.tools violet-text-field {
-		flex: 1 1 var(--violet-shell-size-sidebar-min);
-		min-inline-size: 0;
-		max-inline-size: var(--violet-shell-size-main-min);
-	}
-	.check {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--violet-space-inline-tight);
-		min-block-size: var(--violet-size-target-natural);
-	}
-	.check input {
-		inline-size: var(--violet-type-caption-line);
-		block-size: var(--violet-type-caption-line);
-		margin: 0;
-		accent-color: var(--violet-color-control-selected-background);
-	}
 	violet-text-field[invalid]::part(error-message),
 	.failure {
 		color: var(--violet-color-state-danger-text);
@@ -115,59 +96,7 @@ export const styles = css`
 	violet-text-field::part(error-message) {
 		overflow-wrap: anywhere;
 	}
-	table {
-		inline-size: 100%;
-		border-spacing: 0;
-		border-radius: var(--violet-radius-control);
-		border: 1px solid var(--violet-color-border-subtle);
-		background: var(--violet-color-surface-card);
-	}
-	th,
-	td {
-		padding-block: var(--violet-space-stack-section);
-		padding-inline: var(--violet-space-layout-panel);
-		border-block-end: 1px solid var(--violet-color-border-subtle);
-		text-align: start;
-		vertical-align: middle;
-		overflow-wrap: anywhere;
-	}
-	tbody tr:last-child td {
-		border: 0;
-	}
-	tbody tr:hover, tbody tr:focus-within {
-		background: var(--violet-color-surface-subtle);
-	}
-	td:first-child {
-		inline-size: 40%;
-	}
-	td:not(:first-child) {
-		color: var(--violet-color-text-secondary);
-		font-size: var(--violet-type-label-size);
-		font-variant-numeric: tabular-nums;
-	}
-	td a[data-project] {
-		display: inline-flex;
-		gap: var(--violet-space-inline-group);
-		align-items: center;
-		font-weight: var(--violet-weight-semibold);
-		text-decoration: none;
-	}
-	td a[data-project]:hover {
-		text-decoration: underline;
-	}
-	td violet-icon {
-		flex: none;
-		--violet-icon-size: var(--violet-type-body-line);
-		color: var(--violet-color-text-secondary);
-	}
-	th {
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-		font-weight: var(--violet-type-label-weight);
-		color: var(--violet-color-text-secondary);
-	}
 	/* A standalone link is a 24 px target (design.md). */
-	td a,
 	.all a,
 	ul a {
 		display: inline-block;
@@ -239,8 +168,9 @@ export const styles = css`
 	.read-failure:not([hidden]) {
 		margin-block-start: var(--violet-space-stack-section);
 	}
+	/* Fixed: placed below a long list, it would stretch the window past the shell. */
 	.said {
-		position: absolute;
+		position: fixed;
 		inline-size: 1px;
 		block-size: 1px;
 		overflow: hidden;
@@ -249,9 +179,6 @@ export const styles = css`
 	}
 	@media (max-width: 640px) {
 		.section { gap: var(--violet-space-stack-section); }
-		td:first-child { inline-size: auto; }
-		td, th { padding-inline: var(--violet-space-inline-tight); }
-		td violet-icon { display: none; }
 	}
 	@media (forced-colors: active) {
 		:host,
@@ -272,7 +199,6 @@ export const styles = css`
 		.empty,
 		.muted,
 		.failure,
-		th,
 		h3,
 		.facts dt,
 		.counts dt,

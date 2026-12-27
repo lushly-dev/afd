@@ -30,9 +30,10 @@ import {
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { checkStamped } from '../scope/stores.js';
+import { DOCUMENT_TABLE } from '../scope/tables.js';
 
 /** The record table (documents specification, 3). */
-export const DOCUMENT_TABLE = 'document';
+export { DOCUMENT_TABLE };
 
 /**
  * The store key of a document's content, `doc/<id>` (3): the SDK's `documentContentKey`, which `late`

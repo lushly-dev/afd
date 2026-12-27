@@ -139,6 +139,13 @@ export type {
 	KernelPrincipalV1,
 	PrincipalInputV1,
 } from './scope/principal.js';
+export type { ProjectCustomerV1 } from './scope/project-search.js';
+export type {
+	ProjectLatestV1,
+	ProjectWorkListV1,
+	ProjectWorkV1,
+} from './scope/project-work-rows.js';
+export type { ProjectPersonV1 } from './scope/project-work-search.js';
 // `SHELL_COMMAND_NAMES` is late-only and used inside the kernel only, so it is not re-exported from the root.
 export { APPS_VIEW_STATE_ID, type MainStateV2, SCOPE_VIEW_STATE_ID } from './shell-state.js';
 // Phase 6's trust records: runtime values are on `@lushly-dev/loam-kernel/trust-records`, out of the root's graph;

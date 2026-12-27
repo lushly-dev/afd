@@ -10,8 +10,8 @@ export interface ProjectCustomerV1 {
 }
 
 /** What of a project a caller may see and search: an app's rows have no customer or purpose. */
-type Row = Pick<ProjectV1, 'id' | 'slug' | 'name' | 'createdAt' | 'updatedAt'> &
-	Partial<Pick<ProjectV1, 'customer' | 'purpose'>>;
+export type ProjectRow = Pick<ProjectV1, 'id' | 'slug' | 'name' | 'createdAt' | 'updatedAt'> &
+	Partial<Pick<ProjectV1, 'customer' | 'purpose'>> & { latest?: { at: number } | null };
 
 /**
  * Text as it is compared: without case, extra spaces or the accents of Latin, Greek and Cyrillic letters. Another
@@ -31,7 +31,7 @@ const whose = (customer: string | null | undefined): string | null =>
 	customer == null ? null : folded(customer);
 
 /** One customer's projects as one row, in the spelling most of them have. */
-function spelled(rows: readonly Row[]): ProjectCustomerV1 {
+function spelled(rows: readonly ProjectRow[]): ProjectCustomerV1 {
 	const times = new Map<string | null, number>();
 	for (const { customer = null } of [...rows].sort((a, b) => b.updatedAt - a.updatedAt))
 		times.set(customer, (times.get(customer) ?? 0) + 1);
@@ -41,25 +41,29 @@ function spelled(rows: readonly Row[]): ProjectCustomerV1 {
 }
 
 /** `Acme 2` before `Acme 10`; two texts it takes for one number, `Acme 1` and `Acme 01`, still each in their place. */
-const byText = (a: string, b: string): number =>
+export const byText = (a: string, b: string): number =>
 	a.localeCompare(b, 'en', { numeric: true }) || Number(a > b) - Number(a < b);
 
 /** The rows that hold every word of `query`, then `customer`'s, sorted; and whose they are before `customer` chose. */
-export function searchProjects<T extends Row>(
+export function searchProjects<T extends ProjectRow>(
 	all: readonly T[],
 	{
 		query = '',
 		customer,
 		sort = 'created',
+		words: also,
 	}: {
 		query?: string;
 		customer?: string | null;
-		sort?: 'created' | 'updated' | 'name' | 'customer';
+		sort?: 'created' | 'updated' | 'latest' | 'name' | 'customer';
+		/** What else of a row is searched. */
+		words?: (row: T) => string;
 	}
 ): { rows: T[]; customers: ProjectCustomerV1[] } {
 	const words = folded(query).split(' ');
-	const matching = all.filter(({ name, slug, customer, purpose }) => {
-		const text = folded([name, slug, customer ?? '', purpose ?? ''].join(' '));
+	const matching = all.filter((row) => {
+		const { name, slug, customer, purpose } = row;
+		const text = folded([name, slug, customer ?? '', purpose ?? '', also?.(row) ?? ''].join(' '));
 		return words.every((word) => text.includes(word));
 	});
 	const theirs = new Map<string | null, T[]>();
@@ -72,6 +76,8 @@ export function searchProjects<T extends Row>(
 	const orders: Record<typeof sort, (a: T, b: T) => number> = {
 		created: first,
 		updated: (a, b) => b.updatedAt - a.updatedAt || first(a, b),
+		// One with no work yet stands where its own record last changed.
+		latest: (a, b) => (b.latest?.at ?? b.updatedAt) - (a.latest?.at ?? a.updatedAt) || first(a, b),
 		name: (a, b) => byText(a.name, b.name) || first(a, b),
 		// The team's own last, after every customer's.
 		customer: (a, b) =>

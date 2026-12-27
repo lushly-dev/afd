@@ -1,5 +1,5 @@
 /**
- * @fileoverview Phase 3's table names, in `late/`, where their only readers and writers load (13).
+ * @fileoverview Phase 3's table names, in `late/`, where their only readers and writers load (13), and the documents'.
  */
 
 /**
@@ -16,3 +16,6 @@ export const AGENT_MEMBER_TABLE = 'agent-member';
  * deleted only by the undo that names it.
  */
 export const AGENT_MEMBER_UNDO_TABLE = 'agent-member-undo';
+
+/** The documents' records (documents specification, 3), which a project's list of work reads too (phase 2, 7.7). */
+export const DOCUMENT_TABLE = 'document';

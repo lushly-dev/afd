@@ -136,6 +136,7 @@ const ACTS_ON_ATLAS: Record<string, (w: Workspace) => Promise<Record<string, unk
 	'project-get': async () => ({ project: 'atlas' }),
 	'project-get, by id': async (w) => ({ project: w.projects.atlas.id }),
 	'project-summary-get': async () => ({ project: 'atlas' }),
+	'project-work-list': async () => ({}),
 	'project-update': async () => ({ project: 'atlas', name: 'Renamed' }),
 	'project-archive': async () => ({ project: 'atlas' }),
 	'project-restore': async () => ({ project: 'atlas' }),
@@ -162,6 +163,7 @@ const notice = async (w: Workspace) =>
 /** Where the card of a call made in the workspace says it acts, when that is more than Atlas. */
 const PLACES: Record<string, string> = {
 	'document-list, of every project': 'Atlas, Beacon and the workspace',
+	'project-work-list': 'Atlas, Beacon and the workspace',
 	'notification-read, all': 'Atlas, Beacon and the workspace',
 	'notification-archive, all': 'Atlas, Beacon and the workspace',
 	'document-move': 'Atlas and the workspace',
@@ -590,7 +592,9 @@ it('knows every shell command whose input has a field that names a project or a 
 		// A builder's draft is its person's, in no project (phase 7's section 3), so none of its commands is listed.
 		.filter((name) => !name.startsWith('app-'))
 		.sort();
-	const known = [...new Set(Object.keys(ACTS_ON_ATLAS).map(commandOf)), ...Object.keys(NOT_ASKED)];
+	const known = [...new Set(Object.keys(ACTS_ON_ATLAS).map(commandOf)), ...Object.keys(NOT_ASKED)]
+		// Held above, though it names none: it reads them all.
+		.filter((name) => name !== 'project-work-list');
 	expect(naming).toEqual(known.sort());
 });
 

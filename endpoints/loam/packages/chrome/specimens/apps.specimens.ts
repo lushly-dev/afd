@@ -574,6 +574,8 @@ const SECTION_PROJECTS = [
 		id: 'prj_atlas',
 		slug: 'atlas',
 		name: 'Atlas',
+		customer: 'Harbor Books',
+		purpose: 'Sell maps online',
 		icon: 'system/folder',
 		status: 'active',
 		updatedAt: AT,
@@ -603,6 +605,33 @@ const SECTION_PROJECTS = [
 	updatedBy: 'local',
 	...project,
 }));
+/** What the hub reads: Atlas with a page two people work on, the rest with nothing made yet. */
+const SECTION_PEOPLE = [
+	{ id: 'bea', name: 'Bea Adams', projects: 1 },
+	{ id: 'cy', name: 'Cy Bell', projects: 1 },
+];
+const workOf = (projects: unknown[]) => ({
+	projects: (projects as typeof SECTION_PROJECTS).map((project) => ({
+		...project,
+		...(project.id === 'prj_atlas'
+			? {
+					latest: {
+						document: 'doc_plan',
+						title: 'Home page',
+						type: 'jots',
+						at: AT,
+						by: 'bea',
+						made: true,
+					},
+					people: SECTION_PEOPLE.map(({ id }) => id),
+					documents: 1,
+				}
+			: { latest: null, people: [], documents: 0 }),
+	})),
+	total: projects.length,
+	people: SECTION_PEOPLE,
+	teamRead: true,
+});
 const ATLAS_SCOPE = { workspace: 'personal', project: 'prj_atlas' };
 /** A home's rows: an app with counts, an app whose text is markup rendered as text, one that timed out, one trimmed. */
 const SECTION_SUMMARIES = [
@@ -675,16 +704,18 @@ const section =
 					? { success: true, data: answers[name] }
 					: name === 'project-list'
 						? { success: true, data: { projects, total: projects.length } }
-						: name === 'project-summary-get'
-							? { success: true, data: { project: projects[0], summaries } }
-							: {
-									success: false,
-									error: {
-										code: 'PROJECT_SLUG_UNAVAILABLE',
-										message: "That slug can't be used. Choose another",
-										suggestion: 'Choose another slug; a slug cannot change once created',
+						: name === 'project-work-list'
+							? { success: true, data: workOf(projects) }
+							: name === 'project-summary-get'
+								? { success: true, data: { project: projects[0], summaries } }
+								: {
+										success: false,
+										error: {
+											code: 'PROJECT_SLUG_UNAVAILABLE',
+											message: "That slug can't be used. Choose another",
+											suggestion: 'Choose another slug; a slug cannot change once created',
+										},
 									},
-								},
 		} as never;
 		element.base = 'https://loam.example/';
 		wrapper.append(element);

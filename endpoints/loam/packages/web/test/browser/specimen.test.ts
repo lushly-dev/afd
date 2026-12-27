@@ -170,7 +170,7 @@ const APP_CAPTURES: [string, string][] = [
 	['app-console-mounted', 'MOUNT_UNREACHABLE'],
 	// Phase 2's step 7: the projects section's list, its refused form, its empty state, a home, and a home of
 	// long, empty and right-to-left summaries at 320 CSS px.
-	['app-projects-section', 'table "Projects"'],
+	['app-projects-section', 'list "Harbor Books 1"'],
 	['app-projects-section-form', "Error: That slug can't be used"],
 	['app-projects-section-empty', 'No projects yet'],
 	['app-projects-section-home', 'article "Slow"'],

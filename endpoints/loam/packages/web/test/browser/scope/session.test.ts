@@ -295,7 +295,7 @@ describe('P2-E4: scope in the context, the journal and replay, in Chromium', () 
 		// Tasks left, for the projects section's list; the rail read again, tasks dimmed with no project.
 		await expect.poll(() => new URL(page.url()).pathname).toBe('/personal/~/projects');
 		await expect
-			.poll(() => page.locator('loam-projects-section tbody a').allTextContents())
+			.poll(() => page.locator('loam-project-hub a[data-project]').allTextContents())
 			.toEqual(['Beacon']);
 		await expect
 			.poll(() =>
