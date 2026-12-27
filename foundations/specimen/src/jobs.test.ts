@@ -862,6 +862,86 @@ describe('job capture plan, validation, and unchanged/not-taken states', () => {
 		).rejects.toThrow(/filter\.tags/);
 	});
 
+	it('refuses empty filter.ids in set-backed a11y and checks the whole set when ids is omitted', async () => {
+		const root = await scratchDir();
+		await writeFile(join(root, 'app.ts'), 'export const NotesApp = {};\n', 'utf8');
+		await writeFile(
+			join(root, 'specimen.config.json'),
+			JSON.stringify({
+				specimens: [
+					{ id: 'plain-button', title: 'Button', module: './app.ts', exportName: 'NotesApp' },
+				],
+			}),
+			'utf8'
+		);
+		const plan = resolveJobCapturePlan(sampleEntry, sampleScenario);
+		const passObs = makeObservation('<main><button>Save</button></main>', {
+			checkpoint: 'two-editors',
+		});
+		passObs.manifest.specimenId = sampleEntry.id;
+		const failObs = makeObservation('<main><button></button></main>', {
+			checkpoint: 'conflict-notice',
+		});
+		failObs.manifest.specimenId = sampleEntry.id;
+		const passedRun = await finalizeJobRun({
+			root,
+			entry: sampleEntry,
+			scenario: sampleScenario,
+			capturePlan: plan,
+			driverResult: {
+				status: 'passed',
+				steps: [
+					{ step: 1, status: 'passed' },
+					{ step: 2, status: 'passed' },
+					{ step: 3, status: 'passed' },
+					{ step: 4, status: 'passed', actions: 1 },
+				],
+			},
+			capturedByKey: new Map([
+				['example-keep-a-draft/3', { observation: passObs, screenshotSource: null }],
+				['example-keep-a-draft/4', { observation: failObs, screenshotSource: null }],
+			]),
+			context: passObs.manifest.context,
+			axe: true,
+			revision: 'abc1234',
+			dirty: false,
+			label: 'empty-ids',
+		});
+
+		const expectedRefusal = {
+			code: 'SPECIMEN_NOT_FOUND',
+			message: `No capture in set ${passedRun.set} matched empty filter.ids.`,
+			suggestion: 'Pass at least one specimen id or capture key, or omit filter.ids.',
+			details: { set: passedRun.set, ids: [] },
+		};
+		await expect(
+			readA11yFromSet(root, { set: passedRun.set, filter: { ids: [] } })
+		).rejects.toMatchObject(expectedRefusal);
+
+		const bench = await createSpecimenBench({
+			root,
+			executablePath: join(root, 'does-not-exist-chromium'),
+		});
+		try {
+			await expect(bench.a11y({ set: passedRun.set, filter: { ids: [] } })).rejects.toMatchObject(
+				expectedRefusal
+			);
+
+			const wholeSet = await bench.a11y({ set: passedRun.set });
+			expect(wholeSet.counts.total).toBe(2);
+			const emptyFilterObject = await bench.a11y({ set: passedRun.set, filter: {} });
+			expect(emptyFilterObject.counts.total).toBe(2);
+			const single = await bench.a11y({
+				set: passedRun.set,
+				filter: { ids: ['example-keep-a-draft/3'] },
+			});
+			expect(single.counts.total).toBe(1);
+			expect(single.reports[0]?.checkpoint).toBe('two-editors');
+		} finally {
+			await bench.close();
+		}
+	});
+
 	it('creates and updates job specimens via bench.createJob and enforces JOB_NEEDS_RUN, NOT_A_JOB, RUNNER_MISSING, and zero-browser set reads', async () => {
 		const root = await scratchDir();
 		await mkdir(join(root, 'scenarios'), { recursive: true });

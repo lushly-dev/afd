@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { createInProcessBench } from './bench-runtime.js';
+import type { LoadedConfig } from './config.js';
+import type { SynthesizedGateCase } from './pattern-gates.js';
 import {
 	executeSuite,
 	flakeId,
 	pool,
 	type StoryAttempt,
 	type StoryEntry,
+	selectEntries,
 	selectStories,
+	selectSuiteCases,
 } from './suite.js';
 import type { SpecimenEntry, StoryOutcome } from './types.js';
 
@@ -65,6 +70,70 @@ describe('selecting a suite', () => {
 		expect(names({ tags: ['smoke'] })).toEqual(['Alpha']);
 		expect(names({ match: 'components/a beta' })).toEqual(['Beta']);
 		expect(names({ tags: ['smoke'], file: 'src/b.stories.ts' })).toEqual([]);
+	});
+	it('matches nothing for an empty ids list in run and baseline', async () => {
+		const setupEntry = entries[2] as SpecimenEntry;
+		const gateCase: SynthesizedGateCase = {
+			id: 'gate--dialog-escape',
+			title: 'Dialog escape gate',
+			file: 'patterns/dialog.pattern.json',
+			patternLibrary: 'local',
+			pattern: 'dialog',
+			setupName: 'default',
+			gateName: 'escape',
+			setupEntry,
+			setup: { text: 'Mounted dialog', targets: {} },
+			gate: { setup: 'default', scenario: [] },
+			contexts: [],
+			events: [],
+			entry: {
+				id: 'gate--dialog-escape',
+				title: 'Dialog escape gate',
+				module: './native.ts',
+				exportName: 'Native',
+				kind: 'gate',
+				pattern: { library: 'local', pattern: 'dialog', setup: 'default', gate: 'escape' },
+			},
+		};
+		expect(selectEntries(entries, { ids: [] }, '/root')).toEqual([]);
+		expect(selectStories(entries, { ids: [] }, '/root')).toEqual([]);
+		expect(selectSuiteCases(entries, [gateCase], { ids: [] }, '/root')).toEqual([]);
+		expect(
+			selectSuiteCases(entries, [gateCase], undefined, '/root').map((item) => item.id)
+		).toEqual(['a--alpha', 'a--beta', 'gate--dialog-escape']);
+
+		const config: LoadedConfig = {
+			root: '/root',
+			file: '/root/specimen.config.json',
+			config: {
+				specimens: [{ id: 'native', title: 'Native', module: './native.ts', exportName: 'Native' }],
+				profile: { baselines: './baselines.json' },
+			},
+			entries,
+			gateCases: [gateCase],
+			modules: {},
+			digest: 'test-digest',
+			plugins: [],
+			schemas: {},
+			manifestDirectory: null,
+			staticDirs: [],
+			baselines: '/root/baselines.json',
+			jobSourceModules: [],
+		};
+		const bench = await createInProcessBench(
+			{ root: '/root', executablePath: '/root/does-not-exist-chromium' },
+			config
+		);
+		try {
+			await expect(bench.runSuite({ filter: { ids: [] } })).rejects.toThrow(
+				'No retained story or gate case matches the filter.'
+			);
+			await expect(bench.recordBaseline({ filter: { ids: [] } })).rejects.toThrow(
+				'No specimen or retained story matches the filter.'
+			);
+		} finally {
+			await bench.close();
+		}
 	});
 });
 

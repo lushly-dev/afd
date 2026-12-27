@@ -806,7 +806,15 @@ export async function readA11yFromSet(
 		}
 		entries = checkpointMatches;
 	}
-	if (request.filter?.ids && request.filter.ids.length > 0) {
+	if (request.filter?.ids !== undefined) {
+		if (request.filter.ids.length === 0) {
+			throw typedError(
+				'SPECIMEN_NOT_FOUND',
+				`No capture in set ${setId} matched empty filter.ids.`,
+				'Pass at least one specimen id or capture key, or omit filter.ids.',
+				{ set: setId, ids: [] }
+			);
+		}
 		const idSet = new Set(request.filter.ids);
 		const missing = request.filter.ids.filter(
 			(wanted) => !entries.some((entry) => entry.id === wanted || entry.key === wanted)
