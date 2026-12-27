@@ -39,6 +39,13 @@ interface MemoryTxFrame {
 	childPending: number;
 }
 
+/** One database's frame, linked to the frames other databases had open where it was opened; at most one per database. */
+interface MemoryTxScope {
+	owner: object;
+	frame: MemoryTxFrame;
+	outer: MemoryTxScope | undefined;
+}
+
 const GUARDED_MEMORY_METHODS: ReadonlyArray<Exclude<keyof Database, 'transaction'>> = [
 	'getNode',
 	'createNode',
@@ -97,6 +104,52 @@ function createMemoryAsyncContext<T>(): MemoryAsyncContext<T> | null {
 	return AsyncLocalStorageCtor ? new AsyncLocalStorageCtor() : null;
 }
 
+let sharedTxScopes: MemoryAsyncContext<MemoryTxScope> | null | undefined;
+
+/** The chain without `owner`'s frame, which a new frame of that database is about to shadow. */
+function withoutOwner(scope: MemoryTxScope | undefined, owner: object): MemoryTxScope | undefined {
+	if (!scope) {
+		return undefined;
+	}
+	if (scope.owner === owner) {
+		return scope.outer;
+	}
+	const outer = withoutOwner(scope.outer, owner);
+	return outer === scope.outer ? scope : { ...scope, outer };
+}
+
+/**
+ * Give a database its transaction frames in the one store every MemoryDatabase shares, created on first use. Before
+ * Node 24 a store stays active after its first `run`, and every new promise then does work for each active store, so
+ * a store per database slowed the whole process a little more with each database it used (#6054). A scope names its
+ * database by a token rather than the database itself, so work left running after a transaction does not keep the
+ * database alive.
+ */
+function createMemoryTxContext(): MemoryAsyncContext<MemoryTxFrame> | null {
+	if (sharedTxScopes === undefined) {
+		sharedTxScopes = createMemoryAsyncContext<MemoryTxScope>();
+	}
+	const scopes = sharedTxScopes;
+	if (!scopes) {
+		return null;
+	}
+	const owner = {};
+	return {
+		getStore() {
+			let scope = scopes.getStore();
+			while (scope && scope.owner !== owner) {
+				scope = scope.outer;
+			}
+			return scope?.frame;
+		},
+		run<R>(frame: MemoryTxFrame, callback: () => R): R {
+			// Dropping the shadowed frame keeps the chain to one frame per database, however many transactions
+			// each start the next from inside the last.
+			return scopes.run({ owner, frame, outer: withoutOwner(scopes.getStore(), owner) }, callback);
+		},
+	};
+}
+
 /**
  * In-memory database implementation
  *
@@ -113,7 +166,7 @@ export class MemoryDatabase implements Database {
 	private checkSnapshots: CheckSnapshot[] = [];
 	private specimenMaps = new Map<string, SpecimenMapRecord>();
 	private proposals = new Map<string, Proposal>();
-	private readonly txContext = createMemoryAsyncContext<MemoryTxFrame>();
+	private readonly txContext = createMemoryTxContext();
 	private txQueue: Promise<void> = Promise.resolve();
 	private txPending = 0;
 	private activeTopTx: MemoryTxFrame | null = null;

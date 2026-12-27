@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Constraint } from '../types/constraint.js';
 import type { Node } from '../types/node.js';
 import type { AuditEvent, OperationRecord } from '../types/operation.js';
@@ -322,3 +322,217 @@ describe('MemoryDatabase.transaction (#1973)', () => {
 		]);
 	});
 });
+
+describe('MemoryDatabase transactions across several databases (#6054)', () => {
+	it('lets transactions on two databases nest inside each other', async () => {
+		const a = createMemoryDatabase();
+		const b = createMemoryDatabase();
+
+		await expect(
+			a.transaction(async () => {
+				await a.createNode(makeNode('a-outer'));
+				await b.transaction(async () => {
+					await b.createNode(makeNode('b-outer'));
+					await a.createNode(makeNode('a-inside-b'));
+					await a.transaction(async () => {
+						await a.createNode(makeNode('a-nested'));
+						await b.createNode(makeNode('b-inside-a-nested'));
+					});
+				});
+				throw new Error('a-boom');
+			}),
+		).rejects.toThrow('a-boom');
+
+		for (const id of ['a-outer', 'a-inside-b', 'a-nested']) {
+			expect(await a.getNode(id)).toBeNull();
+		}
+		expect(await b.getNode('b-outer')).not.toBeNull();
+		expect(await b.getNode('b-inside-a-nested')).not.toBeNull();
+	});
+
+	it('keeps concurrent transactions on different databases apart', async () => {
+		const a = createMemoryDatabase();
+		const b = createMemoryDatabase();
+		let releaseA!: () => void;
+		const holdA = new Promise<void>((resolve) => {
+			releaseA = resolve;
+		});
+		let aOpened!: () => void;
+		const aOpen = new Promise<void>((resolve) => {
+			aOpened = resolve;
+		});
+
+		const txA = a.transaction(async () => {
+			await a.createNode(makeNode('from-a'));
+			aOpened();
+			await holdA;
+			throw new Error('a-fail');
+		});
+		await aOpen;
+		const txB = b.transaction(async () => {
+			await b.createNode(makeNode('from-b'));
+			await b.transaction(() => b.createNode(makeNode('from-b-nested')));
+			return 'b-ok';
+		});
+		// b's transaction finishes while a's is still open.
+		expect(await txB).toBe('b-ok');
+		const outsiderA = a.createNode(makeNode('outsider-a'));
+		releaseA();
+
+		await expect(txA).rejects.toThrow('a-fail');
+		await outsiderA;
+		expect(await a.getNode('from-a')).toBeNull();
+		expect(await a.getNode('outsider-a')).not.toBeNull();
+		expect(await b.getNode('from-b')).not.toBeNull();
+		expect(await b.getNode('from-b-nested')).not.toBeNull();
+	});
+
+	it('runs work a transaction left behind once it has ended', async () => {
+		const a = createMemoryDatabase();
+		const b = createMemoryDatabase();
+		let openGate!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			openGate = resolve;
+		});
+		let late!: Promise<void>;
+
+		await a.transaction(async () => {
+			await b.transaction(async () => {
+				late = (async () => {
+					await gate;
+					await a.createNode(makeNode('a-late'));
+					await b.createNode(makeNode('b-late'));
+					await a.transaction(() => a.createNode(makeNode('a-late-tx')));
+				})();
+			});
+		});
+		let releaseB!: () => void;
+		const holdB = new Promise<void>((resolve) => {
+			releaseB = resolve;
+		});
+		const laterB = b.transaction(async () => {
+			await b.createNode(makeNode('b-later'));
+			await holdB;
+			throw new Error('b-later-fail');
+		});
+		openGate();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		releaseB();
+		await expect(laterB).rejects.toThrow('b-later-fail');
+		await late;
+
+		expect(await a.getNode('a-late')).not.toBeNull();
+		expect(await a.getNode('a-late-tx')).not.toBeNull();
+		// The left-over write waited for b's later transaction, so that rollback did not take it.
+		expect(await b.getNode('b-late')).not.toBeNull();
+		expect(await b.getNode('b-later')).toBeNull();
+	});
+
+	it('keeps a write a finished child left behind out of its open parent', async () => {
+		const db = createMemoryDatabase();
+		let openGate!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			openGate = resolve;
+		});
+		let late!: Promise<void>;
+
+		await expect(
+			db.transaction(async () => {
+				await db.transaction(async () => {
+					late = (async () => {
+						await gate;
+						await db.createNode(makeNode('from-ended-child'));
+					})();
+				});
+				openGate();
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				throw new Error('parent-fail');
+			}),
+		).rejects.toThrow('parent-fail');
+		await late;
+
+		// The write waited for the parent rather than joining it, so the parent's rollback did not take it.
+		expect(await db.getNode('from-ended-child')).not.toBeNull();
+	});
+
+	it('makes one AsyncLocalStorage however many databases it creates', async () => {
+		await withObservedStorage(async (fresh, seen) => {
+			expect(seen.stores).toBe(0);
+			for (let i = 0; i < 20; i++) {
+				const db = fresh.createMemoryDatabase();
+				await db.transaction(() => db.createNode(makeNode(`n${i}`)));
+			}
+			expect(seen.stores).toBe(1);
+		});
+	});
+
+	it('keeps one frame per database when each transaction starts the next', async () => {
+		await withObservedStorage(async (fresh, seen) => {
+			const a = fresh.createMemoryDatabase();
+			const b = fresh.createMemoryDatabase();
+			await b.transaction(async () => {
+				await new Promise<void>((done) => {
+					const step = (i: number): void => {
+						void a.transaction(async () => {
+							await a.createNode(makeNode(`n${i}`));
+							if (i === 200) {
+								done();
+							} else {
+								setImmediate(() => step(i + 1));
+							}
+						});
+					};
+					step(0);
+				});
+			});
+			expect(await a.listNodes()).toHaveLength(201);
+			expect(seen.deepest).toBe(2);
+		});
+	});
+});
+
+/**
+ * Load a fresh copy of memory.ts whose AsyncLocalStorage counts the stores made and the longest chain of frames
+ * one `run` was given.
+ */
+async function withObservedStorage(
+	body: (
+		fresh: typeof import('./memory.js'),
+		seen: { stores: number; deepest: number },
+	) => Promise<void>,
+): Promise<void> {
+	const getBuiltin = process.getBuiltinModule.bind(process);
+	const { AsyncLocalStorage } = getBuiltin('node:async_hooks');
+	const seen = { stores: 0, deepest: 0 };
+	class ObservedStorage<T> extends AsyncLocalStorage<T> {
+		constructor() {
+			super();
+			seen.stores++;
+		}
+		override run<R>(store: T, callback: () => R): R {
+			let depth = 0;
+			for (
+				let scope = store as { outer?: unknown } | undefined;
+				scope;
+				scope = scope.outer as typeof scope
+			) {
+				depth++;
+			}
+			seen.deepest = Math.max(seen.deepest, depth);
+			return super.run(store, callback);
+		}
+	}
+	const spy = vi
+		.spyOn(process, 'getBuiltinModule')
+		.mockImplementation(((id: string) =>
+			id === 'node:async_hooks'
+				? { AsyncLocalStorage: ObservedStorage }
+				: getBuiltin(id)) as typeof getBuiltin);
+	try {
+		vi.resetModules();
+		await body(await import('./memory.js'), seen);
+	} finally {
+		spy.mockRestore();
+		vi.resetModules();
+	}
+}
