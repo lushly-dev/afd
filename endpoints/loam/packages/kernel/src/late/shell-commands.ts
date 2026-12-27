@@ -38,6 +38,12 @@ import {
 	withResolved,
 } from '../boot-commands.js';
 import { PALETTE_SEARCH_LIMIT } from '../commands.js';
+import {
+	DOCUMENTS_VIEW_ID,
+	documentsViewId,
+	documentsViews,
+	isDocumentsView,
+} from '../documents/documents-view.js';
 import { NEW_RECENT_ID, newRecentId } from '../documents/new-list.js';
 import type { DocumentRows } from '../documents/palette-documents.js';
 import { kernelFailure } from '../errors.js';
@@ -137,6 +143,7 @@ const projectOfId = (id: string): string | undefined => {
 const mayRead = (id: string, context: CommandContext, deps: ShellCommandDeps): boolean => {
 	// A person's recents are theirs alone (documents specification, 7), as `newRecentId` names them.
 	if (id.startsWith(`${NEW_RECENT_ID}~`)) return id === newRecentId(personOf(context));
+	if (id.startsWith(`${DOCUMENTS_VIEW_ID}~`)) return id === documentsViewId(personOf(context));
 	const project = id === LAYOUT_VIEW_STATE_ID ? callScope(context).project : projectOfId(id);
 	return (
 		project === undefined ||
@@ -219,6 +226,11 @@ const appearanceInput = z.strictObject({
 	density: z.optional(z.enum(APPEARANCE_DENSITIES)),
 });
 
+/** The records an id of `view-state-*` stands for, made once with the commands. */
+interface RecordDeps {
+	documentsView: ReturnType<typeof documentsViews>;
+}
+
 /** The refusal for a layout write that would open a part the app did not declare (4.5). */
 function partUndeclared(part: LayoutPart) {
 	return kernelFailure(
@@ -230,15 +242,19 @@ function partUndeclared(part: LayoutPart) {
 }
 
 /**
- * `loam.layout` means the active owner's record at the call's scope; a real id means itself (4.5; phase
- * 2 specification, 3.4).
+ * `loam.layout` means the active owner's record at the call's scope, and `loam.documents` the caller's own view of the
+ * documents panel (#6078); a real id means itself (4.5; phase 2 specification, 3.4).
  */
-async function layoutRecordId(
+async function recordIdOf(
 	id: string,
 	context: CommandContext,
-	deps: ShellCommandDeps
+	deps: ShellCommandDeps & RecordDeps
 ): Promise<string> {
-	return id === LAYOUT_VIEW_STATE_ID ? scopedLayout(context, deps) : id;
+	return id === LAYOUT_VIEW_STATE_ID
+		? scopedLayout(context, deps)
+		: id === DOCUMENTS_VIEW_ID
+			? deps.documentsView(context)
+			: id;
 }
 
 /** Write a checked patch: the agents' pane to `loam.layout`, which holds it for every owner (#5767), the rest to `id`. */
@@ -261,7 +277,7 @@ const scopedLayout = (context: CommandContext, deps: ShellCommandDeps): Promise<
  */
 function routeViewStateGet(
 	command: ZodCommandDefinition,
-	deps: ShellCommandDeps
+	deps: ShellCommandDeps & RecordDeps
 ): ZodCommandDefinition {
 	const original = command.handler;
 	return {
@@ -269,7 +285,7 @@ function routeViewStateGet(
 		async handler(input, context) {
 			const { id } = input as { id: string };
 			if (!mayRead(id, context, deps)) return unregistered(id);
-			const recordId = await layoutRecordId(id, context, deps);
+			const recordId = await recordIdOf(id, context, deps);
 			const result = await original({ id: recordId }, context);
 			const state = deps.state.layoutOf(recordId);
 			return result.success
@@ -287,7 +303,7 @@ function routeViewStateGet(
  */
 function guardViewStateSet(
 	command: ZodCommandDefinition,
-	deps: ShellCommandDeps
+	deps: ShellCommandDeps & RecordDeps
 ): ZodCommandDefinition {
 	const original = command.handler;
 	return {
@@ -319,7 +335,13 @@ function guardViewStateSet(
 				);
 			}
 			if (!mayRead(id, context, deps)) return unregistered(id);
-			const recordId = await layoutRecordId(id, context, deps);
+			const recordId = await recordIdOf(id, context, deps);
+			if (recordId.startsWith(`${DOCUMENTS_VIEW_ID}~`) && !isDocumentsView(state))
+				return kernelFailure(
+					'VALIDATION_ERROR',
+					`'${id}' holds only sort and open`,
+					"Give sort as title, recent or type, and open as a list of folders' ids"
+				);
 			if (isLayoutId(recordId)) {
 				// A project's record read on first use is read before this writes it, as `layout-*` waits (7.6).
 				await deps.state.whenRead(recordId);
@@ -670,9 +692,10 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 	});
 
 	const list = viewStateList as unknown as ZodCommandDefinition;
+	const records = { ...deps, documentsView: documentsViews(viewState) };
 	return [
-		routeViewStateGet(viewStateGet as unknown as ZodCommandDefinition, deps),
-		guardViewStateSet(viewStateSet as unknown as ZodCommandDefinition, deps),
+		routeViewStateGet(viewStateGet as unknown as ZodCommandDefinition, records),
+		guardViewStateSet(viewStateSet as unknown as ZodCommandDefinition, records),
 		{
 			...list,
 			// A record of a project the actor may not enter is left out (3.4).

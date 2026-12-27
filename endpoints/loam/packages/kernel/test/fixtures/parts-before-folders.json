@@ -1,0 +1,994 @@
+[
+	{
+		"seq": 1,
+		"timestamp": "2026-01-01T00:00:00.002Z",
+		"traceId": "loam-mjuohs00-1",
+		"command": "workspace-deployment-apply",
+		"input": {
+			"generation": "documents",
+			"workspace": {
+				"id": "personal",
+				"name": "Personal"
+			},
+			"entries": [
+				{
+					"instance": "tasks",
+					"app": "tasks",
+					"package": "fixtures/tasks/"
+				},
+				{
+					"instance": "dual",
+					"app": "dual",
+					"package": "fixtures/dual/"
+				},
+				{
+					"instance": "solo",
+					"app": "solo",
+					"package": "fixtures/solo/"
+				},
+				{
+					"instance": "probe",
+					"app": "probe",
+					"package": "fixtures/probe/"
+				}
+			]
+		},
+		"contextDigest": {
+			"hash": "sha256:c92f030b9abfd56f86122700ce2ae9c97b5199e47127483208c8947febbe09e7",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"added": 4,
+				"changed": 0,
+				"unlisted": 0
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-1"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600003, 1767225600004, 1767225600005],
+			"random": []
+		}
+	},
+	{
+		"seq": 2,
+		"timestamp": "2026-01-01T00:00:00.010Z",
+		"traceId": "loam-mjuohs00-2",
+		"command": "project-create",
+		"input": {
+			"name": "Shop"
+		},
+		"contextDigest": {
+			"hash": "sha256:9a33c20f958392ae7dd3e58b90b7a997fead3489d1a885f3fd37ea6717d240fa",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "shop",
+				"name": "Shop",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600012,
+				"createdBy": "local",
+				"updatedBy": "local"
+			},
+			"undoCommand": "project-archive",
+			"undoArgs": {
+				"project": "prj_abj11tw0t9"
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-2"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600011, 1767225600012, 1767225600013],
+			"random": [0.28667329368181527]
+		}
+	},
+	{
+		"seq": 3,
+		"timestamp": "2026-01-01T00:00:00.016Z",
+		"traceId": "loam-mjuohs00-3",
+		"command": "scope-set",
+		"input": {
+			"project": "shop"
+		},
+		"contextDigest": {
+			"hash": "sha256:989bc29ad1c0e744d30199725b5217ceb66eab29923514a1ac3db3f6f3fd6cec",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"scope": {
+					"workspace": "personal",
+					"project": "prj_abj11tw0t9"
+				},
+				"previous": null,
+				"active": null,
+				"app": "kept"
+			},
+			"undoCommand": "scope-set",
+			"undoArgs": {
+				"project": null
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjuohs00-3"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767225600017, 1767225600018],
+			"random": []
+		}
+	},
+	{
+		"seq": 4,
+		"timestamp": "2026-01-01T00:00:00.021Z",
+		"traceId": "loam-mjuohs00-4",
+		"command": "project-update",
+		"input": {
+			"project": "shop",
+			"parts": [
+				{
+					"title": "The mark"
+				},
+				{
+					"title": "The site",
+					"ready": true
+				}
+			]
+		},
+		"contextDigest": {
+			"hash": "sha256:fbf0702eecf9ffd376f03195d624f748f733bb74a260bb99c182f6195cf3a324",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "shop",
+				"name": "Shop",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600023,
+				"createdBy": "local",
+				"updatedBy": "local",
+				"parts": [
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The mark",
+						"ready": false
+					},
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true
+					}
+				]
+			},
+			"undoCommand": "project-update",
+			"undoArgs": {
+				"project": "prj_abj11tw0t9",
+				"parts": [
+					{
+						"id": "prt_la7p609mxa",
+						"remove": true
+					},
+					{
+						"id": "prt_gwdddp1xlz",
+						"remove": true
+					}
+				]
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-4"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600022, 1767225600023, 1767225600024],
+			"random": [0.591214400716126, 0.4694224039558321]
+		}
+	},
+	{
+		"seq": 5,
+		"timestamp": "2026-01-01T00:00:00.027Z",
+		"traceId": "loam-mjuohs00-5",
+		"command": "document-create",
+		"input": {
+			"type": "probe",
+			"title": "Sans",
+			"part": "prt_la7p609mxa"
+		},
+		"contextDigest": {
+			"hash": "sha256:ae7b205414c4501c612d98c07b3f1c2690f46057ae1c1030e5ec44c3fe975af6",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "doc_s32y3focoj00",
+				"workspace": "personal",
+				"type": "probe",
+				"instance": "probe",
+				"title": "Sans",
+				"scope": {
+					"workspace": "personal",
+					"project": "prj_abj11tw0t9"
+				},
+				"scopeKey": "p:prj_abj11tw0t9",
+				"owner": "local",
+				"tags": [],
+				"status": "active",
+				"trashedAt": null,
+				"trashedFrom": null,
+				"contentVersion": 2,
+				"binding": {
+					"model": "command",
+					"selection": "text-range",
+					"locator": "text-range",
+					"conflict": "last-writer-wins"
+				},
+				"epoch": 0,
+				"createdAt": 1767225600029,
+				"createdBy": "local",
+				"updatedAt": 1767225600029,
+				"updatedBy": "local",
+				"part": "prt_la7p609mxa"
+			},
+			"undoCommand": "document-trash",
+			"undoArgs": {
+				"document": "doc_s32y3focoj00"
+			},
+			"metadata": {
+				"executionTimeMs": 3,
+				"traceId": "loam-mjuohs00-5"
+			}
+		},
+		"durationMs": 5,
+		"tape": {
+			"clock": [1767225600028, 1767225600029, 1767225600030, 1767225600031],
+			"random": [0.7801557590719312]
+		}
+	},
+	{
+		"seq": 6,
+		"timestamp": "2026-01-01T00:00:00.034Z",
+		"traceId": "loam-mjuohs00-6",
+		"command": "document-list",
+		"input": {},
+		"contextDigest": {
+			"hash": "sha256:53572b6db45a9dcc4ee2cc6e0babd0b208df79a64075ee38b610945b5f1e7d10",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"documents": [
+					{
+						"id": "doc_s32y3focoj00",
+						"workspace": "personal",
+						"type": "probe",
+						"instance": "probe",
+						"title": "Sans",
+						"scope": {
+							"workspace": "personal",
+							"project": "prj_abj11tw0t9"
+						},
+						"scopeKey": "p:prj_abj11tw0t9",
+						"owner": "local",
+						"tags": [],
+						"status": "active",
+						"trashedAt": null,
+						"trashedFrom": null,
+						"contentVersion": 2,
+						"binding": {
+							"model": "command",
+							"selection": "text-range",
+							"locator": "text-range",
+							"conflict": "last-writer-wins"
+						},
+						"epoch": 0,
+						"createdAt": 1767225600029,
+						"createdBy": "local",
+						"updatedAt": 1767225600029,
+						"updatedBy": "local",
+						"part": "prt_la7p609mxa"
+					}
+				],
+				"total": 1
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjuohs00-6"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767225600035, 1767225600036],
+			"random": []
+		}
+	},
+	{
+		"seq": 7,
+		"timestamp": "2026-01-01T00:00:00.039Z",
+		"traceId": "loam-mjuohs00-7",
+		"command": "project-update",
+		"input": {
+			"project": "shop",
+			"parts": [
+				{
+					"id": "prt_la7p609mxa",
+					"title": "The logo",
+					"ready": true
+				},
+				{
+					"id": "prt_gwdddp1xlz",
+					"after": null
+				}
+			]
+		},
+		"contextDigest": {
+			"hash": "sha256:755815f462e70c98fa049e73e3e6f17cbbaff0bf66b767d9c3f971e281705a07",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "shop",
+				"name": "Shop",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600041,
+				"createdBy": "local",
+				"updatedBy": "local",
+				"parts": [
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true
+					},
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The logo",
+						"ready": true
+					}
+				]
+			},
+			"undoCommand": "project-update",
+			"undoArgs": {
+				"project": "prj_abj11tw0t9",
+				"parts": [
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The mark",
+						"ready": false
+					},
+					{
+						"id": "prt_gwdddp1xlz",
+						"after": "prt_la7p609mxa"
+					}
+				]
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-7"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600040, 1767225600041, 1767225600042],
+			"random": []
+		}
+	},
+	{
+		"seq": 8,
+		"timestamp": "2026-01-01T00:00:00.045Z",
+		"traceId": "loam-mjuohs00-8",
+		"command": "project-update",
+		"input": {
+			"project": "shop",
+			"parts": [
+				{
+					"id": "prt_la7p609mxa",
+					"remove": true
+				}
+			]
+		},
+		"contextDigest": {
+			"hash": "sha256:7c04a9963651e22092992ffb50f8b776a249ddf54a61214b19143e7d5288eedc",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "shop",
+				"name": "Shop",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600047,
+				"createdBy": "local",
+				"updatedBy": "local",
+				"parts": [
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true
+					}
+				]
+			},
+			"undoCommand": "project-update",
+			"undoArgs": {
+				"project": "prj_abj11tw0t9",
+				"parts": [
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The logo",
+						"ready": true,
+						"after": "prt_gwdddp1xlz",
+						"remove": false
+					}
+				]
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-8"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600046, 1767225600047, 1767225600048],
+			"random": []
+		}
+	},
+	{
+		"seq": 9,
+		"timestamp": "2026-01-01T00:00:00.054Z",
+		"traceId": "loam-mjuohs00-10",
+		"command": "member-list",
+		"input": {
+			"limit": 200,
+			"offset": 0
+		},
+		"contextDigest": {
+			"hash": "sha256:ed1d35288149059ef896a2c5990d30c71711ae27dd0bb078724a25f548e10468",
+			"interface": "palette"
+		},
+		"context": {
+			"parent": "loam-mjuohs00-9",
+			"replay": "recorded",
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"people": [
+					{
+						"id": "local",
+						"name": "You",
+						"image": null,
+						"role": "owner",
+						"email": ""
+					}
+				],
+				"agents": [],
+				"total": 1
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjuohs00-10"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767225600055, 1767225600056],
+			"random": []
+		}
+	},
+	{
+		"seq": 10,
+		"timestamp": "2026-01-01T00:00:00.051Z",
+		"traceId": "loam-mjuohs00-9",
+		"command": "project-review-get",
+		"input": {
+			"project": "shop"
+		},
+		"contextDigest": {
+			"hash": "sha256:4a18d80c80e6b48dd6061b813f6b12802d5668ea6b24aa45cab0e65748a2668a",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"project": {
+					"id": "prj_abj11tw0t9",
+					"workspace": "personal",
+					"slug": "shop",
+					"name": "Shop",
+					"icon": "system/folder",
+					"status": "active",
+					"memberEpoch": 0,
+					"createdAt": 1767225600012,
+					"updatedAt": 1767225600047,
+					"createdBy": "local",
+					"updatedBy": "local",
+					"access": {
+						"mode": "workspace"
+					}
+				},
+				"parts": [
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true,
+						"latest": null,
+						"documents": 0,
+						"people": []
+					}
+				],
+				"documents": [
+					{
+						"document": "doc_s32y3focoj00",
+						"title": "Sans",
+						"type": "probe",
+						"at": 1767225600029,
+						"by": "local",
+						"made": true,
+						"part": null
+					}
+				],
+				"total": 1,
+				"people": [
+					{
+						"id": "local",
+						"name": "You"
+					}
+				],
+				"teamRead": true
+			},
+			"metadata": {
+				"executionTimeMs": 6,
+				"traceId": "loam-mjuohs00-9"
+			}
+		},
+		"durationMs": 8,
+		"tape": {
+			"clock": [1767225600052, 1767225600058],
+			"random": []
+		}
+	},
+	{
+		"seq": 11,
+		"timestamp": "2026-01-01T00:00:00.061Z",
+		"traceId": "loam-mjuohs00-11",
+		"command": "project-update",
+		"input": {
+			"project": "prj_abj11tw0t9",
+			"parts": [
+				{
+					"id": "prt_la7p609mxa",
+					"title": "The logo",
+					"ready": true,
+					"after": "prt_gwdddp1xlz",
+					"remove": false
+				}
+			]
+		},
+		"contextDigest": {
+			"hash": "sha256:64015d84a8409f4ab6f7ad0c81c08438d7ad52166633e6d0e085a5d6815834fe",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "shop",
+				"name": "Shop",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600063,
+				"createdBy": "local",
+				"updatedBy": "local",
+				"parts": [
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true
+					},
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The logo",
+						"ready": true
+					}
+				]
+			},
+			"undoCommand": "project-update",
+			"undoArgs": {
+				"project": "prj_abj11tw0t9",
+				"parts": [
+					{
+						"id": "prt_la7p609mxa",
+						"remove": true
+					}
+				]
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-11"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600062, 1767225600063, 1767225600064],
+			"random": []
+		}
+	},
+	{
+		"seq": 12,
+		"timestamp": "2026-01-01T00:00:00.067Z",
+		"traceId": "loam-mjuohs00-12",
+		"command": "document-update",
+		"input": {
+			"document": "doc_s32y3focoj00",
+			"part": "prt_gwdddp1xlz"
+		},
+		"contextDigest": {
+			"hash": "sha256:3468be6460f3fde454db51b5e081ab636298e5ec370afc0e406bdd87429d501b",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "doc_s32y3focoj00",
+				"workspace": "personal",
+				"type": "probe",
+				"instance": "probe",
+				"title": "Sans",
+				"scope": {
+					"workspace": "personal",
+					"project": "prj_abj11tw0t9"
+				},
+				"scopeKey": "p:prj_abj11tw0t9",
+				"owner": "local",
+				"tags": [],
+				"status": "active",
+				"trashedAt": null,
+				"trashedFrom": null,
+				"contentVersion": 2,
+				"binding": {
+					"model": "command",
+					"selection": "text-range",
+					"locator": "text-range",
+					"conflict": "last-writer-wins"
+				},
+				"epoch": 0,
+				"createdAt": 1767225600029,
+				"createdBy": "local",
+				"updatedAt": 1767225600029,
+				"updatedBy": "local",
+				"part": "prt_gwdddp1xlz"
+			},
+			"undoCommand": "document-update",
+			"undoArgs": {
+				"document": "doc_s32y3focoj00",
+				"part": "prt_la7p609mxa"
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjuohs00-12"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767225600068, 1767225600069],
+			"random": []
+		}
+	},
+	{
+		"seq": 13,
+		"timestamp": "2026-01-01T00:00:00.075Z",
+		"traceId": "loam-mjuohs00-14",
+		"command": "member-list",
+		"input": {
+			"limit": 200,
+			"offset": 0
+		},
+		"contextDigest": {
+			"hash": "sha256:3ce2052d6aa6987340b994e0e77482c00e718dc3e7fe6d36f203ed0a9666df44",
+			"interface": "palette"
+		},
+		"context": {
+			"parent": "loam-mjuohs00-13",
+			"replay": "recorded",
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"people": [
+					{
+						"id": "local",
+						"name": "You",
+						"image": null,
+						"role": "owner",
+						"email": ""
+					}
+				],
+				"agents": [],
+				"total": 1
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjuohs00-14"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767225600076, 1767225600077],
+			"random": []
+		}
+	},
+	{
+		"seq": 14,
+		"timestamp": "2026-01-01T00:00:00.072Z",
+		"traceId": "loam-mjuohs00-13",
+		"command": "project-review-get",
+		"input": {
+			"project": "shop"
+		},
+		"contextDigest": {
+			"hash": "sha256:083464764f93aace9272c86b69d08d758f09e22e093c18b7e8fd716ddeb72232",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"project": {
+					"id": "prj_abj11tw0t9",
+					"workspace": "personal",
+					"slug": "shop",
+					"name": "Shop",
+					"icon": "system/folder",
+					"status": "active",
+					"memberEpoch": 0,
+					"createdAt": 1767225600012,
+					"updatedAt": 1767225600063,
+					"createdBy": "local",
+					"updatedBy": "local",
+					"access": {
+						"mode": "workspace"
+					}
+				},
+				"parts": [
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true,
+						"latest": {
+							"document": "doc_s32y3focoj00",
+							"title": "Sans",
+							"type": "probe",
+							"at": 1767225600029,
+							"by": "local",
+							"made": true
+						},
+						"documents": 1,
+						"people": ["local"]
+					},
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The logo",
+						"ready": true,
+						"latest": null,
+						"documents": 0,
+						"people": []
+					}
+				],
+				"documents": [
+					{
+						"document": "doc_s32y3focoj00",
+						"title": "Sans",
+						"type": "probe",
+						"at": 1767225600029,
+						"by": "local",
+						"made": true,
+						"part": "prt_gwdddp1xlz"
+					}
+				],
+				"total": 1,
+				"people": [
+					{
+						"id": "local",
+						"name": "You"
+					}
+				],
+				"teamRead": true
+			},
+			"metadata": {
+				"executionTimeMs": 6,
+				"traceId": "loam-mjuohs00-13"
+			}
+		},
+		"durationMs": 8,
+		"tape": {
+			"clock": [1767225600073, 1767225600079],
+			"random": []
+		}
+	},
+	{
+		"seq": 15,
+		"timestamp": "2026-01-01T00:00:00.082Z",
+		"traceId": "loam-mjuohs00-15",
+		"command": "project-get",
+		"input": {
+			"project": "shop"
+		},
+		"contextDigest": {
+			"hash": "sha256:e692890653c38d56c74286ba859dd88733e3d4f27729c38ea1b08ee1c40d3dfd",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "shop",
+				"name": "Shop",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600063,
+				"createdBy": "local",
+				"updatedBy": "local",
+				"parts": [
+					{
+						"id": "prt_gwdddp1xlz",
+						"title": "The site",
+						"ready": true
+					},
+					{
+						"id": "prt_la7p609mxa",
+						"title": "The logo",
+						"ready": true
+					}
+				]
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjuohs00-15"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767225600083, 1767225600084],
+			"random": []
+		}
+	}
+]

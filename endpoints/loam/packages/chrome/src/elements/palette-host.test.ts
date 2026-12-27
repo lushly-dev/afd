@@ -307,7 +307,7 @@ describe('ShellPalette', () => {
 			icon: 'note',
 			recent: false,
 		}));
-		vi.doMock('../new/new-menu.js', () => ({ readNew: async () => ({ items: made }) }));
+		vi.doMock('../new/new-menu.js', () => ({ readNew: async () => made }));
 		const host = await hosted(async () => ({ success: true, data: { items: [] } }));
 		const [alpha, beta] = await host.search('new');
 		expect([alpha?.title, beta?.title]).toEqual(['New: alpha', 'New: beta']);

@@ -235,7 +235,9 @@ export async function workList(
 		})
 		.map((project): ProjectWorkV1 => {
 			const work = held.get(project.id) ?? [];
-			const { parts, ...said } = project;
+			const { parts: folders, ...said } = project;
+			// Those its page shows (`project-parts.ts`'s `onPageOf`).
+			const parts = folders?.filter(({ onPage }) => onPage !== false);
 			return {
 				...said,
 				access: { mode: project.access.mode },

@@ -18,20 +18,17 @@ const SCANNED = ['kernel', 'chrome', 'web/src'];
  * single, double or back quotes; and `checklist` in any case: id, title, code or name.
  */
 const NAMED = /notes-|['"`]notes['"`]|checklist/i;
+/** One alone, as a comment writes its title. In code, `note` is a role and the shell's own word for a remark. */
+const TITLED = /`Notes?`/;
 
 /**
  * The only lines let through, each by its file and its whole text, so a new line in either file still fails:
- * two pieces of the chrome's prose that are not the type, the design rules' component checklist and an
- * example of a type's plural title.
+ * a piece of the chrome's prose that is not the type, the design rules' component checklist.
  */
 const ALLOWED: ReadonlyArray<{ file: string; line: string }> = [
 	{
 		file: 'chrome/specimens/chrome.specimens.ts',
 		line: " * The chrome's fixtures (component checklist item 5): the whole shell, and each part on its own.",
-	},
-	{
-		file: 'chrome/src/sections/documents-sidebar.ts',
-		line: "/** A type's title in the plural, as the tree names its branch: `Notes`, `Checklists`. */",
 	},
 	{
 		// A test provider's script: what a model asks for, as phase 5's job 1 has it, never what the shell knows.
@@ -54,7 +51,7 @@ function offenders(files: Record<string, string>): string[] {
 		text
 			.split('\n')
 			.flatMap((line, index) =>
-				NAMED.test(line) &&
+				(NAMED.test(line) || TITLED.test(line)) &&
 				!ALLOWED.some((allowed) => allowed.file === file && allowed.line === line)
 					? [`${file}:${index + 1}: ${line.trim()}`]
 					: []
@@ -89,10 +86,17 @@ describe('the shell names no document type', () => {
 			'instance: "notes"',
 			'type: `notes`',
 			"['Notes', 'NOTES']",
+			'// Two apps may each make a `Note`',
 		]) {
 			expect(offenders({ 'kernel/src/planted.ts': text }), text).toHaveLength(1);
 		}
-		for (const text of ['notes, a type', 'the notes type', "a person's notes", 'notesCount'])
+		for (const text of [
+			'notes, a type',
+			'the notes type',
+			"a person's notes",
+			'notesCount',
+			"role: 'note'",
+		])
 			expect(offenders({ 'kernel/src/planted.ts': text }), text).toEqual([]);
 		// An allowed line passes only in its own file, and a changed line in that file fails.
 		const [first] = ALLOWED as [{ file: string; line: string }];

@@ -1,9 +1,10 @@
 /**
  * @fileoverview `loam-move-document` (documents specification, 8.1; D265), in a chunk of its own: the dialog that asks which
- * project a document goes to. Any menu opens it with the event `loam-move-document`, whose detail is `{ document }`,
- * and `apps/surfaces.ts` loads this. A field searches the projects the person can open, as
- * `project-list` does, and a `violet-listbox` shows them. The field keeps focus and points at the chosen row, which the
- * arrows move and Enter moves the document to. Archived projects, and the one the document is in, are not offered.
+ * project a document goes to. Any menu opens it with the event `loam-move-document`, whose detail is `{ document }` and, where
+ * the menu can tell, `goesOn`, whether it may still take focus; `apps/surfaces.ts` loads this. A field searches the
+ * projects the person can open, as `project-list` does, and a `violet-listbox` shows them. The field keeps focus and points
+ * at the chosen row, which the arrows move and Enter moves the document to. Archived projects, and the one the document is
+ * in, are not offered.
  *
  * `document-move` does the rest. What it refuses is said here, and the dialog stays. What it did is said in a toast,
  * which opens the document where it is now, and has Undo when the command says how to undo it. Every name said is one
@@ -43,6 +44,7 @@ import {
 	refusedWords,
 	thereWords,
 } from './move-words.js';
+import type { LoamTree } from './tree.js';
 
 /** How many projects show at once: a search finds the others. */
 const ROWS = 100;
@@ -240,6 +242,7 @@ export class LoamMoveDocument extends FASTElement {
 	shell!: LoamShell;
 	call!: Call;
 	record!: DocumentRecordV1;
+	goesOn?: (() => boolean) | undefined;
 	/** What had focus, then what is beside it, since the document's row or tab may go with it. */
 	#back: Array<() => Element | null | undefined> = [];
 	#projects = new Map<string, string>();
@@ -292,6 +295,8 @@ export class LoamMoveDocument extends FASTElement {
 	async open(): Promise<void> {
 		this.#back = placesFrom(this.shell);
 		if (!this.fixed) await this.search();
+		// The person has gone on to something else while all this was read.
+		if (this.goesOn?.() === false) this.close();
 		if (this.#closed) return;
 		this.#shown = true;
 		this.#dialog.showModal();
@@ -517,22 +522,22 @@ let defined: Promise<unknown> | undefined;
 let asked: LoamMoveDocument | undefined;
 
 /**
- * Where focus may go once the dialog closes, best first: what has it now; for a tree's row, the rows after it, those
- * before it, and its branch; and the tab that shows in the group it is in, or in any other.
+ * Where focus may go once the dialog closes, best first: what has it now; for a tree's row, those the tree itself would
+ * give it (`near`); and the tab that shows in the group it is in, or in any other.
  */
 function placesFrom(shell: LoamShell): Array<() => Element | null | undefined> {
 	const active = deepActiveElement(shell.ownerDocument);
 	// The page's body has it after a press on what takes none.
 	const now = active?.matches('body, html') ? null : active;
-	const rows = now?.matches('violet-tree-item') ? [...(now.parentElement?.children ?? [])] : [];
-	const at = rows.indexOf(now as Element);
-	const beside = [...rows.slice(at + 1), ...rows.slice(0, Math.max(at, 0)).reverse()].filter(
-		(row) => row.matches('violet-tree-item')
-	);
+	const tree = now?.matches('violet-tree-item')
+		? ((now.getRootNode() as ShadowRoot).host as LoamTree)
+		: undefined;
+	const rows = tree?.near((now as HTMLElement).dataset.id as string) ?? [];
 	const groups = [...(shell.shadowRoot?.querySelectorAll('loam-editor-group') ?? [])];
 	groups.sort((a, b) => Number(b.matches(':focus-within')) - Number(a.matches(':focus-within')));
 	return [
-		...[now, ...beside, rows.length > 0 ? now?.parentElement : null].map((place) => () => place),
+		() => now,
+		...rows.map((id) => () => tree?.row(id)),
 		...groups.map(
 			(group) => () => group.shadowRoot?.querySelector('[role="tab"][aria-selected="true"]')
 		),
@@ -669,7 +674,8 @@ export async function openMove(
 	shell: LoamShell,
 	call: Call,
 	document: string,
-	at: Promise<CommandResult<{ scope: ScopeV1 }>>
+	at: Promise<CommandResult<{ scope: ScopeV1 }>>,
+	goesOn?: () => boolean
 ): Promise<void> {
 	const root = shell.shadowRoot;
 	if (!root) return;
@@ -680,7 +686,7 @@ export async function openMove(
 	asked?.close();
 	const move = shell.ownerDocument.createElement(NAME) as LoamMoveDocument;
 	asked = move;
-	Object.assign(move, { shell, call });
+	Object.assign(move, { shell, call, goesOn });
 	move.watch();
 	const [was, now, read, types] = await Promise.all([
 		at,

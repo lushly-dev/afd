@@ -16,6 +16,7 @@ import {
 	type CommandSummary,
 	type LoamKernel,
 	type PaletteItem,
+	type ScopeV1,
 	SHELL_KEY_ACTIONS,
 } from '@lushly-dev/loam-kernel';
 import type { NewChoice, NewHost } from '../new/new-menu.js';
@@ -161,13 +162,13 @@ export class ShellPalette {
 		// The palette shows no rows but the last search's, so an earlier one that ends late leaves them as they are.
 		if (search !== this.#searches) return [];
 		this.#rows = new Map();
-		// `new note` lists New's items whose titles hold the rest of the query.
+		// `new note` lists New's items whose names hold the rest of the query.
 		const rest = query
 			.replace(/^\s*new\b/i, '')
 			.trim()
 			.toLowerCase();
-		const rows: PaletteResult[] = (made?.items ?? [])
-			.filter((item) => item.title.toLowerCase().includes(rest))
+		const rows: PaletteResult[] = (made ?? [])
+			.filter((item) => `${item.of ?? ''} ${item.title}`.toLowerCase().includes(rest))
 			.map((item) => {
 				// The same in every search, so a row on its way out never makes another.
 				const name = `new:${item.kind === 'creator' ? `${item.instance}:${item.command}` : `${item.type}:${item.template}`}`;
@@ -178,7 +179,7 @@ export class ShellPalette {
 					description:
 						item.kind === 'creator'
 							? `Runs ${item.command}`
-							: `Creates a document from ${item.title}${item.into ? ` in ${item.into}` : ''}`,
+							: `Creates a document${item.into ? ` in ${item.into}` : ''}`,
 					disabled: false,
 				};
 			});
@@ -318,11 +319,13 @@ export class ShellPalette {
 			return null;
 		}
 		if (row && 'item' in row) {
-			// Before anything is waited for: it is made as whoever chose it.
+			// Before anything is waited for: it is made as whoever chose it, and where they were.
 			const call = kernel.personCall();
+			const at = call<{ scope: ScopeV1 }>('scope-get');
 			const { runNew } = await import('../new/new-menu.js');
 			// The palette closes first, so focus can go to the new editor (7).
-			await runNew(this.#shell, row.item, () => call('palette-close'), call);
+			await call('palette-close');
+			await runNew(this.#shell, row.item, call, at);
 			return null;
 		}
 		if (row && 'taskPanel' in row) {

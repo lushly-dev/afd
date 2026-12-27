@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 /** What the parts' form asks to have changed (phase 2 specification, 7.7). */
 
+import type { ProjectPartV1 } from '@lushly-dev/loam-kernel';
 import { changedParts } from '@lushly-dev/loam-kernel/testing';
 import { describe, expect, it } from 'vitest';
 import { changesOf } from './project-parts-form.js';
@@ -28,7 +29,7 @@ describe('changesOf (#5769)', () => {
 	});
 
 	it('takes one out and leaves the others where they are', () => {
-		expect(changesOf(HELD, [idea, look])).toEqual([{ id: 'prt_b', remove: true }]);
+		expect(changesOf(HELD, [idea, look])).toEqual([{ id: 'prt_b', onPage: false }]);
 	});
 
 	it('gives a place to what was moved alone, after the part above it', () => {
@@ -58,6 +59,28 @@ describe('changesOf (#5769)', () => {
 		expect(changesOf([], [name, site])).toEqual([name, site]);
 	});
 
+	it('takes a folder the page leaves out for a new one of its name, as it is, in the form’s order', () => {
+		const fonts = { id: 'prt_f', title: 'Fonts', ready: true, onPage: false } as const;
+		const photos = { id: 'prt_p', title: 'Photos', ready: false, onPage: false } as const;
+		const added = (title: string) => ({ title, ready: false });
+		/** What the page shows once `drafts` are saved over `held`, of a project that has the two folders too. */
+		const shown = (held: typeof HELD, ...drafts: Array<{ title: string; ready: boolean }>) => {
+			const changes = changesOf(held, drafts, [fonts, photos]);
+			const after = changedParts([...held, fonts, photos], { parts: changes }, () => 'prt_new');
+			return 'parts' in after ? after.parts.filter(({ onPage }) => onPage !== false) : after;
+		};
+		const is = { id: 'prt_f', title: 'Fonts', ready: true };
+		const fresh = { id: 'prt_new', title: 'New', ready: false };
+		// Its own capitals and readiness stay, whatever the form has.
+		expect(shown([idea], idea, added('New'), added('fonts'))).toEqual([idea, fresh, is]);
+		// With no part on the page yet, and with another folder after the last of them.
+		expect(shown([], added('New'), added('FONTS'))).toEqual([fresh, is]);
+		expect(shown([], added('fonts'), added('New'))).toEqual([is, fresh]);
+		expect(shown([idea], added('fonts'), idea)).toEqual([is, idea]);
+		// One of the name is taken once.
+		expect(shown([], added('Fonts'), added('Fonts'))).toEqual([is, { ...fresh, title: 'Fonts' }]);
+	});
+
 	it('asks for what gives the parts the order they have in the form, whatever was moved', () => {
 		const letters = [...'abcdef'].map((title) => ({ id: `prt_${title}`, title, ready: false }));
 		let seed = 7;
@@ -75,12 +98,25 @@ describe('changesOf (#5769)', () => {
 			}
 			for (let at = next(4); at > 0; at--)
 				drafts.splice(next(drafts.length + 1), 0, { title: `new ${at}`, ready: false });
-			const changes = changesOf(letters, drafts);
+			// And some named as folders the page leaves out, which are among the parts.
+			const folders = ['folder 1', 'folder 2', 'folder 3'].map((title) => ({
+				id: `prt_${title}`,
+				title,
+				ready: false,
+				onPage: false as const,
+			}));
+			for (const { title } of folders)
+				if (next(4) === 0)
+					drafts.splice(next(drafts.length + 1), 0, { title: title.toUpperCase(), ready: false });
+			const all: ProjectPartV1[] = [...letters];
+			for (const folder of folders) all.splice(next(all.length + 1), 0, folder);
+			const changes = changesOf(letters, drafts, folders);
 			if (changes.length === 0) continue;
 			let made = 0;
-			const after = changedParts(letters, { parts: changes }, () => `prt_new${++made}`);
-			expect('parts' in after && after.parts.map(({ title }) => title)).toEqual(
-				drafts.map(({ title }) => title)
+			const after = changedParts(all, { parts: changes }, () => `prt_new${++made}`);
+			const shown = 'parts' in after ? after.parts.filter(({ onPage }) => onPage !== false) : [];
+			expect(shown.map(({ title }) => title)).toEqual(
+				drafts.map(({ title }) => title.toLowerCase())
 			);
 		}
 	});

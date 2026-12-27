@@ -500,9 +500,9 @@ export class LoamDocumentsSection extends FASTElement {
 		const host = this.host;
 		this.#replace(
 			holder,
-			offer.items.length === 0
+			offer.length === 0
 				? [el('p', { class: 'muted' }, 'Nothing to create here')]
-				: offer.items.map((item) => {
+				: offer.map((item) => {
 						const button = el(
 							'button',
 							{ type: 'button', class: 'button' },

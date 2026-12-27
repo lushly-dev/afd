@@ -1,16 +1,17 @@
 /**
  * @fileoverview The `new` chunk (documents specification, 7): `loam-new-menu`, the project sidebar's
- * New document menu, loaded on its first press or on the palette's first `new` query, so first paint holds the button
+ * New menu, loaded on its first press or on the palette's first `new` query, so first paint holds the button
  * alone. A `violet-menu`, as APG's menu button pattern has it: Enter, Space, ArrowDown or a press on the
  * button opens it with focus on the first item, ArrowUp on the last; arrows, Home, End and type-ahead move; Enter or Space chooses; Escape closes it
- * and returns focus to the button, and Tab moves on. Its items are `new-list`'s, recents first, under a
- * heading per plugin when there is more than one. Choosing a template runs `document-create` with
- * `recent: true` then `document-open { preview: false }`, and focus goes to the new editor; choosing a
- * creator runs its command, and a failure is a `danger` toast. Every person's action here is a command, so
- * an agent does the same by calling them.
+ * and returns focus to the button, and Tab moves on. Its items are `new-list`'s as one plain list by name (D264):
+ * a type with one template is a line with the type's own name, one with several is its name with its templates
+ * under it, and a creator is a line. Choosing a template runs `document-create` with `recent: true` then
+ * `document-open { preview: false }`, and focus goes to the new editor; choosing a creator runs its command, and
+ * a failure is a `danger` toast. Every person's action here is a command, so an agent does the same by calling them.
  *
  * A document is made in a project (#5769). Outside one, New offers each type in One-offs, the project everybody shares
- * for small things: choosing one makes the document there, and the project the first time.
+ * for small things: choosing one makes the document there, and the project the first time. The menu lists those last,
+ * under `In One-offs`.
  */
 
 import { css, FASTElement, html } from '@lushly-dev/fast-element';
@@ -28,18 +29,14 @@ export interface NewHost {
 	readonly ownerDocument: Document;
 }
 
-/** What New can make: here, or in One-offs, where `into` is set. */
-export type NewChoice = NewItemV1 & { into?: string };
+/**
+ * What New can make, `title` being what it is called everywhere New is offered: here, or in One-offs, where `into` is
+ * set. `of` is the type's name, for one of its several templates.
+ */
+export type NewChoice = NewItemV1 & { into?: string; of?: string };
 
-/** What New offers here (7). */
-export interface NewOffer {
-	items: NewChoice[];
-	/** The plugin each item belongs to, by its instance, for the menu's headings. */
-	plugins: Map<NewChoice, { instance: string; title: string }>;
-}
-
-/** `new-list`, with each item's plugin, and outside a project what One-offs takes (7). */
-export async function readNew(kernel: LoamKernel): Promise<NewOffer> {
+/** `new-list` by name, and after it, outside a project, what One-offs takes (7). */
+export async function readNew(kernel: LoamKernel): Promise<NewChoice[]> {
 	const [listed, types, apps, scope] = await Promise.all([
 		kernel.call<{ items: NewItemV1[] }>('new-list'),
 		kernel.call<{ types: DocumentTypeV1[] }>('document-type-list', { all: true }),
@@ -55,7 +52,7 @@ export async function readNew(kernel: LoamKernel): Promise<NewOffer> {
 		const { data: shared } = await kernel.call<ProjectV1>('project-get', {
 			project: ONE_OFFS.slug,
 		});
-		// As New there has them, what the person made last first; until there is one, as the types come.
+		// As New there has them; until there is one, as the types come.
 		const there = shared
 			? (
 					await kernel.call<{ items: NewItemV1[] }>(
@@ -80,31 +77,52 @@ export async function readNew(kernel: LoamKernel): Promise<NewOffer> {
 			if (item.kind === 'document' && !byType.get(item.type)?.scopeLevels.includes('workspace'))
 				items.push({ ...item, into: shared?.name ?? ONE_OFFS.name });
 	}
-	const plugins = new Map<NewChoice, { instance: string; title: string }>();
-	for (const item of items) {
-		const instance = item.kind === 'creator' ? item.instance : byType.get(item.type)?.instance;
-		if (instance !== undefined)
-			plugins.set(item, { instance, title: titles.get(instance) ?? instance });
-	}
-	return { items, plugins };
+	const lines = items.map((item) => {
+		const type = item.kind === 'document' ? byType.get(item.type) : undefined;
+		return {
+			item,
+			type,
+			name: type?.title ?? item.title,
+			app: (item.kind === 'creator' ? item.instance : type?.instance) ?? '',
+			at:
+				type?.templates.findIndex(({ id }) => item.kind === 'document' && id === item.template) ??
+				0,
+		};
+	});
+	return lines
+		.map((line) => {
+			const { item, type, app } = line;
+			// Two apps may each make a type of the same name: then each line says whose.
+			const shared = lines.some((other) => other.name === line.name && other.app !== app);
+			const name = shared ? `${line.name} from ${titles.get(app) ?? app}` : line.name;
+			const several = type && type.templates.length > 1;
+			return { ...line, name, item: { ...item, ...(several ? { of: name } : { title: name }) } };
+		})
+		.sort(
+			(a, b) =>
+				Number(!!a.item.into) - Number(!!b.item.into) ||
+				a.name.localeCompare(b.name) ||
+				(a.type?.id ?? '').localeCompare(b.type?.id ?? '') ||
+				a.at - b.at
+		)
+		.map(({ item }) => item);
 }
 
 /**
- * Make what was chosen, as whoever chose it: `first` runs before it, as the palette's closing does, so focus can go
- * to the new editor. Once somebody else is here `call` is refused, also where it would tell them of it. Whoever waits
- * between the choice and this gives the `call` they made before it.
+ * Make what was chosen, as whoever chose it and in the scope they were `at`, wherever they go while this loads. Once
+ * somebody else is here `call` is refused, also where it would tell them of it. Whoever waits between the choice and
+ * this, as the palette does, gives the `call` and the `at` they made before it.
  */
 export async function runNew(
 	host: NewHost,
 	item: NewChoice,
-	first?: () => Promise<unknown>,
-	call = host.kernel?.personCall()
+	call = host.kernel?.personCall(),
+	at = call?.<{ scope: ScopeV1 }>('scope-get')
 ): Promise<void> {
 	if (!call) return;
-	await first?.();
 	try {
 		const { makeNew } = await import('./run-new.js');
-		await makeNew(host, item, call);
+		await makeNew(host, item, call, (await at)?.data?.scope);
 	} catch {
 		await call('toast-show', {
 			tone: 'danger',
@@ -113,7 +131,7 @@ export async function runNew(
 	}
 }
 
-const template = html<LoamNewMenu>`<violet-menu label="New document"></violet-menu>`;
+const template = html<LoamNewMenu>`<violet-menu label="New"></violet-menu>`;
 
 /*
  * New slots no trigger into its menu, so the menu's anchor is the button's box only when it fills the host. Left empty,
@@ -153,6 +171,9 @@ const styles = css`
 	violet-menu-item {
 		--violet-color-surface-highlight: var(--violet-color-surface-subtle);
 		--violet-color-surface-pressed: var(--violet-color-action-secondary-pressed);
+	}
+	violet-menu-item,
+	.type {
 		font-size: var(--violet-type-body-size);
 		line-height: var(--violet-type-body-line);
 	}
@@ -168,16 +189,34 @@ const styles = css`
 		opacity: 1;
 		color: var(--violet-color-text-secondary);
 	}
-	.heading {
-		padding-block: var(--violet-space-stack-tight) 0;
+	/* A type with several templates: its name, where an item has its own, and they are set in under it. */
+	.type {
+		display: flex;
+		align-items: center;
+		gap: calc(var(--violet-space-inline-tight) * 2);
+		min-block-size: var(--violet-size-target-natural);
+	}
+	.type ~ violet-menu-item {
+		margin-inline-start: calc(var(--violet-type-body-size) + var(--violet-space-inline-tight) * 2);
+	}
+	.heading,
+	.type {
 		padding-inline: var(--violet-space-inline-group);
 		color: var(--violet-color-text-secondary);
+	}
+	.heading {
+		padding-block: var(--violet-space-stack-tight) 0;
 		font-size: var(--violet-type-label-size);
 		line-height: var(--violet-type-label-line);
 		font-weight: var(--violet-weight-semibold);
 	}
+	.line {
+		margin: var(--violet-space-stack-tight) var(--violet-space-inline-group);
+		border-block-start: 1px solid var(--violet-color-border-subtle);
+	}
 	@media (forced-colors: active) {
 		.heading,
+		.type,
 		violet-menu-item::part(control) {
 			color: CanvasText;
 		}
@@ -197,16 +236,21 @@ const styles = css`
 
 export class LoamNewMenu extends FASTElement {
 	host: NewHost | null = null;
+	/** Makes a folder, where there is a project to hold one: offered last, after what makes a document (#6078). */
+	folder: (() => void) | undefined;
+	/** Whether it may still take focus once it has read what it offers. */
+	goesOn = (): boolean => true;
 	/** The New button, whose `aria-expanded` follows the menu and which focus returns to. */
 	button: HTMLButtonElement | null = null;
 	/** A press of the button that closed the open menu, by light dismiss, opens nothing. */
 	#pressClosed = false;
 	/** The click that ended such a press: the open it asks for, which comes later, after the import, is skipped. */
 	#skip = false;
-	#opening: Promise<void> | null = null;
+	/** What it reads now, and the key of the last press. */
+	#reading: Promise<NewChoice[]> | null = null;
+	#key = '';
 	#watch = new AbortController();
 	#off?: () => void;
-	#revision = 0;
 
 	override disconnectedCallback(): void {
 		this.#off?.();
@@ -225,7 +269,7 @@ export class LoamNewMenu extends FASTElement {
 			// A sign-in or sign-out on this computer's own page marks no change of actor.
 			const signed = event.success && event.mutation && event.command.startsWith('auth-');
 			if (event.scopeChanged || event.actorChanged || signed) {
-				this.#revision++;
+				this.#reading = null;
 				this.menu.hide();
 				this.menu.replaceChildren();
 			}
@@ -263,7 +307,7 @@ export class LoamNewMenu extends FASTElement {
 			this.#pressClosed = false;
 		});
 		// A pointerup off the button is not the button's: heard on the window, in capture.
-		(button.ownerDocument.defaultView ?? window).addEventListener(
+		window.addEventListener(
 			'pointerup',
 			() => {
 				setTimeout(() => {
@@ -274,89 +318,106 @@ export class LoamNewMenu extends FASTElement {
 		);
 	}
 
-	/** Read what New offers here, render it, and open with focus on the first item, or the last for ArrowUp. */
-	open(key = 'ArrowDown'): Promise<void> {
-		if (this.#skip) {
-			this.#skip = false;
-			return Promise.resolve();
-		}
-		this.#opening ??= this.#open(key).finally(() => {
-			this.#opening = null;
-		});
-		return this.#opening;
-	}
-
-	async #open(key: string): Promise<void> {
+	/**
+	 * Read what New offers here, render it, and open with focus on the first item, or the last for ArrowUp. A press while it
+	 * reads shares that read, and its key is the one that counts.
+	 */
+	async open(key = 'ArrowDown'): Promise<void> {
 		const kernel = this.host?.kernel;
-		if (!kernel) return;
-		const revision = this.#revision;
-		const offer = await readNew(kernel);
-		if (!this.isConnected || this.#revision !== revision) return;
+		const skip = this.#skip;
+		this.#skip = false;
+		if (skip || !kernel) return;
+		this.#key = key;
+		if (this.#reading) return;
+		const reading = readNew(kernel);
+		this.#reading = reading;
+		let here = false;
+		const offer = await reading.finally(() => {
+			// Not once the person has changed, or the project: a press since then has a read of its own.
+			here = this.#reading === reading;
+			if (here) this.#reading = null;
+		});
+		if (!here || !this.isConnected || !this.goesOn()) return;
 		this.#render(offer);
 		// The menu's own way to open with focus on its first or last item, as those keys on its trigger do.
-		this.menu.handleTriggerKeydown(new KeyboardEvent('keydown', { key }));
+		this.menu.handleTriggerKeydown(new KeyboardEvent('keydown', { key: this.#key }));
 	}
 
-	/**
-	 * The items by the DOM API, a heading per plugin when more than one, or when One-offs takes them: their text is
-	 * untrusted (D8).
-	 */
-	#render(offer: NewOffer): void {
+	/** The items by the DOM API: their text is untrusted (D8). */
+	#render(offer: NewChoice[]): void {
 		const doc = this.ownerDocument;
-		const menu = this.menu;
-		const item = (text: string, choose?: () => void) => {
+		const part = (name: string, role: string, ...inside: Array<Node | string>) => {
+			const made = doc.createElement('div');
+			made.className = name;
+			made.role = role;
+			made.append(...inside);
+			return made;
+		};
+		const iconOf = (name: string) => {
+			const icon = doc.createElement('violet-icon');
+			icon.setAttribute('icon', name);
+			icon.setAttribute('decorative', '');
+			icon.slot = 'before';
+			return icon;
+		};
+		const item = (text: string, choose?: () => void, icon?: string) => {
 			const made = doc.createElement('violet-menu-item');
 			made.textContent = text;
+			if (icon) made.prepend(iconOf(icon));
 			if (choose) made.addEventListener('invoke', choose);
 			else made.setAttribute('disabled', '');
 			return made;
 		};
-		const groups = new Map<string, { title: string; items: HTMLElement[] }>();
-		for (const row of offer.items) {
-			const plugin = offer.plugins.get(row) ?? { instance: '', title: '' };
-			// An instance's id has no space, so a plugin that makes some here and some there has a group for each.
-			const key = row.into ? `${plugin.instance} there` : plugin.instance;
-			const title = row.into ? `${plugin.title} in ${row.into}` : plugin.title;
-			const group = groups.get(key) ?? { title, items: [] };
-			groups.set(key, group);
-			const made = item(row.title, () => {
-				if (this.host) void runNew(this.host, row);
-			});
-			made.dataset.new = row.kind === 'creator' ? row.command : `${row.type}/${row.template}`;
-			const icon = doc.createElement('violet-icon');
-			icon.setAttribute('icon', row.icon);
-			icon.setAttribute('decorative', '');
-			icon.slot = 'before';
-			made.prepend(icon);
-			group.items.push(made);
-		}
-		const children: HTMLElement[] = [];
-		if (offer.items.length === 0) {
-			children.push(item('No document templates available'));
-		} else if (groups.size === 1 && !offer.items[0]?.into) {
-			children.push(...[...groups.values()].flatMap((group) => group.items));
-		} else {
-			let index = 0;
-			for (const group of groups.values()) {
-				const wrapper = doc.createElement('div');
-				wrapper.setAttribute('role', 'group');
-				const heading = doc.createElement('div');
-				heading.className = 'heading';
-				heading.id = `new-group-${index++}`;
-				heading.setAttribute('role', 'presentation');
-				heading.textContent = group.title;
-				wrapper.setAttribute('aria-labelledby', heading.id);
-				wrapper.append(heading, ...group.items);
-				children.push(wrapper);
+		const line = () => part('line', 'separator');
+		/** A group a screen reader names as the page does, by its first line. */
+		const group = (name: string, ...inside: Array<Node | string>) => {
+			const title = part(name, 'presentation', ...inside);
+			const made = part('', 'group', title);
+			made.ariaLabel = title.textContent;
+			return made;
+		};
+		const list = doc.createDocumentFragment();
+		let place: Node = list;
+		let there = false;
+		let type: { id: string; group: HTMLElement } | undefined;
+		for (const row of offer) {
+			if (row.into && !there) {
+				there = true;
+				place = list.appendChild(group('heading', `In ${row.into}`));
 			}
-			if (offer.items.some(({ into }) => into))
-				children.push(
-					item('Choose a project instead', () => {
-						void this.host?.kernel?.call('section-open', { section: 'projects' });
-					})
-				);
+			const made = item(
+				row.title,
+				() => {
+					if (this.host) void runNew(this.host, row);
+				},
+				row.of === undefined ? row.icon : undefined
+			);
+			made.dataset.new = row.kind === 'creator' ? row.command : `${row.type}/${row.template}`;
+			if (row.kind === 'creator' || row.of === undefined) {
+				place.appendChild(made);
+				continue;
+			}
+			if (type?.id !== row.type) {
+				type = { id: row.type, group: group('type', iconOf(row.icon), row.of) };
+				place.appendChild(type.group);
+			}
+			type.group.append(made);
 		}
-		menu.replaceChildren(...children);
+		const { folder } = this;
+		if (offer.length === 0) list.append(item('No document templates available'));
+		if (there)
+			list.append(
+				line(),
+				item('Choose a project instead', () => {
+					void this.host?.kernel?.call('section-open', { section: 'projects' });
+				})
+			);
+		if (folder) {
+			const made = item('Folder', folder, 'system/folder');
+			made.dataset.new = 'folder';
+			list.append(line(), made);
+		}
+		this.menu.replaceChildren(list);
 	}
 }
 
@@ -371,7 +432,13 @@ const define = (): Promise<unknown> => {
 };
 
 /** Create the menu beside the project sidebar's button on its first press. */
-export async function openNew(shell: NewHost, holder: HTMLElement, key?: string): Promise<void> {
+export async function openNew(
+	shell: NewHost,
+	holder: HTMLElement,
+	key?: string,
+	folder?: () => void,
+	goesOn = (): boolean => true
+): Promise<void> {
 	await define();
 	const button = holder.querySelector('button');
 	if (!holder.isConnected || !button) return;
@@ -382,5 +449,7 @@ export async function openNew(shell: NewHost, holder: HTMLElement, key?: string)
 		menu.watch(button);
 		holder.append(menu);
 	}
+	menu.folder = folder;
+	menu.goesOn = goesOn;
 	await menu.open(key);
 }

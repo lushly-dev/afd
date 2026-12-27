@@ -10,6 +10,7 @@ import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { KernelFieldContext } from '../context-fields.js';
 import { jsonBytes } from '../limits.js';
 import { projectNotFound } from './middleware.js';
+import { onPageOf } from './project-parts.js';
 import type { ProjectWorkDeps } from './project-work.js';
 import {
 	ANSWER_BYTES,
@@ -40,7 +41,13 @@ export interface ProjectReviewV1 {
 	 * The latest 12 of each part, and of those in none, fewer when they are long, the latest of all first; `part` is null for
 	 * one in none of `parts`. So the latest five of all are among them, whichever part they are in.
 	 */
-	documents: Array<ProjectLatestV1 & { part: string | null }>;
+	documents: Array<
+		ProjectLatestV1 & {
+			part: string | null;
+			/** The title of the folder it is in, when the page does not show that one. */
+			folder?: string;
+		}
+	>;
 	/** How many documents it holds, those left out of `documents` too. */
 	total: number;
 	/** The name of each person above, or null for one the team no longer has. */
@@ -81,7 +88,13 @@ export async function projectReview(
 		return projectNotFound();
 	}
 
-	const { access, parts: held = [], ...project } = found;
+	const { access, parts: folders = [], ...project } = found;
+	const held = folders.filter(onPageOf);
+	const folderOf = (record: DocumentRecordV1, part: string | null) => {
+		const folder =
+			part === null ? folders.find(({ id: each }) => each === record.part)?.title : undefined;
+		return folder === undefined ? {} : { folder };
+	};
 	/** The documents of each part, and under `null` those in none. */
 	const groups = new Map<string | null, DocumentRecordV1[]>([[null, []]]);
 	for (const part of held) groups.set(part.id, []);
@@ -103,7 +116,9 @@ export async function projectReview(
 			people: people.slice(0, most),
 		}));
 		const latest = placed.flatMap(({ record, part, at }) =>
-			at < count ? [{ ...(latestOf(record) as ProjectLatestV1), part }] : []
+			at < count
+				? [{ ...(latestOf(record) as ProjectLatestV1), part, ...folderOf(record, part) }]
+				: []
 		);
 		const named = new Set([
 			...parts.flatMap((part) => [...part.people, ...(part.latest ? [part.latest.by] : [])]),

@@ -3,37 +3,43 @@
  * page. A chunk of its own, loaded by the first choice.
  */
 
-import type { LoamKernel } from '@lushly-dev/loam-kernel';
+import type { LoamKernel, ScopeV1 } from '@lushly-dev/loam-kernel';
 import type { CommandResult, DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { NewChoice, NewHost } from './new-menu.js';
 import { openToAll, sayWhy } from './shared-project.js';
 
 /**
  * Create what `item` names, as the menu does: a template's document, then opened, focus going to its editor;
- * a creator's command. A failure is a `danger` toast.
+ * a creator's command. Both are made in `scope`, where the person was when they chose. A failure is a `danger` toast.
  */
 export async function makeNew(
 	host: NewHost,
 	item: NewChoice,
-	call: LoamKernel['call']
+	call: LoamKernel['call'],
+	scope?: ScopeV1
 ): Promise<void> {
+	const at = scope && { scope };
 	const fail = (error?: CommandResult['error']) =>
 		sayWhy(call, `${item.title} could not be created`, error);
 	if (item.kind === 'creator') {
-		const result = await call(item.command, {});
+		const result = await call(item.command, {}, at);
 		if (!result.success) fail(result.error);
 		return;
 	}
 	const there = item.into ? await openToAll(call) : undefined;
 	if (there && !there.success) return fail(there.error);
-	const created = await call<DocumentRecordV1>('document-create', {
-		type: item.type,
-		template: item.template,
-		recent: true,
-		// Named, so it is made there wherever the person has gone since. Opening it goes there.
-		...(there?.data && { project: there.data.id }),
-	});
+	const created = await call<DocumentRecordV1>(
+		'document-create',
+		{
+			type: item.type,
+			template: item.template,
+			recent: true,
+			...(there?.data && { project: there.data.id }),
+		},
+		at
+	);
 	if (!created.success || !created.data) return fail(created.error);
+	// Wherever the person has gone since, opening it goes there.
 	const opened = await call<{ tab: string }>('document-open', {
 		document: created.data.id,
 		preview: false,

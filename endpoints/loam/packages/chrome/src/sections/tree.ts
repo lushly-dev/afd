@@ -9,16 +9,15 @@
  *
  * Its rows are built with the DOM API, by id, and updated in place, so a re-read keeps focus; every title is
  * text, never markup. A choice is `LIST_SELECT_EVENT`, as a list's, with how it was made: a press, or Enter.
- * With `menu` set, each row it gives actions has a pointer's `More` button, which is for the pointer alone, and
- * Shift+F10 or the context-menu key on the row, which `aria-keyshortcuts` names; Tab in the menu closes it
- * and moves on; a row that leaves while focused hands focus to the next, else the previous, else its
- * branch. A choice is
- * `TREE_ACTION_EVENT`. Its chunk is the `documents` chunk's, which an app's tree sidebar loads too.
+ * With `menu` set, each row that has one has a pointer's `More` button, which is for the pointer alone, and
+ * Shift+F10 or the context-menu key on the row, which `aria-keyshortcuts` names; what opens is the owner's
+ * (`panel-menu.ts`). A row that leaves while focused hands focus on, by the one rule of `near`. Its chunk is the
+ * `documents` chunk's, which an app's tree sidebar loads too.
  */
 
-import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
+import { attr, css, FASTElement, html, observable, Updates } from '@lushly-dev/fast-element';
 import { edgeMark } from '../elements/edge-mark.js';
-import { closeContextMenu, openContextMenu } from '../elements/events.js';
+import { holdsFocus } from '../elements/whose-focus.js';
 import '@lushly-dev/violet-elements/tree/define';
 import type { VioletTree } from '@lushly-dev/violet-elements/tree';
 import type { VioletTreeItem } from '@lushly-dev/violet-elements/tree-item';
@@ -27,6 +26,12 @@ import type { VioletTreeItem } from '@lushly-dev/violet-elements/tree-item';
 export interface LoamTreeNode {
 	id: string;
 	title: string;
+	/** What kind of thing it is, in a word, which its icon shows and its name says. */
+	kind?: string;
+	/** Something about it now, in words, which a dot shows and its name says: an agent at work in it. */
+	mark?: string | undefined;
+	/** Whether it can be dragged; what takes it is the tree's owner's to say. */
+	drag?: boolean;
 	description?: string;
 	children?: LoamTreeNode[];
 	/** A branch whose children are read when it opens. */
@@ -41,10 +46,12 @@ export interface LoamTreeFailure {
 	suggestion?: string;
 }
 
+/** All a row says: what it shows as text first, in the order it shows it, so its name holds that whole (WCAG 2.5.3). */
+const saysOf = ({ title, kind, mark, description }: LoamTreeNode): string[] =>
+	[title, description, kind, mark].filter((each): each is string => !!each);
+
 /** Dispatched with the chosen id, as `loam-list`'s is, and `how`: a press, or Enter. */
 export const TREE_SELECT_EVENT = 'loam-list-select';
-/** A row's action, chosen from its menu: `{ id, action }`. */
-export const TREE_ACTION_EVENT = 'loam-tree-action';
 /** A branch opened or closed: `{ id, expanded }`. */
 export const TREE_EXPAND_EVENT = 'loam-tree-expand';
 
@@ -66,7 +73,6 @@ const template = html<LoamTree>`
 			aria-label="${(x) => x.label}"
 			?hidden="${(x) => x.failure !== null || x.items.length === 0}"
 		></violet-tree>
-		<div class="menu" role="menu" popover="auto" aria-label="${(x) => x.menuLabel}"></div>
 	</div>
 `;
 
@@ -153,51 +159,9 @@ const styles = css`
 	violet-tree-item:not([selected]) > .meta:not([slot]) {
 		color: var(--violet-color-text-secondary);
 	}
+	/* The menus' own look comes with them (panel-menu.ts). */
 	.more {
-		min-inline-size: var(--violet-size-target-compact);
-		min-block-size: var(--violet-size-target-compact);
-		padding: 0;
-		border: 0;
-		border-radius: var(--violet-radius-inset);
-		background: transparent;
-		color: var(--violet-color-text-secondary);
-		font: inherit;
-		cursor: pointer;
-	}
-	.more:hover {
-		background: var(--violet-color-action-secondary-hover);
-		color: var(--violet-color-text-primary);
-	}
-	.menu {
-		position-area: block-end span-inline-end;
-		margin: 0;
-		padding: var(--violet-space-inline-hairline);
-		border: 1px solid transparent;
-		border-radius: var(--violet-radius-floating);
-		background: var(--violet-color-surface-floating);
-		box-shadow: var(--violet-shadow-floating);
-		color: var(--violet-color-text-primary);
-	}
-	.menu:popover-open {
-		display: grid;
-	}
-	.menu button {
-		min-block-size: var(--violet-size-target-natural);
-		padding-inline: var(--violet-space-inline-group);
-		border: 0;
-		border-radius: var(--violet-radius-control);
-		background: transparent;
-		color: var(--violet-color-text-primary);
-		font: inherit;
-		text-align: start;
-		cursor: pointer;
-	}
-	.menu button:hover {
-		background: var(--violet-color-surface-subtle);
-	}
-	.menu button:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: calc(-1 * var(--violet-shell-size-focus));
+		opacity: 0;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		violet-tree-item::part(row) {
@@ -222,24 +186,18 @@ const styles = css`
 		violet-tree-item[selected]::part(meta) {
 			color: HighlightText;
 		}
-		violet-tree-item:focus-visible::part(row),
-		.menu button:focus-visible {
+		violet-tree-item:focus-visible::part(row) {
 			outline-color: Highlight;
-		}
-		.menu {
-			border-color: CanvasText;
-		}
-		.more,
-		.menu button {
-			color: ButtonText;
 		}
 	}
 `;
 
-/** One row's actions, in its menu. */
-export interface TreeMenuItem {
-	action: string;
-	label: string;
+/** The rows' menus, which are the tree's owner's. */
+export interface TreeMenu {
+	/** Whether the row has one. */
+	has(id: string): boolean;
+	/** Open it beside `anchor`, for the press or key `event`. */
+	open(id: string, anchor: HTMLElement, event: Event): void;
 }
 
 export class LoamTree extends FASTElement {
@@ -257,17 +215,16 @@ export class LoamTree extends FASTElement {
 	declare selected: string | null;
 	declare failure: LoamTreeFailure | null;
 	declare busy: boolean;
-	declare menuLabel: string;
-	/** A row's actions, or none: with this set, each row has a menu. */
-	menu: ((id: string) => TreeMenuItem[]) | null = null;
+	menu: TreeMenu | null = null;
+	/** Whether something takes what is dragged: until then no row can be, so no drag is lost (`panel-drag.ts`). */
+	drags = false;
 	/** Whether choosing a branch selects it, as an app's tree does; otherwise it opens or closes. */
 	branchesSelect = true;
 	/** Which branches are open, by id, kept across re-reads. */
 	readonly expanded = new Set<string>();
+	/** The branch a row has gone to, by the row's id, where that may not show it: focus goes there in its place. */
+	readonly went = new Map<string, string>();
 	#viaKey = false;
-	#menuFor: string | null = null;
-	#menuParent: string | undefined;
-	#menuIndex = -1;
 	#rendering = false;
 
 	constructor() {
@@ -279,15 +236,10 @@ export class LoamTree extends FASTElement {
 		this.selected = null;
 		this.failure = null;
 		this.busy = false;
-		this.menuLabel = 'Actions';
 	}
 
 	get tree(): VioletTree {
 		return this.shadowRoot?.querySelector('violet-tree') as VioletTree;
-	}
-
-	get #menu(): HTMLElement {
-		return this.shadowRoot?.querySelector('.menu') as HTMLElement;
 	}
 
 	override connectedCallback(): void {
@@ -310,7 +262,7 @@ export class LoamTree extends FASTElement {
 				) {
 					event.preventDefault();
 					event.stopImmediatePropagation();
-					this.openMenu((item as HTMLElement).dataset.id as string, item as HTMLElement, true);
+					this.menu.open((item as HTMLElement).dataset.id as string, item as HTMLElement, event);
 				}
 			},
 			{ capture: true }
@@ -329,24 +281,14 @@ export class LoamTree extends FASTElement {
 				.detail;
 			if (expanded) this.expanded.add(value);
 			else this.expanded.delete(value);
-			const node = this.#find(value);
+			const node = this.find(value);
 			const item = this.#item(value);
 			if (node && item) this.#name(item, node);
 			this.dispatchEvent(
 				new CustomEvent(TREE_EXPAND_EVENT, { detail: { id: value, expanded }, bubbles: true })
 			);
 		});
-		this.#menu.addEventListener('keydown', (event) => this.#menuKey(event));
-		this.#menu.addEventListener('toggle', (event) => {
-			if ((event as ToggleEvent).newState === 'closed' && this.#menuFor !== null)
-				this.#closeMenu(true);
-		});
 		this.#render();
-	}
-
-	override disconnectedCallback(): void {
-		if (this.#menuFor !== null) this.#closeMenu(true);
-		super.disconnectedCallback();
 	}
 
 	busyChanged(): void {
@@ -364,10 +306,11 @@ export class LoamTree extends FASTElement {
 		}
 	}
 
-	#find(id: string, nodes = this.items): LoamTreeNode | undefined {
+	/** What the row `id` shows. */
+	find(id: string, nodes = this.items): LoamTreeNode | undefined {
 		for (const node of nodes) {
 			if (node.id === id) return node;
-			const found = node.children && this.#find(id, node.children);
+			const found = node.children && this.find(id, node.children);
 			if (found) return found;
 		}
 		return undefined;
@@ -376,7 +319,7 @@ export class LoamTree extends FASTElement {
 	#chosen(event: CustomEvent<{ itemValue: string }>): void {
 		if (this.#rendering) return;
 		const id = event.detail?.itemValue;
-		const node = typeof id === 'string' ? this.#find(id) : undefined;
+		const node = typeof id === 'string' ? this.find(id) : undefined;
 		if (!node) return;
 		const how = this.#viaKey ? 'enter' : 'press';
 		this.#viaKey = false;
@@ -413,11 +356,55 @@ export class LoamTree extends FASTElement {
 		);
 	}
 
-	/** Focus a row, as after a re-read that kept it. */
-	focusItem(id: string): boolean {
-		const item = this.#item(id);
-		item?.focus();
-		return item !== null;
+	/** The row, or null while it is not there. */
+	row(id: string): HTMLElement | null {
+		return this.#item(id);
+	}
+
+	/**
+	 * Where focus goes for the row `id`, best first (A-B2): the row itself, wherever it is by then; the next in its branch,
+	 * else the one before; the branch; then the others, the same way.
+	 */
+	near(id: string): string[] {
+		const rows = this.#visible();
+		const at = rows.findIndex(({ dataset }) => dataset.id === id);
+		const parent = rows[at]?.dataset.parent;
+		const far = ({ dataset }: HTMLElement) =>
+			dataset.parent === parent ? 0 : dataset.id === parent ? 1 : 2;
+		return at < 0
+			? [id]
+			: [...rows.slice(at), ...rows.slice(0, at).reverse()]
+					.sort((a, b) => far(a) - far(b))
+					.map(({ dataset }) => dataset.id as string);
+	}
+
+	/** The first of the rows `ids` that is in sight, itself or the branch it went to. */
+	first(ids: readonly string[]): HTMLElement | undefined {
+		const rows = new Map(this.#visible().map((row) => [row.dataset.id, row]));
+		return rows.get(ids.flatMap((id) => [id, this.went.get(id)]).find((id) => rows.has(id)));
+	}
+
+	/** The row that has focus. */
+	get focusedRow(): string | undefined {
+		return (this.shadowRoot?.activeElement as HTMLElement | null)?.dataset.id;
+	}
+
+	/**
+	 * Focus the first of the rows `ids` that is in sight, after a wait: only if focus is still in the tree or was lost to the
+	 * page. Answers whether it is on a row, or where the person has put it since, as in the row's menu.
+	 */
+	async focusFirst(ids: readonly string[], options?: FocusOptions): Promise<boolean> {
+		for (let tries = 0; tries < 2; tries++) {
+			if (!holdsFocus(this.tree)) return true;
+			const item = this.first(ids);
+			item?.focus(options);
+			if (!item) return false;
+			if (this.shadowRoot?.activeElement === item) return true;
+			// A row of a branch that has just opened takes focus once that is drawn.
+			await Updates.next();
+			await Updates.next();
+		}
+		return false;
 	}
 
 	/** The rows, made once by id and updated in place, in order, so a re-read keeps focus and openness. */
@@ -425,26 +412,11 @@ export class LoamTree extends FASTElement {
 		if (!this.$fastController?.isConnected) return;
 		this.#rendering = true;
 		try {
-			const focused = this.shadowRoot?.activeElement as HTMLElement | null;
-			// The rows a person could reach before, in order, so a focused row that leaves hands focus on (A-B2).
-			const before = this.#visible();
-			const at = focused?.localName === 'violet-tree-item' ? before.indexOf(focused) : -1;
+			const { focusedRow } = this;
+			const near = focusedRow ? this.near(focusedRow) : [];
 			this.#renderLevel(this.tree, this.items);
 			this.tree.value = this.selected ?? '';
-			if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
-				focused.focus({ preventScroll: true });
-			} else if (at >= 0 && !focused?.isConnected) {
-				// The next sibling that stays, else the previous, else the branch it was in: never a row of another
-				// branch, which would take the person across the tree.
-				const parent = (focused as HTMLElement).dataset.parent;
-				const stays = (row: HTMLElement | undefined) =>
-					row?.isConnected && row.dataset.parent === parent && this.#visible().includes(row);
-				const next =
-					before.slice(at + 1).find(stays) ??
-					before.slice(0, at).reverse().find(stays) ??
-					(parent === undefined ? undefined : this.#item(parent));
-				next?.focus({ preventScroll: true });
-			}
+			if (near.length) void this.focusFirst(near, { preventScroll: true });
 		} finally {
 			this.#rendering = false;
 		}
@@ -473,8 +445,10 @@ export class LoamTree extends FASTElement {
 			}
 		}
 		const live = new Set(nodes.map((node) => node.id));
+		// Only a row with actions has the menu's button and its keys (A-S1), so one that has them no more is made again.
+		const acts = (id: string) => this.menu?.has(id) === true;
 		for (const [id, item] of kept) {
-			if (!live.has(id)) {
+			if (!live.has(id) || acts(id) !== item.hasAttribute('aria-keyshortcuts')) {
 				item.remove();
 				kept.delete(id);
 			}
@@ -497,8 +471,7 @@ export class LoamTree extends FASTElement {
 				meta.className = 'meta';
 				meta.slot = 'meta';
 				item.append(label, meta);
-				// Only a row with actions has the menu's button and its keys (A-S1).
-				if ((this.menu?.(node.id).length ?? 0) > 0) {
+				if (acts(node.id)) {
 					meta.removeAttribute('slot');
 					label.after(' ');
 					// For the pointer alone: hidden from assistive technology, out of the Tab order, never focused.
@@ -512,15 +485,16 @@ export class LoamTree extends FASTElement {
 					more.addEventListener('mousedown', (event) => event.preventDefault());
 					more.addEventListener('click', (event) => {
 						event.stopPropagation();
-						this.openMenu(node.id, more, false);
+						this.menu?.open(node.id, more, event);
 					});
 					item.append(more);
 					item.setAttribute('aria-keyshortcuts', 'Shift+F10');
 					item.addEventListener('contextmenu', (event) => {
-						if (event.target !== item && !item?.contains(event.target as Node)) return;
+						// A row in it without a menu, as `Show more`, does not open its folder's.
+						if ((event.target as Element).closest('violet-tree-item') !== item) return;
 						event.preventDefault();
 						event.stopPropagation();
-						this.openMenu(node.id, item as HTMLElement, false, event);
+						this.menu?.open(node.id, item as HTMLElement, event);
 					});
 				}
 			}
@@ -529,9 +503,20 @@ export class LoamTree extends FASTElement {
 			const meta = item.querySelector<HTMLElement>(':scope > .meta');
 			if (label) label.textContent = node.title;
 			if (label && item.hasAttribute('aria-keyshortcuts')) {
-				label.title = node.description ? `${node.title} · ${node.description}` : node.title;
+				label.title = saysOf(node).join(' · ');
 			}
 			if (meta) meta.textContent = node.description ?? '';
+			let mark = item.querySelector<HTMLElement>(':scope > .mark');
+			if (node.mark) {
+				if (!mark) {
+					mark = doc.createElement('span');
+					mark.className = 'mark';
+					mark.slot = 'meta';
+					meta?.after(mark);
+				}
+				mark.title = node.mark;
+			} else mark?.remove();
+			item.draggable = this.drags && node.drag === true;
 			let icon = item.querySelector<HTMLElement>(':scope > violet-icon');
 			if (node.icon) {
 				if (!icon) {
@@ -554,116 +539,14 @@ export class LoamTree extends FASTElement {
 	}
 
 	/**
-	 * A row's name: its title, then its description. An open branch has no label and is named by its
-	 * content, which says the same, since a tree item's name from content leaves its group out. With
+	 * A row's name: its title, then what its description, its icon and its dot say. An open branch has no label and is named
+	 * by its content, which is its title and leaves its group out: what it is comes after, as its description. With
 	 * a label, the rows shown beneath it would count as visible text its name lacks (WCAG 2.5.3).
 	 */
 	#name(item: VioletTreeItem, node: LoamTreeNode): void {
-		if (item.expanded && (node.children?.length ?? 0) > 0) item.removeAttribute('aria-label');
-		else
-			item.setAttribute(
-				'aria-label',
-				node.description ? `${node.title}, ${node.description}` : node.title
-			);
-	}
-
-	/** Open the row's menu; from the keyboard, focus goes to its first action, and back to the row. */
-	openMenu(id: string, anchor: HTMLElement, keyboard: boolean, event?: Event): void {
-		if ((this.menu?.(id).length ?? 0) === 0) return;
-		openContextMenu(this.#menu, anchor, '--loam-tree-menu', event, () => {
-			const actions = this.menu?.(id) ?? [];
-			if (actions.length === 0) return false;
-			const doc = this.ownerDocument;
-			this.#menuFor = id;
-			const item = this.#item(id);
-			this.#menuParent = item?.dataset.parent;
-			this.#menuIndex = item
-				? this.#visible()
-						.filter((row) => row.dataset.parent === this.#menuParent)
-						.indexOf(item)
-				: -1;
-			const label = `Actions for ${this.#find(id)?.title ?? ''}`;
-			this.menuLabel = label;
-			this.#menu.setAttribute('aria-label', label);
-			this.#menu.replaceChildren(
-				...actions.map(({ action, label }) => {
-					const button = doc.createElement('button');
-					button.type = 'button';
-					button.setAttribute('role', 'menuitem');
-					button.tabIndex = -1;
-					button.dataset.action = action;
-					button.textContent = label;
-					button.addEventListener('click', () => this.#choose(action));
-					return button;
-				})
-			);
-			return keyboard || doc.activeElement !== null
-				? (this.#menu.firstElementChild as HTMLElement | null)
-				: null;
-		});
-	}
-
-	#choose(action: string): void {
-		const id = this.#menuFor;
-		this.#closeMenu();
-		if (id === null) return;
-		this.dispatchEvent(
-			new CustomEvent(TREE_ACTION_EVENT, { detail: { id, action }, bubbles: true })
-		);
-	}
-
-	#menuKey(event: KeyboardEvent): void {
-		const buttons = [...this.#menu.querySelectorAll<HTMLElement>('button')];
-		const at = buttons.indexOf(this.shadowRoot?.activeElement as HTMLElement);
-		const go = (index: number) => buttons[(index + buttons.length) % buttons.length]?.focus();
-		switch (event.key) {
-			case 'ArrowDown':
-				go(at + 1);
-				break;
-			case 'ArrowUp':
-				go(at - 1);
-				break;
-			case 'Home':
-				go(0);
-				break;
-			case 'End':
-				go(-1);
-				break;
-			case 'Escape':
-				this.#closeMenu();
-				break;
-			case 'Tab':
-				// APG's menu: Tab closes it and moves on, from the row it opened on, so focus leaves the tree in
-				// the Tab order rather than landing on the page. If fallback left the tree, keep focus there.
-				this.#closeMenu();
-				if (this.tree.matches(':focus-within')) return;
-				break;
-			default:
-				return;
-		}
-		event.preventDefault();
-	}
-
-	/** Close the menu; focus returns to its row, the nearest sibling or parent row, any visible row, or the section heading. */
-	#closeMenu(onlyIfLost = false): void {
-		const id = this.#menuFor;
-		const parent = this.#menuParent;
-		const at = this.#menuIndex;
-		this.#menuFor = null;
-		this.#menuParent = undefined;
-		this.#menuIndex = -1;
-		const rows = this.#visible();
-		const siblings = rows.filter((row) => row.dataset.parent === parent);
-		closeContextMenu(
-			this.#menu,
-			[
-				id ? this.#item(id) : null,
-				siblings[Math.min(at, siblings.length - 1)],
-				parent ? this.#item(parent) : null,
-				...rows,
-			],
-			onlyIfLost
-		);
+		const open = item.expanded && (node.children?.length ?? 0) > 0;
+		item.ariaLabel = open ? null : saysOf(node).join(', ');
+		item.ariaDescription = (open && node.kind) || null;
 	}
 }
 attr(LoamTree.prototype, 'label');
@@ -673,7 +556,6 @@ observable(LoamTree.prototype, 'items');
 observable(LoamTree.prototype, 'selected');
 observable(LoamTree.prototype, 'failure');
 observable(LoamTree.prototype, 'busy');
-observable(LoamTree.prototype, 'menuLabel');
 
 export const treeDefinition = { name: 'loam-tree', template, styles } as const;
 

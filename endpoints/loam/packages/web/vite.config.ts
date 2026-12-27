@@ -176,6 +176,12 @@ export default defineConfig({
 							tags: ['$initial'],
 							includeDependenciesRecursively: false,
 						},
+						{
+							// Whose focus is, as a menu closes, in the chunk the surfaces load before the editor and the documents
+							// section: a chunk of its own would cost each of them its import.
+							name: 'support-floor',
+							test: /chrome[\\/]dist[\\/](apps[\\/]support-floor|elements[\\/]whose-focus)\.js$/,
+						},
 					],
 				},
 			},

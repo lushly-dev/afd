@@ -53,12 +53,14 @@ export const resetsProjectAccess = (event: KernelEvent): boolean =>
 
 /**
  * Whether `event` changes what the documents section shows (documents specification, 8): a document's
- * record, an instance command's save, which stamps `updatedAt`, a project's name, an app enabled or
- * disabled, or the actor. A query's event changes nothing, and opening a tab neither.
+ * record, an instance command's save, which stamps `updatedAt`, a project's name, folders or archive,
+ * an app enabled or disabled, or the actor. A query's event changes nothing, and opening a tab neither.
  */
 export const changesDocuments = (event: KernelEvent): boolean =>
 	event.success &&
 	event.mutation &&
 	(event.document !== undefined ||
 		event.actorChanged === true ||
-		/^(document-(?!open$)|project-update$|workspace-app-set$|auth-)/.test(event.command));
+		/^(document-(?!open$)|project-(update|archive|restore)$|workspace-app-set$|auth-)/.test(
+			event.command
+		));

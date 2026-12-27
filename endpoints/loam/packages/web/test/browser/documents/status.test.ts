@@ -178,7 +178,7 @@ describe('#5559: a message said again is announced again', () => {
 			await expect.poll(() => row(id).count()).toBe(0);
 		};
 		for (const [prefix, action, message] of [
-			['recent', 'trash', `${TITLE} moved to Trash`],
+			['doc', 'trash', `${TITLE} moved to Trash`],
 			['trash', 'restore', `${TITLE} restored`],
 		] as const) {
 			if (prefix === 'trash') await row('trash').locator(':scope > .label').click();

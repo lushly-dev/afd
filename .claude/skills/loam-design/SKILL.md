@@ -260,7 +260,12 @@ offers the projects the person can enter.
   re-read on every event never settles.
 - The rail's plus opens New app. Account and Settings stay at the end of the
   rail, outside its scrolling list. The title bar has no creation or account menu.
-- New document belongs to the sidebar. Its `loam-new-menu` is a `violet-menu`
+- The sidebar is one list of a project's documents, whatever their type, after
+  the folders people made. Never put like things together for a person, and add
+  no branch per type: a type shows as its icon and is said in the row's name.
+- New is one plain list by name of what a person can make, each type by its own
+  name, `Folder` last. Name no app over it.
+- New belongs to the sidebar. Its `loam-new-menu` is a `violet-menu`
   laid over it, opening on its first item (ArrowUp: its last). Map `violet-menu-item`'s hover
   and pressed surfaces to contract colors, as the palette does its options'.
 

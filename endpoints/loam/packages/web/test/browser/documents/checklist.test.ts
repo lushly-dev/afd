@@ -155,14 +155,14 @@ describe('P2-D2: a second document type lands with no shell change', () => {
 		await kernelCall(page, 'scope-set', { project: null });
 		await settle(page);
 
-		// A note open first, then New's Blank checklist, beside it.
+		// A note open first, then New's Checklist, beside it.
 		const note = await createNote(page, 'Shopping notes');
 		await open(page, note, { preview: false });
 		await newButton(page).click();
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(expect.arrayContaining(['Blank checklist', 'Blank note']));
-		await menuItems(page).filter({ hasText: 'Blank checklist' }).click();
+			.toEqual(expect.arrayContaining(['Checklist', 'Note']));
+		await menuItems(page).filter({ hasText: 'Checklist' }).click();
 		await editorIdle(page);
 		const created = (await journal(page)).find(
 			(entry) =>

@@ -24,6 +24,8 @@ function hostOf(left?: string) {
 	const said: string[] = [];
 	let gone = false;
 	const call = async (name: string, input?: { message?: string }) => {
+		// Asked at the choice, before what is made: where the person is.
+		if (name === 'scope-get') return { success: true, data: { scope: { workspace: 'home' } } };
 		calls.push(name);
 		gone ||= name === left;
 		if (gone) return { success: false, error: { code: 'SESSION_CHANGED', message: 'Gone' } };
@@ -126,10 +128,10 @@ describe('making what was chosen in New', () => {
 		expect(as.slice(-2)).toEqual(['palette-close ines', 'draw-new ines']);
 	});
 
-	it('closes the palette first, and says why something could not be made', async () => {
+	it('says why something could not be made', async () => {
 		const { host, calls, said } = hostOf();
-		await runNew(host, drawing as NewChoice, async () => calls.push('first'));
-		expect(calls).toEqual(['first', 'draw-new', 'toast-show']);
+		await runNew(host, drawing as NewChoice);
+		expect(calls).toEqual(['draw-new', 'toast-show']);
 		expect(said).toEqual(['Drawing could not be created: No room (FULL)']);
 	});
 

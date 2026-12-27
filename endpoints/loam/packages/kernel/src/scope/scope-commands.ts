@@ -163,8 +163,9 @@ const createInput = z.strictObject({
 /** `scope/project-parts.ts`'s limits, written out: this chunk does not hold it. */
 const PART_CHANGES_MOST = 48;
 const PARTS =
-	'What to change of its parts. An entry with an id changes that part, or takes it out with remove: true; ' +
-	'one with only a title adds a part. after, the id of another part or null for first, puts it there';
+	'What to change of its folders. An entry with an id changes that folder, or removes it with remove: true, which keeps ' +
+	"its documents; one without adds a folder, which the project's page shows as a part of what the project is made of. " +
+	'onPage: false makes a folder alone, or takes one off the page. after, the id of another or null for first, puts it there';
 const PART_ID = '^prt_[a-z0-9]{10}$';
 const partId = z.string().check(z.regex(new RegExp(PART_ID)));
 const partsInput = z
@@ -175,6 +176,7 @@ const partsInput = z
 					id: z.optional(partId),
 					title: z.optional(z.string()),
 					ready: z.optional(z.boolean()),
+					onPage: z.optional(z.boolean()),
 					after: z.optional(z.nullable(partId)),
 					remove: z.optional(z.boolean()),
 				})
@@ -190,6 +192,7 @@ const PARTS_JSON = {
 		id: { type: 'string', pattern: PART_ID },
 		title: { type: 'string' },
 		ready: { type: 'boolean' },
+		onPage: { type: 'boolean' },
 		after: {
 			anyOf: [{ type: 'string', pattern: PART_ID }, { type: 'null' }],
 		} as unknown as JsonSchema,
@@ -503,7 +506,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		name: 'project-update',
 		title: 'Change a project',
 		description:
-			"Change a project's name, customer, purpose, parts, icon or access; its slug, and so its URL, stay",
+			"Change a project's name, customer, purpose, folders (parts), icon or access; its slug, and so its URL, stay",
 		...UNDOABLE,
 		input: updateInput,
 		jsonSchema: object(

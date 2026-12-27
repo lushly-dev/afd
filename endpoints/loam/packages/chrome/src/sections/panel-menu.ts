@@ -1,0 +1,218 @@
+/**
+ * @fileoverview The menus of the project panel's rows (documents specification, 8.1; #6078), loaded once the panel shows, or
+ * by the first that is asked for: what each row offers, and how they look. The `More` button is on the row the pointer or
+ * the keyboard is on, so a list of names stays one, and takes no width from the other names. Without a pointer that hovers
+ * it is on every row.
+ *
+ * APG's menu: focus goes to its first item, and back to the row as it closes, or with that gone, near it, unless the person
+ * has put it elsewhere (#6137). `panel-actions.ts` does what is chosen.
+ */
+
+import { css } from '@lushly-dev/fast-element';
+import type { LoamKernel } from '@lushly-dev/loam-kernel';
+import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
+import { closeContextMenu, openContextMenu } from '../elements/events.js';
+import type { Held, LoamDocumentsSidebar, Shown } from './documents-sidebar.js';
+import { el } from './dom.js';
+
+const styles = css`
+	.more {
+		min-inline-size: var(--violet-size-target-compact);
+		min-block-size: var(--violet-size-target-compact);
+		padding: 0;
+		border: 0;
+		border-radius: var(--violet-radius-inset);
+		background: transparent;
+		color: var(--violet-color-text-secondary);
+		font: inherit;
+		cursor: pointer;
+		opacity: 1;
+	}
+	@media (hover: hover) {
+		violet-tree-item:not(:hover, :focus) > .more,
+		violet-tree-item:not(:focus):has(violet-tree-item:hover) > .more {
+			margin-inline-start: calc(-1 * var(--violet-size-target-compact));
+			opacity: 0;
+		}
+	}
+	.more:hover {
+		background: var(--violet-color-action-secondary-hover);
+		color: var(--violet-color-text-primary);
+	}
+	.menu {
+		position-area: block-end span-inline-end;
+		margin: 0;
+		padding: var(--violet-space-inline-hairline);
+		border: 1px solid transparent;
+		border-radius: var(--violet-radius-floating);
+		background: var(--violet-color-surface-floating);
+		box-shadow: var(--violet-shadow-floating);
+		color: var(--violet-color-text-primary);
+	}
+	.menu:popover-open {
+		display: grid;
+	}
+	.menu button {
+		min-block-size: var(--violet-size-target-natural);
+		padding-inline: var(--violet-space-inline-group);
+		border: 0;
+		border-radius: var(--violet-radius-control);
+		background: transparent;
+		color: var(--violet-color-text-primary);
+		font: inherit;
+		text-align: start;
+		cursor: pointer;
+	}
+	.menu button:hover {
+		background: var(--violet-color-surface-subtle);
+	}
+	.menu button:focus-visible {
+		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
+		outline-offset: calc(-1 * var(--violet-shell-size-focus));
+	}
+	@media (forced-colors: active) {
+		.menu button:focus-visible {
+			outline-color: Highlight;
+		}
+		.menu {
+			border-color: CanvasText;
+		}
+		.more,
+		.menu button {
+			color: ButtonText;
+		}
+	}
+`;
+
+const LABELS: Readonly<Record<string, string>> = {
+	beside: 'Open beside',
+	rename: 'Rename',
+	put: 'Put in a folder',
+	move: 'Move to a project',
+	links: 'Links',
+	trash: 'Trash',
+	restore: 'Restore',
+	page: 'Show on the project’s page',
+	unpage: 'Take off the project’s page',
+	remove: 'Remove folder',
+};
+
+export class PanelMenu {
+	readonly #panel: LoamDocumentsSidebar;
+	readonly #menu: HTMLElement;
+	/** The row it is open for, as it was then: what is chosen is about that one, and focus goes near it if it goes meanwhile. */
+	#held: Held | undefined;
+
+	constructor(panel: LoamDocumentsSidebar) {
+		const { tree } = panel;
+		this.#panel = panel;
+		tree.$fastController.addStyles(styles);
+		this.#menu = el('div', { class: 'menu', role: 'menu', popover: 'auto' });
+		tree.shadowRoot?.append(this.#menu);
+		this.#menu.addEventListener('keydown', (event) => this.#key(event));
+		this.#menu.addEventListener('toggle', (event) => {
+			// A light dismiss.
+			if ((event as ToggleEvent).newState === 'closed') this.#close(true);
+		});
+	}
+
+	/** What the row offers now. */
+	#actions({ shown, scope }: Held): string[] {
+		const { archived, host } = this.#panel;
+		let actions: string[] = [];
+		if (shown?.kind === 'folder')
+			actions = ['rename', shown.folder.onPage === false ? 'page' : 'unpage', 'remove'];
+		else if (shown?.kind === 'doc')
+			actions =
+				shown.record.status === 'trashed'
+					? ['restore', 'links']
+					: [
+							// None in the compact class (5.2), read as the menu opens, so a resize since counts (#5558).
+							...(host?.presentation.layoutClass === 'compact' ? [] : ['beside']),
+							'rename',
+							...(scope?.project ? ['put'] : []),
+							'move',
+							'links',
+							'trash',
+						];
+		return actions.filter((action) => !archived || action === 'beside' || action === 'links');
+	}
+
+	/** Open the menu of the row `id`, once the button is let go of, while `goesOn`: on its row as it is then, if made again. */
+	open(id: string, pressed: HTMLElement, event: Event | undefined, goesOn: () => boolean): void {
+		const { tree } = this.#panel;
+		const anchor = () => (pressed.isConnected ? pressed : tree.row(id));
+		openContextMenu(this.#menu, anchor, '--loam-tree-menu', event, () => {
+			if (!goesOn()) return false;
+			const held = this.#panel.hold(id);
+			const items = this.#actions(held).map((action) => {
+				const item = el(
+					'button',
+					{ type: 'button', role: 'menuitem', tabindex: '-1' },
+					LABELS[action] as string
+				);
+				item.dataset.action = action;
+				item.addEventListener('click', () => this.#choose(held, action));
+				return item;
+			});
+			if (items.length === 0) return false;
+			this.#held = held;
+			// Named before focus enters it, so a screen reader hears whose actions they are.
+			this.#menu.setAttribute('aria-label', `Actions for ${tree.find(id)?.title ?? ''}`);
+			this.#menu.replaceChildren(...items);
+			return items[0];
+		});
+	}
+
+	#choose(held: Held, action: string): void {
+		this.#close();
+		void this.#panel.act(held, action);
+	}
+
+	#key(event: KeyboardEvent): void {
+		const items = [...this.#menu.children] as HTMLElement[];
+		const at = items.indexOf(event.target as HTMLElement);
+		const go = (index: number) => items[(index + items.length) % items.length]?.focus();
+		const { key } = event;
+		if (key === 'ArrowDown') go(at + 1);
+		else if (key === 'ArrowUp') go(at - 1);
+		else if (key === 'Home') go(0);
+		else if (key === 'End') go(-1);
+		else if (key === 'Escape' || key === 'Tab') this.#close();
+		else return;
+		// Tab moves on from the row, so focus leaves the tree in the Tab order rather than landing on the page. With no row left
+		// to go back to, it stays where closing put it.
+		if (key !== 'Tab' || !this.#panel.tree.tree.matches(':focus-within')) event.preventDefault();
+	}
+
+	/**
+	 * Close it; focus goes back to its row, or with that gone, near it, or with no row left, to the section's heading. With
+	 * `onlyIfLost`, not from where the person has put it since.
+	 */
+	#close(onlyIfLost = false, near = this.#held?.near): void {
+		if (!near) return;
+		this.#held = undefined;
+		closeContextMenu(this.#menu, [this.#panel.tree.first(near)], onlyIfLost);
+	}
+
+	/**
+	 * Before the list shows what it read: where the row that has focus went, or the one this is open for, since that may be a
+	 * folder that is closed. Then focus goes to the folder.
+	 */
+	async follow(kernel: LoamKernel, rows: ReadonlyMap<string, Shown>): Promise<void> {
+		const { tree } = this.#panel;
+		for (const id of new Set([tree.focusedRow, this.#held?.id])) {
+			const was = rows.get(id ?? '');
+			if (!id || was?.kind !== 'doc') continue;
+			const { data } = await kernel.call<DocumentRecordV1>('document-get', {
+				document: was.record.id,
+			});
+			if (data && data.part !== was.record.part) tree.went.set(id, `folder:${data.part}`);
+		}
+	}
+
+	/** Its row's project or person has gone, and it goes with them, if it is open. */
+	hide(): void {
+		if (this.#held) this.#close(true, []);
+	}
+}

@@ -493,7 +493,7 @@ describe('P2-D5: the editor area, a seeded walk', () => {
 										?.shadowRoot?.querySelector('loam-tree') ?? null)
 								: null;
 							const label = tree?.shadowRoot?.querySelector<HTMLElement>(
-								`violet-tree-item[data-id="recent:${document}"] > .label`
+								`violet-tree-item[data-id="doc:${document}"] > .label`
 							);
 							label?.click();
 							return label !== undefined && label !== null;

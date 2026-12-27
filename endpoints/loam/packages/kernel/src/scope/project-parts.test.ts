@@ -1,9 +1,13 @@
 /** A project's parts, what an entry of a change does, and the documents in them (#5769). */
 
+import { readFileSync } from 'node:fs';
+import type { JournalEntry } from '@lushly-dev/afd-core';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LoamKernelError } from '../errors.js';
 import {
 	createScopedWorkspace,
+	type KernelReplayReport,
 	replayKernel,
 	type ScopedWorkspace,
 	type ScopedWorkspaceOptions,
@@ -485,5 +489,68 @@ describe('a document in a part of its project', () => {
 		await kernel.call('project-update', out.undoArgs);
 		expect(await held()).toBe(logo);
 		expect((await kernel.call('document-update', { document, part: logo })).success).toBe(true);
+	});
+});
+
+describe('a journal from before parts were folders', () => {
+	it('replays the same: parts added, renamed, moved, removed and put back, and a document in them', async () => {
+		// Written by the kernel of the commit before (#6078), which knew no `onPage`.
+		const entries = JSON.parse(
+			readFileSync(
+				new URL('../../test/fixtures/parts-before-folders.json', import.meta.url),
+				'utf8'
+			)
+		) as JournalEntry[];
+		expect(JSON.stringify(entries)).not.toContain('onPage');
+		const { kernel, report } = await replayKernel(entries, {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+			keep: true,
+		});
+		kernels.push(kernel as LoamKernel);
+		expect(report.diverged).toBe(false);
+		const { data } = await (kernel as LoamKernel).call<ProjectV1>('project-get', {
+			project: 'shop',
+		});
+		expect(data?.parts?.map(({ title, ready }) => [title, ready])).toEqual([
+			['The site', true],
+			['The logo', true],
+		]);
+	});
+
+	it('differs only in the words of two refusals, which speak of folders now', async () => {
+		const { kernel, journal } = await scoped();
+		await kernel.call('project-create', { name: 'Shop' });
+		const update = (parts: object[]) => kernel.call('project-update', { project: 'shop', parts });
+		await update(Array.from({ length: 24 }, (_, at) => ({ title: `Part ${at}` })));
+		/** Each as that kernel said it. */
+		const said: Record<string, [message: string, suggestion: string]> = {};
+		const none = await update([{ id: 'prt_0000000000', title: 'Gone' }]);
+		said[none.error?.message as string] = [
+			'The project has no such part',
+			"Call project-get for the project's parts, or leave out the id to add one",
+		];
+		const full = await update([{ title: 'One more' }]);
+		said[full.error?.message as string] = [
+			'A project has at most 24 parts',
+			'Take out parts first, or put two into one',
+		];
+		const entries = (await journal.read()).map((entry) => {
+			const { error } = entry.result ?? {};
+			const [message, suggestion] = said[error?.message ?? ''] ?? [];
+			return message && error
+				? { ...entry, result: { ...entry.result, error: { ...error, message, suggestion } } }
+				: entry;
+		}) as JournalEntry[];
+		const refused = await replayKernel(entries).catch((error: LoamKernelError) => error);
+		const { report } = (refused as LoamKernelError).details as { report: KernelReplayReport };
+		const differ = report.entries.filter(({ status }) => status !== 'same');
+		expect(
+			differ.map(({ differences }) => differences?.map(({ path }) => path)),
+			JSON.stringify(differ)
+		).toEqual([
+			['error.message', 'error.suggestion'],
+			['error.message', 'error.suggestion'],
+		]);
 	});
 });

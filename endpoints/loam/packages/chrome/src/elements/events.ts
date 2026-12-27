@@ -79,19 +79,21 @@ const CAPTURE = { capture: true } as const;
  * one task past its post-dispatch light-dismiss via `MessageChannel`) keeps the menu open with no fixed delay,
  * while Windows right-click (`buttons === 0`), Shift+F10, ContextMenu and button clicks still open at once.
  * Lives in first paint alongside `hearAnswers`, so the lazy `editor` and `documents` chunks share it without
- * cross-importing or exceeding `editor`'s ceiling. `prepare` returns the element to focus after opening,
+ * cross-importing or exceeding `editor`'s ceiling. An `anchor` that may be made again meanwhile, as a row of a list, is
+ * asked for as the menu opens. `prepare` returns the element to focus after opening,
  * `null`/`undefined` to focus nothing, or `false` to abort.
  */
 export function openContextMenu(
 	menu: HTMLElement,
-	anchor: HTMLElement,
+	at: HTMLElement | (() => HTMLElement | null),
 	anchorName: string,
 	event: Event | undefined,
 	prepare: () => HTMLElement | null | undefined | false
 ): void {
 	pendingContextMenus.get(menu)?.();
 	const show = () => {
-		if (!menu.isConnected || !anchor.isConnected) return;
+		const anchor = typeof at === 'function' ? at() : at;
+		if (!menu.isConnected || !anchor?.isConnected) return;
 		const target = prepare();
 		if (target === false) return;
 		const previous = contextMenuAnchors.get(menu)?.deref();
@@ -131,10 +133,6 @@ export function openContextMenu(
 		if (keyEvent.key === 'Escape') stop();
 	};
 	const onUp = () => {
-		if (!menu.isConnected || !anchor.isConnected) {
-			stop();
-			return;
-		}
 		win.removeEventListener('pointerup', onUp, CAPTURE);
 		win.removeEventListener('pointercancel', stop, CAPTURE);
 		channel = new MessageChannel();

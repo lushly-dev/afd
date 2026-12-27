@@ -149,9 +149,10 @@ export function createDocumentCommands(
 		type: optional(id),
 		status: optional(choice(['active', 'archived', 'trashed'])),
 		project,
+		part: optional(nullable(id)),
 		tag: optional(string()),
 		query: optional(string().check(minLength(1), maxLength(200))),
-		sort: optional(choice(['recent', 'title'])),
+		sort: optional(choice(['recent', 'title', 'type'])),
 		limit: optional(number().check(int(), minimum(1), maximum(200))),
 		offset: optional(number().check(int(), minimum(0))),
 	});
@@ -254,6 +255,13 @@ export function createDocumentCommands(
 	const hasPart = (at: ScopeV1, part: string | null | undefined): boolean =>
 		scope.projects.get(at.project ?? '')?.parts?.some((held) => held.id === part) === true;
 
+	const noPart = (): CommandResult<never> =>
+		kernelFailure(
+			'PROJECT_PART_NOT_FOUND',
+			'The project has no such folder',
+			"Call project-get for the project's parts, which are its folders"
+		);
+
 	/** A part the project of `at` does not have; a refusal, or undefined. */
 	function partRefusal(
 		at: ScopeV1,
@@ -264,13 +272,7 @@ export function createDocumentCommands(
 		// Refused or not, it keeps its place: a replay after a write that takes the part out, or the one the document was in,
 		// would answer otherwise.
 		check.order(context, 'record:project')?.read(true);
-		return part === null || hasPart(at, part)
-			? undefined
-			: kernelFailure(
-					'PROJECT_PART_NOT_FOUND',
-					"The document's project has no such part",
-					"Call project-get for the project's parts"
-				);
+		return part === null || hasPart(at, part) ? undefined : noPart();
 	}
 
 	/** The registered type `id`, or `DOCUMENT_TYPE_UNAVAILABLE`: its plugin is refused, failed, disabled or gone. */
@@ -411,7 +413,7 @@ export function createDocumentCommands(
 		name: 'document-create',
 		title: 'Create a document',
 		description:
-			"Create a document of a type from one of its templates, in the call's scope or a named project, and in one of its parts",
+			"Create a document of a type from one of its templates, in the call's scope or a named project, and in one of its folders (part)",
 		...UNDOABLE,
 		input: createInput,
 		jsonSchema: object(
@@ -535,15 +537,17 @@ export function createDocumentCommands(
 		{ documents: DocumentRecordV1[]; total: number }
 	>({
 		name: 'document-list',
-		description: "List documents in the call's scope, a named project or every one you may enter",
+		description:
+			"List documents in the call's scope, a named project or every one you may enter; those in one folder (part), or in none with null",
 		input: listInput,
 		jsonSchema: object({
 			type: ID_JSON,
 			status: { type: 'string', enum: ['active', 'archived', 'trashed'] },
 			project: PROJECT_JSON,
+			part: PROJECT_JSON,
 			tag: STRING,
 			query: { type: 'string', minLength: 1, maxLength: 200 },
-			sort: { type: 'string', enum: ['recent', 'title'] },
+			sort: { type: 'string', enum: ['recent', 'title', 'type'] },
 			limit: { type: 'integer', minimum: 1, maximum: 200 },
 			offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
 		}),
@@ -592,19 +596,33 @@ export function createDocumentCommands(
 			} else if (at.project !== undefined && !(await check.allows(actor, at, context))) {
 				return projectNotFound();
 			}
+			const { part } = input;
+			// After who may enter it, so a project that is closed to them says nothing of its folders.
+			if (part && !all && !hasPart(at, part)) return noPart();
+			/** The folder it is in: one its project no longer has, as after a move, is none. */
+			const partOf = (record: DocumentRecordV1) =>
+				hasPart(record.scope, record.part) ? record.part : null;
 			const rows = raw.filter(
 				(record) =>
 					record.workspace === workspace &&
 					(allows ? allows(record.scope) : sameScope(record.scope, at)) &&
 					record.status === status &&
 					(input.type === undefined || record.type === input.type) &&
+					(part === undefined || partOf(record) === part) &&
 					(input.tag === undefined || record.tags.includes(input.tag)) &&
 					(query === undefined || record.title.toLowerCase().includes(query))
 			);
-			rows.sort((a, b) =>
-				input.sort === 'title'
-					? a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || (a.id < b.id ? -1 : 1)
-					: b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)
+			const words = (a: string, b: string) => a.toLowerCase().localeCompare(b.toLowerCase());
+			const { types } = check.types();
+			// By the type's title, which is what a person reads, then by its own.
+			const typeTitle = ({ type }: DocumentRecordV1) => types.get(type)?.title ?? type;
+			rows.sort(
+				(a, b) =>
+					(input.sort === 'type' ? words(typeTitle(a), typeTitle(b)) : 0) ||
+					(input.sort === 'title' || input.sort === 'type'
+						? words(a.title, b.title)
+						: b.updatedAt - a.updatedAt) ||
+					(a.id < b.id ? -1 : 1)
 			);
 			const offset = input.offset ?? 0;
 			return success({
@@ -639,7 +657,7 @@ export function createDocumentCommands(
 		name: 'document-update',
 		title: 'Update a document',
 		description:
-			"Change a document's tags, put it in a part of its project or in none, or archive or unarchive it",
+			"Change a document's tags, put it in a folder (part) of its project or in none, or archive or unarchive it",
 		...UNDOABLE,
 		input: updateInput,
 		jsonSchema: object(
@@ -923,7 +941,7 @@ function withoutPart(
 			if (app && (input as { part?: unknown }).part !== undefined)
 				return kernelFailure(
 					'VALIDATION_ERROR',
-					'An app cannot choose the part of a project a document is in',
+					'An app cannot choose the folder of a project a document is in',
 					'Call it without part'
 				);
 			const result = await command.handler(input as never, context);

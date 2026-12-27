@@ -26,7 +26,7 @@ export const toast = (page: Page, words: string) => page.locator('loam-toast', {
 export const undoOf = (page: Page, words: string) =>
 	toast(page, words).getByRole('button', { name: 'Undo' });
 export const row = (page: Page, document: string) =>
-	page.locator(`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${document}"]`);
+	page.locator(`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${document}"]`);
 export const tab = (page: Page) =>
 	page.locator('loam-editor-group button.tab[aria-selected="true"]');
 export const role = (page: Page) => focused(page).then((at) => at.role);

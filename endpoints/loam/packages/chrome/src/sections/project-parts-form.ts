@@ -1,6 +1,7 @@
 /**
  * @fileoverview The form that lists a project's parts (#5769; phase 2 specification, 7.7), loaded when it opens: each
- * part's title and whether it is ready, in their order, to change, add to and take from. It saves only what the person
+ * part's title and whether it is ready, in their order, to change, add to and take from. A part is a folder of the project
+ * that its page shows (#6078), so one taken out here stays a folder, with its documents. It saves only what the person
  * changed, so what somebody else did meanwhile stays.
  */
 
@@ -12,7 +13,9 @@ import type { VioletTextField } from '@lushly-dev/violet-elements/text-field';
 import { el } from './dom.js';
 
 export interface PartsFormHost {
-	/** Save the changes; answers why it was refused, or null. */
+	/** The project's folders that its page leaves out, as they are now; or why they could not be read, as `save` answers. */
+	folders(): Promise<ProjectPartV1[] | string | null>;
+	/** Save the changes; answers why it was refused, or null when there is no more to do. */
 	save(changes: ProjectPartChangeV1[]): Promise<string | null>;
 	close(): void;
 }
@@ -42,26 +45,40 @@ function unmoved(places: readonly number[]): ReadonlySet<number> {
 
 /**
  * What `project-update` is asked for `drafts` to replace `held`: what the person changed of each part, and the place of
- * one they moved or added, after the part above it. So another's change of the same parts meanwhile stays.
+ * one they moved or added, after the part above it. So another's change of the same parts meanwhile stays. A new one that is
+ * named as one of `folders`, which the page leaves out, is that folder, with the name and the readiness it has.
  */
 export function changesOf(
 	held: readonly ProjectPartV1[],
-	drafts: readonly PartDraft[]
+	drafts: readonly PartDraft[],
+	folders: readonly ProjectPartV1[] = []
 ): ProjectPartChangeV1[] {
 	const places = new Map(held.map(({ id }, at) => [id, at]));
 	const kept = drafts.flatMap(({ id }) => places.get(id ?? '') ?? []);
 	const still = unmoved(kept);
-	const last = drafts.findLastIndex(({ id }) => id !== undefined);
+	const free = folders.filter(({ id }) => !places.has(id));
+	const reused = drafts.map(({ id, title }) => {
+		const same = (folder: ProjectPartV1) => folder.title.toLowerCase() === title.toLowerCase();
+		const at = id === undefined ? free.findIndex(same) : -1;
+		return at < 0 ? undefined : free.splice(at, 1)[0]?.id;
+	});
+	// One added below them all is last, whatever is there by then. With a folder among those, which has a place already, each
+	// is told its own.
+	const last = reused.some((id) => id !== undefined)
+		? drafts.length
+		: drafts.findLastIndex(({ id }) => id !== undefined);
 	/** The part above, of those that have an id: several new ones after one part keep the order they are said in. */
 	let after: string | null = null;
 	return [
-		...held.filter((_, at) => !kept.includes(at)).map(({ id }) => ({ id, remove: true })),
+		...held.filter((_, at) => !kept.includes(at)).map(({ id }) => ({ id, onPage: false })),
 		...drafts.flatMap(({ id, title, ready }, at): ProjectPartChangeV1[] => {
 			const above = after;
 			const place = places.get(id ?? '');
-			// One added below them all is last, whatever is there by then.
-			if (id === undefined || place === undefined)
-				return [{ title, ready, ...(at > last ? {} : { after: above }) }];
+			if (id === undefined || place === undefined) {
+				const folder = reused[at];
+				const what = folder === undefined ? { title, ready } : { id: folder, onPage: true };
+				return [{ ...what, ...(at > last ? {} : { after: above }) }];
+			}
 			after = id;
 			const part = held[place] as ProjectPartV1;
 			const change = {
@@ -178,16 +195,16 @@ export function partsForm(held: readonly ProjectPartV1[], host: PartsFormHost): 
 		element.inert = true;
 		element.ariaBusy = 'true';
 		say('');
-		const refused = await host.save(
-			changesOf(
-				held,
-				named.map(({ id, field, ready }) => ({
-					...(id === undefined ? {} : { id }),
-					title: field.value.trim().replace(/\s+/g, ' '),
-					ready: ready.checked,
-				}))
-			)
-		);
+		const drafts = named.map(({ id, field, ready }) => ({
+			...(id === undefined ? {} : { id }),
+			title: field.value.trim().replace(/\s+/g, ' '),
+			ready: ready.checked,
+		}));
+		// Not saved when they could not be read: one of a new part's name may be there, and it would be made twice.
+		const folders = drafts.some(({ id }) => id === undefined) ? await host.folders() : [];
+		const refused = Array.isArray(folders)
+			? await host.save(changesOf(held, drafts, folders))
+			: folders;
 		if (refused !== null) {
 			element.inert = false;
 			element.ariaBusy = null;
@@ -202,7 +219,7 @@ export function partsForm(held: readonly ProjectPartV1[], host: PartsFormHost): 
 		el(
 			'p',
 			{ class: 'muted' },
-			'What the project is made of, in the order it is made. A part taken out leaves its documents in the project.'
+			'What the project is made of, in the order it is made. Each part is also a folder in the project’s list, and stays one when you take it out here.'
 		),
 		list,
 		el('div', { class: 'tools' }, more),

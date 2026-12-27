@@ -261,7 +261,7 @@ describe('P2-D8: New', () => {
 		await site?.close();
 	});
 
-	it('P2-D8: the menu by keyboard: Enter and ArrowDown open it on its first item, ArrowUp on its last, a heading per plugin, Escape returns to the button', async () => {
+	it('P2-D8: the menu by keyboard: Enter and ArrowDown open it on its first item, ArrowUp on its last, one plain list by name, Escape returns to the button', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
@@ -272,34 +272,45 @@ describe('P2-D8: New', () => {
 		await button.focus();
 		await page.keyboard.press('Enter');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
-		// At workspace level: memos' creator and notes' template, by the rail's order, `order` then the instance. Memos'
-		// own type is made in a project, so in One-offs from here (#5769).
+		// At workspace level: memos' creator and notes' type, by name, each by its own name. Memos' own type is made in a
+		// project, so it is in One-offs from here (#5769), after them.
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(['Broken memo', 'Blank note', 'Blank memo', 'Choose a project instead']);
+			.toEqual(['Broken memo', 'Note', 'Memo', 'Choose a project instead']);
 		expect(await page.locator('loam-new-menu [role="group"] .heading').allTextContents()).toEqual([
-			'Memos',
-			'Notes',
-			'Memos in One-offs',
+			'In One-offs',
 		]);
+		// What a screen reader names each is what the page shows.
+		expect(await page.locator('loam-new-menu violet-menu').ariaSnapshot()).toBe(
+			[
+				'- menu "New":',
+				'  - menuitem "Broken memo"',
+				'  - menuitem "Note"',
+				'  - group "In One-offs":',
+				'    - text: In One-offs',
+				'    - menuitem "Memo"',
+				'  - separator',
+				'  - menuitem "Choose a project instead"',
+			].join('\n')
+		);
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('ArrowDown');
-		expect((await focusedOn(page)).text).toBe('Blank note');
+		expect((await focusedOn(page)).text).toBe('Note');
 		await page.keyboard.press('Home');
 		expect((await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('End');
 		expect((await focusedOn(page)).text).toBe('Choose a project instead');
 		await page.keyboard.press('ArrowUp');
-		expect((await focusedOn(page)).text).toBe('Blank memo');
+		expect((await focusedOn(page)).text).toBe('Memo');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('false');
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('New document');
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('New');
 		// ArrowDown on the button opens the menu on its first item, ArrowUp on its last (APG's menu button).
 		await page.keyboard.press('ArrowDown');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('Broken memo');
 		await page.keyboard.press('Escape');
-		await expect.poll(async () => (await focusedOn(page)).text).toBe('New document');
+		await expect.poll(async () => (await focusedOn(page)).text).toBe('New');
 		await page.keyboard.press('ArrowUp');
 		await expect.poll(() => button.getAttribute('aria-expanded')).toBe('true');
 		await expect.poll(async () => (await focusedOn(page)).text).toBe('Choose a project instead');
@@ -352,7 +363,8 @@ describe('P2-D8: New', () => {
 		await newButton(page).click();
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(['Blank note', 'Task', 'Blank memo', 'Broken memo']);
+			.toEqual(['Broken memo', 'Memo', 'Note', 'Task', 'Folder']);
+		expect(await page.locator('loam-new-menu [role="group"]').count()).toBe(0);
 		// A creator's command runs: tasks' blank task, in Atlas.
 		await menuItems(page).filter({ hasText: 'Task' }).click();
 		await settle(page);
@@ -395,7 +407,7 @@ describe('P2-D8: New', () => {
 		await field.fill('new');
 		await expect
 			.poll(() => page.locator('loam-palette violet-option .result-name').allTextContents())
-			.toEqual(expect.arrayContaining(['New: Blank note', 'New: Broken memo']));
+			.toEqual(expect.arrayContaining(['New: Note', 'New: Broken memo']));
 		await field.fill('roadmap');
 		await expect
 			.poll(() => page.locator('loam-palette violet-option .result-name').allTextContents())
@@ -422,14 +434,14 @@ describe('P2-D8: New with only a project-only type', () => {
 		await newButton(page).click();
 		await expect
 			.poll(() => menuItems(page).allTextContents())
-			.toEqual(['Blank memo', 'Choose a project instead']);
+			.toEqual(['Memo', 'Choose a project instead']);
 		expect(
 			await page
 				.locator('loam-new-menu')
-				.getByRole('group', { name: 'Memos in One-offs' })
+				.getByRole('group', { name: 'In One-offs' })
 				.locator('violet-menu-item')
 				.allTextContents()
-		).toEqual(['Blank memo']);
+		).toEqual(['Memo']);
 		// A menu from the workspace must close on a project change. App creation is on the rail.
 		expect(await page.locator('loam-new-menu violet-menu-item[data-new="app"]').count()).toBe(0);
 		expect(await page.getByRole('button', { name: 'New app', exact: true }).isVisible()).toBe(true);
@@ -438,13 +450,13 @@ describe('P2-D8: New with only a project-only type', () => {
 		await settle(page);
 		await expect.poll(() => newButton(page).getAttribute('aria-expanded')).toBe('false');
 		await newButton(page).click();
-		await expect.poll(() => menuItems(page).allTextContents()).toEqual(['Blank memo']);
+		await expect.poll(() => menuItems(page).allTextContents()).toEqual(['Memo', 'Folder']);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 		await site.close();
 	});
 
-	it('#5769: each app has its heading, what was made last comes first, and it is made there wherever the person goes', async () => {
+	it('#5769: what One-offs takes is under one heading, by name, and is made there wherever the person goes', async () => {
 		const site = await serveDeployment({
 			config: deploymentFile(
 				deploymentEntry('notes', await packApp('notes')),
@@ -455,10 +467,11 @@ describe('P2-D8: New with only a project-only type', () => {
 		const { page } = opened;
 		await surfacesIdle(page);
 		await kernelCall(page, 'project-create', { name: 'Atlas' });
-		const headings = () => page.locator('loam-new-menu [role="group"] .heading').allTextContents();
+		const offered = () =>
+			page.locator('loam-new-menu .heading, loam-new-menu violet-menu-item').allTextContents();
 		await documentsSection(page);
 		await newButton(page).click();
-		await expect.poll(headings).toEqual(['Memos in One-offs', 'Notes in One-offs']);
+		await expect.poll(offered).toEqual(['In One-offs', 'Memo', 'Note', 'Choose a project instead']);
 		await page.keyboard.press('Escape');
 		// They leave for Atlas as soon as One-offs is made: the note is still made where New said.
 		await page.evaluate(() => {
@@ -475,7 +488,7 @@ describe('P2-D8: New with only a project-only type', () => {
 			});
 		});
 		await newButton(page).click();
-		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await menuItems(page).filter({ hasText: 'Note' }).click();
 		const held = async (project: string) =>
 			(
 				(await kernelCall(page, 'document-list', { project })) as {
@@ -493,7 +506,10 @@ describe('P2-D8: New with only a project-only type', () => {
 		await settle(page);
 		await documentsSection(page);
 		await newButton(page).click();
-		await expect.poll(headings).toEqual(['Notes in Odds and ends', 'Memos in Odds and ends']);
+		// The note made last moves nothing: the list is by name.
+		await expect
+			.poll(offered)
+			.toEqual(['In Odds and ends', 'Memo', 'Note', 'Choose a project instead']);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 		await site.close();
@@ -526,7 +542,7 @@ describe('P2-D8: New with only a project-only type', () => {
 		});
 		await documentsSection(page);
 		await newButton(page).click();
-		await expect.poll(offered).toContain('Memos in Private work');
+		await expect.poll(offered).toContain('In Private work');
 		await page.keyboard.press('Escape');
 		const answer = (given: boolean) =>
 			page.locator('loam-new-menu').evaluate((element, given) => {
@@ -545,11 +561,12 @@ describe('P2-D8: New with only a project-only type', () => {
 			}, given);
 		await answer(true);
 		await newButton(page).click();
+		// Without the types' names, a template has its own.
 		await expect.poll(offered).toEqual(['Blank note']);
 		await page.keyboard.press('Escape');
 		await answer(false);
 		await newButton(page).click();
-		await expect.poll(offered).toContain('Memos in Private work');
+		await expect.poll(offered).toContain('In Private work');
 		// An agent that reads who is signed in closes nothing.
 		await kernelCall(page, 'auth-session-get');
 		expect(await newButton(page).getAttribute('aria-expanded')).toBe('true');
@@ -568,7 +585,7 @@ describe('P2-D8: New with only a project-only type', () => {
 		});
 		await newButton(page).click();
 		const asked = page.waitForResponse(/run-new-/);
-		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await menuItems(page).filter({ hasText: 'Note' }).click();
 		await signIn();
 		load();
 		await (await asked).finished();
@@ -583,7 +600,7 @@ describe('P2-D8: New with only a project-only type', () => {
 		expect(await page.locator('loam-toast').count()).toBe(0);
 		// The next one chosen is.
 		await newButton(page).click();
-		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await menuItems(page).filter({ hasText: 'Note' }).click();
 		await expect.poll(made).toBe(1);
 		// Nor is what they chose in the palette, when they leave as it closes.
 		const refused = page.evaluate(() => {
@@ -618,9 +635,9 @@ describe('P2-D8: New with only a project-only type', () => {
 				document.querySelector('loam-shell') as unknown as {
 					openPalette(q?: string): Promise<void>;
 				}
-			).openPalette('new blank')
+			).openPalette('new note')
 		);
-		await page.locator('loam-palette violet-option', { hasText: 'New: Blank note' }).click();
+		await page.locator('loam-palette violet-option', { hasText: 'New: Note' }).click();
 		expect(await refused).toBe(false);
 		await signIn();
 		expect(await made()).toBe(1);
@@ -672,7 +689,7 @@ describe('P2-D8: New with only a project-only type', () => {
 		const top = async (name: string) => (await page.locator(name).first().boundingBox())?.y;
 		expect(await top('loam-documents-section')).toBe(await top('loam-main'));
 		await newButton(page).click();
-		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await menuItems(page).filter({ hasText: 'Note' }).click();
 		await expect.poll(places).toBe(1);
 		expect(await inOneOffs()).toMatchObject({
 			slug: 'one-offs',
@@ -690,9 +707,9 @@ describe('P2-D8: New with only a project-only type', () => {
 				document.querySelector('loam-shell') as unknown as {
 					openPalette(q?: string): Promise<void>;
 				}
-			).openPalette('new blank')
+			).openPalette('new note')
 		);
-		const option = page.locator('loam-palette violet-option', { hasText: 'New: Blank note' });
+		const option = page.locator('loam-palette violet-option', { hasText: 'New: Note' });
 		await expect.poll(() => option.textContent()).toContain('in One-offs');
 		await option.click();
 		await expect.poll(places).toBe(2);
@@ -708,7 +725,7 @@ describe('P2-D8: New with only a project-only type', () => {
 		const { site, opened, page, places, inOneOffs } = await openNotes();
 		await documentsSection(page);
 		await newButton(page).click();
-		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await menuItems(page).filter({ hasText: 'Note' }).click();
 		await expect.poll(places).toBe(1);
 		await kernelCall(page, 'project-update', { project: 'one-offs', name: 'Odds and ends' });
 		await kernelCall(page, 'project-archive', { project: 'one-offs' });
@@ -716,7 +733,7 @@ describe('P2-D8: New with only a project-only type', () => {
 		await settle(page);
 		await documentsSection(page);
 		await newButton(page).click();
-		await menuItems(page).filter({ hasText: 'Blank note' }).click();
+		await menuItems(page).filter({ hasText: 'Note' }).click();
 		const toast = page.locator('loam-toast[tone="danger"]');
 		await toast.waitFor();
 		expect(await toast.evaluate((element) => element.shadowRoot?.textContent)).toContain(
@@ -768,7 +785,7 @@ describe('P2-D8: the documents section', () => {
 			for (const name of ['Atlas', 'Beacon']) await kernelCall(page, 'project-create', { name });
 			await documentsSection(page, 'atlas');
 			const id = await createNote(page, 'Atlas brief');
-			await focusNewRow(page, `recent:${id}`);
+			await focusNewRow(page, `doc:${id}`);
 			await page.keyboard.press('Shift+F10');
 			await tree(page).locator('.menu [data-action="trash"]').click();
 			const status = page.locator('loam-documents-sidebar .said');
@@ -789,7 +806,7 @@ describe('P2-D8: the documents section', () => {
 			const links = async (project: string) => {
 				await documentsSection(page, project);
 				const id = await createNote(page, project);
-				await focusNewRow(page, `recent:${id}`);
+				await focusNewRow(page, `doc:${id}`);
 				await page.keyboard.press('Shift+F10');
 				await tree(page).locator('.menu [data-action="links"]').click();
 			};
@@ -844,17 +861,17 @@ describe('P2-D8: the documents section', () => {
 				expect(await toggle.getAttribute('aria-disabled')).toBeNull();
 				await show();
 				await newButton(page).click();
-				await menuItems(page).filter({ hasText: 'Blank note' }).click();
+				await menuItems(page).filter({ hasText: 'Note' }).click();
 				await page.locator('notes-editor').first().waitFor();
 				await editorIdle(page);
 				if (width === 390) await expect.poll(() => sidebar.isVisible()).toBe(false);
 				await show();
-				const recent = tree(page).locator('violet-tree-item[data-id^="recent:"]');
+				const recent = tree(page).locator('violet-tree-item[data-id^="doc:"]');
 				await expect.poll(() => recent.count()).toBe(1);
 				expect(
 					await recent.first().locator('violet-icon[icon="system/document"]').count()
 				).toBeGreaterThan(0);
-				const id = (await recent.first().getAttribute('data-id'))?.slice('recent:'.length);
+				const id = (await recent.first().getAttribute('data-id'))?.slice('doc:'.length);
 				await kernelCall(page, 'document-rename', { document: id, title: 'Atlas brief' });
 				await expect
 					.poll(() => recent.first().getAttribute('aria-label'))
@@ -869,7 +886,7 @@ describe('P2-D8: the documents section', () => {
 				await kernelCall(page, 'scope-set', { project: 'atlas', app: null });
 				await expect.poll(() => sidebar.getAttribute('heading')).toBe('Atlas North');
 				await show();
-				await row(page, `recent:${id}`).locator(':scope > .label').click();
+				await row(page, `doc:${id}`).locator(':scope > .label').click();
 				await page.locator('notes-editor').first().waitFor();
 				await editorIdle(page);
 				await expect
@@ -882,12 +899,13 @@ describe('P2-D8: the documents section', () => {
 		}
 	);
 
-	it('P2-D8: the tree shows Recent, each type, and Trash; a press opens a preview, a second press keeps it, Enter keeps it', async () => {
+	it('P2-D8: the tree is one list by name, then Trash; a press opens a preview, a second press keeps it, Enter keeps it', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
 		const one = await createNote(page, 'One');
 		const two = await createNote(page, 'Two');
+		await kernelCall(page, 'document-trash', { document: await createNote(page, 'Gone') });
 		await documentsSection(page);
 		expect(
 			await tree(page)
@@ -900,33 +918,30 @@ describe('P2-D8: the documents section', () => {
 						return `${name} ${item.getAttribute('aria-expanded')}`;
 					})
 				)
-		).toEqual(['Recent, by content true', 'Notes false', 'Trash false']);
+		).toEqual(['One, Note null', 'Two, Note null', 'Trash false']);
 		expect(await tree(page).locator('violet-tree').getAttribute('aria-label')).toBe('Documents');
-		expect(await row(page, `recent:${two}`).getAttribute('aria-label')).toBe('Two, Note');
+		expect(await row(page, `doc:${two}`).getAttribute('aria-label')).toBe('Two, Note');
 		// With no tab, main is the list.
 		expect(await page.locator('loam-main loam-documents-section h1').textContent()).toBe(
 			'Documents'
 		);
 		// A press opens a preview.
-		await row(page, `recent:${one}`).locator(':scope > .label').click();
+		await row(page, `doc:${one}`).locator(':scope > .label').click();
 		await editorIdle(page);
 		await expect
 			.poll(async () => (await editorView(page))?.[0]?.tabs.map((tab) => tab.name))
 			.toEqual(['One (preview)']);
 		expect(await page.locator('loam-main loam-documents-section').count()).toBe(0);
 		// A second press on the same row keeps it.
-		await row(page, `recent:${one}`).locator(':scope > .label').click();
+		await row(page, `doc:${one}`).locator(':scope > .label').click();
 		await editorIdle(page);
 		await expect
 			.poll(async () => (await editorView(page))?.[0]?.tabs.map((tab) => tab.name))
 			.toEqual(['One']);
-		// Opening Notes reads its documents; Enter on one keeps it.
-		await row(page, 'type:notes').locator(':scope > .label').click();
-		await row(page, `notes:${two}`).waitFor();
-		// Open, the branch gives up its label: the rows beneath it would be text its name lacks.
-		expect(await row(page, 'type:notes').getAttribute('aria-label')).toBeNull();
-		expect(await row(page, 'trash').getAttribute('aria-label')).toBe('Trash');
-		await row(page, `notes:${two}`).focus();
+		// Open, a branch gives up its label: the rows beneath it would be text its name lacks. Enter on a row keeps it.
+		await row(page, 'trash').locator(':scope > .label').click();
+		await expect.poll(() => row(page, 'trash').getAttribute('aria-label')).toBeNull();
+		await row(page, `doc:${two}`).focus();
 		await page.keyboard.press('Enter');
 		await editorIdle(page);
 		await expect
@@ -937,9 +952,9 @@ describe('P2-D8: the documents section', () => {
 		// another row selected and active: the mousedown must focus the row under the pointer, not that one.
 		expect(
 			await tree(page).evaluate((element) => (element as unknown as { selected: string }).selected)
-		).toBe(`notes:${two}`);
+		).toBe(`doc:${two}`);
 		await newButton(page).focus();
-		const box = await row(page, `notes:${one}`).locator(':scope > .label').boundingBox();
+		const box = await row(page, `doc:${one}`).locator(':scope > .label').boundingBox();
 		if (!box) throw new Error('no row');
 		await page.mouse.move(box.x + 4, box.y + box.height / 2);
 		await page.mouse.down();
@@ -949,11 +964,11 @@ describe('P2-D8: the documents section', () => {
 				while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
 				return (element as HTMLElement | null)?.dataset.id;
 			})
-		).toBe(`notes:${one}`);
+		).toBe(`doc:${one}`);
 		await page.mouse.up();
 		expect(
 			await tree(page).evaluate((element) => (element as unknown as { selected: string }).selected)
-		).toBe(`notes:${one}`);
+		).toBe(`doc:${one}`);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
@@ -964,13 +979,11 @@ describe('P2-D8: the documents section', () => {
 		await surfacesIdle(page);
 		const id = await createNote(page, 'Draft');
 		await documentsSection(page);
-		const recent = row(page, `recent:${id}`);
+		const recent = row(page, `doc:${id}`);
 		expect(await recent.getAttribute('aria-keyshortcuts')).toBe('Shift+F10');
 		// A branch has no actions, so no button and no keys (A-S1); no row repeats the keys as a description.
-		for (const branch of ['recent', 'type:notes', 'trash']) {
-			expect(await row(page, branch).getAttribute('aria-keyshortcuts')).toBeNull();
-			expect(await row(page, branch).locator(':scope > button.more').count()).toBe(0);
-		}
+		expect(await row(page, 'trash').getAttribute('aria-keyshortcuts')).toBeNull();
+		expect(await row(page, 'trash').locator(':scope > button.more').count()).toBe(0);
 		expect(await recent.getAttribute('aria-describedby')).toBeNull();
 		await recent.focus();
 		await page.keyboard.press('Shift+F10');
@@ -998,9 +1011,7 @@ describe('P2-D8: the documents section', () => {
 		const field = dialog.locator('input.field');
 		await field.fill('Plan');
 		await page.keyboard.press('Enter');
-		await expect
-			.poll(() => row(page, `recent:${id}`).getAttribute('aria-label'))
-			.toBe('Plan, Note');
+		await expect.poll(() => row(page, `doc:${id}`).getAttribute('aria-label')).toBe('Plan, Note');
 		await expect.poll(async () => (await focusedOn(page)).text).toContain('Plan');
 		// Links: that document's rows by document-link-list, whose command is step 12's; until then it says so.
 		await recent.focus();
@@ -1013,11 +1024,13 @@ describe('P2-D8: the documents section', () => {
 		await page.keyboard.press('Shift+F10');
 		await tree(page).locator('.menu [data-action="trash"]').click();
 		await settle(page);
-		await expect.poll(() => row(page, `recent:${id}`).count()).toBe(0);
+		await expect.poll(() => row(page, `doc:${id}`).count()).toBe(0);
 		await row(page, 'trash').locator(':scope > .label').click();
 		const trashed = row(page, `trash:${id}`);
 		await trashed.waitFor();
-		expect(await trashed.getAttribute('aria-label')).toMatch(/^Plan, Trashed .+, kept until .+$/);
+		expect(await trashed.getAttribute('aria-label')).toMatch(
+			/^Plan, Trashed .+, kept until .+, Note$/
+		);
 		await trashed.focus();
 		await page.keyboard.press('Shift+F10');
 		expect(await tree(page).locator('.menu [role="menuitem"]').allTextContents()).toEqual([
@@ -1026,7 +1039,7 @@ describe('P2-D8: the documents section', () => {
 		]);
 		await page.keyboard.press('Enter');
 		await settle(page);
-		await expect.poll(() => row(page, `recent:${id}`).count()).toBe(1);
+		await expect.poll(() => row(page, `doc:${id}`).count()).toBe(1);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
@@ -1196,7 +1209,7 @@ describe('P2-D8: the reviews of step 11', () => {
 		await documentsSection(page);
 		const dialog = page.locator('loam-documents-sidebar dialog');
 		const openRename = async () => {
-			await row(page, `recent:${id}`).focus();
+			await row(page, `doc:${id}`).focus();
 			await page.keyboard.press('Shift+F10');
 			await tree(page).locator('.menu [data-action="rename"]').click();
 			await expect
@@ -1211,7 +1224,7 @@ describe('P2-D8: the reviews of step 11', () => {
 			.poll(() => dialog.evaluate((element) => (element as HTMLDialogElement).open))
 			.toBe(false);
 		await settle(page);
-		expect(await row(page, `recent:${id}`).getAttribute('aria-label')).toBe('Kept, Note');
+		expect(await row(page, `doc:${id}`).getAttribute('aria-label')).toBe('Kept, Note');
 		// Only spaces: refused, said at once, and focus back on the field.
 		await openRename();
 		await dialog.locator('input.field').fill('   ');
@@ -1252,10 +1265,10 @@ describe('P2-D8: the reviews of step 11', () => {
 					.evaluate((link) => link.matches(':focus') && link.getAttribute('data-document'))
 			).toBe(second);
 
-			await focusNewRow(page, `recent:${second}`);
+			await focusNewRow(page, `doc:${second}`);
 			await kernelCall(page, 'document-rename', { document: first, title: 'Uno' });
 			await links.filter({ hasText: 'Uno' }).waitFor();
-			expect((await deepFocus(page)).id).toBe(`recent:${second}`);
+			expect((await deepFocus(page)).id).toBe(`doc:${second}`);
 
 			for (const [index, document, next, remaining] of [
 				[1, second, 'Three', 2],
@@ -1323,29 +1336,29 @@ describe('P2-D8: the reviews of step 11', () => {
 		}
 	});
 
-	it('A-B2: a trashed or restored row hands focus to the next row, and says what happened', async () => {
+	it('A-B2: a trashed or restored row hands focus to its next sibling, and says what happened', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
 		const first = await createNote(page, 'First');
 		const second = await createNote(page, 'Second');
 		await documentsSection(page);
-		// Recent: Second, then First. Trash Second: focus goes to First, and it is said.
-		await row(page, `recent:${second}`).focus();
+		// By name: First, then Second. Trash First: focus goes to Second, and it is said.
+		await row(page, `doc:${first}`).focus();
 		await page.keyboard.press('Shift+F10');
 		await tree(page).locator('.menu [data-action="trash"]').click();
-		await expect.poll(() => row(page, `recent:${second}`).count()).toBe(0);
-		await expect.poll(async () => (await deepFocus(page)).id).toBe(`recent:${first}`);
-		await expect.poll(() => said(page)).toBe('Second moved to Trash');
+		await expect.poll(() => row(page, `doc:${first}`).count()).toBe(0);
+		await expect.poll(async () => (await deepFocus(page)).id).toBe(`doc:${second}`);
+		await expect.poll(() => said(page)).toBe('First moved to Trash');
 		// From the Trash branch, its only row restored: focus goes back to its branch, Trash.
 		await row(page, 'trash').locator(':scope > .label').click();
-		await row(page, `trash:${second}`).waitFor();
-		await row(page, `trash:${second}`).focus();
+		await row(page, `trash:${first}`).waitFor();
+		await row(page, `trash:${first}`).focus();
 		await page.keyboard.press('Shift+F10');
 		await page.keyboard.press('Enter');
-		await expect.poll(() => row(page, `trash:${second}`).count()).toBe(0);
+		await expect.poll(() => row(page, `trash:${first}`).count()).toBe(0);
 		await expect.poll(async () => (await deepFocus(page)).id).toBe('trash');
-		await expect.poll(() => said(page)).toBe('Second restored');
+		await expect.poll(() => said(page)).toBe('First restored');
 		// The list's Restore: focus goes to the next row's Restore, and with none left, to the heading.
 		await kernelCall(page, 'document-trash', { document: first });
 		await kernelCall(page, 'document-trash', { document: second });
@@ -1371,27 +1384,34 @@ describe('P2-D8: the reviews of step 11', () => {
 		await opened.context.close();
 	});
 
-	it('A-B2: a row that leaves hands focus within its branch: its sibling above, else the branch', async () => {
+	it('A-B2: a row that leaves its folder hands focus within it: its sibling above, else the folder', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
-		const older = await createNote(page, 'Older');
-		const newer = await createNote(page, 'Newer');
-		await documentsSection(page);
-		// Recent's last row, Older, with Notes below it: focus goes up to Newer, not down into Notes.
-		await row(page, `recent:${older}`).focus();
+		await kernelCall(page, 'project-create', { name: 'Atlas' });
+		const atlas = (await kernelCall(page, 'project-update', {
+			project: 'atlas',
+			parts: [{ title: 'Texts' }],
+		})) as { data: { id: string; parts: { id: string }[] } };
+		const part = atlas.data.parts[0]?.id as string;
+		await documentsSection(page, 'atlas');
+		const older = await createNote(page, 'Older', atlas.data.id);
+		const newer = await createNote(page, 'Newer', atlas.data.id);
+		for (const document of [older, newer])
+			await kernelCall(page, 'document-update', { document, part });
+		await createNote(page, 'Beside', atlas.data.id);
+		await row(page, `folder:${part}`).locator(':scope > .label').click();
+		// The folder's last row, Older, with Beside below it: focus goes up to Newer, not down out of the folder.
+		await focusNewRow(page, `doc:${older}`);
 		await page.keyboard.press('Shift+F10');
 		await tree(page).locator('.menu [data-action="trash"]').click();
-		await expect.poll(() => row(page, `recent:${older}`).count()).toBe(0);
-		await expect.poll(async () => (await deepFocus(page)).id).toBe(`recent:${newer}`);
-		// The only row in Notes: focus goes back to Notes.
-		await row(page, 'type:notes').locator(':scope > .label').click();
-		await row(page, `notes:${newer}`).waitFor();
-		await row(page, `notes:${newer}`).focus();
+		await expect.poll(() => row(page, `doc:${older}`).count()).toBe(0);
+		await expect.poll(async () => (await deepFocus(page)).id).toBe(`doc:${newer}`);
+		// The only row in it: focus goes back to the folder.
 		await page.keyboard.press('Shift+F10');
 		await tree(page).locator('.menu [data-action="trash"]').click();
-		await expect.poll(() => row(page, `notes:${newer}`).count()).toBe(0);
-		await expect.poll(async () => (await deepFocus(page)).id).toBe('type:notes');
+		await expect.poll(() => row(page, `doc:${newer}`).count()).toBe(0);
+		await expect.poll(async () => (await deepFocus(page)).id).toBe(`folder:${part}`);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
@@ -1435,10 +1455,10 @@ describe('P2-D8: the reviews of step 11', () => {
 		await surfacesIdle(page);
 		const id = await createNote(page, 'Tabbed');
 		await documentsSection(page);
-		await row(page, `recent:${id}`).focus();
+		await row(page, `doc:${id}`).focus();
 		// The tree reads again between the focus and the key: the row keeps focus, so its menu opens (#5604).
-		await row(page, `recent:${await createNote(page, 'Later')}`).waitFor();
-		expect((await deepFocus(page)).id).toBe(`recent:${id}`);
+		await row(page, `doc:${await createNote(page, 'Later')}`).waitFor();
+		expect((await deepFocus(page)).id).toBe(`doc:${id}`);
 		await page.keyboard.press('Shift+F10');
 		const menu = tree(page).locator('.menu');
 		await expect
@@ -1458,7 +1478,7 @@ describe('P2-D8: the reviews of step 11', () => {
 		await opened.context.close();
 	});
 
-	it("T-N1: a save reorders Recent and moves Updated, and a project's new name reaches the list", async () => {
+	it("T-N1: a save reorders the list by date and moves Updated, and a project's new name reaches the list", async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
@@ -1470,14 +1490,15 @@ describe('P2-D8: the reviews of step 11', () => {
 		await createNote(page, 'Newer');
 		await createNote(page, 'In Atlas', atlas.data.id);
 		await documentsSection(page);
+		await page.locator('loam-documents-sidebar .sort select').selectOption('recent');
 		const recentOrder = () =>
 			tree(page)
-				.locator('violet-tree-item[data-id="recent"] > violet-tree-item')
+				.locator('violet-tree-item[data-id^="doc:"]')
 				.evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.id));
-		await expect.poll(async () => (await recentOrder())[0]).not.toBe(`recent:${older}`);
+		await expect.poll(async () => (await recentOrder())[0]).not.toBe(`doc:${older}`);
 		// An agent saves Older's text: an instance command, whose event carries its document.
 		await agentCall(page, 'notes-content-set', { document: older, text: 'Saved' });
-		await expect.poll(async () => (await recentOrder())[0]).toBe(`recent:${older}`);
+		await expect.poll(async () => (await recentOrder())[0]).toBe(`doc:${older}`);
 		const section = page.locator('loam-main loam-documents-section');
 		await expect
 			.poll(() => section.locator('tbody tr td:first-child').first().textContent())
@@ -1576,16 +1597,15 @@ describe('P2-D8: the reviews of step 11', () => {
 		await opened.context.close();
 	}, 120_000);
 
-	it('nits: a second press keeps a document whichever row it is pressed on, and New: rows follow the query', async () => {
+	it('nits: a second press keeps a document, and New: rows follow the query', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
 		const id = await createNote(page, 'Twice');
 		await documentsSection(page);
-		await row(page, `recent:${id}`).locator(':scope > .label').click();
+		await row(page, `doc:${id}`).locator(':scope > .label').click();
 		await editorIdle(page);
-		await row(page, 'type:notes').locator(':scope > .label').click();
-		await row(page, `notes:${id}`).locator(':scope > .label').click();
+		await row(page, `doc:${id}`).locator(':scope > .label').click();
 		await editorIdle(page);
 		await expect
 			.poll(async () => (await editorView(page))?.[0]?.tabs.map((tab) => tab.name))
@@ -1605,7 +1625,7 @@ describe('P2-D8: the reviews of step 11', () => {
 			.toEqual(expect.arrayContaining(['New: Broken memo']));
 		expect(
 			await page.locator('loam-palette violet-option .result-name').allTextContents()
-		).not.toContain('New: Blank note');
+		).not.toContain('New: Note');
 		// A row's title and its description are heard apart (A-N1).
 		await field.fill('twice');
 		await expect

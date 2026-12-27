@@ -82,7 +82,7 @@ export interface ProjectV1 {
 	customer?: string | null;
 	/** What it is for, in a sentence of 1 to 280 characters (#5769). */
 	purpose?: string | null;
-	/** What it is made of, in the order people work through it, 24 at most (#5769). */
+	/** Its folders, 100 at most; those its page shows, 24 at most, are the parts it is made of, in their order (#5769, #6078). */
 	parts?: ProjectPartV1[];
 	status: 'active' | 'archived';
 	access: ProjectAccessV1;
@@ -94,7 +94,10 @@ export interface ProjectV1 {
 	updatedBy: string;
 }
 
-/** One part of a project, such as a logo or a home page (#5769). A document says which part it is in. */
+/**
+ * One folder of a project (#6078), such as `Fonts`. One its page shows is a part of what it is made of, such as a logo or a
+ * home page (#5769). A document says which it is in.
+ */
 export interface ProjectPartV1 {
 	/** `prt_` and ten characters. */
 	id: string;
@@ -102,6 +105,8 @@ export interface ProjectPartV1 {
 	title: string;
 	/** Whether a person or an agent said it is done. */
 	ready: boolean;
+	/** `false` for one the project's page leaves out. The page shows one without it, as those made before #6078 are. */
+	onPage?: false;
 }
 
 /** What the active scope changed from and to, in one call (phase 2 specification, 11.1). */
