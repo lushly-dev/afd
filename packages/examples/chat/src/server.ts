@@ -9,7 +9,7 @@
  *   node dist/server.js
  *
  * Then connect with the AFD CLI:
- *   afd connect http://localhost:3100/sse
+ *   afd connect http://localhost:3100/mcp
  *   afd call chat-rooms
  *   afd call chat-connect '{"roomId": "general", "nickname": "CLI-User"}'
  *
@@ -68,7 +68,7 @@ async function main() {
 		console.error(`Allowed browser origins: ${config.allowedOrigins.join(', ')}`);
 		console.error('');
 		console.error('Connect with the AFD CLI:');
-		console.error(`  afd connect ${server.getUrl()}/sse`);
+		console.error(`  afd connect ${server.getUrl()}/mcp`);
 		console.error('');
 		console.error('Example usage:');
 		console.error('  afd call chat-rooms');

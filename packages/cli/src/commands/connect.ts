@@ -88,7 +88,7 @@ export function registerConnectCommand(program: Command): void {
 		.argument('<url>', 'Server URL (e.g., http://localhost:3100/mcp)')
 		.addOption(
 			transportOption(
-				'Transport type (default: sse for a /sse URL, http for a /message URL, streamable-http otherwise)'
+				'Transport type (default: streamable-http, or sse for /sse, http for /message)'
 			)
 		)
 		.option('--timeout <ms>', 'Connection timeout in milliseconds', '30000')

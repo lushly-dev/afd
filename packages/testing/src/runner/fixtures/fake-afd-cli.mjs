@@ -6,6 +6,7 @@ const input = options[0]?.startsWith('{') ? options.shift() : undefined;
 const formatIndex = options.indexOf('--format');
 const connectIndex = options.indexOf('--connect');
 const transportIndex = options.indexOf('--transport');
+const validTransports = new Set(['http', 'sse']);
 
 if (
 	subcommand !== 'call' ||
@@ -13,11 +14,15 @@ if (
 	options[formatIndex + 1] !== 'json' ||
 	connectIndex < 0 ||
 	options[connectIndex + 1] !== 'http://test.example/mcp' ||
-	transportIndex < 0 ||
-	options[transportIndex + 1] !== 'http'
+	(transportIndex >= 0 && !validTransports.has(options[transportIndex + 1]))
 ) {
 	console.error(`unexpected arguments: ${JSON.stringify(args)}`);
 	process.exit(64);
+}
+
+if (command === 'echo-args') {
+	console.log(JSON.stringify({ success: true, data: { args } }));
+	process.exit(0);
 }
 
 if (command === 'malformed') {

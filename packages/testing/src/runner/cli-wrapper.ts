@@ -41,7 +41,7 @@ export interface CliConfig {
 
 	/** MCP server URL for --connect option */
 	serverUrl?: string;
-	/** Transport used by the per-command connection (default: http) */
+	/** Transport used by the per-command connection (default: let the CLI infer from serverUrl) */
 	transport?: 'sse' | 'http';
 
 	/** Whether to output verbose logging */
@@ -99,7 +99,10 @@ export type ExecuteResult = ExecuteSuccess | ExecuteError;
  * ```
  */
 export class CliWrapper {
-	private config: Required<Omit<CliConfig, 'serverUrl'>> & { serverUrl?: string };
+	private config: Required<Omit<CliConfig, 'serverUrl' | 'transport'>> & {
+		serverUrl?: string;
+		transport?: CliConfig['transport'];
+	};
 
 	constructor(config: CliConfig = {}) {
 		this.config = {
@@ -109,7 +112,7 @@ export class CliWrapper {
 			timeout: config.timeout ?? 30000,
 			verbose: config.verbose ?? false,
 			serverUrl: config.serverUrl,
-			transport: config.transport ?? 'http',
+			transport: config.transport,
 		};
 	}
 
@@ -200,7 +203,10 @@ export class CliWrapper {
 
 		// Add server URL if configured
 		if (this.config.serverUrl) {
-			args.push('--connect', this.config.serverUrl, '--transport', this.config.transport);
+			args.push('--connect', this.config.serverUrl);
+			if (this.config.transport) {
+				args.push('--transport', this.config.transport);
+			}
 		}
 
 		args.push('--format', 'json');
@@ -335,7 +341,9 @@ export class CliWrapper {
 	}
 
 	/**
-	 * Update configuration.
+	 * Update configuration. Passing `{ transport: undefined }` clears an explicit
+	 * transport override so the CLI infers it from `serverUrl`; omitting `transport`
+	 * keeps the current value.
 	 */
 	configure(config: Partial<CliConfig>): void {
 		if (config.cliPath !== undefined) this.config.cliPath = config.cliPath;
@@ -343,7 +351,7 @@ export class CliWrapper {
 		if (config.env !== undefined) this.config.env = config.env;
 		if (config.timeout !== undefined) this.config.timeout = config.timeout;
 		if (config.serverUrl !== undefined) this.config.serverUrl = config.serverUrl;
-		if (config.transport !== undefined) this.config.transport = config.transport;
+		if ('transport' in config) this.config.transport = config.transport;
 		if (config.verbose !== undefined) this.config.verbose = config.verbose;
 	}
 }

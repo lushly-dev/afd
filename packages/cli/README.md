@@ -18,9 +18,6 @@ pnpm add -g @lushly-dev/afd-cli
 # Connect to an MCP server (MCP Streamable HTTP; 2026-07-28 when the server offers it)
 afd connect http://localhost:3100/mcp
 
-# Connect to an AFD server's deprecated /sse lane
-afd connect http://localhost:3100/sse
-
 # Check connection status
 afd status
 ```
@@ -65,12 +62,12 @@ afd call todo-list --header "Authorization: Bearer $TOKEN"
 
 # Every command in this shell session
 export AFD_HEADERS="Authorization: Bearer $TOKEN"
-afd connect https://api.example.com/sse
+afd connect https://api.example.com/mcp
 afd call todo-list
 ```
 
-Headers are sent with every request, including the SSE stream and `stream`
-requests, and are **never saved**: `afd connect --header ...` checks the
+Headers are sent with every request, including Streamable HTTP, `stream`, and
+deprecated SSE requests, and are **never saved**: `afd connect --header ...` checks the
 connection, but later commands need the header again (or `AFD_HEADERS`).
 
 When the CLI prints a server URL, it replaces credentials with `***`: the
@@ -223,7 +220,7 @@ afd:connected> tools todo
 afd:connected> todo-create {"title": "Buy  oat milk"}
 afd:connected> call todo-get id=todo-123
 afd:connected> todo-update id=todo-123 title="Buy oat milk"
-afd:connected> connect http://localhost:3200/message http
+afd:connected> connect http://localhost:3200/mcp
 afd:connected> help
 afd:connected> exit
 ```

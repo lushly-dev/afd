@@ -100,7 +100,7 @@ export function registerScenarioCommand(program: Command): void {
 		.option('-s, --server <url>', 'MCP server URL to test against')
 		.addOption(
 			transportOption(
-				'Transport type (default: sse for a /sse URL, http for a /message URL, streamable-http otherwise)'
+				'Transport type (default: streamable-http, or sse for /sse, http for /message)'
 			)
 		)
 		.option('-v, --verbose', 'Show detailed output including all assertions')
@@ -143,7 +143,7 @@ export function registerScenarioCommand(program: Command): void {
 		.option('-s, --server <url>', 'MCP server URL to fetch the expected command list from')
 		.addOption(
 			transportOption(
-				'Transport type (default: sse for a /sse URL, http for a /message URL, streamable-http otherwise)'
+				'Transport type (default: streamable-http, or sse for /sse, http for /message)'
 			)
 		)
 		.option('--timeout <ms>', 'Connection timeout in milliseconds when using --server', '30000')

@@ -11,15 +11,16 @@
  */
 
 import { spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { chmodSync, readdirSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, dirname, join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpClient } from '@lushly-dev/afd-client';
 import { createMcpHandler, defineCommand, failure, success } from '@lushly-dev/afd-server';
+import { CliWrapper, ScenarioExecutor } from '@lushly-dev/afd-testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CLI_PACKAGE_DIR, staleOutputs, WORKSPACE_DEPENDENCIES } from '../vitest.global-setup.js';
@@ -1830,5 +1831,139 @@ describe('afd CLI request _meta against a real server', { timeout: 180_000 }, ()
 			{ type: 'data', data: { purged: true } },
 			{ type: 'complete' },
 		]);
+	});
+});
+
+describe('CliWrapper transport selection against a real server', { timeout: 120_000 }, () => {
+	const isolatedEnv = () => ({
+		HOME: configHome,
+		USERPROFILE: configHome,
+		XDG_CONFIG_HOME: configHome,
+		APPDATA: configHome,
+		FORCE_COLOR: '0',
+		NO_COLOR: '1',
+		AFD_HEADERS: '',
+		PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ''}`,
+	});
+
+	it('connects a /mcp URL over Streamable HTTP with no transport given, and still passes explicit http through', async () => {
+		const cliShim = join(configHome, 'afd-cli.mjs');
+		await writeFile(
+			cliShim,
+			`#!/usr/bin/env node\nimport ${JSON.stringify(pathToFileURL(BIN).href)};\n`
+		);
+		chmodSync(cliShim, 0o755);
+
+		const seenPaths: string[] = [];
+		const proxyHandler = createMcpHandler({
+			name: 'cli-wrapper-e2e',
+			version: '1.0.0',
+			commands,
+			host: '127.0.0.1',
+			port: 0,
+			toolStrategy: 'individual',
+		});
+		let rejectLegacy = true;
+		const proxy = createServer((req, res) => {
+			const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+			seenPaths.push(`${req.method} ${pathname}`);
+			if (
+				rejectLegacy &&
+				(pathname === '/message' || pathname === '/sse' || pathname === '/health')
+			) {
+				res.writeHead(404).end();
+				return;
+			}
+			void proxyHandler(req, res);
+		});
+		await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+		const proxyBaseUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+
+		try {
+			// Default (no transport): /mcp URL connects over Streamable HTTP even when legacy endpoints return 404.
+			const defaultWrapper = new CliWrapper({
+				cliPath: cliShim,
+				serverUrl: `${proxyBaseUrl}/mcp`,
+				env: isolatedEnv(),
+			});
+			const defaultResult = await defaultWrapper.execute('health-ping', { echo: 'via-mcp' });
+			expect(defaultResult).toMatchObject({
+				success: true,
+				result: { success: true, data: { pong: true, echo: 'via-mcp' } },
+			});
+			expect(seenPaths.some((entry) => entry === 'POST /mcp')).toBe(true);
+			expect(
+				seenPaths.some((entry) => entry.includes('/message') || entry.includes('/health'))
+			).toBe(false);
+
+			// ScenarioExecutor with no transport also connects over Streamable HTTP on /mcp.
+			seenPaths.length = 0;
+			const executor = new ScenarioExecutor({
+				cliPath: cliShim,
+				serverUrl: `${proxyBaseUrl}/mcp`,
+				env: isolatedEnv(),
+			});
+			const scenarioResult = await executor.execute({
+				name: 'Streamable HTTP scenario',
+				description: 'Runs through CliWrapper with no transport option',
+				job: 'streamable-http-default',
+				tags: ['e2e'],
+				steps: [
+					{
+						command: 'health-ping',
+						input: { echo: 'from-scenario' },
+						expect: { success: true, data: { pong: true, echo: 'from-scenario' } },
+					},
+				],
+			});
+			expect(scenarioResult.outcome).toBe('pass');
+			expect(seenPaths.some((entry) => entry === 'POST /mcp')).toBe(true);
+
+			// Plain AFD /message and /sse URLs that worked before still work with no transport given (inferred by the CLI).
+			rejectLegacy = false;
+			seenPaths.length = 0;
+			const defaultMessage = new CliWrapper({
+				cliPath: cliShim,
+				serverUrl: `${proxyBaseUrl}/message`,
+				env: isolatedEnv(),
+			});
+			expect(await defaultMessage.execute('health-ping', { echo: 'plain-message' })).toMatchObject({
+				success: true,
+				result: { success: true, data: { pong: true, echo: 'plain-message' } },
+			});
+			expect(seenPaths.some((entry) => entry === 'POST /message')).toBe(true);
+
+			seenPaths.length = 0;
+			const defaultSse = new CliWrapper({
+				cliPath: cliShim,
+				serverUrl: `${proxyBaseUrl}/sse`,
+				env: isolatedEnv(),
+			});
+			expect(await defaultSse.execute('health-ping', { echo: 'plain-sse' })).toMatchObject({
+				success: true,
+				result: { success: true, data: { pong: true, echo: 'plain-sse' } },
+			});
+			expect(seenPaths.some((entry) => entry === 'GET /sse')).toBe(true);
+			expect(seenPaths.some((entry) => entry === 'POST /message')).toBe(true);
+
+			// Explicit http overrides URL inference (a /sse URL would otherwise pick sse) and uses /message without opening /sse.
+			seenPaths.length = 0;
+			const explicitHttp = new CliWrapper({
+				cliPath: cliShim,
+				serverUrl: `${proxyBaseUrl}/sse`,
+				transport: 'http',
+				env: isolatedEnv(),
+			});
+			expect(await explicitHttp.execute('health-ping', { echo: 'explicit-http' })).toMatchObject({
+				success: true,
+				result: { success: true, data: { pong: true, echo: 'explicit-http' } },
+			});
+			expect(seenPaths.some((entry) => entry === 'POST /message')).toBe(true);
+			expect(seenPaths.some((entry) => entry === 'GET /sse')).toBe(false);
+		} finally {
+			proxyHandler.dispose();
+			proxy.closeAllConnections();
+			await new Promise<void>((resolve) => proxy.close(() => resolve()));
+		}
 	});
 });

@@ -144,7 +144,12 @@ describe('interactive shell', () => {
 		expect(mocks.readline.setPrompt).toHaveBeenCalled();
 		expect(printed()).toContain('Unknown command: unknown');
 		expect(printed()).toContain('health-ping');
-		expect(printed()).toContain('Usage: connect <url> [sse|http]');
+		expect(printed()).toContain('Usage: connect <url> [streamable-http|sse|http]');
+		expect(printed()).toMatch(
+			/connect <url> \[streamable-http\|sse\|http\].*Connect to an MCP server/
+		);
+		expect(printed()).toContain('connect http://localhost:3100/mcp');
+		expect(printed()).not.toContain('connect http://localhost:3100/sse');
 	});
 
 	it('parses tool arguments from the raw line and resolves kebab-case shorthand', async () => {
@@ -279,7 +284,7 @@ describe('interactive shell', () => {
 		expect(mocks.createClient).toHaveBeenCalledWith(
 			expect.objectContaining({ transport: 'http', autoReconnect: true })
 		);
-		expect(printed()).toContain('Usage: connect <url> [sse|http]');
+		expect(printed()).toContain('Usage: connect <url> [streamable-http|sse|http]');
 		expect(printed()).toContain('http://shell/sse?token=***');
 		expect(printed()).not.toContain('abc123');
 	});
