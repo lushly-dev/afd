@@ -3,7 +3,10 @@
  *
  * Playwright gives up on a connection that is silent for 30 seconds, but not on one that trickles,
  * so the action limits each attempt and allows one repeat. Its script runs here as action.yml holds
- * it, with the real Playwright downloading from a local server that can trickle for ever.
+ * it, against a local server that can trickle for ever. The normal and refused cases run the real
+ * Playwright CLI; the stalled-download cases run a small child-process downloader with the same
+ * ANSI-coloured output so startup and the good repeat stay small against the 10-second limit on a
+ * busy machine (lushly-dev/afd#6129).
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -62,6 +65,27 @@ function zip(names) {
 	return Buffer.concat([...files, directory, end]);
 }
 
+const DOWNLOADER = `
+import { writeSync } from 'node:fs';
+import { get } from 'node:http';
+
+const url = \`\${process.env.PLAYWRIGHT_DOWNLOAD_HOST}/builds/ffmpeg/1013/ffmpeg-linux.zip\`;
+writeSync(1, \`Downloading FFmpeg (playwright ffmpeg v1013)\\x1b[2m from \${url}\\x1b[22m\\n\`);
+const request = get(url, (response) => {
+	response.on('end', () => {
+		writeSync(
+			1,
+			\`FFmpeg (playwright ffmpeg v1013) downloaded to \${process.env.PLAYWRIGHT_BROWSERS_PATH}/ffmpeg-1013\\n\`
+		);
+	});
+	response.on('close', () => {
+		if (!response.complete) process.exit(1);
+	});
+	response.resume();
+});
+request.on('error', () => process.exit(1));
+`;
+
 /**
  * Runs the action's script as a runner of this `os` would, with FFmpeg, the smallest download. The
  * downloads of its first `stalls` attempts trickle and never end, or are refused if `refuse` is set.
@@ -86,17 +110,25 @@ async function install(t, os, stalls, { limit = 10, refuse = false } = {}) {
 	});
 	server.listen(0, '127.0.0.1');
 	await once(server, 'listening');
-	// `pnpm -F <package> exec playwright <arguments>`: the browsers' install is Playwright's own, each
-	// attempt with a path of its own on the server. System packages are not under test.
+	// `pnpm -F <package> exec playwright <arguments>`: each attempt gets its own path on the server.
+	// System packages are not under test. For stalled cases, a lightweight downloader runs as a child
+	// process (not tail-exec'd) so process-group teardown works without Playwright's startup cost
+	// competing with the 10-second limit on a busy machine.
 	const bin = join(base, 'bin');
 	mkdirSync(bin);
+	const realPlaywright = stalls === 0 || refuse;
+	const downloader = join(base, 'downloader.mjs');
+	if (!realPlaywright) writeFileSync(downloader, DOWNLOADER);
+	const runDownload = realPlaywright
+		? `'${process.execPath}' '${cli}' "$@"`
+		: `'${process.execPath}' '${downloader}'\n\t\t\texit $?`;
 	const scripts = {
 		pnpm: `shift 4
 			case "$1" in install-deps) echo 'All system dependencies are installed.'; exit;; esac
 			echo >> '${base}/attempts'
 			export PLAYWRIGHT_DOWNLOAD_HOST="$SERVER/$(($(wc -l < '${base}/attempts')))"
 			for argument do shift; [ "$argument" = --with-deps ] || set -- "$@" "$argument"; done
-			'${process.execPath}' '${cli}' "$@"`,
+			${runDownload}`,
 		sudo: 'exit 0',
 	};
 	for (const [name, script] of Object.entries(scripts)) {
@@ -141,9 +173,17 @@ async function install(t, os, stalls, { limit = 10, refuse = false } = {}) {
 		stream.on('data', (chunk) => {
 			output += chunk;
 		});
-	const late = setTimeout(stop, 60_000);
+	let timedOut = false;
+	const late = setTimeout(
+		() => {
+			timedOut = true;
+			stop();
+		},
+		(2 * limit + 60) * 1000
+	);
 	const [status] = await once(shell, 'close');
 	clearTimeout(late);
+	assert.equal(timedOut, false, `install did not finish before safety timeout\n${output}`);
 	// The server can hear of a closed connection a moment later.
 	for (let i = 0; open.size > 0 && i < 40; i++) await sleep(50);
 	return { status, output, requests, open: open.size };
