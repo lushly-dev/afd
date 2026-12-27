@@ -122,7 +122,7 @@ async function sync(shell: LoamShell): Promise<void> {
 			empty.setAttribute('message', '');
 		}
 	}
-	void sidebar.show(`${state.workspace.id} ${project ?? ''}`);
+	void sidebar.show({ workspace: state.workspace.id, ...(project && { project }) });
 	if (!documents) {
 		const hadFocus = held?.matches(':focus-within');
 		held?.remove();

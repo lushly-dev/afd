@@ -12,6 +12,7 @@ import {
 	type DeploymentSite,
 	deploymentEntry,
 	deploymentFile,
+	kernelCall,
 	openShell,
 	packApp,
 	serveDeployment,
@@ -111,7 +112,7 @@ describe('Context menu focus return and fallback (#6137)', () => {
 			const tab = page.locator('loam-editor-group [role="tab"]', { hasText: 'Alpha' });
 			const textarea = page.locator('loam-editor-frame[data-tab="t1"] textarea');
 			const row = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${alpha}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
 			);
 			await tab.waitFor();
 			await textarea.waitFor();
@@ -151,7 +152,7 @@ describe('Context menu focus return and fallback (#6137)', () => {
 
 			const tab = page.locator('loam-editor-group [role="tab"]', { hasText: 'Alpha' });
 			const row = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${alpha}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
 			);
 			await tab.waitFor();
 			await row.waitFor();
@@ -264,7 +265,7 @@ describe('Context menu focus return and fallback (#6137)', () => {
 
 			// Row menu -> agent trashes that document -> Escape -> focus goes to a remaining tree row.
 			const alphaRow = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${alpha}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
 			);
 			await alphaRow.waitFor();
 			await alphaRow.locator(':scope > .label').click({ button: 'right' });
@@ -338,17 +339,17 @@ describe('Context menu focus return and fallback (#6137)', () => {
 			await open(page, beta);
 			await editorIdle(page);
 
-			const recentRows = page.locator(
-				'loam-documents-sidebar loam-tree violet-tree-item[data-parent="recent"]'
+			const rows = page.locator(
+				'loam-documents-sidebar loam-tree violet-tree-item[data-id^="doc:"]'
 			);
-			await expect.poll(() => recentRows.count()).toBe(3);
-			const lastId = await recentRows.nth(2).getAttribute('data-id');
+			await expect.poll(() => rows.count()).toBe(3);
+			const middleId = await rows.nth(1).getAttribute('data-id');
 			const expectedNeighborTitle = (
-				await recentRows.nth(1).locator(':scope > .label').textContent()
+				await rows.nth(2).locator(':scope > .label').textContent()
 			)?.trim();
-			const docId = (lastId ?? '').replace(/^recent:/, '');
+			const docId = (middleId ?? '').replace(/^doc:/, '');
 			const targetRow = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="${lastId}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="${middleId}"]`
 			);
 			await targetRow.locator(':scope > .label').click({ button: 'right' });
 			await expect
@@ -399,7 +400,7 @@ describe('Context menu focus return and fallback (#6137)', () => {
 			await editorIdle(page);
 
 			const alphaRow = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${alpha}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
 			);
 			await alphaRow.waitFor();
 			await alphaRow.locator(':scope > .label').click({ button: 'right' });
@@ -433,6 +434,29 @@ describe('Context menu focus return and fallback (#6137)', () => {
 					tag: 'h1',
 					inProjectsHeading: true,
 				});
+		});
+	});
+
+	it('step 6 (project): with the project gone under an open row menu, focus goes to a heading or main, not nowhere (#6078)', async () => {
+		await withShell(async (page) => {
+			await kernelCall(page, 'project-create', { name: 'Atlas' });
+			await kernelCall(page, 'scope-set', { project: null });
+			const alpha = await createNote(page, 'Alpha');
+			await open(page, alpha);
+			await editorIdle(page);
+			const row = page.locator(
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
+			);
+			await row.locator(':scope > .label').click({ button: 'right' });
+			await expect
+				.poll(() => isPopoverOpen(page, 'loam-documents-sidebar loam-tree .menu'))
+				.toBe(true);
+
+			await agentCall(page, 'scope-set', { project: 'atlas' });
+			await row.waitFor({ state: 'detached' });
+			await settleFrames(page);
+			expect(await isPopoverOpen(page, 'loam-documents-sidebar loam-tree .menu')).toBe(false);
+			expect((await focusedOn(page)).tag).toMatch(/^(h1|loam-main)$/);
 		});
 	});
 });

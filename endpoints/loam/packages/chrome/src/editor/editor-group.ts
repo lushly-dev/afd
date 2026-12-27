@@ -17,7 +17,7 @@ import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-eleme
 
 import { cancelContextMenu, closeContextMenu, openContextMenu } from '../elements/events.js';
 import { quietButton } from '../elements/styles.js';
-import { deepFocus } from './group-order.js';
+import { deepFocus } from '../elements/whose-focus.js';
 
 /** One tab as the strip shows it. */
 export interface EditorTabView {

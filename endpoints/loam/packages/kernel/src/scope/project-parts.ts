@@ -1,5 +1,6 @@
 /**
- * @fileoverview A project's parts, what it is made of, and a change to them (phase 2 specification, 4.3; #5769).
+ * @fileoverview A project's folders, which its records call parts, and a change to them (phase 2 specification, 4.3; #5769,
+ * #6078). The project's page shows those somebody put there as what the project is made of.
  * Pure, and a chunk of its own: `project-update` loads it, and the check an agent's call meets before anyone is asked.
  */
 
@@ -7,7 +8,9 @@ import type { CommandResult } from '@lushly-dev/afd-core';
 import { kernelFailure } from '../errors.js';
 import type { ProjectPartV1 } from './records.js';
 
-/** The most parts a project has, and what one call may say of them: every part taken out and as many put in. */
+/** The most folders a project has. */
+export const FOLDERS_MOST = 100;
+/** The most of them its page shows, and what one call may say of them: every one of those taken out and as many put in. */
 export const PARTS_MOST = 24;
 export const PART_CHANGES_MOST = 2 * PARTS_MOST;
 export const PART_TITLE_MOST = 80;
@@ -18,6 +21,8 @@ export interface ProjectPartChangeV1 {
 	id?: string;
 	title?: string;
 	ready?: boolean;
+	/** Whether the project's page shows it. A new one is on it unless this is `false`, which makes a folder alone. */
+	onPage?: boolean;
 	/**
 	 * The id of the part it goes after, or null for the first place. Without it, or after one taken out meanwhile, a part it
 	 * has stays where it is and a new one is last.
@@ -43,6 +48,9 @@ export interface ProjectPartsChanged {
 	unplaced: number;
 }
 
+/** Whether the project's page shows it. */
+export const onPageOf = ({ onPage }: Pick<ProjectPartV1, 'onPage'>): boolean => onPage !== false;
+
 const invalid = (message: string, suggestion: string): CommandResult<never> =>
 	kernelFailure('VALIDATION_ERROR', message, suggestion);
 
@@ -66,7 +74,7 @@ export function changedParts(
 	const moved = new Set<string>();
 	let gone = 0;
 	let unplaced = 0;
-	for (const { id, title, ready, after, remove } of asked) {
+	for (const { id, title, ready, onPage, after, remove } of asked) {
 		const text = title?.trim().replace(/\s+/g, ' ');
 		if (text !== undefined && (text === '' || text.length > PART_TITLE_MOST))
 			return invalid(
@@ -89,7 +97,13 @@ export function changedParts(
 		const named = text ?? was?.title;
 		if (named === undefined || remove)
 			return invalid('A new part needs a title', 'Give each new part a title');
-		const part = { id: id ?? newId(), title: named, ready: ready ?? was?.ready ?? false };
+		const part: ProjectPartV1 = {
+			id: id ?? newId(),
+			title: named,
+			ready: ready ?? was?.ready ?? false,
+			// On the page unless it is said, as an entry written before there were folders means it.
+			...((onPage ?? (was === undefined || onPageOf(was))) ? {} : { onPage: false }),
+		};
 		// The part it goes after, which may have been taken out.
 		const above = after ? placeOf(after) : -1;
 		if (after && above < 0) unplaced += 1;
@@ -111,13 +125,20 @@ export function changedParts(
 	)
 		return kernelFailure(
 			'PROJECT_PART_NOT_FOUND',
-			'The project has no such part',
-			"Call project-get for the project's parts, or leave out the id to add one"
+			'The project has no such folder',
+			"Call project-get for the project's parts, which are its folders, or leave out the id to add one"
 		);
-	if (parts.length > PARTS_MOST)
+	if (parts.length > FOLDERS_MOST)
 		return invalid(
-			`A project has at most ${PARTS_MOST} parts`,
-			'Take out parts first, or put two into one'
+			`A project has at most ${FOLDERS_MOST} folders`,
+			'Remove a folder first, or put two into one'
+		);
+	// Counted only where the call puts one more there, so a page that is full can still change.
+	const shown = parts.filter(onPageOf).length;
+	if (shown > PARTS_MOST && shown > held.filter(onPageOf).length)
+		return invalid(
+			`A project's page shows at most ${PARTS_MOST} parts`,
+			'Take one off the page first, with onPage: false'
 		);
 
 	const now = new Map(parts.map((part) => [part.id, part]));
@@ -133,11 +154,14 @@ export function changedParts(
 		undo: [
 			...parts.flatMap(({ id }) => (before.has(id) ? [] : [{ id, remove: true }])),
 			// Each that moved or went goes back after the one it was after, the first of them first.
-			...held.flatMap(({ id, title, ready }, at): ProjectPartChangeV1[] => {
+			...held.flatMap((part, at): ProjectPartChangeV1[] => {
+				const { id, title, ready } = part;
 				const is = now.get(id);
+				const page = onPageOf(part);
 				const back = {
 					...(is?.title === title ? {} : { title }),
 					...(is?.ready === ready ? {} : { ready }),
+					...((is === undefined || onPageOf(is)) === page ? {} : { onPage: page }),
 					...(is && !(reordered && moved.has(id)) ? {} : { after: held[at - 1]?.id ?? null }),
 					...(is ? {} : { remove: false }),
 				};

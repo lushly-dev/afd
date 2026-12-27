@@ -93,7 +93,7 @@ describe(`Context menus on pointer release in ${ENGINE} (#5789)`, () => {
 			await documentsSection(page);
 
 			const row = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${id}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${id}"]`
 			);
 			await row.waitFor();
 			await row.focus();
@@ -219,7 +219,7 @@ describe(`Context menus on pointer release in ${ENGINE} (#5789)`, () => {
 			const tab = page.locator('loam-editor-group [role="tab"]', { hasText: 'Alpha' });
 			const textarea = page.locator('loam-editor-frame[data-tab="t1"] textarea');
 			const row = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${alpha}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
 			);
 			await tab.waitFor();
 			await textarea.waitFor();
@@ -264,7 +264,7 @@ describe(`Context menus on pointer release in ${ENGINE} (#5789)`, () => {
 
 			const tab = page.locator('loam-editor-group [role="tab"]', { hasText: 'Alpha' });
 			const row = page.locator(
-				`loam-documents-sidebar loam-tree violet-tree-item[data-id="recent:${alpha}"]`
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${alpha}"]`
 			);
 			await tab.waitFor();
 			await row.waitFor();

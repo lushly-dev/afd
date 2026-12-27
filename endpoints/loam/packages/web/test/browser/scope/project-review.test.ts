@@ -85,7 +85,7 @@ const held = (page: Page) =>
 	});
 
 type Answer<T> = { success: boolean; data: T; error?: { code: string } };
-type Part = { id: string; title: string; ready: boolean };
+type Part = { id: string; title: string; ready: boolean; onPage?: false };
 const call = async <T>(page: Page, name: string, input: object): Promise<T> => {
 	const answer = (await kernelCall(page, name, input)) as Answer<T>;
 	expect(answer.success, `${name}: ${JSON.stringify(answer.error)}`).toBe(true);
@@ -116,6 +116,9 @@ interface Home {
 	turned?: Record<string, Turned>;
 	held: Array<() => void>;
 }
+/** The calls that wait, which the page keeps when the home has gone. */
+const heldOf = (page: Page) =>
+	page.evaluate(() => (window as unknown as Pick<Home, 'held'>).held.length);
 /** Have the page's calls of each command do so from here on, in place of what they did. */
 const turn = (page: Page, turned: Record<string, Turned>) =>
 	section(page).evaluate((element, turned) => {
@@ -123,17 +126,23 @@ const turn = (page: Page, turned: Record<string, Turned>) =>
 		if (!home.turned) {
 			const kernel = home.kernel as {
 				call(name: string, input?: object, ...rest: unknown[]): Promise<unknown>;
+				personCall(): typeof kernel.call;
 			};
-			home.held = [];
-			const call = async (name: string, asked?: object, ...rest: unknown[]) => {
-				const { hold, fail, input } = home.turned?.[name] ?? {};
-				if (hold) await new Promise<void>((resolve) => home.held.push(resolve));
-				if (fail) return { success: false, error: { code: 'OFFLINE', message: 'No answer' } };
-				return kernel.call(name, input ? { ...asked, ...input } : asked, ...rest);
-			};
+			const held: Home['held'] = [];
+			(window as unknown as Pick<Home, 'held'>).held = held;
+			const by =
+				(call: typeof kernel.call): typeof kernel.call =>
+				async (name, asked, ...rest) => {
+					const { hold, fail, input } = home.turned?.[name] ?? {};
+					if (hold) await new Promise<void>((resolve) => held.push(resolve));
+					if (fail) return { success: false, error: { code: 'OFFLINE', message: 'No answer' } };
+					return call(name, input ? { ...asked, ...input } : asked, ...rest);
+				};
+			const call = by(kernel.call);
 			home.kernel = new Proxy(kernel as never, {
 				get(target: Record<string | symbol, unknown>, key) {
 					if (key === 'call') return call;
+					if (key === 'personCall') return () => by(kernel.personCall());
 					const value = target[key];
 					return typeof value === 'function' ? value.bind(target) : value;
 				},
@@ -143,8 +152,8 @@ const turn = (page: Page, turned: Record<string, Turned>) =>
 	}, turned);
 /** Let the calls that wait go on, or the first `count` of them, and answer how many there were. */
 const release = (page: Page, count?: number) =>
-	section(page).evaluate((element, count) => {
-		const { held } = element as unknown as Home;
+	page.evaluate((count) => {
+		const { held } = window as unknown as Pick<Home, 'held'>;
 		const waiting = held.splice(0, count ?? held.length);
 		for (const each of waiting) each();
 		return waiting.length;
@@ -176,6 +185,8 @@ async function openHome(titles: string[], options: object = {}, at = site) {
 			POLL
 		);
 		await expect.poll(() => story(page), POLL).not.toBe('');
+		// Before the form opens, which takes the call it saves with then.
+		await turn(page, {});
 	};
 	return { ...opened, ids, home };
 }
@@ -285,7 +296,160 @@ describe('what a project opens on (#5769)', () => {
 		await expect
 			.poll(() => rows(page), POLL)
 			.toEqual(['The big idea: Ready', 'The launch: Nothing to show yet']);
+		// Off the page it is still a folder of the project's, which a part of its name is again.
+		expect((await partsOf(page)).find(({ id }) => id === poster?.id)).toEqual({
+			...poster,
+			onPage: false,
+		});
+		await button(page, 'Edit the parts').click();
+		await button(page, 'Add a part').click();
+		await page.keyboard.type('the poster');
+		await page.keyboard.press('Enter');
+		await expect
+			.poll(() => rows(page), POLL)
+			.toEqual([
+				'The big idea: Ready',
+				'The launch: Nothing to show yet',
+				'The poster: Nothing to show yet',
+			]);
+		expect(await partsOf(page)).toHaveLength(3);
+		// It keeps its own name and whether it is ready.
+		expect((await partsOf(page)).at(-1)).toEqual(poster);
 		expect(errors).toEqual([]);
+		await context.close();
+	});
+
+	it('gives a folder of its name the place it has in the form, though the page showed no part', async () => {
+		const { page, home, context } = await openHome([]);
+		await call(page, 'project-update', {
+			project: 'shop',
+			parts: [
+				{ title: 'Fonts', ready: true, onPage: false },
+				{ title: 'Photos', onPage: false },
+			],
+		});
+		await home();
+		await button(page, 'List its parts').click();
+		await expect.poll(async () => (await focused(page)).tag).toBe('input');
+		await page.keyboard.type('New');
+		await button(page, 'Add a part').click();
+		await page.keyboard.type('fonts');
+		await page.keyboard.press('Enter');
+		await expect.poll(() => rows(page), POLL).toEqual(['New: Nothing to show yet', 'Fonts: Ready']);
+		expect(await partsOf(page)).toHaveLength(3);
+		await context.close();
+	});
+
+	/** Shop's form with a new part typed, saved, and waiting for the project's folders. */
+	async function saving(titles: string[] = ['The idea']) {
+		const opened = await openHome(titles);
+		const { page, home } = opened;
+		await home();
+		await button(page, 'Edit the parts').click();
+		await button(page, 'Add a part').click();
+		await page.keyboard.type('The launch');
+		await turn(page, { 'project-get': { hold: true } });
+		await page.keyboard.press('Enter');
+		await expect.poll(() => heldOf(page)).toBe(1);
+		const parts = async (project: string) =>
+			((await call<{ parts?: Part[] }>(page, 'project-get', { project })).parts ?? []).map(
+				({ title }) => title
+			);
+		return { ...opened, parts };
+	}
+	const toasts = (page: Page) => page.locator('loam-toast');
+
+	it('saves what was typed though the person has gone to the project’s documents by then', async () => {
+		const { page, parts, errors, context } = await saving();
+		await call(page, 'section-open', { section: 'documents' });
+		await expect.poll(() => section(page).count(), POLL).toBe(0);
+		expect(await release(page)).toBe(1);
+		await expect.poll(() => parts('shop'), POLL).toEqual(['The idea', 'The launch']);
+		await toasts(page).getByText('Shop: Saved the parts').waitFor();
+		expect(errors).toEqual([]);
+		await context.close();
+	});
+
+	it('says over the next page why a save was refused', async () => {
+		const { page, parts, context } = await saving();
+		await call(page, 'section-open', { section: 'documents' });
+		await expect.poll(() => section(page).count(), POLL).toBe(0);
+		await call(page, 'project-archive', { project: 'shop' });
+		expect(await release(page)).toBe(1);
+		await toasts(page).getByText('The project’s parts were not saved: ').waitFor();
+		expect(await parts('shop')).toEqual(['The idea']);
+		await context.close();
+	});
+
+	it('saves into its own project though another one was opened by then, and shows it nothing', async () => {
+		const { page, parts, errors, context } = await saving();
+		await call(page, 'project-create', { name: 'Other' });
+		await call(page, 'scope-set', { project: 'other' });
+		await turn(page, {});
+		await expect.poll(() => section(page).locator('h1').textContent(), POLL).toBe('Other');
+		expect(await release(page)).toBeGreaterThan(0);
+		await expect.poll(() => parts('shop'), POLL).toEqual(['The idea', 'The launch']);
+		await toasts(page).getByText('Shop: Saved the parts').waitFor();
+		expect(await parts('other')).toEqual([]);
+		expect(await rows(page)).toEqual([]);
+		expect(errors).toEqual([]);
+		await context.close();
+	});
+
+	it('gives a save up once somebody else is here, and tells them nothing', async () => {
+		const { page, parts, context } = await saving();
+		await call(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'tom@example.com',
+			password: 'x',
+		});
+		expect(await release(page)).toBeGreaterThan(0);
+		await settle(page);
+		expect(await parts('shop')).toEqual(['The idea']);
+		expect(await toasts(page).count()).toBe(0);
+		await context.close();
+	});
+
+	it('refuses a save while the folders cannot be read, and keeps what was typed', async () => {
+		const { page, home, context } = await openHome(['The idea']);
+		await call(page, 'project-update', {
+			project: 'shop',
+			parts: [{ title: 'Fonts', onPage: false }],
+		});
+		await home();
+		await button(page, 'Edit the parts').click();
+		await button(page, 'Add a part').click();
+		await page.keyboard.type('Fonts');
+		await turn(page, { 'project-get': { fail: true } });
+		await page.keyboard.press('Enter');
+		const form = review(page).locator('form');
+		await expect.poll(() => form.locator('.failure').textContent(), POLL).toBe('Error: No answer.');
+		expect(await form.locator('input:not([type="checkbox"])').last().inputValue()).toBe('Fonts');
+		expect((await partsOf(page)).map(({ title }) => title)).toEqual(['The idea', 'Fonts']);
+		// Once they can, the folder of that name is the part.
+		await turn(page, {});
+		await button(page, 'Save').click();
+		await expect.poll(() => form.count(), POLL).toBe(0);
+		expect(await partsOf(page)).toEqual([
+			expect.objectContaining({ title: 'The idea' }),
+			{ id: expect.any(String), title: 'Fonts', ready: false },
+		]);
+		await context.close();
+	});
+
+	it('saves a part taken out that somebody has removed meanwhile', async () => {
+		const { page, ids, home, context } = await openHome(['The idea', 'The poster']);
+		await home();
+		await button(page, 'Edit the parts').click();
+		await button(page, 'Take out part 1').click();
+		await call(page, 'project-update', {
+			project: 'shop',
+			parts: [{ id: ids['The idea'], remove: true }],
+		});
+		await button(page, 'Save').click();
+		await expect.poll(() => said(page), POLL).toBe('Saved the parts');
+		await expect.poll(() => rows(page), POLL).toEqual(['The poster: Nothing to show yet']);
+		expect(await review(page).locator('form').count()).toBe(0);
 		await context.close();
 	});
 
@@ -311,7 +475,7 @@ describe('what a project opens on (#5769)', () => {
 		await button(page, 'Save').click();
 		await expect
 			.poll(() => failure.textContent(), POLL)
-			.toMatch(/^Error: The project has no such part\./);
+			.toMatch(/^Error: The project has no such folder\./);
 		expect(await fields.nth(0).inputValue()).toBe('The thought');
 		// Closed, it shows what the project is now.
 		await button(page, 'Cancel').click();
@@ -436,6 +600,9 @@ describe('what a project opens on (#5769)', () => {
 		await expect.poll(() => form.evaluate((element) => (element as HTMLElement).inert)).toBe(true);
 		await page.keyboard.type(' event');
 		await page.keyboard.press('Enter');
+		// Its folders are looked up first.
+		await expect.poll(() => heldOf(page)).toBe(1);
+		await settle(page);
 		expect(await release(page)).toBe(1);
 		// The change answered what the parts are now.
 		await expect.poll(() => form.count(), POLL).toBe(0);
@@ -660,7 +827,10 @@ describe('what a project opens on (#5769)', () => {
 		expect(await messages.count()).toBe(2);
 		await box.fill('');
 		await call(page, 'project-create', { name: 'Other' });
-		await call(page, 'project-update', { project: 'other', parts: [{ title: 'The mark' }] });
+		await call(page, 'project-update', {
+			project: 'other',
+			parts: [{ title: 'The mark' }],
+		});
 		await call(page, 'scope-set', { project: 'other' });
 		await expect.poll(() => rows(page), POLL).toEqual(['The mark: Nothing to show yet']);
 		await part(page, 'The mark').click();

@@ -1,223 +1,229 @@
 /**
- * @fileoverview `loam-documents-sidebar` (documents specification, 8.1), in the `documents` chunk: the
- * project tree shared by a project's home and its documents. A `loam-tree` in the shell's sidebar, with
- * tabs or without. `Recent`, the last ten by `document-list`; a branch per type the scope allows, whose
- * documents load when it opens, 200 at a time with `Show more`; and `Trash`. It re-reads on every
- * `document-*` event. A press opens a document as a preview, and a second press or Enter keeps it (5.3).
- * Each row's menu: Open beside, Rename, Move to a project, Links and Trash, or Restore in the trash. Move to a
- * project asks for `move-document.ts`'s dialog. Rename and Links open a modal dialog of this element's, Links
- * with that document's rows from `document-link-list`, by the person's client, so a link across projects shows
- * to someone who may enter both. Every title is text (D8).
+ * @fileoverview `loam-documents-sidebar` (documents specification, 8.1; #6078), in the `documents` chunk: the project
+ * panel's list, shared by a project's home and its documents. Every document of the project is in one list, whatever its
+ * type, each with its type's icon, after the folders people made, and `Trash` ends it. A person filters the list by name
+ * and sorts it by name, date or type; which order, and which folders are open, are each person's (`loam.documents`), and
+ * the folders are everybody's (`project-update`'s `parts`). It re-reads on every `document-*` event, 200 documents of a
+ * list at a time with `Show more`. A press opens a document as a preview, and a second press or Enter keeps it (5.3).
+ *
+ * A document goes in a folder by dragging it there, or from its menu, which the keyboard opens too. The rows' menus
+ * (`panel-menu.ts`), dragging and which agents are at work (`panel-work.ts`) load after the list, and what is done to a row
+ * (`panel-actions.ts`) on its first use. Every title is text (D8).
  */
 
 import { css, FASTElement, html, observable, Updates } from '@lushly-dev/fast-element';
-import type { LoamKernel } from '@lushly-dev/loam-kernel';
-import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
-import { trapTab } from '../elements/focus.js';
+import type { LoamKernel, ProjectPartV1, ProjectV1, ScopeV1 } from '@lushly-dev/loam-kernel';
+import type { CommandResult, DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
+import { registerVioletIcons } from '@lushly-dev/violet-elements/icon-registry';
+import { systemDeleteIcon } from '@lushly-dev/violet-elements/icons/system-delete';
 import type { LoamShell } from '../elements/shell.js';
+import { deepFocus } from '../elements/whose-focus.js';
 import { documentsStyles } from './documents-styles.js';
-import { changesDocuments, dateOf, el, resetsProjectAccess } from './dom.js';
-import {
-	type LoamTree,
-	type LoamTreeNode,
-	TREE_ACTION_EVENT,
-	TREE_EXPAND_EVENT,
-	TREE_SELECT_EVENT,
-	type TreeMenuItem,
-} from './tree.js';
+import { changesDocuments, resetsProjectAccess } from './dom.js';
+import type { PanelMenu } from './panel-menu.js';
+import { type LoamTree, type LoamTreeNode, TREE_EXPAND_EVENT, TREE_SELECT_EVENT } from './tree.js';
 
-/** How many documents a type's branch reads at a time (8.1). */
-export const BRANCH_PAGE = 200;
-const RECENT = 10;
-const DAY_MS = 86_400_000;
+/** How many documents a list shows, and how many more each `Show more` adds: the most one `document-list` gives. */
+export const LIST_PAGE = 200;
+const VIEW = 'loam.documents';
+/** The list of documents in no folder, beside the folders' own ids. */
+const ROOT = '';
+const TRASH = 'trash';
 
-/** A type's title in the plural, as the tree names its branch: `Notes`, `Checklists`. */
-export function plural(title: string): string {
-	if (/(s|x|z|ch|sh)$/i.test(title)) return `${title}es`;
-	if (/[^aeiou]y$/i.test(title)) return `${title.slice(0, -1)}ies`;
-	return `${title}s`;
-}
-
-interface LinkRow {
-	link: { id: string };
-	document: { id: string; title: string; type: string; status: string };
-}
+export type Listed = { documents: DocumentRecordV1[]; total: number };
 
 const template = html<LoamDocumentsSidebar>`
-	<div class="new">
-		<button type="button" class="button" aria-haspopup="menu" aria-expanded="false"
-			@click="${(x) => x.openNew()}"
-			@keydown="${(x, c) => {
-				const { key } = c.event as KeyboardEvent;
-				return !/^Arrow(Down|Up)$/.test(key) || x.openNew(key);
-			}}">
-			<violet-icon icon="system/plus" decorative></violet-icon>New document
-		</button>
-	</div>
-	<loam-tree label="Documents" empty-message="No documents yet"></loam-tree>
-	<p class="said" role="status">${(x) => x.said}</p>
-	<dialog
-		aria-labelledby="dialog-heading"
-		@keydown="${(x, c) => x.dialogKey(c.event as KeyboardEvent)}"
-		@close="${(x) => x.dialogClosed()}"
-	>
-		<h2 id="dialog-heading">${(x) => x.dialogTitle}</h2>
-		<form
-			id="rename"
-			data-ref="rename"
-			?hidden="${(x) => x.dialogKind !== 'rename'}"
-			@submit="${(x, c) => x.submitRename(c.event)}"
-		>
-			<label
-				>Title
-				<input
-					class="field"
-					data-ref="title"
-					required
-					maxlength="200"
-					aria-invalid="${(x) => String(x.error !== '')}"
-					aria-describedby="title-help"
-			/></label>
-			<p id="title-help" class="muted">1 to 200 characters.</p>
-			<p class="failure" role="alert">${(x) => (x.dialogKind === 'rename' ? x.error : '')}</p>
-		</form>
-		<div ?hidden="${(x) => x.dialogKind !== 'links'}">
-			<p class="failure" role="alert">${(x) => (x.dialogKind === 'links' ? x.error : '')}</p>
-			<table data-ref="links" aria-labelledby="dialog-heading"></table>
-		</div>
-		<div class="actions">
-			<button
-				type="submit"
-				form="rename"
-				class="button primary"
-				?hidden="${(x) => x.dialogKind !== 'rename'}"
+	<div class="bar">
+		<input
+			class="field"
+			type="search"
+			aria-label="Filter documents"
+			placeholder="Filter"
+			maxlength="200"
+			autocomplete="off"
+			@input="${(x, c) => x.setQuery((c.event.target as HTMLInputElement).value)}"
+		/>
+		<div class="button sort" title="Sort">
+			<span aria-hidden="true">⇅</span>
+			<select
+				aria-label="Sort by"
+				@change="${(x, c) => x.setSort((c.event.target as HTMLSelectElement).value)}"
 			>
-				Save
-			</button>
-			<button type="button" class="button" @click="${(x) => x.closeDialog()}">
-				${(x) => (x.dialogKind === 'rename' ? 'Cancel' : 'Close')}
+				<option value="title">Name</option>
+				<option value="recent">Date changed</option>
+				<option value="type">Type</option>
+			</select>
+		</div>
+		<div class="new" ?hidden="${(x) => x.archived}">
+			<button type="button" class="button primary" aria-haspopup="menu" aria-expanded="false"
+				@click="${(x) => x.openNew()}"
+				@keydown="${(x, c) => {
+					const { key } = c.event as KeyboardEvent;
+					return !/^Arrow(Down|Up)$/.test(key) || x.openNew(key);
+				}}">
+				<violet-icon icon="system/plus" decorative></violet-icon>New
 			</button>
 		</div>
-	</dialog>
+	</div>
+	<p class="empty" ?hidden="${(x) => !x.hint}">${(x) => x.hint}</p>
+	<loam-tree label="Documents"></loam-tree>
+	<p class="said" role="status">${(x) => x.said}</p>
 `;
 
 const styles = css`
 	:host {
 		display: block;
-		padding-inline: var(--violet-space-layout-panel);
+		box-sizing: border-box;
+		min-block-size: 100%;
+	}
+	.bar {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		margin-block-end: var(--violet-space-stack-group);
+	}
+	.bar .field {
+		flex: 1 1 calc(var(--violet-shell-size-sidebar-min) / 3);
+		min-inline-size: 0;
 	}
 	.new {
 		display: flex;
 		position: relative;
-		margin-block-end: var(--violet-space-stack-group);
 	}
 	.new button {
 		display: flex;
 		align-items: center;
-		justify-content: center;
-		width: 100%;
 		gap: var(--violet-space-inline-tight);
 	}
-	.new violet-icon {
+	violet-icon {
 		--violet-icon-size: var(--violet-type-caption-line);
 	}
-	dialog {
-		box-sizing: border-box;
-		inline-size: min(92vw, calc(var(--violet-shell-size-main-min) * 1.4));
-		max-block-size: 80dvh;
-		padding: var(--violet-space-layout-panel);
-		border: 1px solid transparent;
-		border-radius: var(--violet-radius-floating);
-		background: var(--violet-color-surface-floating);
-		box-shadow: var(--violet-shadow-floating);
-		color: var(--violet-color-text-primary);
+	/* The list's own picker lies over the sign, so what opens is the system's and the name is the picker's. */
+	.sort {
+		display: flex;
+		position: relative;
+		align-items: center;
+		padding-inline: var(--violet-space-inline-tight);
 	}
-	dialog[open] {
-		display: grid;
-		gap: var(--violet-space-stack-group);
+	.sort:focus-within {
+		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 	}
-	dialog::backdrop {
-		background: color-mix(in srgb, var(--violet-color-surface-page) 60%, transparent);
+	.sort select {
+		position: absolute;
+		inset: 0;
+		inline-size: 100%;
+		opacity: 0;
+		cursor: pointer;
 	}
-	form {
-		display: grid;
-		gap: var(--violet-space-stack-tight);
-	}
-	.actions {
-		justify-content: end;
+	.empty {
+		margin-block-end: var(--violet-space-stack-group);
 	}
 	@media (forced-colors: active) {
-		dialog {
-			border-color: CanvasText;
-			background: Canvas;
-			color: CanvasText;
+		.sort:focus-within {
+			outline-color: Highlight;
 		}
 	}
 `;
 
-type Shown = { kind: 'doc'; record: DocumentRecordV1 } | { kind: 'more'; type: string };
+/** What a row stands for. */
+export type Shown =
+	| { kind: 'doc'; record: DocumentRecordV1 }
+	| { kind: 'folder'; folder: ProjectPartV1 }
+	/** `Show more`, or with no `more` that the list could not be read, which a press tries again. */
+	| { kind: 'more'; list: string; more: number };
+
+/**
+ * A row as it was when its menu opened or a drag of it began, and what is near it. What is chosen then is about this one,
+ * wherever its row is since, and about nothing once the person has left its project.
+ */
+export interface Held {
+	id: string;
+	shown: Shown | undefined;
+	scope: LoamDocumentsSidebar['scope'];
+	/** The rows focus goes to afterwards, best first; with none of them it goes to New. */
+	near: string[];
+}
 
 export class LoamDocumentsSidebar extends FASTElement {
 	kernel: LoamKernel | null = null;
 	host: LoamShell | null = null;
-	declare dialogKind: 'rename' | 'links' | null;
-	declare dialogTitle: string;
-	declare error: string;
+	/** Why the list has nothing to show, or that it takes no change. */
+	declare hint: string;
+	/** Whether the project is archived: it is read, and nothing in it changes. */
+	declare archived: boolean;
 	/** What a row's action did, said politely, since its row may leave the tree (A-B2). */
 	declare said: string;
-	#scope: { key: string } | null = null;
-	#types: DocumentTypeV1[] = [];
-	/** By type, how many of its documents its branch shows. */
+	/** What it shows, another object each time, so an answer that comes late is for nothing here (`panel-actions.ts`). */
+	scope: ScopeV1 | null = null;
+	folders: ProjectPartV1[] = [];
+	/** By list, how many of its documents it shows. */
 	readonly #pages = new Map<string, number>();
 	/** What each row of the tree stands for, by its id. */
 	readonly #rows = new Map<string, Shown>();
 	#queue: Promise<void> = Promise.resolve();
+	#next: Promise<void> | null = null;
 	#unsubscribe: (() => void) | null = null;
+	/** The person's view, once it was read: the order, and the folders that are open, in every project. */
+	#view: { sort: string; open: Set<string> } | null = null;
+	/** Whether to read it again. What is held stays until that has answered. */
+	#stale = true;
+	/** Changes of the view on their way, whose own events tell nothing new. */
+	#saving = 0;
+	query = '';
+	/** The words the open folders were chosen for. */
+	#openFor: string | null = null;
+	/** The folders opened for them, each once, so one the person closed since stays closed. */
+	readonly #opened = new Set<string>();
+	/** What the filter found, in words. */
+	#found = '';
+	#typing: ReturnType<typeof setTimeout> | undefined;
 	/** The document a press last opened as a preview, which a second press keeps (5.3). */
 	#pressed: string | null = null;
-	/** The record the dialog is for, and the row focus goes back to. */
-	#dialogFor: { record: DocumentRecordV1; row: string } | null = null;
 	/** Counts what is said, so the newest wins. */
 	#saying = 0;
+	#work: import('./panel-work.js').PanelWork | null = null;
+	#menu: PanelMenu | null = null;
+	#follows = 0;
+	/** Ends what waits, once something newer is asked or the person goes on. */
+	#asked = new AbortController();
 
 	constructor() {
 		super();
-		this.dialogKind = null;
-		this.dialogTitle = '';
-		this.error = '';
+		this.hint = '';
+		this.archived = false;
 		this.said = '';
 	}
 
-	openNew(key?: string): void {
+	async openNew(key?: string): Promise<void> {
 		const holder = this.shadowRoot?.querySelector<HTMLElement>('.new');
 		const { host } = this;
-		if (holder && host) {
-			void import('../new/new-menu.js')
-				.then(({ openNew }) => openNew(host, holder, key))
-				.catch(reportError);
-		}
+		if (!holder || !host) return;
+		const held = this.hold();
+		const folder = held.scope?.project ? () => void this.act(held, 'folder') : undefined;
+		const { goesOn } = this.#ask(holder);
+		const late = await this.#late(import('../new/new-menu.js'));
+		if (goesOn()) await late?.openNew(host, holder, key, folder, goesOn);
 	}
 
 	get tree(): LoamTree {
 		return this.shadowRoot?.querySelector('loam-tree') as LoamTree;
 	}
 
-	get #dialog(): HTMLDialogElement {
-		return this.shadowRoot?.querySelector('dialog') as HTMLDialogElement;
-	}
-
-	#ref<T extends HTMLElement>(name: string): T | null {
-		return this.shadowRoot?.querySelector<T>(`[data-ref="${name}"]`) ?? null;
-	}
-
 	override connectedCallback(): void {
 		super.connectedCallback();
+		registerVioletIcons([systemDeleteIcon]);
 		const tree = this.tree;
 		if (!tree.dataset.wired) {
 			tree.dataset.wired = '';
 			tree.branchesSelect = false;
-			tree.menu = (id) => this.#menuOf(id);
-			tree.expanded.add('recent');
+			tree.menu = {
+				// All but `Show more` and Trash. An archived project's folders have nothing to do to them.
+				has: (id) => {
+					const kind = this.#rows.get(id)?.kind;
+					return kind === 'doc' || (kind === 'folder' && !this.archived);
+				},
+				open: (id, anchor, event) => void this.openMenu(id, anchor, event),
+			};
 			tree.addEventListener(TREE_SELECT_EVENT, (event) => {
 				// The shell's app surfaces hear a list's choice; this one is the section's own.
 				event.stopPropagation();
@@ -225,44 +231,62 @@ export class LoamDocumentsSidebar extends FASTElement {
 				void this.#chosen(id, how);
 			});
 			tree.addEventListener(TREE_EXPAND_EVENT, (event) => {
-				if ((event as CustomEvent<{ expanded: boolean }>).detail.expanded) this.read();
-			});
-			tree.addEventListener(TREE_ACTION_EVENT, (event) => {
-				const { id, action } = (event as CustomEvent<{ id: string; action: string }>).detail;
-				void this.#act(id, action);
+				const { id, expanded } = (event as CustomEvent<{ id: string; expanded: boolean }>).detail;
+				const shown = this.#rows.get(id);
+				// What a filter opened is not how the person keeps the list.
+				if (shown?.kind === 'folder' && !this.query) this.keepOpen(shown.folder.id, expanded);
+				if (expanded) void this.read();
 			});
 		}
 		this.#unsubscribe ??=
 			this.kernel?.subscribe((event) => {
+				const { command, success } = event;
 				if (event.scopeChanged || resetsProjectAccess(event)) {
-					const previous = this.#scope;
+					const previous = this.scope;
 					this.#reset();
 					// The scope synchronizer supplies a new key. A different person in the same scope
 					// must also start with a clean tree, even if no navigation follows.
-					if (!event.scopeChanged && previous) void this.show(previous.key);
-				} else if (changesDocuments(event)) this.read();
-				if (
-					event.command === 'document-open' &&
-					event.success &&
-					this.host?.presentation.sidebar === 'drawer'
-				)
+					if (!event.scopeChanged && previous) void this.show(previous);
+				} else if (changesDocuments(event)) void this.read();
+				// Somebody else's change of the view, such as an agent the person asked for it.
+				else if (command === 'view-state-set' && success && !this.#saving) {
+					this.#stale = true;
+					void this.read();
+				}
+				// A query's own event is not heard: this reads by queries.
+				else if (event.mutation && /^(document-open|editor-|section-open|app-)/.test(command))
+					void this.#follow();
+				if (command === 'document-open' && success && this.host?.presentation.sidebar === 'drawer')
 					void this.kernel?.call('layout-set', { compact: { drawer: null } });
-				if (event.command === 'project-update' && event.success && this.host) {
+				if (command === 'project-update' && success && this.host) {
 					const host = this.host;
 					void import('./documents.js').then((m) => m.syncDocuments(host));
 				}
 			}) ?? null;
+		// Asked for again by the first press that needs it.
+		void this.#loadMenu().catch(reportError);
+		void import('./panel-work.js')
+			.then(({ PanelWork }) => {
+				if (this.isConnected)
+					this.#work ??= new PanelWork(this, (id) => {
+						const held = this.hold(id);
+						return (folder) => void this.act(held, 'drop', folder);
+					});
+			})
+			.catch(reportError);
 	}
 
 	override disconnectedCallback(): void {
 		this.#unsubscribe?.();
 		this.#unsubscribe = null;
+		this.#work?.stop();
+		this.#work = null;
 		this.#reset();
 		super.disconnectedCallback();
 	}
 
 	/** Say `text`: the region empties first, so the same words again are a change (#5559). */
-	async #say(text: string): Promise<void> {
+	async say(text: string): Promise<void> {
 		const saying = ++this.#saying;
 		this.said = '';
 		await Updates.next();
@@ -270,315 +294,405 @@ export class LoamDocumentsSidebar extends FASTElement {
 	}
 
 	#reset(): void {
-		this.#scope = null;
-		this.#types = [];
-		void this.#say('');
-		this.dialogKind = null;
-		this.dialogTitle = '';
-		this.error = '';
-		this.#ref('links')?.replaceChildren();
-		const input = this.#ref<HTMLInputElement>('title');
-		if (input) input.value = '';
+		this.scope = null;
+		this.folders = [];
+		void this.say('');
+		clearTimeout(this.#typing);
+		this.query = '';
+		// Another person has a view of their own.
+		this.#view = this.#openFor = null;
+		this.#stale = true;
+		const filter = this.shadowRoot?.querySelector('input');
+		if (filter) filter.value = '';
+		this.hint = '';
+		this.archived = false;
 		this.#rows.clear();
-		this.#dialog.close();
-		this.#dialogFor = null;
+		this.#asked.abort();
+		this.#menu?.hide();
+		this.shadowRoot?.querySelector('dialog')?.close();
 		this.#pages.clear();
 		this.#pressed = null;
-		this.tree.expanded.clear();
-		this.tree.expanded.add('recent');
-		this.tree.items = [];
-		this.tree.busy = true;
-		this.tree.failure = null;
+		const { tree } = this;
+		tree.expanded.clear();
+		tree.items = [];
+		tree.selected = null;
+		tree.busy = true;
+		tree.failure = null;
 	}
+
 	/** A fresh identity guards late results, including switches back to the same project. */
-	show(key: string): Promise<void> {
-		if (key !== this.#scope?.key) {
+	show(scope: ScopeV1): Promise<void> {
+		const { workspace, project } = this.scope ?? {};
+		if (scope.workspace !== workspace || scope.project !== project) {
 			this.#reset();
-			this.#scope = { key };
+			this.scope = { ...scope };
 		}
 		return this.read();
 	}
 
-	/** Read the tree again, one read at a time, so a later one renders last. */
+	/** Read the list again, one read at a time, so a later one renders last. One that has not begun reads for this call too. */
 	read(): Promise<void> {
-		this.#queue = this.#queue.then(() => this.#read()).catch(reportError);
+		this.#next ??= this.#queue
+			.then(() => {
+				this.#next = null;
+				return this.#read();
+			})
+			.catch((cause) => {
+				reportError(cause);
+				this.#failed();
+			});
+		this.#queue = this.#next;
 		return this.#queue;
 	}
 
-	async #read(): Promise<void> {
-		const kernel = this.kernel;
-		if (!kernel) return;
-		const tree = this.tree;
-		const scope = this.#scope;
-		if (!scope) return;
-		const list = (input: object) =>
-			kernel.call<{ documents: DocumentRecordV1[]; total: number }>('document-list', input);
-		const types = await import('./types-here.js').then(
-			({ typesHere }) => typesHere(kernel),
-			() => undefined
-		);
-		if (scope !== this.#scope) return;
-		if (!types?.data) {
-			tree.busy = false;
-			tree.failure = {
-				message: types?.error?.message ?? 'The documents could not be read',
-				suggestion: types?.error?.suggestion,
-			};
-			return;
+	setQuery(text: string): void {
+		clearTimeout(this.#typing);
+		this.#typing = setTimeout(async () => {
+			const query = text.trim();
+			const { scope } = this;
+			this.query = query;
+			this.#pages.clear();
+			await this.read();
+			if (scope === this.scope && query === this.query) void this.say(this.#found);
+		}, 150);
+	}
+
+	async setSort(sort: string): Promise<void> {
+		if (this.#view) this.#view.sort = sort;
+		void this.#keep({ sort });
+		await this.read();
+	}
+
+	/** Keep a change of the person's view. */
+	async #keep(state: object): Promise<void> {
+		this.#saving += 1;
+		await this.kernel?.call('view-state-set', { id: VIEW, state });
+		this.#saving -= 1;
+	}
+
+	keepOpen(folder: string, open: boolean): void {
+		const held = this.#view?.open;
+		if (!held || held.has(folder) === open) return;
+		if (open) held.add(folder);
+		else held.delete(folder);
+		void this.#keep({ open: [...held] });
+	}
+
+	/** The documents that match, a page of the command's at a time, up to as many as the list `of` shows. */
+	async #list(of: string, input: object): Promise<CommandResult<Listed>> {
+		const most = this.#pages.get(of) ?? LIST_PAGE;
+		const documents: DocumentRecordV1[] = [];
+		for (;;) {
+			const read = (await this.kernel?.call<Listed>('document-list', {
+				...input,
+				limit: LIST_PAGE,
+				offset: documents.length,
+			})) as CommandResult<Listed>;
+			if (!read.data) return read;
+			documents.push(...read.data.documents);
+			const { total } = read.data;
+			if (read.data.documents.length === 0 || documents.length >= Math.min(most, total))
+				return { ...read, data: { documents, total } };
 		}
-		this.#types = types.data.types;
-		const titleOf = (type: string) => this.#types.find((each) => each.id === type)?.title ?? type;
-		const [recent, trash, ...branches] = await Promise.all([
-			list({ sort: 'recent', limit: RECENT }),
-			tree.expanded.has('trash')
-				? list({ status: 'trashed', sort: 'recent', limit: BRANCH_PAGE })
+	}
+
+	/** Say in the list's place why it could not be read. */
+	#failed(error?: { message: string; suggestion?: string }): void {
+		this.#found = '';
+		// Its row is out of sight.
+		this.#menu?.hide();
+		this.tree.busy = false;
+		this.tree.failure = error ?? {
+			message: 'The documents could not be read',
+			suggestion: 'Try again, or reload the page.',
+		};
+	}
+
+	async #read(): Promise<void> {
+		const { kernel, tree } = this;
+		const scope = this.scope;
+		if (!kernel || !scope) return;
+		const query = this.query;
+		const { project } = scope;
+		const stale = this.#stale;
+		this.#stale = false;
+		const [types, held, kept] = await Promise.all([
+			kernel.call<{ types: DocumentTypeV1[] }>('document-type-list', { all: true }),
+			project ? kernel.call<ProjectV1>('project-get', { project }) : undefined,
+			stale
+				? kernel.call<{ state: { sort: string; open: string[] } }>('view-state-get', { id: VIEW })
 				: undefined,
-			...this.#types.map((type) =>
-				tree.expanded.has(`type:${type.id}`)
-					? list({ type: type.id, sort: 'title', limit: this.#pages.get(type.id) ?? BRANCH_PAGE })
-					: undefined
-			),
 		]);
-		const trashDays = trash?.success
-			? ((await kernel.call<{ trashDays?: number }>('workspace-get')).data?.trashDays ?? 30)
-			: 30;
-		if (scope !== this.#scope) return;
+		if (scope !== this.scope) return;
+		// What the person has changed meanwhile is newer than what was read.
+		if (kept?.data && !this.#saving) {
+			const { sort, open } = kept.data.state;
+			this.#view = { sort, open: new Set(open) };
+			// What a filter opened, and the person has closed since, is no part of it.
+			this.#openFor ||= null;
+		} else if (stale) this.#stale = true;
+		// Shown and never held, since what is held is stored again with the next folder.
+		const { sort, open } = this.#view ?? { sort: 'title', open: new Set() };
+		const words = (a: string, b: string) => a.toLowerCase().localeCompare(b.toLowerCase());
+		const folders = [...(held?.data?.parts ?? [])].sort((a, b) => words(a.title, b.title));
+		const all = await this.#list(ROOT, {
+			sort,
+			...(query ? { query } : project ? { part: null } : {}),
+		});
+		if (scope !== this.scope) return;
+		const failed = [types, held, all].find((each) => each && !each.data);
+		if (failed || !all.data) return this.#failed(failed?.error);
+		/** By list, what it shows, or `undefined` for one that could not be read. */
+		let lists = new Map<string, Listed | undefined>([[ROOT, all.data]]);
+		let shown = folders;
+		/** The folders the words are in, whose documents all show. */
+		let named: Set<string> | undefined;
+		if (query) {
+			const { found } = await import('./panel-actions.js');
+			({ lists, shown, named } = await found(kernel, query, folders, all.data));
+			if (scope !== this.scope) return;
+		}
+		// How the person keeps them, or while words are looked for those that hold what was found.
+		if (this.#openFor !== query) {
+			this.#openFor = query;
+			this.#opened.clear();
+			for (const { id } of folders) tree.expanded.delete(`folder:${id}`);
+		}
+		for (const { id } of shown) {
+			if (this.#opened.has(id) || !(query || open.has(id))) continue;
+			this.#opened.add(id);
+			tree.expanded.add(`folder:${id}`);
+		}
+		const [trash] = await Promise.all([
+			tree.expanded.has(TRASH)
+				? this.#list(TRASH, { status: 'trashed', sort: 'recent' })
+				: undefined,
+			...folders.map(async ({ id }) => {
+				if (!tree.expanded.has(`folder:${id}`) || named?.has(id) === false) return;
+				lists.set(id, (await this.#list(id, { part: id, sort })).data);
+			}),
+		]);
+		if (trash) lists.set(TRASH, trash.data);
+		const keptOf =
+			trash?.data &&
+			(await import('./panel-actions.js').then((late) => late.keptOf(kernel)).catch(reportError));
+		await this.#menu?.follow(kernel, this.#rows);
+		if (scope !== this.scope) return;
+		this.folders = folders;
+		this.archived = held?.data?.status === 'archived';
+		const select = this.shadowRoot?.querySelector('select');
+		if (select) select.value = sort;
 		this.#rows.clear();
-		const row = (prefix: string, record: DocumentRecordV1, description?: string): LoamTreeNode => {
-			const id = `${prefix}:${record.id}`;
+		const drag = project !== undefined && !this.archived;
+		const row = (record: DocumentRecordV1): LoamTreeNode => {
+			const trashed = record.status === 'trashed';
+			const id = `${trashed ? TRASH : 'doc'}:${record.id}`;
 			this.#rows.set(id, { kind: 'doc', record });
-			const icon = this.#types.find((type) => type.id === record.type)?.icon;
+			const type = types.data?.types.find(({ id }) => id === record.type);
 			return {
 				id,
 				title: record.title,
-				...(icon ? { icon } : {}),
-				...(description ? { description } : {}),
+				// One whose app is not here now still shows, and says which type it is.
+				kind: type?.title ?? record.type,
+				icon: type?.icon ?? 'system/document',
+				drag: drag && !trashed,
+				...(trashed && keptOf ? { description: keptOf(record) } : {}),
 			};
 		};
-		const nodes: LoamTreeNode[] = [
-			{
-				id: 'recent',
-				title: 'Recent',
-				lazy: true,
-				children: (recent.data?.documents ?? []).map((record) =>
-					row('recent', record, titleOf(record.type))
-				),
-			},
-			...this.#types.map((type, index) => {
-				const read = branches[index];
-				const id = `type:${type.id}`;
-				const children = (read?.data?.documents ?? []).map((record) => row(type.id, record));
-				if (read?.data && read.data.total > children.length) {
-					const more = `more:${type.id}`;
-					this.#rows.set(more, { kind: 'more', type: type.id });
-					children.push({ id: more, title: 'Show more' });
-				}
-				return { id, title: plural(type.title), icon: type.icon, lazy: true, children };
-			}),
-			{
-				id: 'trash',
-				title: 'Trash',
-				lazy: true,
-				children: (trash?.data?.documents ?? []).map((record) => {
-					const at = record.trashedAt ?? record.updatedAt;
-					return row(
-						'trash',
-						record,
-						`Trashed ${dateOf(at)}, kept until ${dateOf(at + trashDays * DAY_MS)}`
-					);
-				}),
-			},
-		];
+		const rowsOf = (list: string): LoamTreeNode[] => {
+			if (!lists.has(list)) return [];
+			const { documents, total } = lists.get(list) ?? { documents: [], total: -1 };
+			const rows = documents.map(row);
+			if (total < 0 || total > documents.length) {
+				const id = `more:${list}`;
+				this.#rows.set(id, { kind: 'more', list, more: total < 0 ? 0 : LIST_PAGE });
+				rows.push({ id, title: total < 0 ? 'Could not be read. Try again' : 'Show more' });
+			}
+			return rows;
+		};
 		tree.failure = null;
 		tree.busy = false;
-		tree.items = nodes;
+		tree.items = [
+			...shown.map((folder): LoamTreeNode => {
+				const id = `folder:${folder.id}`;
+				this.#rows.set(id, { kind: 'folder', folder });
+				return {
+					id,
+					title: folder.title,
+					kind: 'Folder',
+					icon: 'system/folder',
+					lazy: true,
+					children: rowsOf(folder.id),
+				};
+			}),
+			...rowsOf(ROOT),
+			{
+				id: TRASH,
+				title: 'Trash',
+				icon: 'system/delete',
+				lazy: true,
+				children: rowsOf(TRASH),
+			},
+		];
+		let count = 0;
+		for (const [list, read] of lists) if (list !== TRASH) count += read?.total ?? 0;
+		count ||= shown.length;
+		const nothing = `Nothing here is called “${query}”.`;
+		this.#found = query && (count ? `${count} found` : nothing);
+		if ([...lists.values()].includes(undefined)) {
+			this.#found += `${query && '. '}Some documents could not be read`;
+			void this.say(this.#found);
+		}
+		this.hint = this.archived
+			? 'This project is archived. Restore it on its page to change what is in it.'
+			: count
+				? ''
+				: query
+					? nothing
+					: 'No documents yet. Press New to make the first one.';
+		this.#work?.mark();
+		await this.#follow();
+	}
+
+	/** Mark the row of the document main shows, whoever opened it. */
+	async #follow(): Promise<void> {
+		const { kernel } = this;
+		const scope = this.scope;
+		const follow = ++this.#follows;
+		if (!kernel || !scope) return;
+		const [main, editor] = await Promise.all([
+			kernel.call<{ section: string | null; active: string | null }>('section-get'),
+			kernel.call<{
+				activeGroup: string;
+				groups: Array<{
+					id: string;
+					active: string | null;
+					tabs: Array<{ id: string; document: string }>;
+				}>;
+			}>('editor-get'),
+		]);
+		if (scope !== this.scope || follow !== this.#follows) return;
+		const group = editor.data?.groups.find(({ id }) => id === editor.data?.activeGroup);
+		const document = group?.tabs.find(({ id }) => id === group.active)?.document;
+		this.tree.selected =
+			document && main.data?.section === 'documents' && main.data.active === null
+				? `doc:${document}`
+				: null;
 	}
 
 	async #chosen(id: string, how: 'press' | 'enter'): Promise<void> {
 		const shown = this.#rows.get(id);
-		if (!shown) return;
-		if (shown.kind === 'more') {
-			this.#pages.set(shown.type, (this.#pages.get(shown.type) ?? BRANCH_PAGE) + BRANCH_PAGE);
+		if (shown?.kind === 'more') {
+			const { goesOn } = this.#ask(this.tree);
+			const had = new Set(this.#rows.keys());
+			this.#pages.set(shown.list, (this.#pages.get(shown.list) ?? LIST_PAGE) + shown.more);
 			await this.read();
+			// The rows are held in the order they show, so it is the first that was not there.
+			if (goesOn())
+				void this.tree.focusFirst([...this.#rows.keys()].filter((row) => !had.has(row)));
 			return;
 		}
-		if (shown.record.status === 'trashed') return;
+		if (shown?.kind !== 'doc' || shown.record.status === 'trashed') return;
 		// A press opens a preview; a second press on the same row, or Enter, keeps it (5.3).
-		// Per document, not per row: Recent's row and its type's are the same document.
 		const preview = how === 'press' && this.#pressed !== shown.record.id;
 		this.#pressed = shown.record.id;
 		await this.kernel?.call('document-open', { document: shown.record.id, preview });
 	}
 
-	#menuOf(id: string): TreeMenuItem[] {
-		const shown = this.#rows.get(id);
-		if (shown?.kind !== 'doc') return [];
-		if (shown.record.status === 'trashed') {
-			return [
-				{ action: 'restore', label: 'Restore' },
-				{ action: 'links', label: 'Links' },
-			];
-		}
-		return [
-			// None in the compact class (5.2), read as the menu opens, so a resize since counts (#5558).
-			...(this.host?.presentation.layoutClass === 'compact'
-				? []
-				: [{ action: 'beside', label: 'Open beside' }]),
-			{ action: 'rename', label: 'Rename' },
-			{ action: 'move', label: 'Move to a project' },
-			{ action: 'links', label: 'Links' },
-			{ action: 'trash', label: 'Trash' },
-		];
+	/** The row `id` as it is now, or with none what New asks for. */
+	hold(id = ''): Held {
+		const near = id ? this.tree.near(id) : [];
+		return { id, shown: this.#rows.get(id), scope: this.scope, near };
 	}
 
-	async #act(id: string, action: string): Promise<void> {
-		const shown = this.#rows.get(id);
-		const kernel = this.kernel;
-		if (shown?.kind !== 'doc' || !kernel) return;
-		const { record } = shown;
-		if (action === 'rename' || action === 'links') return this.#openDialog(action, record, id);
-		const target = { document: record.id };
-		if (action === 'move') {
-			this.$emit('loam-move-document', target);
-			return;
-		}
-		const scope = this.#scope;
-		const beside = action === 'beside';
-		// `trash` and `restore` are named for their commands.
-		const { success, error } = await kernel.call(beside ? 'document-open' : `document-${action}`, {
-			...target,
-			...(beside && { group: 'beside', preview: false }),
-		});
-		if (scope !== this.#scope) return;
-		if (!success) {
-			void kernel.call('toast-show', {
+	/**
+	 * Something is asked for from `place`, whose answer may have to wait and then takes focus. `goesOn` says whether it still
+	 * may: not once something newer is asked for, a key or a button is pressed, focus is elsewhere, or the person has left.
+	 */
+	#ask(place: Element): { signal: AbortSignal; goesOn: () => boolean } {
+		this.#asked.abort();
+		const asked = new AbortController();
+		this.#asked = asked;
+		const { signal } = asked;
+		const pressed = (event: Event) => {
+			// A key still down from what was asked is nothing new.
+			if (!(event as KeyboardEvent).repeat) asked.abort();
+		};
+		for (const type of ['pointerdown', 'keydown'])
+			window.addEventListener(type, pressed, { capture: true, signal });
+		const before = deepFocus(this.ownerDocument);
+		const goesOn = () => {
+			const now = deepFocus(this.ownerDocument);
+			return !signal.aborted && (!now || now === before || place.matches(':focus-within'));
+		};
+		return { signal, goesOn };
+	}
+
+	/**
+	 * What a person's press needs, on its first use. Where it does not load they are told, wherever they are by then, and the
+	 * next press asks for it again.
+	 */
+	async #late<T>(part: Promise<T>, call = this.kernel?.personCall()): Promise<T | undefined> {
+		try {
+			return await part;
+		} catch (cause) {
+			reportError(cause);
+			void call?.('toast-show', {
+				message: 'That did not load, so nothing was changed. Try again, or reload the page.',
 				tone: 'danger',
-				durationMs: 30_000,
-				message:
-					`${record.title}: ${error?.message ?? 'it failed'}${error?.code ? ` (${error.code})` : ''}${error?.suggestion ? `. ${error.suggestion}` : ''}`.slice(
-						0,
-						200
-					),
 			});
-		} else if (!beside) {
-			await this.#say(`${record.title} ${action === 'trash' ? 'moved to Trash' : 'restored'}`);
 		}
+		return undefined;
 	}
 
-	async #openDialog(
-		kind: 'rename' | 'links',
-		record: DocumentRecordV1,
-		row: string
-	): Promise<void> {
-		const target = { record, row };
-		this.#dialogFor = target;
-		this.dialogKind = kind;
-		this.error = '';
-		this.dialogTitle = `${kind === 'rename' ? 'Rename' : 'Links of'} ${record.title}`;
-		await Updates.next();
-		if (target !== this.#dialogFor) return;
-		if (kind === 'rename') {
-			const field = this.#ref<HTMLInputElement>('title');
-			if (field) field.value = record.title;
-		} else {
-			this.#ref('links')?.replaceChildren();
-		}
-		this.#dialog.showModal();
-		if (kind === 'rename') this.#ref<HTMLInputElement>('title')?.focus();
-		else await this.#readLinks(record);
+	async #loadMenu(): Promise<PanelMenu> {
+		const { PanelMenu } = await import('./panel-menu.js');
+		this.#menu ??= new PanelMenu(this);
+		return this.#menu;
 	}
 
-	/** That document's links, out and in, by `document-link-list` with the person's client (8.1). */
-	async #readLinks(record: DocumentRecordV1): Promise<void> {
-		const target = this.#dialogFor;
-		const result = await this.kernel?.call<{ out: LinkRow[]; in: LinkRow[] }>(
-			'document-link-list',
-			{
-				document: record.id,
-			}
+	/** Open a row's menu: at once, or as it loads, unless the person has gone on to something else by then. */
+	async openMenu(id: string, anchor: HTMLElement, event?: Event): Promise<void> {
+		let press = event;
+		const { signal, goesOn } = this.#ask(this.tree);
+		if (!this.#menu) {
+			// A button let go of meanwhile is waited for no more (#5789).
+			const up = () => {
+				press = undefined;
+			};
+			window.addEventListener('pointerup', up, { capture: true, signal });
+			await this.#late(this.#loadMenu());
+			if (!goesOn()) return;
+		}
+		this.#menu?.open(id, anchor, press, goesOn);
+	}
+
+	/**
+	 * What a row's menu, New's `Folder` or a drop asks for; `into` is the folder a drop is on, or `null` for none. It is the
+	 * person's and the project's, so it is done wherever they are by then, also with this panel gone. Only a dialog, which would
+	 * take focus, does not open once they have gone on.
+	 */
+	async act(held: Held, action: string, into?: string | null): Promise<void> {
+		if (held.scope !== this.scope) return;
+		const { goesOn } = this.#ask(
+			held.id ? this.tree : (this.shadowRoot?.querySelector('.new') as Element)
 		);
-		const table = this.#ref('links');
-		if (!table || target !== this.#dialogFor || !this.#dialog.open) return;
-		if (!result?.success || !result.data) {
-			this.error = `Its links could not be read: ${result?.error?.message ?? 'the read failed'}`;
+		// By its name now, where the list still has it.
+		const shown = this.#rows.get(held.id) ?? held.shown;
+		if (action === 'move') {
+			// `move-document.ts` asks which project, wherever that is offered (D265).
+			if (shown?.kind === 'doc')
+				this.$emit('loam-move-document', { document: shown.record.id, goesOn });
 			return;
 		}
-		const rows = [
-			...result.data.out.map((row) => ['To', row] as const),
-			...result.data.in.map((row) => ['From', row] as const),
-		];
-		table.replaceChildren(
-			el(
-				'thead',
-				{},
-				el(
-					'tr',
-					{},
-					...['Direction', 'Document', 'Status'].map((column) => el('th', { scope: 'col' }, column))
-				)
-			),
-			el(
-				'tbody',
-				{},
-				...(rows.length === 0
-					? [el('tr', {}, el('td', { colspan: '3' }, 'No links yet'))]
-					: rows.map(([direction, row]) =>
-							el(
-								'tr',
-								{},
-								el('td', {}, direction),
-								el('td', { dir: 'auto' }, row.document.title),
-								el('td', {}, row.document.status === 'trashed' ? 'In trash' : 'Active')
-							)
-						))
-			)
-		);
-	}
-
-	submitRename(event: Event): void {
-		event.preventDefault();
-		void this.rename();
-	}
-
-	async rename(): Promise<void> {
-		const target = this.#dialogFor;
-		const kernel = this.kernel;
-		const title = this.#ref<HTMLInputElement>('title')?.value ?? '';
-		if (!target || !kernel) return;
-		const result = await kernel.call('document-rename', { document: target.record.id, title });
-		if (target !== this.#dialogFor || !this.#dialog.open) return;
-		if (result.success) {
-			this.closeDialog();
-			return;
-		}
-		// Said at once in the dialog's alert, and focus goes back to the field to correct it (A-S2).
-		this.error = `The title was not changed: ${result.error?.message ?? 'it failed'}`;
-		this.#ref<HTMLInputElement>('title')?.focus();
-	}
-
-	/** Tab stays in the dialog; Enter is the form's own, so it submits from the field and presses a button. */
-	dialogKey(event: KeyboardEvent): boolean {
-		trapTab(event, this.#dialog);
-		return true;
-	}
-
-	closeDialog(): void {
-		if (this.#dialog.open) this.#dialog.close();
-	}
-
-	/** Escape, Close or a saved rename: focus goes back to the row. */
-	dialogClosed(): void {
-		if (this.#dialog.open) return;
-		const row = this.#dialogFor?.row;
-		this.#dialogFor = null;
-		this.dialogKind = null;
-		this.error = '';
-		if (row !== undefined) this.tree.focusItem(row);
+		const folder = this.#rows.get(into ?? '');
+		const call = this.kernel?.personCall();
+		const late = await this.#late(import('./panel-actions.js'), call);
+		if (call) await late?.act(this, { ...held, shown }, action, folder, goesOn, call);
 	}
 }
-observable(LoamDocumentsSidebar.prototype, 'dialogKind');
-observable(LoamDocumentsSidebar.prototype, 'dialogTitle');
-observable(LoamDocumentsSidebar.prototype, 'error');
+observable(LoamDocumentsSidebar.prototype, 'hint');
+observable(LoamDocumentsSidebar.prototype, 'archived');
 observable(LoamDocumentsSidebar.prototype, 'said');
 
 export const documentsSidebarDefinition = {

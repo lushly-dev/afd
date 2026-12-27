@@ -4,8 +4,8 @@ import { defineConfig } from 'vitest/config';
  * The suites that run in Firefox and WebKit as well as Chromium (#706), against the built `dist/index.html`: the mount
  * and its scoped registry (E1, and in Firefox the support floor's case, D174), the sandboxed
  * view in real frames (E2, with 9.7's navigation and WebRTC cases), phase 4's I8 chord, New's menu by pointer (#4572),
- * right-click menus (#5789), the copilot's code asked for again after it did not load (#5855), phase 7's renderer boundary (P7-A3) and its worker apps
- * (P7-A4). One project per engine,
+ * right-click menus (#5789), the project panel's dragging and menus (#6078), the copilot's code asked for again after it did
+ * not load (#5855), phase 7's renderer boundary (P7-A3) and its worker apps (P7-A4). One project per engine,
  * which sets `LOAM_ENGINE` (`test/browser/harness.ts`): run one with `--project`, as `test:firefox` and `test:webkit`
  * do, after `pnpm build`. Run by `loam.yml`'s Firefox and WebKit jobs.
  */
@@ -23,6 +23,8 @@ export default defineConfig({
 			'test/browser/apps/view.test.ts',
 			'test/browser/apps/worker-app.test.ts',
 			'test/browser/copilot-load.test.ts',
+			'test/browser/documents/folders.test.ts',
+			'test/browser/documents/folders-late.test.ts',
 			'test/browser/engines/**/*.test.ts',
 			'test/browser/renderer.test.ts',
 		],

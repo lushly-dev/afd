@@ -172,12 +172,12 @@ describe('the work in each project', () => {
 		await project(made, { name: 'Vault' });
 		await made.kernel.call('project-update', {
 			project: shop.project,
-			parts: [{ title: 'Logo', ready: true }, { title: 'Film' }],
+			parts: [{ title: 'Logo', ready: true }, { title: 'Film' }, { title: 'Fonts', onPage: false }],
 		});
 		const { projects } = await work(made);
 		const parts = Object.fromEntries(projects.map((each) => [each.name, each.parts]));
 		expect(parts).toEqual({ Shop: { ready: 1, total: 2 }, Vault: undefined });
-		// As a journal written before a project had parts has it, which a replay of it answers alike.
+		// Fonts is a folder alone. As a journal written before a project had parts has it, which a replay of it answers alike.
 		expect(projects.find(({ name }) => name === 'Vault')).not.toHaveProperty('parts');
 	});
 

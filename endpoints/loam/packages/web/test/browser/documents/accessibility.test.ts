@@ -184,7 +184,7 @@ describe('P2-D10: the editor area under axe', () => {
 		}
 	});
 
-	it('P2-D10: a narrow sidebar gives the document title a full line above its type', async () => {
+	it('P2-D10: a narrow sidebar gives the document title its whole row, and says its type in its name', async () => {
 		const { page, context } = await openShell(browser, site.root);
 		try {
 			const title = 'A proposal for a spring campaign and launch';
@@ -192,14 +192,13 @@ describe('P2-D10: the editor area under axe', () => {
 			await kernelCall(page, 'section-open', { section: 'documents' });
 			await editorIdle(page);
 			await kernelCall(page, 'layout-set', { sidebar: { width: 200 } });
-			const row = page.locator(`loam-documents-sidebar violet-tree-item[data-id="recent:${id}"]`);
+			const row = page.locator(`loam-documents-sidebar violet-tree-item[data-id="doc:${id}"]`);
 			await row.waitFor();
 			expect(await row.getAttribute('aria-label')).toBe(`${title}, Note`);
 			const label = await row.locator(':scope > .label').boundingBox();
-			const meta = await row.locator(':scope > .meta').boundingBox();
-			if (!label || !meta) throw new Error('Expected a visible title and type');
+			if (!label) throw new Error('Expected a visible title');
 			expect(label.height).toBeLessThanOrEqual(28);
-			expect(meta.y).toBeGreaterThanOrEqual(label.y + label.height - 1);
+			expect(await row.locator(':scope > .meta').textContent()).toBe('');
 			expect(await row.locator(':scope > .label').getAttribute('title')).toContain(title);
 		} finally {
 			await context.close();
@@ -257,7 +256,7 @@ describe('P2-D10: the editor area under axe', () => {
 				expect(await settledAxe(page), `${theme} ${density}, the list`).toEqual([]);
 				await chooseStatus('trashed');
 				expect(await settledAxe(page), `${theme} ${density}, the trash`).toEqual([]);
-				await tree.locator('violet-tree-item[data-id^="recent:"]').first().focus();
+				await tree.locator('violet-tree-item[data-id^="doc:"]').first().focus();
 				await page.keyboard.press('Shift+F10');
 				expect(await settledAxe(page), `${theme} ${density}, the row menu`).toEqual([]);
 				await page.keyboard.press('Escape');
@@ -271,7 +270,7 @@ describe('P2-D10: the editor area under axe', () => {
 		await page.emulateMedia({ forcedColors: 'active' });
 		await chooseStatus('active');
 		expect(await settledAxe(page), 'forced colors, the list').toEqual([]);
-		await tree.locator('violet-tree-item[data-id^="recent:"]').first().focus();
+		await tree.locator('violet-tree-item[data-id^="doc:"]').first().focus();
 		await page.keyboard.press('Shift+F10');
 		expect(await settledAxe(page), 'forced colors, the row menu').toEqual([]);
 		await page.keyboard.press('Escape');

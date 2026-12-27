@@ -7,10 +7,10 @@
 import type { PagehideSaveStoreV1, StageEditorSaveInputV1 } from '@lushly-dev/loam-kernel';
 import { type AskedClose, hearAnswers } from '../elements/events.js';
 import type { LoamShell } from '../elements/shell.js';
+import { deepFocus } from '../elements/whose-focus.js';
 import { LoamEditorFrame } from './editor-frame.js';
 import type { LoamEditorGroup } from './editor-group.js';
 import { focusMain } from './editor-parts.js';
-import { deepFocus } from './group-order.js';
 
 type EditorGroupsState = {
 	activeGroup: string;

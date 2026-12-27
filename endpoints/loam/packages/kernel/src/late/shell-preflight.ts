@@ -341,14 +341,20 @@ export async function runShellPreflight(
 	};
 
 	/** As `documents.ts`'s own says it, and in the same place of the journal's order. */
-	const partRefusal = (at: ScopeV1, part: unknown): CommandResult<never> | undefined => {
+	const partRefusal = async (
+		at: ScopeV1,
+		part: unknown
+	): Promise<CommandResult<never> | undefined> => {
+		if (typeof part !== 'string') return undefined;
+		// One that is closed to them in the shared store says nothing of its folders (#6170). Nothing waits after this.
+		if (!(await documents.allows(actor, at, context))) return projectNotFound();
 		const { parts } = scope.projects.get(at.project ?? '') ?? {};
-		if (typeof part !== 'string' || parts?.some((held) => held.id === part)) return undefined;
+		if (parts?.some((held) => held.id === part)) return undefined;
 		documents.order(context, 'record:project')?.read(true);
 		return kernelFailure(
 			'PROJECT_PART_NOT_FOUND',
-			"The document's project has no such part",
-			"Call project-get for the project's parts"
+			'The project has no such folder',
+			"Call project-get for the project's parts, which are its folders"
 		);
 	};
 

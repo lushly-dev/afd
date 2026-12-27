@@ -1,6 +1,6 @@
 /**
  * The documents section's and New's fixtures (documents specification, 7, 8, 10 and D10, steps 11 and 12):
- * `loam-tree` as the section's sidebar, with its row menu and Rename/Links dialogs open, and as an app's tree;
+ * `loam-tree` as the project panel's list, with its row menu and Rename/Links dialogs open, and as an app's tree;
  * the documents inspector mounted in its `loam-inspector` shell part; the section's list, its trash and its
  * empty state; and the New menu with a heading per plugin. Each comfortable and compact; Specimen renders each
  * in the light, dark and high-contrast contexts. A stub kernel answers the reads, so no app is loaded.
@@ -22,7 +22,7 @@ import {
 	type LoamDocumentsSidebar,
 	LoamDocumentsSidebar as Sidebar,
 } from '../dist/sections/documents-sidebar.js';
-import { defineTree, type LoamTree, TREE_ACTION_EVENT } from '../dist/sections/tree.js';
+import { defineTree, type LoamTree } from '../dist/sections/tree.js';
 import { type Density, themePart, until } from './support.js';
 
 type Box = { inline: string; block: string };
@@ -74,14 +74,16 @@ function stubKernel(
 	answers: Record<string, (input: Record<string, unknown>) => unknown>,
 	manifests: Record<string, unknown> = {}
 ) {
+	const call = async (name: string, input: Record<string, unknown> = {}) => {
+		const answer = answers[name];
+		return answer ? { success: true, data: answer(input) } : { success: true, data: {} };
+	};
 	return {
 		subscribe: () => () => {},
 		listCommands: () => [],
 		appPort: (instance: string) => ({ manifest: manifests[instance] ?? {} }),
-		async call(name: string, input: Record<string, unknown> = {}) {
-			const answer = answers[name];
-			return answer ? { success: true, data: answer(input) } : { success: true, data: {} };
-		},
+		call,
+		personCall: () => call,
 	} as never;
 }
 
@@ -103,7 +105,17 @@ const READS = {
 					],
 					total: 1,
 				}
-			: { documents: DOCUMENTS, total: DOCUMENTS.length },
+			: typeof input.part === 'string'
+				? { documents: DOCUMENTS.slice(0, 1), total: 1 }
+				: input.part === null
+					? { documents: DOCUMENTS.slice(1), total: DOCUMENTS.length - 1 }
+					: { documents: DOCUMENTS, total: DOCUMENTS.length },
+	'project-get': () => ({
+		id: 'prj_shop',
+		status: 'active',
+		parts: [{ id: 'prt_stand', title: 'Market stand', ready: false, onPage: false }],
+	}),
+	'view-state-get': () => ({ state: { sort: 'title', open: ['prt_stand'] } }),
 	'document-link-list': () => ({
 		out: [
 			{
@@ -209,20 +221,20 @@ async function sidebar(wrapper: HTMLElement, trash = false): Promise<LoamDocumen
 	const element = document.createElement(documentsSidebarDefinition.name) as LoamDocumentsSidebar;
 	element.kernel = stubKernel(READS);
 	wrapper.append(element);
-	await element.show('personal ');
-	// Opened once the scope is shown, which starts with Recent alone open.
-	element.tree.expanded.add('type:jots');
-	if (trash) element.tree.expanded.add('trash');
-	await element.read();
+	await element.show({ workspace: 'personal', project: 'prj_shop' });
+	if (trash) {
+		element.tree.expanded.add('trash');
+		await element.read();
+	}
 	return element;
 }
 
-/** The section's sidebar: Recent, Jots and Trash open, a row selected. */
+/** The project panel's list: a folder and Trash open, a row selected. */
 export const [DocumentsTree, DocumentsTreeCompact] = both(
 	'loam-documents-sidebar',
 	async (wrapper) => {
 		const element = await sidebar(wrapper, true);
-		element.tree.selected = 'jots:doc_roadmap';
+		element.tree.selected = 'doc:doc_roadmap';
 	},
 	SIDE
 );
@@ -234,9 +246,9 @@ export const [DocumentsTreeMenu, DocumentsTreeMenuCompact] = both(
 		const element = await sidebar(wrapper);
 		const tree = element.tree;
 		const row = tree.shadowRoot?.querySelector<HTMLElement>(
-			'violet-tree-item[data-id="recent:doc_roadmap"]'
+			'violet-tree-item[data-id="doc:doc_roadmap"]'
 		);
-		if (row) tree.openMenu('recent:doc_roadmap', row, true);
+		if (row) await element.openMenu('doc:doc_roadmap', row);
 	},
 	{ inline: '320px', block: '420px' }
 );
@@ -244,22 +256,14 @@ export const [DocumentsTreeMenu, DocumentsTreeMenuCompact] = both(
 /** Open the sidebar's Rename or Links modal dialog for Roadmap (#873). */
 async function openSidebarDialog(wrapper: HTMLElement, action: 'rename' | 'links'): Promise<void> {
 	const element = await sidebar(wrapper);
-	element.tree.dispatchEvent(
-		new CustomEvent(TREE_ACTION_EVENT, {
-			detail: { id: 'recent:doc_roadmap', action },
-			bubbles: true,
-			composed: true,
-		})
-	);
+	void element.act(element.hold('doc:doc_roadmap'), action);
 	await until(() => {
 		const dialog = element.shadowRoot?.querySelector('dialog');
 		if (!dialog?.matches(':modal')) return false;
 		if (action === 'rename') {
-			return (
-				(dialog.querySelector<HTMLInputElement>('[data-ref="title"]')?.value ?? '') === 'Roadmap'
-			);
+			return dialog.querySelector<HTMLInputElement>('input')?.value === 'Roadmap';
 		}
-		return Boolean(dialog.querySelector('table[data-ref="links"] tbody tr'));
+		return Boolean(dialog.querySelector('tbody tr'));
 	});
 }
 
@@ -442,26 +446,56 @@ export const [DocumentsSectionEmpty, DocumentsSectionEmptyCompact] = both(
 	MAIN
 );
 
-/** The New menu, open from its button, with a heading per plugin. */
+/** A type with two templates, which New lists under its name. */
+const LETTERS = {
+	...JOTS,
+	id: 'letters',
+	title: 'Letter',
+	templates: [
+		{ id: 'blank', title: 'Blank letter' },
+		{ id: 'thanks', title: 'Thank-you letter' },
+	],
+};
+
+/** The New menu in a project, open from its button: a line for each type, one with several templates, and `Folder`. */
 export const [NewMenu, NewMenuCompact] = both(
 	'loam-new-menu',
 	async (wrapper) => {
 		if (!customElements.get(newMenuDefinition.name)) await LoamNewMenu.define(newMenuDefinition);
-		// A stand-in for the sidebar's New document button, which the menu opens from.
+		// A stand-in for the panel's New button, which the menu opens from.
 		const holder = document.createElement('span');
 		holder.style.setProperty('position', 'relative');
 		holder.style.setProperty('display', 'inline-block');
 		const button = document.createElement('button');
 		button.type = 'button';
-		button.textContent = 'New document';
+		button.textContent = 'New';
 		button.setAttribute('aria-haspopup', 'menu');
 		holder.append(button);
 		wrapper.append(holder);
 		const menu = document.createElement(newMenuDefinition.name) as LoamNewMenu;
-		menu.host = { kernel: stubKernel(READS), shadowRoot: null, ownerDocument: document };
+		const kernel = stubKernel({
+			...READS,
+			'document-type-list': () => ({ types: [JOTS, LETTERS] }),
+			'new-list': () => ({
+				items: [
+					...READS['new-list']().items,
+					...LETTERS.templates.map(({ id, title }) => ({
+						kind: 'document',
+						type: 'letters',
+						template: id,
+						title,
+						icon: LETTERS.icon,
+						recent: false,
+					})),
+				],
+			}),
+			'scope-get': () => ({ scope: { workspace: 'personal', project: 'prj_shop' } }),
+		});
+		menu.host = { kernel, shadowRoot: null, ownerDocument: document };
+		menu.folder = () => {};
 		menu.watch(button);
 		holder.append(menu);
 		await menu.open();
 	},
-	{ inline: '360px', block: '260px' }
+	{ inline: '360px', block: '320px' }
 );

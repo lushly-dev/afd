@@ -11,9 +11,7 @@
 import { FASTElement, html, observable, Updates } from '@lushly-dev/fast-element';
 import type {
 	LoamKernel,
-	ProjectLatestV1,
 	ProjectPartChangeV1,
-	ProjectPartV1,
 	ProjectReviewV1,
 	ProjectV1,
 } from '@lushly-dev/loam-kernel';
@@ -21,12 +19,14 @@ import type { CommandResult, DocumentRecordV1, NotificationV1 } from '@lushly-de
 import '@lushly-dev/violet-elements/button/define';
 import type { LoamShell } from '../elements/shell.js';
 import { adoptAvatarStyles, avatarElement } from '../identity/avatar.js';
+import { sayWhy } from '../new/shared-project.js';
 import { resourceLinkUrl } from '../resource-link.js';
 import { formatRoute } from '../route-format.js';
 import { agoOf } from './ago.js';
 import { sentences } from './cards.js';
 import { dateOf, el, isoOf, numberOf } from './dom.js';
 import type { PartsForm } from './project-parts-form.js';
+import { withParts, withPlace } from './project-review-changes.js';
 import { markOf, ringOf, svg } from './project-review-marks.js';
 import { reviewStyles as styles } from './project-review-styles.js';
 import {
@@ -49,6 +49,13 @@ export interface ReviewHost {
 	say(text: string): void;
 }
 
+/** What the parts' form saves with, whatever page shows by then: a call that is refused once somebody else is here. */
+interface Saving {
+	project: string;
+	place: object;
+	call: LoamKernel['call'];
+}
+
 type Part = ProjectReviewV1['parts'][number];
 type Work = ProjectReviewV1['documents'][number];
 
@@ -61,7 +68,7 @@ const LATELY = 5;
 const PAGE = 100;
 
 const SUGGEST =
-	'Suggest the parts this project is made of, from what it is for and the work in it. Show me the list, and add them to the project once I agree.';
+	'Suggest the parts this project is made of, from what it is for and the work in it. Show me the list, and add them to the project’s page once I agree.';
 const startOf = (title: string): string =>
 	`Start “${title}” in this project. Ask me what you need to know, then make its first document and put it in that part.`;
 
@@ -115,40 +122,6 @@ export function needsOf(notices: readonly NotificationV1[], project: string): Ne
 
 const refusalOf = ({ error }: CommandResult<unknown>): string =>
 	`Error: ${sentences(error?.message ?? 'That did not work', error?.suggestion)}`;
-
-/** `review` with its parts as a change left them. A document of one that has been taken out is in none. */
-function withParts(review: ProjectReviewV1, parts: readonly ProjectPartV1[]): ProjectReviewV1 {
-	const had = new Map(review.parts.map((part) => [part.id, part]));
-	const has = new Set<string | null>(parts.map(({ id }) => id));
-	const none = { latest: null, people: [], documents: 0 };
-	return {
-		...review,
-		parts: parts.map((part) => ({ ...(had.get(part.id) ?? none), ...part })),
-		documents: review.documents.map((each) =>
-			has.has(each.part) ? each : { ...each, part: null }
-		),
-	};
-}
-
-/** A document as the latest work of the part it is in. */
-const latestOf = ({ part: _part, ...latest }: Work): ProjectLatestV1 => latest;
-
-/** `review` with `moved` in `part`, or in none. One that does not list it was read since, and counts it where it is. */
-function withPlace(review: ProjectReviewV1, moved: string, part: string | null): ProjectReviewV1 {
-	const held = review.documents.find(({ document }) => document === moved);
-	if (!held) return review;
-	const from = held.part;
-	const documents = review.documents.map((each) =>
-		each.document === moved ? { ...each, part } : each
-	);
-	const parts = review.parts.map((each) => {
-		const more = Number(each.id === part) - Number(each.id === from);
-		if (more === 0) return each;
-		const last = documents.find((work) => work.part === each.id);
-		return { ...each, latest: last ? latestOf(last) : null, documents: each.documents + more };
-	});
-	return { ...review, parts, documents };
-}
 
 export class LoamProjectReview extends FASTElement {
 	/** The section around it, set once it is made. */
@@ -579,7 +552,9 @@ export class LoamProjectReview extends FASTElement {
 		}) as HTMLSelectElement;
 		const { document, title } = work;
 		const going = this.#going.get(document);
-		for (const each of [...(this.#review?.parts ?? []), { id: '', title: 'No part' }])
+		// One in a folder this page leaves out says so, since another choice takes it from there.
+		const none = work.folder ? `No part (in ${work.folder})` : 'No part';
+		for (const each of [...(this.#review?.parts ?? []), { id: '', title: none }])
 			select.append(el('option', { value: each.id }, each.title));
 		select.value = (going ?? work).part ?? '';
 		// The part it goes to has been taken out meanwhile.
@@ -689,41 +664,77 @@ export class LoamProjectReview extends FASTElement {
 		const { partsForm } = await import('./project-parts-form.js');
 		await Updates.next();
 		const review = this.#review;
-		if (place !== this.#place || !review || this.#form) return;
+		if (place !== this.#place || !review || this.#form || !this.host) return;
 		this.refusal = '';
+		const { id: project } = review.project;
+		// A save goes on for this project and this person, wherever the page is by then.
+		const saving = { project, place, call: this.host.kernel.personCall() };
 		this.#form = partsForm(review.parts, {
-			save: (changes) => this.#save(changes),
-			close: () => void this.#save([]),
+			folders: async () => {
+				const read = await saving.call<ProjectV1>('project-get', { project });
+				return read.data
+					? (read.data.parts ?? []).filter(({ onPage }) => onPage === false)
+					: this.#notSaved(read, saving);
+			},
+			save: (changes) => this.#save(changes, saving),
+			close: () => void this.#closed(false),
 		});
 		this.#fill('stands', 'Where it stands', [this.#form.element]);
 		this.#form.focus();
 	}
 
-	async #save(changes: ProjectPartChangeV1[]): Promise<string | null> {
-		if (changes.length > 0) {
-			const done = await this.#change(changes);
-			if (!done) return null;
-			if (!done.success) {
-				void this.#again();
-				// Beside what was typed, not over the page.
-				return refusalOf(done);
-			}
-			// With what was left out, since somebody had taken a part out meanwhile.
-			const more = done.warnings?.map(({ message }) => message) ?? [];
-			this.host?.say(['Saved the parts', ...more].join('. '));
+	/** Why the form's changes were refused; `null` when there is no more to do. */
+	async #save(changes: ProjectPartChangeV1[], saving: Saving): Promise<string | null> {
+		if (changes.length === 0) return this.#closed(false);
+		const { project, place, call } = saving;
+		const done = await call<ProjectV1>('project-update', { project, parts: changes });
+		// Somebody has removed every folder they took out, which is no less out.
+		const gone =
+			done.error?.code === 'PROJECT_PART_NOT_FOUND' &&
+			changes.every(({ onPage }) => onPage === false);
+		if (!done.success && !gone) {
+			if (place === this.#place) void this.#again();
+			return this.#notSaved(done, saving);
 		}
-		this.#form = null;
-		this.#next = ['edit'];
-		// The parts it left, or, with nothing changed, those that were there.
-		await (changes.length > 0 ? this.#again() : this.paint());
+		// With what was left out, since somebody had taken a part out meanwhile.
+		const more = done.warnings?.map(({ message }) => message) ?? [];
+		const said = ['Saved the parts', ...more].join('. ');
+		if (place !== this.#place) {
+			const message = (done.data ? `${done.data.name}: ${said}` : said).slice(0, 200);
+			void call('toast-show', { tone: 'success', message });
+			return null;
+		}
+		this.host?.say(said);
+		this.#hold(done);
+		return this.#closed(true);
+	}
+
+	/** Why, to say beside what was typed. Where the page has gone it is said over the next one, and there is no more to do. */
+	#notSaved(result: CommandResult<unknown>, { place, call }: Saving): string | null {
+		if (place === this.#place) return refusalOf(result);
+		sayWhy(call, 'The project’s parts were not saved', result.error);
 		return null;
 	}
 
-	/** Change the parts, and hold them as they are then: a read after it that fails still shows them. */
+	/** The form goes, and in its place are the parts it left, or, with nothing changed, those that were there. */
+	async #closed(changed: boolean): Promise<null> {
+		if (!this.#form) return null;
+		this.#form = null;
+		this.#next = ['edit'];
+		await (changed ? this.#again() : this.paint());
+		return null;
+	}
+
+	/** Hold the parts as a change left them: a read after it that fails still shows them. */
+	#hold({ data }: CommandResult<unknown>): void {
+		if (data && this.#review)
+			this.#review = withParts(this.#review, (data as ProjectV1).parts ?? []);
+	}
+
+	/** Change the parts of the project that shows. */
 	async #change(parts: ProjectPartChangeV1[]): Promise<CommandResult<unknown> | null> {
 		const done = await this.#write('project-update', { project: this.host?.project?.id, parts });
-		if (done?.success && this.#review)
-			this.#review = withParts(this.#review, (done.data as ProjectV1).parts ?? []);
+		if (done) this.#hold(done);
 		return done;
 	}
 

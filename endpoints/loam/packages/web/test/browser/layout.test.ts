@@ -516,7 +516,7 @@ describe('P2-E13: E5: the layout classes', () => {
 			await expect.poll(async () => (await parts(page)).sidebar.modal).toBe(false);
 			await expect.poll(() => focused(page)).toMatchObject({ tag: 'h1', label: 'Atlas' });
 			await page.locator('loam-titlebar [data-toggle="sidebar"]').click();
-			await page.getByRole('button', { name: 'New document', exact: true }).waitFor();
+			await page.getByRole('button', { name: 'New', exact: true }).waitFor();
 			expect(await page.locator('loam-sidebar').getAttribute('heading')).toBe('Atlas');
 			expect(
 				await page.locator('loam-sidebar').getByRole('button', { name: 'All projects' }).count()

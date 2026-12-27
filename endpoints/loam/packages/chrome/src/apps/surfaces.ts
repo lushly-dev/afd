@@ -294,11 +294,13 @@ export class AppSurfaces implements ShellApps {
 		this.#listen(STATUS_ACTION_EVENT, ({ command }) => this.run(String(command)));
 		// A document's menu, wherever it is, asks which project it goes to (documents specification, 8.1; D265), as whoever
 		// pressed, and in the project they were in: once either has changed, nothing opens.
-		this.#listen('loam-move-document', ({ document }) => {
+		this.#listen('loam-move-document', ({ document, goesOn }) => {
 			const call = kernel.personCall();
 			const at = call<{ scope: ScopeV1 }>('scope-get');
 			void import('../sections/move-document.js')
-				.then(({ openMove }) => openMove(shell, call, String(document), at))
+				.then(({ openMove }) =>
+					openMove(shell, call, String(document), at, goesOn as (() => boolean) | undefined)
+				)
 				.catch((cause) => {
 					reportError(cause);
 					void call('toast-show', {

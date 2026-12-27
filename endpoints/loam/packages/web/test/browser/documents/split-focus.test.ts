@@ -108,7 +108,7 @@ async function offersBeside(page: Page, tab: string, title: string): Promise<boo
 	return offered;
 }
 
-/** The sidebar's row of `title`, under Recent. */
+/** The sidebar's row of `title`. */
 const row = (page: Page, title: string) =>
 	page.locator('loam-documents-sidebar [role="treeitem"]', { hasText: title }).last();
 
