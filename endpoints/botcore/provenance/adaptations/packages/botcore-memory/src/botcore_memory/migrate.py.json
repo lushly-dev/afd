@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "19731d4eb59905e468f6b1edcabe63bd6c8dd7b55cda29b39e96dc51435fd312",
+  "current_import_sha256": "816af8ef93f2aec0c351366090d758334b1a5cc604b7b50babcc839a6eb58b08",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys; Write the moved memory store once under its lock, complete interrupted moves on rerun and always report backups; keep agent_name a label in any host call; require Botcore 0.8.0 in botcore-llm"
+  "import_reason": "Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys; Write the moved memory store once under its lock, complete interrupted moves on rerun and always report backups; keep agent_name a label in any host call; require Botcore 0.8.0 in botcore-llm; Type-check botcore-agents, botcore-llm, botcore-memory and botcore-teams (lushly-dev/afd#6031)"
 }

@@ -7,7 +7,7 @@ Each command follows the botcore convention: ``async def`` returning
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 
 from afd import CommandResult
 from afd.core.streaming import StreamChunk
@@ -138,7 +138,7 @@ def task_assign_stream(
     agent: str = "",
     role: str = "",
     priority: int = 5,
-) -> AsyncIterator[StreamChunk]:
+) -> AsyncGenerator[StreamChunk, None]:
     """Assign a task and stream its progress as afd chunks; see ``task_stream``.
 
     Not a registered command: ``task_assign`` collects this stream.
@@ -150,7 +150,7 @@ def task_resume_stream(
     task_id: str,
     agent: str = "",
     role: str = "",
-) -> AsyncIterator[StreamChunk]:
+) -> AsyncGenerator[StreamChunk, None]:
     """Resume a task and stream its progress as afd chunks; see ``task_stream``."""
     return _get_orch().resume_task_stream(task_id, agent=agent, role=role)
 

@@ -154,6 +154,33 @@ class TestStartAgent:
         assert_success(await orch.start_agent("researcher"))
         assert mock_llm["session_create"].call_args.kwargs["model"] == "test-model-mini"
 
+    async def test_start_forwards_session_create_suggestion(
+        self, orchestrator: AgentOrchestrator, mock_llm
+    ):
+        from afd import error
+
+        await orchestrator.create_agent("researcher")
+        mock_llm["session_create"].return_value = error(
+            "BRIDGE_ERROR",
+            "Failed to bridge commands",
+            suggestion="Check tool_plugins in botcore.toml",
+        )
+
+        err = assert_error(await orchestrator.start_agent("researcher"), "SESSION_CREATE_ERROR")
+        assert err.suggestion == "Check tool_plugins in botcore.toml"
+
+    async def test_start_falls_back_to_default_suggestion_when_session_create_has_none(
+        self, orchestrator: AgentOrchestrator, mock_llm
+    ):
+        from afd import error
+
+        await orchestrator.create_agent("researcher")
+        mock_llm["session_create"].return_value = error("BRIDGE_ERROR", "Failed to bridge commands")
+
+        err = assert_error(await orchestrator.start_agent("researcher"), "SESSION_CREATE_ERROR")
+        assert err.suggestion is not None
+        assert "llm_model_list" in err.suggestion
+
 
 class TestStopAgent:
     async def test_stop_agent_happy_path(self, orchestrator: AgentOrchestrator, mock_llm):
