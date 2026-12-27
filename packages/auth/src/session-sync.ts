@@ -475,25 +475,31 @@ export class SessionSync {
 	}
 
 	private readRefreshLock(): StorageRead<RefreshLockRecord> {
+		let raw: string | null;
 		try {
-			const raw = localStorage.getItem(this.options.lockKey);
-			if (!raw) return { available: true, value: null };
-
-			const parsed: unknown = JSON.parse(raw);
-			if (isRefreshLockRecord(parsed)) return { available: true, value: parsed };
-
-			// Read locks written by older versions so they expire normally. A
-			// legacy lock has no owner and therefore cannot be released by us.
-			const timestamp = Number.parseInt(raw, 10);
-			return Number.isFinite(timestamp)
-				? {
-						available: true,
-						value: { ownerId: '', lockId: '', timestamp },
-					}
-				: { available: true, value: null };
+			raw = localStorage.getItem(this.options.lockKey);
 		} catch {
 			return { available: false, value: null };
 		}
+		if (!raw) return { available: true, value: null };
+
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			return { available: true, value: null };
+		}
+		if (isRefreshLockRecord(parsed)) return { available: true, value: parsed };
+
+		// Read locks written by older versions so they expire normally. A
+		// legacy lock has no owner and therefore cannot be released by us.
+		const timestamp = Number.parseInt(raw, 10);
+		return Number.isFinite(timestamp)
+			? {
+					available: true,
+					value: { ownerId: '', lockId: '', timestamp },
+				}
+			: { available: true, value: null };
 	}
 }
 

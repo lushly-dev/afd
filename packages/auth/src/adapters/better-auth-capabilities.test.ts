@@ -286,6 +286,105 @@ describe('P3-E9: BetterAuthAdapter initial and refresh', () => {
 		await expect(adapter.refresh()).resolves.toBeUndefined();
 		adapter.dispose();
 	});
+
+	it('cleans up an in-flight refresh() subscription on dispose() and does not update afterwards', async () => {
+		let value: BetterAuthSessionValue = { data: null, isPending: false, isRefetching: false };
+		const subscribers = new Set<(next: BetterAuthSessionValue) => void>();
+		const refetch = vi.fn(async () => {
+			value = { data: null, isPending: false, isRefetching: true };
+			for (const s of [...subscribers]) s({ ...value, refetch });
+		});
+		const client: BetterAuthClient = {
+			signIn: { social: vi.fn(), email: vi.fn() },
+			signOut: vi.fn(),
+			useSession: {
+				subscribe: (cb) => {
+					subscribers.add(cb);
+					return () => subscribers.delete(cb);
+				},
+				get: () => ({ ...value, refetch }),
+			},
+		};
+		const adapter = new BetterAuthAdapter({ client });
+		const refreshing = adapter.refresh();
+		await new Promise((r) => setImmediate(r));
+
+		adapter.dispose();
+		expect(subscribers.size).toBe(0);
+
+		value = { ...SIGNED_IN, isRefetching: false };
+		for (const s of [...subscribers]) s({ ...value, refetch });
+		await refreshing;
+		expect(adapter.getSession().status).toBe('unauthenticated');
+	});
+
+	it('settles refresh() on dispose() while refetch() is still pending and ignores late results', async () => {
+		let resolveRefetch!: () => void;
+		let value: BetterAuthSessionValue = { data: null, isPending: false, isRefetching: false };
+		const subscribers = new Set<(next: BetterAuthSessionValue) => void>();
+		const refetch = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					resolveRefetch = resolve;
+				})
+		);
+		const client: BetterAuthClient = {
+			signIn: { social: vi.fn(), email: vi.fn() },
+			signOut: vi.fn(),
+			useSession: {
+				subscribe: (cb) => {
+					subscribers.add(cb);
+					return () => subscribers.delete(cb);
+				},
+				get: () => ({ ...value, refetch }),
+			},
+		};
+		const adapter = new BetterAuthAdapter({ client });
+		let settled = false;
+		const refreshing = adapter.refresh().then(() => {
+			settled = true;
+		});
+		await new Promise((r) => setImmediate(r));
+		expect(settled).toBe(false);
+
+		adapter.dispose();
+		await new Promise((r) => setImmediate(r));
+		expect(settled).toBe(true);
+		expect(subscribers.size).toBe(0);
+
+		value = { ...SIGNED_IN, isRefetching: false };
+		resolveRefetch();
+		await refreshing;
+		expect(adapter.getSession().status).toBe('unauthenticated');
+	});
+
+	it('invokes refetch() synchronously and ignores a late rejection after dispose()', async () => {
+		let rejectRefetch!: (error: Error) => void;
+		const refetch = vi.fn(
+			() =>
+				new Promise<void>((_, reject) => {
+					rejectRefetch = reject;
+				})
+		);
+		const client: BetterAuthClient = {
+			signIn: { social: vi.fn(), email: vi.fn() },
+			signOut: vi.fn(),
+			useSession: {
+				subscribe: () => () => {},
+				get: () => ({ data: null, isPending: false, isRefetching: false, refetch }),
+			},
+		};
+		const adapter = new BetterAuthAdapter({ client });
+		const refreshing = adapter.refresh();
+		// Must start synchronously so request ordering matches Better Auth's cancellation semantics.
+		expect(refetch).toHaveBeenCalledTimes(1);
+
+		adapter.dispose();
+		await refreshing;
+		rejectRefetch(new TypeError('late failure'));
+		await new Promise((r) => setImmediate(r));
+		expect(adapter.getSession().status).toBe('unauthenticated');
+	});
 });
 
 describe('P3-E9: BetterAuthAdapter capabilities over a stubbed client', () => {
@@ -577,6 +676,50 @@ describe('P3-E9: BetterAuthAdapter session handles and member ids', () => {
 		expect(revokeSession).not.toHaveBeenCalled();
 		adapter.dispose();
 	});
+
+	it.each(['others', 'all'] as const)(
+		'clears cached session handles after revokeSession(%j)',
+		async (target) => {
+			let serverRows = [
+				{
+					id: 's-current',
+					token: 'token-current',
+					createdAt: '2026-11-01',
+					updatedAt: '2026-11-01',
+				},
+				{ id: 's-other', token: 'token-other', createdAt: '2026-11-01', updatedAt: '2026-11-01' },
+			];
+			const listSessions = vi.fn(async () => ({ data: serverRows }));
+			const revokeOtherSessions = vi.fn(async () => {
+				serverRows = serverRows.filter((row) => row.id === 's-current');
+				return { data: { status: true } };
+			});
+			const revokeSessions = vi.fn(async () => {
+				serverRows = [];
+				return { data: { status: true } };
+			});
+			const revokeSession = vi.fn(async () => ({ data: { status: true } }));
+			const { client, emit } = stubClient({
+				listSessions,
+				revokeOtherSessions,
+				revokeSessions,
+				revokeSession,
+			});
+			const adapter = new BetterAuthAdapter({ client });
+			emit(SIGNED_IN);
+
+			const rows = await adapter.sessions.listSessions();
+			const otherHandle = rows.find((r) => !r.current)?.handle ?? '';
+			await adapter.sessions.revokeSession(target);
+
+			await expect(adapter.sessions.revokeSession(otherHandle)).rejects.toMatchObject({
+				code: 'PROVIDER_ERROR',
+			});
+			expect(listSessions).toHaveBeenCalledTimes(2);
+			expect(revokeSession).not.toHaveBeenCalled();
+			adapter.dispose();
+		}
+	);
 
 	it('refuses a member id with @, which Better Auth would read as an email', async () => {
 		const removeMember = vi.fn();

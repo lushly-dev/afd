@@ -334,6 +334,26 @@ describe('P3-E9: MockAuthAdapter organization', () => {
 		).toBe('owner');
 	});
 
+	it('prevents an admin from inviting an owner or removing an owner', async () => {
+		const adapter = await signedIn(
+			'cy@example.test',
+			mock({
+				roles: {
+					acme: { [ADA]: 'owner', [BEA]: 'owner', 'mock-user-cy@example.test': 'admin' },
+				},
+			})
+		);
+		const members = await adapter.organization.listMembers('acme');
+		const adaId = members.find((m) => m.userId === ADA)?.id ?? '';
+
+		await expect(
+			adapter.organization.invite('acme', { email: 'dan@example.test', role: 'owner' })
+		).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+		await expect(adapter.organization.removeMember('acme', adaId)).rejects.toMatchObject({
+			code: 'PROVIDER_ERROR',
+		});
+	});
+
 	it('names members by membership id only', async () => {
 		const adapter = await signedIn('ada@example.test', mock({ roles }));
 		for (const memberId of ['ada@example.test', '']) {

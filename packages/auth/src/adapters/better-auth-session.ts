@@ -53,6 +53,7 @@ export class BetterAuthSessionAdapter implements AuthAdapter {
 	protected currentState: AuthSessionState = LOADING;
 	private unsubscribeStore: (() => void) | null = null;
 	private store: BetterAuthSessionStore | null = null;
+	private readonly pendingRefreshes = new Set<() => void>();
 	/** `initial` until the store first answers; then `undefined`. */
 	private initial: AuthSessionState | undefined;
 
@@ -132,19 +133,33 @@ export class BetterAuthSessionAdapter implements AuthAdapter {
 	 * Better Auth cancels a session request when a newer one starts (after a sign-in or sign-out,
 	 * on window focus, from another tab, on its poll), and the cancelled `refetch` resolves with
 	 * the newer request still in flight and no error stored. The answer is then that request's, so
-	 * this waits for the store to settle before reading it.
+	 * this waits for the store to settle before reading it. If `dispose()` runs while a refresh is
+	 * in flight, the call resolves without updating state.
 	 */
 	async refresh(): Promise<void> {
 		const store = this.store;
 		const refetch = store?.get().refetch;
 		if (!store || !refetch) return;
+		let cancel!: () => void;
+		const disposed = new Promise<void>((resolve) => {
+			cancel = resolve;
+		});
+		this.pendingRefreshes.add(cancel);
 		try {
-			await refetch();
+			const refetchPromise = Promise.resolve(refetch());
+			// Suppress unhandled rejection if refetch() fails after dispose() settles the wait.
+			refetchPromise.catch(() => {});
+			await Promise.race([refetchPromise, disposed]);
 		} catch (error) {
 			throw mapThrownError(error);
+		} finally {
+			this.pendingRefreshes.delete(cancel);
 		}
-		const { error } = await settledValue(store);
+		if (this.store !== store) return;
+		const settled = await settledValue(store, this.pendingRefreshes);
+		if (!settled || this.store !== store) return;
 		this.updateState(store.get());
+		const { error } = settled;
 		if (error === undefined || error === null || statusOf(error) === 401) return;
 		const message = error instanceof Error ? error.message : describeStoreError(error);
 		throw isKnownNetworkFailure(error, message)
@@ -161,13 +176,15 @@ export class BetterAuthSessionAdapter implements AuthAdapter {
 	}
 
 	/**
-	 * Clean up the nanostore subscription.
+	 * Clean up the nanostore subscription and settle any in-flight `refresh()` calls.
 	 */
 	dispose(): void {
+		this.store = null;
 		if (this.unsubscribeStore) {
 			this.unsubscribeStore();
 			this.unsubscribeStore = null;
 		}
+		for (const cancel of this.pendingRefreshes) cancel();
 		this.listeners.clear();
 	}
 
@@ -253,19 +270,26 @@ function toSignInOutcome(result: BetterAuthMethodResponse): SignInOutcome {
  * that starts afterwards and clears `error` cannot hide the answer.
  */
 function settledValue(
-	store: BetterAuthSessionStore
-): BetterAuthSessionValue | Promise<BetterAuthSessionValue> {
+	store: BetterAuthSessionStore,
+	pending: Set<() => void>
+): BetterAuthSessionValue | Promise<BetterAuthSessionValue | undefined> {
 	const current = store.get();
 	if (current.isRefetching !== true) return current;
 	return new Promise((resolve) => {
 		let settled = false;
 		// A store may call back before `subscribe` returns, so the handle can still be unset here.
 		let unsubscribe: (() => void) | undefined;
-		unsubscribe = store.subscribe((value) => {
-			if (settled || value.isRefetching === true) return;
+		const finish = (value: BetterAuthSessionValue | undefined) => {
 			settled = true;
+			pending.delete(cancel);
 			unsubscribe?.();
 			resolve(value);
+		};
+		const cancel = () => finish(undefined);
+		pending.add(cancel);
+		unsubscribe = store.subscribe((value) => {
+			if (settled || value.isRefetching === true) return;
+			finish(value);
 		});
 		if (settled) unsubscribe();
 	});
