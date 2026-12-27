@@ -58,6 +58,7 @@ export interface BatchOptions {
 	/**
 	 * Timeout in milliseconds for the entire batch.
 	 * Individual command timeouts may be shorter.
+	 * Values above 2,147,483,647 ms count as that maximum.
 	 */
 	timeout?: number;
 

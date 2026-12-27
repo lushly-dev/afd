@@ -36,6 +36,7 @@ import {
 } from './pipeline-variables.js';
 import { isPipelineRequest, pipelineLimitError } from './request-validation.js';
 import type { CommandResult } from './result.js';
+import { clampTimerDelay } from './timer.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -220,6 +221,8 @@ export async function executePipeline(
 
 	const stepResults: StepResult[] = pipelineContext.steps;
 	const options = request.options ?? {};
+	const effectiveTimeoutMs =
+		options.timeoutMs === undefined ? undefined : clampTimerDelay(options.timeoutMs);
 	const callerSignal = context.signal instanceof AbortSignal ? context.signal : undefined;
 	const cancelledError: CommandError = {
 		code: 'COMMAND_CANCELLED',
@@ -284,9 +287,9 @@ export async function executePipeline(
 
 		// Execute the command
 		const remainingMs =
-			options.timeoutMs === undefined
+			effectiveTimeoutMs === undefined
 				? undefined
-				: options.timeoutMs - (performance.now() - startTime);
+				: effectiveTimeoutMs - (performance.now() - startTime);
 		const controller = new AbortController();
 		const signal = callerSignal
 			? AbortSignal.any([callerSignal, controller.signal])
@@ -338,7 +341,7 @@ export async function executePipeline(
 										timer = setTimeout(() => {
 											resolve(timeoutResult);
 											controller.abort();
-										}, remainingMs);
+										}, clampTimerDelay(remainingMs));
 									}),
 								]);
 				}

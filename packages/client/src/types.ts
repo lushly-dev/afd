@@ -169,6 +169,7 @@ export interface McpClientConfig {
 
 	/**
 	 * Request timeout in milliseconds.
+	 * Values above 2,147,483,647 ms count as that maximum.
 	 * @default 30000
 	 */
 	timeout?: number;

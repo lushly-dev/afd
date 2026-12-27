@@ -56,6 +56,10 @@
 			"types": "./dist/process-tree.d.ts",
 			"import": "./dist/process-tree.js"
 		},
+		"./internal/timer": {
+			"types": "./dist/timer.d.ts",
+			"import": "./dist/timer.js"
+		},
 		"./commands": {
 			"types": "./dist/commands.d.ts",
 			"import": "./dist/commands.js"

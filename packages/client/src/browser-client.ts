@@ -25,6 +25,7 @@ import type {
 	ServerContract,
 } from '@lushly-dev/afd-core';
 import { AFD_IDEMPOTENCY_KEY_META_KEY, createMcpRequest } from '@lushly-dev/afd-core';
+import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
 import { InsufficientScopeError, SdkHttpError } from '@modelcontextprotocol/client';
 import {
 	HttpStatusError,
@@ -51,9 +52,6 @@ import {
 	supportsAtomicBatch,
 } from './tool-outcomes.js';
 
-/** Node and browser timers fire at once for delays above 2^31 - 1 ms. */
-const MAX_TIMER_MS = 2_147_483_647;
-
 /** Options for {@link BrowserMcpClient}: the transport's, and the request timeout. */
 export interface BrowserMcpClientOptions
 	extends Omit<StreamableHttpTransportOptions, 'clientName' | 'clientVersion' | 'tasks'> {
@@ -61,7 +59,7 @@ export interface BrowserMcpClientOptions
 	clientName?: string;
 	/** Sent in the handshake. Default `1.0.0`. */
 	clientVersion?: string;
-	/** Milliseconds a request may take. Default 30,000. */
+	/** Milliseconds a request may take. Values above 2,147,483,647 ms count as that maximum. Default 30,000. */
 	timeout?: number;
 }
 
@@ -119,7 +117,7 @@ export class BrowserMcpClient {
 		const bounded = new AbortController();
 		const timer = setTimeout(
 			() => bounded.abort(new RequestTimeoutError('initialize', this.timeout)),
-			Math.min(this.timeout, MAX_TIMER_MS)
+			clampTimerDelay(this.timeout)
 		);
 		try {
 			await transport.connect(signal ? AbortSignal.any([signal, bounded.signal]) : bounded.signal);
@@ -274,7 +272,7 @@ export class BrowserMcpClient {
 		const controller = new AbortController();
 		const timer = setTimeout(
 			() => controller.abort(new RequestTimeoutError(method, timeoutMs)),
-			Math.min(timeoutMs, MAX_TIMER_MS)
+			clampTimerDelay(timeoutMs)
 		);
 		const onAbort = () => controller.abort(new RequestTimeoutError(method, timeoutMs));
 		options.signal?.addEventListener('abort', onAbort, { once: true });

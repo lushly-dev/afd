@@ -8,9 +8,7 @@
 
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { ErrorCodes, failure, truncateName } from '@lushly-dev/afd-core';
-
-/** Node timers fire immediately for delays above 2^31 - 1 ms, so longer timeouts are capped. */
-const MAX_TIMEOUT_MS = 2_147_483_647;
+import { clampTimerDelay } from '@lushly-dev/afd-core/internal/timer';
 
 /** Whether a `timeout` value is enforced: a positive, finite number of milliseconds. */
 export function isEnforceableTimeout(timeout: unknown): timeout is number {
@@ -48,7 +46,7 @@ export async function runWithTimeout<T>(
 		return execute(callerSignal);
 	}
 
-	const timeoutSignal = AbortSignal.timeout(Math.min(Math.ceil(timeout), MAX_TIMEOUT_MS));
+	const timeoutSignal = AbortSignal.timeout(clampTimerDelay(Math.ceil(timeout)));
 	const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
 
 	let onTimeout: (() => void) | undefined;

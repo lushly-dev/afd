@@ -585,3 +585,20 @@ describe('createCommandRegistry uses the shared executor semantics', () => {
 		expect(devBatch.results[0]?.result.error?.message).toBe('/srv/app/boom');
 	});
 });
+
+describe('executeBatch timeout bounds', () => {
+	// 2_147_483_647 is the control: the largest delay a timer takes.
+	for (const timeout of [2_147_483_647, 3_000_000_000]) {
+		it(`batch: a 50 ms command finishes inside timeout ${timeout}`, async () => {
+			const slow = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				return success('done');
+			};
+			const result = await executeBatch(
+				{ commands: [{ command: 'item-get', input: {} }], options: { timeout } },
+				slow
+			);
+			expect(result.results[0]?.result).toMatchObject({ success: true, data: 'done' });
+		});
+	}
+});

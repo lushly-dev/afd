@@ -8,6 +8,7 @@
 
 import type { CommandError } from './errors.js';
 import type { ResultMetadata } from './result.js';
+import { clampTimerDelay } from './timer.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // STREAM CHUNK TYPES
@@ -580,7 +581,7 @@ export function createTimeoutController(timeoutMs: number): TimeoutController {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => {
 		controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
-	}, timeoutMs);
+	}, clampTimerDelay(timeoutMs));
 	// Node returns a Timeout with unref(); browsers return a number.
 	timeoutId.unref?.();
 

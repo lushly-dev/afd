@@ -106,6 +106,7 @@ export interface PipelineOptions {
 
 	/**
 	 * Timeout for entire pipeline in milliseconds.
+	 * Values above 2,147,483,647 ms count as that maximum.
 	 * Cancellation is cooperative: handlers that ignore the abort signal may
 	 * continue running and may still produce side effects after timeout.
 	 */

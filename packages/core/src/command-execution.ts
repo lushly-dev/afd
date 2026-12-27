@@ -27,6 +27,7 @@ import type { CommandResult } from './result.js';
 import { failure } from './result.js';
 import type { ErrorChunk, StreamChunk } from './streaming.js';
 import { createCompleteChunk, createErrorChunk } from './streaming.js';
+import { clampTimerDelay } from './timer.js';
 
 /** Normative default maximum number of commands in a single batch (`spec/execution-controls.md`). */
 export const DEFAULT_MAX_BATCH_SIZE = 500;
@@ -290,7 +291,9 @@ export async function executeBatch(
 	const { commands } = request;
 	const batchOptions = request.options ?? {};
 	const deadline =
-		batchOptions.timeout === undefined ? undefined : startTime + batchOptions.timeout;
+		batchOptions.timeout === undefined
+			? undefined
+			: startTime + clampTimerDelay(batchOptions.timeout);
 	const callerSignal = context.signal instanceof AbortSignal ? context.signal : undefined;
 	const batchTraceId =
 		typeof context.traceId === 'string' && context.traceId.length > 0
@@ -354,7 +357,7 @@ export async function executeBatch(
 				timedOut = true;
 				controller.abort();
 				resolve({ success: false, error: timeoutError });
-			}, remainingMs);
+			}, clampTimerDelay(remainingMs));
 		});
 		try {
 			return await Promise.race([execution, expiry]);
@@ -423,7 +426,7 @@ export interface StreamExecutorOptions extends ExecutorOptions {
 	 * Deadline for the whole stream in milliseconds, a nonnegative finite
 	 * number. When it passes, the command's `signal` aborts and the stream ends
 	 * with a `STREAM_TIMEOUT` error chunk, even if the command ignores the
-	 * signal. Default: no deadline.
+	 * signal. Values above 2,147,483,647 ms count as that maximum. Default: no deadline.
 	 */
 	timeout?: number;
 }
@@ -479,7 +482,7 @@ function streamDeadline(timeoutMs: number, callerSignal: AbortSignal | undefined
 		timer = setTimeout(() => {
 			controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
 			resolve(undefined);
-		}, timeoutMs);
+		}, clampTimerDelay(timeoutMs));
 	});
 	return {
 		signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,

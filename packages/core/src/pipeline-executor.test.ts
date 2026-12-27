@@ -602,3 +602,20 @@ describe('checkRequestedStep (README invoice-send example)', () => {
 		}
 	);
 });
+
+describe('executePipeline timeout bounds', () => {
+	// 2_147_483_647 is the control: the largest delay a timer takes.
+	for (const timeout of [2_147_483_647, 3_000_000_000]) {
+		it(`pipeline: a 50 ms step finishes inside timeoutMs ${timeout}`, async () => {
+			const slow = async () => {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				return success('done');
+			};
+			const result = await executePipeline(
+				{ steps: [{ command: 'item-get', input: {} }], options: { timeoutMs: timeout } },
+				slow
+			);
+			expect(result.steps[0]).toMatchObject({ status: 'success', data: 'done' });
+		});
+	}
+});

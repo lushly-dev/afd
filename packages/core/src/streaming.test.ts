@@ -363,4 +363,14 @@ describe('createTimeoutController', () => {
 			clearTimeoutSpy.mockRestore();
 		}
 	});
+
+	it('does not abort immediately when timeoutMs exceeds 2^31 - 1 ms', async () => {
+		const controller = createTimeoutController(3_000_000_000);
+		try {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(controller.signal.aborted).toBe(false);
+		} finally {
+			controller.dispose();
+		}
+	});
 });
