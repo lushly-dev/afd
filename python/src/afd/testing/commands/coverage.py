@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from afd.core.metadata import Warning
 from afd.core.result import CommandResult, error, success
 from afd.testing.commands._files import find_scenario_files, project_root, resolve_inside
 from afd.testing.scenarios.coverage import scenario_coverage
@@ -62,12 +63,15 @@ def scenario_coverage_cmd(
         if (resolved := resolve_inside(path, base)) is not None
     ]
     parsed_scenarios = []
+    parse_errors: list[dict[str, str]] = []
     for filepath in files:
         result = parse_scenario_file(filepath)
         if result.success:
             parsed_scenarios.append((result.scenario, filepath))
+        else:
+            parse_errors.append({"path": filepath, "error": result.error})
 
-    if not parsed_scenarios and not known_commands:
+    if not parsed_scenarios and not parse_errors and not known_commands:
         return error(
             "NOT_FOUND",
             f"No scenario files found in {directory}",
@@ -89,6 +93,19 @@ def scenario_coverage_cmd(
         formatted_output = _format_markdown(report)
 
     summary = report.summary
+
+    reasoning = (
+        f"Analyzed {summary.total_scenarios} scenario(s) "
+        f"covering {summary.commands_tested} command(s)."
+    )
+    if parse_errors:
+        reasoning += f" {len(parse_errors)} file(s) could not be parsed."
+
+    warnings = (
+        [Warning(code="PARSE_ERROR", message=f"{e['path']}: {e['error']}") for e in parse_errors]
+        if parse_errors
+        else None
+    )
 
     return success(
         {
@@ -133,10 +150,12 @@ def scenario_coverage_cmd(
                 }
                 for j in report.job_coverage
             ],
+            "parse_errors": parse_errors,
             "formatted_output": formatted_output,
         },
-        reasoning=f"Analyzed {summary.total_scenarios} scenario(s) covering {summary.commands_tested} command(s).",
+        reasoning=reasoning,
         confidence=0.95,
+        warnings=warnings,
     )
 
 

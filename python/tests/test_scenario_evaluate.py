@@ -407,3 +407,124 @@ class TestScenarioEvaluate:
         assert result.success is False
         assert result.error.code == "VALIDATION_ERROR"
         assert result.error.suggestion is not None
+
+    @pytest.mark.asyncio
+    async def test_evaluate_reports_unparseable_scenario_as_error(self, tmp_path):
+        """An unparseable scenario file is reported as an error scenario with exit_code 1."""
+        good = _write_scenario(str(tmp_path), "a.scenario.yaml", VALID_SCENARIO_YAML)
+        broken = _write_scenario(str(tmp_path), "b.scenario.yaml", "name: broken\nsteps: [\n")
+
+        async def handler(cmd, inp):
+            return {"success": True, "data": {}}
+
+        result = await scenario_evaluate({"handler": handler, "directory": str(tmp_path)})
+        assert result.success is True
+        assert result.data["exit_code"] == 1
+        summary = result.data["report"]["summary"]
+        assert summary["total_scenarios"] == 2
+        assert summary["passed_scenarios"] == 1
+        assert summary["error_scenarios"] == 1
+        by_path = {s["scenario_path"]: s for s in result.data["report"]["scenarios"]}
+        assert by_path[good]["outcome"] == "pass"
+        assert by_path[broken]["outcome"] == "error"
+        assert by_path[broken]["error"]["type"] == "parse_error"
+
+    @pytest.mark.asyncio
+    async def test_evaluate_only_unparseable_scenario_reports_error(self, tmp_path):
+        """A directory with only a broken scenario reports it as an error instead of NOT_FOUND."""
+        broken = _write_scenario(str(tmp_path), "broken.scenario.yaml", "name: broken\nsteps: [\n")
+
+        async def handler(cmd, inp):
+            return {"success": True, "data": {}}
+
+        result = await scenario_evaluate({"handler": handler, "directory": str(tmp_path)})
+        assert result.success is True
+        assert result.data["exit_code"] == 1
+        scenarios = result.data["report"]["scenarios"]
+        assert len(scenarios) == 1
+        assert scenarios[0]["scenario_path"] == broken
+        assert scenarios[0]["outcome"] == "error"
+        assert scenarios[0]["error"]["type"] == "parse_error"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_outcome", ["partial", "fail"])
+    async def test_evaluate_fail_fast_stops_after_partial_and_fail(self, tmp_path, bad_outcome):
+        """fail_fast stops after a partial scenario just as it stops after a full fail."""
+        if bad_outcome == "partial":
+            first_yaml = """\
+name: one
+description: Partly failing scenario
+job: one
+steps:
+  - command: ok-cmd
+    expect:
+      success: true
+  - command: bad-cmd
+    expect:
+      success: false
+"""
+        else:
+            first_yaml = """\
+name: one
+description: Failing scenario
+job: one
+steps:
+  - command: bad-cmd
+    expect:
+      success: false
+"""
+        _write_scenario(str(tmp_path), "a.scenario.yaml", first_yaml)
+        _write_scenario(str(tmp_path), "b.scenario.yaml", VALID_SCENARIO_YAML)
+
+        async def handler(cmd, inp):
+            return {"success": True, "data": {}}
+
+        result = await scenario_evaluate(
+            {
+                "handler": handler,
+                "directory": str(tmp_path),
+                "fail_fast": True,
+                "concurrency": 1,
+            }
+        )
+        assert result.success is True
+        assert result.data["exit_code"] == 1
+        scenarios = result.data["report"]["scenarios"]
+        assert scenarios[0]["outcome"] == bad_outcome
+        assert [s["job_name"] for s in scenarios if s["outcome"] == "pass"] == []
+
+    @pytest.mark.asyncio
+    async def test_evaluate_explicit_scenarios_mixed_existing_and_missing(self, tmp_path):
+        """A mixed explicit scenarios list runs existing files and reports missing ones as errors."""
+        good = _write_scenario(str(tmp_path), "good.scenario.yaml", VALID_SCENARIO_YAML)
+        missing = str(tmp_path / "gone.scenario.yaml")
+
+        async def handler(cmd, inp):
+            return {"success": True, "data": {}}
+
+        result = await scenario_evaluate({"handler": handler, "scenarios": [good, missing]})
+        assert result.success is True
+        assert result.data["exit_code"] == 1
+        by_path = {s["scenario_path"]: s for s in result.data["report"]["scenarios"]}
+        assert by_path[good]["outcome"] == "pass"
+        assert by_path[missing]["outcome"] == "error"
+        assert by_path[missing]["error"]["type"] == "parse_error"
+
+    @pytest.mark.asyncio
+    async def test_evaluate_formatters_include_parse_error_reason(self, tmp_path):
+        """Terminal and markdown formatters include the scenario error type and message."""
+        _write_scenario(str(tmp_path), "broken.scenario.yaml", "name: broken\nsteps: [\n")
+
+        async def handler(cmd, inp):
+            return {"success": True, "data": {}}
+
+        term = await scenario_evaluate(
+            {"handler": handler, "directory": str(tmp_path), "format": "terminal"}
+        )
+        md = await scenario_evaluate(
+            {"handler": handler, "directory": str(tmp_path), "format": "markdown"}
+        )
+        assert "parse_error" in term.data["formatted_output"]
+        assert "YAML parse error" in term.data["formatted_output"]
+        assert "parse_error" in md.data["formatted_output"]
+        assert "YAML parse error" in md.data["formatted_output"]

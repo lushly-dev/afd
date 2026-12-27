@@ -283,7 +283,7 @@ class Scenario:
 
 StepOutcome = Literal["pass", "fail", "skip", "error"]
 ScenarioOutcome = Literal["pass", "fail", "error", "partial"]
-ScenarioErrorType = Literal["timeout", "aborted", "unsupported", "fixture_failed"]
+ScenarioErrorType = Literal["parse_error", "timeout", "aborted", "unsupported", "fixture_failed"]
 
 
 @dataclass

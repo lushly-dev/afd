@@ -239,6 +239,30 @@ class TestTestCommandMultiple:
         results = await run_test_command_multiple(handler, cases)
         assert not results[0]["passed"]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("handler_result", "case", "want"),
+        [
+            (success({"ok": 1}), {"input": {}, "expect_error": "X"}, False),
+            (
+                success({"ok": 1}),
+                {"input": {}, "expect_success": False, "expect_error": "X"},
+                False,
+            ),
+            (success({"ok": 1}), {"input": {}, "expect_success": True}, True),
+            (error("X", "boom"), {"input": {}, "expect_error": "X"}, True),
+            (error("X", "boom"), {"input": {}, "expect_error": "OTHER"}, False),
+        ],
+    )
+    async def test_expect_error_fails_when_handler_succeeds(self, handler_result, case, want):
+        """A case naming expect_error passes only when that error occurs with that code."""
+
+        async def handler(input, context=None):
+            return handler_result
+
+        results = await run_test_command_multiple(handler, [case])
+        assert results[0]["passed"] is want
+
 
 # ==============================================================================
 # Test create_mock_command

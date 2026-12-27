@@ -206,7 +206,7 @@ async def test_command_multiple(
     Each test case dict may contain:
     - input (required): The handler input.
     - expect_success (bool): Whether success is expected.
-    - expect_error (str): Expected error code on failure.
+    - expect_error (str): Expected error code (requires the command to fail with this code).
     - description (str): Human label for reporting.
 
     Args:
@@ -239,12 +239,16 @@ async def test_command_multiple(
 
         passed = tr.is_valid
 
-        if "expect_success" in tc:
+        if tc.get("expect_success") is not None:
             passed = passed and (tr.is_success == tc["expect_success"])
 
-        if "expect_error" in tc and tr.is_failure:
-            passed = passed and (
-                tr.result.error is not None and tr.result.error.code == tc["expect_error"]
+        # An expected error must actually occur, with the expected code.
+        if tc.get("expect_error") is not None:
+            passed = (
+                passed
+                and tr.is_failure
+                and tr.result.error is not None
+                and tr.result.error.code == tc["expect_error"]
             )
 
         results.append(
