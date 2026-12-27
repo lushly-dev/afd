@@ -19,11 +19,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod/mini';
 import { p5Base, type SeededKernel, TEST_PROVIDER } from '../../scenarios/seeds.js';
 import { LoamKernelError } from '../errors.js';
-import { RECORDED_TAINT } from '../journal-order.js';
+import { RECORDED_AUTONOMY, RECORDED_TAINT } from '../journal-order.js';
 import { redactJournalRecord } from '../journal-redact.js';
 import { createKernelParts } from '../kernel.js';
+import { createScopedWorkspace, scopedDeployment, scopedPackages } from '../scope/fixtures.js';
 import { createFixedEnvironment } from '../session.js';
-import { nestedReplay, replayKernel } from '../testing.js';
+import { ENFORCED } from '../settings/confirmation-parts.js';
+import { createFixturePorts, nestedReplay, replayKernel } from '../testing.js';
 import { COPILOT_SESSION_TABLE } from './commands.js';
 import { createEnforcement } from './enforce.js';
 import { OUTCOME_LABELS_TABLE, type OutcomeLabelsV1 } from './taint.js';
@@ -147,6 +149,36 @@ describe('#2118, #2325: a recorded copilot call replays its gates', () => {
 			expect(await asked(replayed)).toEqual(live);
 		} finally {
 			await replayed.dispose();
+		}
+	});
+});
+
+describe('#5769: a call that was decided is not refused by its checks in a replay', () => {
+	it('runs them all the same, so what follows a check that read the clock has the times it had', async () => {
+		for (const mode of ['ask', 'act'] as const) {
+			const { kernel, journal } = await createScopedWorkspace({ empty: true });
+			try {
+				await kernel.call('autonomy-set', { level: 'workspace', mode });
+				for (const command of ['notification-read', 'notification-archive']) {
+					const pushed = await kernel.call<{ notification: { id: string } }>('notification-push', {
+						title: 'Ready',
+					});
+					const answer = await kernel.agent.call(command, {
+						notification: pushed.data?.notification.id,
+					});
+					expect(answer.error?.code, command).toBe(
+						mode === 'ask' ? 'CONFIRMATION_PENDING' : undefined
+					);
+				}
+				await kernel.call('notification-list', { state: 'all' });
+				const { report } = await replayKernel(await journal.read(), {
+					deployment: scopedDeployment(),
+					ports: createFixturePorts(scopedPackages()),
+				});
+				expect(report.diverged, mode).toBe(false);
+			} finally {
+				await kernel.dispose();
+			}
 		}
 	});
 });
@@ -357,6 +389,7 @@ describe('#2325: replay residuals', () => {
 			decided: () => {},
 			nestedRaised: () => {},
 			enterable: () => true,
+			letGo: () => {},
 			projectNotFound: () => ({
 				success: false,
 				error: { code: 'PROJECT_NOT_FOUND', message: '' },
@@ -383,6 +416,61 @@ describe('#2325: replay residuals', () => {
 		await enforcement.gate('book-write', {}, replayContext, async () => success({ ok: true }));
 		expect(liveCalls).toBe(1);
 		expect(replayContext.taint).toEqual(['mailfixb']);
+	});
+
+	it('takes no refusal of a decided call’s checks, a task’s among them, and every one of a call not decided', async () => {
+		const refused = { success: false as const, error: { code: 'PROJECT_NOT_FOUND', message: '' } };
+		const enforcement = createEnforcement({
+			store: {} as never,
+			workspace: 'ws',
+			health: { bump: async () => undefined } as never,
+			resolve: async () => undefined,
+			isMutation: () => true,
+			isMounted: () => false,
+			heldBy: () => undefined,
+			preflight: () => refused,
+			journaled: () => true,
+			declares: () => false,
+			exempt: () => false,
+			handOff: async () => undefined,
+			instanceOf: () => 'book',
+			taintOf: async () => [],
+			taskPreflight: async () => ({ ok: false, result: refused }),
+			labelsOf: () => undefined,
+			holdsHttp: () => false,
+			personOf: () => 'p1',
+			now: () => 0,
+			decided: () => {},
+			nestedRaised: () => {},
+			enterable: () => true,
+			letGo: () => {},
+			projectNotFound: () => refused,
+			kernelFailure: (code, message, suggestion) => ({
+				success: false,
+				error: { code, message, suggestion },
+			}),
+		});
+		for (const [name, input] of [
+			['book-write', {}],
+			['task-start', { command: 'book-write', input: {} }],
+			// The task's input may be left out, and is asked about as the live check reads it.
+			['task-start', { command: 'book-write' }],
+		] as const)
+			for (const decided of [true, false]) {
+				const context = {
+					interface: 'agent',
+					actor: { kind: 'agent', id: 'agent', onBehalfOf: 'p1' },
+					...(decided ? { [RECORDED_AUTONOMY]: 'act' } : {}),
+				} as unknown as CommandContext;
+				const answer = await enforcement.gate(name, input, context, async () =>
+					success({ ok: true })
+				);
+				expect(answer.success, `${name} ${decided}`).toBe(decided);
+				if (decided && name === 'task-start')
+					expect((context as unknown as Record<symbol, unknown>)[ENFORCED]).toMatchObject({
+						taskTarget: { command: 'book-write', input: {} },
+					});
+			}
 	});
 });
 

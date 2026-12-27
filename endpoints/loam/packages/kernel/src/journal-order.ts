@@ -20,7 +20,9 @@
  *   ancestor).
  * - **Hosted MCP calls (#2117):** `track`, placed right before the journal middleware, begins and ends calls that
  *   enter the chain outside `execute` (such as `createMcpHandler` on the hosted server).
- * - **Abort:** an aborted call stops waiting when its signal aborts, and cleans up its listener.
+ * - **Abort:** an aborted call that wrote nothing stops waiting when its signal aborts, and cleans up its listener. One
+ *   that wrote, or was refused for what it read, keeps its place whoever still listens: a replay that ran it early would
+ *   write in another order, or not refuse it (#5769).
  * Private to the kernel.
  */
 
@@ -62,9 +64,9 @@ export const RECORDED_TAINT = Symbol.for('dev.loam/recorded-taint');
 interface Call {
 	traceId: string;
 	/** The outer call's trace ID, for a nested call. */
-	parent?: string;
+	parent?: string | undefined;
 	/** The outer call that started and awaits this top-level run (`palette-run`, `notification-act`). */
-	origin?: string;
+	origin?: string | undefined;
 	mutation: boolean;
 	/** A top-level call: no `parent`. */
 	top: boolean;
@@ -79,21 +81,24 @@ interface Call {
 	release?: () => void;
 	done: boolean;
 	/** Resources this call wrote to while its entry is pending. */
-	wrote?: Set<string>;
+	readonly wrote: Set<string>;
 	/** Resources this read read from while its entry is pending. */
-	readFrom?: Set<string>;
+	readonly readFrom: Set<string>;
 	/** Calls whose entries this call waits for before journaling its own. */
-	waitsOn?: Set<Call>;
-	/** Calls currently waiting on this call's entry (`dep.waiters` mirrors `waiter.waitsOn`). */
-	waiters?: Set<Call>;
+	readonly waitsOn: Set<Call>;
 	/** Active nested or `origin` calls that this call awaits in execution (implicit wait edges). */
-	children?: Set<Call>;
+	readonly children: Set<Call>;
+	/** Refused for what it read: it keeps its place as a write does. */
+	refused?: boolean;
 }
 
 /** What a store or kernel record tells the order of one call's operations. */
 export interface StoreOrderV1 {
-	/** A read is issued. */
-	read(): void;
+	/**
+	 * A read is issued. `refused`: the call, a write too, is refused for what it read. Its entry goes after the writes
+	 * it saw and before later ones, whoever still listens, and holds up no reader, since it wrote nothing (#5769).
+	 */
+	read(refused?: boolean): void;
 	/** A write (a put or a delete) is issued. */
 	wrote(): void;
 }
@@ -118,9 +123,10 @@ export interface JournalOrder {
 	end(traceId: string): void;
 	/**
 	 * A call suspended waiting for human input (such as a slot confirmation): drop its pre-wait reads so concurrent
-	 * writes made while it waits never deadlock on WAR (#2117).
+	 * writes made while it waits never deadlock on WAR (#2117). `decided`: a call the enforcement gate let through
+	 * instead, which waits for no write read so far either: a replay takes from its entry that it was let through (#5769).
 	 */
-	suspend(traceId: string): void;
+	suspend(traceId: string, decided?: boolean): void;
 	/** What a call's operations on `resource` (an app store or kernel record table) tell the order. */
 	store(traceId: string, resource: string): StoreOrderV1;
 	/**
@@ -146,11 +152,8 @@ export function createJournalOrder(
 	isMutation: (command: string) => boolean = () => false,
 	recorded: (command: string) => boolean = () => false
 ): JournalOrder {
+	/** The calls that have not ended, few enough at any time to look through for who read or wrote a resource. */
 	const calls = new Map<string, Call>();
-	/** By resource, the writes whose entries are pending. */
-	const writers = new Map<string, Set<Call>>();
-	/** By resource, the top-level journaled reads whose entries are pending (#2117). */
-	const readers = new Map<string, Set<Call>>();
 
 	const ensureLatch = (call: Call): Promise<void> | undefined => {
 		if (call.done) return undefined;
@@ -178,8 +181,8 @@ export function createJournalOrder(
 			if (cur === target) return true;
 			if (seen.has(cur)) continue;
 			seen.add(cur);
-			for (const next of cur.waitsOn ?? []) if (!next.done) stack.push(next);
-			for (const child of cur.children ?? []) if (!child.done) stack.push(child);
+			for (const next of cur.waitsOn) if (!next.done) stack.push(next);
+			for (const child of cur.children) if (!child.done) stack.push(child);
 		}
 		return false;
 	};
@@ -189,72 +192,36 @@ export function createJournalOrder(
 		if (!waiter.journaled || !dep.journaled || waiter.internal) return;
 		if (reaches(dep, waiter)) return;
 		if (!ensureLatch(dep)) return;
-		waiter.waitsOn ??= new Set();
 		waiter.waitsOn.add(dep);
-		dep.waiters ??= new Set();
-		dep.waiters.add(waiter);
 	};
 
 	const release = (call: Call | undefined) => {
 		if (!call || call.done) return;
 		call.done = true;
-		if (call.release) {
-			call.release();
-			delete call.release;
-		}
-		for (const dep of call.waitsOn ?? []) dep.waiters?.delete(call);
-		call.waiters?.clear();
-		for (const resource of call.wrote ?? []) {
-			const set = writers.get(resource);
-			set?.delete(call);
-			if (set?.size === 0) writers.delete(resource);
-		}
-		for (const resource of call.readFrom ?? []) {
-			const set = readers.get(resource);
-			set?.delete(call);
-			if (set?.size === 0) readers.delete(resource);
-		}
+		// Whoever still holds this one, a call that read what it wrote, holds none of those before it.
+		call.waitsOn.clear();
+		call.release?.();
 	};
 
 	const waitFor = async (call: Call | undefined, context: CommandContext): Promise<void> => {
-		if (!call?.waitsOn || call.waitsOn.size === 0) return;
-		const signal = context.signal;
-		if (signal?.aborted) return;
-		let onAbort: (() => void) | undefined;
-		const abortPromise = signal
-			? new Promise<void>((resolve) => {
-					onAbort = () => resolve();
-					signal.addEventListener('abort', onAbort, { once: true });
-				})
-			: undefined;
-		try {
-			const pending = [...call.waitsOn]
-				.filter((dep) => !dep.done && dep.appended)
-				.map((dep) => dep.appended as Promise<void>);
-			if (pending.length === 0) return;
-			await (abortPromise
-				? Promise.race([Promise.all(pending), abortPromise])
-				: Promise.all(pending));
-		} finally {
-			if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-		}
+		const pending = [...(call?.waitsOn ?? [])].flatMap((dep) => ensureLatch(dep) ?? []);
+		const signal = call?.refused || call?.wrote.size ? undefined : context.signal;
+		if (pending.length === 0 || signal?.aborted) return;
+		let stop = (): void => {};
+		const aborted = new Promise<void>((resolve) => {
+			stop = resolve;
+		});
+		signal?.addEventListener('abort', stop, { once: true });
+		await Promise.race([Promise.all(pending), aborted]);
+		signal?.removeEventListener('abort', stop);
 	};
 	/** A call waits for a person: its pre-wait reads are dropped, and every edge on its entry (#2117). */
 	const suspended = (call: Call): void => {
-		for (const resource of call.readFrom ?? []) {
-			const set = readers.get(resource);
-			set?.delete(call);
-			if (set?.size === 0) readers.delete(resource);
-		}
-		call.readFrom?.clear();
-		// Remove stale WAR edges on this suspended read so a post-resume re-read can still wait on that writer (#2117).
-		for (const waiter of call.waiters ?? []) waiter.waitsOn?.delete(call);
-		call.waiters?.clear();
-		if (call.release) {
-			call.release();
-			delete call.release;
-			delete call.appended;
-		}
+		call.readFrom.clear();
+		// Without a stale WAR edge on this suspended read, a post-resume re-read can still wait on that writer (#2117).
+		for (const other of calls.values()) other.waitsOn.delete(call);
+		call.release?.();
+		delete call.appended;
 	};
 
 	const begin: JournalOrder['begin'] = (traceId, mutation, fields, internal, command, context) => {
@@ -270,17 +237,18 @@ export function createJournalOrder(
 			internal: Boolean(internal),
 			recorded: command !== undefined && recorded(command),
 			done: false,
-			...(parent !== undefined ? { parent } : {}),
-			...(origin !== undefined ? { origin } : {}),
+			wrote: new Set(),
+			readFrom: new Set(),
+			waitsOn: new Set(),
+			children: new Set(),
+			parent,
+			origin,
 		};
 		calls.set(traceId, call);
 		const ownerId = parent ?? origin;
 		if (ownerId !== undefined) {
 			const owner = calls.get(ownerId);
-			if (owner && !owner.done) {
-				owner.children ??= new Set();
-				owner.children.add(call);
-			}
+			if (owner && !owner.done) owner.children.add(call);
 		}
 	};
 
@@ -289,7 +257,7 @@ export function createJournalOrder(
 		if (!call) return;
 		release(call);
 		const ownerId = call.parent ?? call.origin;
-		if (ownerId !== undefined) calls.get(ownerId)?.children?.delete(call);
+		if (ownerId !== undefined) calls.get(ownerId)?.children.delete(call);
 		calls.delete(traceId);
 	};
 
@@ -299,15 +267,23 @@ export function createJournalOrder(
 			if (traceId !== undefined) release(calls.get(traceId));
 		},
 		end,
-		suspend(traceId) {
+		suspend(traceId, decided) {
 			const call = calls.get(traceId);
 			if (!call || call.done) return;
 			suspended(call);
+			if (decided) call.waitsOn.clear();
 			// A nested call's reads are its top-level call's (#2727), which awaits it: they are dropped with it, so a
 			// write made while the person answers is not held on the root's entry.
 			const root = rootOf(traceId);
 			// A root with a write of its own keeps its entry's edges: what waits on that write still waits.
-			if (root && root !== call && !root.done && !root.mutation && !root.wrote?.size)
+			// Nor is it on that of one refused for what it read, a mutation too (#5769).
+			if (
+				root &&
+				root !== call &&
+				!root.done &&
+				(!root.mutation || root.refused) &&
+				!root.wrote.size
+			)
 				suspended(root);
 		},
 		store(traceId, resource) {
@@ -317,17 +293,13 @@ export function createJournalOrder(
 					const call = rootOf(traceId);
 					if (!call || call.done || !call.journaled) return;
 					// WAR (#2117, #1045): any active read that already read `resource` must journal before this write.
-					for (const reader of readers.get(resource) ?? []) addWait(call, reader);
-					// WAW (#1045): any earlier pending write to `resource` must journal before this write.
-					for (const prev of writers.get(resource) ?? []) addWait(call, prev);
+					// WAW (#1045): so must any earlier pending write to it.
+					for (const before of calls.values())
+						if (before.readFrom.has(resource) || before.wrote.has(resource)) addWait(call, before);
 					ensureLatch(call);
-					call.wrote ??= new Set();
 					call.wrote.add(resource);
-					const held = writers.get(resource) ?? new Set<Call>();
-					writers.set(resource, held);
-					held.add(call);
 				},
-				read() {
+				read(refused) {
 					// A nested read is its top-level call's, as a nested write is: `document-export`'s type export (#2727).
 					// Under a mutation it adds nothing, so a mutation's own nested read never waits on its own write. Nor under
 					// a call a replay answers from its record, as `project-summary-get`, whose place in the journal changes no
@@ -336,19 +308,16 @@ export function createJournalOrder(
 					if (
 						!call ||
 						call.done ||
-						call.mutation ||
+						(call.mutation && !refused) ||
 						(call.recorded && call.traceId !== traceId) ||
 						!call.top ||
 						!call.journaled ||
 						call.internal
 					)
 						return;
-					for (const write of writers.get(resource) ?? []) addWait(call, write);
-					call.readFrom ??= new Set();
+					if (refused) call.refused = true;
+					for (const write of calls.values()) if (write.wrote.has(resource)) addWait(call, write);
 					call.readFrom.add(resource);
-					const held = readers.get(resource) ?? new Set<Call>();
-					readers.set(resource, held);
-					held.add(call);
 				},
 			};
 		},
@@ -378,28 +347,22 @@ export function createJournalOrder(
 			return structuredClone(recorded.result);
 		},
 		turn: async (name, _input, context, next) => {
-			const given = (context as { autonomy?: unknown }).autonomy;
-			const taint = (context as { taint?: unknown }).taint;
-			delete (context as { autonomy?: unknown }).autonomy;
-			delete (context as { taint?: unknown }).taint;
-			if (given !== undefined && replaying())
-				(context as Record<symbol, unknown>)[RECORDED_AUTONOMY] = given;
-			else delete (context as Record<symbol, unknown>)[RECORDED_AUTONOMY];
-			if (replaying())
-				(context as Record<symbol, unknown>)[RECORDED_TAINT] = Array.isArray(taint) ? taint : [];
-			else delete (context as Record<symbol, unknown>)[RECORDED_TAINT];
+			const fields = context as Record<string | symbol, unknown>;
+			const { autonomy, taint } = fields;
+			for (const field of ['autonomy', 'taint', RECORDED_AUTONOMY, RECORDED_TAINT])
+				delete fields[field];
+			if (replaying()) {
+				if (autonomy !== undefined) fields[RECORDED_AUTONOMY] = autonomy;
+				fields[RECORDED_TAINT] = Array.isArray(taint) ? taint : [];
+			}
 			const call = typeof context.traceId === 'string' ? calls.get(context.traceId) : undefined;
 			const waits = journaled(name, context);
 			if (call) call.journaled = waits;
-			let result: CommandResult;
 			try {
-				result = await next();
-			} catch (thrown) {
+				return await next();
+			} finally {
 				if (waits) await waitFor(call, context);
-				throw thrown;
 			}
-			if (waits) await waitFor(call, context);
-			return result;
 		},
 	};
 }

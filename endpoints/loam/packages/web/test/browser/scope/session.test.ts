@@ -336,14 +336,14 @@ describe('P2-E4: the reviews of step 7 (T3)', () => {
 		const section = page.locator('loam-main loam-projects-section');
 		await expect.poll(() => section.locator('h1').textContent()).toBe('Vault');
 		// An action on its home, which the status line reports by name.
-		await section.locator('violet-button', { hasText: 'Rename' }).click();
+		await section.locator('violet-button', { hasText: 'Edit' }).click();
 		await section
 			.locator('violet-text-field')
 			.filter({ has: page.locator('label:text-is("Name")') })
 			.locator('input')
 			.fill('Vault Keys');
 		await page.keyboard.press('Enter');
-		await expect.poll(() => section.locator('.said').textContent()).toBe('Renamed Vault Keys');
+		await expect.poll(() => section.locator('.said').textContent()).toBe('Saved Vault Keys');
 		await page.getByRole('navigation', { name: 'Apps' }).locator('button.account').click();
 		await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
 		await expect.poll(() => section.locator('h1').textContent()).toBe('Projects');

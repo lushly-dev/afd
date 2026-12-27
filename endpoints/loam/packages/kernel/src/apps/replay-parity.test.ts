@@ -19,9 +19,16 @@ import {
 import { createMcpHandlerFor } from '@lushly-dev/afd-server';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV1, ProjectionV3 } from '@lushly-dev/loam-manifest';
-import { type AppCallContextV1, defineApp, type ManifestV3, success } from '@lushly-dev/loam-sdk';
+import {
+	type AppCallContextV1,
+	type DocumentRecordV1,
+	defineApp,
+	type ManifestV3,
+	type ScopeV1,
+	success,
+} from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { APPROVAL_HEALTH_TABLE } from '../copilot/health.js';
 import { PAGE_DECIDED } from '../errors.js';
@@ -1078,7 +1085,7 @@ describe('#2117: kernel records, WAR ordering, kernel-run reads, and hosted MCP 
 });
 
 /** The probe documents app in the scoped workspace, with one note, `Alpha`, and its journal kept apart. */
-async function probeNote() {
+async function probeNote(definition = PROBE_DOCUMENTS_DEFINITION) {
 	const store = new MemoryAdapter();
 	const docDeployment = () => ({
 		...deployment(),
@@ -1088,10 +1095,7 @@ async function probeNote() {
 		createFixturePorts({
 			...scopedPackages(),
 			'fixtures/book/': { manifest: BOOK_MANIFEST, definition: BOOK },
-			'fixtures/probe/': {
-				manifest: PROBE_DOCUMENTS_MANIFEST,
-				definition: PROBE_DOCUMENTS_DEFINITION,
-			},
+			'fixtures/probe/': { manifest: PROBE_DOCUMENTS_MANIFEST, definition },
 		});
 	const journal = new MemoryJournalSink();
 	const { kernel } = await createScopedWorkspace({
@@ -1137,6 +1141,80 @@ const held = () => {
 };
 
 type Content = CommandResult<{ content: { text: string } | null }>;
+
+it('replays an agent’s read of a document that was moved while it ran as it was let through (#5769)', async () => {
+	const begun = held();
+	const go = held();
+	const note = await probeNote({
+		...PROBE_DOCUMENTS_DEFINITION,
+		handlers: {
+			...PROBE_DOCUMENTS_DEFINITION.handlers,
+			// It reads nothing itself, so nothing holds its place once it is let through.
+			'probe-content-get': (async () => {
+				begun.release();
+				await go.promise;
+				return { success: true, data: { content: null } };
+			}) as never,
+		},
+	});
+	const read = note.kernel.agent.call('probe-content-get', { document: note.document });
+	await begun.promise;
+	const move = note.kernel.call('document-move', { document: note.document, project: 'atlas' });
+	// The move is made, and journaled by now.
+	await vi.waitFor(async () =>
+		expect(await note.get('document', note.document)).toMatchObject({
+			scope: { project: expect.any(String) },
+		})
+	);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	go.release();
+	expect([(await read).success, (await move).success]).toEqual([true, true]);
+	const { commands, different } = await note.replayed();
+	expect(commands.indexOf('probe-content-get')).toBeGreaterThan(commands.indexOf('document-move'));
+	expect(different).toEqual([]);
+});
+
+it('replays an agent’s write whose project was archived while it ran, with its stamp on the document (#5769)', async () => {
+	const begun = held();
+	const go = held();
+	const { handlers } = PROBE_DOCUMENTS_DEFINITION;
+	const note = await probeNote({
+		...PROBE_DOCUMENTS_DEFINITION,
+		handlers: {
+			...handlers,
+			'probe-content-set': (async (
+				...asked: Parameters<(typeof handlers)['probe-content-set']>
+			) => {
+				begun.release();
+				await go.promise;
+				return handlers['probe-content-set']?.(...asked);
+			}) as never,
+		},
+	});
+	const { kernel, document } = note;
+	await kernel.call('autonomy-set', { level: 'workspace', instance: 'probe', mode: 'act' });
+	const moved = await kernel.call<DocumentRecordV1>('document-move', {
+		document,
+		project: 'atlas',
+	});
+	const wrote = kernel.agent.call(
+		'probe-content-set',
+		{ document, text: 'One' },
+		{ scope: moved.data?.scope as ScopeV1 }
+	);
+	await begun.promise;
+	expect((await kernel.call('project-archive', { project: 'atlas' })).success).toBe(true);
+	go.release();
+	expect((await wrote).error).toBeUndefined();
+	// Read in the journal, so a replay that lost the stamp differs here.
+	const read = await kernel.call<DocumentRecordV1>('document-get', { document });
+	expect(read.data?.updatedAt).toBeGreaterThan(moved.data?.updatedAt as number);
+	const { commands, different } = await note.replayed();
+	expect(commands.indexOf('probe-content-set')).toBeGreaterThan(
+		commands.indexOf('project-archive')
+	);
+	expect(different).toEqual([]);
+});
 
 /**
  * #2705: a type's instance query reads the record (its check) and then the content, and a concurrent instance mutation

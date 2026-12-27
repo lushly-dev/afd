@@ -66,6 +66,10 @@
 			"types": "./dist/identity/person-lifecycle.d.ts",
 			"import": "./dist/identity/person-lifecycle.js"
 		},
+		"./project-search": {
+			"types": "./dist/scope/project-search.d.ts",
+			"import": "./dist/scope/project-search.js"
+		},
 		"./trust-records": {
 			"types": "./dist/trust-records.d.ts",
 			"import": "./dist/trust-records.js"

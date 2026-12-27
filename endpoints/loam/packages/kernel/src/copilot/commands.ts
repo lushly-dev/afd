@@ -237,6 +237,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		},
 		kernelFailure: kit.kernelFailure,
 		enterable: (context) => deps.enterable?.(context) ?? true,
+		letGo: ({ traceId }) => void (traceId !== undefined && deps.suspendOrder?.(traceId, true)),
 		...(deps.deferredToServer ? { deferredToServer: deps.deferredToServer } : {}),
 		projectNotFound: () => kit.projectNotFound(),
 	});

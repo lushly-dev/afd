@@ -58,6 +58,7 @@ export const styles = css`
 	}
 	p {
 		margin: 0;
+		overflow-wrap: anywhere;
 	}
 	a {
 		color: var(--violet-color-text-primary);
@@ -137,7 +138,7 @@ export const styles = css`
 		background: var(--violet-color-surface-subtle);
 	}
 	td:first-child {
-		inline-size: 50%;
+		inline-size: 40%;
 	}
 	td:not(:first-child) {
 		color: var(--violet-color-text-secondary);
@@ -181,6 +182,8 @@ export const styles = css`
 	}
 	dd {
 		margin: 0;
+		min-inline-size: 0;
+		overflow-wrap: anywhere;
 	}
 	.facts {
 		display: grid;

@@ -25,7 +25,7 @@ interface Options {
 	name?: string;
 	signal?: AbortSignal;
 	/** The handler, given its store's order. */
-	handler?: (store: { read(): void; wrote(): void }) => Promise<void>;
+	handler?: (store: { read(refused?: boolean): void; wrote(): void }) => Promise<void>;
 	/** The chain's work after the handler: the gates, the scope middleware, the write-through. */
 	after?: () => Promise<void>;
 }
@@ -260,6 +260,68 @@ describe('journal-order (#1936)', () => {
 		await expect(read).resolves.toBe(ok);
 	});
 
+	it('keeps the place of a write whose call is aborted, before its wait or during it', async () => {
+		for (const early of [true, false]) {
+			const { log, call } = harness();
+			const slow = deferred();
+			const read = call('r', { handler: async (own) => own.read(), after: () => slow.promise });
+			await tick();
+			const controller = new AbortController();
+			if (early) controller.abort();
+			const write = call('w', {
+				mutation: true,
+				name: 'book-sign',
+				signal: controller.signal,
+				handler: async (own) => own.wrote(),
+			});
+			await tick();
+			controller.abort();
+			await tick();
+			slow.resolve();
+			await Promise.all([read, write]);
+			expect(log).toEqual(['r', 'w']);
+		}
+	});
+
+	it('keeps a refused write between the writes around it, stopped or not, and holds up no read', async () => {
+		const { log, call } = harness();
+		const slow = deferred();
+		const controller = new AbortController();
+		const write = {
+			mutation: true,
+			name: 'book-sign',
+			handler: async (own) => own.wrote(),
+		} satisfies Options;
+		const first = call('w1', { ...write, after: () => slow.promise });
+		await tick();
+		const refused = call('no', {
+			mutation: true,
+			name: 'book-sign',
+			signal: controller.signal,
+			handler: async (own) => own.read(true),
+		});
+		const last = call('w2', write);
+		controller.abort();
+		await tick();
+		expect(log).toEqual([]);
+		slow.resolve();
+		await Promise.all([first, refused, last]);
+		expect(log).toEqual(['w1', 'no', 'w2']);
+
+		// A refusal behind a slow read's write holds up a write after it, and no read.
+		const again = deferred();
+		const held = call('no2', {
+			mutation: true,
+			handler: async (own) => own.read(true),
+			after: () => again.promise,
+		});
+		await tick();
+		await call('r', { handler: async (own) => own.read() });
+		again.resolve();
+		await held;
+		expect(log.slice(3)).toEqual(['r', 'no2']);
+	});
+
 	it('clears a forged autonomy, and hands a replay’s to the gate by symbol alone', async () => {
 		for (const replaying of [false, true]) {
 			const { order } = harness(replaying);
@@ -421,6 +483,35 @@ describe('journal-order: a nested read (#2727)', () => {
 		answer();
 		await outer;
 		expect(log).toEqual(['w', 'outer']);
+	});
+
+	it('releases a refused call’s place too when a later nested call suspends, a mutation’s own among them', async () => {
+		const { order, log, call } = harness();
+		const answered = deferred();
+		const waiting = deferred();
+		order.begin('outer', true, {}, false, 'book-sign');
+		const outer = order
+			.turn('book-sign', {}, { traceId: 'outer' } as CommandContext, async () => {
+				order.begin('no', true, { parent: 'outer' }, false, 'book-sign');
+				order.store('no', 'book').read(true);
+				order.end('no');
+				order.begin('asks', true, { parent: 'outer' }, false, 'book-sign');
+				order.suspend('asks');
+				waiting.resolve();
+				await answered.promise;
+				order.end('asks');
+				return ok;
+			})
+			.then(() => {
+				log.push('outer');
+				order.appended('outer');
+				order.end('outer');
+			});
+		await waiting.promise;
+		await call('w', { mutation: true, handler: async (store) => store.wrote() });
+		expect(log).toEqual(['w']);
+		answered.resolve();
+		await outer;
 	});
 
 	it('never holds a write on a nested read under a call a replay answers from its record (project-summary-get)', async () => {
@@ -697,6 +788,41 @@ describe('journal-order (#2117)', () => {
 		releaseSuspended();
 		await suspendedRead;
 		expect(log).toEqual(['move-w', 'slot-r']);
+	});
+
+	it('gives a call the gate let through no place for what the gate read, before a write or after one (#5769)', async () => {
+		const { order, log } = harness();
+		const write = async (traceId: string, resource: string, appended?: Promise<void>) => {
+			order.begin(traceId, true, {}, false, 'project-update');
+			const context = { traceId } as CommandContext;
+			await order.turn('project-update', {}, context, async () => {
+				order.store(traceId, resource).wrote();
+				return ok;
+			});
+			await appended;
+			log.push(traceId);
+			order.appended(traceId);
+			order.end(traceId);
+		};
+		let append!: () => void;
+		const held = new Promise<void>((resolve) => {
+			append = resolve;
+		});
+		const earlier = write('earlier', 'record:project', held);
+		order.begin('read', false, {}, false, 'probe-export');
+		await order.turn('probe-export', {}, { traceId: 'read' } as CommandContext, async () => {
+			order.store('read', 'record:project').read();
+			order.store('read', 'record:document').read();
+			order.suspend('read', true);
+			await write('later', 'record:document');
+			return ok;
+		});
+		log.push('read');
+		order.appended('read');
+		order.end('read');
+		append();
+		await earlier;
+		expect(log).toEqual(['later', 'read', 'earlier']);
 	});
 
 	it('purges stale WAR edges on suspend() so a post-resume re-read still waits on an in-flight writer (#2117)', async () => {

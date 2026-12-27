@@ -767,7 +767,7 @@ export async function createKernelParts(
 				runNow: (iface, name, input, fields, made = {}) =>
 					execute(iface, name, input, made, fields as KernelCallFields),
 				recordOrder: (traceId, resource) => order.store(traceId, resource),
-				suspendOrder: (traceId) => order.suspend(traceId),
+				suspendOrder: order.suspend,
 				emit,
 				commandNames: () => [...(mutations?.keys() ?? [])],
 				definitionOf: (name) => current.commands.find((command) => command.name === name),

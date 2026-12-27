@@ -427,6 +427,37 @@ describe('P2-E7: what an app reads through a port', () => {
 		expect(open.data?.project.slug).toBe('atlas');
 	});
 
+	it('says nothing of whose a project is or what it is for, whatever an app asks (#5769)', async () => {
+		const { kernel } = await scoped();
+		await kernel.call('project-update', {
+			project: 'atlas',
+			customer: 'Coast Candles',
+			purpose: 'Sell candles',
+		});
+		const surface = kernel.appPort('dual').surface({ scope: WORKSPACE });
+		const listed = await surface.call('project-list');
+		expect(listed.data).toMatchObject({ total: 2 });
+		expect(listed.data).not.toHaveProperty('customers');
+		for (const query of ['coast', 'sell'])
+			expect((await surface.call('project-list', { query })).data).toEqual({
+				projects: [],
+				total: 0,
+			});
+		for (const input of [{ customer: 'Coast Candles' }, { customer: null }, { sort: 'customer' }])
+			expect(codeOf(await surface.call('project-list', input))).toBe('VALIDATION_ERROR');
+		expect(
+			(await surface.call('project-list', { query: 'atlas', sort: 'name' })).data
+		).toMatchObject({ total: 1 });
+		for (const [command, input] of [
+			['project-list', {}],
+			['project-get', { project: 'atlas' }],
+			['scope-get', {}],
+		] as const) {
+			const answer = JSON.stringify(await surface.call(command, input));
+			expect(answer, command).not.toMatch(/Coast|Sell|customer|purpose/);
+		}
+	});
+
 	it('lists projects with no members and no writer, and none the actor may not enter', async () => {
 		const workspace = await scoped();
 		const surface = workspace.kernel.appPort('dual').surface({ scope: WORKSPACE });

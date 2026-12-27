@@ -633,13 +633,19 @@ export function copilotPartsOf(
 		handlerRefuses: (name, input) =>
 			refs.settings()?.refusesAgent(name, input) === true ||
 			membersHandOff(name, input, (slug) => teamListed(scope.workspaceApps.all(), slug)),
-		enterable: (context) =>
-			scope.allows(
+		enterable: (context) => {
+			const allowed = scope.allows(
 				context.actor as AccessActorV1,
 				(context as { scope?: ScopeV1 }).scope ?? {
 					workspace: scope.workspace.id,
 				}
-			),
+			);
+			// Refused by a write that ended since the call's checks: its entry keeps its place after it (#5769).
+			if (!allowed && context.traceId !== undefined)
+				deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+			return allowed;
+		},
+		...(deps.suspendOrder ? { suspendOrder: deps.suspendOrder } : {}),
 		internal: (name) => INTERNAL_COMMANDS.includes(name),
 		digest: async (value) => refs.digest(value),
 		now,

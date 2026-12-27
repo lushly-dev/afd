@@ -583,6 +583,7 @@ Phase 4's `resolveAutonomy` runs before every call the copilot or the agent inte
   - `shell-open` counts where main goes: a document's own scope, the project itself, else the link's scope;
   - a project or record the caller may not enter is refused as a missing one is, before any question, and a linked document they may not read is left out of the question as it is of the answer;
   - when Loam cannot work out the project, the call is at most `ask`, and the chain gains the ceiling `target`;
+  - a call let through takes no place in the journal from what was read to decide it, nor from the checks before that, so no write waits while its handler does: a replay takes from the entry that it was let through, and refuses it for nothing that has moved since. One that asks keeps its place;
   - any other command meets its call's scope's rule alone. So does `project-list`, which an agent needs to find a project's id, and an app's command, which always runs in its call's scope.
 - **Destructive and approval-held commands** are at most `ask` for the copilot and the agent interface, in every session. An owner's `act` row does not raise them.
 - **Mounted reads of a vouched server.** Phase 4's default for a mounted tool is `ask` (its 4.2), which would stop every read of mail at five pending (its 7.2). **For an instance whose entry says `labels = "per-part"`, phase 5 makes the default `act` for a command that is not a mutation** by phase 1's 7.4 precedence. Mutations stay `ask` by default.
