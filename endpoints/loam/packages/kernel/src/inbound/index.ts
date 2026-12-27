@@ -334,11 +334,17 @@ function proxy(
 			// the person has open, and never the workspace in place of a project nobody can name (#5682).
 			const scope = context.scope ?? connections.scopeOf(command.name, context.inboundConnection);
 			if (typeof scope === 'object' && 'success' in scope) return scope;
+			// Resolve the page-local handle synchronously beside `activity/feed.ts`'s `person()` so a concurrent sign-in can
+			// never pair one person's handle with another person's feed (#6152).
+			const inboundConnection = context.inboundConnection;
 			// Desktop loopback clients run as `loam-inbound` or `loam-inbound-<client>` acting `onBehalfOf` the signed-in desktop person
 			// (never a scoped `agt_*` agent member); `HUMAN_COMMANDS` (`run-share`, `run-stop`) stay unreachable.
 			const options: CallOptions = {
 				agent: context.inboundAgent ?? INBOUND_AGENT,
 				scope,
+				...(inboundConnection !== undefined
+					? { connection: (who) => connections.handleOf(inboundConnection, who) }
+					: {}),
 				onLabels: (labels: ResultLabelsV1) => {
 					kept = { mode: labels.mode, sources: labels.sources };
 				},

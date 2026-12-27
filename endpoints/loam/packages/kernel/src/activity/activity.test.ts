@@ -326,6 +326,71 @@ describe('what an agent does, as it does it (#5635)', () => {
 		data(await kernel.agent.call('pictures-picture-list', {}, SKETCHER));
 		expect(heard).toHaveLength(2);
 	});
+
+	it('carries an outside connection handle across waits and tasks, and never on other agents (#6152)', async () => {
+		const handle = `con_${'a1'.repeat(16)}`;
+		const { kernel, journal, pictures } = await setup({ ...TRUSTED, asTask: ['picture-crop'] });
+		const { heard } = await listen(kernel);
+		// Named and unnamed outside calls carry `connection` when passed, and omit it when absent.
+		await kernel.agent.call(
+			'pictures-picture-list',
+			{},
+			{ agent: 'loam-inbound-sketcher', connection: handle }
+		);
+		await kernel.agent.call(
+			'pictures-picture-list',
+			{},
+			{ agent: INBOUND_AGENT, connection: handle }
+		);
+		await kernel.agent.call('pictures-picture-list', {}, SKETCHER);
+		// Non-outside agent calls never carry `connection`.
+		await kernel.call('pictures-picture-list', {}, { connection: handle });
+		expect(heard.filter(({ state }) => state === 'done').map(({ agent }) => agent)).toEqual([
+			{ kind: 'outside', client: 'sketcher', connection: handle },
+			{ kind: 'outside', connection: handle },
+			{ kind: 'outside', client: 'sketcher' },
+		]);
+		expect('connection' in (heard[4]?.agent ?? {})).toBe(false);
+
+		// Confirmed call preserves `connection` across asked -> started -> done.
+		heard.length = 0;
+		await kernel.agent.call(
+			'pictures-picture-delete',
+			{ picture: 'pic_7' },
+			{ agent: 'loam-inbound-sketcher', connection: handle }
+		);
+		const ntf = heard[0]?.notification as string;
+		data(await kernel.call('notification-act', { notification: ntf, answer: 'confirm' }));
+		expect(heard.map(({ state, agent }) => [state, agent])).toEqual([
+			['asked', { kind: 'outside', client: 'sketcher', connection: handle }],
+			['started', { kind: 'outside', client: 'sketcher', connection: handle }],
+			['done', { kind: 'outside', client: 'sketcher', connection: handle }],
+		]);
+
+		// Task call preserves `connection` across started -> working -> done.
+		heard.length = 0;
+		const { task } = data<{ task: { id: string } }>(
+			await kernel.agent.call(
+				'task-start',
+				{ command: 'pictures-picture-crop', input: { picture: 'pic_7' } },
+				{ agent: 'loam-inbound-sketcher', connection: handle }
+			)
+		);
+		const [upstream] = pictures.tasks.values();
+		Object.assign(upstream as object, {
+			status: 'completed',
+			result: { structuredContent: { success: true } },
+		});
+		await kernel.call('task-get', { task: task.id });
+		expect(heard.map(({ state, agent }) => [state, agent])).toEqual([
+			['started', { kind: 'outside', client: 'sketcher', connection: handle }],
+			['working', { kind: 'outside', client: 'sketcher', connection: handle }],
+			['done', { kind: 'outside', client: 'sketcher', connection: handle }],
+		]);
+
+		// The opaque handle is never written to the journal.
+		expect(JSON.stringify(await journal.read())).not.toContain(handle);
+	});
 });
 
 describe('the feed by itself', () => {

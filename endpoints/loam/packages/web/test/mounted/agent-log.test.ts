@@ -882,6 +882,310 @@ describe('the log of an agent outside Loam (#5745)', () => {
 			// The box goes with the next drawing, just after its lines.
 			await expect.poll(() => log(page).locator('.places').isVisible(), POLL).toBe(false);
 		});
+
+		it('tells apart calls from two agents of the same name, and handles gone agents cleanly (#6152)', async () => {
+			const { page, violations, errors } = await desktop();
+			await project(page, 'Atlas');
+			await project(page, 'Beacon');
+			await tabs(page).nth(1).click();
+
+			// Single agent of that name reads as today (no agent label in `.where`).
+			await outside(page, 'initialize', {}, 'claude-code', ONE);
+			await outside(page, 'connection-project-set', { project: 'atlas' }, 'claude-code', ONE);
+			await outside(page, 'pictures-picture-make', {}, 'claude-code', ONE);
+			await expect
+				.poll(() => lines(page).locator('.where').allInnerTexts(), POLL)
+				.toEqual(['Pictures']);
+			expect(await shown(page)).toBe('Claude Code');
+
+			// Open line 1's details and focus its summary before the second agent arrives: both must survive redraws.
+			await lines(page).first().locator('summary').click();
+			await lines(page).first().locator('summary').focus();
+			await expect
+				.poll(() => lines(page).first().locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code');
+
+			// Second Claude Code window connects: line 1 redraws in place to show `Claude Code (1)`, keeping open details and focus.
+			await outside(page, 'initialize', {}, 'claude-code', TWO);
+			await outside(page, 'connection-project-set', { project: 'beacon' }, 'claude-code', TWO);
+			await expect
+				.poll(() => lines(page).locator('.where').allInnerTexts(), POLL)
+				.toEqual(['Claude Code (1) · Pictures']);
+			await expect
+				.poll(() => lines(page).first().locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code (1)');
+			expect(
+				await lines(page)
+					.first()
+					.locator('details')
+					.evaluate((d) => (d as HTMLDetailsElement).open)
+			).toBe(true);
+			expect(await focused(page)).toMatch(/^Picture make/);
+			expect(await shown(page)).toBe('Claude Code');
+
+			// Second window makes a call: each line names the right one and the tab switches to "Outside agents".
+			await outside(page, 'pictures-picture-list', {}, 'claude-code', TWO);
+			await expect
+				.poll(() => lines(page).locator('.where').allInnerTexts(), POLL)
+				.toEqual(['Claude Code (1) · Pictures', 'Claude Code (2) · Pictures']);
+			await lines(page).nth(1).locator('summary').click();
+			await expect
+				.poll(() => lines(page).nth(1).locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code (2)');
+			expect(await shown(page)).toBe('Outside agents');
+
+			// Neither wire ids nor opaque handles appear anywhere in the DOM.
+			const listed = (await kernelCall(page, 'connection-list', {})) as {
+				data: { connections: Array<{ connection: string }> };
+			};
+			const handles = listed.data.connections.map((c) => c.connection);
+			expect(handles).toHaveLength(2);
+			for (const h of handles) expect(h).toMatch(/^con_[0-9a-f]{32}$/);
+			const domText = await page.evaluate(() => {
+				const all = (root: ParentNode): string =>
+					[...root.querySelectorAll('*')]
+						.map((each) => each.outerHTML + (each.shadowRoot ? all(each.shadowRoot) : ''))
+						.join('');
+				return all(document);
+			});
+			for (const secret of [ONE, TWO, ...handles]) expect(domText).not.toContain(secret);
+
+			// A call from an unseen handle does NOT say it left the list while `connection-list` fails; only after a
+			// post-call `connection-list` read succeeds omitting it does the details row add the note.
+			const THREE = 'three'.padEnd(22, '3');
+			const dropped = handles[1]; // oldest connection (ONE)
+			await log(page).evaluate((element, omitted) => {
+				const own = element as unknown as {
+					kernel: {
+						call(
+							name: string,
+							input?: unknown
+						): Promise<{
+							success: boolean;
+							data?: { connections?: Array<{ connection: string }> };
+						}>;
+					};
+					show(which: string): void;
+				};
+				const real = own.kernel.call.bind(own.kernel);
+				const mode = { failList: true, omit: new Set<string>() };
+				(window as unknown as { listMode?: typeof mode }).listMode = mode;
+				own.kernel = new Proxy(own.kernel, {
+					get(target, prop, receiver) {
+						if (prop !== 'call') return Reflect.get(target, prop, receiver);
+						return async (name: string, input?: unknown) => {
+							if (name === 'connection-list' && mode.failList) return { success: false };
+							const res = await real(name, input);
+							if (name === 'connection-list' && res.success && res.data?.connections) {
+								return {
+									...res,
+									data: {
+										connections: res.data.connections.filter((c) => !mode.omit.has(c.connection)),
+									},
+								};
+							}
+							return res;
+						};
+					},
+				});
+				if (omitted) mode.omit.add(omitted);
+			}, dropped);
+			await outside(page, 'initialize', {}, 'claude-code', THREE);
+			await outside(page, 'pictures-picture-list', {}, 'claude-code', THREE);
+			await expect.poll(() => lines(page).count(), POLL).toBe(3);
+			await lines(page).nth(2).locator('summary').click();
+			await expect
+				.poll(() => lines(page).nth(2).locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code');
+			expect(await lines(page).nth(2).locator('dd').allInnerTexts()).not.toContain(
+				'Claude Code (this agent is no longer in the list)'
+			);
+
+			// Now let a post-call `connection-list` succeed omitting ONE and THREE: both show plain `Claude Code` on
+			// the line and note in details that this agent is no longer in the list, while TWO stays plain `Claude Code`.
+			const listedAll = (await kernelCall(page, 'connection-list', {})) as {
+				data: { connections: Array<{ connection: string }> };
+			};
+			const threeHandle = listedAll.data.connections[0]?.connection;
+			await log(page).evaluate((element, third) => {
+				const mode = (window as unknown as { listMode?: { failList: boolean; omit: Set<string> } })
+					.listMode;
+				if (mode) {
+					mode.failList = false;
+					if (third) mode.omit.add(third);
+				}
+				(element as unknown as { show(which: string): void }).show('outside');
+			}, threeHandle);
+			await expect
+				.poll(() => lines(page).locator('.where').allInnerTexts(), POLL)
+				.toEqual(['Claude Code · Pictures', 'Claude Code · Pictures', 'Claude Code · Pictures']);
+			await expect
+				.poll(() => lines(page).first().locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code (this agent is no longer in the list)');
+			await expect
+				.poll(() => lines(page).nth(2).locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code (this agent is no longer in the list)');
+			await expect
+				.poll(() => lines(page).nth(1).locator('dd').allInnerTexts(), POLL)
+				.toContain('Claude Code');
+			expect(await lines(page).nth(1).locator('dd').allInnerTexts()).not.toContain(
+				'Claude Code (this agent is no longer in the list)'
+			);
+			expect(violations).toEqual([]);
+			expect(errors).toEqual([]);
+		});
+
+		it('keeps the agent number uncut at narrow widths (280px, 306px drawer, 360px) and wide panes (#6152)', async () => {
+			const { page, violations, errors } = await desktop();
+			const LONG_CLIENT = 'a-very-long-outside-agent-name-for-narrow-checks';
+			await outside(page, 'initialize', {}, LONG_CLIENT, ONE);
+			await outside(page, 'initialize', {}, LONG_CLIENT, TWO);
+			await outside(page, 'pictures-picture-make', {}, LONG_CLIENT, ONE);
+			await outside(page, 'document-trash', { document: 'doc_none' }, LONG_CLIENT, TWO);
+			await outside(page, 'pictures-picture-delete', { picture: 'pic_7' }, LONG_CLIENT, TWO);
+			await expect.poll(() => lines(page).count(), POLL).toBe(3);
+			await expect
+				.poll(() => lines(page).nth(2).locator('.where').textContent(), POLL)
+				.toContain('(2)');
+			await lines(page).nth(2).locator('.question violet-approval-card').waitFor(POLL);
+
+			const measureLine = (index: number) =>
+				lines(page)
+					.nth(index)
+					.locator('summary')
+					.evaluate((summary) => {
+						const what = summary.querySelector<HTMLElement>('.what');
+						const where = summary.querySelector<HTMLElement>('.where');
+						const state = summary.querySelector<HTMLElement>('.state');
+						if (!what || !where || !state) return null;
+						const text = where.textContent ?? '';
+						const token = '(2)';
+						const at = text.indexOf(token);
+						let tokenRect: { width: number; right: number } | null = null;
+						if (at >= 0 && where.firstChild) {
+							const range = summary.ownerDocument.createRange();
+							range.setStart(where.firstChild, at);
+							range.setEnd(where.firstChild, at + token.length);
+							const rect = range.getBoundingClientRect();
+							tokenRect = { width: rect.width, right: rect.right };
+						}
+						const whatRect = what.getBoundingClientRect();
+						const whereRect = where.getBoundingClientRect();
+						const stateRect = state.getBoundingClientRect();
+						const summaryRect = summary.getBoundingClientRect();
+						return {
+							whatTop: whatRect.top,
+							whatBottom: whatRect.bottom,
+							whereTop: whereRect.top,
+							whereRight: whereRect.right,
+							whereScrollWidth: where.scrollWidth,
+							whereClientWidth: where.clientWidth,
+							stateTop: stateRect.top,
+							stateRight: stateRect.right,
+							summaryRight: summaryRect.right,
+							tokenRect,
+							text,
+						};
+					});
+
+			const checkNarrow = async (label: string) => {
+				for (const index of [1, 2]) {
+					const geometry = await measureLine(index);
+					expect(geometry, `${label} line ${index}`).not.toBeNull();
+					if (!geometry) continue;
+					expect(geometry.text, `${label} line ${index}`).toContain('(2)');
+					// Two rows: title and state share row 1 even with a long title ("Move a document to the trash") or "Waiting for you".
+					expect(
+						Math.abs(geometry.stateTop - geometry.whatTop),
+						`${label} line ${index}`
+					).toBeLessThan(8);
+					expect(geometry.whereTop, `${label} line ${index}`).toBeGreaterThanOrEqual(
+						geometry.whatBottom - 2
+					);
+					expect(geometry.whereScrollWidth, `${label} line ${index}`).toBeLessThanOrEqual(
+						geometry.whereClientWidth + 1
+					);
+					expect(geometry.stateRight, `${label} line ${index}`).toBeLessThanOrEqual(
+						geometry.summaryRight + 1
+					);
+					expect(geometry.tokenRect?.width ?? 0, `${label} line ${index}`).toBeGreaterThan(0);
+					expect(
+						geometry.tokenRect?.right ?? Number.POSITIVE_INFINITY,
+						`${label} line ${index}`
+					).toBeLessThanOrEqual(geometry.whereRight + 1);
+				}
+			};
+
+			// 360px default pane width and 280px min pane width, with both a long title and "Waiting for you".
+			await checkNarrow('360px default pane');
+			await kernelCall(page, 'layout-set', { agents: { width: 280 } });
+			await checkNarrow('280px min pane');
+
+			// Wide panes (> 440px list width): title and agent stay side by side and `(2)` is never cut off.
+			for (const width of [470, 520]) {
+				await kernelCall(page, 'layout-set', { agents: { width } });
+				await expect
+					.poll(async () => {
+						const g = await measureLine(2);
+						return g ? Math.abs(g.whereTop - g.whatTop) : Number.POSITIVE_INFINITY;
+					}, POLL)
+					.toBeLessThan(8);
+				for (const index of [1, 2]) {
+					const g = await measureLine(index);
+					expect(g, `${width}px wide pane line ${index}`).not.toBeNull();
+					if (g) {
+						expect(g.whereScrollWidth, `${width}px wide pane line ${index}`).toBeLessThanOrEqual(
+							g.whereClientWidth + 1
+						);
+						expect(g.tokenRect?.width ?? 0, `${width}px wide pane line ${index}`).toBeGreaterThan(
+							0
+						);
+						expect(
+							g.tokenRect?.right ?? Number.POSITIVE_INFINITY,
+							`${width}px wide pane line ${index}`
+						).toBeLessThanOrEqual(g.whereRight + 1);
+					}
+				}
+			}
+
+			// Low desktop window (480px): `.lines` still has room.
+			await kernelCall(page, 'layout-set', { agents: { width: 360 } });
+			await page.setViewportSize({ width: 1280, height: 480 });
+			await expect
+				.poll(
+					() =>
+						log(page)
+							.locator('.lines')
+							.evaluate((list) => list.clientHeight),
+					POLL
+				)
+				.toBeGreaterThanOrEqual(48);
+
+			// 306px compact drawer (360x640 viewport): check two-row layout with waiting call, then decline and check axe across 306px, 360px and 280px in all themes.
+			await page.setViewportSize({ width: 360, height: 640 });
+			await kernelCall(page, 'layout-set', { compact: { drawer: 'agents' } });
+			await page.locator('loam-agents dialog[open]').waitFor(POLL);
+			await checkNarrow('306px compact drawer');
+			await lines(page).nth(2).getByRole('button', { name: 'Decline' }).click({ timeout: 5_000 });
+			await expect
+				.poll(() => lines(page).nth(2).locator('.state').textContent(), POLL)
+				.toBe('Not run');
+			for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+				await setTheme(page, theme);
+				expect(await axe(page), `306px ${theme}`).toEqual([]);
+			}
+			await page.setViewportSize({ width: 1280, height: 900 });
+			for (const width of [360, 280]) {
+				await kernelCall(page, 'layout-set', { agents: { open: true, width } });
+				await checkNarrow(`${width}px pane after decline`);
+				for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+					await setTheme(page, theme);
+					expect(await axe(page), `${width}px ${theme}`).toEqual([]);
+				}
+			}
+			expect(violations).toEqual([]);
+			expect(errors).toEqual([]);
+		});
 	});
 
 	it('has no tabs, and loads none, where this Loam takes no agents from outside', async () => {

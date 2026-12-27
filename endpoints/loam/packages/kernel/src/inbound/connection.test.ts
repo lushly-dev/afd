@@ -560,6 +560,7 @@ describe('the person’s access is checked again before each command (#5682)', (
 
 describe('the person sees which project each outside connection works in (#5682)', () => {
 	type Row = {
+		connection: string;
 		client: string | null;
 		number: number;
 		state: string;
@@ -648,11 +649,20 @@ describe('the person sees which project each outside connection works in (#5682)
 		await agent.set('atlas');
 		await agent.where();
 		const listed = await kernel.call('connection-list');
-		expect(
-			Object.keys((listed.data as { connections: Row[] }).connections[0] ?? {}).sort()
-		).toEqual(['client', 'number', 'project', 'state', 'usedAt']);
+		const first = (listed.data as { connections: Row[] }).connections[0];
+		expect(Object.keys(first ?? {}).sort()).toEqual([
+			'client',
+			'connection',
+			'number',
+			'project',
+			'state',
+			'usedAt',
+		]);
+		expect(first?.connection).toMatch(/^con_[0-9a-f]{32}$/);
+		expect(first?.connection).not.toBe(agent.connection);
 		const entries = await journal.read();
 		expect(JSON.stringify([listed, entries, events])).not.toContain(agent.connection);
+		expect(JSON.stringify([entries, events])).not.toContain(first?.connection);
 		// A read of the page's memory, which a replay has nothing of.
 		expect(entries.map(({ command }) => command)).not.toContain('connection-list');
 
@@ -761,6 +771,191 @@ describe('the person sees which project each outside connection works in (#5682)
 		expect(await list(workspace)).toHaveLength(CONNECTIONS_MAX);
 		expect(await works.where()).toEqual(WORKSPACE);
 		expect(await rows(workspace)).not.toContain('sketcher 1: unset');
+	});
+
+	it('tags each outside call in the activity feed with its connection’s opaque handle (#6152)', async () => {
+		const workspace = await open();
+		const { inbound, kernel, journal } = workspace;
+		const heard: Array<{
+			command: string;
+			state: string;
+			agent: { kind: string; client?: string; connection?: string };
+		}> = [];
+		const stop = await kernel.activity?.subscribe((message) => heard.push(message as never));
+		try {
+			const one = await connect(inbound, undefined, 'claude-code');
+			const two = await connect(inbound, undefined, 'claude-code');
+			const alike = await connect(inbound, undefined, 'claude-code-cli');
+			const unnamedOne = await connect(inbound, undefined, undefined);
+			const unnamedTwo = await connect(inbound, undefined, undefined);
+			await one.set('atlas');
+			await two.set('beacon');
+			const listed = await list(workspace);
+			expect(listed).toHaveLength(5);
+			const handles = listed.map((row) => row.connection);
+			// Every connection gets a distinct random handle, never the wire session id.
+			expect(new Set(handles).size).toBe(5);
+			for (const h of handles) expect(h).toMatch(/^con_[0-9a-f]{32}$/);
+			for (const conn of [one, two, alike, unnamedOne, unnamedTwo])
+				expect(handles).not.toContain(conn.connection);
+
+			await one.where();
+			await two.where();
+			await alike.where();
+			await unnamedOne.where();
+			await unnamedTwo.where();
+			// Sessionless call carries no handle.
+			await inbound.handle(
+				{
+					jsonrpc: '2.0',
+					id: ++next,
+					method: 'tools/call',
+					params: { name: 'dual-where', arguments: {} },
+				},
+				'claude-code'
+			);
+			const done = heard.filter(
+				({ command, state }) => command === 'dual-where' && state === 'done'
+			);
+			// `connection-list` is newest-first: [unnamedTwo, unnamedOne, alike, two, one].
+			expect(done.map(({ agent }) => agent.connection)).toEqual([
+				listed[4]?.connection,
+				listed[3]?.connection,
+				listed[2]?.connection,
+				listed[1]?.connection,
+				listed[0]?.connection,
+				undefined,
+			]);
+			expect('connection' in (done[5]?.agent ?? {})).toBe(false);
+			// Neither wire ids nor opaque handles appear in the journal.
+			const journalText = JSON.stringify(await journal.read());
+			for (const h of handles) expect(journalText).not.toContain(h);
+			for (const conn of [one, two, alike, unnamedOne, unnamedTwo])
+				expect(journalText).not.toContain(conn.connection as string);
+		} finally {
+			stop?.();
+		}
+	});
+
+	it('never leaks one person’s connection handle or count into another person’s feed (#6152)', async () => {
+		const workspace = await open({ auth: new MockAuthAdapter() });
+		const { inbound, kernel, source } = workspace;
+		const signIn = (email: string) =>
+			kernel.call('auth-sign-in', { method: 'credentials', email, password: 'x' });
+		const heard: Array<{
+			command: string;
+			state: string;
+			agent: { kind: string; client?: string; connection?: string };
+		}> = [];
+		const stop = await kernel.activity?.subscribe((message) => heard.push(message as never));
+		try {
+			await signIn('someone@example.com');
+			const holds = await connect(inbound, undefined, 'claude-code');
+			const explicit = await connect(inbound, undefined, 'claude-code');
+			const midBatch = await connect(inbound, undefined, 'claude-code');
+			await holds.set('atlas');
+			await explicit.set('atlas');
+			const personAList = await list(workspace);
+			const personAHandles = new Set(personAList.map((row) => row.connection));
+			expect(personAHandles.size).toBe(3);
+
+			// Mid-batch workspace-mode person switch: step 2 under Person B must not carry Person A's handle.
+			const before = source.agent;
+			const switchedAt = { count: 0 };
+			watch(source, async (at) => {
+				if (at === 1) {
+					switchedAt.count = heard.length;
+					await signIn('other@example.com');
+				}
+			});
+			await midBatch.call('afd-batch', {
+				commands: [WHERE, WHERE],
+				options: { parallelism: 1 },
+			});
+			source.agent = before;
+			const afterSwitch = heard
+				.slice(switchedAt.count)
+				.filter(({ command }) => command === 'dual-where');
+			expect(afterSwitch.length).toBeGreaterThan(0);
+			for (const entry of afterSwitch) {
+				expect(entry.agent.connection).toBeUndefined();
+				expect('connection' in entry.agent).toBe(false);
+			}
+
+			// Now signed in as Person B. Clear captured feed and test every cross-person path.
+			heard.length = 0;
+
+			// 1. Explicit `_meta` scope on a connection still holding Person A's project: emits NO handle to Person B.
+			await explicit.where(WORKSPACE);
+			const explicitDone = heard.find(
+				({ command, state }) => command === 'dual-where' && state === 'done'
+			);
+			expect(explicitDone).toBeDefined();
+			expect(explicitDone?.agent.connection).toBeUndefined();
+			expect('connection' in (explicitDone?.agent ?? {})).toBe(false);
+			// Person A's explicit connection is still not listed under Person B.
+			expect((await list(workspace)).some((row) => personAHandles.has(row.connection))).toBe(false);
+
+			// 2. STILL_ANSWERED call on Person A's project-holding connection: ownership moves to Person B with a FRESH handle.
+			heard.length = 0;
+			const listedProjects = await holds.call('project-list');
+			expect(listedProjects.success).toBe(true);
+			const personBList = await list(workspace);
+			const stillDone = heard.find(
+				({ command, state }) => command === 'project-list' && state === 'done'
+			);
+			const freshHandle = stillDone?.agent.connection as string;
+			expect(freshHandle).toMatch(/^con_[0-9a-f]{32}$/);
+			expect(personAHandles.has(freshHandle)).toBe(false);
+			expect(personBList.some((row) => row.connection === freshHandle)).toBe(true);
+
+			// Nothing in Person B's feed ever contained any of Person A's handles.
+			for (const entry of heard) {
+				if (entry.agent.connection !== undefined)
+					expect(personAHandles.has(entry.agent.connection)).toBe(false);
+			}
+		} finally {
+			stop?.();
+		}
+	});
+
+	it('never leaks a handle across a concurrent sign-in (#6152)', async () => {
+		const workspace = await open({ auth: new MockAuthAdapter() });
+		const { inbound, kernel } = workspace;
+		const signIn = (email: string) =>
+			kernel.call('auth-sign-in', { method: 'credentials', email, password: 'x' });
+		const heard: Array<{
+			command: string;
+			state: string;
+			agent: { kind: string; client?: string; connection?: string };
+		}> = [];
+		const stop = await kernel.activity?.subscribe((message) => heard.push(message as never));
+		try {
+			const personAHandles = new Set<string>();
+			for (let delay = 0; delay <= 6; delay += 1) {
+				await signIn('someone@example.com');
+				const racer = await connect(inbound, undefined, 'claude-code');
+				const racerHandle = (await list(workspace))[0]?.connection as string;
+				expect(racerHandle).toMatch(/^con_[0-9a-f]{32}$/);
+				personAHandles.add(racerHandle);
+				heard.length = 0;
+				const signingIn = signIn('other@example.com');
+				let raced: Promise<unknown> | undefined;
+				const send = async () => {
+					for (let tick = 0; tick < delay; tick += 1) await Promise.resolve();
+					raced = racer.where();
+				};
+				await Promise.all([signingIn, send().then(() => raced)]);
+				await Promise.resolve();
+				await Promise.resolve();
+				for (const entry of heard) {
+					if (entry.agent.connection !== undefined)
+						expect(personAHandles.has(entry.agent.connection), `delay=${delay}`).toBe(false);
+				}
+			}
+		} finally {
+			stop?.();
+		}
 	});
 });
 

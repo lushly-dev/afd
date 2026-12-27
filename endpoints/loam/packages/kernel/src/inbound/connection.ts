@@ -51,6 +51,8 @@ export interface InboundConnectionV1 {
 interface RecordV1 {
 	/** As its session has it: '' for a client that gives none. */
 	client: string;
+	/** Page-local, per-person random handle for `connection-list` and `ActivityV1` (#6152). */
+	handle: string;
 	/** Which of its person's connections whose names read alike it is. */
 	number: number;
 	/** How many connections came before it. */
@@ -158,6 +160,9 @@ const where = (project: HeldV1 | null | undefined) =>
 			: { state: project === null ? 'workspace' : 'unset', project: null }
 	);
 
+const makeHandle = (): string =>
+	`con_${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+
 export function createConnections(rules: () => InboundRulesV1 | undefined) {
 	/** Each connection by its id and its client's name together, the least used first. */
 	const held = new Map<string, RecordV1>();
@@ -187,10 +192,12 @@ export function createConnections(rules: () => InboundRulesV1 | undefined) {
 		}
 		const now = rules()?.now();
 		const person = project ? project.person : now?.person;
+		const same = known && known.person === person;
 		held.set(key, {
 			client,
+			handle: same ? known.handle : makeHandle(),
 			// Another person's from now on is counted among theirs.
-			number: known && known.person === person ? known.number : nextNumber(client, person),
+			number: same ? known.number : nextNumber(client, person),
 			place: known?.place ?? ++places,
 			person,
 			usedAt: now?.usedAt ?? 0,
@@ -260,9 +267,10 @@ export function createConnections(rules: () => InboundRulesV1 | undefined) {
 			return [...held.values()]
 				.filter(({ person }) => now && person === now.person)
 				.sort((a, b) => b.place - a.place)
-				.map(({ client, number, usedAt, project }) => {
+				.map(({ client, handle, number, usedAt, project }) => {
 					const at = project && open(project);
 					return {
+						connection: handle,
 						client: client || null,
 						number,
 						state: at ? 'project' : project === null ? 'workspace' : 'unset',
@@ -270,6 +278,18 @@ export function createConnections(rules: () => InboundRulesV1 | undefined) {
 						usedAt,
 					};
 				});
+		},
+
+		/** The page-local handle of `connection`, only when it belongs to `person` and the person signed in now (#6152). */
+		handleOf(
+			connection: InboundConnectionV1 | undefined,
+			person: string | undefined
+		): string | undefined {
+			const now = rules()?.now();
+			const record = connection && held.get(connection.key);
+			return now && record && record.person === now.person && record.person === person
+				? record.handle
+				: undefined;
 		},
 
 		/** The scope `command` runs in where its call names none, or the refusal when nobody can say. */

@@ -8,9 +8,12 @@ import {
 	type AgentLogChangeV1,
 	type AgentLogKernelV1,
 	agentLogOf,
+	connectionNames,
 	LINES_MAX,
+	lineAgent,
 	placeWords,
 	QUIET_MS,
+	tabWords,
 } from './log.js';
 
 function hearing() {
@@ -163,7 +166,9 @@ describe('the log of what agents outside Loam do (#5745)', () => {
 });
 
 describe('where each outside connection works, in words (#5682)', () => {
+	let seq = 0;
 	const row = (more: Partial<InboundConnectionRowV1> = {}): InboundConnectionRowV1 => ({
+		connection: `con_${String(++seq).padStart(32, '0')}`,
 		client: 'claude-code',
 		number: 1,
 		state: 'workspace',
@@ -212,5 +217,90 @@ describe('where each outside connection works, in words (#5682)', () => {
 		expect(
 			placeWords([row({ usedAt: today }), row({ usedAt: before })], now).map(({ used }) => used)
 		).toEqual([said(today, {}), said(before, { dateStyle: 'medium' })]);
+	});
+
+	it('resolves each call’s agent name and number at draw time, and notes when a gone agent left the list (#6152)', async () => {
+		const { log, say } = hearing();
+		await log.listen();
+		say('c1', 'done', { agent: { kind: 'outside', client: 'claude-code', connection: 'con_1' } });
+		say('c2', 'done', { agent: { kind: 'outside', client: 'claude-code', connection: 'con_2' } });
+		say('c3', 'done', { agent: { kind: 'outside', client: 'claude-code' } });
+		expect(log.lines.map(({ call, connection }) => [call, connection])).toEqual([
+			['c1', 'con_1'],
+			['c2', 'con_2'],
+			['c3', undefined],
+		]);
+		expect('connection' in (log.lines[2] ?? {})).toBe(false);
+
+		// Two same-name connections: both numbered and marked as twins.
+		const two = connectionNames([
+			row({ connection: 'con_2', number: 2 }),
+			row({ connection: 'con_1', number: 1 }),
+		]);
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_1' }, two, false)).toEqual({
+			where: 'Claude Code (1)',
+			detail: 'Claude Code (1)',
+			twin: true,
+		});
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_2' }, two, false)).toEqual({
+			where: 'Claude Code (2)',
+			detail: 'Claude Code (2)',
+			twin: true,
+		});
+
+		// Two raw client names that read alike, and two unnamed connections.
+		const alike = connectionNames([
+			row({ connection: 'con_b', client: 'claude-code-cli', number: 2 }),
+			row({ connection: 'con_a', client: 'claude-code', number: 1 }),
+			row({ connection: 'con_u2', client: null, number: 2 }),
+			row({ connection: 'con_u1', client: null, number: 1 }),
+		]);
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_b' }, alike, false)).toEqual({
+			where: 'Claude Code (2)',
+			detail: 'Claude Code (2)',
+			twin: true,
+		});
+		expect(lineAgent({ agent: 'Outside agent', connection: 'con_u1' }, alike, false)).toEqual({
+			where: 'Outside agent (1)',
+			detail: 'Outside agent (1)',
+			twin: true,
+		});
+
+		// One agent left of two drops its number; the gone one keeps plain name on the line and notes it in details only once a post-call list read omits it.
+		const oneLeft = connectionNames([row({ connection: 'con_2', number: 2 })]);
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_2' }, oneLeft, false)).toEqual({
+			where: 'Claude Code',
+			detail: 'Claude Code',
+			twin: false,
+		});
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_1' }, oneLeft, false)).toEqual({
+			where: 'Claude Code',
+			detail: 'Claude Code',
+			twin: false,
+		});
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_1' }, oneLeft, true)).toEqual({
+			where: 'Claude Code',
+			detail: 'Claude Code (this agent is no longer in the list)',
+			twin: false,
+		});
+		// A sessionless call (no handle) is never marked as gone from the list.
+		expect(lineAgent({ agent: 'Claude Code' }, oneLeft, true)).toEqual({
+			where: 'Claude Code',
+			detail: 'Claude Code',
+			twin: false,
+		});
+
+		// Tab name switches to "Outside agents" once two distinct connections have made calls.
+		expect(tabWords([log.lines[0] as never])).toBe('Claude Code');
+		expect(tabWords([log.lines[0] as never, log.lines[1] as never])).toBe('Outside agents');
+	});
+
+	it('clarifies in details that this agent is no longer in the list (#6152)', () => {
+		const oneLeft = connectionNames([row({ connection: 'con_2', number: 2 })]);
+		expect(lineAgent({ agent: 'Claude Code', connection: 'con_1' }, oneLeft, true)).toEqual({
+			where: 'Claude Code',
+			detail: 'Claude Code (this agent is no longer in the list)',
+			twin: false,
+		});
 	});
 });
