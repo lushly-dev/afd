@@ -569,7 +569,7 @@ const placeOf = ({ before, after }) => (before ?? after).at;
  * Whether the place `at` is anywhere inside the entry point or export at the place `parent`.
  * The text of the keys cannot tell: `./theme.css` starts like a member of `./theme`.
  */
-export const inside = (at, parent) =>
+const inside = (at, parent) =>
 	at.length > parent.length && parent.every((part, i) => at[i] === part);
 
 const noun = (what) => (what === 'member' ? 'member' : what === 'entry' ? 'entry point' : 'export');
@@ -595,25 +595,10 @@ function literalValues(entry) {
 }
 
 /** The bump a set of report changes needs, with one reason per change that sets it. */
-export function requiredBumps(changes, options) {
-	const { major, minor } = classifyChanges(changes, options);
-	const reasons = (found) => found.map(({ reason }) => reason);
-	if (major.length) return { level: 'major', reasons: reasons(major) };
-	if (minor.length) return { level: 'minor', reasons: reasons(minor) };
-	return { level: null, reasons: [] };
-}
-
-/**
- * Each change as `{ item, reason }`: `major` and `minor` hold those that need that bump, and `other`
- * the unexported declarations that joined or left, which need none by themselves. A change inside
- * something that is itself new or gone is left out. A namespace's exports have places of their own
- * beside it, so each is listed.
- */
-export function classifyChanges(changes, { packageName } = {}) {
+export function requiredBumps(changes, { packageName } = {}) {
 	const partOf = (item, other) => inside(placeOf(item), placeOf(other));
 	const major = [];
 	const minor = [];
-	const other = [];
 	for (const item of changes) {
 		const label = item.key.replace(/^(\S+|\(not exported\)) /, (_, sub) =>
 			sub === '.' ? '' : `${sub} `
@@ -622,16 +607,13 @@ export function classifyChanges(changes, { packageName } = {}) {
 		// A declaration joining or leaving the unexported section changes nothing a caller names.
 		const unexported = item.key === NOT_EXPORTED || item.key.startsWith(`${NOT_EXPORTED} `);
 		const isContainer = what !== 'member';
-		if (unexported && isContainer && item.change !== 'changed') {
-			if (item.key !== NOT_EXPORTED) other.push({ item, reason: `${item.change} ${label}` });
-			continue;
-		}
+		if (unexported && isContainer && item.change !== 'changed') continue;
 		if (item.change === 'removed') {
 			// An export or entry point whose members all go is reported once, at its own key.
 			const parent = changes.some(
 				(other) => other.change === 'removed' && other !== item && partOf(item, other)
 			);
-			if (!parent) major.push({ item, reason: `removed ${noun(what)} ${label}` });
+			if (!parent) major.push(`removed ${noun(what)} ${label}`);
 		} else if (item.change === 'changed') {
 			if (packageName === VIOLET_PACKAGE) {
 				const old = literalValues(item.before);
@@ -639,22 +621,19 @@ export function classifyChanges(changes, { packageName } = {}) {
 				if (old && now) {
 					const removed = old.difference(now);
 					if (removed.size)
-						major.push({
-							item,
-							reason: `changed export ${label}: removed ${[...removed].map((value) => JSON.stringify(value)).join(', ')}`,
-						});
-					else if (now.size > old.size)
-						minor.push({ item, reason: `added literal values to ${label}` });
+						major.push(
+							`changed export ${label}: removed ${[...removed].map((value) => JSON.stringify(value)).join(', ')}`
+						);
+					else if (now.size > old.size) minor.push(`added literal values to ${label}`);
 					continue;
 				}
 			}
 			const compatible = compatibleChange(item.before, item.after, item.key, packageName);
-			if (compatible) minor.push({ item, reason: `${compatible} to ${label}` });
+			if (compatible) minor.push(`${compatible} to ${label}`);
 			else
-				major.push({
-					item,
-					reason: `changed ${noun(what)} ${label}: \`${item.before.text}\` is now \`${item.after.text}\``,
-				});
+				major.push(
+					`changed ${noun(what)} ${label}: \`${item.before.text}\` is now \`${item.after.text}\``
+				);
 		} else if (
 			changes.some((other) => other.change === 'added' && other !== item && partOf(item, other))
 		) {
@@ -664,11 +643,10 @@ export function classifyChanges(changes, { packageName } = {}) {
 			((REQUIRED_MEMBER_CONTAINERS.has(item.after.container) && !item.after.optional) ||
 				(item.after.container === 'class' && item.after.abstract))
 		) {
-			major.push({
-				item,
-				reason: `new ${item.after.abstract ? 'abstract' : 'required'} member ${label}`,
-			});
-		} else minor.push({ item, reason: `added ${noun(what)} ${label}` });
+			major.push(`new ${item.after.abstract ? 'abstract' : 'required'} member ${label}`);
+		} else minor.push(`added ${noun(what)} ${label}`);
 	}
-	return { major, minor, other };
+	if (major.length) return { level: 'major', reasons: major };
+	if (minor.length) return { level: 'minor', reasons: minor };
+	return { level: null, reasons: [] };
 }

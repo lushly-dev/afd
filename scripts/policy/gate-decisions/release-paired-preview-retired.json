@@ -1,0 +1,26 @@
+{
+	"format": 2,
+	"id": "release-paired-preview-retired",
+	"kind": "retired",
+	"date": "2026-12-27",
+	"target": {
+		"workflow": "release-paired-preview.yml"
+	},
+	"approved": {
+		"by": "owner",
+		"at": "2026-12-23",
+		"how": "owner approval of #5612 (Yes to A through D, relayed by Factory Manager) required removal after the one paired preview (#5622)"
+	},
+	"replay": null,
+	"files": [
+		".github/workflows/release-paired-preview.yml"
+	],
+	"evidence": [
+		"The temporary paired-preview workflow was approved on 2026-12-23 for one paired preview of @lushly-dev/fast-element and @lushly-dev/violet-elements only, with removal required afterwards (#5612, #5622).",
+		"That paired preview published @lushly-dev/fast-element@3.1.4-preview.2 and @lushly-dev/violet-elements@0.2.0-preview.9 in Actions run 52062005525, so the workflow is retired."
+	],
+	"expected": "No workflow except release.yml references the release App credentials; the exact-pair selector refuses breaking API differences with no override list.",
+	"look_again": "2027-03-27",
+	"replaces": null,
+	"digest": "9317319926278a3c352bf599bfac4cafeae2304a9f8dff7abf939cb265264ac3"
+}

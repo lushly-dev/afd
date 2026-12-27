@@ -654,6 +654,32 @@ test('a matching review cannot authorize a split, held, incompatible or expanded
 	}
 });
 
+test('paired preview refuses a breaking API difference even when review lists it (#5622)', (t) => {
+	const fixture = pairedFixture(t, {
+		editSource(root, [, { dir }], _inventory, reports) {
+			write(root, `${dir}/src/index.ts`, 'export type State = "on";\n');
+			reports();
+		},
+	});
+	const reviewWithBreaks = {
+		...fixture.review,
+		apiDifferences: [
+			{
+				package: violet,
+				entryPoint: '.',
+				member: 'State',
+				change: 'changed',
+				before: "export type State = 'on' | 'off';",
+				after: "export type State = 'on';",
+			},
+		],
+	};
+	assert.throws(
+		() => selectPairedPreview({ ...fixture, review: reviewWithBreaks }),
+		/Paired preview refused: review mismatch/
+	);
+});
+
 test('paired refresh refuses unrelated edits, incorrect outputs and widened intents', (t) => {
 	for (const [editOutput, reason] of [
 		[
