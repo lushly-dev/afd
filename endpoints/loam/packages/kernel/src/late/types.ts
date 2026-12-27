@@ -199,7 +199,10 @@ export interface LateParts {
 		'gate' | 'contextFields' | 'stopAll' | 'onCommitted' | 'recordTaint' | 'observe' | 'recheck'
 	>;
 	/** Phase 4's confirmations (its 7.2): the chain's last gate, after the copilot's, and their context fields. */
-	confirmations: Pick<Confirmations, 'gate' | 'contextFields' | 'recorded' | 'recordedReshow'>;
+	confirmations: Pick<
+		Confirmations,
+		'gate' | 'contextFields' | 'recorded' | 'recordedReshow' | 'recordedSuggestion'
+	>;
 	bus: Bus;
 	/** Injected wrapper provenance and redaction (#2107): loaded with `late/` so first paint stays lean. */
 	wrappers: JournalWrappers;

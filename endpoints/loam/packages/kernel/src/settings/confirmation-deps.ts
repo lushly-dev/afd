@@ -277,6 +277,8 @@ export interface Confirmations {
 		command: string,
 		previewCommand: string
 	): void;
+	/** A replay's: a suggestion fill answered from its record spends the suggestion and prompt (#6163). */
+	recordedSuggestion(prompt: string, now: number, actor: unknown, command: string): Promise<void>;
 	/** Forget replay credits on a session reload (#1656). */
 	reset(): void;
 	/** The person's chain every write to a confirmation row takes: a read or an archive of one too (fifth round, 5). */

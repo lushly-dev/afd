@@ -804,6 +804,7 @@ export async function createKernelParts(
 		void parts.bus.catchUp().catch(() => {});
 		internals.recordedRun = parts.confirmations.recorded;
 		internals.recordedReshow = parts.confirmations.recordedReshow;
+		internals.recordedSuggestion = parts.confirmations.recordedSuggestion;
 		internals.recordTaint = parts.copilot.recordTaint;
 		if (internals.replaying) {
 			internals.replayScope = {

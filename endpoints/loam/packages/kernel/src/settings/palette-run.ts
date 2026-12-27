@@ -102,6 +102,27 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			'Open it again with palette-run { command }'
 		);
 
+	const fillerOf = (actor: unknown): string =>
+		kit.personKey(actor as never) ?? (deps.provider ? '' : 'local');
+
+	/**
+	 * Spend a suggestion prompt once during replay, called at `prompt-settle` (before the child runs) or from the
+	 * non-recorded fill fallback (#6163). Ignores a `false` from `suggestions.ran` because only fills that spent the
+	 * suggestion live reach this helper.
+	 */
+	async function spendSuggested(
+		prompt: string,
+		now: number,
+		actor: unknown,
+		command?: string
+	): Promise<void> {
+		const spent = suggested.get(prompt);
+		if (!spent || (command !== undefined && spent.command !== command)) return;
+		suggested.delete(prompt);
+		dead.add(prompt);
+		await deps.suggestions?.ran(spent as never, now, fillerOf(actor));
+	}
+
 	/** A prompt opened, or refused for the one already open: journaled in the order it happened. */
 	const opened = (context: CommandContext) =>
 		deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
@@ -162,7 +183,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 		return kit.success({ prompt: openPackPrompt(context, command, scope) });
 	};
 
-	return kit.define<typeof runInput, unknown>({
+	const command = kit.define<typeof runInput, unknown>({
 		name: 'palette-run',
 		title: 'Run a command from the palette',
 		description:
@@ -198,12 +219,8 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			if (replayed) {
 				ran.delete(traceId);
 				// A replayed fill of a suggestion's prompt spends it as the live one did (the review's B14).
-				const spent = input.prompt === undefined ? undefined : suggested.get(input.prompt);
-				if (spent && input.prompt !== undefined) {
-					suggested.delete(input.prompt);
-					dead.add(input.prompt);
-					await deps.suggestions?.ran(spent as never, kit.callNow(context), spent.person);
-				}
+				if (input.prompt !== undefined)
+					await spendSuggested(input.prompt, kit.callNow(context), context.actor, input.command);
 				return withoutSeq(replayed);
 			}
 			if (input.suggestion !== undefined && input.prompt !== undefined) {
@@ -411,8 +428,13 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					suggested.delete(promptId);
 					// Dead from here, spent or not: a refused fill leaves the prompt open, and its next fill runs nothing.
 					dead.add(promptId);
-					const filler = kit.personKey(context.actor as never) ?? (deps.provider ? '' : 'local');
-					if (!(await deps.suggestions?.ran(from as never, kit.callNow(context), filler))) {
+					if (
+						!(await deps.suggestions?.ran(
+							from as never,
+							kit.callNow(context),
+							fillerOf(context.actor)
+						))
+					) {
 						return fail(
 							'NOTIFICATION_NOT_FOUND',
 							'This suggestion has already run, or is no longer offered',
@@ -437,4 +459,17 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			return withoutSeq(result);
 		},
 	});
+
+	return {
+		command,
+		recordedSuggestion: spendSuggested,
+		reset() {
+			suggested.clear();
+			packConfirm.clear();
+			taskPrompts.clear();
+			dead.clear();
+			consumed.clear();
+			ran.clear();
+		},
+	};
 }

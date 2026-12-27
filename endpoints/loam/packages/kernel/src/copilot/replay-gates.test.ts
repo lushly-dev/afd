@@ -21,13 +21,20 @@ import { p5Base, type SeededKernel, TEST_PROVIDER } from '../../scenarios/seeds.
 import { LoamKernelError } from '../errors.js';
 import { RECORDED_AUTONOMY, RECORDED_TAINT } from '../journal-order.js';
 import { redactJournalRecord } from '../journal-redact.js';
-import { createKernelParts } from '../kernel.js';
+import { createKernel, createKernelParts } from '../kernel.js';
+import { LocalAuthAdapter } from '../local-auth.js';
 import { createScopedWorkspace, scopedDeployment, scopedPackages } from '../scope/fixtures.js';
 import { createFixedEnvironment } from '../session.js';
 import { ENFORCED } from '../settings/confirmation-parts.js';
 import { createFixturePorts, nestedReplay, replayKernel } from '../testing.js';
+import type { MountTransport } from '../types.js';
 import { COPILOT_SESSION_TABLE } from './commands.js';
-import { createEnforcement } from './enforce.js';
+import {
+	createEnforcement,
+	SUGGESTION_TABLE,
+	SUGGESTION_TTL_MS,
+	type SuggestionV1,
+} from './enforce.js';
 import { OUTCOME_LABELS_TABLE, type OutcomeLabelsV1 } from './taint.js';
 import type { CopilotSessionV1, CopilotTurnV1 } from './types.js';
 
@@ -913,5 +920,632 @@ describe('#3581: full copilot session and mounted-preview replay parity', () => 
 				}),
 			},
 		});
+	});
+});
+
+describe('#6163: a replay spends a suggestion whose fill is answered from the record', () => {
+	const MAIL_SYNC_DEPLOYMENT = {
+		deployment_version: 5 as const,
+		generation: 'sug-replay-6163',
+		workspace: { id: 'personal', name: 'Personal' },
+		identity: { mode: 'local' as const },
+		host: { kind: 'desktop' as const },
+		apps: [
+			{
+				instance: 'mail',
+				app: 'mail',
+				package: 'apps/mail/',
+				order: 1,
+				prefix: 'mail',
+				audience: 'person' as const,
+				transport: 'http' as const,
+				route: 'mounts/mail/mcp',
+				tasks: true,
+				commands: {
+					'mail-sync': {
+						expose: { palette: true, agent: true },
+						task_state: 'mail-status',
+					},
+					'mail-status': {
+						expose: { palette: true, agent: true },
+					},
+				},
+			},
+		],
+	};
+
+	const MAIL_SYNC_MANIFEST = {
+		manifest_version: 5,
+		protocol: 1,
+		plugin: {
+			id: 'mail',
+			title: 'Mail',
+			version: '0.1.0',
+			description: 'Mail fixture',
+			kind: 'mounted',
+			domains: ['mail'],
+		},
+		mount: { prefix: 'mail', transport: 'http' },
+	};
+
+	function createMailSyncTransport(options?: {
+		failInline?: boolean;
+		onCall?: () => Promise<void> | void;
+	}): MountTransport {
+		return {
+			async connect() {
+				return { protocolVersion: '2026-07-28' };
+			},
+			async listTools() {
+				return [
+					{
+						name: 'afd-help',
+						description: 'List commands',
+						inputSchema: { type: 'object', properties: {} },
+					},
+					{
+						name: 'afd-detail',
+						description: 'Describe commands',
+						inputSchema: {
+							type: 'object',
+							properties: { command: { type: 'array', items: { type: 'string' } } },
+						},
+					},
+				];
+			},
+			async callTool(name, args) {
+				if (name === 'afd-help') {
+					const body = {
+						success: true,
+						data: {
+							toolStrategy: 'hybrid',
+							firstClassTools: ['mail-sync', 'mail-status'],
+							commands: [
+								{ name: 'mail-sync', title: 'Sync mail', description: 'Sync accounts' },
+								{ name: 'mail-status', title: 'Mail status', description: 'Sync status' },
+							],
+						},
+					};
+					return {
+						structuredContent: body,
+						content: [{ type: 'text', text: JSON.stringify(body) }],
+					};
+				}
+				if (name === 'afd-detail') {
+					const asked = Array.isArray((args as { command?: unknown })?.command)
+						? (args as { command: string[] }).command
+						: [];
+					const details: Record<string, Record<string, unknown>> = {
+						'mail-sync': {
+							name: 'mail-sync',
+							title: 'Sync mail',
+							description: 'Sync accounts',
+							mutation: true,
+							task: 'optional',
+							inputSchema: {
+								type: 'object',
+								properties: {
+									account: { type: 'integer', title: 'Account' },
+								},
+								required: ['account'],
+							},
+							found: true,
+							callable: true,
+						},
+						'mail-status': {
+							name: 'mail-status',
+							title: 'Mail status',
+							description: 'Sync status',
+							mutation: false,
+							inputSchema: { type: 'object', properties: {} },
+							found: true,
+							callable: true,
+						},
+					};
+					const body = {
+						success: true,
+						data: asked.map((cmd) => details[cmd] ?? { name: cmd, found: false }),
+					};
+					return {
+						structuredContent: body,
+						content: [{ type: 'text', text: JSON.stringify(body) }],
+					};
+				}
+				if (options?.onCall) await options.onCall();
+				if (options?.failInline) {
+					return {
+						structuredContent: {
+							success: false,
+							error: {
+								code: 'SYNC_FAILED',
+								message: 'Account temporarily unreachable',
+								suggestion: 'Try again later',
+							},
+						},
+					};
+				}
+				return { structuredContent: { success: true, data: { synced: args } } };
+			},
+			async callToolAsTask(_name, _args) {
+				return {
+					task: {
+						taskId: 'up_sug_6163',
+						status: 'working',
+						statusMessage: 'syncing account 3',
+						createdAt: new Date(1_700_000_000_000).toISOString(),
+						ttlMs: 3_600_000,
+						pollIntervalMs: 2_000,
+					},
+				};
+			},
+			async getTask(taskId) {
+				return {
+					taskId,
+					status: 'working',
+					statusMessage: 'syncing account 3',
+					createdAt: new Date(1_700_000_000_000).toISOString(),
+					ttlMs: 3_600_000,
+					pollIntervalMs: 2_000,
+				};
+			},
+			async cancelTask() {
+				return { status: 'cancelled' };
+			},
+			async close() {},
+		};
+	}
+
+	async function bootMailSyncSuggestion(options?: {
+		asTask?: true;
+		failInline?: boolean;
+		onCall?: () => Promise<void> | void;
+		extraSuggestionIds?: readonly string[];
+	}) {
+		const now = 1_700_000_000_000;
+		const suggestionId = 'sug_6163616361636163';
+		const makeRecord = (id: string, account: number): SuggestionV1 => ({
+			id,
+			workspace: 'personal',
+			person: 'local',
+			session: 'cps_6163',
+			turn: 1,
+			command: 'mail-sync',
+			input: { account },
+			scope: { workspace: 'personal' },
+			reasons: ['policy'],
+			sources: [],
+			createdAt: now,
+			expiresAt: now + SUGGESTION_TTL_MS,
+			...(options?.asTask ? { asTask: true as const } : {}),
+		});
+		const records = [
+			makeRecord(suggestionId, 3),
+			...(options?.extraSuggestionIds ?? []).map((id, idx) => makeRecord(id, idx + 4)),
+		];
+		const store = new MemoryAdapter();
+		const replayStore = new MemoryAdapter();
+		for (const record of records) {
+			await store.create(SUGGESTION_TABLE, structuredClone(record));
+			await replayStore.create(SUGGESTION_TABLE, structuredClone(record));
+		}
+		const journal = new MemoryJournalSink();
+		const transport = createMailSyncTransport({
+			failInline: options?.failInline,
+			onCall: options?.onCall,
+		});
+		const ports = {
+			baseUrl: 'http://127.0.0.1/',
+			fetchJson: async () => MAIL_SYNC_MANIFEST,
+			fetchBytes: async () => new Uint8Array(),
+			fetchText: async () => '',
+			importNative: async () => ({ views: {} }) as never,
+			openHandlerFrame: () => {
+				throw new Error('unused');
+			},
+			openHandlerWorker: async () => {
+				throw new Error('unused');
+			},
+			mountTransport: async () => transport,
+		};
+		const kernel = await createKernel({
+			store,
+			storeKind: 'memory',
+			journal,
+			auth: new LocalAuthAdapter(),
+			environment: createFixedEnvironment(),
+			host: 'desktop',
+			clock: () => now,
+			deployment: MAIL_SYNC_DEPLOYMENT as never,
+			ports,
+		});
+		await kernel.startApps();
+		await kernel.startInstances();
+		return { kernel, journal, replayStore, suggestionId, ports };
+	}
+
+	it('refuses a second try of a mounted command suggestion on replay and updates suggestion and approval health', async () => {
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion();
+		try {
+			const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const prompt = opened.data?.prompt.overlayId as string;
+
+			const ran = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt,
+				input: { account: 3 },
+			});
+			expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+
+			const again = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(again.success).toBe(false);
+			expect(again.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+
+			const refill = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt,
+				input: { account: 3 },
+			});
+			expect(refill.success).toBe(false);
+			expect(refill.error?.code).toBe('OVERLAY_NOT_FOUND');
+
+			const liveHealth = await kernel.call<{ totals: Record<string, number> }>(
+				'approval-health-get',
+				{}
+			);
+			expect(liveHealth.data?.totals).toMatchObject({ ranSuggestion: 1 });
+
+			const entries = await journal.read();
+			const { report } = await replayKernel(entries, {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			const row = await replayStore.get<SuggestionV1>(SUGGESTION_TABLE, suggestionId);
+			expect(row?.ranAt).toBeDefined();
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('refuses a second try of a background task suggestion (asTask) on replay', async () => {
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion({
+			asTask: true,
+		});
+		try {
+			const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const prompt = opened.data?.prompt.overlayId as string;
+
+			const ran = await kernel.call<{ task: { command: string; state: string } }>('palette-run', {
+				command: 'mail-sync',
+				prompt,
+				input: { account: 3 },
+			});
+			expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+			expect(ran.data?.task).toMatchObject({ command: 'mail-sync', state: 'working' });
+
+			const again = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(again.success).toBe(false);
+			expect(again.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+
+			const entries = await journal.read();
+			const { report } = await replayKernel(entries, {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			const row = await replayStore.get<SuggestionV1>(SUGGESTION_TABLE, suggestionId);
+			expect(row?.ranAt).toBeDefined();
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('leaves the suggestion unspent on replay when a fill is refused before spending, then spends it on the valid fill', async () => {
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion();
+		try {
+			const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const prompt = opened.data?.prompt.overlayId as string;
+
+			// Input does not fit the command's schema: refused before spending the suggestion.
+			const bad = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt,
+				input: 'not-an-object',
+			});
+			expect(bad.success).toBe(false);
+			expect(bad.error?.code).toBe('VALIDATION_ERROR');
+
+			// Wrong command for this open prompt: refused before spending the suggestion.
+			const wrongCommand = await kernel.call('palette-run', {
+				command: 'mail-status',
+				prompt,
+				input: {},
+			});
+			expect(wrongCommand.success).toBe(false);
+			expect(wrongCommand.error?.code).toBe('OVERLAY_NOT_FOUND');
+
+			// Closing the prompt and reopening the suggestion proves it stayed live.
+			const closed = await kernel.call('overlay-dismiss', {
+				overlayId: prompt,
+				result: 'cancel',
+			});
+			expect(closed.success, JSON.stringify(closed.error)).toBe(true);
+
+			const reopened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(reopened.success, JSON.stringify(reopened.error)).toBe(true);
+			const prompt2 = reopened.data?.prompt.overlayId as string;
+
+			// Now fill validly: spends the suggestion.
+			const ran = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt: prompt2,
+				input: { account: 3 },
+			});
+			expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+
+			const again = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(again.success).toBe(false);
+			expect(again.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+
+			const entries = await journal.read();
+			const { report } = await replayKernel(entries, {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('spends the suggestion on replay even when the mounted command itself fails after dispatch', async () => {
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion({
+			failInline: true,
+		});
+		try {
+			const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const prompt = opened.data?.prompt.overlayId as string;
+
+			const failed = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt,
+				input: { account: 3 },
+			});
+			expect(failed.success).toBe(false);
+			expect(failed.error?.code).toBe('SYNC_FAILED');
+
+			const again = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(again.success).toBe(false);
+			expect(again.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+
+			const entries = await journal.read();
+			const { report } = await replayKernel(entries, {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('spends the suggestion at prompt-settle so an overlapping retry and approval-health read during an in-flight mounted run replay identically', async () => {
+		let started!: () => void;
+		const callStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		let release!: () => void;
+		const callHeld = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion({
+			onCall: async () => {
+				started();
+				await callHeld;
+			},
+		});
+		try {
+			const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const prompt = opened.data?.prompt.overlayId as string;
+
+			const running = kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt,
+				input: { account: 3 },
+			});
+			await callStarted;
+
+			// While mail-sync is still in flight, the suggestion is already spent and counted.
+			const retry = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(retry.success).toBe(false);
+			expect(retry.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+
+			const health = await kernel.call<{ totals: Record<string, number> }>(
+				'approval-health-get',
+				{}
+			);
+			expect(health.data?.totals).toMatchObject({ ranSuggestion: 1 });
+
+			release();
+			const ran = await running;
+			expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+
+			const entries = await journal.read();
+			const { report } = await replayKernel(entries, {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		} finally {
+			release();
+			await kernel.dispose();
+		}
+	});
+
+	it('spends the first suggestion at prompt-settle even when a second suggestion opens while the first mounted run is in flight', async () => {
+		const secondId = 'sug_6163616361636164';
+		let callIndex = 0;
+		let startedFirst!: () => void;
+		const firstStarted = new Promise<void>((resolve) => {
+			startedFirst = resolve;
+		});
+		let releaseFirst!: () => void;
+		const firstHeld = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion({
+			extraSuggestionIds: [secondId],
+			onCall: async () => {
+				if (callIndex++ === 0) {
+					startedFirst();
+					await firstHeld;
+				}
+			},
+		});
+		try {
+			const opened1 = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened1.success, JSON.stringify(opened1.error)).toBe(true);
+			const prompt1 = opened1.data?.prompt.overlayId as string;
+
+			const running1 = kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt: prompt1,
+				input: { account: 3 },
+			});
+			await firstStarted;
+
+			// Opening a second suggestion while the first run is in flight prunes closed prompt1 from `suggested`.
+			const opened2 = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: secondId,
+			});
+			expect(opened2.success, JSON.stringify(opened2.error)).toBe(true);
+			const prompt2 = opened2.data?.prompt.overlayId as string;
+
+			releaseFirst();
+			const ran1 = await running1;
+			expect(ran1.success, JSON.stringify(ran1.error)).toBe(true);
+
+			// Finish the second suggestion, then confirm the first suggestion is still refused.
+			const ran2 = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				prompt: prompt2,
+				input: { account: 4 },
+			});
+			expect(ran2.success, JSON.stringify(ran2.error)).toBe(true);
+
+			const retry1 = await kernel.call('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(retry1.success).toBe(false);
+			expect(retry1.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+
+			const entries = await journal.read();
+			const { report } = await replayKernel(entries, {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		} finally {
+			releaseFirst();
+			await kernel.dispose();
+		}
+	});
+
+	it('does not spend an unspent suggestion on a recorded NOTIFICATION_NOT_FOUND fill with no prompt-settle', async () => {
+		const { kernel, journal, replayStore, suggestionId, ports } = await bootMailSyncSuggestion();
+		try {
+			const opened = await kernel.call<{ prompt: { overlayId: string } }>('palette-run', {
+				command: 'mail-sync',
+				suggestion: suggestionId,
+			});
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const prompt = opened.data?.prompt.overlayId as string;
+
+			// Record a clean journal with only the open, then append a forged recorded NOTIFICATION_NOT_FOUND fill.
+			const entries = await journal.read();
+			const last = entries.at(-1) as JournalEntry;
+			const tracePrefix = (last.traceId ?? 'loam-0-1').slice(
+				0,
+				(last.traceId ?? 'loam-0-1').lastIndexOf('-')
+			);
+			const forged: JournalEntry = {
+				seq: last.seq + 1,
+				timestamp: last.timestamp,
+				traceId: `${tracePrefix}-${last.seq + 1}`,
+				command: 'palette-run',
+				input: { command: 'mail-sync', prompt, input: { account: 3 } },
+				contextDigest: last.contextDigest,
+				context: { replay: 'recorded' },
+				result: {
+					success: false,
+					error: {
+						code: 'NOTIFICATION_NOT_FOUND',
+						message: 'This suggestion has already run, or is no longer offered',
+						suggestion: 'Ask the copilot again',
+					},
+				},
+				durationMs: 1,
+			};
+
+			const { report } = await replayKernel([...entries, forged], {
+				deployment: MAIL_SYNC_DEPLOYMENT as never,
+				ports,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			const row = await replayStore.get<SuggestionV1>(SUGGESTION_TABLE, suggestionId);
+			expect(row?.ranAt).toBeUndefined();
+		} finally {
+			await kernel.dispose();
+		}
 	});
 });

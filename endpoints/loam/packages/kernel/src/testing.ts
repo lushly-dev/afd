@@ -59,10 +59,12 @@ import { createFixedEnvironment } from './session.js';
 import { NOTIFICATION_TABLE } from './settings/notifications.js';
 import { createNestedAsks } from './testing-asks.js';
 import {
+	clearReplayInternals,
 	createPriorPersonTracker,
 	createReplayScope,
 	createReplayStore,
 	createRunningConfirms,
+	spendSuggestionAtSettle,
 } from './testing-running.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
 
@@ -1176,6 +1178,8 @@ export async function replayKernel(
 					return entry.result;
 				}
 				let result = await running.during(entry, () => runEntry(name, input, context, entry));
+				if (entry && result.success === true)
+					await spendSuggestionAtSettle(entry, ordered, traceBaseOf, internals.recordedSuggestion);
 				priorPerson.notePersonChange(entry);
 				// Pre-Step-14 `limit-usage-get` journal entries omitted `data.runs` (phase 5 step 14, 9.8).
 				// Strip `runs` during comparison ONLY when the recorded entry lacked `runs`; compare strictly otherwise.
@@ -1337,19 +1341,8 @@ export async function replayKernel(
 		const layout = await kernel.call<LayoutStateV0>('layout-get');
 		const appearance = await kernel.call<AppearanceV0>('appearance-get');
 		// The replay is over: a kept kernel's calls are live ones, which no journal answers or refuses.
-		internals.replaying = false;
-		delete internals.answerNested;
-		delete internals.nestedUnrecorded;
-		delete internals.actorOf;
-		delete internals.recordedResult;
-		delete internals.drive;
-		delete internals.startPage;
 		afterList = undefined;
-		delete internals.recordedRun;
-		delete internals.recordedReshow;
-		delete internals.recordTaint;
-		delete internals.replayScope;
-		delete internals.events;
+		clearReplayInternals(internals);
 		kept = options.keep === true;
 		return {
 			report,
