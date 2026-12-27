@@ -107,3 +107,25 @@ async def test_index_no_skills_dir(tmp_path: Path) -> None:
         result = await skill_index()
 
     assert_error(result, "NO_SKILLS_DIR")
+
+
+async def test_index_escapes_description_and_links_lowercase_skill_md(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: multiline descriptions with '|' stay in one valid table row and
+    lowercase skill.md gets a link to skill.md."""
+    ws = _setup_workspace(tmp_path)
+    sdir = ws / ".claude" / "skills" / "lower"
+    sdir.mkdir(parents=True)
+    (sdir / "skill.md").write_text(
+        "---\nname: lower\ndescription: |\n  Line one | opt\n  Line two.\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+    with patch("botcore.commands.skill.index.find_workspace", return_value=ws):
+        result = await skill_index(write=False)
+
+    data = assert_success(result)
+    row_lines = [ln for ln in data["content"].splitlines() if ln.startswith("| [lower]")]
+    assert len(row_lines) == 1
+    assert "./lower/skill.md" in row_lines[0]
+    assert "Line two." in row_lines[0]
+    assert r"Line one \| opt" in row_lines[0]

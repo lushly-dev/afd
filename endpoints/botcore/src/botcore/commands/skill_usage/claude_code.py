@@ -52,9 +52,13 @@ GIT_SECONDS = 10
 SAMPLE = 32
 FIRST_LINE = 1 << 20
 LINE_PROGRESS_EVERY = 256  # report progress inside large transcripts so the job waits
-# Only lines that can hold a tool call, its result or a typed command are parsed: a
-# transcript is mostly text that is none of them
+# Bump when transcript parsing changes so existing cached records re-read once and heal.
+STAMP_VERSION = "2"
+# Only lines that can hold a tool call, its result, a typed command or session metadata are
+# parsed: a transcript may also carry snapshot lines with none of them
 _WANTED = ('"tool_use"', '"tool_result"', "command-name")
+_META = ('"entrypoint"', '"timestamp"', '"cwd"')
+_READ_MARKERS = (*_WANTED, *_META)
 # A command a person typed, as Claude Code writes it: the message is the two tags and what
 # follows, never a sentence that quotes one
 _ENVELOPE = ("<command-name>", "<command-message>")
@@ -157,7 +161,7 @@ def _transcripts(root: Path) -> dict[str, list[Path]]:
 
 def _stamp(files: list[Path]) -> str | None:
     """What changes when any of a transcript's files does. None when one cannot be read."""
-    seen = hashlib.sha256()
+    seen = hashlib.sha256(f"v{STAMP_VERSION};".encode())
     for file in files:
         status = _regular(file)
         if status is None:
@@ -273,15 +277,24 @@ def _note(found: _Transcript, row: dict, home: str, others: set[str], subagent: 
     session = _identifier(row.get("sessionId")) or home
     if session != home and not sidechain and session in others:
         return
-    seen = found.sessions.setdefault(session, _Seen())
-    seen.cwd = seen.cwd or _text(row.get("cwd"))
+    cwd = _text(row.get("cwd"))
     started_by = _text(row.get("entrypoint"))
-    if started_by:
-        seen.started_by.add(started_by)
     at = _moment(row.get("timestamp"))
-    if at:
-        seen.first = min(seen.first or at, at)
-        seen.last = max(seen.last or at, at)
+
+    def _seen() -> _Seen:
+        seen = found.sessions.setdefault(session, _Seen())
+        seen.cwd = seen.cwd or cwd
+        if started_by:
+            seen.started_by.add(started_by)
+        if at:
+            seen.first = min(seen.first or at, at)
+            seen.last = max(seen.last or at, at)
+        return seen
+
+    if cwd or started_by:
+        _seen()
+    elif at and session in found.sessions:
+        _seen()
     raw_message = row.get("message")
     message: dict[object, object] = raw_message if isinstance(raw_message, dict) else {}
     kind = row.get("type")
@@ -290,6 +303,7 @@ def _note(found: _Transcript, row: dict, home: str, others: set[str], subagent: 
             call, tool = _identifier(part.get("id")), _text(part.get("name"))
             arguments = part.get("input")
             if part.get("type") == "tool_use" and call and tool and isinstance(arguments, dict):
+                _seen()
                 model = _text(message.get("model"))
                 model = model if model and _MODEL.fullmatch(model) else None
                 found.calls.setdefault(
@@ -312,6 +326,7 @@ def _note(found: _Transcript, row: dict, home: str, others: set[str], subagent: 
             named = _COMMAND.search(text)
             row_id = _identifier(row.get("uuid"))
             if named and row_id:
+                _seen()
                 found.typed.append((session, row_id, named.group(1), at, started_by))
 
 
@@ -324,14 +339,10 @@ def _transcript(home: str, files: list[Path], others: set[str]) -> _Transcript |
         subagent = file.stem != home
         try:
             with file.open(encoding="utf-8", errors="replace") as handle:
-                placed = False
                 for line_number, line in enumerate(handle, 1):
                     if line_number % LINE_PROGRESS_EVERY == 0:
                         doing("reading Claude Code's transcripts in", file.parent)
-                    # where a session ran and what started it is on its rows: the first that
-                    # says is read, whatever else it holds
-                    wanted = any(marker in line for marker in _WANTED)
-                    if not wanted and (placed or '"entrypoint"' not in line):
+                    if not any(marker in line for marker in _READ_MARKERS):
                         continue
                     try:
                         row = json.loads(line)
@@ -339,7 +350,6 @@ def _transcript(home: str, files: list[Path], others: set[str]) -> _Transcript |
                         continue  # a line still being written
                     if isinstance(row, dict):
                         _note(found, row, home, others, subagent)
-                        placed = placed or bool(row.get("entrypoint"))
         except OSError:
             return None
     return found

@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "fedc6594bbdc356aab195dea0ad3a840f0b03c7e8ec57a7bdd3836f34bf59bd3",
+  "current_import_sha256": "70aea97578e85caf00847e4fb4844f506e676e5f3bce91ea05f80c16f6e8fd90",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); skill-usage-effect looks up a numberless change's pull request on GitHub (#5582)"
+  "import_reason": "skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); skill-usage-effect looks up a numberless change's pull request on GitHub (#5582); Fix six skill and skill-usage faults (lushly-dev/afd#6034)"
 }

@@ -868,3 +868,61 @@ def test_required_skills_load_from_the_configuration(tmp_path: Path) -> None:
         (tmp_path / "botcore.toml").write_text(f"[[skills.required]]\n{body}", "utf-8")
         with pytest.raises(Exception, match="required"):
             load_config(workspace=tmp_path)
+
+
+def test_checkout_root_resolves_relative_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: checkout_root(30, '.') resolves relative repo paths to absolute."""
+    local_repo = tmp_path / "my-repo"
+    local_repo.mkdir()
+    git(local_repo, "init", "-q", "-b", "main")
+    (local_repo / "README.md").write_text("hi\n", encoding="utf-8")
+    git(local_repo, "add", "README.md")
+    git(local_repo, "commit", "-q", "-m", "init")
+    monkeypatch.chdir(local_repo)
+
+    root = triggers.checkout_root(30, ".")
+    assert isinstance(root, Path)
+    assert root.is_absolute() and root.name == "my-repo", (
+        f"got unresolved {root!r} (name={root.name!r})"
+    )
+
+
+def test_skill_usage_triggers_accepts_relative_dot_repo_without_remote(
+    state: Path, t3_store: T3Store, checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: skill_usage_triggers(repo='.') resolves '.' so it matches a
+    remote-less project stored under its full path and folder name."""
+    git(checkout, "init", "-q", "-b", "main")
+    (checkout / "botcore.toml").write_text(RULES, "utf-8")
+    git(checkout, "add", "-A")
+    git(checkout, "commit", "-q", "-m", "init")
+    merge(checkout, "feat: a hook (#101)", "hooks.yml")
+    opener = t3_store.thread(
+        "main", extra={"pullRequests": [link(101, stamp(1), repository="garden")]}
+    )
+    t3_store.skill_tool(opener, "gate-discipline", stamp(2))
+    run(skill_usage_collect())
+
+    monkeypatch.chdir(checkout)
+    data = run(skill_usage_triggers(repo="."))
+    assert data["project"] == "garden"
+    assert rule(data)["loaded"] == 1
+
+
+def test_checkout_root_preserves_symlink_path_and_rejects_nul_byte(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: checkout_root keeps symlinked repo paths matching recorded roots
+    and turns embedded NUL paths into NO_WORKSPACE instead of raising ValueError."""
+    real_repo = tmp_path / "real-repo"
+    real_repo.mkdir()
+    link_repo = tmp_path / "linked-repo"
+    link_repo.symlink_to(real_repo, target_is_directory=True)
+
+    root = triggers.checkout_root(30, str(link_repo))
+    assert isinstance(root, Path)
+    assert root == link_repo
+
+    bad = triggers.checkout_root(30, "bad\x00path")
+    assert not isinstance(bad, Path)
+    assert not bad.success and bad.error is not None and bad.error.code == "NO_WORKSPACE"

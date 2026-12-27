@@ -2697,3 +2697,233 @@ def test_cached_folder_fallback_upgrades_via_git_config_on_dubious_ownership(
     assert "garden" not in saved["projects"]
     assert saved["projects"]["acme/garden"]["remote"] is True
     assert [event.project for event in collected(state)] == ["acme/garden"]
+
+
+async def test_skill_usage_report_no_zero_load_row_when_typed_followed_out_of_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: skill_usage_report never emits sessions=1, loads=0, paths={}
+    when a typed command inside the window is followed by a tool load outside it."""
+    from botcore.commands.skill_usage import report
+    from botcore.commands.skill_usage.events import SKILL_TOOL, TYPED
+
+    now = datetime.now(UTC)
+    until = now - timedelta(days=1)
+    at_typed = (until - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    at_tool = (until + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    state_root = tmp_path / "state"
+    monkeypatch.setattr(report, "state_dir", lambda: state_root)
+    monkeypatch.setenv("BOTCORE_DISK_SETTINGS", str(tmp_path / "no-disk.toml"))
+    store.save_state(state_root, {"projects": {"demo": {"roots": [str(tmp_path)]}}})
+    store.save_sessions(
+        state_root,
+        {
+            "s1": {
+                "project": "demo",
+                "harness": "t3-code",
+                "machine": "m1",
+                "created_at": at_typed,
+                "updated_at": at_tool,
+            }
+        },
+    )
+    store.append_events(
+        state_root,
+        [
+            Event(
+                id="e1",
+                at=at_typed,
+                skill="demo-skill",
+                project="demo",
+                harness="t3-code",
+                source="t3-code",
+                agent="claude",
+                model="m",
+                path=TYPED,
+                thread="s1",
+                root="s1",
+                machine="m1",
+            ),
+            Event(
+                id="e2",
+                at=at_tool,
+                skill="demo-skill",
+                project="demo",
+                harness="t3-code",
+                source="t3-code",
+                agent="claude",
+                model="m",
+                path=SKILL_TOOL,
+                thread="s1",
+                root="s1",
+                machine="m1",
+            ),
+        ],
+    )
+
+    res = await report.skill_usage_report(days=30, ending_days_ago=1)
+    assert res.success, res
+    found = {r["skill"]: r for r in res.data["skills"]}
+    assert "demo-skill" in found
+    assert found["demo-skill"]["sessions"] == 1
+    assert found["demo-skill"]["loads"] == 1
+    assert found["demo-skill"]["paths"] == {"typed": 1}
+
+
+async def test_skill_usage_report_counts_typed_when_following_tool_load_is_audited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: a tool load excluded as part of an audit burst does not suppress
+    an earlier non-audited typed load of the same skill."""
+    from botcore.commands.skill_usage import report
+    from botcore.commands.skill_usage.events import SKILL_TOOL, TYPED
+
+    now = datetime.now(UTC)
+    t_typed = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_audit = (now - timedelta(hours=2) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    held = {f"s{i}": [100, 10] for i in range(12)}
+
+    state_root = tmp_path / "state"
+    monkeypatch.setattr(report, "state_dir", lambda: state_root)
+    monkeypatch.setenv("BOTCORE_DISK_SETTINGS", str(tmp_path / "no-disk.toml"))
+    store.save_state(
+        state_root,
+        {
+            "projects": {
+                "demo": {
+                    "roots": [str(tmp_path)],
+                    "skills": {
+                        "at": t_typed,
+                        "commit": "abcdef123456",
+                        "held": held,
+                        "renames": {},
+                    },
+                }
+            }
+        },
+    )
+    store.save_sessions(
+        state_root,
+        {
+            "s1": {
+                "project": "demo",
+                "harness": "t3-code",
+                "machine": "m1",
+                "created_at": t_typed,
+                "updated_at": t_audit,
+            }
+        },
+    )
+    # Place skills s0..s10 at t0 + 5m and s11 at t0 + 31m: the audit window [t0 + 5m, t0 + 31m]
+    # has span 26m <= 30m with 12 distinct held skills, marking audit-s0 (within SAME_LOAD of
+    # typed-s0) as audited while leaving typed-s0 at t0 (31m before t0 + 31m) unaudited.
+    t_burst_end = (now - timedelta(hours=2) + timedelta(minutes=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    events = [
+        Event(
+            id="typed-s0",
+            at=t_typed,
+            skill="s0",
+            project="demo",
+            harness="t3-code",
+            source="t3-code",
+            agent="main",
+            model="m",
+            path=TYPED,
+            thread="s1",
+            root="s1",
+            machine="m1",
+        ),
+        *(
+            Event(
+                id=f"audit-s{i}",
+                at=t_audit if i < 11 else t_burst_end,
+                skill=f"s{i}",
+                project="demo",
+                harness="t3-code",
+                source="t3-code",
+                agent="main",
+                model="m",
+                path=SKILL_TOOL,
+                thread="s1",
+                root="s1",
+                machine="m1",
+            )
+            for i in range(12)
+        ),
+    ]
+    store.append_events(state_root, events)
+
+    res = await report.skill_usage_report(days=30)
+    assert res.success, res
+    found = {r["skill"]: r for r in res.data["skills"]}
+    assert "s0" in found
+    assert found["s0"]["sessions"] == 1
+    assert found["s0"]["loads"] == 1
+    assert found["s0"]["paths"] == {"typed": 1}
+
+
+def test_t3_read_accepts_remote_only_delegated_task(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: t3.read accepts a store holding only remotely delegated tasks,
+    while still refusing local child threads that lack lineage.parentThreadId."""
+    db = tmp_path / "state.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                workspace_root TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_turn_items (
+                turn_item_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_subagents (
+                thread_id TEXT NOT NULL,
+                child_thread_id TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO projection_projects VALUES (?, ?)",
+            ("p1", str(tmp_path)),
+        )
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, NULL, ?)",
+            (
+                "thread:delegated-task:remote-1",
+                "p1",
+                "2026-12-20T00:00:00Z",
+                "2026-12-20T00:05:00Z",
+                json.dumps(
+                    {"delegatedFrom": {"environmentId": "other", "threadId": "remote-root"}}
+                ),
+            ),
+        )
+        result = t3.read(conn, since=None, path=db)
+        assert "thread:delegated-task:remote-1" in {session.id for session in result.sessions}
+
+        # Adding a local subagent without lineage.parentThreadId must still fail the schema check
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, NULL, ?)",
+            (
+                "thread:subagent:orphan-1",
+                "p1",
+                "2026-12-20T00:01:00Z",
+                "2026-12-20T00:02:00Z",
+                json.dumps({}),
+            ),
+        )
+        with pytest.raises(t3.SchemaChanged):
+            t3.read(conn, since=None, path=db)

@@ -26,7 +26,7 @@ _FIELD_ORDER = ["name", "description", "triggers"]
 _FOLD_THRESHOLD = 60
 _FOLD_WIDTH = 80
 
-_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)", re.DOTALL)
+_FRONTMATTER_RE = re.compile(r"^\ufeff?---\s*\n(.*?)\n---\s*\n?(.*)", re.DOTALL)
 
 
 def _dump(data: object) -> str:
@@ -61,7 +61,7 @@ def _render_description(val: str) -> str:
         try:
             if yaml.safe_load(folded) == {"description": val}:
                 return folded
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError):
             pass
     return _dump({"description": val})
 
@@ -138,7 +138,7 @@ def split_frontmatter(content: str) -> tuple[dict | None, str]:
 
     try:
         data = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return None, content
 
     if not isinstance(data, dict):
@@ -300,7 +300,7 @@ def set_frontmatter_source(content: str, source: str | None) -> str | None:
         try:
             if yaml.safe_load("\n".join(old_block)) == {"metadata": metadata}:
                 block = old_block
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError):
             pass
     at = len(kept) if insert_at is None else insert_at
     kept[at:at] = block

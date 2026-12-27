@@ -792,3 +792,176 @@ def test_claude_code_read_reports_progress_inside_a_transcript_and_stops_when_le
             claude_code.read(transcripts.root, {}, set())
     finally:
         steps._HERE.step = None  # noqa: SLF001
+
+
+def test_continued_text_only_session_and_resumed_updated_at(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: continued text-only sessions stay recorded and resumed
+    text-only messages advance updated_at."""
+    proj = tmp_path / "projects" / "my-proj"
+    proj.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    t1 = "2026-11-01T10:00:00Z"
+    t2 = "2026-12-20T10:00:00Z"
+
+    (proj / "first.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "first",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": t1,
+                "message": {"content": "hello"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (proj / "second.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "first",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": t1,
+                "message": {"content": "hello"},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "user",
+                "sessionId": "second",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": t2,
+                "message": {"content": "follow up"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (proj / "resumed.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "resumed",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": t1,
+                "message": {"content": "day 1"},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "user",
+                "sessionId": "resumed",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": t2,
+                "message": {"content": "day 50"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    # A snapshot-only file with no top-level session metadata does not invent a session
+    (proj / "snapshot-only.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "file-history-snapshot",
+                "snapshot": {"timestamp": t2},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = claude_code.read(tmp_path / "projects", {}, set())
+    sessions = {session.id: session for session in result.sessions}
+    assert "claude-code:second" in sessions, "continued text-only session was dropped"
+    assert sessions["claude-code:second"].created_at == "2026-12-20T10:00:00.000Z"
+    assert sessions["claude-code:resumed"].updated_at == "2026-12-20T10:00:00.000Z"
+    assert "claude-code:snapshot-only" not in sessions
+
+
+def test_timestamp_only_bookkeeping_row_does_not_create_session(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: bookkeeping rows with only a timestamp never invent a session,
+    while timestamp-only follow-up rows on an established session still advance updated_at."""
+    proj = tmp_path / "projects" / "my-proj"
+    proj.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    t1 = "2026-11-01T10:00:00Z"
+    t2 = "2026-12-20T10:00:00Z"
+
+    (proj / "bookkeeping.jsonl").write_text(
+        json.dumps({"type": "queue-operation", "timestamp": t1, "sessionId": "q"}) + "\n",
+        encoding="utf-8",
+    )
+    (proj / "established.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "established",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": t1,
+                "message": {"content": "start"},
+            }
+        )
+        + "\n"
+        + json.dumps({"type": "assistant", "sessionId": "established", "timestamp": t2})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = claude_code.read(tmp_path / "projects", {}, set())
+    sessions = {session.id: session for session in result.sessions}
+    assert "claude-code:q" not in sessions
+    assert sessions["claude-code:established"].updated_at == "2026-12-20T10:00:00.000Z"
+
+
+def test_stamp_version_rereads_legacy_cached_transcript(tmp_path: Path) -> None:
+    """lushly-dev/afd#6034: bumping STAMP_VERSION causes legacy cached transcripts to re-read
+    once so dropped continued sessions and frozen updated_at values heal automatically."""
+    import hashlib
+
+    proj = tmp_path / "projects" / "my-proj"
+    proj.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    transcript = proj / "s1.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "s1",
+                "entrypoint": "cli",
+                "cwd": str(repo),
+                "timestamp": "2026-12-20T10:00:00Z",
+                "message": {"content": "hi"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    st = transcript.stat()
+    legacy_stamp = hashlib.sha256(
+        f"{transcript.parent.name}/{transcript.name}:{st.st_size}:{st.st_mtime_ns};".encode()
+    ).hexdigest()[:32]
+
+    first = claude_code.read(
+        tmp_path / "projects",
+        {"s1": {"stamp": legacy_stamp, "sessions": [], "calls": []}},
+        set(),
+    )
+    assert first.read == ["s1"] and first.unchanged == 0
+
+    second = claude_code.read(tmp_path / "projects", first.files, set())
+    assert second.read == [] and second.unchanged == 1

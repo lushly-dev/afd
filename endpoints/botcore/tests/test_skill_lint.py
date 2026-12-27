@@ -648,6 +648,31 @@ async def test_lint_sk020_unknown_keys_and_empty_fields(tmp_path: Path) -> None:
     assert ("SK020", "warning") in rules
 
 
+async def test_listing_characters_trailing_space_bom_and_invalid_date_lint(
+    tmp_path: Path,
+) -> None:
+    """lushly-dev/afd#6034: '--- ' trailing space and BOM do not hide disable-model-invocation,
+    and an impossible YAML date reports SK001 instead of crashing."""
+    spaced = (
+        "--- \nname: demo\ndescription: A demo skill.\ndisable-model-invocation: true\n---\nBody\n"
+    )
+    fm, _ = split_frontmatter(spaced)
+    assert listing_characters(spaced, fm) == 0
+
+    bom_spaced = "\ufeff" + spaced
+    fm_bom, _ = split_frontmatter(bom_spaced)
+    assert listing_characters(bom_spaced, fm_bom) == 0
+
+    ws = _setup_workspace(tmp_path)
+    bad_dir = _skills_dir(ws) / "bad-date"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "SKILL.md").write_text(
+        "---\nname: bad-date\ndescription: hi\nupdated: 2026-02-30\n---\nBody\n",
+        encoding="utf-8",
+    )
+    assert ("SK001", "error") in await _rules(ws, "bad-date")
+
+
 async def test_lint_sk020_non_string_keys_and_invalid_utf8_do_not_crash(tmp_path: Path) -> None:
     ws = _setup_workspace(tmp_path)
     int_key_skill = _make_valid_skill(_skills_dir(ws), "int-key")

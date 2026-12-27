@@ -373,3 +373,29 @@ def test_only_a_change_a_trap_judges_and_nothing_else_links_is_asked_for(
     (repo / "botcore.toml").write_text(TRAPS, "utf-8")
     run(skill_usage_effect(repo=str(repo)))
     assert quarantined in pulls.commits()
+
+
+def test_skill_usage_effect_accepts_relative_dot_repo_without_remote(
+    state: Path, t3_store: T3Store, checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lushly-dev/afd#6034: skill_usage_effect(repo='.') resolves '.' so it finds the project."""
+    git(checkout, "init", "-q", "-b", "main")
+    (checkout / "botcore.toml").write_text(TRAPS, "utf-8")
+    git(checkout, "add", "-A")
+    git(checkout, "commit", "-q", "-m", "init")
+    change(checkout, "test: skip (#101)", {"tests/a.test.mjs": SKIP})
+    opener = t3_store.thread(
+        "main",
+        extra={
+            "pullRequests": [
+                {"repository": "garden", "number": 101, "linkedAt": stamp(1), "source": "created"}
+            ]
+        },
+    )
+    t3_store.skill_tool(opener, "gate-discipline", stamp(2))
+    run(skill_usage_collect())
+
+    monkeypatch.chdir(checkout)
+    data = run(skill_usage_effect(repo="."))
+    assert data["project"] == "garden"
+    assert trap(data, "unquarantined-skip")["loaded"] == {"changes": 1, "hits": 1, "rate": 1.0}
