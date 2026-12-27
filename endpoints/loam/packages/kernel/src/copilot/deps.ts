@@ -53,7 +53,7 @@ export interface CopilotDeps {
 				taskState?: string;
 				/** Its app is trusted and its manifest lists it (#5633). */
 				trusted?: true;
-				/** It is a trusted app's and sends something out (#5633). */
+				/** It is a connected app's and sends something out (#5633, #6172). */
 				sends?: true;
 		  }
 		| undefined;

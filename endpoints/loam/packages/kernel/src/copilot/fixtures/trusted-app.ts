@@ -305,6 +305,10 @@ export interface SetupOptions {
 	kernel?: Partial<KernelPartsOptions>;
 	/** Tools the Pictures server calls something else, by the name its manifest lists. */
 	rename?: Record<string, string>;
+	/** Additional tools reported by Pictures' server beyond `PICTURES`. */
+	extraTools?: Tool[];
+	/** Additional manifest entries under `mount.tools` beyond `PICTURES_LISTED`. */
+	extraListed?: Listed[];
 	/** The specialists Pictures' manifest declares. */
 	agents?: SpecialistManifestV1[];
 	/** What runs the agent's runtime, for a test that is the runtime itself. */
@@ -313,7 +317,7 @@ export interface SetupOptions {
 
 export async function setup(options: SetupOptions = {}) {
 	const pictures = engine(
-		PICTURES.map((tool) => ({
+		[...PICTURES, ...(options.extraTools ?? [])].map((tool) => ({
 			...tool,
 			name: options.rename?.[tool.name] ?? tool.name,
 			answers: options.answers?.[tool.name],
@@ -328,7 +332,12 @@ export async function setup(options: SetupOptions = {}) {
 		...createFixturePorts({
 			'apps/pictures/': {
 				manifest: {
-					...manifestOf('pictures', PICTURES_LISTED),
+					...manifestOf('pictures', [
+						...PICTURES_LISTED.filter(
+							(each) => !options.extraListed?.some((over) => over.tool === each.tool)
+						),
+						...(options.extraListed ?? []),
+					]),
 					...(options.agents ? { agents: options.agents } : {}),
 				} as never,
 			},

@@ -81,7 +81,13 @@ import {
 	PLAIN_MCP_DISCOVERY_LIMITS,
 	parsePlainMcpResult,
 } from './plain-mcp.js';
-import { openToAgents, trustedApp, trustedCall } from './trusted-app.js';
+import {
+	commandSends,
+	mountOverrides,
+	openToAgents,
+	trustedApp,
+	trustedCall,
+} from './trusted-app.js';
 import type { AppsHost } from './types.js';
 
 export { PLAIN_MCP_DISCOVERY_LIMITS };
@@ -343,6 +349,8 @@ export interface CatalogCommandV1 extends CommandFlags {
 	workspaceFolder?: string;
 	/** What an agent's call of it does while its app is trusted, for one the manifest lists (#5633). */
 	trust?: TrustedCallV1;
+	/** Whether it sends something out, by its manifest or deployer (#5633, #6172). */
+	sends?: true;
 	name: string;
 	/** The server's own name for it. */
 	tool: string;
@@ -547,11 +555,7 @@ export async function discoverInstance(
 	// By the name the rule gives, so a case variant of `wipe` is not a tool the deployer never named.
 	const nameOf = (tool: string, override?: string) =>
 		mountCommandName(manifestPrefix, prefix, tool, override);
-	const overrides = new Map((mount?.tools ?? []).map((tool) => [nameOf(tool.tool), tool]));
-	const overrideOf = (tool: string) => {
-		const base = nameOf(tool);
-		return typeof base === 'string' ? overrides.get(base) : undefined;
-	};
+	const { matchesOf, overrideOf } = mountOverrides(mount?.tools, nameOf);
 	// Two tools that come to one name: the server may not choose which a deployer's words apply to.
 	const taken = new Map<string, number>();
 	for (const tool of names) {
@@ -613,9 +617,14 @@ export async function discoverInstance(
 			listedOverride
 		);
 		const approval = detail.approval === 'required' ? ('required' as const) : undefined;
+		const matches = matchesOf(tool);
+		const sends = commandSends(
+			{ name: tool, listed: override, aliases: matches },
+			listedOverride?.effects
+		);
 		const trust = trustedCall(
 			manifest.mount,
-			{ name: tool, listed: override },
+			{ name: tool, listed: override, aliases: matches },
 			{ ...flags, approval },
 			listedOverride?.effects
 		);
@@ -623,6 +632,7 @@ export async function discoverInstance(
 			...flags,
 			...grant,
 			...(trust ? { trust } : {}),
+			...(sends ? { sends: true as const } : {}),
 			name: named,
 			tool,
 			firstClass: firstClass.has(tool),
@@ -1127,6 +1137,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				...(command.expose.apps === true ? { apps: true as const } : {}),
 				...(command.approval ? { approval: command.approval } : {}),
 				...(installed.trusted && command.trust ? { trust: command.trust } : {}),
+				...(command.sends === true ? { sends: true as const } : {}),
 				// A command the shell may release for a person, by the entry's preview (phase 5 specification, 7.2).
 				...(release ? { release } : {}),
 			});

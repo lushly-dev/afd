@@ -35,15 +35,69 @@ export function trustedApp(
 }
 
 /**
+ * Group `mount.tools` entries by normalized command name so exact matches take precedence in `overrideOf` while
+ * `matchesOf` preserves every sibling entry for fail-closed `commandSends` checks (#6172).
+ */
+export function mountOverrides(
+	tools: readonly MountTool[] | undefined,
+	nameOf: (tool: string) => unknown
+): {
+	matchesOf: (tool: string) => readonly MountTool[];
+	overrideOf: (tool: string) => MountTool | undefined;
+} {
+	const overrides = new Map<string, MountTool[]>();
+	for (const item of tools ?? []) {
+		const key = nameOf(item.tool);
+		if (typeof key !== 'string') continue;
+		const bucket = overrides.get(key);
+		if (bucket) bucket.push(item);
+		else overrides.set(key, [item]);
+	}
+	const matchesOf = (tool: string): readonly MountTool[] => {
+		const base = nameOf(tool);
+		return typeof base === 'string' ? (overrides.get(base) ?? []) : [];
+	};
+	return {
+		matchesOf,
+		overrideOf: (tool: string) => {
+			const matches = matchesOf(tool);
+			return matches.find((item) => item.tool === tool) ?? matches.at(-1);
+		},
+	};
+}
+
+/**
+ * Whether a connected app's command sends something out, by its manifest or deployer (#5633, #6172). A deployer's
+ * `external` effect always counts as sending; otherwise `external` in the manifest is taken to send unless an exact
+ * manifest entry says `sends = false` and no sibling entry with the same normalized name says `sends = true` or
+ * `external`. A normalized-only entry can only tighten, never loosen.
+ */
+export function commandSends(
+	tool: { name: string; listed: MountTool | undefined; aliases?: readonly MountTool[] },
+	entryEffects: readonly string[] | undefined
+): boolean {
+	if (entryEffects?.includes('external') === true) return true;
+	const others = (tool.aliases ?? []).filter((entry) => entry !== tool.listed);
+	if (others.some((entry) => entry.sends === true || entry.effects?.includes('external') === true))
+		return true;
+	const exact = tool.listed?.tool === tool.name;
+	if (exact && typeof tool.listed?.sends === 'boolean') return tool.listed.sends;
+	if (tool.listed?.sends === true) return true;
+	return tool.listed?.effects?.includes('external') === true;
+}
+
+/**
  * What a command says of itself, or undefined for a tool the manifest lists neither under `mount.only` nor
  * `mount.tools`, by its exact name. An entry whose name only reads the same once normalized is not this tool's, and may
- * say it sends, so it leaves the tool closed even when `mount.only` names it. The deployer's effects count with the manifest's. `external` alone does not say whether something is
- * sent or an outside service only does the command's own work, so it is taken to send unless the tool says
- * `sends = false`. `destructive` is undefined where nobody says whether a plain MCP server's tool deletes.
+ * say it sends, so it leaves the tool closed even when `mount.only` names it. The deployer's effects count with the
+ * manifest's, and a deployer's `external` effect always counts as sending over a manifest's `sends = false` (#6172).
+ * `external` alone does not say whether something is sent or an outside service only does the command's own work, so it
+ * is taken to send unless the tool says `sends = false`. `destructive` is undefined where nobody says whether a plain
+ * MCP server's tool deletes.
  */
 export function trustedCall(
 	mount: ManifestV5['mount'],
-	tool: { name: string; listed: MountTool | undefined },
+	tool: { name: string; listed: MountTool | undefined; aliases?: readonly MountTool[] },
 	flags: {
 		mutation: boolean;
 		destructive: boolean | undefined;
@@ -54,8 +108,8 @@ export function trustedCall(
 	if (tool.listed ? tool.listed.tool !== tool.name : mount?.only?.includes(tool.name) !== true)
 		return undefined;
 	if (flags.destructive || flags.approval === 'required') return 'held';
+	if (commandSends(tool, entryEffects)) return 'sends';
 	const effects: readonly string[] = [...(tool.listed?.effects ?? []), ...(entryEffects ?? [])];
-	if (tool.listed?.sends ?? effects.includes('external')) return 'sends';
 	if (!flags.mutation) return 'runs';
 	return flags.destructive !== undefined && effects.some((effect) => effect !== 'inspect')
 		? 'runs'

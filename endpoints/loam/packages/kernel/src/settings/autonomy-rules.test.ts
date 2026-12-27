@@ -233,6 +233,38 @@ describe('P4-E4: resolution (4.2)', () => {
 		const rows = [row({ level: 'workspace', instance: 'work', mode: 'act' })];
 		expect(resolveAutonomy({ rows, command: TOOL }).mode).toBe('act');
 	});
+
+	it('bounds a connected app command that sends to ask unless a rule names that command (#6172)', () => {
+		const sending = { ...TOOL, sends: true as const };
+		const vouchedSending = {
+			...TOOL,
+			mutation: false,
+			vouched: true,
+			sends: true as const,
+		};
+		expect(defaultMode(vouchedSending)).toBe('ask');
+		expect(writeBound([], { level: 'project', instance: 'work', command: vouchedSending })).toEqual(
+			{
+				id: 'default',
+				mode: 'ask',
+			}
+		);
+		const workspaceAct = [row({ level: 'workspace', mode: 'act' })];
+		const appAct = [row({ level: 'workspace', instance: 'work', mode: 'act' })];
+		const commandAct = [
+			row({ level: 'workspace', instance: 'work', command: 'work-read', mode: 'act' }),
+		];
+		expect(resolveAutonomy({ rows: workspaceAct, command: sending })).toMatchObject({
+			mode: 'ask',
+			ceilings: [{ id: 'sends', mode: 'ask' }],
+		});
+		expect(resolveAutonomy({ rows: appAct, command: sending })).toMatchObject({
+			mode: 'ask',
+			ceilings: [{ id: 'sends', mode: 'ask' }],
+		});
+		expect(resolveAutonomy({ rows: commandAct, command: sending }).mode).toBe('act');
+		expect(resolveAutonomy({ rows: workspaceAct, command: TOOL }).mode).toBe('act');
+	});
 });
 
 describe('P4-E4: the write-time bound (4.2, F8)', () => {

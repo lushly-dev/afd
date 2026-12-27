@@ -96,7 +96,7 @@ export interface EnforcementDeps {
 	 * `approval: 'required'`): at most `ask` for an agent (6.1), named so in the chain.
 	 */
 	heldBy(name: string): 'destructive' | 'approval' | undefined;
-	/** Whether a trusted app's command sends something out (#5633). Absent: none does. */
+	/** Whether a connected app's command sends something out (#5633, #6172). Absent: none does. */
 	sends?(name: string): boolean;
 	/**
 	 * A refusal the command's own path would make before running, which no question may come before (6.1's order): a
@@ -431,7 +431,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const named = counted(sources);
 		const tainted = named.length > 0 && lowers(targetName, targetInput, named);
 		// A destructive or approval-held command is at most `ask` on a copilot's behalf, nested too (6.1, the review's B6).
-		// So is a trusted app's that sends something out, unless a person's rule names that very command (#5633).
+		// So is a connected app's that sends something out, unless a person's rule names that very command (#5633, #6172).
 		const held =
 			deps.heldBy(targetName) ??
 			(deps.sends?.(targetName) === true && (await deps.resolve(targetName, call))?.mode !== 'act'
@@ -589,7 +589,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 					: defaultMode(
 							deps.isMutation(targetName),
 							deps.isMounted(targetName),
-							deps.labelsOf(targetName) === 'per-part'
+							deps.labelsOf(targetName) === 'per-part' && !deps.sends?.(targetName)
 						)));
 		const chain: ConfirmationAskedV1['chain'] = resolved
 			? structuredClone(resolved.chain)
