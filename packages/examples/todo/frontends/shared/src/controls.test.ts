@@ -3,102 +3,9 @@
  * failure preservation (Controls Phase D, #2490).
  */
 
-import type { BindableContainer, BindableEvent } from '@lushly-dev/afd-view-state/controls';
 import { describe, expect, it } from 'vitest';
+import { createMockField, mockForm } from '../test/mock-controls.ts';
 import { TodoControls } from './controls.js';
-
-interface MockVioletEl {
-	tagName: string;
-	name: string;
-	label: string;
-	value: string;
-	supportingText: string;
-	displayErrorText: string;
-	effectiveDisabled: boolean;
-	readonly: boolean;
-	required: boolean;
-	maxLength: number;
-	isConnected: boolean;
-	failNextWrite?: boolean;
-	addEventListener(type: string, listener: (event: BindableEvent) => void): void;
-	removeEventListener(type: string, listener: (event: BindableEvent) => void): void;
-	dispatchEvent(event: BindableEvent): boolean;
-	getAttribute(name: string): string | null;
-	hasAttribute(name: string): boolean;
-	querySelectorAll(selector: string): Array<{ value: string; labelText: string }>;
-}
-
-function createMockField(
-	tagName: string,
-	name: string,
-	label: string,
-	initialValue: string,
-	options: Array<{ value: string; labelText: string }> = []
-): MockVioletEl {
-	const listeners = new Map<string, Set<(event: BindableEvent) => void>>();
-	let currentValue = initialValue;
-	const el: MockVioletEl = {
-		tagName: tagName.toUpperCase(),
-		name,
-		label,
-		get value() {
-			return currentValue;
-		},
-		set value(next: string) {
-			if (el.failNextWrite) {
-				el.failNextWrite = false;
-				throw new Error('simulated write error');
-			}
-			currentValue = next;
-		},
-		supportingText: '',
-		displayErrorText: '',
-		effectiveDisabled: false,
-		readonly: false,
-		required: false,
-		maxLength: 200,
-		isConnected: true,
-		addEventListener(type, listener) {
-			const set = listeners.get(type) ?? new Set();
-			set.add(listener);
-			listeners.set(type, set);
-		},
-		removeEventListener(type, listener) {
-			listeners.get(type)?.delete(listener);
-		},
-		dispatchEvent(event) {
-			for (const listener of [...(listeners.get(event.type) ?? [])]) {
-				listener(event);
-			}
-			return true;
-		},
-		getAttribute(attr) {
-			if (attr === 'name') return name;
-			return null;
-		},
-		hasAttribute() {
-			return false;
-		},
-		querySelectorAll(selector) {
-			return selector === 'violet-option' ? options : [];
-		},
-	};
-	return el;
-}
-
-function mockForm(elements: MockVioletEl[]): BindableContainer {
-	return {
-		querySelectorAll(selector: string) {
-			const tags = new Set(
-				selector
-					.split(',')
-					.map((s) => s.trim().toUpperCase())
-					.filter(Boolean)
-			);
-			return elements.filter((el) => tags.has(el.tagName));
-		},
-	};
-}
 
 describe('TodoControls', () => {
 	it('accumulates pending restores across multiple control-set calls and restores every filled control on takeBack', async () => {
@@ -287,6 +194,60 @@ describe('TodoControls', () => {
 		const restored = await controls.takeBack();
 		expect(restored?.success).toBe(true);
 		expect(title.value).toBe('');
+		expect(controls.current.filledIds).toEqual([]);
+		expect(controls.current.canTakeBack).toBe(false);
+
+		unbind();
+	});
+
+	it('clears only marks at or before throughVersion and keeps post-submit fills take-backable to their pre-post-submit value', async () => {
+		const title = createMockField('violet-text-field', 'title', 'New todo', '');
+		const priority = createMockField('violet-select', 'priority', 'Priority', 'medium', [
+			{ value: 'low', labelText: 'Low' },
+			{ value: 'medium', labelText: 'Medium' },
+			{ value: 'high', labelText: 'High' },
+		]);
+		const controls = new TodoControls();
+		const unbind = controls.bindForm(mockForm([title, priority]));
+
+		const listRevs = async () => {
+			const list = (await controls.execute('control-list', {})) as {
+				data?: { controls: Array<{ id: string; rev: string }> };
+			};
+			return new Map((list.data?.controls ?? []).map((c) => [c.id, c.rev]));
+		};
+
+		// Pre-submit copilot fills on both controls.
+		let revs = await listRevs();
+		await controls.execute('control-set', {
+			values: [
+				{ id: 'title', value: 'First draft', rev: revs.get('title') },
+				{ id: 'priority', value: 'High', rev: revs.get('priority') },
+			],
+		});
+		const submitVersion = controls.markVersion;
+
+		// Copilot fills title twice while the first save is in flight; priority is untouched.
+		revs = await listRevs();
+		await controls.execute('control-set', {
+			values: [{ id: 'title', value: 'Second draft', rev: revs.get('title') }],
+		});
+		revs = await listRevs();
+		await controls.execute('control-set', {
+			values: [{ id: 'title', value: 'Third draft', rev: revs.get('title') }],
+		});
+
+		// First save succeeds: priority clears, while title stays marked and take-backable.
+		controls.clearMarks(submitVersion);
+		expect(controls.current.filledIds).toEqual(['title']);
+		expect(controls.current.canTakeBack).toBe(true);
+
+		// Take back undoes only the post-submit fills on title, restoring 'First draft' and
+		// leaving priority at its submitted 'high'.
+		const restored = await controls.takeBack();
+		expect(restored?.success).toBe(true);
+		expect(title.value).toBe('First draft');
+		expect(priority.value).toBe('high');
 		expect(controls.current.filledIds).toEqual([]);
 		expect(controls.current.canTakeBack).toBe(false);
 

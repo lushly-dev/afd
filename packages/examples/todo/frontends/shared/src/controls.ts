@@ -35,6 +35,12 @@ interface RestoreEntry {
 	readonly rev: string;
 }
 
+interface FillRecord {
+	readonly version: number;
+	readonly previous: ControlValue;
+	readonly rev: string;
+}
+
 interface RestoredControlItem {
 	readonly id: string;
 	readonly value: unknown;
@@ -130,13 +136,17 @@ export class TodoControls {
 	private readonly agent: DirectClient;
 	private readonly person: DirectClient;
 	private readonly filled = new Set<string>();
-	/** The value each control held before the copilot's first fill since the person last edited it. */
-	private readonly originalById = new Map<string, ControlValue>();
-	/** Controls whose single `control-restore` stopped short of `originalById`, keyed to their fresh `rev`. */
+	/**
+	 * Active copilot writes per control, oldest first. The oldest entry's `previous` is what
+	 * Take back restores to; clearing marks through a submit version drops entries at or before it.
+	 */
+	private readonly fillsById = new Map<string, FillRecord[]>();
+	/** Controls whose single `control-restore` stopped short of their oldest fill's `previous`, keyed to their fresh `rev`. */
 	private readonly pendingOriginalRevs = new Map<string, string>();
 	private readonly restoringOriginals = new Set<string>();
 	private readonly listeners = new Set<(state: DraftFillState) => void>();
 	private pendingRestore: RestoreEntry[] = [];
+	private fillVersion = 0;
 	private restoring = false;
 	private state: DraftFillState = EMPTY_DRAFT;
 
@@ -148,38 +158,45 @@ export class TodoControls {
 		this.person = createDirectClient(this.commands, {
 			actor: { kind: 'human' },
 		});
-		this.registry.onChange(({ id, actor, source, value, previous }) => {
+		this.registry.onChange(({ id, actor, source, value, previous, rev }) => {
 			if (source === 'set' && actor?.kind === 'agent') {
 				if (this.restoringOriginals.has(id)) {
 					this.restoringOriginals.delete(id);
-					if (!this.originalById.has(id) || sameValue(value, this.originalById.get(id))) {
-						this.filled.delete(id);
-						this.originalById.delete(id);
-						this.pendingOriginalRevs.delete(id);
-						this.pendingRestore = this.pendingRestore.filter((entry) => entry.id !== id);
+					const original = this.fillsById.get(id)?.[0];
+					if (!original || sameValue(value, original.previous)) {
+						this.clearControl(id);
 					}
 				} else {
-					if (!this.originalById.has(id)) {
-						this.originalById.set(id, previous);
+					this.fillVersion += 1;
+					const fills = this.fillsById.get(id);
+					const record: FillRecord = { version: this.fillVersion, previous, rev };
+					if (fills) {
+						fills.push(record);
+					} else {
+						this.fillsById.set(id, [record]);
 					}
 					this.pendingOriginalRevs.delete(id);
 					this.filled.add(id);
 				}
 			} else if (source === 'control') {
-				this.filled.delete(id);
-				this.originalById.delete(id);
-				this.pendingOriginalRevs.delete(id);
-				this.pendingRestore = this.pendingRestore.filter((entry) => entry.id !== id);
+				this.clearControl(id);
 			} else if (source === 'restore') {
 				this.pendingRestore = this.pendingRestore.filter((entry) => entry.id !== id);
-				const original = this.originalById.get(id);
-				// Clear the mark only when the control is back to the person's pre-copilot value.
-				// If the copilot filled the same control twice, one control-restore steps back to
-				// the copilot's first value, which must keep its mark until fully restored.
-				if (!this.originalById.has(id) || sameValue(value, original)) {
-					this.filled.delete(id);
-					this.originalById.delete(id);
-					this.pendingOriginalRevs.delete(id);
+				const fills = this.fillsById.get(id);
+				if (!fills || fills.length === 0) {
+					this.clearControl(id);
+				} else {
+					const latest = fills.at(-1);
+					if (latest && sameValue(value, latest.previous)) {
+						fills.pop();
+					}
+					const original = fills[0];
+					// Clear the mark only when the control is back to the person's pre-copilot value.
+					// If the copilot filled the same control twice, one control-restore steps back to
+					// the copilot's first value, which must keep its mark until fully restored.
+					if (!original || sameValue(value, original.previous)) {
+						this.clearControl(id);
+					}
 				}
 			}
 			this.publish();
@@ -210,7 +227,9 @@ export class TodoControls {
 	async execute(command: string, input: Record<string, unknown>): Promise<CommandResult<unknown>> {
 		const result = await this.agent.call(command, input);
 		if (command === 'control-set' && result.success) {
-			const incoming = readRestoreEntries(result.undoArgs);
+			const incoming = readRestoreEntries(result.undoArgs).filter(
+				(entry) => this.fillsById.get(entry.id)?.at(-1)?.rev === entry.rev
+			);
 			if (incoming.length > 0) {
 				const incomingIds = new Set(incoming.map((entry) => entry.id));
 				this.pendingRestore = [
@@ -250,8 +269,9 @@ export class TodoControls {
 			// prevents re-marking and `rev` keeps any concurrent person edit protected.
 			const followUpValues: Array<{ id: string; value: ControlValue; rev: string }> = [];
 			for (const [id, rev] of this.pendingOriginalRevs) {
-				if (this.originalById.has(id)) {
-					followUpValues.push({ id, value: this.originalById.get(id) as ControlValue, rev });
+				const original = this.fillsById.get(id)?.[0];
+				if (original) {
+					followUpValues.push({ id, value: original.previous, rev });
 				}
 			}
 			if (followUpValues.length > 0) {
@@ -270,21 +290,49 @@ export class TodoControls {
 		}
 	}
 
-	/** Clear agent-fill marks after the person submits the form. */
-	clearMarks(): void {
-		if (
-			this.filled.size === 0 &&
-			this.pendingRestore.length === 0 &&
-			this.originalById.size === 0 &&
-			this.pendingOriginalRevs.size === 0
-		) {
-			return;
+	/**
+	 * Monotonic version incremented on each copilot fill, so `clearMarks(version)` clears only
+	 * the marks and Take back state that existed when a form was submitted.
+	 */
+	get markVersion(): number {
+		return this.fillVersion;
+	}
+
+	/**
+	 * Clear agent-fill marks and Take back state from fills at or before `throughVersion`.
+	 * Controls the copilot filled afterwards keep both.
+	 */
+	clearMarks(throughVersion: number): void {
+		const clearedIds = new Set<string>();
+		const allIds = new Set([
+			...this.filled,
+			...this.fillsById.keys(),
+			...this.pendingOriginalRevs.keys(),
+			...this.pendingRestore.map((entry) => entry.id),
+		]);
+		for (const id of allIds) {
+			const fills = this.fillsById.get(id);
+			const remaining = fills?.filter((entry) => entry.version > throughVersion) ?? [];
+			if (remaining.length === 0) {
+				clearedIds.add(id);
+				this.filled.delete(id);
+				this.fillsById.delete(id);
+				this.pendingOriginalRevs.delete(id);
+			} else if (fills && remaining.length !== fills.length) {
+				this.fillsById.set(id, remaining);
+			}
 		}
-		this.filled.clear();
-		this.originalById.clear();
-		this.pendingOriginalRevs.clear();
-		this.pendingRestore = [];
+		if (clearedIds.size > 0) {
+			this.pendingRestore = this.pendingRestore.filter((entry) => !clearedIds.has(entry.id));
+		}
 		this.publish();
+	}
+
+	private clearControl(id: string): void {
+		this.filled.delete(id);
+		this.fillsById.delete(id);
+		this.pendingOriginalRevs.delete(id);
+		this.pendingRestore = this.pendingRestore.filter((entry) => entry.id !== id);
 	}
 
 	private applyRestoreResult(data: unknown): void {
@@ -292,12 +340,10 @@ export class TodoControls {
 		const clearPendingIds = new Set<string>();
 		for (const item of restored) {
 			clearPendingIds.add(item.id);
-			if (
-				!this.originalById.has(item.id) ||
-				sameValue(item.value, this.originalById.get(item.id))
-			) {
+			const original = this.fillsById.get(item.id)?.[0];
+			if (!original || sameValue(item.value, original.previous)) {
 				this.filled.delete(item.id);
-				this.originalById.delete(item.id);
+				this.fillsById.delete(item.id);
 				this.pendingOriginalRevs.delete(item.id);
 			} else {
 				this.pendingOriginalRevs.set(item.id, item.rev);
@@ -307,7 +353,7 @@ export class TodoControls {
 			if (CLEARING_SKIP_REASONS.has(item.reason)) {
 				clearPendingIds.add(item.id);
 				this.filled.delete(item.id);
-				this.originalById.delete(item.id);
+				this.fillsById.delete(item.id);
 				this.pendingOriginalRevs.delete(item.id);
 			}
 		}

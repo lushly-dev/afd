@@ -519,6 +519,158 @@ export function describePage(name: string, distUrl: URL): void {
 			await page.context().close();
 		});
 
+		it('keeps marks and Take back for a copilot fill made while a todo is saving, while clearing pre-submit fills', async () => {
+			const page = await openPage();
+			const copilotSet = (values: Array<{ id: string; value: string }>) =>
+				page.evaluate(async (entries) => {
+					const controls = (
+						globalThis as unknown as {
+							todoPage: {
+								controls: {
+									execute(
+										name: string,
+										input: Record<string, unknown>
+									): Promise<{
+										success: boolean;
+										data?: { controls?: Array<{ id: string; rev: string }> };
+									}>;
+								};
+							};
+						}
+					).todoPage.controls;
+					const list = await controls.execute('control-list', {});
+					const byId = new Map((list.data?.controls ?? []).map((c) => [c.id, c.rev]));
+					const result = await controls.execute('control-set', {
+						values: entries.map((entry) => ({
+							id: entry.id,
+							value: entry.value,
+							rev: byId.get(entry.id),
+						})),
+					});
+					if (!result.success) throw new Error(`control-set failed: ${JSON.stringify(result)}`);
+				}, values);
+
+			const titleEl = page.locator('violet-text-field.add-title');
+			const titleInput = titleEl.locator('input');
+			const priorityEl = page.locator('violet-select.add-priority');
+			const takeBack = page.locator('violet-button.draft-take-back');
+
+			// 1. A copilot fill made while a person-submitted todo is saving keeps its mark and Take back.
+			let releaseFirst: () => void = () => {};
+			let releaseSecond: () => void = () => {};
+			let holdCreate: Promise<void> | undefined = new Promise<void>((go) => {
+				releaseFirst = go;
+			});
+			await page.route('**/*', async (route) => {
+				if (holdCreate && route.request().postData()?.includes('todo-create')) await holdCreate;
+				await route.continue();
+			});
+
+			try {
+				const first = unique('Mulch the beds');
+				const duringFirst = unique('Stake the tomatoes');
+				await titleInput.fill(first);
+				const firstSent = page.waitForRequest((request) =>
+					Boolean(request.postData()?.includes('todo-create'))
+				);
+				await page.locator('violet-button.add-submit').click();
+				await firstSent;
+
+				await copilotSet([
+					{ id: 'title', value: duringFirst },
+					{ id: 'priority', value: 'High' },
+				]);
+				await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+				await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+
+				releaseFirst();
+				holdCreate = undefined;
+				await page.locator('li.todo', { hasText: first }).waitFor();
+				await page.evaluate(
+					() =>
+						new Promise<void>((resolve) =>
+							requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+						)
+				);
+
+				expect(await titleInput.inputValue()).toBe(duringFirst);
+				expect(await titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+				expect(await titleEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+				expect(await priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+				expect(await priorityEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+				expect(await takeBack.count()).toBe(1);
+
+				await takeBack.click();
+				await expect.poll(() => titleInput.inputValue()).toBe(first);
+				await expect
+					.poll(() => priorityEl.evaluate((el) => (el as HTMLInputElement).value))
+					.toBe('medium');
+				await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+				await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+				await expect.poll(() => takeBack.count()).toBe(0);
+
+				// 2. When pre-submit fills exist and the copilot fills only one control during the save,
+				// the pre-submit-only control clears while the post-submit fill keeps its mark and Take back.
+				const second = unique('Prune the roses');
+				const duringSecond = unique('Label the herbs');
+				await copilotSet([
+					{ id: 'title', value: second },
+					{ id: 'priority', value: 'High' },
+				]);
+				await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+				await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+
+				holdCreate = new Promise<void>((go) => {
+					releaseSecond = go;
+				});
+				const secondSent = page.waitForRequest((request) =>
+					Boolean(request.postData()?.includes('todo-create'))
+				);
+				await page.locator('violet-button.add-submit').click();
+				await secondSent;
+
+				await copilotSet([{ id: 'title', value: duringSecond }]);
+				releaseSecond();
+				holdCreate = undefined;
+				await page.locator('li.todo', { hasText: second }).waitFor();
+
+				// Pre-submit priority clears; post-submit title stays marked and take-backable.
+				await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+				expect(await priorityEl.getAttribute('aria-describedby')).toBeNull();
+				expect(await titleInput.inputValue()).toBe(duringSecond);
+				expect(await titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+				expect(await titleEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+				expect(await takeBack.count()).toBe(1);
+
+				await takeBack.click();
+				await expect.poll(() => titleInput.inputValue()).toBe(second);
+				expect(await priorityEl.evaluate((el) => (el as HTMLInputElement).value)).toBe('high');
+				await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+				await expect.poll(() => takeBack.count()).toBe(0);
+
+				// 3. A fill made before submitting with no concurrent fill is still cleared on save.
+				const third = unique('Sow the spinach');
+				await copilotSet([
+					{ id: 'title', value: third },
+					{ id: 'priority', value: 'Low' },
+				]);
+				await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+				await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+				await page.locator('violet-button.add-submit').click();
+				await page.locator('li.todo', { hasText: third }).waitFor();
+				await expect.poll(() => titleInput.inputValue()).toBe('');
+				await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+				await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+				await expect.poll(() => takeBack.count()).toBe(0);
+			} finally {
+				holdCreate = undefined;
+				releaseFirst();
+				releaseSecond();
+				await page.unroute('**/*');
+				await page.context().close();
+			}
+		});
+
 		it('applies the AFD Refined theme in light, dark and forced-colors modes', async () => {
 			const page = await openPage('light');
 			const light = await page.evaluate(() => {

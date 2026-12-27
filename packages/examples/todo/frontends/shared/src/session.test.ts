@@ -7,6 +7,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createMockField, mockForm } from '../test/mock-controls.ts';
 import { type SessionState, TodoSession } from './session.ts';
 
 const SERVER = fileURLToPath(
@@ -316,5 +317,58 @@ describe('TodoSession', () => {
 		expect(session.snapshot.error).toMatchObject({ code: 'BACKEND_UNREACHABLE' });
 		expect(session.snapshot.error?.suggestion).toContain('pnpm dev:ts');
 		expect(session.snapshot.error?.retry).toBeDefined();
+	});
+
+	it('keeps marks for a copilot fill made during a pending save, and clears nothing when a save fails', async () => {
+		const control = holdingFetch();
+		const session = new TodoSession({ baseUrl, pollMs: 0, fetch: control.fetch });
+		sessions.push(session);
+		await session.start();
+
+		const titleField = createMockField('violet-text-field', 'title', 'New todo', '');
+		const priorityField = createMockField('violet-select', 'priority', 'Priority', 'medium', [
+			{ value: 'low', labelText: 'Low' },
+			{ value: 'medium', labelText: 'Medium' },
+			{ value: 'high', labelText: 'High' },
+		]);
+		const unbind = session.controls.bindForm(mockForm([titleField, priorityField]));
+		try {
+			const listRevs = async () => {
+				const list = (await session.controls.execute('control-list', {})) as {
+					data?: { controls: Array<{ id: string; rev: string }> };
+				};
+				return new Map((list.data?.controls ?? []).map((c) => [c.id, c.rev]));
+			};
+
+			// One held save: a copilot fill made while todo-create is in flight keeps its mark and Take back.
+			const first = unique('First saved');
+			const next = unique('Filled while saving');
+			const held = control.holdNext('todo-create');
+			const saving = session.add(first, 'medium');
+			await held;
+
+			let revs = await listRevs();
+			await session.controls.execute('control-set', {
+				values: [{ id: 'title', value: next, rev: revs.get('title') }],
+			});
+			control.release();
+			const saved = await saving;
+			expect(saved.success).toBe(true);
+			expect(session.snapshot.draft).toEqual({ filledIds: ['title'], canTakeBack: true });
+
+			// A failed save clears nothing (empty title fails validation on the backend).
+			revs = await listRevs();
+			await session.controls.execute('control-set', {
+				values: [{ id: 'priority', value: 'Low', rev: revs.get('priority') }],
+			});
+			const failed = await session.add('', 'low');
+			expect(failed.success).toBe(false);
+			expect(session.snapshot.draft).toEqual({
+				filledIds: ['title', 'priority'],
+				canTakeBack: true,
+			});
+		} finally {
+			unbind();
+		}
 	});
 });
