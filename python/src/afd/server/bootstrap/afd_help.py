@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -28,7 +28,9 @@ class AfdHelpInput(BaseModel):
     """Input for ``afd-help``."""
 
     filter: str | None = Field(default=None, description="Filter by tag, category, or command name")
-    format: str = Field(default="brief", description='Output format: "brief" or "full"')
+    format: Literal["brief", "full"] = Field(
+        default="brief", description='Output format: "brief" or "full"'
+    )
 
 
 class CommandInfo(WireModel):
@@ -97,7 +99,7 @@ async def _afd_help_handler(
         else None
     )
     first_class = set(shown_first_class or [])
-    filtered = input.filter is not None
+    filtered = bool(input.filter)
     commands = all_commands
 
     if input.filter:
