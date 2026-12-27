@@ -56,7 +56,12 @@ import { CALL_MARK } from './scope/runtime.js';
 import { createFixedEnvironment } from './session.js';
 import { NOTIFICATION_TABLE } from './settings/notifications.js';
 import { createNestedAsks } from './testing-asks.js';
-import { createPriorPersonTracker, createRunningConfirms } from './testing-running.js';
+import {
+	createPriorPersonTracker,
+	createReplayScope,
+	createReplayStore,
+	createRunningConfirms,
+} from './testing-running.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
 
 /** The link index, which A4 builds from the reference workspace's links (documents specification, 9.3). */
@@ -806,9 +811,11 @@ export async function replayKernel(
 		startPage: () => startPage(session),
 	};
 	const store = options.store ?? new MemoryAdapter();
+	let afterList: ((table: string) => Promise<void>) | undefined;
+	const replayStore = createReplayStore(store, () => afterList);
 	const parts: KernelParts = await createKernelParts(
 		{
-			store,
+			store: replayStore,
 			storeKind: 'memory',
 			journal: new MemoryJournalSink(),
 			auth,
@@ -971,6 +978,18 @@ export async function replayKernel(
 			hidden: asks.hidden,
 			page: ({ traceId }) => traceBaseOf(traceId),
 			order: callNumber,
+			onAfterList: (hook) => {
+				afterList = hook;
+			},
+			replayScope: () =>
+				createReplayScope(internals.replayScope, {
+					...(options.gate !== undefined ? { gate: options.gate } : {}),
+					...(options.membership !== undefined ? { membership: options.membership } : {}),
+					...(parts.admitPrincipal !== undefined ? { admitPrincipal: parts.admitPrincipal } : {}),
+					...(parts.retirePrincipal !== undefined
+						? { retirePrincipal: parts.retirePrincipal }
+						: {}),
+				}),
 		});
 		/** The entry `replayJournal` replays next, from its `context` option, which it reads first for each entry. */
 		let replaying: JournalEntry | undefined;
@@ -1318,9 +1337,11 @@ export async function replayKernel(
 		delete internals.recordedResult;
 		delete internals.drive;
 		delete internals.startPage;
+		afterList = undefined;
 		delete internals.recordedRun;
 		delete internals.recordedReshow;
 		delete internals.recordTaint;
+		delete internals.replayScope;
 		delete internals.events;
 		kept = options.keep === true;
 		return {

@@ -1643,6 +1643,21 @@ Recorded, not replayable (architecture section 8).
     the run had stored its outcome yet; a withdrawal running at that moment, or an answer as a group's confirm
     passes to its next question, may have either answer, and no other
     ([#5834](https://github.com/lushly-dev/afd/issues/5834)).
+  - Four further overlaps are handled in replay alone without changing live behaviour or the journal format
+    ([#6038](https://github.com/lushly-dev/afd/issues/6038)):
+    1. An app's `confirmation-list` while one of its confirmed calls runs sees the claimed question omitted once the
+       run has begun (or either way while overlapping `[begun(act), begun(run)]`).
+    2. Overlapping `notification-read` calls (including when a later writer journals after its last clock reading, or
+       when `notification-read` overlaps a post-run `notification-act` or `prompt-settle`) temporarily mark only the
+       unread notices accounted for by the overlapping later entry so each call marks its live subset.
+    3. A native app (either the called app or the calling app in an app-to-app call) switched off
+       (`workspace-app-set` `enabled: false`) while an already-confirmed call is running temporarily restores
+       `overrides.enabled` (never `trusted`) for that one in-flight run, then restores the disabled state;
+       subsequent calls and later group items remain refused. Connected-app calls already replay from their recorded
+       results (`replay: 'recorded'`), and an app that lost trust is never allowed to act on replay.
+    4. A `confirmation-group-act` whose first question was confirmed or declined alone between the group's planning
+       check and `host.answer(first)` leaves that question pending for the planning check and claims or settles it
+       immediately after, so the group returns `CONFIRMATION_GROUP_CHANGED` on item 1 without re-running it.
   - A change of person (`auth-sign-in`, `auth-sign-out`, or `session-settle`) that runs while a confirmed call is
     still in flight skips withdrawing any already-claimed confirmation and records those ids on the entry's
     `skippedClaims` context field (`dev.loam/skipped-claims`); other journaled confirmation withdrawals (such as
