@@ -4,7 +4,9 @@
 use crate::support;
 use serde_json::{Value, json};
 use support::*;
-use umbel_store::{Authority, MemoryClass};
+use umbel_store::conformance::samples;
+use umbel_store::{Authority, DocumentStore, Expect, MemoryClass};
+use umbel_store_embedded::{SqliteStore, StoreOptions};
 
 const MEMORY_SECTIONS: [&str; 3] = ["semantic", "procedural", "episodic"];
 
@@ -153,5 +155,45 @@ async fn memory_only_and_index_only_deployments_work() {
     let result = stale.ada(json!({ "task": "laneq" })).await;
     let warned = warning(&result, "INDEX_STALE").unwrap();
     assert_eq!(warned["details"]["space"], "main");
+    assert_eq!(ids(&result, "knowledge"), ["main:handbook/a"]);
+}
+
+/// More record changes than one page of `doc_changes` holds come before the document change
+/// that puts the index behind.
+#[tokio::test]
+async fn a_document_change_past_a_page_of_record_changes_is_a_stale_index() {
+    let mut fx = seeded(&config(""));
+    {
+        let _blocking = umbel_store::blocking::enter();
+        let store =
+            SqliteStore::open(&fx.space_dir("main"), "main", StoreOptions::default()).unwrap();
+        for n in 0..1005 {
+            let envelope = samples::envelope(&["space"], "seed", "2026-01-01T00:00:00Z");
+            store
+                .put_record(
+                    "sources",
+                    "sync",
+                    &format!("r{n}"),
+                    json!({ "n": n }),
+                    envelope,
+                    Expect::Any,
+                )
+                .unwrap();
+        }
+    }
+    fx.reopen();
+    // Record changes alone never put the index behind.
+    let result = fx.ada(json!({ "task": "laneq" })).await;
+    assert!(warning(&result, "INDEX_STALE").is_none(), "{result}");
+
+    let (later, _) = doc("main", "handbook/b", "B", "laneq later");
+    fx.put_only("main", vec![later]);
+    let result = fx.ada(json!({ "task": "laneq" })).await;
+    let details = &warning(&result, "INDEX_STALE").expect("INDEX_STALE")["details"];
+    // One indexed document, then the records, then the document change.
+    assert_eq!(
+        *details,
+        json!({ "space": "main", "applied": 1, "head": 1007 })
+    );
     assert_eq!(ids(&result, "knowledge"), ["main:handbook/a"]);
 }

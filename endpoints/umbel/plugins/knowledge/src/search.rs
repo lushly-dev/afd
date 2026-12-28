@@ -27,9 +27,9 @@ use std::collections::BTreeMap;
 
 use chrono::DateTime;
 use serde_json::{Value, json};
-use umbel_okf::is_stale;
+use umbel_okf::{is_stale, pending};
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
-use umbel_store::{ChangeKind, ChunkHit, DocMeta, IndexFilters, IndexQuery};
+use umbel_store::{ChunkHit, DocMeta, IndexFilters, IndexQuery};
 
 use crate::budget::fit_count;
 use crate::doc::{label, metas};
@@ -281,7 +281,8 @@ fn search_space<V: View + ?Sized>(
         None
     };
     let behind = graph_applied.map_or(applied, |graph| graph.min(applied));
-    let (stale, head) = pending(cx, space, behind).map_err(|error| fail::host(&error))?;
+    let (stale, head) = pending(behind, |after, limit| cx.doc_changes(space, after, limit))
+        .map_err(|error| fail::host(&error))?;
     let mut result = SpaceResult {
         space: space.to_owned(),
         ranked: Vec::new(),
@@ -502,32 +503,6 @@ fn expand_into<V: View + ?Sized>(
         .sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.doc.cmp(&b.doc)));
     result.ranked.truncate(request.limit);
     Ok(())
-}
-
-/// Whether the caller can see a document change the index has not caught up with, and the
-/// highest revision of any change they can read after `applied`.
-fn pending<V: View + ?Sized>(cx: &V, space: &str, applied: u64) -> Result<(bool, u64), HostError> {
-    const PAGE: u32 = 1000;
-    let mut stale = false;
-    let mut head = applied;
-    loop {
-        let changes = cx.doc_changes(space, head, PAGE)?;
-        if !stale {
-            stale = changes
-                .iter()
-                .any(|change| matches!(change.kind, ChangeKind::Put | ChangeKind::Delete));
-        }
-        let Some(last) = changes.last() else {
-            return Ok((stale, head));
-        };
-        if last.rev <= head {
-            return Ok((stale, head));
-        }
-        head = last.rev;
-        if changes.len() < PAGE as usize {
-            return Ok((stale, head));
-        }
-    }
 }
 
 /// Reciprocal rank fusion across spaces (`1 / (k + rank)`, ranks from 1; ties by space, then

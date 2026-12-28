@@ -303,6 +303,7 @@ fn datetimes_need_a_utc_offset() {
         "2026-10-30T09:00:00Z",
         "2026-10-30T09:00:00+00:00",
         "2026-10-30T09:00:00.123-05:30",
+        "2024-02-29T00:00:00Z",
     ] {
         assert!(is_datetime_with_offset(good), "{good}");
     }
@@ -317,6 +318,34 @@ fn datetimes_need_a_utc_offset() {
     ] {
         assert!(!is_datetime_with_offset(bad), "{bad}");
     }
+}
+
+#[test]
+fn impossible_datetimes_are_refused_and_named_unusable() {
+    for bad in [
+        "2026-02-30T00:00:00Z",
+        "2026-02-29T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-01-01T25:00:00Z",
+        "2026-01-01T00:60:00Z",
+        "2026-01-01T00:00:00+24:00",
+    ] {
+        assert!(!is_datetime_with_offset(bad), "{bad}");
+        let normal = normalize(
+            json!({ "stale_after": bad, "generated": { "by": "human:ada", "at": bad } })
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(normal.unusable, ["stale_after", "generated"], "{bad}");
+        assert!(normal.stale_after.is_none(), "{bad}");
+        assert!(normal.generated.is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_minute_has_no_sixty_first_second() {
+    // The RFC 3339 parser takes `:60` as a leap second in any minute.
+    assert!(!is_datetime_with_offset("2026-01-01T12:34:60Z"));
 }
 
 #[test]

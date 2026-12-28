@@ -51,10 +51,11 @@ fn corpus() -> Vec<IndexChunk> {
     rollback.updated = Some("2026-03-01T00:00:00Z".into());
     rollback.verified = "human".into();
     rollback.heading_path = vec!["Operations".into(), "Rollbacks".into()];
-    rollback.meta = json!({"team": "infra", "tier": 1})
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    rollback.meta =
+        json!({"team": "infra", "tier": 1, "ratio": 0.5, "scale": 2.0, "big": i64::MAX as u64 + 1})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
 
     let mut canary = chunk(
         "handbook/canary",
@@ -265,6 +266,13 @@ fn syntax(env: &Env<'_>) -> CaseResult {
             ("path:legacy", &["handbook/legacy"]),
             ("meta.team:infra", &["handbook/rollback", "handbook/canary"]),
             ("meta.tier:1", &["handbook/rollback"]),
+            // Numbers above `i64::MAX`, and decimals, whole ones included.
+            ("meta.big:9223372036854775808", &["handbook/rollback"]),
+            ("meta.big:9223372036854775809", &[]),
+            ("meta.ratio:0.5", &["handbook/rollback"]),
+            ("meta.ratio:0.75", &[]),
+            ("meta.scale:2.0", &["handbook/rollback"]),
+            ("meta.scale:2", &["handbook/rollback"]),
             ("meta.team:nobody", &[]),
             // The default fields include the code field.
             ("queryparser", &["src/parser"]),

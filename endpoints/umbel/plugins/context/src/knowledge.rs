@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::json;
-use umbel_okf::{is_stale, locator};
+use umbel_okf::{is_stale, locator, pending};
 use umbel_sdk::{Cx, HostError, Outcome};
-use umbel_store::{ChangeKind, ChunkHit, Document, Flag, IndexFilters, IndexQuery, Status, Tier};
+use umbel_store::{ChunkHit, Document, Flag, IndexFilters, IndexQuery, Status, Tier};
 
 use crate::fail;
 use crate::render::clean_header;
@@ -171,21 +171,26 @@ pub(crate) fn lane(
         found.lane.gap = Some(Gap::LaneUnavailable);
         return Ok(found);
     };
+    if applied == 0 {
+        // Nothing is indexed, so one change tells whether the documents can be read at all.
+        found.lane.gap = Some(if absent(cx.doc_changes(space, 0, 1, None))?.is_some() {
+            found.applied = Some(applied);
+            Gap::IndexEmpty
+        } else {
+            Gap::LaneUnavailable
+        });
+        return Ok(found);
+    }
     // Phase 2's F4: stale when the caller can read a document change after `applied`.
-    let Some(changes) = absent(cx.doc_changes(space, applied, 1000, None))? else {
+    let Some((stale, head)) = absent(pending(applied, |after, limit| {
+        cx.doc_changes(space, after, limit, None)
+    }))?
+    else {
         found.lane.gap = Some(Gap::LaneUnavailable);
         return Ok(found);
     };
     found.applied = Some(applied);
-    if applied == 0 {
-        found.lane.gap = Some(Gap::IndexEmpty);
-        return Ok(found);
-    }
-    if changes
-        .iter()
-        .any(|change| matches!(change.kind, ChangeKind::Put | ChangeKind::Delete))
-    {
-        let head = changes.last().map_or(applied, |change| change.rev);
+    if stale {
         // Revisions as the caller may see them (phase 5 section 9.3).
         let (Some(applied), Some(head)) = (
             absent(cx.doc_position(space, applied))?,
