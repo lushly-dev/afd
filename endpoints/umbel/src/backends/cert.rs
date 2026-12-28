@@ -38,7 +38,7 @@ use super::postgres::{
     admin_connect_config, check_separation_preserving_source, connect_backend_admin,
     connect_backend_runtime, find_backend, map_keyring_unavailable, open_keyring,
 };
-use crate::workspace::{KeyringConfig, Workspace};
+use crate::workspace::{FoundBy, KeyringConfig, Located, Overrides, Workspace};
 
 const CERTIFY_SPACE_FILE: &str = "certify-space.json";
 const CERTIFY_STATE_FILE: &str = "certify-state.json";
@@ -759,8 +759,15 @@ pub(crate) fn run_certify_child(workspace_flag: Option<&Path>) -> Result<(), Sto
         read_space_descriptor(&dir)?
     };
     let ws_root = workspace_flag.unwrap_or(&desc.workspace);
-    let workspace =
-        Workspace::open(ws_root).map_err(|e| StoreError::Invalid(e.message().to_owned()))?;
+    let root = std::path::absolute(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+    let workspace = Workspace::open_located_without_state_init(
+        &Located {
+            root,
+            found_by: FoundBy::Flag,
+        },
+        &Overrides::default(),
+    )
+    .map_err(|e| StoreError::Invalid(e.message().to_owned()))?;
     let config = workspace.config();
     let backend = find_backend(config, &desc.backend_id)?;
     let runtime_pool = connect_backend_runtime(config, workspace.root(), backend)?;

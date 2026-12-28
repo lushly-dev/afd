@@ -198,6 +198,14 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 init2_out.status.success() && init2_json["success"] == json!(true),
                 "second store-init must be idempotent: {init2_json}"
             );
+            assert!(
+                !ws_cli.path().join("state/keys").exists(),
+                "store-init must not create state/keys/ in a fresh PostgreSQL workspace"
+            );
+            assert!(
+                !ws_cli.path().join("state/spaces").exists(),
+                "store-init must not create state/spaces/ in a fresh PostgreSQL workspace"
+            );
 
             // 3. Uncertified backend refusal BEFORE `store-certify`.
             {
@@ -413,6 +421,17 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
             assert_eq!(cert_json["data"]["suite"]["groups"], json!(groups));
             assert_eq!(cert_json["data"]["failures"], json!([]));
             assert_eq!(cert_json["data"]["skipped"], json!([]));
+
+            // `store-certify` and its `--child` writer process must leave local state alone (#6258):
+            // neither `state/keys/` nor `state/spaces/` may be created.
+            assert!(
+                !ws_cli.path().join("state/keys").exists(),
+                "store-certify must not create state/keys/ in a workspace without local state"
+            );
+            assert!(
+                !ws_cli.path().join("state/spaces").exists(),
+                "store-certify must not create state/spaces/ in a workspace without local state"
+            );
 
             // Ordinary CLI `store-certify` records a successful audit entry in `state/journal.jsonl`
             // (Astra Improvement 1).
@@ -1467,6 +1486,14 @@ fn certify_child_and_cli_teardown_under_softhsm() {
                     String::from_utf8_lossy(&out.stderr),
                 );
             }
+            assert!(
+                !ws.path().join("state/keys").exists(),
+                "store-init must not create state/keys/"
+            );
+            assert!(
+                !ws.path().join("state/spaces").exists(),
+                "store-init must not create state/spaces/"
+            );
 
             let schema_name = content
                 .run_sql_socket(
@@ -1536,6 +1563,14 @@ fn certify_child_and_cli_teardown_under_softhsm() {
                     );
                 }
             }
+            assert!(
+                !ws.path().join("state/keys").exists(),
+                "store certify --child must not create state/keys/"
+            );
+            assert!(
+                !ws.path().join("state/spaces").exists(),
+                "store certify --child must not create state/spaces/"
+            );
         },
     );
 }
