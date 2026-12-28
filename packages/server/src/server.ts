@@ -86,6 +86,7 @@ import {
 import { createResourceService } from './resources.js';
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
+import { prepareServerCard } from './server-card.js';
 import type {
 	McpHandler,
 	McpHandlerOptions,
@@ -620,6 +621,11 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		devMode,
 		onError,
 	});
+	// SC2: an invalid card fails construction, on every transport, before anything is served or
+	// the subscription hub below starts listening on a shared bus.
+	const serverCard = options.serverCard
+		? prepareServerCard(options.serverCard, version)
+		: undefined;
 	const resourceSubscriptions =
 		subscriptionConfig && resources?.provider
 			? new ResourceSubscriptionHub({
@@ -679,6 +685,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		hasConfirmations: confirmations.mode !== 'off' || Boolean(options.humanRelay),
 		hasIdempotency: idempotency !== undefined,
 		hasJournal: middleware.some((mw) => isJournalMiddleware(mw)),
+		hasServerCard: serverCard !== undefined,
 		devMode,
 		onError,
 	};
@@ -706,6 +713,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		modernDeps,
 		contextState,
 		remoteCommands,
+		serverCard,
 		groupByFn,
 		httpWarning: instanceState.httpWarning,
 		url: `http://${host}:${port}`,
@@ -775,6 +783,7 @@ function createHttpRuntime(core: ServerCore, options: HttpRuntimeOptions) {
 		port,
 		cors,
 		devMode,
+		serverCard: core.serverCard,
 		allowedHosts: options.allowedHosts,
 		allowedOrigins: options.allowedOrigins,
 		maxBodyBytes: options.maxBodyBytes,

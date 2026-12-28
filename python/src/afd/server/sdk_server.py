@@ -35,6 +35,7 @@ from afd.server.relay_wire import request_meta as _request_meta
 from afd.server.resource_subscriptions_handlers import install_subscription_handlers
 from afd.server.resources import strip_unused_sdk_handlers
 from afd.server.sdk_internals import lowlevel_server
+from afd.server.server_card import wrap_server_card
 from afd.server.session_context import UnknownContextError
 from afd.server.tool_results import tool_call_result as _tool_call_result
 
@@ -121,6 +122,47 @@ def create_sdk_server(server: MCPServer) -> Any:
                 {"suggestion": f"Use one of: {', '.join(sorted(context_names))}"},
             ) from exc
 
+    def _with_auth(app: Any, options: dict[str, Any]) -> Any:
+        if server._auth_layer is not None:
+            sub_hub = server._resource_subscriptions
+            precheck = (
+                (
+                    lambda creds, host_admitted, hub=sub_hub: hub.precheck_http_listen(
+                        creds, host_admitted=host_admitted
+                    )
+                )
+                if sub_hub is not None
+                else None
+            )
+            return server._auth_layer.wrap_asgi_app(
+                app,
+                max_body_bytes=options.get("max_request_body_size"),
+                decide_post_body=True,
+                on_listen_precheck=precheck,
+            )
+        return app
+
+    def _with_server_card(app: Any, session_mgr: Any, options: dict[str, Any]) -> Any:
+        # SC1, SC6: the card answers in front of the authorization layer, behind Host
+        # validation and the body cap; without DNS rebinding protection it fails closed to
+        # the loopback hosts.
+        if server.config.prepared_server_card is None:
+            return app
+        from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
+
+        settings = getattr(session_mgr, "security_settings", None)
+        allowed = (
+            list(settings.allowed_hosts)
+            if settings is not None and settings.enable_dns_rebinding_protection
+            else None
+        )
+        return wrap_server_card(
+            app,
+            server.config.prepared_server_card,
+            allowed_hosts=allowed,
+            max_body_bytes=options.get("max_request_body_size", DEFAULT_MAX_REQUEST_BODY_SIZE),
+        )
+
     class SessionMCPServer(SdkMCPServer):
         def streamable_http_app(self, **options: Any) -> Any:
             warn_instances_once(server._instances_http_warning)
@@ -131,24 +173,7 @@ def create_sdk_server(server: MCPServer) -> Any:
                 streamable_http_path=options.get("streamable_http_path", "/mcp"),
                 security_settings=getattr(session_mgr, "security_settings", None),
             )
-            if server._auth_layer is not None:
-                sub_hub = server._resource_subscriptions
-                precheck = (
-                    (
-                        lambda creds, host_admitted, hub=sub_hub: hub.precheck_http_listen(
-                            creds, host_admitted=host_admitted
-                        )
-                    )
-                    if sub_hub is not None
-                    else None
-                )
-                return server._auth_layer.wrap_asgi_app(
-                    app,
-                    max_body_bytes=options.get("max_request_body_size"),
-                    decide_post_body=True,
-                    on_listen_precheck=precheck,
-                )
-            return app
+            return _with_server_card(_with_auth(app, options), session_mgr, options)
 
         def sse_app(self, **options: Any) -> Any:
             warn_instances_once(server._instances_http_warning)

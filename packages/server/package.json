@@ -54,6 +54,7 @@
 		"@lushly-dev/afd-client": "workspace:*",
 		"@modelcontextprotocol/client": "~2.4.0",
 		"@vitest/coverage-v8": "^5.1.2",
+		"ajv": "^8.20.0",
 		"esbuild": "0.28.2",
 		"playwright": "1.65.1",
 		"typescript": "^7.0.2",

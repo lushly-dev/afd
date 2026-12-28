@@ -302,6 +302,15 @@ from afd.server.resources import (
     check_entries,
     check_templates,
 )
+from afd.server.server_card import (
+    SERVER_CARD_CACHE_CONTROL,
+    SERVER_CARD_MEDIA_TYPE,
+    SERVER_CARD_SCHEMA_URL,
+    InvalidServerCardError,
+    ServerCard,
+    ServerCardRepository,
+    etag_matches,
+)
 from afd.server.skills import (
     DIGEST_META_KEY,
     MAX_SKILL_BYTES,
@@ -380,6 +389,14 @@ from afd.server.validation import (
 
 __all__ = [
     "create_server",
+    # MCP Server Card (spec/server-card.md; SEP-2127)
+    "SERVER_CARD_CACHE_CONTROL",
+    "SERVER_CARD_MEDIA_TYPE",
+    "SERVER_CARD_SCHEMA_URL",
+    "InvalidServerCardError",
+    "ServerCard",
+    "ServerCardRepository",
+    "etag_matches",
     "define_command",
     "MCPServer",
     "DEFAULT_COMMAND_TIMEOUT_MS",
