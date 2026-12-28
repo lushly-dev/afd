@@ -59,6 +59,7 @@ export const testFiles = [
 	'scripts/repository-contract.test.mjs',
 	'scripts/check-boundaries.test.mjs',
 	'scripts/check-kernel-domains.test.mjs',
+	'scripts/check-loam-app-state.test.mjs',
 	'scripts/skill-profiles.test.mjs',
 	'scripts/specimen-provenance.test.mjs',
 	'scripts/fast-af-provenance.test.mjs',

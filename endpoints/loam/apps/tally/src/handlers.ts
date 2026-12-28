@@ -36,7 +36,10 @@ export const handlers = {
 		const { store } = context;
 		if (!store) return failure(STORE_MISSING);
 		const added = adding.then(() => add(input.by ?? 1, store));
-		adding = added.catch(() => {});
+		adding = added.then(
+			() => {},
+			() => {}
+		);
 		const next = await added;
 		for (const listener of listeners) listener();
 		return success(next);
@@ -50,7 +53,10 @@ export const handlers = {
 			await store.put('tally', next);
 			return next;
 		});
-		adding = reset.catch(() => {});
+		adding = reset.then(
+			() => {},
+			() => {}
+		);
 		const next = await reset;
 		for (const listener of listeners) listener();
 		return success(next);

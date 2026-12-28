@@ -949,6 +949,17 @@ open?, height? } }`, within `LAYOUT_DEFAULTS_V0`'s bounds.
 - **Top-level code must not touch the DOM or the global registry.** `app check` cannot
   verify this, because it does not run the code; the test kit fails an app whose import
   defines a global element.
+- **No changeable state at module level (#6110).** A shipped native app runs in one ES
+  module shared across every project and the workspace, while the kernel scopes
+  `context.store`, documents and calls per project. Anything a handler or helper keeps
+  in a module variable (such as a cache of the last list it read) can leak from one
+  project into another. Keep state in `context.store`, documents or per-surface element
+  instances (which the shell recreates on a scope change). `scripts/check-loam-app-state.mjs`
+  (run by `pnpm check:boundaries`) checks each shipped view and native app's own `src/`
+  tree and refuses changeable module-level state outside per-project-safe exceptions
+  documented in `scripts/policy/loam-app-state.json`; keeping bundled workspace
+  dependencies and any dynamic patterns free of cross-project state remains the author's
+  responsibility.
 - **The module is loaded lazily**: on the first call to one of its commands, or the
   first time the app opens, and a persisted active app opens only after first paint
   ([5.5](#55-lifecycle)). So an app cannot slow first paint.
@@ -1350,6 +1361,15 @@ code must not run in the shell's page, so the handlers run in their own sandbox.
   `MANIFEST_SECTION_KIND` otherwise. A view app with no commands has none.
 - **Lazy.** The kernel's port creates it on the first call to one of the app's commands.
   It is reused while the page lives.
+- **No changeable state at module level (#6110).** Because a shipped view app reuses
+  one handler frame across every project and the workspace (rather than starting a
+  separate worker per project as builder worker apps do, D266), anything held in
+  module-level variables can cross between projects. Keep state in `context.store`,
+  documents or per-view instances; `scripts/check-loam-app-state.mjs` (run by
+  `pnpm check:boundaries`) checks each shipped app's own `src/` tree and refuses
+  changeable module-level state outside the per-project-safe exceptions listed in
+  `scripts/policy/loam-app-state.json` (bundled workspace dependencies and undetected
+  dynamic patterns remain the author's responsibility).
 - **`serveHandlers(definition)`** from `@lushly-dev/loam-sdk/view` runs in it. The same
   `defineApp` value runs native or here, so hello's handlers are written once.
 

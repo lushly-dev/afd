@@ -1,0 +1,107 @@
+{
+	"$comment": "Allowed module-level mutable bindings in shipped Loam apps (view and native, #6110). Enforced by scripts/check-loam-app-state.mjs via pnpm check:boundaries. Every entry must keep state apart per project (or hold no project/user data) and explain why; stale entries fail the check.",
+	"allowed": [
+		{
+			"file": "endpoints/loam/apps/checklist/src/handlers.ts",
+			"name": "queues",
+			"kind": "mutated-const",
+			"reason": "Per-document write serialization queue storing only void promise tails (.then(() => {}, () => {})), deleted in finally; carries no project data."
+		},
+		{
+			"file": "endpoints/loam/apps/hello/src/handlers.ts",
+			"name": "listeners",
+			"kind": "mutated-const",
+			"reason": "Zero-payload change-notification callbacks (() => void); surfaces unsubscribe on disconnect and re-read their own scoped client."
+		},
+		{
+			"file": "endpoints/loam/apps/hello/src/view-main.ts",
+			"name": "view",
+			"kind": "stateful-init",
+			"reason": "connectView() handle inside the sandboxed view iframe (dist/main.html), which the shell tears down and recreates fresh on every scope change."
+		},
+		{
+			"file": "endpoints/loam/apps/hello/src/view-main.ts",
+			"name": "reads",
+			"kind": "mutable-binding",
+			"reason": "Monotonic read-order counter inside the sandboxed view iframe, which the shell recreates fresh on every scope change."
+		},
+		{
+			"file": "endpoints/loam/apps/notes/src/handlers.ts",
+			"name": "writing",
+			"kind": "mutated-const",
+			"reason": "Per-document write serialization queue storing only void promise tails, deleted on settle; carries no project data."
+		},
+		{
+			"file": "endpoints/loam/apps/tally/src/handlers.ts",
+			"name": "listeners",
+			"kind": "mutated-const",
+			"reason": "Zero-payload change-notification callbacks (() => void); surfaces unsubscribe on disconnect and re-read their own scoped client."
+		},
+		{
+			"file": "endpoints/loam/apps/tally/src/handlers.ts",
+			"name": "adding",
+			"kind": "mutable-binding",
+			"reason": "Write serialization void promise tail (.then(() => {}, () => {})) discarding resolved values; carries no project data (and Tally is workspace-only)."
+		},
+		{
+			"file": "endpoints/loam/apps/tasks/src/handlers.ts",
+			"name": "listeners",
+			"kind": "mutated-const",
+			"reason": "Zero-payload change-notification callbacks (() => void); surfaces unsubscribe on disconnect and re-read their own scoped client."
+		},
+		{
+			"file": "endpoints/loam/apps/tasks/src/handlers.ts",
+			"name": "writing",
+			"kind": "mutable-binding",
+			"reason": "Write serialization void promise tail (.then(() => {}, () => {})) discarding resolved values; carries no project data."
+		},
+		{
+			"file": "endpoints/loam/plugins/health/src/report/schema.ts",
+			"name": "REGEX_CACHE",
+			"kind": "mutated-const",
+			"reason": "Pure compilation cache of static RegExp patterns from the bundled report-1.3.json schema; holds no user or project data."
+		},
+		{
+			"file": "endpoints/loam/plugins/mail/app/src/mail-gate.ts",
+			"name": "dispatched",
+			"kind": "mutated-const",
+			"reason": "WeakMap keyed by individual CommandResult object identity; entries are unreachable without that call's own result object."
+		},
+		{
+			"file": "endpoints/loam/plugins/mail/app/src/views-writing.ts",
+			"name": "discards",
+			"kind": "mutated-const",
+			"reason": "WeakMap keyed by individual MailReply element instance; entries live only for that mounted element and cannot cross scopes."
+		},
+		{
+			"file": "endpoints/loam/plugins/violet/app/src/elements/selection-bus.ts",
+			"name": "latestByDocument",
+			"kind": "mutated-const",
+			"reason": "Per-document UI selection keyed by unique document ID (doc_<12 random base-36 chars>) and cleared by clearSelectionBus on editor disconnect."
+		},
+		{
+			"file": "endpoints/loam/plugins/violet/app/src/elements/selection-bus.ts",
+			"name": "listenersByDocument",
+			"kind": "mutated-const",
+			"reason": "Per-document UI selection listener sets keyed by unique document ID, removed when the inspector unsubscribes."
+		},
+		{
+			"file": "endpoints/loam/plugins/violet/app/src/handlers.ts",
+			"name": "handlers",
+			"kind": "stateful-init",
+			"reason": "Handler table bound to defaultPort, whose loadDatabase reads the call's scoped context.store first and requires a content digest match before reusing cached state."
+		},
+		{
+			"file": "endpoints/loam/plugins/violet/app/src/port/engine.ts",
+			"name": "initialized",
+			"kind": "mutable-binding",
+			"reason": "One-time static worker-core command registration guard; holds no user or project data."
+		},
+		{
+			"file": "endpoints/loam/plugins/violet/app/src/port/engine.ts",
+			"name": "defaultPort",
+			"kind": "stateful-init",
+			"reason": "Per-document token DB cache and void serialization queues; loadDatabase always reads the call's scoped context.store first and requires a content digest match, and queues delete entries in finally."
+		}
+	]
+}
