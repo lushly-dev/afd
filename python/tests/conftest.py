@@ -1,9 +1,17 @@
 """Test configuration for AFD Python tests."""
 
+import gc
 import sys
 from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _frozen_heap() -> None:
+    # Full GCs skip what pytest collection and earlier files left: scanning it can outlast a deadline.
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture(autouse=True)
