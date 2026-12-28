@@ -84,6 +84,20 @@ class TestValidateResult:
         assert not vr.valid
         assert any(e.code == "INVALID_CONFIDENCE_RANGE" for e in vr.errors)
 
+    def test_confidence_must_be_a_finite_number_in_range(self):
+        """Should accept 0 to 1 and refuse NaN, infinities and booleans."""
+
+        def codes(confidence):
+            result = {"success": True, "data": "test", "confidence": confidence}
+            return [e.code for e in validate_result(result).errors]
+
+        for confidence in (0, 1, 0.5):
+            assert codes(confidence) == []
+        for confidence in (float("nan"), float("inf"), float("-inf")):
+            assert codes(confidence) == ["INVALID_CONFIDENCE_RANGE"]
+        for confidence in (True, False):
+            assert codes(confidence) == ["INVALID_CONFIDENCE_TYPE"]
+
     def test_confidence_not_number(self):
         """Should error for non-numeric confidence."""
         result = {"success": True, "data": "test", "confidence": "high"}

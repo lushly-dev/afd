@@ -143,6 +143,18 @@ def assert_error(
     return error
 
 
+def _is_confidence_in_range(confidence: Any) -> bool:
+    """Whether a confidence is a number from 0 to 1.
+
+    NaN fails both comparisons. ``bool`` is an ``int`` subclass, so it is refused by name.
+    """
+    return (
+        isinstance(confidence, (int, float))
+        and not isinstance(confidence, bool)
+        and 0 <= confidence <= 1
+    )
+
+
 def assert_has_confidence(
     result: CommandResult[Any] | dict[str, Any],
     min_confidence: float = 0.0,
@@ -159,7 +171,8 @@ def assert_has_confidence(
         The confidence value.
 
     Raises:
-        AssertionError: If confidence is missing or out of range.
+        AssertionError: If confidence is missing, not a number from 0 to 1, or
+            outside the expected range.
 
     Example:
         >>> result = await analyze_text({"text": "Hello"})
@@ -170,6 +183,9 @@ def assert_has_confidence(
 
     if confidence is None:
         raise AssertionError("Expected result to have confidence, but it was None")
+
+    if not _is_confidence_in_range(confidence):
+        raise AssertionError(f"Expected confidence between 0 and 1 but got {confidence!r}")
 
     if not min_confidence <= confidence <= max_confidence:
         raise AssertionError(
@@ -539,7 +555,8 @@ def assert_ai_result(
         The data field from the result.
 
     Raises:
-        AssertionError: If any required AI result field is missing or invalid.
+        AssertionError: If any required AI result field is missing or invalid,
+            or confidence is not a number from 0 to 1.
 
     Example:
         >>> result = success(
@@ -556,6 +573,9 @@ def assert_ai_result(
     confidence = result.get("confidence") if isinstance(result, dict) else result.confidence
     if confidence is None:
         raise AssertionError("AI result must include confidence score")
+
+    if not _is_confidence_in_range(confidence):
+        raise AssertionError(f"AI result confidence must be between 0 and 1 but got {confidence!r}")
 
     if min_confidence is not None and confidence < min_confidence:
         raise AssertionError(f"AI result confidence {confidence} is below minimum {min_confidence}")

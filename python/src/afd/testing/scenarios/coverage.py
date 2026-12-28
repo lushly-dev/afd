@@ -87,14 +87,19 @@ def _extract_commands(steps: list[Step]) -> list[str]:
 
 
 def _extract_expected_errors(steps: list[Step]) -> list[str]:
-    """Extract expected error codes from steps."""
+    """Extract the unique expected error codes from steps, in step order."""
     errors: list[str] = []
     for step in steps:
         if step.expect and step.expect.error:
             code = step.expect.error.get("code")
-            if code:
+            if code and code not in errors:
                 errors.append(code)
     return errors
+
+
+def _unique_names(names: list[str] | None) -> list[str]:
+    """Trim known names and drop blanks and repeats, keeping their order."""
+    return list(dict.fromkeys(name.strip() for name in names or [] if name.strip()))
 
 
 def scenario_coverage(
@@ -106,8 +111,10 @@ def scenario_coverage(
 
     Args:
         scenarios: List of (scenario, path) tuples to analyze.
-        known_commands: Known commands to measure coverage against.
-        known_errors: Known error codes to measure coverage against.
+        known_commands: Known commands to measure coverage against. Repeats and
+            blank entries are ignored.
+        known_errors: Known error codes to measure coverage against. Repeats and
+            blank entries are ignored.
 
     Returns:
         CoverageReport with summary and per-dimension coverage.
@@ -187,15 +194,19 @@ def scenario_coverage(
     )
 
     # Calculate coverage against known values
-    if known_commands:
-        summary.commands_known = len(known_commands)
-        summary.commands_untested = [cmd for cmd in known_commands if cmd not in tested_commands]
-        summary.commands_coverage = (summary.commands_tested / len(known_commands)) * 100
+    commands = _unique_names(known_commands)
+    if commands:
+        untested = [cmd for cmd in commands if cmd not in tested_commands]
+        summary.commands_known = len(commands)
+        summary.commands_untested = untested
+        summary.commands_coverage = (len(commands) - len(untested)) / len(commands) * 100
 
-    if known_errors:
-        summary.errors_known = len(known_errors)
-        summary.errors_untested = [err for err in known_errors if err not in tested_errors]
-        summary.errors_coverage = (summary.errors_tested / len(known_errors)) * 100
+    errors = _unique_names(known_errors)
+    if errors:
+        untested = [err for err in errors if err not in tested_errors]
+        summary.errors_known = len(errors)
+        summary.errors_untested = untested
+        summary.errors_coverage = (len(errors) - len(untested)) / len(errors) * 100
 
     return CoverageReport(
         summary=summary,

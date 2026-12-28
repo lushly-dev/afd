@@ -33,6 +33,17 @@ from afd.testing import (
     mock_server,  # noqa: F401
 )
 
+INVALID_CONFIDENCES = [
+    float("nan"),
+    float("inf"),
+    float("-inf"),
+    -0.1,
+    1.5,
+    True,
+    False,
+    "0.9",
+]
+
 # ==============================================================================
 # Test assert_success
 # ==============================================================================
@@ -151,6 +162,15 @@ class TestAssertHasConfidence:
         result = CommandResult(success=True, data="test", confidence=0.5)
         with pytest.raises(AssertionError):
             assert_has_confidence(result, min_confidence=0.8)
+
+    @pytest.mark.parametrize("confidence", INVALID_CONFIDENCES)
+    def test_refuses_anything_but_a_number_from_0_to_1(self, confidence):
+        """Should refuse an invalid confidence even when the bounds would allow it."""
+        result = {"success": True, "data": "test", "confidence": confidence}
+        with pytest.raises(AssertionError, match="between 0 and 1"):
+            assert_has_confidence(result)
+        with pytest.raises(AssertionError, match="between 0 and 1"):
+            assert_has_confidence(result, min_confidence=float("-inf"), max_confidence=float("inf"))
 
 
 class TestAssertHasReasoning:
@@ -485,6 +505,21 @@ class TestAssertAiResult:
         with pytest.raises(AssertionError) as exc_info:
             assert_ai_result(result)
         assert "reasoning" in str(exc_info.value).lower()
+
+    @pytest.mark.parametrize("confidence", [0, 1])
+    def test_accepts_confidence_at_the_bounds(self, confidence):
+        """Should accept 0 and 1."""
+        result = {"success": True, "data": "x", "confidence": confidence, "reasoning": "Known"}
+        assert assert_ai_result(result) == "x"
+
+    @pytest.mark.parametrize("confidence", INVALID_CONFIDENCES)
+    def test_refuses_anything_but_a_number_from_0_to_1(self, confidence):
+        """Should refuse an invalid confidence with and without a minimum."""
+        result = {"success": True, "data": "x", "confidence": confidence, "reasoning": "Known"}
+        with pytest.raises(AssertionError, match="between 0 and 1"):
+            assert_ai_result(result)
+        with pytest.raises(AssertionError, match="between 0 and 1"):
+            assert_ai_result(result, min_confidence=0.5)
 
     def test_min_confidence_threshold(self):
         """Should raise when confidence below minimum."""
