@@ -253,8 +253,7 @@ export interface KernelParts extends InboundParts {
 	previewRegistry(iface: 'palette' | 'agent'): DirectCommandRegistry | undefined;
 	/**
 	 * Build two new registries with `commands` as the apps' commands, over the same journal. In-flight
-	 * calls finish on the old ones. Mounted discovery is what changes the set (phase 1 specification,
-	 * 9.1).
+	 * calls finish on the old ones. Mounted discovery is what changes the set (phase 1 specification, 9.1).
 	 */
 	setAppCommands(commands: readonly AnyZodCommandDefinition[]): void;
 	/** Register a mounted instance's catalog from a journal: a replay's discovery, with no network (7.6). */
@@ -1414,9 +1413,7 @@ export async function createKernelParts(
 		previewView: (artifact, scope) => lateParts?.previewView(artifact, scope),
 		previewEnd: (artifact) => lateParts?.previewEnd(artifact),
 		listKeybindings: () => keybindings.list(state.activeApp()),
-		async startInstances() {
-			await lateParts?.startInstances();
-		},
+		startInstances: async () => lateParts?.startInstances(),
 		async flush() {
 			if (!disposed) await viewState.flush();
 		},
@@ -1425,6 +1422,9 @@ export async function createKernelParts(
 		},
 		get activity() {
 			return lateParts?.activity;
+		},
+		get documentPage() {
+			return lateParts?.documentPage;
 		},
 		async dispose() {
 			if (disposed) return;

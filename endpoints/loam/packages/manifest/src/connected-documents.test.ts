@@ -1,6 +1,6 @@
 /**
- * A connected app's document types (D263): a `mounted` manifest names the app's own commands that list, make, rename
- * and remove what the app holds in a project, and Loam holds none of its content.
+ * A connected app's document types (D263): a `mounted` manifest names the app's own commands that list, open, make,
+ * rename and remove what the app holds in a project, and Loam holds none of its content.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -90,6 +90,70 @@ describe("D263: a connected app's document types", () => {
 					suggestion: expect.stringContaining('only reads'),
 				},
 			]);
+	});
+
+	describe('D270: the command that opens one', () => {
+		const { id, title, list } = PICTURE;
+		const opens = (open: unknown, tool: object = {}) => {
+			const read = pictures([{ id, title, list, open }], {
+				mount: {
+					only: undefined,
+					tools: [{ tool: 'picture-list' }, { tool: 'picture-get', ...tool }],
+				},
+			});
+			return read.ok ? [] : read.refusals;
+		};
+
+		it('is admitted with its command alone, and with its own field names', () => {
+			expect(opens({ command: 'picture-get' })).toEqual([]);
+			const open = { command: 'picture-get', id: 'picture', summary: 'about' };
+			expect(opens(open, { effects: ['inspect'], sends: false })).toEqual([]);
+			const read = pictures([{ id, title, list, open }], { mount: { tools: [], only: undefined } });
+			expect(read.ok && read.manifest.ui?.documents?.[0]?.open).toEqual(open);
+		});
+
+		it('is refused where the manifest says it does more than read, as Loam runs it by itself', () => {
+			for (const [tool, why] of [
+				[{ effects: ['workspace-write'] }, 'changes something'],
+				[{ sends: true }, 'sends something out'],
+			] as const)
+				expect(opens({ command: 'picture-get' }, tool)).toMatchObject([
+					{
+						code: 'DOCUMENT_COMMAND_INVALID',
+						key: 'ui.documents[0].open.command',
+						message: expect.stringMatching(
+							new RegExp(`${why}, and Loam shows a document by itself`)
+						),
+						suggestion: expect.stringContaining('only reads'),
+					},
+				]);
+		});
+
+		it('is refused by what an entry says of it, however the entry spells the tool (#6172)', () => {
+			const mount = {
+				only: undefined,
+				tools: [
+					{ tool: 'picture-list' },
+					{ tool: 'picture-get', effects: ['inspect'] },
+					{ tool: 'Picture_Get', sends: true, name: 'send-one' },
+				],
+			};
+			const read = pictures([{ id, title, list, open: { command: 'picture-get' } }], { mount });
+			expect(codes(read)).toEqual([['DOCUMENT_COMMAND_INVALID', 'ui.documents[0].open.command']]);
+		});
+
+		it('is one the manifest lists, whose fields are keys', () => {
+			expect(opens({ command: 'picture-show' })).toMatchObject([
+				{ code: 'DOCUMENT_COMMAND_INVALID', key: 'ui.documents[0].open.command' },
+			]);
+			for (const field of ['id', 'summary'])
+				for (const name of ['', 'a.b', '__proto__', 'x'.repeat(65)])
+					expect(opens({ command: 'picture-get', [field]: name }), `${field} ${name}`).not.toEqual(
+						[]
+					);
+			expect(opens({})).not.toEqual([]);
+			expect(opens({ command: 'picture-get', page: 'ui://pictures/one' })).not.toEqual([]);
+		});
 	});
 
 	it('reads the tools it may name from `[[mount.tools]]` where there is no `only`', () => {
@@ -199,36 +263,46 @@ describe("D263: a connected app's document types", () => {
 	it.each([
 		['native', { native: { entry: 'dist/native.js' } }],
 		['view', { view: { runtime: 'worker', handlers: 'dist/handlers.js' } }],
-	])("refuses a connected app's list on a %s app's type, whatever else it has", (kind, entry) => {
-		const read = (editor: object) =>
-			readManifest({
-				manifest_version: 5,
-				protocol: 1,
-				afd_contract: '1.0',
-				plugin: {
-					id: 'lists',
-					title: 'Lists',
-					version: '0.1.0',
-					description: 'Keeps lists.',
-					kind,
-					domains: ['lists'],
-				},
-				...entry,
-				grants: [{ name: 'store', reason: 'Keep the lists' }],
-				ui: {
-					documents: [
-						{
-							id: 'lists',
-							title: 'List',
-							...editor,
-							list: { command: 'lists-list', items: 'lists' },
-						},
-					],
-				},
-			});
-		for (const editor of [{}, { editor: { kit: 'text' } }, { editor: { element: 'lists-editor' } }])
-			expect(codes(read(editor)), JSON.stringify(editor)).toEqual([
-				['MANIFEST_SURFACE_KIND', 'ui.documents[0].list'],
+	])(
+		"refuses a connected app's commands on a %s app's type, whatever else it has",
+		(kind, entry) => {
+			const read = (editor: object, part: 'list' | 'open' = 'list') =>
+				readManifest({
+					manifest_version: 5,
+					protocol: 1,
+					afd_contract: '1.0',
+					plugin: {
+						id: 'lists',
+						title: 'Lists',
+						version: '0.1.0',
+						description: 'Keeps lists.',
+						kind,
+						domains: ['lists'],
+					},
+					...entry,
+					grants: [{ name: 'store', reason: 'Keep the lists' }],
+					ui: {
+						documents: [
+							{
+								id: 'lists',
+								title: 'List',
+								...editor,
+								[part]: { command: 'lists-list', ...(part === 'list' ? { items: 'lists' } : {}) },
+							},
+						],
+					},
+				});
+			for (const editor of [
+				{},
+				{ editor: { kit: 'text' } },
+				{ editor: { element: 'lists-editor' } },
+			])
+				expect(codes(read(editor)), JSON.stringify(editor)).toEqual([
+					['MANIFEST_SURFACE_KIND', 'ui.documents[0].list'],
+				]);
+			expect(codes(read({ editor: { kit: 'text' } }, 'open'))).toEqual([
+				['MANIFEST_SURFACE_KIND', 'ui.documents[0].open'],
 			]);
-	});
+		}
+	);
 });

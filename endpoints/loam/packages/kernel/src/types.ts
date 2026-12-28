@@ -176,6 +176,14 @@ export interface LoamKernel {
 	readonly pagehideSaves?: PagehideSaveStoreV1;
 	/** How each agent's calls go, as they go (#5635). Available once stage B has loaded `late/`. */
 	readonly activity?: ActivityFeedV1;
+	/**
+	 * What the tab of a document that a connected app keeps shows (D270), as its app is asked for the person who looks at
+	 * it. With `look`, only how it stands, and nobody is asked. Available once stage B has loaded `late/`, on a page.
+	 */
+	readonly documentPage?: (
+		document: string,
+		options?: { look?: boolean }
+	) => Promise<DocumentPageV1>;
 	dispose(): Promise<void>;
 }
 
@@ -660,6 +668,31 @@ export interface MountedUiSlotV1 {
 	 * nothing of what (9.3's amendment for #4861). The view reads again through its tools.
 	 */
 	onChange(listener: (hint: Pick<EventHintV1, 'kinds'>) => void): void;
+}
+
+/** What the tab of a document that a connected app keeps shows (D270). */
+export interface DocumentPageV1 {
+	/**
+	 * - `page`: the app's own page for it, in `slot`, until `end`.
+	 * - `preview`: the app has no page for it, or this deployment shows none.
+	 * - `waiting`: the app has not connected yet; `lost`: it could not be reached.
+	 * - `off`: it is turned off, or kept out of the document's project; `removed`: no app here keeps the document.
+	 * - `gone`: the app no longer has the document.
+	 * - `failed`: the app did not open it, or Loam did not ask, with why in `error`.
+	 */
+	state: 'page' | 'preview' | 'waiting' | 'lost' | 'off' | 'removed' | 'gone' | 'failed';
+	title: string;
+	/** The app's name, or its instance where no app is left. */
+	app: string;
+	/** What the app calls such a document. */
+	type: string;
+	/** When the app says it last changed. */
+	changedAt: number | null;
+	/** The app's words about it, as plain text. */
+	summary?: string;
+	error?: { message: string; suggestion?: string | undefined };
+	slot?: MountedUiSlotV1;
+	end?(): void;
 }
 
 /**

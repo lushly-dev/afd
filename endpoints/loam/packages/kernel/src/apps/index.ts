@@ -1040,9 +1040,9 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			const mounted = mountedIn(instance, scope);
 			return 'success' in mounted ? mounted : mounted.asset(uri);
 		},
-		async mountedCall(instance, params, scope) {
+		async mountedCall(instance, params, scope, own) {
 			const mounted = mountedIn(instance, scope);
-			return 'success' in mounted ? toolCallResult(mounted) : mounted.viewCall(params, scope);
+			return 'success' in mounted ? toolCallResult(mounted) : mounted.viewCall(params, scope, own);
 		},
 		mountedSubscriptions(instance, scope, options) {
 			const mounted = mountedIn(instance, scope);

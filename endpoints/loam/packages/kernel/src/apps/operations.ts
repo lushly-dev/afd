@@ -418,7 +418,8 @@ export function createOperations(
 			};
 		},
 		redact(record) {
-			const keep = host.scope.kept?.get(`${record.context?.parent} ${record.command}`);
+			const { parent, surface } = record.context ?? {};
+			const keep = host.scope.kept?.get(`${parent ?? surface} ${record.command}`);
 			return boundRecorded(
 				keep ? { ...record, result: keep(record.result) } : record,
 				host.scope.oversized

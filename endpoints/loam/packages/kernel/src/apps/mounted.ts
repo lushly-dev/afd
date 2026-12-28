@@ -23,10 +23,10 @@ import type {
 	CommandOwner,
 	MountedSlotSubscriptionsV1,
 	MountedTaskHostV1,
+	OwnCallV1,
 } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
-import type { TrustedCallV1 } from '../scope/phase4-records.js';
 import type { ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
 import type { KernelPorts, McpToolCallResult, MountTransport } from '../types.js';
 import {
@@ -43,9 +43,10 @@ import { mountedCallMeta, workspaceGrant } from './workspace-grant.js';
 export { MOUNT_FAILURE_CODES, type MountFailureCode };
 
 import type { EngineIdentity } from './engine-account.js';
-import { type CommandFlags, flagsOf, labelsOf } from './exposure.js';
+import { flagsOf, labelsOf } from './exposure.js';
 import { createAssetReader } from './mounted-asset.js';
 import { createViewCaller, withFiles } from './mounted-call.js';
+import type { CatalogCommandV1, InstanceCatalogV1, MountWarningV1 } from './mounted-catalog.js';
 import {
 	APPROVAL_META_KEY,
 	createInstanceHold,
@@ -81,6 +82,7 @@ import {
 	discoverPlainMcp,
 	type MountedViewEntry,
 	PLAIN_MCP_DISCOVERY_LIMITS,
+	pageOf,
 	parsePlainMcpResult,
 } from './plain-mcp.js';
 import {
@@ -92,6 +94,7 @@ import {
 } from './trusted-app.js';
 import type { AppsHost } from './types.js';
 
+export type { CatalogCommandV1, InstanceCatalogV1, MountWarningV1 };
 export { PLAIN_MCP_DISCOVERY_LIMITS };
 
 export const DISCOVERY_DEADLINE_MS = 10_000;
@@ -345,52 +348,6 @@ export function unlistedProject(
 }
 
 // ─── Discovery ──────────────────────────────────────────────────────────────────
-
-/** One command of a catalog: what discovery built, journaled so a replay rebuilds it (7.6). */
-export interface CatalogCommandV1 extends CommandFlags {
-	workspaceFolder?: string;
-	/** What an agent's call of it does while its app is trusted, for one the manifest lists (#5633). */
-	trust?: TrustedCallV1;
-	/** Whether it sends something out, by its manifest or deployer (#5633, #6172). */
-	sends?: true;
-	name: string;
-	/** The server's own name for it. */
-	tool: string;
-	firstClass: boolean;
-	title?: string;
-	description: string;
-	inputSchema: unknown;
-	/**
-	 * Discovery replaced the server's schema, omitted or with a root not an object's, with `{ type: 'object' }`: whether
-	 * `{}` meets the server's own is not known, so no chord runs it (step 7's R11; the sixth and seventh rounds' 1).
-	 * Discovery always says, so a journaled command that does not predates the flag (#1673; {@link journaledReplaced}).
-	 */
-	replaced?: boolean;
-	undoable?: boolean;
-	approval?: 'required';
-	task?: 'optional' | 'required';
-}
-
-export interface MountWarningV1 {
-	code: string;
-	message: string;
-	suggestion: string;
-}
-
-export interface InstanceCatalogV1 {
-	protocolVersion: string;
-	/** The transport's word that its lane carries a person's approval (phase 5 specification, 7.2). */
-	approvals?: true;
-	/** Server advertised `capabilities.resources.subscribe === true` on a lane that supports subscriptions (#4861). */
-	resourcesSubscribe?: true;
-	toolStrategy?: string;
-	/** Set when discovery fell back to plain MCP `tools/list` (phase 5 specification, 9.7, T43). */
-	plainMcp?: true;
-	/** Discovered `ui://` views when the deployer enabled `views = true` (phase 5 specification, 9.7). */
-	views?: MountedViewEntry[];
-	commands: CatalogCommandV1[];
-	warnings: MountWarningV1[];
-}
 
 class MountFailure extends Error {
 	constructor(readonly failure: MountFailureCode) {
@@ -650,6 +607,7 @@ export async function discoverInstance(
 			...(detail.undoable === true ? { undoable: true } : {}),
 			...(approval ? { approval } : {}),
 			...(detail.task === 'optional' || detail.task === 'required' ? { task: detail.task } : {}),
+			...pageOf(detail.toolMeta),
 		};
 		// Counted as step 7 wrote it, so the explicit `replaced: false` takes no room from the cap (#1673).
 		const { replaced: _replaced, ...counted } = command;
@@ -722,7 +680,7 @@ export interface MountedHost {
 	/** An image of this instance for its open view, by a template it advertises (9.3's amendment for #4859); never a tool call. */
 	asset(uri: string): Promise<CommandResult>;
 	/** A `tools/call` from this instance's open view to the instance itself (9.3's amendment for #4860), as the person's. */
-	viewCall(params: unknown, scope: ScopeV1): Promise<McpToolCallResult>;
+	viewCall(params: unknown, scope: ScopeV1, own?: OwnCallV1): Promise<McpToolCallResult>;
 	/** Slot-scoped resource subscription session for an open `mounted-ui` view (9.3's amendment for #4861). */
 	subscriptions(
 		scope: ScopeV1,
@@ -1140,6 +1098,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				...(entry.commands && Object.hasOwn(entry.commands, name) ? { named: true as const } : {}),
 				...(command.expose.apps === true ? { apps: true as const } : {}),
 				...(command.approval ? { approval: command.approval } : {}),
+				...(command.page ? { page: command.page } : {}),
 				...(installed.trusted && command.trust ? { trust: command.trust } : {}),
 				...(command.sends === true ? { sends: true as const } : {}),
 				// A command the shell may release for a person, by the entry's preview (phase 5 specification, 7.2).

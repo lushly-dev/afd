@@ -259,6 +259,8 @@ export interface LateParts {
 	activity: import('../types.js').ActivityFeedV1;
 	/** Told of each finished call, to ask the connected apps what they hold when it may have changed (D263). */
 	heard?(event: KernelEvent): void;
+	/** What the tab of a document that a connected app keeps shows (D270); none on a server or in a replay. */
+	documentPage?: import('../types.js').LoamKernel['documentPage'];
 }
 
 /** What a layout read shows of the inspector: whether it is open, and the compact class's drawer. */

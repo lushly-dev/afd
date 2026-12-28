@@ -2102,6 +2102,11 @@ export interface ManifestV5 {
 				title?: string;
 				updated?: string;
 			};
+			open?: {
+				command: string;
+				id?: string;
+				summary?: string;
+			};
 			create?: {
 				command: string;
 				title?: string;

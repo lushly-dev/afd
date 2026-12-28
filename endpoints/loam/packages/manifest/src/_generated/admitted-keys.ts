@@ -266,6 +266,7 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"expose",
 			"row_schema",
 			"list",
+			"open",
 			"create",
 			"rename",
 			"remove"
@@ -305,6 +306,11 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"id",
 			"title",
 			"updated"
+		],
+		"/ui/documents/*/open": [
+			"command",
+			"id",
+			"summary"
 		],
 		"/ui/documents/*/create": [
 			"command",

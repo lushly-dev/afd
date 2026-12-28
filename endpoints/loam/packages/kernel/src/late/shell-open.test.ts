@@ -865,7 +865,7 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 		const start = Date.now() + 60_000;
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
 		try {
-			const { SLOT_READS } = await import('./shell-open.js');
+			const { SLOT_READS } = await import('./mounted-slot.js');
 			for (let index = 0; index < SLOT_READS; index++)
 				await slot.view.resourcesRead({ uri: 'ui://mailfix/thread' });
 			await expect(slot.view.resourcesRead({ uri: 'ui://mailfix/thread' })).rejects.toMatchObject({
@@ -1074,7 +1074,7 @@ describe('P5-B3: a mounted view reads its instance’s images (#4859, D239)', ()
 	});
 
 	it('P5-B3: reads at most 60 images in 10 seconds, counted apart from views, and four reads of either kind at once', async () => {
-		const { SLOT_ASSET_READS, SLOT_READS } = await import('./shell-open.js');
+		const { SLOT_ASSET_READS, SLOT_READS } = await import('./mounted-slot.js');
 		expect(SLOT_ASSET_READS).toBe(60);
 		const { slot } = await opened(lane());
 		const start = Date.now() + 60_000;

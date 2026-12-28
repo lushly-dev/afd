@@ -133,13 +133,15 @@ export interface Life {
 
 /**
  * `frame` in `group`, moved only when it is elsewhere: a view's by `moveBefore` where the browser has it,
- * which keeps its frame's document; anything else re-inserted, as a view's is in a browser without it (5.6).
+ * which keeps its frame's document, as a connected app's page is kept (D270); anything else re-inserted, as a view's is
+ * in a browser without it (5.6).
  */
 export function place(frame: LoamEditorFrame, group: HTMLElement): void {
 	if (frame.parentElement === group) return;
 	const move = (group as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void })
 		.moveBefore;
-	if (frame.kind === 'view' && move && frame.isConnected) move.call(group, frame, null);
+	if ((frame.kind === 'view' || connected(frame)) && move && frame.isConnected)
+		move.call(group, frame, null);
 	else group.append(frame);
 }
 
@@ -186,6 +188,22 @@ export async function openFrame(
 	}
 	frame.record = record;
 	frame.title = record.title;
+	/** What a chunk of its own shows, or that it did not load. Read off the module, which Vite wraps the shortest (#4668). */
+	const late = async (show: () => Promise<unknown>): Promise<void> => {
+		try {
+			await show();
+		} catch (cause) {
+			reportError(cause);
+			frame.fail(UNLOADED);
+		}
+	};
+	// One that a connected app keeps: the tab says how it stands, with the app off or gone too (D270).
+	if (record.source)
+		return late(() =>
+			import('./connected-document.js').then((made) =>
+				made.openConnected(frame, kernel, record, theme)
+			)
+		);
 	const type = types.get(record.type);
 	// A kit type's content is the shell's, drawn by its own editors, read-only once its app is gone (phase 7, 13.1).
 	if (!type || type.editorKind === 'kit') {
@@ -194,16 +212,11 @@ export async function openFrame(
 			{ document: record.id },
 			{ scope: record.scope }
 		);
-		if (read.success && read.data) {
-			try {
-				const { openKit } = await import('./kit-editors.js');
-				await openKit(frame, kernel, record, read.data, type);
-			} catch (cause) {
-				reportError(cause);
-				frame.fail(UNLOADED);
-			}
-			return;
-		}
+		const { data } = read;
+		if (read.success && data)
+			return late(() =>
+				import('./kit-editors.js').then((made) => made.openKit(frame, kernel, record, data, type))
+			);
 		if (type) {
 			frame.fail({
 				code: read.error?.code ?? 'DOCUMENT_NOT_KIT',
@@ -244,23 +257,18 @@ export async function openFrame(
 		readOnly: false,
 	};
 	// A view's editor: a sandboxed frame of its resource, through the view chunk (5.6).
-	if (type.editorKind === 'view' && resource !== undefined) {
-		try {
-			const { documentView } = await import('../view/view.js');
+	if (type.editorKind === 'view' && resource !== undefined)
+		return late(async () => {
+			const made = await import('../view/view.js');
 			frame.openView(
-				await documentView(port, reference, resource, {
+				await made.documentView(port, reference, resource, {
 					hostVersion: String(kernel.version),
 					theme,
 					// A tab's editor is its person's: in `provider` mode it calls as no one else (phase 3's 4.5; #3157).
 					person: true,
 				})
 			);
-		} catch (cause) {
-			reportError(cause);
-			frame.fail(UNLOADED);
-		}
-		return;
-	}
+		});
 	const host = element === undefined ? undefined : await hostOf();
 	if (!host) {
 		frame.fail(UNLOADED);
@@ -324,12 +332,17 @@ export async function readRecord(
 
 export { askClose, CLOSE_PROMPT } from './same-close.js';
 
+/** Whether a frame shows a document that a connected app keeps, whose page Loam does not know to be saved (D270). */
+export const connected = (frame: Element | undefined): boolean =>
+	!!(frame as LoamEditorFrame | undefined)?.record?.source;
+
 /**
- * A group leaving the area goes, unless it holds a view editor with unsaved work, which its frame's removal
- * would end: it stays, hidden, in `holding` until that editor's leave or move settles (5.6).
+ * A group leaving the area goes, unless it holds a view editor with unsaved work, or a connected app's page, which its
+ * frame's removal would end: it stays, hidden, in `holding` until that editor's leave or move settles (5.6), or the page
+ * has been told that it goes and has answered (D270).
  */
 export function holdGroup(group: HTMLElement, holding: Set<HTMLElement>): void {
-	if (!holdsDraft(group)) {
+	if (!holdsDraft(group) && ![...group.children].some(connected)) {
 		group.remove();
 		return;
 	}

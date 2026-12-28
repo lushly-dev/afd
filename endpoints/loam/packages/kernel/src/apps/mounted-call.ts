@@ -11,7 +11,7 @@
 
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { ScopeV1 } from '@lushly-dev/loam-sdk';
-import type { CommandOwner } from '../apps-runtime.js';
+import type { CommandOwner, OwnCallV1 } from '../apps-runtime.js';
 import type { KernelCallFields } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { measureJson } from '../limits.js';
@@ -20,8 +20,8 @@ import { takeCall } from './call-rate.js';
 import { claimsIdentity, refuseIdentityClaim } from './engine-account.js';
 import { toolCallResult } from './handler-frame.js';
 import { createLimitGuard } from './limit-guard.js';
-import type { CatalogCommandV1 } from './mounted.js';
 import { imageOf, MOUNTED_ASSET_LIMITS } from './mounted-asset.js';
+import type { CatalogCommandV1 } from './mounted-catalog.js';
 import { VIEW_TASK } from './mounted-view-task.js';
 import { refuseRequest } from './support.js';
 import type { AppsHost } from './types.js';
@@ -140,12 +140,19 @@ export interface ViewCallerOptions {
 	plain(): boolean;
 }
 
-/** A view's `tools/call` in `scope`, its slot's: `{ name, arguments }`, as MCP Apps sends it. */
+/**
+ * A view's `tools/call` in `scope`, its slot's: `{ name, arguments }`, as MCP Apps sends it. With `own` it is the kernel's,
+ * for a document's tab (D270), whose answer is what a page would get, where no page can be shown too.
+ */
 export function createViewCaller(options: ViewCallerOptions) {
 	const { instance, host } = options;
 	const guard = createLimitGuard(host, instance);
-	return async function call(params: unknown, scope: ScopeV1): Promise<McpToolCallResult> {
-		const blocked = options.refusal();
+	return async function call(
+		params: unknown,
+		scope: ScopeV1,
+		own?: OwnCallV1
+	): Promise<McpToolCallResult> {
+		const blocked = own ? undefined : options.refusal();
 		if (blocked) return toolCallResult(blocked);
 		const { name, arguments: given = {} } = isRecord(params) ? params : {};
 		const command =
@@ -191,7 +198,7 @@ export function createViewCaller(options: ViewCallerOptions) {
 					)
 				);
 		}
-		const result = await host.runAs(command.name, JSON.parse(JSON.stringify(input)), undefined, {
+		const result = await host.runAs(command.name, JSON.parse(JSON.stringify(input)), own, {
 			caller: instance,
 			surface: 'view',
 			scope,

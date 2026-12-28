@@ -80,6 +80,10 @@ const call = async <T>(page: Page, name: string, input: unknown = {}): Promise<T
 	return answer.data as T;
 };
 
+/** What the tab in sight says of its document (D270); `connected-tabs.test.ts` has the rest of it. */
+const words = (page: Page) =>
+	page.locator('loam-editor-frame:not([hidden]) loam-connected-document .said [role="status"]');
+
 /** The documents in the project's panel, each as it is read out. */
 const rows = (page: Page) =>
 	page
@@ -128,13 +132,9 @@ describe("D263: a connected app's documents on the page", () => {
 				'The end, Clip',
 			]);
 
-		// One that is gone says so when it is chosen, and only it may go to the trash.
+		// One that is gone says so in its tab, and only it may go to the trash.
 		await row(page, 'Opening').click();
-		await page
-			.locator('loam-shell')
-			.getByText('Opening: Shelf no longer has this document')
-			.first()
-			.waitFor();
+		await expect.poll(() => words(page).textContent()).toMatch(/^No longer in Shelf\./);
 		const menu = async (title: string) => {
 			await row(page, title).focus();
 			await page.keyboard.press('Shift+F10');
@@ -144,8 +144,8 @@ describe("D263: a connected app's documents on the page", () => {
 			await page.keyboard.press('Escape');
 			return names;
 		};
-		expect(await menu('Opening')).toEqual(['Put in a folder', 'Links', 'Trash']);
-		expect(await menu('The end')).toEqual(['Put in a folder', 'Links']);
+		expect(await menu('Opening')).toEqual(['Open beside', 'Put in a folder', 'Links', 'Trash']);
+		expect(await menu('The end')).toEqual(['Open beside', 'Put in a folder', 'Links']);
 
 		// A wrong answer changes no row, and the app says what was wrong.
 		const before = (await rows(page)).sort();
@@ -173,14 +173,12 @@ describe("D263: a connected app's documents on the page", () => {
 			]);
 		expect(await axe(page)).toEqual([]);
 
-		// Back again, one opens its app in the project.
+		// Back again, one opens in its tab. No app may show its pages here, so that is what Loam knows of it.
 		await shelf.start();
 		await call(page, 'app-instance-refresh', { instance: 'shelf' });
 		await expect.poll(() => rows(page)).toContain('The end, Clip');
 		await row(page, 'The end').click();
-		await expect
-			.poll(async () => (await call<{ active: string | null }>(page, 'section-get')).active)
-			.toBe('shelf');
+		await expect.poll(() => words(page).textContent()).toBe('Clip in Shelf');
 		await opened.context.close();
 	});
 
@@ -207,15 +205,14 @@ describe("D263: a connected app's documents on the page", () => {
 		await call(page, 'document-sync', { project });
 		await expect.poll(() => rows(page)).toContain('Opening, No longer in Shelf, Clip');
 
-		// The link of one that does not open shows the documents of its project, and says why.
+		// The link of one that its app cannot show opens its tab all the same, and says why.
 		const address = page.url().replace(/\/$/, '');
 		const says = async (document: string | undefined, why: string) => {
 			await page.goto(`${address}/${document}`);
-			await page.locator('loam-shell').getByText(why).first().waitFor();
-			await page.locator('loam-documents-section').waitFor();
+			await expect.poll(() => words(page).textContent(), { timeout: 20_000 }).toContain(why);
 			expect(await page.getByRole('heading', { name: 'Nothing here' }).count()).toBe(0);
 		};
-		await says(gone, 'Shelf no longer has this document');
+		await says(gone, 'No longer in Shelf.');
 		await untilInstance(page, 'shelf', 'ready');
 
 		// The project's page counts what there is.
@@ -224,8 +221,7 @@ describe("D263: a connected app's documents on the page", () => {
 		await card.getByRole('heading', { name: 'Clip: 1' }).waitFor();
 		expect(await card.getByRole('link').allTextContents()).toEqual(['Closing']);
 		await call(page, 'section-open', { section: 'documents' });
-		// The section takes focus as it opens, so what is focused before that would lose it.
-		await page.locator('loam-documents-section h1:focus').waitFor();
+		await words(page).waitFor();
 
 		// Turned off, its document type is gone, and what it made is still its own.
 		await call(page, 'workspace-app-set', { instance: 'shelf', enabled: false });
@@ -238,11 +234,12 @@ describe("D263: a connected app's documents on the page", () => {
 			const items = page.locator('loam-documents-sidebar [role="menuitem"]:visible');
 			await items.first().waitFor();
 			expect((await items.allTextContents()).map((name) => name.trim())).toEqual([
+				'Open beside',
 				'Put in a folder',
 				'Links',
 			]);
 			await page.keyboard.press('Escape');
-			await says(idOf('Closing'), "The app 'shelf' is disabled in this workspace");
+			await says(idOf('Closing'), 'Shelf is turned off.');
 		} finally {
 			await call(page, 'workspace-app-set', { instance: 'shelf', enabled: true });
 		}
@@ -355,7 +352,7 @@ describe("D263: a connected app's documents on the page", () => {
 		try {
 			await shelf.stop();
 			await kernelCall(page, 'document-sync', { project });
-			await row(page, 'Opening').click();
+			await call(page, 'app-open', { instance: 'shelf' });
 			await lost.waitFor();
 		} finally {
 			await shelf.start();

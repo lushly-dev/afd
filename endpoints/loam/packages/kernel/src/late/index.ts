@@ -1495,5 +1495,5 @@ export async function createLateParts(
 			);
 		},
 	};
-	return withActivity(parts, deps);
+	return withActivity(parts, { ...deps, check: documents });
 }

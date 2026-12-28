@@ -128,6 +128,16 @@ async function document(made: Held, project?: 'vault'): Promise<string> {
 	return created.data?.id as string;
 }
 
+/** A document that a connected app keeps, as its record says. */
+async function connected(made: Held): Promise<string> {
+	const plan = await document(made, 'vault');
+	await made.held.update('document', plan, {
+		instance: 'dual',
+		source: { id: 'plan-1', updatedAt: null, goneAt: null },
+	});
+	return plan;
+}
+
 /** What main shows, and the scope it is in: all an address is made of. */
 const screen = async ({ kernel }: Held) => ({
 	scope: (await kernel.call<{ scope: unknown }>('scope-get')).data,
@@ -263,29 +273,44 @@ describe('a command that waited moves no other person’s screen (#6171)', () =>
 		expect(await screen(here)).toEqual(before);
 	});
 
-	it('document-open: a connected app’s document, whose chunk loads while Olu signs in, opens no app over theirs', async () => {
+	it('document-open: a connected app’s document, read while Olu signs in, opens no tab over their app', async () => {
 		const made = await bea();
 		const { kernel, held } = made;
-		const plan = await document(made);
-		await held.update('document', plan, {
-			instance: 'dual',
-			source: { id: 'plan-1', updatedAt: null, goneAt: null },
-		});
+		const plan = await connected(made);
+		const read = held.hold('document', plan);
 		const opening = kernel.call('document-open', { document: plan });
-		await chunk.reached.promise;
+		await read.reached;
 		await signIn(kernel, 'olu@example.com');
 		expect((await kernel.call('app-open', { instance: 'probe' })).success).toBe(true);
 		const before = await screen(made);
-		chunk.go.resolve();
+		read.go();
 		expect((await opening).error?.code).toBe('SESSION_CHANGED');
 		expect(await screen(made)).toEqual(before);
 		expect(before.main).toMatchObject({ active: 'probe' });
 		expect(eventOf(made, 'document-open')).not.toHaveProperty('mainChanged');
-		// Olu's own opens it.
+		// Bea's own opens it.
 		await signIn(kernel, 'bea@example.com');
 		expect((await kernel.call('document-open', { document: plan })).data).toMatchObject({
-			app: 'dual',
+			tab: expect.any(String),
 		});
+	});
+
+	it('the tab of a connected app’s document, whose chunk loads while Olu signs in, asks nothing in Olu’s name', async () => {
+		const made = await bea();
+		const { kernel } = made;
+		const plan = await connected(made);
+		const looking = kernel.documentPage?.(plan);
+		await chunk.reached.promise;
+		await signIn(kernel, 'olu@example.com');
+		chunk.go.resolve();
+		expect(await looking).toMatchObject({
+			state: 'failed',
+			title: '',
+			error: { message: 'Who is signed in changed before the document opened' },
+		});
+		// Bea's own look is answered.
+		await signIn(kernel, 'bea@example.com');
+		expect(await kernel.documentPage?.(plan)).toMatchObject({ title: 'Plan' });
 	});
 
 	it('editor-close: held on its tabs, it closes no tab of Olu’s with the same id, nor drops its draft', async () => {

@@ -7,6 +7,7 @@
 import type { ActivityDeps, ActivityFeed } from '../activity/feed.js';
 import type { ActivityV1 } from '../types.js';
 import { withConnectedApps } from './connected.js';
+import type { ConnectedPageDeps } from './connected-page.js';
 import type { PageWatchDeps } from './connected-watch.js';
 import type { LateParts } from './types.js';
 
@@ -16,7 +17,7 @@ import type { LateParts } from './types.js';
  */
 export function withActivity(
 	parts: Omit<LateParts, 'activity'>,
-	deps: ActivityDeps & PageWatchDeps
+	deps: ActivityDeps & PageWatchDeps & ConnectedPageDeps
 ): LateParts {
 	let feed: ActivityFeed | undefined;
 	const { wrappers, confirmations, copilot } = parts;

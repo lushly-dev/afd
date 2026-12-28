@@ -89,11 +89,12 @@ export async function syncInspector(
 		? await kernel.call<{ types: DocumentTypeV1[] }>('document-type-list', { all: true })
 		: undefined;
 	const type = types?.data?.types.find((each) => each.id === record?.type);
-	const declared = type
-		? kernel.appPort(type.instance).manifest.ui?.documents?.find((each) => each.id === type.id)
-				?.inspector
-		: undefined;
-	const element = type?.editorKind === 'native' ? declared?.element : undefined;
+	// No other kind has one, and a connected app has no port to ask (D270).
+	const element =
+		type?.editorKind === 'native'
+			? kernel.appPort(type.instance).manifest.ui?.documents?.find((each) => each.id === type.id)
+					?.inspector?.element
+			: undefined;
 	const key =
 		record && element
 			? `${record.id} ${record.scope.project ?? ''} ${element} ${record.title}`

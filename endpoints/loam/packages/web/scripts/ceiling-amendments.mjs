@@ -1263,4 +1263,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D251',
 		approvedOn: '2026-12-23',
 	},
+	{
+		row: 'connectedDocumentMinified',
+		from: null,
+		to: 10_580,
+		measured: 10_078,
+		reason:
+			"#6078 step 2: the chrome's `connected-document` chunk, the tab of a document that a connected app keeps, loaded when the first one opens, new, set at its measurement plus 5%",
+		amendment:
+			'endpoints/loam/docs/phases/2-documents/spec.md#121-amended-2026-12-27-the-tab-of-a-connected-apps-document',
+		approvedBy: 'coordinator',
+		approval: 'D270',
+		approvedOn: '2026-12-27',
+	},
 ]);

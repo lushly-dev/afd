@@ -7,6 +7,7 @@
 
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { ConnectedDocumentType } from '@lushly-dev/loam-manifest';
+import { unreached } from './connected-asked.js';
 
 /** How the shell shows an app's words, handed in by `connected-sync.ts`, which loads it. */
 export type ShownWords = Pick<
@@ -185,7 +186,17 @@ export function keepAnswer(
 	words: ShownWords,
 	project: string | undefined
 ): CommandResult {
-	if (!result.success) return { success: false, error: words.rowError(result.error, FAILED) };
+	if (!result.success) {
+		const error = words.rowError(result.error, FAILED);
+		// Only Loam says that an app could not be reached: one that answered with that code was.
+		return {
+			success: false,
+			error:
+				error.code === 'MOUNT_UNREACHABLE' && !unreached(result)
+					? { ...error, code: 'DOCUMENT_LIST_UNAVAILABLE' }
+					: error,
+		};
+	}
 	const metadata = Object.fromEntries(
 		// The kernel's own marks (`apps/mounted.ts`): a server's never have this name.
 		Object.entries(result.metadata ?? {}).filter(([key]) => key.startsWith('dev.loam/'))

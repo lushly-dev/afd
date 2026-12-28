@@ -165,20 +165,12 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 			return !navigated || (state.active === null && state.section === null) || ran('app-close');
 		}
 		const section = route.kind === 'project' ? 'projects' : route.section;
-		let rest = route.kind === 'project' ? '' : route.rest.join('/');
+		const rest = route.kind === 'project' ? '' : route.rest.join('/');
 		const here = state.active === null && state.section === section && state.path === rest;
 		// A document's deep link runs `document-open` (documents specification, 5.1): the documents section's
 		// path is its active tab's document, so one already open there runs nothing, as after a reload (6).
 		if (section === 'documents' && rest !== '') {
-			if (here || rest.includes('/')) return here;
-			const { success, error } = await kernel.call('document-open', { document: rest });
-			if (!error?.details?.kept) return success;
-			// The project's list still has it, and its app does not open it: gone from there, turned off or removed. So that
-			// list, and why.
-			void kernel.call('toast-show', {
-				message: `${error.message}. ${error.suggestion}`.slice(0, 200),
-			});
-			rest = '';
+			return here || (!rest.includes('/') && ran('document-open', { document: rest }));
 		}
 		return here || ran('section-open', { section, path: rest });
 	}

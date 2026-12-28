@@ -88,6 +88,7 @@ export const CEILINGS = Object.freeze({
 	builderTeamMinified: 9_200, // After D115 (D161): phase 7 step 13's Revoke, with its reason and the confirmation naming what stops, 8,025 → 9,200, measured 9,095 (spec 14.16); phase 7 step 12's Install, 7,860 → 8,025, measured 7,924 (spec 14.14); phase 7 step 11's Team view and approval view (10.5), new, approved at 7,760, measured 7,780 after its review's fixes (spec 14.11).
 	kitContentMinified: 8_540, // After D115 (D161): phase 7 step 15's `document-content-get` and `-set`, new, measured 8,370 (spec 14.15).
 	kitEditorsMinified: 252_750, // After D115 (D161): FAST-AF #4815 / #4825 `violet-data-grid` 2D column virtualization, stateless cell directive, and lazy row presentation, 232,560 → 252,750, measured 250,237 (owner, D236; phase 7 specification, 14.23); phase 7 step 15's text and table editors with `violet-data-grid`, new, measured 228,383 (spec 14.15).
+	connectedDocumentMinified: 10_580, // After D115 (D161): #6078 step 2's tab of a document that a connected app keeps, new, its measurement plus 5%, measured 10,078 (D270; documents specification, 12.1).
 	appEventsMinified: 7_350, // After D115 (D161): #4690 cross-tab `app_event_rate` CAS and bounded `app_event_tombstone` replay keys, measured 7,188 (spec 14.21).
 	automationsMinified: 32_700, // After D115 (D161): phase 7 step 16's automations' commands, wiring and executor, new, measured 32,618 (spec 14.18).
 	automationsSectionMinified: 4_415, // After D115 (D161): phase 7 step 16's Automations settings entry, new, measured 4,326 (spec 14.18).
@@ -578,6 +579,19 @@ async function measurePage() {
 			throw new Error(
 				`budget: \`${name}\` is in first paint, and must load with the first kit document`
 			);
+	// What the tab of a connected app's document shows (documents specification, 2.3; D270), loaded when the first one
+	// opens, after the editor area. The view's frames, which a page of the app loads after it, have a row of their own.
+	const connectedDocument = closure(
+		/^assets\/connected-document-/,
+		new Set([...afterSurfaces, ...editor])
+	);
+	if (connectedDocument.size === 0)
+		throw new Error('budget: the build has no `connected-document` chunk to measure');
+	for (const name of connectedDocument)
+		if (initial.has(name))
+			throw new Error(
+				`budget: \`${name}\` is in first paint, and must load with the first document an app keeps`
+			);
 	// The documents section (documents specification, 8 and 12), loaded by the URL's chunk beside the editor
 	// area's, with `loam-tree` and `violet-tree`, which an app's tree sidebar loads this chunk for: in "the
 	// rest" of 2.4's order, after the surfaces.
@@ -710,6 +724,7 @@ async function measurePage() {
 		automationsMinified: sizeOf(automations),
 		automationsSectionMinified: sizeOf(automationsSection),
 		kitEditorsMinified: sizeOf(kitEditors),
+		connectedDocumentMinified: sizeOf(connectedDocument),
 		copilotBuilderMinified: sizeOf(copilotBuilder),
 		jsMinified: initialFiles.reduce((sum, file) => sum + file.bytes, 0),
 		jsGzip: initialFiles.reduce((sum, file) => sum + file.gzip, 0),
@@ -858,6 +873,10 @@ const ROWS = [
 	[
 		'kitEditorsMinified',
 		"The chrome's `kit-editors` chunk, the text and table editors with `violet-data-grid`, minified",
+	],
+	[
+		'connectedDocumentMinified',
+		"The chrome's `connected-document` chunk, the tab of a document that a connected app keeps, minified",
 	],
 	[
 		'copilotBuilderMinified',

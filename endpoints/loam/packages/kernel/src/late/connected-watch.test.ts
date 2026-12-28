@@ -400,9 +400,14 @@ describe('D263: an ask still under way', () => {
 
 describe('D263: where nothing asks', () => {
 	it('is a page whose connected apps list no documents, which loads none of this', async () => {
-		const { heard } = withConnectedApps({}, {
-			apps: () => ({ mountedManifest: (instance: string) => (instance === 'shelf' ? TYPES : {}) }),
-		} as never);
+		const { heard } = withConnectedApps(
+			{ bus: {} } as { bus: never },
+			{
+				apps: () => ({
+					mountedManifest: (instance: string) => (instance === 'shelf' ? TYPES : {}),
+				}),
+			} as never
+		);
 		const tell = (command: string, more: object = {}) =>
 			heard?.({ command, success: true, mutation: true, ...more } as KernelEvent);
 		tell('scope-set');

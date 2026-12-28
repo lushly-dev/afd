@@ -259,10 +259,12 @@ export class LoamEmbed extends FASTElement {
 					slugOf: (id) => projects.data?.projects.find((project) => project.id === id)?.slug,
 				}
 			) ?? '';
-		const declared = type
-			? kernel.appPort(type.instance).manifest.ui?.documents?.find((each) => each.id === type.id)
-					?.embed
-			: undefined;
+		// A connected app has no port, and no embed: the document shows as its link (D270).
+		const declared =
+			type && type.editorKind !== 'mounted'
+				? kernel.appPort(type.instance).manifest.ui?.documents?.find((each) => each.id === type.id)
+						?.embed
+				: undefined;
 		const reference: DocumentRefV1 = {
 			id: record.id,
 			type: record.type,

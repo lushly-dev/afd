@@ -28,7 +28,6 @@ import type { LateScope } from '../scope/middleware.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
-import type { ConnectedCommands } from './connected-sync.js';
 import type { DocumentCheck } from './document-types.js';
 import {
 	activateTab,
@@ -138,10 +137,7 @@ function selectionFits(selection: unknown, shape: string): boolean {
 	);
 }
 
-export function createEditorParts(
-	deps: EditorCommandDeps,
-	kit: DocumentKit<ConnectedCommands>
-): EditorParts {
+export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): EditorParts {
 	const { scope, state, store, check } = deps;
 	const { kernelFailure, success, sameScope, setMain, marked, table: DOCUMENT_TABLE } = kit;
 	const {
@@ -262,7 +258,7 @@ export function createEditorParts(
 				record.workspace === at.workspace &&
 				sameScope(record.scope, at) &&
 				record.status !== 'trashed' &&
-				!deps.isTypeGated?.(record.type)
+				(record.source || !deps.isTypeGated?.(record.type))
 			) {
 				known.add(document);
 			} else foreign.add(document);
@@ -376,13 +372,12 @@ export function createEditorParts(
 
 	const open = defineCommandWithSchema<
 		typeof openInput,
-		| { tab: string; group: string; scope?: { from: ScopeV1; to: ScopeV1 } }
-		| { app: string; scope?: { from: ScopeV1; to: ScopeV1 } }
+		{ tab: string; group: string; scope?: { from: ScopeV1; to: ScopeV1 } }
 	>({
 		name: 'document-open',
 		title: 'Open a document',
 		description:
-			'Open a document in the editor area, in the active group or beside it, or in the connected app that keeps it; a document in another scope switches to it first',
+			'Open a document in the editor area, in the active group or beside it; a document in another scope switches to it first',
 		category: 'document',
 		undoable: true,
 		input: openInput,
@@ -414,7 +409,8 @@ export function createEditorParts(
 			const record = await check.find(input.document, 'document-open', context);
 			if (isRefusal(record)) return record;
 			// A document whose app is held out by its experiment cannot open until the experiment is enabled (#2113).
-			if (deps.isTypeGated?.(record.type)) {
+			// What a connected app keeps opens a tab all the same, which says how that app stands (D270).
+			if (!record.source && deps.isTypeGated?.(record.type)) {
 				return kernelFailure(
 					'APP_NOT_READY',
 					`The app for document type '${record.type}' is held out by its experiment`,
@@ -453,26 +449,28 @@ export function createEditorParts(
 					raced ? kit.pageDecided : undefined
 				);
 			}
-			// A connected app keeps it (D263): it opens there, so main cannot stay as it is.
-			if (record.source) {
-				if (stay) return stayRefused();
-				return kit.connected(context, (made) => made.openHeld(deps, kit, record, context));
-			}
 			// Only a person's or an agent's call in this page has a screen to move: a server's holds no active
 			// scope, so it writes the document's record alone (scope and projects specification, 3.3).
 			const screen = marked(context) && !stay;
+			// Where the switch computes it from, whose own note only a live call keeps: a replay answers the same.
+			const held = state.scopeProject();
+			const was: ScopeV1 = {
+				workspace: to.workspace,
+				...(held !== null ? { project: held } : {}),
+			};
+			let moved = false;
 			if (screen) {
 				// From the active scope, as the switch computes it, whatever scope the call named (4.3).
 				if (!sameScope(scope.active(), to)) {
 					const refused = deps.lateScope.applyScopeChange(to, 'document-open', context);
 					if (refused) return refused;
+					moved = !sameScope(was, to);
 				}
 				// As `section-open`: the active app closes, and main shows the documents section (5.1).
 				const closed = deps.apps().close();
 				if (!closed.success) return closed as CommandResult<never>;
 				setMain(deps.viewState, { active: null, section: 'documents', path: '' });
 			}
-			const moved = scope.seen.get(context.traceId as string)?.scopeChanged;
 			// After the last wait: `stay` opens only where main shows, so it never moves the person.
 			if (stay && !showing(to)) return stayRefused();
 			const before = editors.peek(to.project) as EditorStateV1;
@@ -504,9 +502,7 @@ export function createEditorParts(
 				{
 					tab,
 					group,
-					...(moved?.reason === 'document-open'
-						? { scope: { from: moved.from, to: moved.to } }
-						: {}),
+					...(moved ? { scope: { from: was, to } } : {}),
 				},
 				undo
 			);

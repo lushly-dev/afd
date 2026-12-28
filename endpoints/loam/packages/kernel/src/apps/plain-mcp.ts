@@ -9,12 +9,8 @@ import { mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { kernelFailure } from '../errors.js';
 import type { McpTool, McpToolCallResult, MountTransport } from '../types.js';
 import type { CommandFlags } from './exposure.js';
-import type {
-	CatalogCommandV1,
-	InstanceCatalogV1,
-	MountFailureCode,
-	MountWarningV1,
-} from './mounted.js';
+import type { MountFailureCode } from './mounted.js';
+import type { CatalogCommandV1, InstanceCatalogV1, MountWarningV1 } from './mounted-catalog.js';
 import { withoutTokens } from './mounted-release.js';
 import { commandSends, mountOverrides, trustedCall } from './trusted-app.js';
 import { workspaceGrant } from './workspace-grant.js';
@@ -34,7 +30,7 @@ export const PLAIN_MCP_DISCOVERY_LIMITS = Object.freeze({
 	catalogBytes: 200 * 1024,
 });
 
-/** A `ui://` URI matching `shell-open.ts`: 1 to 256 printable ASCII chars with the `ui://` scheme. */
+/** A `ui://` URI matching `mounted-slot.ts`: 1 to 256 printable ASCII chars with the `ui://` scheme. */
 export const UI_VIEW_URI = /^ui:\/\/[!-~]{1,251}$/;
 export const MOUNTED_VIEWS_MAX = 50;
 const WARNING_NAME_MAX = 256;
@@ -48,6 +44,13 @@ export interface MountedViewEntry {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The page a server names for a tool in its `_meta`, `ui.resourceUri` (MCP Apps, D270), or nothing where it is no view. */
+export function pageOf(meta: unknown): { page?: string } {
+	const ui = isRecord(meta) ? meta.ui : undefined;
+	const page = isRecord(ui) ? ui.resourceUri : undefined;
+	return typeof page === 'string' && UI_VIEW_URI.test(page) ? { page } : {};
+}
 
 const shown = (name: string): string => name.slice(0, WARNING_NAME_MAX);
 
@@ -293,6 +296,7 @@ export async function discoverPlainMcp(
 					: '',
 			inputSchema: advertised.schema,
 			replaced: advertised.replaced,
+			...pageOf(tool._meta),
 		};
 		const { replaced: _replaced, ...counted } = command;
 		catalogBytes += lengthOf(advertised.replaced ? command : counted);
