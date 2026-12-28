@@ -663,6 +663,17 @@ function extractRustTestCases(text) {
 		}
 		return code.length;
 	};
+	// The inline modules, whose names cargo prints before a case's: `one::adds`.
+	const modules = [];
+	for (const match of code.matchAll(/\bmod\s+((?:r#)?[A-Za-z_]\w*)\s*\{/g)) {
+		let depth = 0;
+		let end = match.index + match[0].length - 1;
+		for (; end < code.length; end++) {
+			if (code[end] === '{') depth += 1;
+			else if (code[end] === '}' && --depth === 0) break;
+		}
+		modules.push({ name: match[1], start: match.index, end });
+	}
 	const testAttr = /#\[(?:[\w:]+::)?test\b/g;
 	for (const match of code.matchAll(testAttr)) {
 		let skipped = false;
@@ -685,7 +696,11 @@ function extractRustTestCases(text) {
 				text.slice(pos)
 			);
 		if (!fnMatch) continue;
-		cases.push({ name: fnMatch[1], line: lineAt(offsets, pos), skipped });
+		const path = [
+			...modules.filter(({ start, end }) => start < pos && pos < end).map(({ name }) => name),
+			fnMatch[1],
+		].join('::');
+		cases.push({ name: fnMatch[1], line: lineAt(offsets, pos), skipped, path });
 	}
 	return cases;
 }
@@ -870,11 +885,9 @@ function caseMatchesFailure(testCase, rels, failureName, pattern) {
 			: strippedLeaf === testCase.name || strippedRest === testCase.name;
 	}
 	if (testCase.language === 'Rust') {
-		return (
-			raw === testCase.name ||
-			raw.endsWith(`::${testCase.name}`) ||
-			raw.endsWith(`: ${testCase.name}`)
-		);
+		// By its path in the file: sibling modules may each hold a case of one name.
+		const name = testCase.path ?? testCase.name;
+		return raw === name || raw.endsWith(`::${name}`) || raw.endsWith(`: ${name}`);
 	}
 	if (testCase.language === 'C++') {
 		const alt = testCase.name.replace('.', '::');
@@ -976,16 +989,17 @@ export function classifyAddedCasesForFile(file, cases, proofEntry, { beforeCases
 		) {
 			return { ...base, result: 'could-not-replay', ...(baseWhy ? { why: baseWhy } : {}) };
 		}
+		const [skippedAt] = entry.dynamic ? [] : matchAllAddedCaseFailures(entry, rels, skippedNames);
 		if (
-			!entry.dynamic &&
-			skippedNames.length > 0 &&
-			matchAllAddedCaseFailures(entry, rels, skippedNames).length > 0 &&
+			skippedAt !== undefined &&
 			matchAllAddedCaseFailures(entry, rels, failedNames).length === 0
 		) {
 			return {
 				...base,
 				result: 'could-not-replay',
-				why: 'the case was skipped at run time on the base source',
+				why:
+					proofEntry.skippedWhy?.[skippedNames[skippedAt]] ??
+					'the case was skipped at run time on the base source',
 			};
 		}
 		if (baseResult === 'could-not-replay' && failedNames.length === 0) {

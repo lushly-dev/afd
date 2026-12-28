@@ -84,16 +84,15 @@ import {
 	stepEnvironment,
 	stopChild,
 } from './findings-prove-step.mjs';
+import { externalModules, narrowCargo, parentFiles, rustCases } from './findings-rust.mjs';
 import {
-	declaresTestFile,
-	externalModules,
-	fileCases,
-	moduleCases,
-	narrowCargo,
-	parentFiles,
-	spliceTests,
-	testModule,
-} from './findings-rust.mjs';
+	focusCargo,
+	noteRan,
+	plainRows,
+	requiredFeatures,
+	rustUnanswered,
+	rustUnit,
+} from './findings-rust-added.mjs';
 
 export { LONG_GAP_MS } from './findings-clock.mjs';
 export {
@@ -123,6 +122,7 @@ export {
 	pythonSetupSteps,
 	ranNoTest,
 	runStep,
+	rustCases,
 	rustOwn,
 	stepEnvironment,
 	vitestPassedFile,
@@ -442,10 +442,19 @@ async function proveTree({ tree, commit, jobs }, context) {
 			const cppTargets = [
 				...new Set(checks.flatMap(({ check }) => check.cpp?.targets ?? [])),
 			].sort();
-			const key = `${ids[0]}\0${job.overlay}${cppTargets.length ? `\0${cppTargets.join(',')}` : ''}`;
-			if (!groups.has(key)) groups.set(key, { ...checks[0].check, jobs: [] });
-			const group = groups.get(key);
 			job.checks = checks.map(({ path, check }) => ({ path, rust: check.rust, cpp: check.cpp }));
+			const unit = rustUnit(job, worktree);
+			if (job.refusal) {
+				answered.push({
+					check: null,
+					job,
+					result: { result: 'could-not-replay', why: job.refusal },
+				});
+				continue;
+			}
+			const key = `${ids[0]}\0${job.overlay}${cppTargets.length ? `\0${cppTargets.join(',')}` : ''}${unit && `\0${unit}`}`;
+			if (!groups.has(key)) groups.set(key, { ...checks[0].check, rustUnit: unit, jobs: [] });
+			const group = groups.get(key);
 			group.jobs.push(job);
 		}
 		if (answered.length)
@@ -584,46 +593,6 @@ export function writeInside(worktree, path, content) {
 	} catch {}
 	writeFileSync(target, content);
 	return null;
-}
-
-/**
- * A Rust source file's cases for a job: `{ source, prefix, cases }` with the file to write (null to
- * leave the reviewed one) and the full names of the cases to look for, or `{ reason }`. A covered
- * reason's cases are the reviewed module's own; a check added is the current module's new or
- * changed cases, applied to the reviewed file apart from the fix, or a test module kept in a file
- * of its own, copied whole.
- */
-export function rustCases({ path, rust, reviewed, current, covered, parent }) {
-	const within = rust.module ? `${rust.module}::` : '';
-	if (covered) {
-		const module =
-			reviewed === null
-				? { reason: 'the file is not in the reviewed state' }
-				: testModule(reviewed);
-		if (module.reason) return { reason: `${path}: ${module.reason}` };
-		const names = moduleCases(reviewed, module).map((testCase) => testCase.name);
-		if (names.length === 0) return { reason: `${path}: its test module has no case` };
-		const prefix = `${within}${module.name}::`;
-		return { source: null, prefix, cases: names.map((name) => `${prefix}${name}`) };
-	}
-	const text = current.toString('utf8');
-	const stem = path.slice(path.lastIndexOf('/') + 1, -3);
-	if (
-		testModule(text).reason === 'it has no #[cfg(test)] module' &&
-		declaresTestFile(parent, stem)
-	) {
-		const found = fileCases(reviewed, text);
-		if (found.reason) return { reason: `${path}: ${found.reason}` };
-		return {
-			source: current,
-			prefix: `${within}`,
-			cases: found.cases.map((name) => `${within}${name}`),
-		};
-	}
-	const spliced = spliceTests(reviewed, text);
-	if (spliced.reason) return { reason: `${path}: ${spliced.reason}` };
-	const prefix = `${within}${spliced.module}::`;
-	return { source: spliced.source, prefix, cases: spliced.cases.map((name) => `${prefix}${name}`) };
 }
 
 /** Writes each job's files into the worktree; returns the paths written and the jobs refused. */
@@ -813,6 +782,8 @@ async function runGroup(
 				};
 			});
 			job.rels = job.pairs.flatMap((pair) => pair.rels);
+			// An added proof answers each case, those of modules inside the test module as well.
+			if (job.rust && job.cases) job.cases = job.rust.cases.map(({ name }) => name);
 		}
 		if (jobs.some((job) => job.cpp)) {
 			await runCppGroup(
@@ -872,7 +843,15 @@ async function runGroup(
 			let run = step;
 			let narrowed = false;
 			const vitest = narrowedVitest(step);
-			if (integration && /^cargo\s+test\b/.test(step.shell ?? '')) {
+			const focus =
+				group.rustUnit && /^cargo\s+test\b/.test(step.shell ?? '')
+					? focusCargo(step.shell, [...pending], step.cwd ?? group.cwd ?? '')
+					: undefined;
+			if (focus === null) continue;
+			if (focus?.narrowed) {
+				narrowed = true;
+				run = { ...step, shell: focus.shell };
+			} else if (integration && /^cargo\s+test\b/.test(step.shell ?? '')) {
 				const narrow = narrowCargo(step.shell, {
 					...integration,
 					crateIsCwd: integration.crate === (step.cwd ?? group.cwd ?? ''),
@@ -914,7 +893,8 @@ async function runGroup(
 				break;
 			}
 			// Read once: decoded here for the proof's own checks, and given to Botcore's reader whole.
-			const bytes = readFileSync(file);
+			const raw = readFileSync(file);
+			const bytes = focus ? Buffer.from(plainRows(raw.toString('utf8'))) : raw;
 			const text = bytes.toString('utf8');
 			if (step.driver) {
 				const why = driverRefusal(ran, text);
@@ -925,7 +905,14 @@ async function runGroup(
 				}
 				for (const job of driverRuns(text, pending)) shown.add(job);
 			} else if (step.kind === 'test') {
+				// A target that wants a feature the step leaves off runs nothing there (#6408).
+				if (focus && requiredFeatures(text)) {
+					for (const job of pending) job.rust.required = requiredFeatures(text);
+					noteRan(pending, []);
+					continue;
+				}
 				const ranHere = cargoCasesRun(text);
+				if (focus && (narrowed || rustModules)) noteRan(pending, ranHere);
 				for (const name of ranHere) seen.add(name);
 				for (const job of pending) {
 					if (!job.pairs.some((pair) => pair.target)) {
@@ -998,12 +985,12 @@ async function runGroup(
 				});
 				// A Rust job whose cases have not all run yet goes on to the next step.
 				if (job.cases && result.result === 'passed-without-the-change' && !allRan(job)) continue;
-				// A file this step did not run may be a later step's: it goes on as well.
+				// A file this step did not run may be a later step's, as may an added case's failure.
 				if (
 					!job.cases &&
 					result.result === 'passed-without-the-change' &&
 					!tooling.length &&
-					!shown.has(job)
+					(focus || !shown.has(job))
 				)
 					continue;
 				settle(job, result);
@@ -1011,11 +998,13 @@ async function runGroup(
 			}
 		}
 		for (const job of pending) {
+			const unanswered = job.rust ? rustUnanswered(job, passed(job, group)) : null;
 			if (group.command)
 				settle(job, {
 					result: 'passed-without-the-change',
 					why: 'the command exited 0 on the reviewed state',
 				});
+			else if (unanswered) settle(job, unanswered);
 			else if (job.cases) {
 				const unseen = job.cases.filter(
 					(name) => ![...seen].some((run) => rustOwn(run, { ...job, cases: [name] }))

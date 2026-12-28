@@ -568,6 +568,7 @@ export default { test: { include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'
 			crate: 'packages/rust',
 			integration: false,
 			module: 'approval::admission',
+			package: 'afd',
 		});
 		assert.equal(
 			checkFor(repository, 'packages/rust/tests/app_calls_vectors.rs').rust.integration,
@@ -4506,6 +4507,258 @@ describe('proveAddedFiles & report-test-changes --prove-added', () => {
 		});
 		assert.equal(byFile.get(files[0]).result, 'passed-without-the-change');
 		assert.equal(byFile.get(files[1]).result, 'failed-otherwise');
+	});
+
+	/** Proves the cases a branch adds in a two-crate cargo workspace, with real cargo (#6408). */
+	const proveRustAdded = async (base, change, steps) => {
+		const fx = fixture();
+		const write = (files) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+				writeFileSync(join(fx.root, path), text);
+			}
+		};
+		write({
+			'ws/Cargo.toml': '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n',
+			'ws/a/Cargo.toml':
+				'[package]\nname = "proof-a"\nversion = "0.1.0"\nedition = "2021"\n\n[features]\ndefault = ["std"]\nstd = []\nextra = []\nhidden = []\n\n[[test]]\nname = "needs"\nrequired-features = ["hidden"]\n',
+			'ws/a/src/lib.rs': 'pub mod sum;\n',
+			'ws/a/src/sum.rs': RUST_SUM('a - b', ''),
+			'ws/a/tests/needs.rs': '#[test]\nfn kept() {}\n',
+			'ws/a/tests/solo.rs': '#[test]\nfn kept() {}\n',
+			'ws/a/tests/it/main.rs':
+				'mod check;\n#[cfg(all(feature = "extra", feature = "std"))]\nmod gated;\n#[cfg(feature = "hidden")]\nmod hidden;\n',
+			'ws/a/tests/it/check.rs': '#[test]\nfn kept() {}\n',
+			'ws/a/tests/it/gated.rs': '#[test]\nfn kept() {}\n',
+			'ws/a/tests/it/hidden.rs': '#[test]\nfn kept() {}\n',
+			'ws/b/Cargo.toml': '[package]\nname = "proof-b"\nversion = "0.1.0"\nedition = "2021"\n',
+			'ws/b/src/lib.rs': '#[test]\nfn other_crate() {\n\tpanic!("the workspace suite ran");\n}\n',
+			'pnpm-workspace.yaml': 'packages: []\n',
+			'.github/workflows/rust.yml': 'on:\n  pull_request:\n    paths:\n      - "ws/**"\n',
+			'scripts/affected/suites.generated.mjs': `export const SUITES = [{ workflow: 'rust.yml', tools: ['cargo'], steps: ${JSON.stringify(
+				steps.map((run) => ({ cwd: 'ws', run }))
+			)} }];\n`,
+			...base,
+		});
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'a workspace']);
+		write(change);
+		fx.git(['add', '.']);
+		const env = join(tmpdir(), `afd-prove-reader-env-${process.pid}`);
+		const real = botcoreFrom(repository, env);
+		const fake = fakeBotcore(fx.root, []);
+		temporary.push(env, `${fx.root}-rust-added-proofs`);
+		const { mergeBase } = reportTestChanges({ root: fx.root, base: 'HEAD' });
+		const proof = await proveAddedTests({
+			root: fx.root,
+			base: 'HEAD',
+			mergeBase,
+			prover: (options) =>
+				proveAddedFiles({
+					...options,
+					proofRoot: `${fx.root}-rust-added-proofs`,
+					botcore: (args, more) =>
+						args[0] === 'failing-tests-read' ? real(args, more) : fake(args, more),
+				}),
+		});
+		const commands = proof.logs.flatMap((dir) =>
+			readdirSync(dir)
+				.filter((name) => /-step-\d+\.log$/.test(name))
+				.sort()
+				.map((name) => readFileSync(join(dir, name), 'utf8').split('\n')[0].slice(2))
+		);
+		temporary.push(...proof.logs);
+		const byName = Object.fromEntries(
+			proof.cases.flatMap((entry) => [
+				[entry.name, entry],
+				[`${entry.file} ${entry.name}`, entry],
+			])
+		);
+		return { proof, commands, byName };
+	};
+	const RUST_SUM = (body, cases) =>
+		`pub fn add(a: i32, b: i32) -> i32 {\n\t${body}\n}\n\n#[cfg(test)]\nmod tests {\n\tuse super::*;\n\n\t#[test]\n\tfn kept() {}\n${cases}}\n`;
+	const RUST_FAILS = (name) =>
+		`\n#[test]\nfn ${name}() {\n\tassert_eq!(proof_a::sum::add(1, 2), 3);\n}\n`;
+
+	it('runs an added Rust case by its crate, target and name, not the workspace suite (#6408)', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
+		// One branch adds cases in a source file, a target of its own and a module of tests/it.
+		const { commands, proof } = await proveRustAdded(
+			{},
+			{
+				'ws/a/src/sum.rs': RUST_SUM(
+					'a + b',
+					'\n\t#[test]\n\tfn src_adds() {\n\t\tassert_eq!(add(1, 2), 3);\n\t}\n\n\t#[test]\n\tfn src_vacuous() {}\n'
+				),
+				'ws/a/tests/solo.rs': `#[test]\nfn kept() {}\n${RUST_FAILS('solo_adds')}`,
+				'ws/a/tests/it/check.rs': `#[test]\nfn kept() {}\n${RUST_FAILS('it_adds')}\nmod inner {\n\t#[test]\n\tfn it_nested() {}\n}\n`,
+			},
+			['cargo test --no-fail-fast --workspace', 'cargo test -p proof-b']
+		);
+		assert.deepEqual(commands.sort(), [
+			'cargo test --no-fail-fast -p proof-a --lib -- sum::tests::src_adds sum::tests::src_vacuous',
+			'cargo test --no-fail-fast -p proof-a --test it -- check::it_adds check::inner::it_nested',
+			'cargo test --no-fail-fast -p proof-a --test solo -- solo_adds',
+		]);
+		const results = Object.fromEntries(proof.cases.map(({ name, result }) => [name, result]));
+		assert.deepEqual(results, {
+			src_adds: 'failed-as-expected',
+			src_vacuous: 'passed-without-the-change',
+			solo_adds: 'failed-as-expected',
+			it_adds: 'failed-as-expected',
+			it_nested: 'passed-without-the-change',
+		});
+	});
+
+	it('never passes a Rust case its filter did not run, and names the command to run (#6408)', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
+		const { commands, byName } = await proveRustAdded(
+			{},
+			{
+				'ws/a/src/sum.rs': RUST_SUM(
+					'a + b',
+					'\n\t#[cfg(feature = "hidden")]\n\t#[test]\n\tfn src_hidden() {}\n'
+				),
+				'ws/a/tests/it/gated.rs': `#[test]\nfn kept() {}\n${RUST_FAILS('gated_adds')}`,
+				'ws/a/tests/it/hidden.rs': `#[test]\nfn kept() {}\n${RUST_FAILS('hidden_adds')}`,
+				// One case of the file fails; the other is never compiled, so it did not pass.
+				'ws/a/tests/it/check.rs': `#[test]\nfn kept() {}\n${RUST_FAILS('shown')}\n#[cfg(not(feature = "std"))]${RUST_FAILS('odd')}`,
+				'ws/a/tests/it/undeclared.rs': RUST_FAILS('undeclared_adds'),
+				'ws/a/tests/needs.rs': `#[test]\nfn kept() {}\n${RUST_FAILS('needs_adds')}`,
+			},
+			[
+				'cargo test --workspace',
+				'cargo test -p proof-a --features extra --test it -- gated:: --nocapture',
+				'cargo test -p proof-a --features extra --test it -- check::kept',
+			]
+		);
+		// The step that turns a case's feature on proves it; a step whose own filter leaves the
+		// case out is not run for it.
+		assert.equal(byName.gated_adds.result, 'failed-as-expected', JSON.stringify(byName));
+		assert.ok(
+			commands.includes('cargo test --features extra -p proof-a --test it -- gated::gated_adds'),
+			commands.join('\n')
+		);
+		assert.ok(commands.every((command) => !/--workspace|kept/.test(command)));
+		assert.equal(byName.shown.result, 'failed-as-expected');
+		for (const [name, command] of [
+			[
+				'src_hidden',
+				'cd ws && cargo test -p proof-a --lib --features hidden -- sum::tests::src_hidden',
+			],
+			[
+				'hidden_adds',
+				'cd ws && cargo test -p proof-a --test it --features hidden -- hidden::hidden_adds',
+			],
+			['needs_adds', 'cd ws && cargo test -p proof-a --test needs --features hidden -- needs_adds'],
+			['odd', 'cd ws && cargo test -p proof-a --test it --features <feature> -- check::odd'],
+			[
+				'undeclared_adds',
+				'cd ws && cargo test -p proof-a --test it -- undeclared::undeclared_adds',
+			],
+		]) {
+			assert.equal(byName[name].result, 'could-not-replay', JSON.stringify(byName[name]));
+			assert.ok(byName[name].why.includes(`\`${command}\``), byName[name].why);
+		}
+		assert.match(byName.undeclared_adds.why, /--with ws\/a\/tests\/it\/main\.rs/);
+	});
+
+	it('finds an added Rust case through its module tree and runs every feature step (#6408)', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
+		const kept = '#[test]\nfn kept() {}\n';
+		const { commands, byName } = await proveRustAdded(
+			{
+				'ws/a/tests/it/main.rs':
+					'mod check;\nmod other;\n#[path = "match.rs"]\nmod r#match;\nmod shapes;\nmod outer;\n',
+				'ws/a/tests/it/outer.rs': 'mod leaf;\n',
+				'ws/a/tests/it/shapes.rs': '#[path = "../shapes/phase.rs"]\nmod phase;\n',
+				'ws/a/tests/it/outer/leaf.rs': kept,
+				'ws/a/tests/it/match.rs': kept,
+				'ws/a/tests/it/other.rs': kept,
+				'ws/a/tests/shapes/phase.rs': kept,
+				'ws/a/tests/stray/helper.rs': kept,
+				'ws/a/src/lib.rs': 'pub mod sum;\n#[path = "sum_units.rs"]\nmod units;\n',
+				'ws/a/src/sum_units.rs': '#[cfg(test)]\nmod tests {\n\t#[test]\n\tfn kept() {}\n}\n',
+				'ws/a/src/bin/one.rs': 'fn main() {}\n',
+				'ws/a/src/bin/two.rs': 'fn main() {}\n',
+			},
+			{
+				'ws/a/tests/it/outer/leaf.rs': `${kept}${RUST_FAILS('leaf_adds')}`,
+				'ws/a/tests/it/match.rs': `${kept}${RUST_FAILS('match_adds')}`,
+				'ws/a/tests/shapes/phase.rs': `${kept}${RUST_FAILS('phase_adds')}`,
+				'ws/a/tests/stray/helper.rs': `${kept}${RUST_FAILS('stray_adds')}`,
+				'ws/a/tests/fresh/main.rs': RUST_FAILS('fresh_adds'),
+				'ws/a/tests/it/check.rs': `${kept}
+#[test]\n#[should_panic]\nfn panics() {\n\tpanic!("yes");\n}\n
+#[test]\n#[should_panic]\nfn stays() {\n\tassert_eq!(proof_a::sum::add(1, 2), -1);\n}\n`,
+				// Behind a feature beside files that fail without it, and failing only with one.
+				'ws/a/tests/it/other.rs': `${kept}\n#[cfg(feature = "extra")]${RUST_FAILS('other_gated')}\n#[test]\nfn other_with_extra() {\n\tassert!(!cfg!(feature = "extra"));\n}\n`,
+				'ws/a/src/sum_units.rs':
+					'#[cfg(test)]\nmod tests {\n\t#[test]\n\tfn kept() {}\n\n\t#[test]\n\tfn units_add() {\n\t\tassert_eq!(crate::sum::add(1, 2), 3);\n\t}\n}\n',
+				'ws/a/tests/solo.rs': `${kept}\n#[test]\nfn fails_with_extra() {\n\tassert!(!cfg!(feature = "extra"));\n}\n`,
+				'ws/a/src/bin/one.rs':
+					'fn main() {}\n\n#[cfg(test)]\nmod tests {\n\t#[cfg(feature = "hidden")]\n\t#[test]\n\tfn same() {}\n}\n',
+				'ws/a/src/bin/two.rs':
+					'fn main() {}\n\n#[cfg(test)]\nmod tests {\n\t#[test]\n\tfn same() {}\n}\n',
+			},
+			['cargo test --workspace', 'cargo test -p proof-a --features extra']
+		);
+		assert.ok(commands.every((command) => !/--workspace|kept/.test(command)));
+		for (const name of ['leaf', 'match', 'phase', 'fresh'].map((stem) => `${stem}_adds`))
+			assert.equal(byName[name].result, 'failed-as-expected', JSON.stringify(byName[name]));
+		assert.equal(byName.panics.result, 'passed-without-the-change', JSON.stringify(byName.panics));
+		assert.equal(byName.stays.result, 'failed-as-expected', JSON.stringify(byName.stays));
+		assert.equal(byName.other_gated.result, 'failed-as-expected', JSON.stringify(byName));
+		assert.equal(byName.fails_with_extra.result, 'failed-as-expected');
+		assert.equal(byName.units_add.result, 'failed-as-expected', JSON.stringify(byName.units_add));
+		assert.equal(byName.other_with_extra.result, 'failed-as-expected');
+		assert.equal(byName['ws/a/src/bin/one.rs same'].result, 'could-not-replay');
+		assert.equal(byName['ws/a/src/bin/two.rs same'].result, 'passed-without-the-change');
+		// No target declares it: nothing runs, rather than the workspace.
+		assert.equal(byName.stray_adds.result, 'could-not-replay');
+		assert.match(byName.stray_adds.why, /cd ws\/a && cargo test -p proof-a -- stray_adds/);
+	});
+
+	it('keeps same-named Rust cases of sibling modules apart, in a source file as well (#6408)', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
+		const twins = (adds) =>
+			`\nmod one {\n\t#[test]\n\tfn pass() {}\n\n\t#[test]\n\tfn fail() {\n\t\tassert_eq!(${adds}(1, 2), 3);\n\t}\n}\n
+#[cfg(feature = "hidden")]\nmod two {\n\t#[test]\n\tfn pass() {}\n\n\t#[test]\n\tfn fail() {}\n}\n`;
+		const { proof } = await proveRustAdded(
+			{},
+			{
+				'ws/a/src/sum.rs': RUST_SUM(
+					'a + b',
+					`\n\t#[test]\n\tfn top() {}\n${twins('crate::sum::add')}`
+				),
+				'ws/a/tests/it/check.rs': `#[test]\nfn kept() {}\n${twins('proof_a::sum::add')}`,
+			},
+			['cargo test --workspace']
+		);
+		for (const [file, first] of [
+			['ws/a/src/sum.rs', ['passed-without-the-change']],
+			['ws/a/tests/it/check.rs', []],
+		])
+			assert.deepEqual(
+				proof.cases.filter((entry) => entry.file === file).map((entry) => entry.result),
+				[
+					...first,
+					'passed-without-the-change',
+					'failed-as-expected',
+					'could-not-replay',
+					'could-not-replay',
+				],
+				JSON.stringify(proof.cases)
+			);
 	});
 
 	it('reads the cases a test driver ran from its summary alone, on any platform (#5846)', () => {
