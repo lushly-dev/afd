@@ -94,8 +94,9 @@ export async function shop(browser: Browser, site: DeploymentSite) {
 	return { ...opened, sans, brief };
 }
 /**
- * Close the shell once what the person chose is written: their order and open folders are written 300 ms after the last
- * change, and WebKit does not finish the write that `pagehide` starts (#6193).
+ * Close the shell once what the person chose is written: while the first change to an idle record starts writing
+ * immediately (#6193), a repeated change to the same record inside 300 ms (such as two sort changes in one test)
+ * still waits for the trailing debounce, and WebKit can close before `pagehide`'s flush commits.
  */
 export async function leave(opened: Awaited<ReturnType<typeof shop>>, url: string): Promise<void> {
 	await opened.page.evaluate(() =>

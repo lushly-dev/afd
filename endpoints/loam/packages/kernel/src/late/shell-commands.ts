@@ -271,6 +271,10 @@ function writeLayout(
 	id: string,
 	{ agents, ...own }: LayoutPatchV0
 ): void {
+	if (agents && id === LAYOUT_VIEW_STATE_ID) {
+		viewState.set(id, { agents, ...own });
+		return;
+	}
 	if (agents) viewState.set(LAYOUT_VIEW_STATE_ID, { agents });
 	if (Object.keys(own).length > 0) viewState.set(id, own);
 }

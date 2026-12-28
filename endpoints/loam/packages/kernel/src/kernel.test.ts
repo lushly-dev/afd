@@ -921,15 +921,30 @@ describe('review findings', () => {
 		}
 	});
 
-	it('flushes pending persistence before the debounce ends', async () => {
+	it('flushes the first change immediately and flushes repeated debounced writes on flush()', async () => {
 		const store = new MemoryAdapter();
 		const { kernel: k } = await kernel({ store });
-		await k.call('layout-set', { sidebar: { width: 333 } });
-		expect((await store.list('settings')).total).toBe(0);
-		await k.flush();
-		const { data } = await store.list<{ id: string; value: LayoutStateV0 }>('settings');
-		expect(data.find((record) => record.id === 'loam.layout')?.value.sidebar.width).toBe(333);
-		await k.dispose();
-		await k.flush();
+		vi.useFakeTimers();
+		try {
+			await k.call('layout-set', { sidebar: { width: 333 } });
+			await vi.advanceTimersByTimeAsync(0);
+			const first = await store.list<{ id: string; value: LayoutStateV0 }>('settings');
+			expect(first.data.find((record) => record.id === 'loam.layout')?.value.sidebar.width).toBe(
+				333
+			);
+			// A repeated change inside the 300 ms debounce window stays pending until flush() or the timer.
+			await k.call('layout-set', { sidebar: { width: 344 } });
+			const pending = await store.list<{ id: string; value: LayoutStateV0 }>('settings');
+			expect(pending.data.find((record) => record.id === 'loam.layout')?.value.sidebar.width).toBe(
+				333
+			);
+			await k.flush();
+			const { data } = await store.list<{ id: string; value: LayoutStateV0 }>('settings');
+			expect(data.find((record) => record.id === 'loam.layout')?.value.sidebar.width).toBe(344);
+		} finally {
+			vi.useRealTimers();
+			await k.dispose();
+			await k.flush();
+		}
 	});
 });
