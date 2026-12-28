@@ -22,7 +22,7 @@ use umbel_store::conformance::samples;
 use umbel_store::memory::{AsOf, Forget, ForgetSelector, MemoryClass, MemoryStore as _, ReadFlags};
 use umbel_store::{ReaderFilter, StoreError};
 use umbel_store_postgres::{FilesKeyring, Keyring, KeyringBackend, NAMING_KEY, SchemaName};
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use super::*;
 use crate::backends_pg::{assert_no_secrets_leaked, collect_secrets, write_workspace};
@@ -378,7 +378,8 @@ fn partial_memory_freeze_abort_preread_thaw_warm_host_mv_and_v1_migration() {
 
     // --- Part C: `#166` warm host caching absent lazy memory handle works after docs-only move ---
     {
-        let pg_warm = PgCluster::start().expect("start pg_warm");
+        let pg_warm = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+            .expect("start pg_warm");
         let secrets_w = collect_secrets(&pg_warm, None, None);
         let ws = write_workspace("");
         let opts_cli = |main_backend: &'static str| MoveTomlOpts {

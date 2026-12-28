@@ -111,8 +111,8 @@ fn pkcs11_softhsm_lifecycle_wrap_unwrap_non_extractable_and_destroy() {
 
 #[test]
 fn postgres_keyring_separation_enforced_under_runtime_role() {
-    let content_cluster = PgCluster::start().expect("start content cluster");
-    let keyring_cluster = PgCluster::start().expect("start keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, _content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -169,8 +169,8 @@ fn postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_de
         "keyring::postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_destruction",
         |pkcs11_svc| {
             let ks: Arc<dyn KeyService> = Arc::new(pkcs11_svc);
-            let content_cluster = PgCluster::start().expect("content cluster");
-            let keyring_cluster = PgCluster::start().expect("keyring cluster");
+            let [content_cluster, keyring_cluster] =
+                PgCluster::start_many().expect("start PostgreSQL clusters");
             let (content_pool, _content_admin) = open_runtime_and_admin(&content_cluster);
             let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -1083,8 +1083,7 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
     use std::os::unix::fs::PermissionsExt;
 
     // 1. Cross-cluster `keyring_admin` refusal on root & host rotation (Astra Blocker #2).
-    let kr_cluster_a = PgCluster::start().expect("keyring cluster A");
-    let kr_cluster_b = PgCluster::start().expect("keyring cluster B");
+    let [kr_cluster_a, kr_cluster_b] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let (kr_pool_a, kr_admin_a) = open_runtime_and_admin(&kr_cluster_a);
     let (_kr_pool_b, kr_admin_b) = open_runtime_and_admin(&kr_cluster_b);
     migrate_keyring(&kr_admin_a, kr_cluster_a.runtime().user()).expect("migrate A");
@@ -1386,8 +1385,8 @@ fn files_retiring_a_current_entry_stamps_a_fresh_retired_at() {
 /// `generation()` call on the same pool to succeed cleanly without a leaked aborted transaction.
 #[test]
 fn pg_generation_simple_query_error_rolls_back_cleanly() {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 

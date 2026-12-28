@@ -62,11 +62,11 @@ fn pg_hex(bytes: &[u8]) -> String {
 #[test]
 fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creating_and_runtime_stamped_root()
  {
-    let live_cluster = PgCluster::start().expect("live keyring cluster");
+    let [live_cluster, copy_cluster] =
+        PgCluster::start_many().expect("live and copy keyring clusters");
     let (live_pool, live_admin) = open_runtime_and_admin(&live_cluster);
     migrate_keyring(&live_admin, live_cluster.runtime().user()).expect("migrate live");
 
-    let copy_cluster = PgCluster::start().expect("copy keyring cluster");
     let (copy_pool, copy_admin) = open_runtime_and_admin(&copy_cluster);
     migrate_keyring(&copy_admin, copy_cluster.runtime().user()).expect("migrate copy");
 

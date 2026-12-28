@@ -563,8 +563,8 @@ fn the_suite_certifies_the_postgres_backend_at_full_scope() {
     run_with_isolated_softhsm(
         "conformance::the_suite_certifies_the_postgres_backend_at_full_scope",
         |pkcs11_svc| {
-            let content_cluster = PgCluster::start().expect("content cluster");
-            let keyring_cluster = PgCluster::start().expect("keyring cluster");
+            let [content_cluster, keyring_cluster] =
+                PgCluster::start_many().expect("start PostgreSQL clusters");
             let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
             let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -869,8 +869,8 @@ fn test_doc(id: &str, access: &[&str], body: &str, at: &str) -> DocumentWrite {
 
 #[test]
 fn pg_cache_invalidation_holds_forget_history_and_graph_access_sync() {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -1257,8 +1257,8 @@ fn pg_cache_invalidation_holds_forget_history_and_graph_access_sync() {
 
 #[test]
 fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -1915,8 +1915,8 @@ fn concurrent_writer_children_serialize_softhsm_open_and_write_densely() {
     run_with_isolated_softhsm(
         "conformance::concurrent_writer_children_serialize_softhsm_open_and_write_densely",
         |_svc| {
-            let content_cluster = PgCluster::start().expect("content cluster");
-            let keyring_cluster = PgCluster::start().expect("keyring cluster");
+            let [content_cluster, keyring_cluster] =
+                PgCluster::start_many().expect("start PostgreSQL clusters");
             let (_content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
             let (_keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
             migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");

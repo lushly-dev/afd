@@ -67,6 +67,7 @@ fn tcp_tls_rejects_wrong_host_and_untrusted_ca() {
     let wrong_host_err = PgPool::connect_runtime(runtime_tcp_config(&wrong_host_cluster))
         .expect_err("wrong-host cert must be rejected");
     assert_eq!(wrong_host_err, StoreError::Unavailable { retryable: true });
+    drop(wrong_host_cluster);
 
     // Valid server certificate, but client trusts an unrelated CA: `verify-full` refuses.
     let valid_cluster = PgCluster::start().expect("start valid cluster");

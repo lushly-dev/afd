@@ -635,8 +635,8 @@ fn memory_mirror_detects_revived_expiry_invalidation_changed_owner_and_aad_tampe
 
 #[test]
 fn rotate_step_refuses_tampered_row_instead_of_resealing_it() {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 

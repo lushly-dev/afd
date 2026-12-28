@@ -27,7 +27,7 @@ use umbel_store_postgres::{
     begin_read_tx, begin_write_tx,
 };
 
-use crate::state_hardening::setup_hardening_env;
+use crate::state_hardening::{setup_hardening_env, setup_hardening_env_durable};
 use crate::support::runtime_tcp_config;
 
 struct ReleaseOnDrop(Option<mpsc::SyncSender<()>>);
@@ -946,7 +946,7 @@ fn share_state_head_key_share_allows_journal_and_blocks_epoch_switch() {
 #[test]
 fn journal_append_enforces_synchronous_commit_local_and_honors_queue_timeout() {
     let (content, _keyring, _content_admin, _keyring_admin, _pg_kr, ctx, _stores) =
-        setup_hardening_env();
+        setup_hardening_env_durable();
     let runtime_user = content.runtime().user().to_owned();
 
     // (a) With role default `synchronous_commit = off`, journal append MUST upgrade

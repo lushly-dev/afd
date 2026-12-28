@@ -230,8 +230,8 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_records_until_their_epochs_are_back
     run_with_isolated_softhsm(
         "archive::pg_v3::embedded_v3_refuses_unresolved_pg_wrapped_records_until_their_epochs_are_back",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring_cluster = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring_cluster] =
+                PgCluster::start_many().expect("start PostgreSQL clusters");
             let base_secrets = collect_secrets(&content, Some(&keyring_cluster), Some(&hsm));
 
             let pg_cli_toml = render_pg_toml(&PgTomlOptions {

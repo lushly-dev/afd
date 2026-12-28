@@ -11,7 +11,7 @@ use umbel_store_postgres::{
     FilesKeyring, KeyringBackend, PgConnectConfig, PgEndpoint, PgPool, PgRoleCredentials,
     check_pooling_roundtrip,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::backends_pg::{
     PgTomlOptions, assert_no_secrets_leaked, collect_secrets, find_check, render_pg_toml,
@@ -411,7 +411,8 @@ fn doctor_backends_roles_pooling_database_schema_rls_and_epochs() {
     // assigned backend (`pg2`) has no initialized `umbel_meta` schema yet, BOTH `backends.rls`
     // and `store.epochs` MUST FAIL (never report `pass` while skipping the second space!).
     {
-        let content2 = PgCluster::start().expect("start second uninitialized content PG cluster");
+        let content2 = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+            .expect("start second uninitialized content PG cluster");
         let extra_second = format!(
             r#"[spaces.secondary]
 title = "Secondary"
@@ -545,8 +546,7 @@ fn doctor_keyring_separation_revoked_pg_control_system_and_software_token() {
     run_with_isolated_softhsm(
         "doctor_backends::doctor_keyring_separation_revoked_pg_control_system_and_software_token",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             // 1. Same cluster for content AND keyring: `keyring.separate` MUST FAIL, and
             // `store-init` / `check_backends_at_start` must also fail closed!

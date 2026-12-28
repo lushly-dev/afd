@@ -11,7 +11,7 @@ use umbel_store_postgres::{
     STATE_LOOKUP_KEY, SchemaName, TestClock, TestKeyService, host_key_name, migrate_keyring,
     migrate_meta, migrate_space,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
 
@@ -594,7 +594,8 @@ fn lost_commit_ack_reconciles_committed_and_unknown_without_destroying_live_keys
 
     // (d) End-to-end `PgKeyAdmin::rekey_on_demand` propagates `commit_unknown == true` when
     //     period/epoch allocation hits an unknown COMMIT outcome!
-    let content_pg = PgCluster::start().expect("start content cluster for unknown rekey");
+    let content_pg = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+        .expect("start content cluster for unknown rekey");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_pg);
     migrate_meta(&content_admin, content_pg.runtime().user()).expect("migrate meta");
     let schema_rekey = SchemaName::for_space(&naming, "beta");
@@ -678,8 +679,7 @@ fn lost_commit_ack_reconciles_committed_and_unknown_without_destroying_live_keys
 #[cfg(unix)]
 #[test]
 fn state_lookup_prev_retirement_reconciles_lost_commit_ack_committed_and_unknown() {
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
-    let state_pg = PgCluster::start().expect("start @state cluster");
+    let [keyring_pg, state_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 

@@ -173,7 +173,7 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
                 // middleware, rate-limit, and PostgreSQL @state journal path active.
                 let limits =
                     "\n[journal]\nreads = \"all\"\n\n[limits]\nip_requests_per_minute = 1000000\ncalls_per_minute = 1000000\n";
-                let mut deployment = SharedPgDeployment::start(
+                let mut deployment = SharedPgDeployment::start_durable(
                     hsm.clone(),
                     &SHARED_PLUGINS,
                     "",

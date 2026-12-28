@@ -35,10 +35,10 @@ fn start_clusters(
     Arc<TestClock>,
     Arc<PostgresKeyring>,
 ) {
-    let content = Arc::new(PgCluster::start().expect("content cluster"));
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
+    let content = Arc::new(content);
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
     let clock = Arc::new(TestClock::new(t0));

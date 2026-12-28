@@ -23,7 +23,7 @@ use umbel_store_postgres::{
     migrate_meta, migrate_space, verify_files_keyring_copy, verify_pg_keyring_dump,
     verify_pg_keyring_pool,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 use zeroize::Zeroizing;
 
 use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
@@ -184,8 +184,7 @@ impl KeyService for FailNthDestroyKeyService {
 /// and later be reused by a scheduled rotation (`ActiveOrNext`).
 #[test]
 fn forced_rotation_never_shares_next_scheduled_period() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -290,8 +289,7 @@ fn forced_rotation_never_shares_next_scheduled_period() {
 /// racing root rotation.
 #[test]
 fn pg_dump_rows_per_insert_pending_destructions_and_conditional_backup_timestamp() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -447,7 +445,8 @@ fn pg_dump_rows_per_insert_pending_destructions_and_conditional_backup_timestamp
         "dump with pending_key_destructions referencing active root must fail"
     );
 
-    let restored_kr = PgCluster::start().expect("start restored keyring cluster");
+    let restored_kr = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+        .expect("start restored keyring cluster");
     restore_plain_dump(&restored_kr, &copy_sql);
     let rt_user = restored_kr.runtime().user();
     restored_kr
@@ -635,8 +634,7 @@ fn files_keyring_verify_catches_damaged_bytes_bad_map_key_and_stale_generation()
 /// `partial.uncertain_destroyed_epochs`.
 #[test]
 fn rekey_on_demand_preserves_committed_deletions_and_names_uncertain_epoch_on_error() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -731,9 +729,8 @@ fn rekey_on_demand_preserves_committed_deletions_and_names_uncertain_epoch_on_er
 /// and completed rows whose key service state is still `Destroying`.
 #[test]
 fn pg_verify_rejects_host_key_drift_epoch_race_and_invalid_pending_destructions() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
-    let restored_kr = PgCluster::start().expect("start restored keyring cluster");
+    let [content, keyring_pg, restored_kr] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -1114,8 +1111,7 @@ fn files_host_rotate_partial_error_and_verify_nonblock_bounded_reads() {
 /// early-created period MUST allocate a fresh forced period instead of reusing the legacy period.
 #[test]
 fn scheduled_rotation_never_reuses_legacy_early_forced_period() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -1395,8 +1391,7 @@ impl KeyringBackend for FailOnMarkKeyring {
 /// fails AND preserve committed batch counts / rotated rows when `mark_epoch_retired` fails.
 #[test]
 fn rekey_on_demand_preserves_progress_when_mark_current_or_mark_retired_fails() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 

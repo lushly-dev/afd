@@ -109,8 +109,7 @@ fn point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal() {
     run_with_isolated_softhsm(
         "exit_backends::certified_and_diff::point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let keyring = PgCluster::start().expect("start keyring cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let secrets = [
                 content.runtime().password(),
                 content.admin().password(),
@@ -517,8 +516,7 @@ fn point2_identical_knowledge_memory_and_eval_across_backends_and_rotation() {
     run_with_isolated_softhsm(
         "exit_backends::certified_and_diff::point2_identical_knowledge_memory_and_eval_across_backends_and_rotation",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let keyring = PgCluster::start().expect("start keyring cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             let emb_ws = tempfile::tempdir().unwrap();
             let pg_ws = tempfile::tempdir().unwrap();

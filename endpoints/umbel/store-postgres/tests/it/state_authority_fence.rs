@@ -230,8 +230,7 @@ fn setup_cluster_pair() -> (
     Arc<PostgresKeyring>,
     PgStateContext,
 ) {
-    let c1 = PgCluster::start().expect("content cluster");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
+    let [c1, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let (p1, a1) = open_runtime_and_admin(&c1);
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_meta(&a1, c1.runtime().user()).expect("migrate_meta");

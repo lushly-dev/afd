@@ -269,8 +269,7 @@ fn store_rekey_blocks_stale_state_authority_scopes_pg_recovery_and_tracks_partia
     run_with_isolated_softhsm(
         "keyring_ops_hardening::store_rekey_blocks_stale_state_authority_scopes_pg_recovery_and_tracks_partial_state_commit",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let kr_cluster = PgCluster::start().expect("start keyring cluster");
+            let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let toml = render_pg_toml(&PgTomlOptions {
                 content: &content,
                 pg_keyring: Some((&kr_cluster, &hsm)),

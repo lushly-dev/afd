@@ -411,8 +411,7 @@ fn point3_one_space_moves_by_configuration_another_stays() {
     run_with_isolated_softhsm(
         "exit_backends::moves_and_archive::point3_one_space_moves_by_configuration_another_stays",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let keyring = PgCluster::start().expect("start keyring cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -916,9 +915,8 @@ fn point4_backup_and_restore_cross_backend_and_tamper() {
     run_with_isolated_softhsm(
         "exit_backends::moves_and_archive::point4_backup_and_restore_cross_backend_and_tamper",
         |hsm| {
-            let content1 = PgCluster::start().expect("start content1 cluster");
-            let content2 = PgCluster::start().expect("start content2 cluster");
-            let keyring = PgCluster::start().expect("start keyring cluster");
+            let [content1, content2, keyring] =
+                PgCluster::start_many().expect("start PostgreSQL clusters");
 
             // 1. Source workspace on PostgreSQL (`content1`).
             let ws_pg1 = tempfile::tempdir().unwrap();

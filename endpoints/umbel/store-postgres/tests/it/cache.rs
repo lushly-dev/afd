@@ -25,7 +25,7 @@ use umbel_store_postgres::{
     cleanup_unregistered_index_caches_from_db, lookup_value, migrate_keyring, migrate_meta,
     migrate_space, set_upload_after_chunk_hook,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::open_runtime_and_admin;
 
@@ -39,8 +39,19 @@ struct TestEnv {
 
 impl TestEnv {
     fn start() -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        Self::start_inner(false)
+    }
+
+    fn start_durable() -> Self {
+        Self::start_inner(true)
+    }
+
+    fn start_inner(durable: bool) -> Self {
+        let [content_cluster, keyring_cluster] = PgCluster::start_many_with([
+            PgClusterOptions::new().with_durable(durable),
+            PgClusterOptions::new().with_durable(durable),
+        ])
+        .expect("start PostgreSQL clusters");
         let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
         let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -1301,7 +1312,7 @@ fn orphan_reconciliation_remote_check_bare_show_and_epoch_switch_upload() {
 ///    terms owned by `ada`.
 #[test]
 fn prefix_timing_and_hidden_term_invariance_measurement() {
-    let env = TestEnv::start();
+    let env = TestEnv::start_durable();
     let (_schema, ctx) = env.provision_space("idx-prefix-timing");
     let cache_pg = tempfile::tempdir().expect("cache_pg");
     let emb_dir = tempfile::tempdir().expect("emb_dir");

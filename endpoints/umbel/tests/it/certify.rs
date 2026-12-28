@@ -91,8 +91,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
     run_with_isolated_softhsm(
         "certify::store_init_certify_scope_tamper_and_exposure_end_to_end",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let secrets = collect_secrets(&content, Some(&keyring), Some(&hsm));
 
             let cli_toml = render_pg_toml(&PgTomlOptions {
@@ -1445,8 +1444,7 @@ fn certify_child_and_cli_teardown_under_softhsm() {
     run_with_isolated_softhsm(
         "certify::certify_child_and_cli_teardown_under_softhsm",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let toml = render_pg_toml(&PgTomlOptions {
                 content: &content,
                 pg_keyring: Some((&keyring, &hsm)),

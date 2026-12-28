@@ -11,7 +11,7 @@ use umbel_store::state::{Admission, LimitStore};
 use umbel_store_postgres::{PgLimitStore, PgPool, PgStateContext};
 use umbel_testkit_pg::PgCluster;
 
-use crate::state_hardening::setup_hardening_env;
+use crate::state_hardening::setup_hardening_env_durable;
 use crate::support::runtime_tcp_config;
 
 const NOW: i64 = 1_750_000_000_000;
@@ -36,7 +36,8 @@ fn pooled_synchronous_commit(ctx: &PgStateContext) -> String {
 
 #[test]
 fn limit_writes_commit_without_flush_wait_for_their_own_transaction_only() {
-    let (content, _kr, _admin, _kr_admin, _pg_kr, shared_ctx, _stores) = setup_hardening_env();
+    let (content, _kr, _admin, _kr_admin, _pg_kr, shared_ctx, _stores) =
+        setup_hardening_env_durable();
     // One connection, so the `SHOW` below runs on the very connection the limit writes used.
     let pool = PgPool::connect_runtime(runtime_tcp_config(&content).with_pool_size(1))
         .expect("one-connection pool");
@@ -138,7 +139,7 @@ fn server_start_marker(cluster: &PgCluster) -> (String, String) {
 
 #[test]
 fn crash_recovery_clears_the_limit_window_caches_before_their_next_use() {
-    let (content, _kr, _admin, _kr_admin, _pg_kr, ctx, _stores) = setup_hardening_env();
+    let (content, _kr, _admin, _kr_admin, _pg_kr, ctx, _stores) = setup_hardening_env_durable();
     // Separate stores, so each path's own marker check is what clears its cache.
     let hits = PgLimitStore::new(ctx.clone());
     let bytes = PgLimitStore::new(ctx.clone());

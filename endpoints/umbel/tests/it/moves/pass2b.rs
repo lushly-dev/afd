@@ -352,9 +352,7 @@ fn unused_pg_without_keyring_and_shared_instances_rules() {
     run_with_isolated_softhsm(
         "moves::pass2b::unused_pg_without_keyring_and_shared_instances_rules",
         |hsm| {
-            let pg1 = PgCluster::start().expect("start pg1");
-            let pg2 = PgCluster::start().expect("start pg2");
-            let kr = PgCluster::start().expect("start kr");
+            let [pg1, pg2, kr] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let mut secrets = collect_secrets(&pg1, Some(&kr), Some(&hsm));
             secrets.push(pg2.runtime().password());
             secrets.push(pg2.admin().password());
@@ -869,8 +867,7 @@ fn embedded_atomic_cas_retire_missing_store_id_and_multi_batch_streaming() {
     );
 
     // --- Part 3: Multi-batch (>64 rows) streaming export/import across PG->PG & PG->embedded ---
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());

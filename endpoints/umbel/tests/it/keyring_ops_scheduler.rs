@@ -698,8 +698,7 @@ fn scheduler_rotates_and_destroys_shared_state_and_gates_on_serving_admission() 
     run_with_isolated_softhsm(
         "keyring_ops_scheduler::scheduler_rotates_and_destroys_shared_state_and_gates_on_serving_admission",
         |hsm| {
-            let content = PgCluster::start().expect("start shared content/state cluster");
-            let kr_cluster = PgCluster::start().expect("start keyring cluster");
+            let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
             const SHARED_AUTH_TOML: &str = r#"
 [principal]
 local_id = "corp/ops"

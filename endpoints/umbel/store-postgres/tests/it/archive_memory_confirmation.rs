@@ -28,7 +28,7 @@ use umbel_store_postgres::{
     migrate_meta, migrate_space, open_memory_part, open_mirror, seal_memory_part, seal_mirror,
     unwrap_archive_memory_keys,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::{open_runtime_and_admin, test_schema};
 
@@ -46,8 +46,8 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        let [content_cluster, keyring_cluster] =
+            PgCluster::start_many().expect("content and keyring clusters");
         let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
         let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -126,7 +126,8 @@ impl Harness {
         &self,
         store_tag: &str,
     ) -> (PgCluster, PgMemoryStore, PgSpaceAdmin) {
-        let cluster = PgCluster::start().expect("target cluster");
+        let cluster = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+            .expect("target cluster");
         let (pool, admin_conn) = open_runtime_and_admin(&cluster);
         migrate_meta(&admin_conn, cluster.runtime().user()).expect("migrate target meta");
         let schema = self.src_schema.clone();

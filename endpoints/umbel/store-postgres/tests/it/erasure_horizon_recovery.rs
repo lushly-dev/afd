@@ -50,8 +50,7 @@ fn age_keyring_retirement(keyring_pg: &PgCluster, schema: &SchemaName, epochs: &
 /// the committed `RootRotateReport` when post-commit old-root destruction fails.
 #[test]
 fn rekey_reports_replayed_destructions_and_root_rotate_preserves_committed_report() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -648,8 +647,7 @@ fn files_two_space_scoped_recovery_preserves_sibling_space_receipt() {
 /// 4. duplicate primary-key rows on a restored PostgreSQL keyring pool without PK constraints.
 #[test]
 fn pg_verify_checks_destroyed_periods_retired_at_and_restored_pool_duplicates() {
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
-    let copy_pg = PgCluster::start().expect("start restored copy cluster");
+    let [keyring_pg, copy_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -1166,8 +1164,7 @@ fn space_replay_waits_out_the_keyring_window(
 
     const DAY_MS: i64 = 86_400_000;
     let stale = stale_retired_at.map_or_else(|| "NULL".to_owned(), |ts| ts.to_string());
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 
@@ -1321,8 +1318,7 @@ fn state_replayed_destroy_waits_out_recovery_window_from_keyring_retired_at() {
 
     const DAY_MS: i64 = 86_400_000;
     let stale = T0_MS - 40 * DAY_MS;
-    let keyring_pg = PgCluster::start().expect("start keyring cluster");
-    let state_pg = PgCluster::start().expect("start @state cluster");
+    let [keyring_pg, state_pg] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let clock = Arc::new(TestClock::new(T0_MS));
     let clock_dyn: Arc<dyn PgClock> = clock.clone();
 

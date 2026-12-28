@@ -130,8 +130,7 @@ fn postgres_store_check_warns_of_memory_changes_the_journal_lost() {
     run_with_isolated_softhsm(
         "store_memory_journal::postgres_store_check_warns_of_memory_changes_the_journal_lost",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let toml = render_pg_toml(&PgTomlOptions {
                 content: &content,
                 pg_keyring: Some((&keyring, &hsm)),

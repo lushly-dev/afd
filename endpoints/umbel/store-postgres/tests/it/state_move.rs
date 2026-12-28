@@ -77,8 +77,7 @@ struct StagedMove {
 
 impl StagedMove {
     fn new() -> Self {
-        let content = PgCluster::start().unwrap();
-        let keyring = PgCluster::start().unwrap();
+        let [content, keyring] = PgCluster::start_many().unwrap();
         let service = Arc::new(TestKeyService::new());
         let (ctx, admin, kr) = setup_move_with_service(&content, &keyring, service.clone());
         let keys = ctx.key_admin();
@@ -170,8 +169,7 @@ fn move_receipt_pending_key_service_outage_is_returned() {
 
 #[test]
 fn keyring_move_reservations_schema_v3_grants_and_state_machine_enforced() {
-    let content = PgCluster::start().expect("start content cluster");
-    let kr_cluster = PgCluster::start().expect("start keyring cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let (ctx, kr_admin, kr_pool) = setup_move_env(&content, &kr_cluster);
 
     // 1. Verify KEYRING_SCHEMA_VERSION == 4 and idempotent v2 -> v4 upgrade.
@@ -558,9 +556,8 @@ fn keyring_move_reservations_schema_v3_grants_and_state_machine_enforced() {
 
 #[test]
 fn inspect_state_move_ownership_and_pinned_key_import_require_authoritative_primary() {
-    let content_a = PgCluster::start().expect("start primary A");
-    let content_b = PgCluster::start().expect("start primary B");
-    let kr_cluster = PgCluster::start().expect("start keyring cluster");
+    let [content_a, content_b, kr_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (ctx_a, kr_admin, _kr_pool) = setup_move_env(&content_a, &kr_cluster);
 
     let (pool_b, admin_b) = open_runtime_and_admin(&content_b);
@@ -694,9 +691,8 @@ fn inspect_state_move_ownership_and_pinned_key_import_require_authoritative_prim
 fn content_imports_refuse_to_commit_on_superseded_primary_after_rebind() {
     use umbel_store::state::{CursorActor, CursorRecord, CursorStore as _};
 
-    let content_a = PgCluster::start().expect("start primary A");
-    let content_b = PgCluster::start().expect("start primary B");
-    let kr_cluster = PgCluster::start().expect("start keyring cluster");
+    let [content_a, content_b, kr_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (ctx_a, kr_admin, _kr_pool) = setup_move_env(&content_a, &kr_cluster);
 
     let (pool_b, admin_b) = open_runtime_and_admin(&content_b);

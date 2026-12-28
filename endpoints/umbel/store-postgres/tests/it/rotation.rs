@@ -23,8 +23,8 @@ use crate::support::{open_runtime_and_admin, runtime_tcp_config, test_schema};
 
 #[test]
 fn rotation_rewraps_index_and_memory_tables_enforces_lease_and_epoch_in_use() {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -720,8 +720,8 @@ fn rotation_rewraps_index_and_memory_tables_enforces_lease_and_epoch_in_use() {
 
 #[test]
 fn erasure_horizon_forced_rekey_skips_interrupted_scheduled_epoch() {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -1233,8 +1233,8 @@ fn pr1_review_regressions_staggered_period_deadline_retire_pending_create_and_st
     use std::os::unix::fs::PermissionsExt;
     use umbel_store::StoreAdmin;
 
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
     migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
