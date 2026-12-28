@@ -1367,11 +1367,14 @@ impl PersonPage {
             }
             Ok(Ok(Decided::Stale)) => {
                 log_refusal("stale");
-                return self.message(
+                let response = self.message(
                     StatusCode::FORBIDDEN,
                     "Sign in again",
                     "Your sign-in is older than this request's lifetime, so nothing was recorded. Open the request's link again to sign in and decide.",
                 );
+                // Without its cookie, the link starts a fresh sign-in. One in another tab keeps its
+                // own: it is normally recent, or expired (A61).
+                return cookies::cleared(response, &login);
             }
             _ => return self.unavailable_now(),
         };
