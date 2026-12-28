@@ -173,8 +173,9 @@ async function loadJsonFile(filePath: string): Promise<LoadFixtureResult> {
 		};
 	}
 
+	let data: unknown;
 	try {
-		return { success: true, data: JSON.parse(content) as FixtureData, path: filePath };
+		data = JSON.parse(content);
 	} catch (err) {
 		const position = err instanceof Error ? /position (\d+)/.exec(err.message)?.[1] : undefined;
 		return {
@@ -183,6 +184,15 @@ async function loadJsonFile(filePath: string): Promise<LoadFixtureResult> {
 			path: filePath,
 		};
 	}
+
+	if (!isPlainObject(data)) {
+		return {
+			success: false,
+			error: `Fixture file must hold a JSON object: ${filePath}`,
+			path: filePath,
+		};
+	}
+	return { success: true, data, path: filePath };
 }
 
 /**

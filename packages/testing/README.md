@@ -796,6 +796,8 @@ fixture with a `setup` or `data` command list. Every command's real
 scenario is reported as an `error` at the fixture step
 (`error.type: 'fixture_failed'`, naming the command and its error code), and no
 step runs. A fixture for an app with no adapter is an error, not a no-op.
+A fixture file, and its `base`, must each hold a JSON object; anything else is an error
+naming the file.
 
 #### JSON Fixture File
 

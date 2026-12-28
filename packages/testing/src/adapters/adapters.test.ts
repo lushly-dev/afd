@@ -500,6 +500,22 @@ describe('Todo Adapter', () => {
 			expect(result.errors?.some((e) => e.includes('title'))).toBe(true);
 		});
 
+		it('reports each todo that is not an object and checks the rest', async () => {
+			const result = await validateFixture(todoAdapter, {
+				app: 'todo',
+				todos: [null, 'bad', [], { priority: 'high' }],
+			});
+			expect(result).toEqual({
+				valid: false,
+				errors: [
+					'todos[0] must be an object',
+					'todos[1] must be an object',
+					'todos[2] must be an object',
+					"todos[3] must have a 'title' string",
+				],
+			});
+		});
+
 		it('rejects invalid priority', async () => {
 			const result = await validateFixture(todoAdapter, {
 				app: 'todo',
