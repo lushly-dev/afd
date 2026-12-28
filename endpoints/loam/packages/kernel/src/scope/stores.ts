@@ -51,7 +51,8 @@ export interface ShellStores {
 	workspace(): Promise<WorkspaceV1 | undefined>;
 	/** With `also`, those operations in the same batch, so both are written or neither (phase 4's A-P2-2). */
 	putWorkspace(record: WorkspaceV1, also?: TypedBatchOperation[]): Promise<void>;
-	putWorkspaceApp(record: WorkspaceAppV1): Promise<void>;
+	/** With `onPublish`, runs synchronously right before the cache publishes the written record (#6164). */
+	putWorkspaceApp(record: WorkspaceAppV1, onPublish?: () => void): Promise<void>;
 	/** `onPublish` runs synchronously right before the cache publishes the written record, after the store commits (#2117). */
 	putProject(record: ProjectV1, onPublish?: () => void): Promise<void>;
 }
@@ -83,7 +84,8 @@ export function createShellStores(store: DataAdapter, scope: ScopeRuntime): Shel
 			return workspaces.get(scope.workspace.id);
 		},
 		putWorkspace: (record, also) => put(WORKSPACE_TABLE, record, workspaces, also),
-		putWorkspaceApp: (record) => put(WORKSPACE_APP_TABLE, record, scope.workspaceApps),
+		putWorkspaceApp: (record, onPublish) =>
+			put(WORKSPACE_APP_TABLE, record, scope.workspaceApps, [], onPublish),
 		putProject: (record, onPublish) => {
 			const write = () => put(PROJECT_TABLE, record, scope.projects, [], onPublish);
 			return scope.projectGate ? scope.projectGate.write(write) : write();

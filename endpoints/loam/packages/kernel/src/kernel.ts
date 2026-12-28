@@ -590,6 +590,7 @@ export async function createKernelParts(
 						...(apps.documentAppsGate ? [apps.documentAppsGate] : []),
 						lateParts.copilot.gate,
 						lateParts.confirmations.gate,
+						...(lateParts.lateScope.onHandler ? [lateParts.lateScope.onHandler] : []),
 					]
 				: []),
 			order.handler,
@@ -621,8 +622,10 @@ export async function createKernelParts(
 				return instance === undefined || lateParts?.appGated(instance) !== true;
 			}),
 		];
+		const ro = (name: string) =>
+			lateParts?.replayExperimentGate?.readOnly(apps.owners.get(name)?.instance ?? '') === true;
 		mutations = new Map(
-			[...commands, ...bootOnly].map((command) => [command.name, command.mutation === true])
+			[...commands, ...bootOnly].map((c) => [c.name, c.mutation === true && !ro(c.name)])
 		);
 		const middleware = chain([...commands, ...bootOnly]);
 		// The `apps` registry (phase 5's 9.1) is built again from these on the next app-to-app call (`appsRegistry`).
@@ -806,12 +809,13 @@ export async function createKernelParts(
 		internals.recordedReshow = parts.confirmations.recordedReshow;
 		internals.recordedSuggestion = parts.confirmations.recordedSuggestion;
 		internals.recordTaint = parts.copilot.recordTaint;
-		if (internals.replaying) {
+		if (internals.replaying)
 			internals.replayScope = {
 				workspaceApps: scope.workspaceApps,
 				allows: (actor, at) => scope.allows(actor, at),
+				isAppCommand: (name) => apps.owners.has(name),
+				...(parts.replayExperimentGate ? { experimentGate: parts.replayExperimentGate } : {}),
 			};
-		}
 		contextFields = [
 			...KERNEL_CONTEXT_FIELDS,
 			...parts.copilot.contextFields,

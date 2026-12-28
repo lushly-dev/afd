@@ -99,6 +99,12 @@ export interface StoreOrderV1 {
 	 * it saw and before later ones, whoever still listens, and holds up no reader, since it wrote nothing (#5769).
 	 */
 	read(refused?: boolean): void;
+	/**
+	 * A top-level call passed an access or gate check on `resource` (mutation or query, never a nested call): a later
+	 * write to `resource` waits for this call's journal entry (WAR), and a pending write already issued makes this call
+	 * wait (RAW), so the journal preserves the check outcome (#6164).
+	 */
+	checked?(): void;
 	/** A write (a put or a delete) is issued. */
 	wrote(): void;
 }
@@ -319,6 +325,13 @@ export function createJournalOrder(
 					for (const write of calls.values()) if (write.wrote.has(resource)) addWait(call, write);
 					call.readFrom.add(resource);
 				},
+				checked() {
+					const call = calls.get(traceId);
+					if (!call || call.done || !call.top || !call.journaled || call.internal || call.recorded)
+						return;
+					for (const write of calls.values()) if (write.wrote.has(resource)) addWait(call, write);
+					call.readFrom.add(resource);
+				},
 			};
 		},
 		track: async (name, _input, context, next) => {
@@ -352,7 +365,17 @@ export function createJournalOrder(
 			for (const field of ['autonomy', 'taint', RECORDED_AUTONOMY, RECORDED_TAINT])
 				delete fields[field];
 			if (replaying()) {
-				if (autonomy !== undefined) fields[RECORDED_AUTONOMY] = autonomy;
+				// Only top-level `agent` or hosted `mcp` calls (without caller or confirmation) can hold an
+				// enforcement decision (`copilot/enforce.ts`); ignore forged `autonomy` on any other interface (#6164).
+				if (
+					autonomy !== undefined &&
+					context.parent === undefined &&
+					(context.interface === 'agent' || context.interface === 'mcp') &&
+					fields.caller === undefined &&
+					fields.confirmation === undefined
+				) {
+					fields[RECORDED_AUTONOMY] = autonomy;
+				}
 				fields[RECORDED_TAINT] = Array.isArray(taint) ? taint : [];
 			}
 			const call = typeof context.traceId === 'string' ? calls.get(context.traceId) : undefined;

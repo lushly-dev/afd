@@ -44,6 +44,13 @@ import type { ShellState } from '../shell-state.js';
 
 export const REPLAY_PRIOR_PERSON = Symbol.for('dev.loam/replay-prior-person');
 
+/**
+ * Set by `replayKernel` alone on a chained document mutation that waited behind another write while its project closed
+ * (#6164 case 4): lets Line 2 fall through to `resources()` (`find()`) so the replay returns `DOCUMENT_NOT_FOUND`
+ * instead of `PROJECT_NOT_FOUND`, and NEVER invokes `next()`.
+ */
+export const REPLAY_CHECK_DOCUMENT_REFUSAL = Symbol.for('dev.loam/replay-check-document-refusal');
+
 export interface LateScopeDeps {
 	scope: ScopeRuntime;
 	viewState: ViewStateRegistry;
@@ -226,6 +233,23 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		return undefined;
 	}
 
+	const refusedAccess = (traceId: string | undefined, actor: AccessActorV1): void => {
+		if (traceId === undefined) return;
+		deps.recordOrder?.(traceId, 'record:project')?.read(true);
+		deps.recordOrder?.(traceId, 'record:membership')?.read(true);
+		if (actor?.id?.startsWith(AGENT_MEMBER_PREFIX))
+			deps.recordOrder?.(traceId, 'record:agent')?.read(true);
+	};
+	const refusedMembership = (traceId: string | undefined): void => {
+		if (traceId !== undefined) deps.recordOrder?.(traceId, 'record:membership')?.read(true);
+	};
+	const refusedWorkspaceApp = (traceId: string | undefined): void => {
+		if (traceId !== undefined) deps.recordOrder?.(traceId, 'record:workspace-app')?.read(true);
+	};
+	const refusedProject = (traceId: string | undefined): void => {
+		if (traceId !== undefined) deps.recordOrder?.(traceId, 'record:project')?.read(true);
+	};
+
 	/**
 	 * Line 5: a key `app.resource_keys` names, absent from this scope, searched for in the instance's table.
 	 * Found where the actor may go, it is `SCOPE_MISMATCH` naming the place; found nowhere, or only where
@@ -261,6 +285,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			!!here.project && levelsOf(named.instance).includes('workspace') && ids.includes(undefined);
 		const target = projects[0];
 		if (!target && !inWorkspace) return undefined;
+		refusedProject(call.traceId);
 		if (call.caller !== undefined || byAgent(call)) {
 			return elsewhereRefusal(
 				key,
@@ -285,7 +310,9 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		// Acting for no member: line 0 refuses a gated command in its own words; a signed-out or member-exempt one, which
 		// line 0 lets through, an agent member is refused here (step 6's final check).
 		if (!isMemberOf(scope.membershipOf(call), actor)) {
-			return gatedByLineZero(name) ? undefined : projectNotFound();
+			if (gatedByLineZero(name)) return undefined;
+			refusedAccess(call.traceId, actor);
+			return projectNotFound();
 		}
 		const requested = call.scope as ScopeV1;
 		if (NAMED_PROJECT_READ.test(name)) {
@@ -297,15 +324,18 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			}
 			const ref = (input as { project?: unknown } | null)?.project;
 			const project = typeof ref === 'string' ? scope.project(ref) : undefined;
-			return project && scope.allows(actor, { workspace: requested.workspace, project: project.id })
-				? undefined
-				: projectNotFound();
+			if (project && scope.allows(actor, { workspace: requested.workspace, project: project.id }))
+				return undefined;
+			refusedAccess(call.traceId, actor);
+			return projectNotFound();
 		}
 		const at =
 			deps.apps().owners.has(name) || AT_CALL_SCOPE.test(name) || name === 'scope-get'
 				? requested
 				: { workspace: requested.workspace };
-		return scope.allows(actor, at) ? undefined : projectNotFound();
+		if (scope.allows(actor, at)) return undefined;
+		refusedAccess(call.traceId, actor);
+		return projectNotFound();
 	};
 
 	/** The person the last call was for (phase 3 specification, 3.1): an agent's call for them is no change. */
@@ -322,6 +352,46 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 	return {
 		applyScopeChange,
 		activeRefusal,
+		refusedAccess,
+		onHandler: async (name, _input, context, next) => {
+			if (context.traceId !== undefined && context.parent === undefined) {
+				const call = context as CommandContext & KernelFieldContext;
+				const at = call.scope as ScopeV1 | undefined;
+				const isAgent = call.actor?.id?.startsWith(AGENT_MEMBER_PREFIX) === true;
+				const ownerMeta = deps.apps().owners.get(name);
+				const owner = ownerMeta?.instance;
+				const hostedMcp = !(call as { [CALL_MARK]?: string })[CALL_MARK];
+				const exemptAgent =
+					isAgent && call.autonomy === undefined && !name.startsWith('agent-member-');
+				if (owner !== undefined) {
+					// Mounted apps are recorded and answered from the journal on replay; never make `workspace-app-set`
+					// or `project-update` wait on a slow/hanging mounted server (#6164).
+					if (hostedMcp && !ownerMeta?.recorded) {
+						deps.recordOrder?.(context.traceId, 'record:workspace-app')?.checked?.();
+						if (at?.project !== undefined) {
+							deps.recordOrder?.(context.traceId, 'record:project')?.checked?.();
+						}
+						if (isAgent) {
+							deps.recordOrder?.(context.traceId, 'record:agent')?.checked?.();
+						}
+					}
+				} else if (name.startsWith('layout-')) {
+					if (at?.project !== undefined) {
+						deps.recordOrder?.(context.traceId, 'record:project')?.checked?.();
+					}
+					if (isAgent) deps.recordOrder?.(context.traceId, 'record:agent')?.checked?.();
+				} else if (exemptAgent) {
+					deps.recordOrder?.(context.traceId, 'record:agent')?.checked?.();
+					if (at?.project !== undefined || NAMED_PROJECT_READ.test(name)) {
+						deps.recordOrder?.(context.traceId, 'record:project')?.checked?.();
+					}
+				} else if (hostedMcp && (AT_CALL_SCOPE.test(name) || NAMED_PROJECT_READ.test(name))) {
+					deps.recordOrder?.(context.traceId, 'record:project')?.checked?.();
+					if (isAgent) deps.recordOrder?.(context.traceId, 'record:agent')?.checked?.();
+				}
+			}
+			return next();
+		},
 		settleActive() {
 			const left = state.activeApp();
 			const refused = activeRefusal();
@@ -354,7 +424,10 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			const refused =
 				session?.refuse(call, name, input) ??
 				(waits ? undefined : lineZero(scope, call, name, deps.own));
-			if (refused) return refused;
+			if (refused) {
+				if (refused.error?.code === 'WORKSPACE_NOT_MEMBER') refusedMembership(call.traceId);
+				return refused;
+			}
 			// The kernel's own mark, journaled with the entry: a replay answers it from the record (3.4, 10.1.7).
 			if (deps.recorded?.includes(name) || deps.recordedCall?.(name, input, call))
 				(call as CommandContext & KernelFieldContext).replay = 'recorded';
@@ -410,8 +483,17 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			// review's B1). Decided on the stamped actor, after afd-auth's middleware (step 5's B1); an actor acting for no
 			// member is left to line 0, whose refusal says so. A replay does not decide again a call whose entry holds what
 			// the enforcement gate said of it: it had passed this first, whatever has closed since (#5769).
+			const apps = deps.apps();
+			const ownerMeta = apps.owners.get(name);
+			const owner = ownerMeta?.instance;
+			const documents = owner === undefined ? undefined : deps.documents;
+			const chained = documents?.chained(name, input);
+			const replayToResources =
+				deps.internals?.replaying === true &&
+				(call as Record<symbol, unknown>)[REPLAY_CHECK_DOCUMENT_REFUSAL] === true &&
+				chained !== undefined;
 			const decided = (call as Record<symbol, unknown>)[RECORDED_AUTONOMY] !== undefined;
-			const agentRefusal = decided ? undefined : lineFour(call, name, input);
+			const agentRefusal = decided || replayToResources ? undefined : lineFour(call, name, input);
 			if (agentRefusal) return agentRefusal;
 			const session = deps.session?.();
 			if (session) {
@@ -422,13 +504,14 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 					(await session.reread(name, input)) ??
 					session.refuse(call, name, input) ??
 					lineZero(scope, call, name, deps.own);
-				if (refused) return refused;
+				if (refused) {
+					if (refused.error?.code === 'WORKSPACE_NOT_MEMBER') refusedMembership(call.traceId);
+					return refused;
+				}
 			}
 			const requested = call.scope as ScopeV1;
 			const prepared = await deps.prepare?.(name, input, call);
 			if (prepared) return prepared;
-			const apps = deps.apps();
-			const owner = apps.owners.get(name)?.instance;
 			// A decided one had entered its scope, in an app that was on, as line 4 above has it.
 			const allowed = decided || scope.allows(call.actor, requested);
 			// A shell command that acts at the call's scope: the access decision on that scope first, so a
@@ -439,14 +522,32 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 				!BOOT_ONLY.includes(name) &&
 				!allowed
 			) {
+				refusedAccess(call.traceId, call.actor);
 				return projectNotFound();
 			}
 			if (owner !== undefined) {
 				// A gate, not an omission, so it takes effect at once and replays the same (4.1).
 				const off = decided ? undefined : disabledRefusal(scope, owner);
-				if (off) return off;
+				if (off) {
+					refusedWorkspaceApp(call.traceId);
+					return off;
+				}
+				// Hosted non-recorded app commands (including chained document writes queued in `documents.serial`) pass
+				// `disabledRefusal` here, so record `checked()` before `documents.serial` (#6164).
+				if (
+					!decided &&
+					!ownerMeta?.recorded &&
+					!(call as { [CALL_MARK]?: string })[CALL_MARK] &&
+					call.traceId !== undefined &&
+					call.parent === undefined
+				) {
+					deps.recordOrder?.(call.traceId, 'record:workspace-app')?.checked?.();
+				}
 				// Line 2: the access decision, before anything else about the call.
-				if (!allowed) return projectNotFound();
+				if (!allowed && !replayToResources) {
+					refusedAccess(call.traceId, call.actor);
+					return projectNotFound();
+				}
 				// Line 3: the owning app's levels.
 				const levels = apps.scopeLevelsOf(name) ?? ['workspace'];
 				if (!levels.includes('workspace') && requested.project === undefined) {
@@ -469,15 +570,15 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 				// Line 6: a mutation under an archived project.
 				const at = (call.scope as ScopeV1).project;
 				const project = at === undefined ? undefined : scope.projects.get(at);
-				if (project?.status === 'archived' && deps.isMutation(name))
+				if (project?.status === 'archived' && deps.isMutation(name)) {
+					refusedProject(call.traceId);
 					return archivedRefusal(project);
+				}
 				return undefined;
 			};
 			// An instance mutation's check, write and stamp run in its document's chain, so a move or a trash of
 			// it waits, or it waits for theirs and is checked against what they left (documents specification,
 			// Status, deviation 18). A nested mutation is refused at the port, and nothing chained waits on itself.
-			const documents = owner === undefined ? undefined : deps.documents;
-			const chained = documents?.chained(name, input);
 			const hold: { release?: () => void } = {};
 			/** Set when the call took its chain back: its stamp ran there, with its write. */
 			let retaken = false;
@@ -507,6 +608,8 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 				// Nor is a decided one refused here for where its document has gone since: the gate, inside this, let go of
 				// what was read. It is run all the same, for what it notes of the document.
 				const refused = await resources();
+				// Case 4 (#6164): replay-only fallthrough from Line 2 never invokes `next()`.
+				if (replayToResources) return refused ?? projectNotFound();
 				if (refused && !decided) return refused;
 				const done = await next();
 				if (!retaken) await deps.documents?.after(name, call, done.success);

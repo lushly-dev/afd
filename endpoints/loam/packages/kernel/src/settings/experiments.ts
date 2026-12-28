@@ -137,6 +137,11 @@ export interface ExperimentsDeps {
 	onTabWrite?(person?: string): void;
 	/** Whether a replay is running (skip live `noticedHeld` dedupe so repeated journaled `defer` notices replay identically). */
 	replaying?(): boolean;
+	/** What experiment reads and writes tell the journal's order (#6164). */
+	recordOrder?(
+		traceId: string | undefined,
+		resource: string
+	): import('../journal-order.js').StoreOrderV1 | undefined;
 	kit: ExperimentsKit;
 }
 
@@ -146,6 +151,13 @@ export interface Experiments {
 	settleCommand: ZodCommandDefinition;
 	/** Whether `experiment` is on for the person the shell is for, as last read: the gates of surfaces and sections. */
 	open(experiment: string): boolean;
+	/** The experiment `app.requires_experiment` declares on `instance`, or undefined (#6164). */
+	/** Replay-only: gate handle passed to `replayKernel` (#6164). */
+	replayGate: {
+		experimentOf(instance: string): string | undefined;
+		hold(instance: string, keepReadOnly?: boolean): (() => void) | undefined;
+		readOnly(instance: string): boolean;
+	};
 	/**
 	 * Whether `instance`'s app gate holds it out now: closed, and no dirty tab keeps it loaded (R14). Until the gates are
 	 * first read, every app with a gate is held out: a failed read fails closed.
@@ -480,6 +492,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 	/** Full listing signature (`on:by:workspace:changed`) so cross-tab workspace switches also emit `experiments: true`. */
 	let listingSig = new Map<string, string>();
 	const gatedApps = new Set<string>();
+	const replayReadOnly = new Set<string>();
 	/** Closed, but kept loaded while a dirty tab of the app's document types is open (R14). */
 	const held = new Set<string>();
 	/** Held instances whose R14 deferral notice was already sent to the current person. */
@@ -558,7 +571,10 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		let regate = false;
 		readOnce = true;
 		const abortRefresh = () => {
-			if (regate && !stopped) deps.regate();
+			if (regate && !stopped) {
+				if (context) deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
+				deps.regate();
+			}
 			return false;
 		};
 		const tellable = person !== undefined && context !== undefined && deps.notice;
@@ -583,6 +599,8 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 				held.delete(instance);
 				noticedHeld.delete(instance);
 				needsCleanup.delete(instance);
+				if (gatedApps.has(instance) && context)
+					deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
 				if (gatedApps.delete(instance) || first) regate = true;
 				continue;
 			}
@@ -591,6 +609,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			// tabs of its documents closed (#2113), and boot's settle withdraws what it had pending. After stage B,
 			// including cross-tab sync (#2108), R14's dirty-tab check runs.
 			if (first) {
+				if (context) deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
 				gatedApps.add(instance);
 				regate = true;
 				try {
@@ -626,6 +645,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			needsCleanup.delete(instance);
 			const wasHeld = held.delete(instance);
 			noticedHeld.delete(instance);
+			if (context) deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
 			gatedApps.add(instance);
 			regate = true;
 			if (wasHeld && tellable) {
@@ -638,9 +658,11 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			}
 		}
 		evaluatedPerson = person;
+		const gatesMoved = changedAny || regate || (personChanged && next.size > 0);
+		if (gatesMoved && context)
+			deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
 		if (regate) deps.regate();
 		// Undeclare and close any layout part whose surface gate just closed, or re-declare one that opened (#2112).
-		const gatesMoved = changedAny || regate || (personChanged && next.size > 0);
 		if (gatesMoved) deps.apps().reconcileLayouts();
 		if (context) await tell(context);
 		if (gatesMoved && context) scope.note(context.traceId, { experiments: true });
@@ -702,6 +724,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			hidden: { type: 'boolean' },
 		}) as unknown as JsonSchema,
 		async handler(input, context) {
+			deps.recordOrder?.(context.traceId, 'record:experiment')?.read();
 			const bad = badId(input.experiment);
 			if (bad) return bad;
 			if (input.hidden === true && deps.provider)
@@ -769,6 +792,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			'experiment',
 		]) as unknown as JsonSchema,
 		async handler(input, context) {
+			deps.recordOrder?.(context.traceId, 'record:experiment')?.read();
 			const bad = badId(input.experiment);
 			if (bad) return bad;
 			// By the id's plugin, never by whether it exists, so an app learns nothing of another app's experiments.
@@ -827,7 +851,10 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			input.experiment
 		);
 		// Hidden and removed answer as unknown: nobody turns either on (5.1).
-		if (!experiment || !LISTED_STAGES.includes(experiment.stage)) return notFound(input.experiment);
+		if (!experiment || !LISTED_STAGES.includes(experiment.stage)) {
+			deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read(true);
+			return notFound(input.experiment);
+		}
 		if (input.audience === 'workspace') {
 			if (sharedRecordUnavailable(deps.hosted(), 'experiment-enable', input))
 				return fail(
@@ -835,12 +862,14 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 					"The workspace's experiments have no record on this hosted deployment yet, so nothing was written",
 					'Turn it on for yourself, with audience person, or wait for the release that serves it'
 				);
-			if (!deps.isOwner(personOfCall(context), context))
+			if (!deps.isOwner(personOfCall(context), context)) {
+				deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
 				return fail(
 					'OWNER_REQUIRED',
 					'Only an owner of the workspace turns an experiment on or off for everyone',
 					'Turn it on or off for yourself with audience person, or ask an owner'
 				);
+			}
 		}
 		return { experiment };
 	}
@@ -893,6 +922,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			}
 		}
 		scope.note(context.traceId, { settings: [EXPERIMENTS_SECTION], experiments: true });
+		deps.recordOrder?.(context.traceId, 'record:experiment')?.wrote();
 		// The gates, and each affected person told on their own next call (5.2), this one's now.
 		await refresh(context);
 		deps.onTabWrite?.(input.audience === 'person' && deps.provider ? person : undefined);
@@ -1108,6 +1138,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 				}
 				if (input.tell) await tell(context, new Set([...lost, ...optedOut]));
 				if (removed.length + changed.length > 0) {
+					deps.recordOrder?.(context.traceId, 'record:experiment')?.wrote();
 					scope.note(context.traceId, { settings: [EXPERIMENTS_SECTION], experiments: true });
 					if (removed.length > 0) deps.onTabWrite?.();
 				}
@@ -1124,6 +1155,21 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		] as unknown as ZodCommandDefinition[],
 		settleCommand: settle as unknown as ZodCommandDefinition,
 		open: (experiment) => states.get(experiment) === true,
+		replayGate: {
+			experimentOf: appGateOf,
+			hold(instance: string, keepReadOnly = false) {
+				if (!gatedApps.has(instance)) return undefined;
+				gatedApps.delete(instance);
+				if (keepReadOnly) replayReadOnly.add(instance);
+				deps.regate();
+				return () => {
+					replayReadOnly.delete(instance);
+					gatedApps.add(instance);
+					deps.regate();
+				};
+			},
+			readOnly: (instance: string) => replayReadOnly.has(instance),
+		},
 		// Fail closed until the gates are first read: an app with a gate of its own is held out.
 		gated: (instance) => (readOnce ? gatedApps.has(instance) : appGateOf(instance) !== undefined),
 		ready: () => readOnce && evaluatedPerson === shellPerson(),

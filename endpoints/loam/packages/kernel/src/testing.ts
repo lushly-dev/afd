@@ -49,7 +49,7 @@ import {
 	type KernelPartsInternals,
 	redactJournalRecord,
 } from './kernel.js';
-import { REPLAY_PRIOR_PERSON } from './late/scope-change.js';
+import { REPLAY_CHECK_DOCUMENT_REFUSAL, REPLAY_PRIOR_PERSON } from './late/scope-change.js';
 import type { LayoutStateV0 } from './layout.js';
 import type { LimitKeyV1 } from './limits.js';
 import { REPLAY_RECORDED_QUERIES, recordedCommand } from './replay-recorded.js';
@@ -64,6 +64,9 @@ import {
 	createReplayScope,
 	createReplayStore,
 	createRunningConfirms,
+	hasGatedAutonomy,
+	isMutationIn,
+	shouldCheckDocumentRefusal,
 	spendSuggestionAtSettle,
 } from './testing-running.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
@@ -884,9 +887,11 @@ export async function replayKernel(
 						? registries.boot
 						: context.interface === 'agent'
 							? registries.agent
-							: context.interface === 'apps'
-								? (registries.apps ?? registries.palette)
-								: registries.palette;
+							: context.interface === 'mcp'
+								? (registries.mcp ?? registries.palette)
+								: context.interface === 'apps'
+									? (registries.apps ?? registries.palette)
+									: registries.palette;
 			if (!registry) return failure(runtimeUnavailable('no app has loaded yet'));
 			let replayPrincipal: import('./scope/principal.js').KernelPrincipalV1 | undefined;
 			let restoreSession: { had: string | null } | undefined;
@@ -953,6 +958,11 @@ export async function replayKernel(
 					}
 				}
 			}
+			const isMut = (cmd: string) =>
+				isMutationIn([registry, registries.palette, registries.agent], cmd);
+			const isApp = (cmd: string) => internals.replayScope?.isAppCommand?.(cmd) === true;
+			if (shouldCheckDocumentRefusal(entry, ordered, traceBaseOf, callNumber, isMut, isApp))
+				(context as Record<symbol, unknown>)[REPLAY_CHECK_DOCUMENT_REFUSAL] = true;
 			nextRedirect =
 				entry?.context?.parent === undefined ? recordedRedirectOutcome(entry) : undefined;
 			try {
@@ -990,6 +1000,7 @@ export async function replayKernel(
 			onAfterList: (hook) => {
 				afterList = hook;
 			},
+			isMutation: (cmd) => isMutationIn([parts.registries.palette, parts.registries.agent], cmd),
 			replayScope: () =>
 				createReplayScope(internals.replayScope, {
 					...(options.gate !== undefined ? { gate: options.gate } : {}),
@@ -1028,7 +1039,7 @@ export async function replayKernel(
 				// and its suggestion (#2118, #3581). Never a nested call or the run of a recorded act.
 				const gated =
 					fromRecord &&
-					(entry.context?.autonomy !== undefined ||
+					(hasGatedAutonomy(entry, options.gate) ||
 						((entry.context?.trace !== undefined || entry.context?.copilotSession !== undefined) &&
 							entry.result.success === true)) &&
 					entry.context?.parent === undefined &&

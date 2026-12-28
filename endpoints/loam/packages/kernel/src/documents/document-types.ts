@@ -386,8 +386,14 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		return declared ? { type: declared.id, instance } : undefined;
 	}
 
-	const onRead = (context?: CommandContext) => () =>
-		context && deps.recordOrder?.(context.traceId, 'record:project')?.read();
+	const onRead = (context?: CommandContext, refused?: boolean) => () =>
+		context && deps.recordOrder?.(context.traceId, 'record:project')?.read(refused);
+	const onAccessRefusal = (context: CommandContext, actor: AccessActorV1) => {
+		deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+		deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
+		if (actor?.id?.startsWith('agt_'))
+			deps.recordOrder?.(context.traceId, 'record:agent')?.read(true);
+	};
 	const mark = (context?: CommandContext) => {
 		if (context) (context as CommandContext & KernelFieldContext).replay = 'recorded';
 	};
@@ -455,13 +461,16 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			(call.caller !== undefined && !sameScope(record.scope, here)) ||
 			!scope.allows(call.actor, record.scope)
 		) {
-			if (pid !== undefined || here.project !== undefined) onRead(context)();
+			if (pid !== undefined || here.project !== undefined) onAccessRefusal(context, call.actor);
 			return documentNotFound();
 		}
 		const cached = pid === undefined ? undefined : scope.projects.get(pid);
 		const stored = pid === undefined ? undefined : await project(pid, context);
 		if (pid === undefined && here.project !== undefined) onRead(context)();
-		if (!narrow(call.actor, record.scope, stored, context)) return documentNotFound();
+		if (!narrow(call.actor, record.scope, stored, context)) {
+			onAccessRefusal(context, call.actor);
+			return documentNotFound();
+		}
 		const archivedProject =
 			cached?.status === 'archived' ? cached : stored?.status === 'archived' ? stored : undefined;
 		const across = !sameScope(record.scope, here);
@@ -484,6 +493,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			// Opening one changes the editor, not the document: an archived project's documents may be read.
 			if (archivedProject !== undefined && name !== 'document-open') {
 				if (cached?.status !== 'archived') mark(context);
+				onRead(context, true)();
 				return archivedRefusal(unnamed ? undefined : archivedProject);
 			}
 		}

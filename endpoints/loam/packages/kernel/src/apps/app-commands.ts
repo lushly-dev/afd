@@ -48,6 +48,11 @@ export interface AppCommandDeps {
 	viewState: ViewStateRegistry;
 	/** A document type this instance lost to another, `DOCUMENT_TYPE_CONFLICT` (documents specification, 2.2). */
 	documentNotices?(instance: string): Array<{ code: string; message: string }>;
+	/** What `app-open` refusals tell the journal's order (#6164). */
+	recordOrder?(
+		traceId: string | undefined,
+		resource: string
+	): import('../journal-order.js').StoreOrderV1 | undefined;
 }
 
 export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition[] {
@@ -140,7 +145,15 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 			// A disabled app, or a dimmed entry: a project-only app with no project, or an instance that does
 			// not list this project (phase 2 specification, 4.1, 7.1, 9.1).
 			const refused = canOpen(apps(), scope, instance, scope.active().project);
-			return refused ?? moved(apps().open(instance), context);
+			if (refused) {
+				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read(true);
+				deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+				return refused;
+			}
+			deps.recordOrder?.(context.traceId, 'record:workspace-app')?.checked?.();
+			deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
+			return moved(apps().open(instance), context);
 		},
 	});
 
