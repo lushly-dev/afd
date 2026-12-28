@@ -27,6 +27,7 @@ import {
 	createScopedWorkspace,
 	documentsDeployment,
 	documentsPorts,
+	replayKernel,
 	type ScopedWorkspace,
 } from './testing.js';
 import type { KernelEvent } from './types.js';
@@ -400,6 +401,35 @@ describe.each(['auto', 'legacy'] as const)('P2-E5: the scope over MCP (%s)', (mo
 		await client.call('editor-get', {}, at);
 		await client.call('editor-activate', { tab: 't99' }, at);
 		expect(heard.length).toBe(count);
+	});
+
+	it("P2-D5: a server's document-open into another project replays as it ran, moving no screen (#6223)", async () => {
+		const workspace = await createScopedWorkspace({
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		const { kernel, scopes } = workspace;
+		const client = await connect(await serve(workspace), mode);
+		const atlasNote = (
+			await kernel.call<{ id: string }>('document-create', { type: 'probe', project: 'atlas' })
+		).data?.id as string;
+		// The person is at the workspace; a server's call holds no active scope, so it switches nothing.
+		const opened = await client.call<{ tab: string; scope?: unknown }>(
+			'document-open',
+			{ document: atlasNote },
+			{ 'dev.loam/scope': scopes.atlas }
+		);
+		expect(opened.data).toEqual({ tab: 't1', group: 'g1' });
+		const journal = await workspace.journal.read();
+		const open = journal.find((entry) => entry.command === 'document-open');
+		expect(open?.contextDigest?.interface).toBe('mcp');
+		// A replay that marked it as the page's own would switch to Atlas and answer with `scope`.
+		const { report } = await replayKernel(journal, {
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		expect(report.recorded).not.toContain(open?.seq);
 	});
 
 	it("P2-D5: a server's document-open into an empty area main shows activates its tab, and the URL follows it", async () => {

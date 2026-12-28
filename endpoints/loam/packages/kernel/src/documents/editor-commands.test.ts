@@ -868,6 +868,45 @@ describe('P2-D5: the editor commands', () => {
 		expect(documentsOf(await editor(workspace, scopes.beacon))).toEqual([[beaconNote]]);
 	});
 
+	it.each([
+		['from one project to another', 'beacon', 'atlas'],
+		['from a project to the workspace', 'atlas', null],
+		['within one project', 'atlas', 'atlas'],
+	] as const)(
+		'P2-D5: a replay of document-open %s answers as the live call did, switch and all (#6223)',
+		async (_case, at, home) => {
+			const workspace = await documents();
+			const { kernel, scopes } = workspace;
+			const note = await probe(
+				workspace,
+				'Note',
+				home === null ? { workspace: 'personal' } : scopes[home]
+			);
+			await kernel.call('scope-set', { project: at });
+			const opened = await kernel.call('document-open', { document: note });
+			expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+			const to = home === null ? { workspace: 'personal' } : scopes[home];
+			expect(opened.data).toEqual({
+				tab: 't1',
+				group: 'g1',
+				...(home === at ? {} : { scope: { from: scopes[at], to } }),
+			});
+
+			const journal = await workspace.journal.read();
+			const open = journal.find((entry) => entry.command === 'document-open');
+			expect(open).toBeDefined();
+			const { report } = await replayKernel(journal, {
+				deployment: documentsDeployment(),
+				ports: documentsPorts(),
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			expect(report.diverged).toBe(false);
+			// The handler ran again, rather than the replay answering from its entry.
+			expect(report.entries.find(({ seq }) => seq === open?.seq)?.status).toBe('same');
+			expect(report.recorded).not.toContain(open?.seq);
+		}
+	);
+
 	it('P2-D5: an editor owner that is disabled owns nothing, so it cannot raise a modal or open a document', async () => {
 		const workspace = await documents();
 		const { kernel } = workspace;

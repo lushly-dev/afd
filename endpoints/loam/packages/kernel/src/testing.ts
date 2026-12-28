@@ -911,8 +911,9 @@ export async function replayKernel(
 			entry: JournalEntry | undefined,
 			admitted?: DirectCommandRegistry
 		): Promise<CommandResult> => {
-			// A call `run` made, as each entry was: the actor's changes replay as they ran (3.4).
-			(context as Record<symbol, unknown>)[CALL_MARK] = 'run';
+			// A call `run` made, as each entry was but a server's: the actor's changes replay as they ran (3.4). A server's
+			// call has no mark live, so it moves no person's screen in a replay either (phase 2's 3.3; #6223).
+			if (context.interface !== 'mcp') (context as Record<symbol, unknown>)[CALL_MARK] = 'run';
 			const { registries } = parts;
 			// Boot's own work is in a registry of its own, which only boot and a replay reach (2.2). An app's call to
 			// another app's command replays on the `apps` registry with its recorded caller, re-checking the grant (9.1).
