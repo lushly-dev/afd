@@ -4,7 +4,7 @@
  */
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
-import { type JournalRecord, MemoryJournalSink } from '@lushly-dev/afd-core';
+import { type CommandResult, type JournalRecord, MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import type { ProjectionV4 } from '@lushly-dev/loam-manifest';
 import { defineApp, failure, success } from '@lushly-dev/loam-sdk';
@@ -334,6 +334,146 @@ describe('confirmation-group-act journal redaction and replay hardening', () => 
 		expect(states.get(ids[1] ?? '')?.state).toBe('declined');
 		expect(states.get(ids[1] ?? '')?.reason).toBe('access');
 		expect(states.get(ids[2] ?? '')?.state).toBe('pending');
+	});
+
+	/**
+	 * Two calls of an agent's, each asked about: one to a connected app, and a document made in a project. `close` closes the
+	 * project to the person. Set as `during.call`, it runs while the connected app answers.
+	 */
+	const asked = async (order: 'app first' | 'app last') => {
+		const mailfix = mountedMailfix();
+		const { transport } = mailfix;
+		const during: { call?: () => Promise<unknown> } = {};
+		const draft: Record<string, unknown> = { title: 'Draft', project: 'mixed-proj' };
+		const identity = {
+			mode: 'provider' as const,
+			organization: 'org_1',
+			path: 'api/auth',
+			methods: ['password' as const],
+		};
+		const membership = {
+			mode: 'provider' as const,
+			members: new Map([[P4_PERSON, 'owner' as const]]),
+			digest: 'd1',
+		};
+		const seeded = await p5Base({
+			provider: true,
+			identity: { identity, membership },
+			mailfix: {
+				...mailfix,
+				transport: {
+					...transport,
+					async callTool(...asked: Parameters<typeof transport.callTool>) {
+						const [tool, args] = asked;
+						const answer = await transport.callTool(...asked);
+						const { command } = args as { command?: string };
+						if (`${tool} ${command}`.includes('mailfix-thread-archive')) await during.call?.();
+						return answer;
+					},
+				},
+			},
+			scripts: {
+				'closed-under-it': [
+					{
+						tools: [
+							{ name: 'document-create', input: draft },
+							{ name: 'mailfix-thread-archive', input: { thread: 'thr_1' } },
+						].sort(() => (order === 'app first' ? -1 : 0)),
+					},
+					{ text: 'done' },
+				],
+			},
+		});
+		open.push(() => seeded.dispose());
+		const { kernel } = seeded;
+		draft.type = (await seeded.store?.list<{ type: string }>('document'))?.data[0]?.type;
+		const made = await kernel.call<{ id: string }>('project-create', {
+			name: 'MixedProj',
+			slug: 'mixed-proj',
+		});
+		const project = made.data?.id as string;
+		for (const [instance, command] of [
+			['mailfix', 'mailfix-thread-archive'],
+			['shell', 'document-create'],
+		])
+			await kernel.call('autonomy-set', { level: 'workspace', instance, command, mode: 'ask' });
+		await kernel.call('scope-set', { project });
+		const started = await kernel.call<{ session: { id: string } }>('copilot-session-start', {});
+		const session = started.data?.session.id as string;
+		await kernel.call('copilot-message-send', { session, text: 'script:closed-under-it' });
+		const got = await kernel.call<{ confirmations: CopilotConfirmationCardV1[] }>(
+			'copilot-session-get',
+			{ session, from: 1 }
+		);
+		const cards = got.data?.confirmations ?? [];
+		expect(cards).toHaveLength(2);
+		// An owner may leave themselves out of a project (D96).
+		const close = async (): Promise<void> => {
+			const access = { mode: 'restricted', members: ['mock-user-someone@example.com'] };
+			const closed: CommandResult = await kernel.call('project-update', { project, access });
+			expect(closed.success, JSON.stringify(closed.error)).toBe(true);
+		};
+		/** The checks the entry of `command` says let it through, and how many entries of the whole replay differently. */
+		const replayed = async (command: string) => {
+			const entries = await seeded.journal.read({});
+			const { report } = await replayKernel(entries, {
+				deployment: seeded.deployment,
+				ports: seeded.ports,
+				identity,
+				membership,
+			});
+			const entry = entries.find((each) => each.command === command);
+			return { passed: entry?.context?.passed, different: report.different };
+		};
+		return { seeded, kernel, project, cards, close, during, replayed };
+	};
+
+	it.each([
+		['last', 'app last', ['confirmed', 'confirmed'], ['access', 'again/access']],
+		// The second is refused for its project, and what let the person see the group stays.
+		['first', 'app first', ['confirmed', 'failed'], ['access']],
+	] as const)(
+		'replays a group whose project closed to the person while its %s call ran (#5933)',
+		async (_which, order, states, passed) => {
+			const made = await asked(order);
+			made.during.call = made.close;
+			const { data } = await made.kernel.call<{ results: Array<{ state: string }> }>(
+				'confirmation-group-act',
+				{
+					group: made.cards[0]?.group,
+					confirmations: made.cards.map(({ id }) => id),
+					answer: 'confirm',
+				}
+			);
+			expect(data?.results.map(({ state }) => state)).toEqual(states);
+			expect(await made.replayed('confirmation-group-act')).toEqual({
+				passed: passed.map((check) => `${check}:${made.project}`),
+				different: 0,
+			});
+		}
+	);
+
+	it('replays an answer refused since its project closed once the person had read the question (#5933)', async () => {
+		const made = await asked('app last');
+		const store = made.seeded.store as MemoryAdapter;
+		const list = store.list.bind(store);
+		let reads = 0;
+		store.list = (async (table: string, ...rest: []) => {
+			// The first read finds the question, and its answer is decided on the second.
+			if (table === 'notification' && ++reads === 2) await made.close();
+			return list(table, ...rest);
+		}) as typeof store.list;
+		// The document's: the connected app's call is in no project.
+		const [card] = made.cards;
+		const acted = await made.kernel.call('notification-act', {
+			notification: card?.id,
+			answer: 'confirm',
+		});
+		expect(acted.data).toMatchObject({ state: 'declined', reason: 'access' });
+		expect(await made.replayed('notification-act')).toEqual({
+			passed: [`access:${made.project}`],
+			different: 0,
+		});
 	});
 
 	it('does not mistake a child error code CONFIRMATION_GROUP_INDIVIDUAL_REQUIRED for a kernel pre-dispatch refusal', async () => {

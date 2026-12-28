@@ -20,6 +20,7 @@ import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
 import { byAgent } from '../journal-redact.js';
 import type { KernelLimits } from '../limits.js';
+import { noteNoAccess, noteWrote } from '../record-order.js';
 import { type AccessActorV1, personOf } from '../scope/access.js';
 import {
 	archivedRefusal,
@@ -27,6 +28,7 @@ import {
 	elsewhereRefusal,
 	mismatchRefusal,
 } from '../scope/main-state.js';
+import { passes, unarchived } from '../scope/passed-checks.js';
 import type { ProjectV1, ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { checkStamped } from '../scope/stores.js';
@@ -205,8 +207,8 @@ export interface DocumentCheckDeps {
 }
 
 export interface DocumentCheck {
-	/** The registry, as the apps stand now. */
-	types(): DocumentTypesV1;
+	/** The registry, as the apps stand now: in a replay, with an app `call`'s entry says was on (#5933). */
+	types(call?: CommandContext): DocumentTypesV1;
 	/** The bound on an instance command's input and an import's envelope: `loam.limits.inputBytes` (A-P2-3). */
 	inputBytes(): number;
 	/** The `store` grant's quota, which a document's content the shell writes is charged to (section 11). */
@@ -254,8 +256,15 @@ export interface DocumentCheck {
 		resource?: string
 	): import('../journal-order.js').StoreOrderV1 | undefined;
 	/** Why `type`'s instance cannot open at `at` (`canOpen`): disabled, gone, or not listing its project. */
-	opens(type: RegisteredTypeV1, at: ScopeV1): CommandResult<never> | undefined;
-	/** Whether `actor` may enter `at`, narrowed by the shared store's project record (#6170). */
+	opens(
+		type: RegisteredTypeV1,
+		at: ScopeV1,
+		call?: CommandContext
+	): CommandResult<never> | undefined;
+	/**
+	 * Whether `actor` may enter `at`, narrowed by the shared store's project record (#6170). The entry of `context`'s call
+	 * keeps the answer both gave, and a replay believes it over both (#5933).
+	 */
 	allows(actor: AccessActorV1, at: ScopeV1, context?: CommandContext): Promise<boolean>;
 	/** The project `id` as the shared store holds it now, ordered on `record:project` (#6170). */
 	project(id: string, context?: CommandContext): Promise<ProjectV1 | undefined>;
@@ -355,7 +364,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		return next;
 	};
 
-	function types(): DocumentTypesV1 {
+	function types(call?: CommandContext): DocumentTypesV1 {
 		const apps = deps.apps();
 		const typed: TypedApp[] = [];
 		for (const summary of apps.summaries()) {
@@ -364,7 +373,11 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			if (
 				summary.state === 'failed' ||
 				summary.state === 'gated' ||
-				scope.workspaceApps.get(summary.instance)?.overrides.enabled === false
+				(scope.workspaceApps.get(summary.instance)?.overrides.enabled === false &&
+					// Said of the call too: a look that finds it off takes back one that found it on (#5933). Not of the app
+					// that calls another's command, which the type is not of.
+					((call?.interface === 'apps' && call.caller === summary.instance) ||
+						!passes(call, 'app', summary.instance, false)))
 			)
 				continue;
 			const manifest = manifestOf(apps, summary.instance);
@@ -388,42 +401,44 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 
 	const onRead = (context?: CommandContext, refused?: boolean) => () =>
 		context && deps.recordOrder?.(context.traceId, 'record:project')?.read(refused);
-	const onAccessRefusal = (context: CommandContext, actor: AccessActorV1) => {
-		deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
-		deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
-		if (actor?.id?.startsWith('agt_'))
-			deps.recordOrder?.(context.traceId, 'record:agent')?.read(true);
-	};
+	/**
+	 * Orders the read of a project that lets `context`'s call in, only where its entry cannot say that it did (#5933): over
+	 * MCP. A change to the project waits for no other call.
+	 */
+	const onEntry = (context?: CommandContext) =>
+		context?.interface === 'mcp' ? onRead(context) : undefined;
 	const mark = (context?: CommandContext) => {
 		if (context) (context as CommandContext & KernelFieldContext).replay = 'recorded';
 	};
+	/** What the store's project says of `at`: `said` when `context`'s call is let through by it, for its entry (#5933). */
 	const narrow = (
 		actor: AccessActorV1,
 		at: ScopeV1,
 		stored: ProjectV1 | undefined,
-		context?: CommandContext
+		context?: CommandContext,
+		said = false
 	): boolean => {
 		if (at.project === undefined) return true;
-		const ok = scope.allows(actor, at, stored ?? null);
+		const open = scope.allows(actor, at, stored ?? null);
+		const ok = said ? passes(context, 'access', at.project, open) : open;
 		if (!ok) mark(context);
 		return ok;
 	};
 	const project = (id: string, context?: CommandContext) =>
 		scope.projectGate
-			? scope.projectGate.get(store, id, onRead(context))
+			? scope.projectGate.get(store, id, onEntry(context))
 			: Promise.resolve(undefined);
 	async function allows(
 		actor: AccessActorV1,
 		at: ScopeV1,
 		context?: CommandContext
 	): Promise<boolean> {
-		if (!scope.allows(actor, at)) {
-			if (at.project !== undefined) onRead(context)();
-			return false;
-		}
-		return (
-			at.project === undefined || narrow(actor, at, await project(at.project, context), context)
-		);
+		const open =
+			passes(context, 'access', at.project, scope.allows(actor, at)) &&
+			(at.project === undefined ||
+				narrow(actor, at, await project(at.project, context), context, true));
+		if (!open && at.project !== undefined) onRead(context, true)();
+		return open;
 	}
 	async function access(
 		actor: AccessActorV1,
@@ -459,28 +474,34 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			!record ||
 			record.workspace !== here.workspace ||
 			(call.caller !== undefined && !sameScope(record.scope, here)) ||
-			!scope.allows(call.actor, record.scope)
+			!passes(call, 'access', record.scope.project, scope.allows(call.actor, record.scope))
 		) {
-			if (pid !== undefined || here.project !== undefined) onAccessRefusal(context, call.actor);
+			if (pid !== undefined || here.project !== undefined) noteNoAccess(deps, context);
 			return documentNotFound();
 		}
 		const cached = pid === undefined ? undefined : scope.projects.get(pid);
 		const stored = pid === undefined ? undefined : await project(pid, context);
-		if (pid === undefined && here.project !== undefined) onRead(context)();
-		if (!narrow(call.actor, record.scope, stored, context)) {
-			onAccessRefusal(context, call.actor);
+		if (pid === undefined && here.project !== undefined) onEntry(context)?.();
+		if (!narrow(call.actor, record.scope, stored, context, true)) {
+			noteNoAccess(deps, context);
 			return documentNotFound();
 		}
-		const archivedProject =
-			cached?.status === 'archived' ? cached : stored?.status === 'archived' ? stored : undefined;
 		const across = !sameScope(record.scope, here);
 		// A refusal gives an agent no title and no project of a document outside its scope. It gives no id of a trashed
 		// one, since `document-link-remove` was sent a link's.
 		const unnamed = across && byAgent(call);
 		if (across && !ACROSS.has(name)) {
+			// It names both projects, as they are now, and the caller's own only while it is open to them.
+			onRead(context, true)();
 			return unnamed
 				? elsewhereRefusal(id, 'Find it with document-get and run this again there.')
-				: mismatchRefusal(record.title, cached, scope.projects.get(here.project ?? ''));
+				: mismatchRefusal(
+						record.title,
+						scope.projects.get(pid ?? ''),
+						scope.allows(call.actor, here)
+							? scope.projects.get(here.project ?? '')
+							: ({ name: 'this project' } as ProjectV1)
+					);
 		}
 		if (deps.isMutation(name)) {
 			if (record.status === 'trashed' && name !== 'document-restore' && name !== 'document-trash') {
@@ -491,10 +512,13 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 				);
 			}
 			// Opening one changes the editor, not the document: an archived project's documents may be read.
-			if (archivedProject !== undefined && name !== 'document-open') {
-				if (cached?.status !== 'archived') mark(context);
-				onRead(context, true)();
-				return archivedRefusal(unnamed ? undefined : archivedProject);
+			if (name !== 'document-open') {
+				const archived = [cached, stored].find((project) => !unarchived(call, project));
+				if (archived) {
+					if (cached?.status !== 'archived') mark(context);
+					onRead(context, true)();
+					return archivedRefusal(unnamed ? undefined : archived);
+				}
 			}
 		}
 		if (type !== undefined && record.type !== type) {
@@ -516,7 +540,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		checkStamped(DOCUMENT_TABLE, record);
 		if (!stamp) deps.recordOrder?.(traceId, `doc:${record.id}`)?.wrote();
 		deps.recordOrder?.(traceId, `doc-stamp:${record.id}`)?.wrote();
-		deps.recordOrder?.(traceId, 'record:document')?.wrote();
+		noteWrote(deps, { traceId }, 'document');
 		const { summary } = await runBatch(store, [
 			...with_,
 			{
@@ -545,7 +569,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		put,
 		batch: (operations) => runBatch(store, operations),
 		order: (context, resource = 'record:document') => deps.recordOrder?.(context.traceId, resource),
-		opens: (type, at) => canOpen(deps.apps(), scope, type.instance, at.project),
+		opens: (type, at, call) => canOpen(deps.apps(), scope, type.instance, at.project, call),
 		allows,
 		project,
 		access,

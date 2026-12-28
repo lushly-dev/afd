@@ -52,7 +52,7 @@ export interface LateScope {
 	 */
 	settleActive(): { left: string; code: string } | undefined;
 	/** A `layout-*` call refused on `scope.allows`: register RAW reads so the refusal journals after the closing write (#6164). */
-	refusedAccess?(traceId: string | undefined, actor: AccessActorV1): void;
+	refusedAccess?(call: CommandContext): void;
 	/** Runs right before the handler (after all gates and document chains) to record passed access/gate checks (#6164). */
 	onHandler?: CommandMiddleware;
 }
@@ -111,7 +111,7 @@ export function createScopeMiddleware(deps: ScopeMiddlewareDeps): CommandMiddlew
 			requested.project !== undefined &&
 			!scope.allows(call.actor, requested)
 		) {
-			late?.refusedAccess?.(call.traceId, call.actor);
+			late?.refusedAccess?.(call);
 			return projectNotFound();
 		}
 		return late ? late.run(name, input, call, next) : next();

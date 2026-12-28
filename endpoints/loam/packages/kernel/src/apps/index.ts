@@ -648,7 +648,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		const projectId = typeof project === 'string' ? project : undefined;
 		const docAction = docCalls.actionOf(command);
 		if (docAction !== undefined) {
-			if (!docCalls.hasAnyGrant(caller, docAction, projectId)) return false;
+			if (!docCalls.hasAnyGrant(caller, docAction, projectId, context)) return false;
 			const holder = (context as unknown as Record<symbol, AdmissionV1 | undefined>)[ADMISSION];
 			if (holder) holder.admitted = true;
 			return true;
@@ -659,10 +659,8 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			return false;
 		const target = records.get(callee.instance);
 		if (target?.state !== 'ready') return false;
-		const disabled = (instance: string) =>
-			host.scope.workspaceApps.get(instance)?.overrides.enabled === false ||
-			host.gate?.gated(instance) === true;
-		if (disabled(caller) || disabled(callee.instance)) return false;
+		if (docCalls.isDisabled(caller, context) || docCalls.isDisabled(callee.instance, context))
+			return false;
 		// Enabled in the call's scope (9.1's step 2): the callee opens there, by its levels and its project list.
 		if (!host.scope.opensIn(callee.instance, target.scopeLevels, projectId)) return false;
 		const granted = new Set(

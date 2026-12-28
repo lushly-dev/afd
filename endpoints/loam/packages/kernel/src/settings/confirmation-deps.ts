@@ -81,8 +81,8 @@ export interface ConfirmationDeps {
 			readonly caller?: unknown;
 		}
 	): boolean;
-	/** `decideAccess` on a scope: whether the actor may enter it now, line 0 included. */
-	allows(actor: AccessActorV1, scope: ScopeV1): boolean;
+	/** `decideAccess` on a scope: whether the actor may enter it now, line 0 included. The entry of `call` keeps it (#5933). */
+	allows(actor: AccessActorV1, scope: ScopeV1, call?: CommandContext): boolean;
 	/**
 	 * Whether the calling app may be told of a confirmation it raised at `scope`: one made in the builder hears of its
 	 * call's scope alone (D266). Absent: it may.
@@ -96,7 +96,9 @@ export interface ConfirmationDeps {
 		command: string,
 		caller: string | undefined,
 		scope: ScopeV1,
-		input?: unknown
+		input?: unknown,
+		/** The call that asks, whose entry keeps that the app was on (#5933). */
+		call?: CommandContext
 	): string | undefined;
 	/** An app's owner line title (6.6), never one that says "Loam". */
 	appTitle(instance: string): string;
@@ -143,8 +145,8 @@ export interface ConfirmationDeps {
 	 * runs only for the person it was asked of (step 6's fifth round, 2). On a principal-gated server, reads `context.actor`.
 	 */
 	personNow(context?: CommandContext): string | undefined;
-	/** Whether `command` is a mutation under an archived project in `scope` (line 6; step 6's second round, 4). */
-	archived(command: string, scope: ScopeV1): boolean;
+	/** Whether `project` is archived for `call`, which refuses a mutation (line 6; step 6's second round, 4). */
+	archived(project: string | undefined, call: CommandContext): boolean;
 	/** Release the queue a queued call holds, as it starts waiting on a person (7.2; step 6's second round, 3). */
 	releaseQueue(context: CommandContext): void;
 	/**

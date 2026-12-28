@@ -512,6 +512,10 @@ interface Served {
 	tools?: () => string[];
 	/** Each call to a tool waits for it, when given. */
 	hold?: () => Promise<void>;
+	/** Each discovery waits for it, when given. */
+	discovery?: () => Promise<void>;
+	/** Closing the connection waits for it, when given. */
+	closing?: () => Promise<void>;
 	/** Counts each call to a tool. */
 	calls?: { count: number };
 }
@@ -524,6 +528,7 @@ function mountedTransport(served: Served = {}): MountTransport {
 		connect: async () => ({ protocolVersion: '2025-11-25' }),
 		listTools: () => Promise.reject(new Error('Discovery lists no tools')),
 		async callTool(tool, args) {
+			if (tool === 'afd-help') await served.discovery?.();
 			if (tool === 'afd-help')
 				return asResult({
 					success: true,
@@ -551,7 +556,9 @@ function mountedTransport(served: Served = {}): MountTransport {
 				return asResult({ success: true, data: { writes: ++writes } });
 			return asResult({ success: true, data: { files: ['a.txt'] } });
 		},
-		async close() {},
+		async close() {
+			await served.closing?.();
+		},
 	};
 }
 
@@ -663,6 +670,128 @@ describe('#1936: a recorded command’s approval decision replays', () => {
 			'autonomy-set',
 			'work-files-read',
 		]);
+		expect(await replayMounted(entries)).toEqual([]);
+	});
+
+	it.each([
+		// A replay runs the checks before an agent's call, and answers a person's from its entry (#5933).
+		['an agent’s', 'agent'],
+		['a person’s', 'person'],
+	])('replays %s mounted call whose app was switched off while it ran', async (_what, who) => {
+		let release!: () => void;
+		let holding = false;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { kernel, journal } = await mountedKernel({
+			hold: () => (holding ? held : Promise.resolve()),
+		});
+		await kernel.call('autonomy-set', { level: 'workspace', instance: 'work', mode: 'act' });
+		holding = true;
+		const running = (who === 'agent' ? kernel.agent : kernel).call('work-files-read', {});
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		const off = await kernel.call('workspace-app-set', { instance: 'work', enabled: false });
+		expect(off.success, JSON.stringify(off.error)).toBe(true);
+		release();
+		const ran = await running;
+		expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+		const entries = await journal.read();
+		expect(entries.map(({ command }) => command).slice(-2)).toEqual([
+			'workspace-app-set',
+			'work-files-read',
+		]);
+		expect(await replayMounted(entries)).toEqual([]);
+	});
+
+	it.each([
+		['begun before it was off', true],
+		['begun as it came on', false],
+	])('replays an agent’s call to an app switched on again, %s (#5933)', async (_when, before) => {
+		let discover!: () => void;
+		let answer!: () => void;
+		const discovered = new Promise<void>((resolve) => {
+			discover = resolve;
+		});
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		let holding = false;
+		const { kernel, journal } = await mountedKernel({
+			discovery: () => (holding ? discovered : Promise.resolve()),
+			hold: () => (holding ? answered : Promise.resolve()),
+		});
+		await kernel.call('autonomy-set', { level: 'workspace', instance: 'work', mode: 'act' });
+		holding = true;
+		const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+		const read = () => kernel.agent.call('work-files-read', {});
+		let running = before ? read() : undefined;
+		await tick();
+		await kernel.call('workspace-app-set', { instance: 'work', enabled: false });
+		// On for every call from here, and journaled only once its server's commands are read again.
+		const on = kernel.call('workspace-app-set', { instance: 'work', enabled: true });
+		await tick();
+		running ??= read();
+		await tick();
+		answer();
+		const ran = await running;
+		expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+		discover();
+		expect((await on).success).toBe(true);
+		const entries = await journal.read();
+		expect(entries.map(({ command }) => command).slice(-4)).toEqual([
+			'workspace-app-set',
+			'work-files-read',
+			'app-instance-refresh',
+			'workspace-app-set',
+		]);
+		expect(entries.at(-3)?.context?.passed).toEqual(['app:work']);
+		expect(await replayMounted(entries)).toEqual([]);
+	});
+
+	it('stops connecting an app switched off again, answers both changes at once, and replays them in order (#5933)', async () => {
+		let holding = false;
+		let discoveries = 0;
+		const { kernel, journal } = await mountedKernel({
+			// While it is held, a server that never answers and never lets go of its connection.
+			discovery: () => {
+				discoveries++;
+				return holding ? new Promise(() => {}) : Promise.resolve();
+			},
+			closing: () => (holding ? new Promise(() => {}) : Promise.resolve()),
+		});
+		const set = (enabled: boolean) =>
+			kernel.call<{ overrides: { enabled?: boolean } }>('workspace-app-set', {
+				instance: 'work',
+				enabled,
+			});
+		await set(false);
+		holding = true;
+		const order: string[] = [];
+		const on = set(true).finally(() => order.push('on'));
+		await vi.waitFor(() => expect(discoveries).toBe(2));
+		const off = set(false).finally(() => order.push('off'));
+		const late = new Promise((resolve) => setTimeout(resolve, 1000, 'waited for the server'));
+		const answers = await Promise.race([Promise.all([on, off]), late]);
+		expect(answers).toMatchObject([
+			{
+				success: true,
+				data: { overrides: { enabled: true } },
+				warnings: [{ code: 'APP_DISABLED' }],
+			},
+			{ success: true, data: { overrides: { enabled: false } } },
+		]);
+		expect(order).toEqual(['on', 'off']);
+		expect((await kernel.agent.call('work-files-read', {})).error?.code).toBe('APP_DISABLED');
+		// Switched on once more, it connects as ever.
+		holding = false;
+		const again = await set(true);
+		expect([again.success, again.warnings]).toEqual([true, undefined]);
+		expect(discoveries).toBe(3);
+		expect((await kernel.call('work-files-read', {})).success).toBe(true);
+		const entries = await journal.read();
+		expect(
+			entries.flatMap(({ command, input }) => (command === 'workspace-app-set' ? input : []))
+		).toEqual([false, true, false, true].map((enabled) => ({ instance: 'work', enabled })));
 		expect(await replayMounted(entries)).toEqual([]);
 	});
 

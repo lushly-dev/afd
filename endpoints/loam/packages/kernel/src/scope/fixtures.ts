@@ -266,6 +266,8 @@ export interface ScopedWorkspace extends KernelParts {
 }
 
 export interface ScopedWorkspaceOptions {
+	/** Of what is random: a second window on one store needs its own, or the IDs it makes are the first one's. */
+	seed?: string;
 	store?: DataAdapter;
 	auth?: MockAuthAdapter;
 	journal?: MemoryJournalSink;
@@ -315,7 +317,7 @@ export async function createScopedWorkspace(
 			environment: createFixedEnvironment(),
 			host: 'test',
 			clock,
-			random: createSeededRandom('scoped'),
+			random: createSeededRandom(options.seed ?? 'scoped'),
 			deployment: options.deployment ?? scopedDeployment(),
 			ports: options.ports ?? scopedPorts(),
 			...(options.initialScope ? { initialScope: options.initialScope } : {}),

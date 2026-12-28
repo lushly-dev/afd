@@ -271,12 +271,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		command: string,
 		caller: string | undefined,
 		scope: ScopeV1,
-		input?: unknown
+		input: unknown,
+		call: CommandContext
 	): boolean =>
-		!deps.allows(actor as AccessActorV1, scope) ||
-		deps.served(command, caller, scope, input) !== undefined ||
+		!deps.allows(actor as AccessActorV1, scope, kit.again(call)) ||
+		deps.served(command, caller, scope, input, kit.again(call)) !== undefined ||
 		// Line 6 again: a project archived while it waited takes no mutation (step 6's second round, 4).
-		deps.archived(command, scope);
+		(deps.isMutation?.(command) === true && deps.archived(scope.project, kit.again(call)));
 
 	/**
 	 * The one re-check run immediately before a confirmed call's handler, on every path (step 6's fourth round, 3): access,
@@ -290,7 +291,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		scope: ScopeV1,
 		input: unknown,
 		person: string | undefined,
-		context?: CommandContext,
+		context: CommandContext,
 		claimed = false
 	): CommandResult | undefined => {
 		// The person signed in now, the one it was asked of (fifth round, 2): a sign-in or sign-out after Confirm runs nothing.
@@ -302,7 +303,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			);
 		}
 		if (
-			refusedAccess(actor, command, caller, scope, input) ||
+			refusedAccess(actor, command, caller, scope, input, context) ||
 			(caller !== undefined && deps.inputOver(input ?? {}))
 		)
 			return declined(command, { reason: 'access' });
@@ -1203,7 +1204,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
 				const { command, input: cinput } = row.confirmation;
 				if (
-					(!deps.gated && refusedAccess(row.cactor, command, caller, row.scope, cinput)) ||
+					(!deps.gated && refusedAccess(row.cactor, command, caller, row.scope, cinput, context)) ||
 					(caller !== undefined && deps.inputOver(cinput ?? {}))
 				) {
 					await putBack(marked({ state: 'declined', reason: 'access', answeredAt: now }), context);
@@ -1413,6 +1414,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			{ name: 'origin', meta: 'dev.loam/origin', schema: id(), journal: true },
 			// What a call raised or answered of the inbox (phase 5's 9.2), set by the gate alone and journaled.
 			{ name: 'bus', meta: 'dev.loam/bus', schema: z.unknown(), journal: true },
+			// The checks this call passed that would refuse it by now (#5933): `scope/passed-checks.ts` alone sets it.
+			{ name: 'passed', meta: 'dev.loam/passed', schema: z.array(z.string()), journal: true },
 			{ name: 'skippedClaims', meta: 'dev.loam/skipped-claims', schema: ids, journal: true },
 		] as ContextField[],
 		settle: settle as unknown as ZodCommandDefinition,

@@ -4,7 +4,7 @@
  * the writes are here.
  */
 
-import type { CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ViewStateFlushResult, ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import { type AppsRuntime, unknownApp } from '../apps-runtime.js';
 import { kernelFailure } from '../errors.js';
@@ -14,6 +14,7 @@ import {
 	SCOPE_VIEW_STATE_ID,
 	type ShellState,
 } from '../shell-state.js';
+import { passes } from './passed-checks.js';
 import type { ProjectV1 } from './records.js';
 import type { ScopeRuntime } from './runtime.js';
 
@@ -176,12 +177,14 @@ export function canOpen(
 	apps: AppsRuntime,
 	scope: ScopeRuntime,
 	instance: string,
-	project: string | undefined
+	project: string | undefined,
+	/** The call that asks, whose entry keeps that the app was on (#5933). Absent: no call's. */
+	call?: CommandContext
 ): CommandResult<never> | undefined {
 	const app = apps.summaries().find((candidate) => candidate.instance === instance);
 	if (!app) return unknownApp(instance);
 	const off = disabledRefusal(scope, instance);
-	if (off) return off;
+	if (!passes(call, 'app', instance, !off)) return off;
 	// Phase 7's 10.6: a stopped install opens nowhere, and says why.
 	if (app.state === 'refused' && /^APP_(VERSION_REVOKED|TEAM_STALE)$/.test(app.error?.code ?? ''))
 		return { success: false, error: app.error } as CommandResult<never>;

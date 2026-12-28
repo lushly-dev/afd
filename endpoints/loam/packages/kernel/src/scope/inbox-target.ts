@@ -13,6 +13,7 @@ import { kernelFailure } from '../errors.js';
 import { raisingApp } from '../trust-records.js';
 import { type AccessActorV1, personOf } from './access.js';
 import { canOpen } from './main-state.js';
+import { uses } from './passed-checks.js';
 import type { ScopeV1 } from './records.js';
 import type { ScopeRuntime } from './runtime.js';
 
@@ -64,7 +65,7 @@ export async function canOpenInboxTarget(
 		!row ||
 		row.workspace !== deps.scope.workspace.id ||
 		row.person !== person ||
-		!deps.scope.allows(context.actor as AccessActorV1, at)
+		!uses(context, at.project, deps.scope.allows(context.actor as AccessActorV1, at))
 	)
 		return notFound();
 	// The link's own scope is the row's, or the row is not the one it names: the same refusal, so no scope is probed.

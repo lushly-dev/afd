@@ -1912,6 +1912,90 @@ describe('replay scope overlap (#6164)', () => {
 		expect((await replayStore.list('app-slow')).data).toHaveLength(0);
 	});
 
+	it.each(['project-get', 'project-summary-get', 'project-review-get'])(
+		'Case 3c regression: an agent member’s %s, refused after an uncommitted session-settle let its person in, follows it',
+		async (name) => {
+			const store = new MemoryAdapter();
+			await store.create(PROJECT_TABLE, vaultProject([BEA]));
+			await store.create(AGENT_MEMBER_TABLE, agentMember());
+			const journal = new MemoryJournalSink();
+			const auth = new MockAuthAdapter();
+			await auth.signIn({ method: 'credentials', email: 'bea@example.com', password: 'x' });
+			const membership: MembershipV1 = {
+				mode: 'provider',
+				members: new Map([[BEA, 'owner']]),
+				digest: 'd1',
+			};
+			const deployment = {
+				deployment_version: 2 as const,
+				generation: 'c3c-agt',
+				workspace: { id: 'personal', name: 'Personal' },
+				sandbox_origin: null,
+				apps: [],
+			};
+			const ports = {
+				...createFixturePorts({}),
+				readMembership: async () => ({ role: 'owner' as const, digest: 'd1' }),
+			};
+			const parts = await createKernelParts({
+				store,
+				storeKind: 'memory',
+				journal,
+				auth,
+				environment: createFixedEnvironment(),
+				host: 'test',
+				clock: createSteppingClock(),
+				random: createSeededRandom('c3c-agt'),
+				deployment,
+				ports,
+				identity: PROVIDER,
+				membership,
+			});
+			cleanups.push(() => parts.kernel.dispose());
+			const page =
+				((await journal.read()) as JournalEntry[])[0]?.traceId?.replace(/\d+$/, '') ?? 'p-';
+
+			// The settle has let Olu in, and reads what is theirs.
+			const settling = gate();
+			const settleGo = gate();
+			const origGet = store.get.bind(store);
+			store.get = (async <T>(table: string, id: string) => {
+				settling.release();
+				await settleGo.promise;
+				return origGet<T>(table, id);
+			}) as typeof store.get;
+			const signedIn = auth.signIn({
+				method: 'credentials',
+				email: 'olu@example.com',
+				password: 'x',
+			});
+			await settling.promise;
+			const refused = parts.registries.agent.execute(name, { project: 'vault' }, {
+				traceId: `${page}901`,
+				actor: { kind: 'agent', id: AGENT },
+				scope: { workspace: 'personal' },
+			} as CommandContext);
+			await settleTurn();
+			settleGo.release();
+			await signedIn;
+			expect((await refused).error?.code).toBe('PROJECT_NOT_FOUND');
+
+			const entries = (await journal.read()) as JournalEntry[];
+			const replayStore = new MemoryAdapter();
+			await replayStore.create(PROJECT_TABLE, vaultProject([BEA]));
+			await replayStore.create(AGENT_MEMBER_TABLE, agentMember());
+			const { report } = await replayKernel(entries, {
+				deployment,
+				ports,
+				identity: PROVIDER,
+				membership,
+				store: replayStore,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			expect(entries.slice(-2).map(({ command }) => command)).toEqual(['session-settle', name]);
+		}
+	);
+
 	it('Case 3b regression: experiment-enable refused on disabled app during uncommitted workspace-app-set stays refused on replay', async () => {
 		const slow = makeSlowApp('slow', { declaredExperiment: 'slow.beta' });
 		const store = new MemoryAdapter();

@@ -29,6 +29,7 @@ import type { LoamKernelErrorCode } from '../errors.js';
 import type { StoreOrderV1 } from '../journal-order.js';
 import type { PushRate } from '../overlays/push-rate.js';
 import type { OverlayStore } from '../overlays/store.js';
+import { noteRead, noteWrote } from '../record-order.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 /** The workspace store's table of notices (10.1), one row per notice, listed by `person`. */
@@ -101,8 +102,11 @@ export interface NotificationDeps {
 	workspace(): string;
 	/** Whether the deployment's identity is `provider`: then a call with no person has no inbox. */
 	provider: boolean;
-	/** `decideAccess` on a scope (10.1's "reads are filtered"): whether the call's actor may enter it now. */
-	allows(actor: AccessActorV1, scope: ScopeV1): boolean;
+	/**
+	 * `decideAccess` on a scope (10.1's "reads are filtered"): whether the call's actor may enter it now. The entry of
+	 * `call` keeps it (#5933).
+	 */
+	allows(actor: AccessActorV1, scope: ScopeV1, call?: CommandContext): boolean;
 	/** The path a call came by: `late/`'s `openerOf` over step 1's `isHumanGesture`. */
 	sourceOf(context: CommandContext): NoticeSource;
 	/** Step 1's `isHumanGesture`: only a person's own gesture read-marks or archives a pending confirmation (R10). */
@@ -274,20 +278,26 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 
 	const readOrder = (context: CommandContext) => {
 		if (context.traceId === undefined) return;
-		deps.recordOrder?.(context.traceId, 'record:notification')?.read();
-		deps.recordOrder?.(context.traceId, 'record:confirmation')?.read();
+		noteRead(deps, context, 'notification', 'confirmation');
 	};
 	const wroteOrder = (context: CommandContext, confirmation = false) => {
 		if (context.traceId === undefined) return;
-		deps.recordOrder?.(context.traceId, 'record:notification')?.wrote();
-		if (confirmation) deps.recordOrder?.(context.traceId, 'record:confirmation')?.wrote();
+		noteWrote(deps, context, 'notification');
+		if (confirmation) noteWrote(deps, context, 'confirmation');
 	};
 
 	/** What the call's actor may read (10.1): the person's own, in a scope the actor may enter now. */
-	async function readable(context: CommandContext, person: string): Promise<NotificationV1[]> {
+	async function readable(
+		context: CommandContext,
+		person: string,
+		/** The notice the call acts on, whose entry keeps that its project was open (#5933). */
+		acted?: string
+	): Promise<NotificationV1[]> {
 		readOrder(context);
 		const actor = context.actor as AccessActorV1;
-		return (await noticesOf(person)).filter((row) => deps.allows(actor, row.scope));
+		return (await noticesOf(person)).filter((row) =>
+			deps.allows(actor, row.scope, row.id === acted ? context : undefined)
+		);
 	}
 
 	const notFound = (id: string) =>
@@ -848,8 +858,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 				// Apply every toast closure together after all store writes, and record the overlay write before any
 				// waiter-triggered `overlay-list` can journal ahead of this command (#2104).
 				if (closedNotices.length > 0 && deps.overlays.closeForNotice) {
-					if (context.traceId !== undefined)
-						deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+					if (context.traceId !== undefined) noteWrote(deps, context, 'overlay');
 					for (const id of closedNotices) deps.overlays.closeForNotice(id);
 				}
 				return kit.success({ [counted]: count });
@@ -924,7 +933,9 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 			}
 			const person = personOf(context);
 			if (person === undefined) return noPerson();
-			const row = (await readable(context, person)).find((each) => each.id === input.notification);
+			const row = (await readable(context, person, input.notification)).find(
+				(each) => each.id === input.notification
+			);
 			if (!row || row.archivedAt !== undefined) return notFound(input.notification);
 			if (row.kind === 'confirmation') {
 				// A person's confirm or decline (7.2): the shell re-checks access and runs the call itself, once.
@@ -1008,8 +1019,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 					// The action ran; the notice stays `acting`, which never runs it again.
 				}
 				if (deps.overlays.closeForNotice) {
-					if (context.traceId !== undefined)
-						deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+					if (context.traceId !== undefined) noteWrote(deps, context, 'overlay');
 					deps.overlays.closeForNotice(row.id);
 				}
 				// Step 5's shape: the action's command is the journal's private provenance, never here (sixth round, B7).
@@ -1057,10 +1067,12 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 				const sticky = toast.sticky === true;
 				const actor = context.actor as AccessActorV1;
 				const at = kit.callNow(context);
+				// Any toast there uses the project, also one that leaves: a list shows it (#5933).
+				const open = deps.allows(actor, scopeOf(context), context);
 				if (sticky) {
 					// An explicitly sticky toast is a notice its owner asked for, admitted as a push is (the reviews' bypass):
 					// its scope, then its rate, counted at once (an agent's in the original, as a toast), then the quota.
-					if (!deps.allows(actor, scopeOf(context))) return kit.projectNotFound();
+					if (!open) return kit.projectNotFound();
 					if (source.kind !== 'agent') {
 						const wait = deps.pushRate.retryAfter(source.bucket, deps.limits.app, at);
 						if (wait !== undefined) return rateRefusal(deps.limits.app, wait, 'It leaves');
@@ -1093,7 +1105,10 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 				const ref = shown.data;
 				// One the person's `toastSticky` selects lands within its owner's scope, rate and the quota, or not at all;
 				// the result never says which, so no app reads the person's setting from it (R2).
-				if (!deps.landsInInbox(toast, prefs.toastSticky) || !deps.allows(actor, scopeOf(context)))
+				if (
+					!deps.landsInInbox(toast, prefs.toastSticky) ||
+					!deps.allows(actor, scopeOf(context), context)
+				)
 					return kit.success(ref);
 				if (source.kind !== 'agent') {
 					if (deps.pushRate.retryAfter(source.bucket, deps.limits.app, at) !== undefined)

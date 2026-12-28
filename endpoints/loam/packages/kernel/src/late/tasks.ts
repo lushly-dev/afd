@@ -16,6 +16,7 @@ import {
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import * as z from 'zod/mini';
 import type { MountedTaskHostV1 } from '../apps-runtime.js';
+import { closedObject } from '../closed-object.js';
 import { SHELL_EXPOSE } from '../commands.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { McpTaskStatus } from '../types.js';
@@ -119,9 +120,8 @@ const taskStartInput = z.strictObject({
 
 export type TaskStartInput = z.infer<typeof taskStartInput>;
 
-const TASK_START_JSON: JsonSchema = {
-	type: 'object',
-	properties: {
+const TASK_START_JSON: JsonSchema = closedObject(
+	{
 		command: { type: 'string', minLength: 1, maxLength: 128 },
 		input: {
 			type: 'object',
@@ -129,9 +129,8 @@ const TASK_START_JSON: JsonSchema = {
 			additionalProperties: {},
 		} as unknown as JsonSchema,
 	},
-	required: ['command'],
-	additionalProperties: false,
-};
+	['command']
+);
 
 const taskRefInput = z.strictObject({
 	task: z.string().check(z.minLength(1), z.maxLength(128)),
@@ -139,14 +138,12 @@ const taskRefInput = z.strictObject({
 
 export type TaskRefInput = z.infer<typeof taskRefInput>;
 
-const TASK_REF_JSON: JsonSchema = {
-	type: 'object',
-	properties: {
+const TASK_REF_JSON: JsonSchema = closedObject(
+	{
 		task: { type: 'string', minLength: 1, maxLength: 128 },
 	},
-	required: ['task'],
-	additionalProperties: false,
-};
+	['task']
+);
 
 const taskListInput = z.strictObject({
 	state: z.optional(z.enum(['running', 'finished', 'unreadable'])),
@@ -158,17 +155,13 @@ const taskListInput = z.strictObject({
 
 export type TaskListInput = z.infer<typeof taskListInput>;
 
-const TASK_LIST_JSON: JsonSchema = {
-	type: 'object',
-	properties: {
-		state: { type: 'string', enum: ['running', 'finished', 'unreadable'] },
-		instance: { type: 'string', minLength: 1, maxLength: 64 },
-		command: { type: 'string', minLength: 1, maxLength: 128 },
-		limit: { type: 'integer', minimum: 1, maximum: TASK_LIST_MAX_LIMIT },
-		cursor: { type: 'string', maxLength: 128 },
-	},
-	additionalProperties: false,
-};
+const TASK_LIST_JSON: JsonSchema = closedObject({
+	state: { type: 'string', enum: ['running', 'finished', 'unreadable'] },
+	instance: { type: 'string', minLength: 1, maxLength: 64 },
+	command: { type: 'string', minLength: 1, maxLength: 128 },
+	limit: { type: 'integer', minimum: 1, maximum: TASK_LIST_MAX_LIMIT },
+	cursor: { type: 'string', maxLength: 128 },
+});
 
 const taskSettleInput = z.strictObject({
 	task: z.string().check(z.minLength(1), z.maxLength(64)),
@@ -184,27 +177,23 @@ const taskSettleInput = z.strictObject({
 	),
 });
 
-const TASK_SETTLE_JSON: JsonSchema = {
-	type: 'object',
-	properties: {
+const TASK_SETTLE_JSON: JsonSchema = closedObject(
+	{
 		task: { type: 'string', minLength: 1, maxLength: 64 },
 		instance: { type: 'string', minLength: 1, maxLength: 64 },
 		command: { type: 'string', minLength: 1, maxLength: 128 },
 		state: { type: 'string', enum: ['completed', 'failed', 'cancelled', 'unreadable'] },
 		mutation: { type: 'boolean' },
-		scope: {
-			type: 'object',
-			properties: {
+		scope: closedObject(
+			{
 				workspace: { type: 'string' },
 				project: { type: 'string' },
 			},
-			required: ['workspace'],
-			additionalProperties: false,
-		},
+			['workspace']
+		),
 	},
-	required: ['task', 'instance', 'command', 'state'],
-	additionalProperties: false,
-};
+	['task', 'instance', 'command', 'state']
+);
 
 export interface CreateTasksDeps {
 	deps: LateCommandDeps;

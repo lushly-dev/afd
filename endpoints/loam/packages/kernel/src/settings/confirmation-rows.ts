@@ -5,6 +5,7 @@
 
 import type { CommandContext } from '@lushly-dev/afd-core';
 import { runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
+import { noteRead, noteWrote } from '../record-order.js';
 import type { ConfirmationDeps } from './confirmation-deps.js';
 import { ID, type StoredConfirmation, TABLE } from './confirmation-parts.js';
 
@@ -29,10 +30,10 @@ export function createConfirmationRows(
 	}
 
 	const readOrder = (ctx: CommandContext) => {
-		if (ctx.traceId !== undefined) deps.recordOrder?.(ctx.traceId, 'record:confirmation')?.read();
+		noteRead(deps, ctx, 'confirmation');
 	};
 	const wroteOrder = (ctx: CommandContext) => {
-		if (ctx.traceId !== undefined) deps.recordOrder?.(ctx.traceId, 'record:confirmation')?.wrote();
+		noteWrote(deps, ctx, 'confirmation');
 	};
 
 	const putRow = (row: { id: string }): TypedBatchOperation => ({

@@ -32,13 +32,19 @@ export interface PreflightSettingSection {
 export interface ShellPreflightKit {
 	docKit: Pick<
 		DocumentKit,
-		'archivedRefusal' | 'kernelFailure' | 'markOversized' | 'projectNotFound'
+		| 'archivedRefusal'
+		| 'kernelFailure'
+		| 'markOversized'
+		| 'passes'
+		| 'projectNotFound'
+		| 'unarchived'
 	>;
 	canOpen(
 		apps: AppsRuntime,
 		scope: ScopeRuntime,
 		instance: string,
-		project: string | undefined
+		project: string | undefined,
+		call?: CommandContext
 	): CommandResult<never> | undefined;
 	disabledRefusal(scope: ScopeRuntime, instance: string): CommandResult<never> | undefined;
 	documentNotFound(): CommandResult<never>;
@@ -285,7 +291,11 @@ export async function runShellPreflight(
 	const { deps, documents, refs, kit } = env;
 	const { store, scope } = deps;
 	const apps = deps.apps();
-	const { archivedRefusal, kernelFailure, markOversized, projectNotFound } = kit.docKit;
+	const { archivedRefusal, kernelFailure, markOversized, passes, projectNotFound, unarchived } =
+		kit.docKit;
+	/** Line 2 for the call, whose entry keeps that it passed (#5933). */
+	const enters = (at: ScopeV1): boolean =>
+		passes(context, 'access', at.project, scope.allows(actor, at));
 	const arg = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
 	const actor = context.actor as AccessActorV1;
 	const ws = scope.workspace.id;
@@ -294,7 +304,7 @@ export async function runShellPreflight(
 		const here = (context as { scope?: ScopeV1 }).scope ?? { workspace: ws };
 		if (ref === undefined) {
 			if (here.project !== undefined) documents.order(context, 'record:project')?.read();
-			return scope.allows(actor, here) ? here : projectNotFound();
+			return enters(here) ? here : projectNotFound();
 		}
 		if (ref === null) {
 			const at = { workspace: ws };
@@ -303,11 +313,14 @@ export async function runShellPreflight(
 		documents.order(context, 'record:project')?.read();
 		const found = typeof ref === 'string' ? scope.project(ref) : undefined;
 		const at = { workspace: ws, project: found?.id as string };
-		return found && scope.allows(actor, at) ? at : projectNotFound();
+		return found && enters(at) ? at : projectNotFound();
 	};
 
 	const typeOf = (typeId: unknown): RegisteredTypeV1 | CommandResult<never> => {
-		const found = typeof typeId === 'string' ? documents.types().types.get(typeId) : undefined;
+		const found =
+			typeof typeId === 'string' ? documents.types(context).types.get(typeId) : undefined;
+		// An app that is off has no types here, so one found says that its app was on (#5933).
+		if (found) passes(context, 'app', found.instance, true);
 		return (
 			found ??
 			kernelFailure(
@@ -323,13 +336,13 @@ export async function runShellPreflight(
 		at: ScopeV1
 	): CommandResult<never> | undefined => {
 		const proj = at.project === undefined ? undefined : scope.projects.get(at.project);
-		if (proj?.status === 'archived') {
+		if (proj && !unarchived(context, proj)) {
 			// Only an agent's call is checked here, and that project's rule is not read yet: it is named as the agent did.
 			const sent = arg.project;
 			return archivedRefusal(typeof sent === 'string' ? { ...proj, name: sent, slug: sent } : proj);
 		}
 		return type.scopeLevels.includes(at.project === undefined ? 'workspace' : 'project')
-			? documents.opens(type, at)
+			? documents.opens(type, at, context)
 			: // As `documents.ts`'s `levelRefusal` says it.
 				kernelFailure(
 					'DOCUMENT_SCOPE_UNSUPPORTED',

@@ -37,6 +37,7 @@ import {
 	takesProject,
 	withResolved,
 } from '../boot-commands.js';
+import { closedObject } from '../closed-object.js';
 import { PALETTE_SEARCH_LIMIT } from '../commands.js';
 import {
 	DOCUMENTS_VIEW_ID,
@@ -61,11 +62,21 @@ import {
 import type { OverlayStore } from '../overlays/store.js';
 import type { SettingRows } from '../palette-index.js';
 import { createPaletteIndex, type PaletteIndex, type PaletteItem } from '../palette-index.js';
+import { noteChecked, noteRefused } from '../record-order.js';
 import { personOf } from '../scope/access.js';
+import { uses } from '../scope/passed-checks.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { APPS_VIEW_STATE_ID, SCOPE_VIEW_STATE_ID, type ShellState } from '../shell-state.js';
 import type { CommandSummary, KernelEnvironment, KernelOptions, ShellInfo } from '../types.js';
 import type { PackCommandRows } from './packs.js';
+
+const LAYOUT_WRITE = {
+	category: 'layout',
+	mutation: true,
+	undoable: true,
+	executionTime: 'instant',
+} as const;
+const PALETTE_READ = { category: 'palette', mutation: false, executionTime: 'instant' } as const;
 
 export type { SettingRows };
 
@@ -152,7 +163,11 @@ const mayRead = (id: string, context: CommandContext, deps: ShellCommandDeps): b
 	const project = id === LAYOUT_VIEW_STATE_ID ? callScope(context).project : projectOfId(id);
 	return (
 		project === undefined ||
-		deps.scope.allows(context.actor, { workspace: deps.scope.workspace.id, project })
+		uses(
+			context,
+			project,
+			deps.scope.allows(context.actor, { workspace: deps.scope.workspace.id, project })
+		)
 	);
 };
 
@@ -192,39 +207,23 @@ const layoutPatchInput = z.strictObject({
 });
 
 const PIXELS_JSON: JsonSchema = { description: PIXELS, type: 'number' };
-const WIDTH_PART_JSON: JsonSchema = {
-	type: 'object',
-	properties: { open: { type: 'boolean' }, width: PIXELS_JSON },
-	additionalProperties: false,
-};
-const LAYOUT_PATCH_JSON: JsonSchema = {
-	type: 'object',
-	properties: {
-		sidebar: WIDTH_PART_JSON,
-		inspector: WIDTH_PART_JSON,
-		agents: WIDTH_PART_JSON,
-		panel: {
-			type: 'object',
-			properties: {
-				open: { type: 'boolean' },
-				height: PIXELS_JSON,
-				maximized: { type: 'boolean' },
-			},
-			additionalProperties: false,
-		},
-		compact: {
-			type: 'object',
-			properties: {
-				drawer: {
-					anyOf: [{ type: 'string', enum: [...DRAWERS] }, { type: 'null' }],
-				} as JsonSchema,
-				sheet: { type: 'boolean' },
-			},
-			additionalProperties: false,
-		},
-	},
-	additionalProperties: false,
-};
+const WIDTH_PART_JSON: JsonSchema = closedObject({ open: { type: 'boolean' }, width: PIXELS_JSON });
+const LAYOUT_PATCH_JSON: JsonSchema = closedObject({
+	sidebar: WIDTH_PART_JSON,
+	inspector: WIDTH_PART_JSON,
+	agents: WIDTH_PART_JSON,
+	panel: closedObject({
+		open: { type: 'boolean' },
+		height: PIXELS_JSON,
+		maximized: { type: 'boolean' },
+	}),
+	compact: closedObject({
+		drawer: {
+			anyOf: [{ type: 'string', enum: [...DRAWERS] }, { type: 'null' }],
+		} as JsonSchema,
+		sheet: { type: 'boolean' },
+	}),
+});
 
 const appearanceInput = z.strictObject({
 	theme: z.optional(z.enum(APPEARANCE_THEMES)),
@@ -358,10 +357,10 @@ function guardViewStateSet(
 					if (!checked.valid) return failure(checked.error);
 					const undeclared = undeclaredOpening(state, deps.state.declaredParts(recordId));
 					if (undeclared) {
-						deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+						noteRefused(deps, context, 'experiment-gate');
 						return partUndeclared(undeclared);
 					}
-					deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
+					noteChecked(deps, context, 'experiment-gate');
 					const answer = () => ({ id, state: deps.state.layoutOf(recordId), previous });
 					if (replace || !state.agents) {
 						const result = await original({ ...(input as object), id: recordId }, context);
@@ -507,10 +506,7 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		name: 'layout-set',
 		title: 'Set layout',
 		description: 'Open, close or resize shell parts; sizes are checked against the layout bounds',
-		category: 'layout',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...LAYOUT_WRITE,
 		input: layoutPatchInput,
 		jsonSchema: LAYOUT_PATCH_JSON,
 		async handler(input, context) {
@@ -521,10 +517,10 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 			if (!checked.valid) return failure(checked.error);
 			const undeclared = undeclaredOpening(patch, state.declaredParts(id));
 			if (undeclared) {
-				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+				noteRefused(deps, context, 'experiment-gate');
 				return partUndeclared(undeclared);
 			}
-			deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
+			noteChecked(deps, context, 'experiment-gate');
 			writeLayout(deps, id, patch);
 			return success(state.layoutOf(id) as LayoutStateV0, {
 				undoCommand: 'layout-set',
@@ -537,10 +533,7 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		name: 'layout-reset',
 		title: 'Reset layout',
 		description: "Restore the active app's first layout, or the default with no app active",
-		category: 'layout',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...LAYOUT_WRITE,
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler(_input, context) {
@@ -565,14 +558,10 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		undoable: true,
 		executionTime: 'instant',
 		input: appearanceInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				theme: { type: 'string', enum: [...APPEARANCE_THEMES] },
-				density: { type: 'string', enum: [...APPEARANCE_DENSITIES] },
-			},
-			additionalProperties: false,
-		},
+		jsonSchema: closedObject({
+			theme: { type: 'string', enum: [...APPEARANCE_THEMES] },
+			density: { type: 'string', enum: [...APPEARANCE_DENSITIES] },
+		}),
 		async handler(input, context) {
 			const previous = state.appearance();
 			const checked = validateAppearancePatch(previous, input);
@@ -601,15 +590,9 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		name: 'palette-open',
 		title: 'Open the command palette',
 		description: 'Open the command palette, optionally with a query',
-		category: 'palette',
-		mutation: false,
-		executionTime: 'instant',
+		...PALETTE_READ,
 		input: paletteOpenInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { query: { type: 'string' } },
-			additionalProperties: false,
-		},
+		jsonSchema: closedObject({ query: { type: 'string' } }),
 		async handler() {
 			if (deps.overlays.modalOpen()) {
 				return kernelFailure(
@@ -627,9 +610,7 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		name: 'palette-close',
 		title: 'Close the command palette',
 		description: 'Close the command palette',
-		category: 'palette',
-		mutation: false,
-		executionTime: 'instant',
+		...PALETTE_READ,
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler() {
@@ -649,20 +630,16 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		name: 'palette-search',
 		description:
 			'Search what the palette can run or open: commands, documents and settings, by name, title and description. Name a kind to search one',
-		category: 'palette',
-		mutation: false,
-		executionTime: 'instant',
+		...PALETTE_READ,
 		input: paletteSearchInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: closedObject(
+			{
 				query: { type: 'string' },
 				limit: { type: 'integer', minimum: 1, maximum: PALETTE_SEARCH_LIMIT.max },
 				kind: { type: 'string', enum: [...PALETTE_KINDS] },
 			},
-			required: ['query'],
-			additionalProperties: false,
-		},
+			['query']
+		),
 		async handler(input, context) {
 			return success({
 				items: await search(

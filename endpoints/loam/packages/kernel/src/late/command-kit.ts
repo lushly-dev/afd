@@ -46,6 +46,7 @@ import { personOf } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import { archivedRefusal, setMain } from '../scope/main-state.js';
 import { projectNotFound } from '../scope/middleware.js';
+import { again, passes, unarchived } from '../scope/passed-checks.js';
 import { CALL_MARK } from '../scope/runtime.js';
 import { notLoaded } from '../scope/scope-commands.js';
 import { scopeKeyOf, storeRecordId } from '../scope/store-id.js';
@@ -68,6 +69,9 @@ export const DOCUMENT_KIT: DocumentKit = Object.freeze({
 	personOf,
 	projectNotFound,
 	archivedRefusal,
+	passes,
+	unarchived,
+	again,
 	setMain,
 	/** Whether a call is a person's or an agent's in this page, which has an active scope; a server's is not (3.3). */
 	marked: (context: object): boolean =>

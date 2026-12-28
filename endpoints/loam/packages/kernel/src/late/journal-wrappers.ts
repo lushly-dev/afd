@@ -642,7 +642,9 @@ export function createJournalWrappers(
 		command: unknown,
 		data: Record<string, unknown> | undefined
 	) => Record<string, unknown> | undefined,
-	redactRecord?: (record: JournalRecord) => JournalRecord
+	redactRecord?: (record: JournalRecord) => JournalRecord,
+	/** Told of each call once its entry is in the journal, or the journal refused it (#5933). */
+	settled?: (traceId: string | undefined) => void
 ): LateJournalWrappers {
 	const tracker = createJournalProvenance(limit);
 	const provenance: WrapperProvenance = {
@@ -650,7 +652,11 @@ export function createJournalWrappers(
 		journals,
 	};
 	return {
-		observeGate: (gate, onFinally) => observeGate(tracker, gate, onFinally),
+		observeGate: (gate, onFinally) =>
+			observeGate(tracker, gate, (traceId) => {
+				onFinally?.(traceId);
+				settled?.(traceId);
+			}),
 		begin: (name, traceId) => JOURNAL_WRAPPERS.includes(name) && tracker.begin(traceId),
 		end: (traceId) => tracker.end(traceId),
 		started: (traceId, via, confirmation) => tracker.started(traceId, via, confirmation),

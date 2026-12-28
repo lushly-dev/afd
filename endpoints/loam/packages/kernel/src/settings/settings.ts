@@ -215,13 +215,20 @@ export function createSettings(deps: SettingsDeps): Settings {
 		return row && row.workspace === scope.workspace.id ? row : undefined;
 	}
 
-	/** Every section the kernel knows: the shell's first, then each app's, an app's `loam.` id never (3.5). */
-	function sections(): KnownSectionV1[] {
+	/**
+	 * Every section the kernel knows: the shell's first, then each app's, an app's `loam.` id never (3.5). With `call`, the
+	 * sections of an app its entry says was on are among them (#5933).
+	 */
+	function sections(call?: CommandContext): KnownSectionV1[] {
 		const known: KnownSectionV1[] = [...SHELL_SECTIONS];
 		const ids = new Set(known.map((entry) => entry.fullId));
 		const apps = deps.apps();
 		for (const app of apps.summaries()) {
-			if (scope.workspaceApps.get(app.instance)?.overrides.enabled === false) continue;
+			if (
+				scope.workspaceApps.get(app.instance)?.overrides.enabled === false &&
+				!kit.passes(call, 'app', app.instance, false)
+			)
+				continue;
 			let manifest: ManifestV5 | undefined;
 			try {
 				manifest = apps.port(app.instance).manifest;
@@ -319,8 +326,10 @@ export function createSettings(deps: SettingsDeps): Settings {
 				`Use ${own === 'autonomy-set' ? 'autonomy-set' : 'experiment-enable or experiment-disable'}`
 			);
 		}
-		const known = sections().find((entry) => entry.fullId === fullId);
+		const known = sections(context).find((entry) => entry.fullId === fullId);
 		if (!known) return notFound(`section '${fullId}'`);
+		// The shell is no app that could be off, so its own is never in the mark.
+		kit.passes(context, 'app', known.owner, true);
 		if (!owns(callerApp(context), known)) {
 			return fail(
 				'SETTING_NOT_OWNED',
@@ -466,14 +475,18 @@ export function createSettings(deps: SettingsDeps): Settings {
 		if (level !== 'project') return undefined;
 		const id = (context as KernelFieldContext).scope?.project as string;
 		const project = scope.projects.get(id) as ProjectV1 | undefined;
-		if (project?.status === 'archived') return kit.archivedRefusal(project);
+		if (!kit.unarchived(context, project)) return kit.archivedRefusal(project);
 		// An app's key is a member's to set only where the app is enabled for the project (3.2).
-		return opensIn(known, id);
+		return opensIn(known, id, context);
 	}
 
 	/** Why the app declaring `known` cannot open in `project`, or undefined when it can, or for the shell's (3.2). */
-	const opensIn = (known: KnownSectionV1, project: string): CommandResult<never> | undefined =>
-		known.owner === 'shell' ? undefined : deps.canOpen(known.owner, project);
+	const opensIn = (
+		known: KnownSectionV1,
+		project: string,
+		call?: CommandContext
+	): CommandResult<never> | undefined =>
+		known.owner === 'shell' ? undefined : deps.canOpen(known.owner, project, call);
 
 	/** The section's resolved object, with `key` at `next`, against its 16 KiB (3.1). */
 	async function tooLarge(

@@ -9,6 +9,7 @@ import { success } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { KernelFieldContext } from '../context-fields.js';
 import { jsonBytes } from '../limits.js';
+import { noteRead } from '../record-order.js';
 import { projectNotFound } from './middleware.js';
 import { onPageOf } from './project-parts.js';
 import type { ProjectWorkDeps } from './project-work.js';
@@ -72,7 +73,7 @@ export async function projectReview(
 	// this looked had none. Narrow against the shared store's project record inside projectGate (#6170).
 	const id = scope.project(input.project)?.id;
 	const documents = id === undefined ? [] : await workIn(deps, context, id);
-	const beforeRead = () => deps.recordOrder?.(context.traceId, 'record:project')?.read();
+	const beforeRead = () => noteRead(deps, context, 'project');
 	let stored: ProjectV1 | undefined;
 	if (id !== undefined && scope.projectGate) {
 		stored = await scope.projectGate.get(deps.store, id, beforeRead);

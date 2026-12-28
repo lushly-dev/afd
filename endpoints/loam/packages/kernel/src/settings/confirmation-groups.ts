@@ -218,13 +218,14 @@ export function createConfirmationGroupCommand(host: ConfirmationGroupHost): Zod
 						(row) =>
 							row.cslot === undefined &&
 							row.archivedAt === undefined &&
-							deps.allows(actor, row.scope)
+							row.confirmation.group === input.group &&
+							deps.allows(actor, row.scope, context)
 					);
 					const byId = new Map(allRows.map((row) => [row.id, row]));
 					const listed: StoredConfirmation[] = [];
 					for (const id of input.confirmations) {
 						const row = byId.get(id);
-						if (!row || row.confirmation.group !== input.group) {
+						if (!row) {
 							return {
 								refused: fail(
 									'NOTIFICATION_NOT_FOUND',
@@ -308,9 +309,7 @@ export function createConfirmationGroupCommand(host: ConfirmationGroupHost): Zod
 
 					const isPendingState = (row: StoredConfirmation): boolean =>
 						stateNow(row.confirmation, now) === 'pending';
-					const pendingInGroup = allRows.filter(
-						(row) => row.confirmation.group === input.group && isPendingState(row)
-					);
+					const pendingInGroup = allRows.filter(isPendingState);
 					if (pendingInGroup.length === 0) {
 						return {
 							refused: fail(
