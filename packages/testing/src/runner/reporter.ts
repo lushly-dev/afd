@@ -255,6 +255,9 @@ export class TerminalReporter {
 				this.write(
 					`  ${stepIcon} ${stepResult.command} ${colorize(stepDuration, 'gray', this.config.colors)}`
 				);
+				if (stepResult.error) {
+					this.write(colorize(`      ${stepResult.error.message}`, 'red', this.config.colors));
+				}
 
 				for (const assertion of stepResult.assertions) {
 					if (!assertion.passed || this.config.verbose) {

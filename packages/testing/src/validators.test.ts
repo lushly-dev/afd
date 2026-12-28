@@ -77,6 +77,18 @@ describe('validateResult', () => {
 		);
 	});
 
+	it('accepts confidence from 0 to 1 and rejects NaN and anything outside', () => {
+		const codes = (confidence: number) =>
+			validateResult(success({}, { confidence })).errors.map((error) => error.code);
+
+		for (const confidence of [0, 1]) {
+			expect(codes(confidence)).toEqual([]);
+		}
+		for (const confidence of [Number.NaN, Infinity, -Infinity, -0.1, 1.5]) {
+			expect(codes(confidence)).toEqual(['INVALID_CONFIDENCE_RANGE']);
+		}
+	});
+
 	it('prefixes nested error findings with the error path', () => {
 		const validation = validateResult(failure({ code: '', message: '', retryable: false }));
 

@@ -192,6 +192,43 @@ describe('scenario-coverage', () => {
 		]);
 	});
 
+	it('counts a repeated error once per scenario and ignores repeated or blank known entries', async () => {
+		const path = join(dir, 'a.scenario.yaml');
+		await writeFile(
+			path,
+			SCENARIO('a-job', ['todo-create', 'todo-get-missing', 'todo-update-missing'])
+		);
+
+		const result = await scenarioCoverage({
+			directory: dir,
+			knownCommands: ['todo-create', 'todo-list', ' todo-list ', ''],
+			knownErrors: ['NOT_FOUND', 'VALIDATION_ERROR', 'VALIDATION_ERROR'],
+		});
+		const blank = await scenarioCoverage({
+			directory: dir,
+			knownCommands: [' '],
+			knownErrors: [''],
+		});
+
+		expect(result.data?.errorCoverage).toEqual([
+			{ errorCode: 'NOT_FOUND', scenarioCount: 1, testedIn: [path] },
+		]);
+		expect(result.data?.summary.commands).toEqual({
+			tested: 3,
+			known: 2,
+			untested: ['todo-list'],
+			coverage: 50,
+		});
+		expect(result.data?.summary.errors).toEqual({
+			tested: 1,
+			known: 2,
+			untested: ['VALIDATION_ERROR'],
+			coverage: 50,
+		});
+		expect(blank.data?.summary.commands).toEqual({ tested: 3 });
+		expect(blank.data?.summary.errors).toEqual({ tested: 1 });
+	});
+
 	it('warns about unparseable scenarios instead of skipping them silently', async () => {
 		await writeFile(join(dir, 'broken.scenario.yaml'), 'name: [unclosed');
 		await writeFile(join(dir, 'explicit.scenario.yaml'), 'isolation: fresh');

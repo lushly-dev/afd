@@ -341,6 +341,31 @@ describe('TerminalReporter - Human format', () => {
 		expect(output).toContain('success is true');
 	});
 
+	it('verbose mode shows step error messages', () => {
+		const { stream, lines } = createCaptureStream();
+		const reporter = new TerminalReporter({ output: stream, colors: false, verbose: true });
+
+		reporter.reportScenario(
+			makeScenarioResult({
+				outcome: 'error',
+				passedSteps: 0,
+				failedSteps: 1,
+				stepResults: [
+					{
+						stepId: 'step-1',
+						command: 'db-connect',
+						outcome: 'error',
+						durationMs: 5,
+						assertions: [],
+						error: { type: 'command_failed', message: 'Database connection refused' },
+					},
+				],
+			})
+		);
+
+		expect(lines.join('')).toContain('Database connection refused');
+	});
+
 	it('verbose step progress shows assertions', () => {
 		const { stream, lines } = createCaptureStream();
 		const reporter = new TerminalReporter({

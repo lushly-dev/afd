@@ -84,6 +84,31 @@ describe('UX field assertions', () => {
 		);
 	});
 
+	it('accepts confidence from 0 to 1 and rejects NaN and anything outside', () => {
+		for (const confidence of [0, 1]) {
+			const result = success({}, { confidence, reasoning: 'Known' });
+			expect(() => assertConfidence(result, 0)).not.toThrow();
+			expect(() => assertAiResult(result)).not.toThrow();
+		}
+		for (const confidence of [Number.NaN, Infinity, -Infinity, -0.1, 1.5]) {
+			const result = success({}, { confidence, reasoning: 'Known' });
+			const message = `between 0 and 1 but got ${confidence}`;
+			expect(() => assertConfidence(result, 0)).toThrow(message);
+			expect(() => assertConfidence(result, 0, 'Custom')).toThrow('Custom');
+			expect(() => assertAiResult(result)).toThrow(message);
+			expect(() => assertAiResult(result, { minConfidence: 0.5 })).toThrow(message);
+		}
+	});
+
+	it('rejects the null that a NaN confidence becomes in JSON', () => {
+		const result = JSON.parse(
+			JSON.stringify(success({}, { confidence: Number.NaN, reasoning: 'Known' }))
+		);
+
+		expect(() => assertConfidence(result, 0)).toThrow('between 0 and 1 but got null');
+		expect(() => assertAiResult(result)).toThrow('between 0 and 1 but got null');
+	});
+
 	it('reports missing reasoning, sources, plans, and plan steps', () => {
 		const empty = success({});
 		expect(() => assertHasReasoning(empty)).toThrow('Expected reasoning but none was provided');
