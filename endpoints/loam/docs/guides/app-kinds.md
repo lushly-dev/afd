@@ -130,7 +130,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   Your app keeps the documents: Loam holds the name, the id and the time. Name the commands that make, rename, remove and restore one, and people and agents do it from the project (D271):
 
   ```toml
-  [[ui.documents.kinds]]     # only if you make more than one kind
+  [[ui.documents.kinds]]     # if you make more than one kind, or will
   id = "short"
   title = "Short clip"
   icon = "system/clock"      # the type's when left out
@@ -159,6 +159,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   - **Name only what you do.** What you leave out is not offered, and Loam says to do it in your app.
   - **Each command** changes something in your own store. Loam refuses one that sends something out or needs an approval at your server, and only `remove` may delete. Loam runs it in the document's project, which you get in `dev.loam/scope`.
   - **Make an empty document at once.** Nobody is asked for a name: it is called by its kind, or by the type. Answer with its id, `{ "id": "My Film/short-1" }`, and list it from then on.
+  - **Kinds are a second list in New**, under your type's name, also when there is only one so far: a type `Print` with the kind `Poster` is `Print`, then `Poster`. One kind with the type's own name is a single line, as with no kinds.
   - **Give `kind` in your list** too, with `kind = "kind"` in `[ui.documents.list]`, so its row shows the kind's name and icon.
   - **Take `request` if you can.** It is a key. When your answer is lost, Loam sends the same key again, and you answer with the document you already made. Without it Loam reads your list first, which finds most of them and not all.
   - **`restore` decides the word.** With it the menu says `Move to trash`, and nobody is asked. Without it the menu says `Delete`, and a person is asked first, for an agent too.

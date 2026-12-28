@@ -5,7 +5,7 @@
  * button opens it with focus on the first item, ArrowUp on the last; arrows, Home, End and type-ahead move; Enter or Space chooses; Escape closes it
  * and returns focus to the button, and Tab moves on. Its items are `new-list`'s as one plain list by name (D264):
  * a type is a line with its own name, one with several kinds or templates opens a second list of them (`new-kinds.ts`,
- * D271), and a creator is a line (`new-lines.ts`). Choosing a template runs `document-create` with `recent: true` then
+ * D271), as one does whose only kind has another name (D273), and a creator is a line (`new-lines.ts`). Choosing a template runs `document-create` with `recent: true` then
  * `document-open { preview: false }`, and focus goes to the new editor; choosing a creator runs its command, and
  * a failure is a `danger` toast. Every person's action here is a command, so an agent does the same by calling them.
  *
@@ -30,9 +30,10 @@ export interface NewHost {
 
 /**
  * What New can make, `title` being what it is called everywhere New is offered: here, or in One-offs, where `into` is
- * set. `of` is the type's name, for one of its several templates, and `ofIcon` its icon.
+ * set. `of` is the type's name, for a template in its second list, and `ofIcon` its icon. `apart` is what it is called
+ * where nothing above it says its type and another here has the same title (D273).
  */
-export type NewChoice = NewItemV1 & { into?: string; of?: string; ofIcon?: string };
+export type NewChoice = NewItemV1 & { into?: string; of?: string; ofIcon?: string; apart?: string };
 
 /**
  * `new-list` by name, and after it, outside a project, what One-offs takes (7). With `all`, also what an app that is not
@@ -73,11 +74,15 @@ export async function readNew(kernel: LoamKernel, all = false): Promise<NewChoic
 			// Two apps may each make a type of the same name: then each line says whose.
 			const shared = lines.some((other) => other.name === line.name && other.app !== app);
 			const name = shared ? `${line.name} from ${appOf.get(app)?.title ?? app}` : line.name;
-			const several = type && type.templates.length > 1;
+			const kinds = type?.templates ?? [];
+			// The one kind a connected app declares counts too, where it has a name of its own (D273).
+			const listed =
+				kinds.length > 1 ||
+				(type?.editorKind === 'mounted' && kinds.some(({ title }) => title !== type.title));
 			return {
 				...line,
 				name,
-				item: { ...item, ...(several ? { of: name, ofIcon: type.icon } : { title: name }) },
+				item: { ...item, ...(type && listed ? { of: name, ofIcon: type.icon } : { title: name }) },
 			};
 		})
 		.sort(
@@ -87,7 +92,15 @@ export async function readNew(kernel: LoamKernel, all = false): Promise<NewChoic
 				(a.type?.id ?? '').localeCompare(b.type?.id ?? '') ||
 				a.at - b.at
 		)
-		.map(({ item }) => item);
+		.map(({ item }, _, all) =>
+			item.of &&
+			all.some(
+				({ item: other }) =>
+					other !== item && other.title === item.title && other.into === item.into
+			)
+				? { ...item, apart: `${item.title} (${item.of})` }
+				: item
+		);
 }
 
 /**
