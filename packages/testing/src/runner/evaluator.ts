@@ -11,6 +11,7 @@ import {
 	findExpectationProblems,
 	InvalidExpectationError,
 	isAssertionMatcher,
+	MATCHER_ORDER,
 } from '../types/matchers.js';
 import type { AssertionResult, StepError } from '../types/report.js';
 import type { AssertionMatcher, Expectation } from '../types/scenario.js';
@@ -224,173 +225,110 @@ function evaluateDataAssertions(
 	basePath: string
 ): AssertionResult[] {
 	const results: AssertionResult[] = [];
-
-	for (const [key, expectedValue] of Object.entries(expected)) {
-		const path = `${basePath}.${key}`;
-		for (const result of evaluateValue(path, getValueAtPath(actual, key), expectedValue)) {
-			results.push(result);
-		}
-	}
-
+	checkFields(actual, expected, basePath, results);
 	return results;
 }
 
-/**
- * Evaluate one expected value: a matcher, a nested object of field assertions, an array
- * holding objects (matched item by item), or a literal compared with deep equality.
- */
 function evaluateValue(path: string, actual: unknown, expected: unknown): AssertionResult[] {
-	if (isAssertionMatcher(expected, path)) {
-		// Handle matcher objects like { contains: "foo" }
-		return evaluateMatcherAssertions(path, actual, expected);
-	}
-	if (Array.isArray(expected) && expected.some(isObjectLike)) {
-		return evaluateArrayAssertions(path, actual, expected);
-	}
-	if (typeof expected === 'object' && expected !== null && !Array.isArray(expected)) {
-		// Nested object - recurse
-		return evaluateDataAssertions(actual, expected as Record<string, unknown>, path);
-	}
-	// Simple equality check
-	return [evaluateAssertion(path, actual, expected, 'equals')];
-}
-
-function isObjectLike(value: unknown): boolean {
-	return typeof value === 'object' && value !== null;
-}
-
-/**
- * An expected array holding objects is matched item by item: the arrays must be the same
- * length, and each item is evaluated like any expected value, so an object item checks only
- * the fields it names and may use matchers. An array of plain values is compared whole, and
- * `{ equals: [...] }` compares any array literally.
- */
-function evaluateArrayAssertions(
-	path: string,
-	actual: unknown,
-	expected: unknown[]
-): AssertionResult[] {
-	const items = Array.isArray(actual) ? actual : [];
 	const results: AssertionResult[] = [];
-	if (!Array.isArray(actual) || actual.length !== expected.length) {
-		results.push(evaluateAssertion(path, actual, expected.length, 'length'));
-	}
-	const shared = Math.min(items.length, expected.length);
-	for (let index = 0; index < shared; index++) {
-		const itemPath = `${path}[${index}]`;
-		if (!Object.hasOwn(items, index)) {
-			results.push(evaluateAssertion(itemPath, undefined, true, 'exists'));
-			continue;
-		}
-		for (const result of evaluateValue(itemPath, items[index], expected[index])) {
-			results.push(result);
-		}
-	}
+	checkValue(path, actual, expected, results);
 	return results;
 }
 
-/**
- * Evaluate all matchers in an AssertionMatcher object.
- */
 function evaluateMatcherAssertions(
 	path: string,
 	actual: unknown,
 	matcher: AssertionMatcher
 ): AssertionResult[] {
 	const results: AssertionResult[] = [];
-
-	if ('equals' in matcher) {
-		results.push(evaluateAssertion(path, actual, matcher.equals, 'equals'));
-	}
-
-	if (matcher.contains !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.contains, 'contains'));
-	}
-
-	if (matcher.matches !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.matches, 'matches'));
-	}
-
-	if (matcher.exists !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.exists, 'exists'));
-	}
-
-	if (matcher.notExists !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.notExists, 'notExists'));
-	}
-
-	if (matcher.length !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.length, 'length'));
-	}
-
-	if (matcher.minLength !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.minLength, 'minLength'));
-	}
-
-	if (matcher.maxLength !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.maxLength, 'maxLength'));
-	}
-
-	if (matcher.includes !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.includes, 'includes'));
-	}
-
-	if ('containsMatch' in matcher && matcher.containsMatch !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.containsMatch, 'containsMatch'));
-	}
-
-	if (matcher.containsAll !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.containsAll, 'containsAll'));
-	}
-
-	if ('notContainsMatch' in matcher && matcher.notContainsMatch !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.notContainsMatch, 'notContainsMatch'));
-	}
-
-	if ('every' in matcher && matcher.every !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.every, 'every'));
-	}
-
-	if (matcher.gte !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.gte, 'gte'));
-	}
-
-	if (matcher.lte !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.lte, 'lte'));
-	}
-
-	if (matcher.between !== undefined) {
-		results.push(evaluateAssertion(path, actual, matcher.between, 'between'));
-	}
-
+	checkMatchers(path, actual, matcher, results);
 	return results;
 }
 
-// ============================================================================
-// Single Assertion Evaluation
-// ============================================================================
+// With a report, collect every assertion in order. Without one, stop on the first mismatch.
+function checkAssertion(
+	path: string,
+	actual: unknown,
+	expected: unknown,
+	matcher: MatcherType,
+	results?: AssertionResult[]
+): boolean {
+	if (!results) return runMatcher(actual, expected, matcher);
+	results.push(evaluateAssertion(path, actual, expected, matcher));
+	return true;
+}
 
-type MatcherType =
-	| 'equals'
-	| 'contains'
-	| 'matches'
-	| 'exists'
-	| 'notExists'
-	| 'length'
-	| 'minLength'
-	| 'maxLength'
-	| 'includes'
-	| 'containsMatch'
-	| 'containsAll'
-	| 'notContainsMatch'
-	| 'every'
-	| 'gte'
-	| 'lte'
-	| 'between';
+function checkFields(
+	actual: unknown,
+	expected: Record<string, unknown>,
+	path: string,
+	results?: AssertionResult[]
+): boolean {
+	for (const key of Object.keys(expected)) {
+		const fieldPath = results ? `${path}.${key}` : path;
+		if (!checkValue(fieldPath, getValueAtPath(actual, key), expected[key], results)) return false;
+	}
+	return true;
+}
+
+function checkValue(
+	path: string,
+	actual: unknown,
+	expected: unknown,
+	results?: AssertionResult[]
+): boolean {
+	if (isAssertionMatcher(expected, path)) return checkMatchers(path, actual, expected, results);
+	if (Array.isArray(expected) && expected.some(isObjectLike))
+		return checkArray(path, actual, expected, results);
+	if (isObjectLike(expected) && !Array.isArray(expected))
+		return checkFields(actual, expected as Record<string, unknown>, path, results);
+	return checkAssertion(path, actual, expected, 'equals', results);
+}
+
+function isObjectLike(value: unknown): boolean {
+	return typeof value === 'object' && value !== null;
+}
+
+/** Arrays holding objects match item by item. Plain arrays use deep equality. */
+function checkArray(
+	path: string,
+	actual: unknown,
+	expected: unknown[],
+	results?: AssertionResult[]
+): boolean {
+	const items = Array.isArray(actual) ? actual : [];
+	if (!Array.isArray(actual) || actual.length !== expected.length) {
+		if (!checkAssertion(path, actual, expected.length, 'length', results)) return false;
+	}
+	const shared = Math.min(items.length, expected.length);
+	for (let index = 0; index < shared; index++) {
+		const itemPath = results ? `${path}[${index}]` : path;
+		if (!Object.hasOwn(items, index)) {
+			if (!checkAssertion(itemPath, undefined, true, 'exists', results)) return false;
+		} else if (!checkValue(itemPath, items[index], expected[index], results)) return false;
+	}
+	return true;
+}
+
+type MatcherType = (typeof MATCHER_ORDER)[number];
+
+function checkMatchers(
+	path: string,
+	actual: unknown,
+	matcher: AssertionMatcher,
+	results?: AssertionResult[]
+): boolean {
+	for (const key of MATCHER_ORDER) {
+		const value = matcher[key];
+		if (key === 'equals' ? !(key in matcher) : value === undefined) continue;
+		if (!checkAssertion(path, actual, value, key, results)) return false;
+	}
+	return true;
+}
 
 /** Whether `actual` satisfies a nested sub-expectation (partial object, matcher, array, or literal). */
 function matchesExpectation(actual: unknown, expected: unknown): boolean {
-	return evaluateValue('item', actual, expected).every((r) => r.passed);
+	return checkValue('item', actual, expected);
 }
 
 /**
