@@ -604,6 +604,47 @@ describe('validateCommandSurface', () => {
 		expect(result.summary.suppressedCount).toBeGreaterThanOrEqual(1);
 	});
 
+	describe('pair suppression matches only its exact pair', () => {
+		const named = (...names: string[]): SurfaceCommand[] =>
+			names.map((name) => ({ name, description: `Runs the ${name} step` }));
+		const cycle = (...names: string[]): SurfaceCommand[] =>
+			names.map((name, i) => ({
+				name,
+				description: `Runs the ${name} step`,
+				requires: [names[(i + 1) % names.length] as string],
+			}));
+
+		it.each([
+			{
+				rule: 'naming-collision',
+				suppression: 'naming-collision:alphaBeta:alpha-beta',
+				pair: named('alpha-beta', 'alphaBeta'),
+				three: named('alpha-beta', 'alphaBeta', 'alpha_beta'),
+			},
+			{
+				rule: 'circular-prerequisite',
+				suppression: 'circular-prerequisite:step-b:step-a',
+				pair: cycle('step-a', 'step-b'),
+				three: cycle('step-a', 'step-b', 'step-c'),
+			},
+		])('$rule', ({ rule, suppression, pair, three }) => {
+			const run = (commands: SurfaceCommand[]) => {
+				const result = validateCommandSurface(commands, {
+					suppressions: [suppression],
+					enforceNaming: false,
+				});
+				const found = result.findings.filter((f) => f.rule === rule);
+				return {
+					valid: result.valid,
+					findings: found.map((f) => [f.commands.length, f.suppressed ?? false]),
+				};
+			};
+
+			expect(run(pair)).toEqual({ valid: true, findings: [[2, true]] });
+			expect(run(three)).toEqual({ valid: false, findings: [[3, false]] });
+		});
+	});
+
 	it('rule-level suppression suppresses all findings of that rule', () => {
 		const commands: SurfaceCommand[] = [
 			{ name: 'todo-create', description: 'Creates a todo' },
@@ -1664,6 +1705,20 @@ describe('validateCommandSurface missing-output-schema integration', () => {
 		expect(outputFindings).toHaveLength(1);
 		expect(outputFindings[0]?.severity).toBe('info');
 		expect(result.summary.rulesEvaluated).toContain('missing-output-schema');
+	});
+
+	it.each([
+		['a core command', { parameters: [] }],
+		['a command with an input schema', { jsonSchema: { type: 'object', properties: {} } }],
+		['a command without an input schema', {}],
+	])('keeps the output schema of %s, from returns or outputJsonSchema', (_kind, input) => {
+		const base = { name: 'todo-list', description: 'Lists all todo items', ...input };
+		const missing = (command: object) =>
+			validateCommandSurface([command]).findings.filter((f) => f.rule === 'missing-output-schema');
+
+		expect(missing(base)).toHaveLength(1);
+		expect(missing({ ...base, returns: { type: 'array' } })).toEqual([]);
+		expect(missing({ ...base, outputJsonSchema: { type: 'array' } })).toEqual([]);
 	});
 });
 
