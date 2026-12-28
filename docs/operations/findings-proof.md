@@ -85,7 +85,7 @@ script's own failure.
    | A lane package's file | the workflow whose steps name it | its setup and build steps, then the test steps that name the package and run a script that may run the file |
    | A Python test | the suite whose step folder holds it | its setup and build steps (a build in another folder too), then the `pytest` step that collects the file. `--prove-added` runs only files with added cases, relative to the step folder and respecting its explicit paths or configured `testpaths` and its `--ignore` options. Review replays run the full step. |
    | A test of a Botcore sibling package, or an integration scenario | `botcore.yml (<package folder>: package_tests.py)`, one check per package | its setup and build steps, then `python scripts/package_tests.py --only <files>`, which runs those files with the package's own process, folder, path and arguments, without its coverage floor |
-   | A Rust file | the suite whose step folder holds it | its setup and build steps, then its `cargo test` steps |
+   | A Rust file | the suite whose step folder holds it | its setup and build steps, then its `cargo test` steps. `--prove-added` runs only the added cases ([below](#added-rust-cases)). |
    | A C++ test file | the suite whose `ctest` step folder holds it | its configure and build on the reviewed state, then a targeted rebuild (`cmake --build ... --target <target>`) and `ctest` filtered to that target |
 
    Which of a package's scripts runs a file is read from the vitest configs the script names
@@ -168,6 +168,27 @@ Cargo's output is kept inside the worktree (`CARGO_TARGET_DIR=target`, relative 
 folder, and `CARGO_BUILD_BUILD_DIR={workspace-root}/target`), so a machine whose Cargo
 configuration or environment puts it elsewhere neither keeps a cold build for every proof nor
 writes the reviewed state's binaries over a shared folder.
+
+### Added Rust cases
+
+`--prove-added` does not run a workspace's suite for an added case
+([lushly-dev/afd#6408](https://github.com/lushly-dev/afd/issues/6408)). Each crate's source files,
+and each of its integration targets, is a run of its own, and each `cargo test` step is narrowed to
+the crate (`-p`), the target (`--lib`, `--bins` or `--test <target>`) and the added cases' names. An
+integration file's target is the one whose `mod` declarations, `#[path]` ones included, reach it; a
+file that belongs to no target is `could-not-replay` without a run. A step that would run none of the
+cases (another crate or target, or its own filters leave them out) is skipped. Two kinds of step are
+left as they are written, since the crate they run cannot be told: one that turns on features for
+several packages at once, and one that names no package and runs outside the crate's folder.
+
+An added case that no step showed running is `could-not-replay`, never a pass, and its reason gives
+the command to run. The command names the features read from the `cfg`s around the case, on the
+modules above it and from the target's `required-features`; a `cfg` that asks for anything else
+leaves `<feature>` in it. A new module file needs the file that declares it: pass that with `--with`.
+When one case of a file fails and another in it is behind a feature, the file is answered at that
+step, so the second is `could-not-replay` even if a later step would turn its feature on.
+
+Review replays (`findings.mjs prove`) keep the steps described above.
 
 ### C++ test files
 

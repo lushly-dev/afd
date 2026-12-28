@@ -12,6 +12,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { checkPath } from './findings.mjs';
 import { executeProofSession, gitIn, stepEnvironment } from './findings-prove.mjs';
+import { rustCasesNotRun } from './findings-rust-added.mjs';
 import { extractTestCases } from './report-test-changes-proof.mjs';
 
 const REGULAR_FILE_MODES = new Set(['100644', '100755']);
@@ -253,6 +254,7 @@ export async function proveAddedFiles({
 		for (const entry of line.items) {
 			const file = entry.tests?.[0] ?? entry.finding;
 			if (!file) continue;
+			const rustNotRun = rustCasesNotRun(entry.job);
 			byFile.set(file, {
 				check: line.check,
 				result: entry.result,
@@ -260,7 +262,13 @@ export async function proveAddedFiles({
 				cases: entry.cases ?? [],
 				failedCases: entry.failedCases ?? [],
 				addedCases: entry.addedCases ?? [],
-				skippedCases: casesNotRun(file, entry.job),
+				skippedCases: [
+					...casesNotRun(file, entry.job),
+					...rustNotRun.map(({ name }) => `${file}::${name}`),
+				],
+				skippedWhy: Object.fromEntries(
+					rustNotRun.map(({ name, why }) => [`${file}::${name}`, why])
+				),
 				rels: entry.job?.rels ?? [file],
 			});
 		}

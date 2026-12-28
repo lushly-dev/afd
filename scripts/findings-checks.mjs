@@ -955,17 +955,16 @@ export function checkFor(
 		if (!integration && module === null)
 			return { reason: `${path} is not under its crate's src/ or tests/` };
 		const rust = { crate, integration, module, binaries: binariesOf(worktree, crate, within) };
-		if (integration) {
-			// A module of `tests/<target>/main.rs` is named by that file in cargo's output (#3910).
-			const target = integrationTarget(within, (source) =>
-				existsSync(join(worktree, crate, source))
-			);
-			let manifest = null;
-			try {
-				manifest = readFileSync(join(worktree, crate, 'Cargo.toml'), 'utf8');
-			} catch {}
-			if (target) Object.assign(rust, { target, package: packageName(manifest) });
-		}
+		let manifest = null;
+		try {
+			manifest = readFileSync(join(worktree, crate, 'Cargo.toml'), 'utf8');
+		} catch {}
+		rust.package = packageName(manifest);
+		// A module of `tests/<target>/main.rs` is named by that file in cargo's output (#3910).
+		const target =
+			integration &&
+			integrationTarget(within, (source) => existsSync(join(worktree, crate, source)));
+		if (target) rust.target = target;
 		return { ...check, rust };
 	}
 	if (path.endsWith('.py')) {

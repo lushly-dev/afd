@@ -69,7 +69,7 @@ export function blank(source) {
 }
 
 /** The offset of the brace that closes the one at `open` in blanked source, or -1. */
-function closing(code, open) {
+export function closing(code, open) {
 	let depth = 0;
 	for (let i = open; i < code.length; i++) {
 		if (code[i] === '{') depth++;
@@ -313,14 +313,61 @@ const PACKAGE_FLAGS = new Set(['-p', '--package', '--exclude']);
 const OTHER_TARGETS = new Set(['--lib', '--doc', '--bins', '--examples', '--benches']);
 const NAMED_TARGETS = new Set(['--bin', '--example', '--bench']);
 
+// The test harness's flags that take the next word as their value.
+const HARNESS_VALUES = new Set([
+	'--test-threads',
+	'--skip',
+	'--color',
+	'--format',
+	'--logfile',
+	'-Z',
+]);
+
+/**
+ * What a step hands its test harness after `--`: the `flags` to keep, and whether its filters let a
+ * case run. `--nocapture` and `--quiet` go: with them a case's own output, or a dot, stands where
+ * its `test <name> ... ok` row would show that it ran.
+ */
+function harnessArguments(tail) {
+	const words = tail.split(/\s+/).filter(Boolean);
+	const flags = [];
+	const filters = [];
+	const skips = [];
+	let exact = false;
+	for (let i = 0; i < words.length; i++) {
+		const word = words[i];
+		if (!word.startsWith('-')) filters.push(word);
+		else if (word === '--exact') exact = true;
+		else if (HARNESS_VALUES.has(word)) {
+			const value = words[++i];
+			if (word === '--skip') skips.push(value);
+			flags.push(word, value);
+		} else if (!['--nocapture', '--no-capture', '--quiet', '-q'].includes(word)) {
+			if (word.startsWith('--skip=')) skips.push(word.slice('--skip='.length));
+			flags.push(word);
+		}
+	}
+	const hits = (name) => (part) => (exact ? name === part : name.includes(part));
+	return {
+		flags: exact && skips.length ? [...flags, '--exact'] : flags,
+		lets: (name) => (!filters.length || filters.some(hits(name))) && !skips.some(hits(name)),
+	};
+}
+
 /**
  * A `cargo test` step narrowed to one package's integration targets, so its output names only that
  * crate's cases (a workspace's crates often share `tests/it/main.rs`) and it runs in a minute, not a
  * workspace's time: `{ shell, narrowed }`, `{ shell, narrowed: false }` where it cannot be narrowed
  * safely (its cases may then be another crate's), or null when the step never runs these targets.
- * `filters` go after `--` when the step names none of its own.
+ * `filters` go after `--` when the step names none of its own. An added case's run (#6408) gives
+ * `cases`, the full names it looks for: they replace the step's filters, which must let one of them
+ * through, unless `filters` is a list to use for them. Its `kinds` pick the library or binaries
+ * (`--lib`, `--bins`) of a source file's cases in place of `targets`.
  */
-export function narrowCargo(shell, { pkg, targets, filters = [], crateIsCwd = false }) {
+export function narrowCargo(
+	shell,
+	{ pkg, targets, cases = null, filters = cases ? null : [], crateIsCwd = false, kinds = null }
+) {
 	if (!/^cargo\s+test\b/.test(shell)) return { shell, narrowed: false };
 	const split = shell.search(/\s--(?:\s|$)/);
 	const head = (split === -1 ? shell : shell.slice(0, split)).trim().split(/\s+/);
@@ -337,6 +384,7 @@ export function narrowCargo(shell, { pkg, targets, filters = [], crateIsCwd = fa
 	let workspace = false;
 	let features = false;
 	let others = false;
+	const picked = new Set(); // the kinds the step names
 	let allTests = false;
 	const kept = [];
 	for (let i = 2; i < head.length; i++) {
@@ -350,16 +398,28 @@ export function narrowCargo(shell, { pkg, targets, filters = [], crateIsCwd = fa
 		else if (NAMED_TARGETS.has(flag)) {
 			value();
 			others = true;
-		} else if (OTHER_TARGETS.has(flag)) others = true;
-		else if (flag === '--tests' || flag === '--all-targets') allTests = true;
+			if (flag === '--bin') picked.add('--bins');
+		} else if (OTHER_TARGETS.has(flag)) {
+			others = true;
+			picked.add(flag);
+		} else if (flag === '--tests' || flag === '--all-targets') allTests = true;
 		else {
 			if (/^(?:-F|--features|--all-features)$/.test(flag)) features = true;
 			kept.push(word);
 		}
 	}
-	if (tests.length && !targets.some((target) => tests.includes(target))) return null;
-	// A step of the library, binaries or examples alone runs no integration test.
-	if (others && !tests.length && !allTests) return null;
+	let run;
+	if (kinds) {
+		run = tests.length || others ? kinds.filter((kind) => allTests || picked.has(kind)) : kinds;
+		if (run.length === 0) return null;
+	} else {
+		if (tests.length && !targets.some((target) => tests.includes(target))) return null;
+		// A step of the library, binaries or examples alone runs no integration test.
+		if (others && !tests.length && !allTests) return null;
+		run = (tests.length ? targets.filter((target) => tests.includes(target)) : targets).flatMap(
+			(target) => ['--test', target]
+		);
+	}
 	const selected = workspace
 		? !excluded.includes(pkg)
 		: packages.length
@@ -371,17 +431,63 @@ export function narrowCargo(shell, { pkg, targets, filters = [], crateIsCwd = fa
 	// A feature named for other packages may not be this one's.
 	if (features && !(packages.length === 1 && packages[0] === pkg) && !(selected === null))
 		return { shell, narrowed: false };
-	const runs = tests.length ? targets.filter((target) => tests.includes(target)) : targets;
 	const words = [
 		'cargo',
 		'test',
-		...kept,
+		...(cases ? kept.filter((word) => word !== '-q' && word !== '--quiet') : kept),
 		'-p',
 		pkg,
-		...runs.flatMap((target) => ['--test', target]),
+		...run,
 	];
+	if (cases) {
+		const own = harnessArguments(tail);
+		const runs = cases.filter(own.lets);
+		if (runs.length === 0) return null;
+		const after = [...own.flags, ...(filters ?? runs)].join(' ');
+		return { shell: after ? `${words.join(' ')} -- ${after}` : words.join(' '), narrowed: true };
+	}
 	// The step's own filters stand; its harness's flags alone (`--test-threads=1`) filter nothing.
 	const names = tail.split(/\s+/).some((word) => word && !word.startsWith('-'));
 	const after = names ? tail : [tail, ...filters].filter(Boolean).join(' ');
 	return { shell: after ? `${words.join(' ')} -- ${after}` : words.join(' '), narrowed: true };
+}
+
+/**
+ * A Rust source file's cases for a job: `{ source, prefix, cases }` with the file to write (null to
+ * leave the reviewed one) and the full names of the cases to look for, or `{ reason }`. A covered
+ * reason's cases are the reviewed module's own; a check added is the current module's new or
+ * changed cases, applied to the reviewed file apart from the fix, or a test module kept in a file
+ * of its own, copied whole.
+ */
+export function rustCases({ path, rust, reviewed, current, covered, parent }) {
+	const within = rust.module ? `${rust.module}::` : '';
+	if (covered) {
+		const module =
+			reviewed === null
+				? { reason: 'the file is not in the reviewed state' }
+				: testModule(reviewed);
+		if (module.reason) return { reason: `${path}: ${module.reason}` };
+		const names = moduleCases(reviewed, module).map((testCase) => testCase.name);
+		if (names.length === 0) return { reason: `${path}: its test module has no case` };
+		const prefix = `${within}${module.name}::`;
+		return { source: null, prefix, cases: names.map((name) => `${prefix}${name}`) };
+	}
+	const text = current.toString('utf8');
+	const stem = path.slice(path.lastIndexOf('/') + 1, -3);
+	if (
+		testModule(text).reason === 'it has no #[cfg(test)] module' &&
+		declaresTestFile(parent, stem)
+	) {
+		const found = fileCases(reviewed, text);
+		if (found.reason) return { reason: `${path}: ${found.reason}` };
+		return {
+			source: current,
+			prefix: `${within}`,
+			cases: found.cases.map((name) => `${within}${name}`),
+		};
+	}
+	const spliced = spliceTests(reviewed, text);
+	if (spliced.reason) return { reason: `${path}: ${spliced.reason}` };
+	const prefix = `${within}${spliced.module}::`;
+	return { source: spliced.source, prefix, cases: spliced.cases.map((name) => `${prefix}${name}`) };
 }

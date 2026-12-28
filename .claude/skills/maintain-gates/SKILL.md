@@ -286,8 +286,9 @@ pre-test workspace build, a custom Node loader (`--import tsx`), or Python, Rust
 Playwright tests adds `<root>/scripts/findings-prove-added.mjs` exporting
 `async function proveAddedFiles({ root, mergeBase, head, files, withPaths, timeoutSeconds, beforeByFile, err })`
 returning `{ byFile, logs?, notes?, interrupted? }`, where `byFile` maps each repo-relative path
-to `{ check, result, why?, cases, failedCases, addedCases, skippedCases?, rels }`. Without that
-adapter, non-JS files are reported `could-not-replay`.
+to `{ check, result, why?, cases, failedCases, addedCases, skippedCases?, skippedWhy?, rels }`.
+`skippedWhy` maps a name in `skippedCases` to why that case did not run. Without that adapter,
+non-JS files are reported `could-not-replay`.
 
 **`scripts/report-test-counts.mjs`: repository-wide test inventory.** Counts tracked test files,
 tests, assertions, skips, unconditional skips, scenario files and steps across JS/TS, Python,
