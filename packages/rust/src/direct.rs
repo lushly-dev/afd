@@ -220,6 +220,10 @@ impl DirectClient {
             )
         };
         let run = async {
+            let Some(hook) = &self.on_approval_needed else {
+                let result = public_result(self.registry.execute(name, input, Some(context)).await);
+                return if expired() { timed_out() } else { result };
+            };
             let result = public_result(
                 self.registry
                     .execute(name, input.clone(), Some(context.clone()))
@@ -234,7 +238,7 @@ impl DirectClient {
                     .error
                     .as_ref()
                     .is_some_and(|e| e.code == error_codes::APPROVAL_REQUIRED);
-            if let (true, Some(pending), Some(hook)) = (held, pending, &self.on_approval_needed) {
+            if let (true, Some(pending)) = (held, pending) {
                 let request = DirectApprovalRequest {
                     command: name.to_owned(),
                     input: input.clone(),

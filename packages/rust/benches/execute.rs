@@ -9,7 +9,7 @@
 
 use afd::{
     success, CommandContext, CommandDefinition, CommandHandler, CommandMiddleware, CommandRegistry,
-    CommandResult,
+    CommandResult, DirectClient,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -99,24 +99,28 @@ async fn call(registry: &CommandRegistry, input: &Value) {
 }
 
 async fn measure(label: &str, registry: &CommandRegistry, input: &Value) {
+    benchmark(label, input, CALLS, async || call(registry, input).await).await;
+}
+
+async fn benchmark(label: &str, input: &Value, calls: u32, run: impl AsyncFn()) {
     // The caller's own copy of the input is counted apart and subtracted.
     let (copies, copy_bytes) = counted(|| drop(std::hint::black_box(input.clone())));
-    call(registry, input).await;
+    run().await;
     let before = (
         ALLOCATIONS.load(Ordering::Relaxed),
         BYTES.load(Ordering::Relaxed),
     );
-    call(registry, input).await;
+    run().await;
     let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before.0 - copies;
     let bytes = BYTES.load(Ordering::Relaxed) - before.1 - copy_bytes;
 
     let mut rounds = Vec::with_capacity(ROUNDS);
     for _ in 0..ROUNDS {
         let start = Instant::now();
-        for _ in 0..CALLS {
-            call(registry, input).await;
+        for _ in 0..calls {
+            run().await;
         }
-        rounds.push(start.elapsed().as_nanos() / u128::from(CALLS));
+        rounds.push(start.elapsed().as_nanos() / u128::from(calls));
     }
     rounds.sort_unstable();
     println!(
@@ -144,4 +148,33 @@ async fn main() {
     measure("4 middleware", &registry(4, false), &input).await;
     measure("0 middleware, output budget", &registry(0, true), &input).await;
     measure("4 middleware, output budget", &registry(4, true), &input).await;
+
+    let plain = registry(0, false);
+    let small = json!({"items": []});
+    benchmark("empty array", &small, 100_000, async || {
+        call(&plain, &small).await
+    })
+    .await;
+    let client = DirectClient::new(Arc::new(plain));
+    benchmark("direct, no approval hook", &input, CALLS, async || {
+        let result = client.call("bench-echo", input.clone(), None).await;
+        assert!(result.data.is_some_and(|data| data["items"].is_array()));
+    })
+    .await;
+
+    let nested = CommandRegistry::new();
+    nested
+        .register_with_schema(
+            CommandDefinition::new("bench-echo", "Echo the input", vec![], Echo),
+            json!({"type":"object","properties":{"items":{"type":"array","items":{
+                "type":"object","properties":{"a":{},"b":{},"c":{},"d":{},"e":{},"f":{}}
+            }}}}),
+        )
+        .unwrap();
+    let row = json!({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6});
+    let rows = json!({"items": vec![row; 500]});
+    benchmark("500 six-field objects", &rows, 100, async || {
+        call(&nested, &rows).await
+    })
+    .await;
 }

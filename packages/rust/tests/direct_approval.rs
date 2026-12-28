@@ -97,6 +97,35 @@ fn recovery_of(result: &CommandResult<Value>) -> Value {
 }
 
 #[tokio::test]
+async fn without_a_hook_the_client_strips_tokens_returned_by_custom_middleware() {
+    // The standard middleware already omits the token on direct calls.
+    let f = fixture_with(|registry, _| {
+        registry.add_middleware(Arc::new(|_, _, _, _| {
+            Box::pin(async {
+                failure(
+                    CommandError::new(error_codes::APPROVAL_REQUIRED, "Approval required")
+                        .with_suggestion("Ask for approval")
+                        .with_details(
+                            [
+                                ("approvalToken".into(), json!("private")),
+                                ("summary".into(), json!("Delete item")),
+                            ]
+                            .into(),
+                        ),
+                )
+            })
+        }));
+    });
+    let client = DirectClient::new(f.registry);
+    let result = client.call("item-delete", json!({"id": 1}), None).await;
+    held(&result);
+    assert_eq!(
+        result.error.unwrap().details.unwrap()["summary"],
+        "Delete item"
+    );
+}
+
+#[tokio::test]
 async fn public_context_cannot_approve_and_observers_never_get_credentials() {
     let f = fixture();
     let client = DirectClient::new(Arc::clone(&f.registry));
