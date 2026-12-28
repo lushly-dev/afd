@@ -31,6 +31,15 @@ fn configure(builder: HostBuilder) -> HostBuilder {
 /// `umbel <args>` in `cwd`, in process, with both fixtures compiled in: the exit code and the
 /// one JSON result.
 async fn umbel(cwd: &Path, args: &[&str]) -> (i32, Value) {
+    umbel_with(cwd, args, configure).await
+}
+
+/// [`umbel`] with the plugins `configure` compiles in.
+async fn umbel_with(
+    cwd: &Path,
+    args: &[&str],
+    configure: impl FnOnce(HostBuilder) -> HostBuilder,
+) -> (i32, Value) {
     let mut environment = umbel::cli::Environment::from_process();
     environment.cwd = cwd.to_path_buf();
     environment.workspace = None;
@@ -386,6 +395,62 @@ async fn each_option_is_refused_with_a_suggestion_and_nothing_written() {
             assert!(!ws.exists(), "{args:?} wrote {}", ws.display());
         }
     }
+}
+
+/// A command a person decides on the person page is on MCP only where that page is served, so
+/// `--first-class-tools` takes it only beside `--person-page` (#6277), and the workspace opens.
+#[tokio::test]
+async fn a_person_decided_tool_is_first_class_only_with_the_person_page() {
+    let gated = || {
+        manifest()
+            + r#"
+[[commands]]
+name = "notes-approve"
+description = "Approve a note."
+effects = ["store-write"]
+input_schema = { type = "object", properties = { space = { type = "string" } }, additionalProperties = false }
+journal = { mode = "digest", keep = ["space"] }
+confirm_prompt = "Approve it?"
+confirm = "require-human"
+confirm_preview = "notes-preview"
+person = { cli = "terminal", mcp = "verified" }
+expose = { mcp = true, agent = false, cli = true }
+
+[[commands]]
+name = "notes-preview"
+description = "Show what an approval does."
+effects = ["inspect"]
+input_schema = { type = "object", properties = { space = { type = "string" } }, additionalProperties = false }
+journal = { mode = "digest", keep = ["space"] }
+expose = { mcp = false, agent = false, cli = true }
+returns = { type = "object", properties = { preview = { type = "string" } }, required = ["preview"], additionalProperties = false }
+"#
+    };
+    let configure =
+        |builder: HostBuilder| builder.with_compiled(sdk(Notes::with_manifest(gated())));
+    let home = tempfile::tempdir().unwrap();
+    let ws = home.path().join("umbel-ws");
+    let args = [
+        "init",
+        "umbel-ws",
+        "--plugins",
+        "notes",
+        "--first-class-tools",
+        "notes-approve",
+    ];
+    let (code, refused) = umbel_with(home.path(), &args, configure).await;
+    assert_eq!(code, 1, "{refused}");
+    let error = &refused["error"];
+    assert_eq!(error["code"], "INVALID_INPUT", "{error}");
+    let suggestion = error["suggestion"].as_str().unwrap();
+    assert!(suggestion.contains("--person-page"), "{suggestion}");
+    assert!(!ws.exists(), "a refused init wrote {}", ws.display());
+
+    let mut paged = args.to_vec();
+    paged.extend(["--person-page", "127.0.0.1:7421"]);
+    let (code, written) = umbel_with(home.path(), &paged, configure).await;
+    assert_eq!(code, 0, "{written}");
+    configure(HostBuilder::open(&ws).unwrap()).seal().unwrap();
 }
 
 /// `--workspace` names the directory `init` creates, before or after the verb, as it does for

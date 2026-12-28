@@ -29,7 +29,6 @@ use crate::store::command_error;
 use crate::workspace::Workspace;
 
 struct Handler {
-    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
     workspace: Arc<Workspace>,
     #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
     stores: Hub,
@@ -116,6 +115,10 @@ impl CommandHandler for Handler {
     async fn execute(&self, _input: Value, context: CommandContext) -> CommandResult<Value> {
         if !crate::access::is_operator(&context) {
             return failure(cli_operator_only());
+        }
+        // No host was sealed, which would have refused a workspace whose state is moving or moved.
+        if let Err(error) = crate::backends::state::check_single_mode_markers(&self.workspace) {
+            return error.into_result();
         }
         #[cfg(feature = "store-postgres")]
         {

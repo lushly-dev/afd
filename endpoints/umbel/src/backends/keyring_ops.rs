@@ -17,8 +17,9 @@ use umbel_store_postgres::{
     DEFAULT_STATE_LOOKUP_RETENTION_MS, EpochState, FixedClock, KeyState, KeyringBackend,
     NAMING_KEY, PgAdminConnection, PgClock, PgKeyAdmin, PgPool, PgStateContext, PgStateKeyAdmin,
     RekeySpaceError, RekeySpaceOutcome, STATE_LOOKUP_PREV_KEY, STATE_SPACE_NAME, SchemaName,
-    check_schema_version, check_server_support, encode_hex, fill_random, system_clock, today_utc,
-    verify_files_keyring_copy, verify_pg_keyring_dump, verify_pg_keyring_pool,
+    check_schema_version, check_server_support, encode_hex, fill_random, space_schema_exists,
+    system_clock, today_utc, verify_files_keyring_copy, verify_pg_keyring_dump,
+    verify_pg_keyring_pool,
 };
 use zeroize::Zeroizing;
 
@@ -898,7 +899,7 @@ pub(crate) fn rotate_workspace_root_key(
         .ok_or_else(|| StoreError::Invalid("key service handle unavailable".to_owned()))?;
 
     // Check runtime-role keyring separation against every declared PostgreSQL content backend,
-    // retaining the `@state` pool if configured for `state_lookup_prev` retirement.
+    // retaining `@state`'s context if configured, for `state_lookup_prev` retirement.
     let mut state_pool_opt: Option<PgPool> = None;
     if let Some(kr_pool) = opened.pg_pool.as_ref() {
         for backend in &config.backends.backends {
@@ -909,6 +910,35 @@ pub(crate) fn rotate_workspace_root_key(
             }
         }
     }
+    let state = match config.backends.state.as_deref() {
+        Some(id) => {
+            let b_cfg = find_backend(config, id)?;
+            let pool = match state_pool_opt {
+                Some(pool) => pool,
+                None => connect_backend_runtime(config, workspace.root(), b_cfg)?,
+            };
+            let naming_key = opened
+                .keyring
+                .load_long_lived_key(NAMING_KEY)
+                .map_err(map_keyring_unavailable)?;
+            let schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+            let exists = space_schema_exists(&pool, &schema)?;
+            let context = PgStateContext::new(
+                pool.clone(),
+                Arc::clone(&opened.keyring),
+                id.to_owned(),
+                schema,
+                b_cfg.rotate_hours,
+            );
+            // Never replace the keys of an `@state` that a `store-move --state` is filling. One
+            // that `store-init` has not created yet holds no move.
+            if exists {
+                context.deployment_registry().check_no_active_state_move()?;
+            }
+            Some((id, pool, context))
+        }
+        None => None,
+    };
 
     let admin_cfg = admin_connect_config(
         workspace.root(),
@@ -931,30 +961,13 @@ pub(crate) fn rotate_workspace_root_key(
         .map_err(map_keyring_unavailable)?
         .is_some();
     if has_prev_before {
-        if let Some(state_backend_id) = config.backends.state.as_deref() {
-            let b_cfg = find_backend(config, state_backend_id)?;
-            let state_pool = match state_pool_opt.take() {
-                Some(p) => p,
-                None => connect_backend_runtime(config, workspace.root(), b_cfg)?,
-            };
+        if let Some((state_backend_id, state_pool, state_ctx)) = state {
             verify_target_backend_certified(
                 state_backend_id,
                 &state_pool,
                 &opened.keyring,
                 CertificationScope::Full,
             )?;
-            let naming_key = opened
-                .keyring
-                .load_long_lived_key(NAMING_KEY)
-                .map_err(map_keyring_unavailable)?;
-            let state_schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
-            let state_ctx = PgStateContext::new(
-                state_pool,
-                Arc::clone(&opened.keyring),
-                state_backend_id.to_owned(),
-                state_schema,
-                b_cfg.rotate_hours,
-            );
             let state_admin = PgStateKeyAdmin::new(state_ctx);
             match state_admin
                 .retire_prev_state_lookup_key_detailed(&kr_admin, DEFAULT_STATE_LOOKUP_RETENTION_MS)

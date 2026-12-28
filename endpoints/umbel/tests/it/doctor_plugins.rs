@@ -1132,8 +1132,21 @@ mod sealed {
         assert_eq!(report["healthy"], true, "a warning is not a failure");
     }
 
-    /// `umbel workspace doctor` in process, with `configure` as the binary's hook.
+    /// `umbel workspace doctor` in process, with `configure` as the binary's hook: its report.
     async fn cli_doctor(root: &Path, configure: impl FnOnce(HostBuilder) -> HostBuilder) -> Value {
+        let (_, document) = cli_doctor_run(root, configure).await;
+        document
+            .get("data")
+            .or_else(|| document["error"].get("details"))
+            .unwrap()
+            .clone()
+    }
+
+    /// The exit code and the whole result of `umbel workspace doctor`.
+    async fn cli_doctor_run(
+        root: &Path,
+        configure: impl FnOnce(HostBuilder) -> HostBuilder,
+    ) -> (i32, Value) {
         let environment = Environment {
             cwd: root.to_path_buf(),
             workspace: None,
@@ -1143,19 +1156,42 @@ mod sealed {
             clock: None,
         };
         let mut stdout = Vec::new();
-        umbel::cli::run(
+        let code = umbel::cli::run(
             ["umbel", "workspace", "doctor"],
             &environment,
             &mut stdout,
             configure,
         )
         .await;
-        let document: Value = serde_json::from_slice(&stdout).unwrap();
-        document
-            .get("data")
-            .or_else(|| document["error"].get("details"))
-            .unwrap()
-            .clone()
+        (code, serde_json::from_slice(&stdout).unwrap())
+    }
+
+    /// A host that does not start, for a reason no other check finds, fails the report with that
+    /// reason (#6277); a report that already names a failure is left as it is.
+    #[tokio::test]
+    async fn a_start_failure_no_check_finds_fails_the_report() {
+        let (_dir, root) = workspace(&config("[mcp]\nfirst_class_tools = [\"nope-nope\"]\n"));
+        let refused = HostBuilder::open(&root).unwrap().seal().err().unwrap();
+
+        let (code, result) = cli_doctor_run(&root, |b| b).await;
+        assert_eq!(code, 1, "{result}");
+        assert_eq!(result["success"], false, "{result}");
+        let error = &result["error"];
+        assert_eq!(error["code"], "WORKSPACE_UNHEALTHY", "{error}");
+        assert_eq!(error["suggestion"], refused.suggestion(), "{error}");
+        assert_eq!(error["details"]["healthy"], false, "{error}");
+        let start = find(&error["details"], "host.start");
+        assert_eq!(start["status"], "fail", "{start}");
+        assert_eq!(start["message"], refused.message(), "{start}");
+        assert_eq!(start["suggestion"], refused.suggestion(), "{start}");
+        assert!(refused.message().contains("nope-nope"), "{refused}");
+
+        let (_dir, root) = workspace(&config("[plugins]\nenabled = [\"absent\"]\n"));
+        let (code, result) = cli_doctor_run(&root, |b| b).await;
+        assert_eq!(code, 1, "{result}");
+        let checks = result["error"]["details"]["checks"].as_array().unwrap();
+        assert!(checks.iter().any(|check| check["status"] == "fail"));
+        assert!(checks.iter().all(|check| check["id"] != "host.start"));
     }
 
     #[tokio::test]

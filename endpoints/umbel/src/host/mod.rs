@@ -7,7 +7,7 @@
 
 mod approvals;
 mod backends;
-mod digest;
+pub(crate) mod digest;
 mod error;
 pub(crate) mod helpers;
 mod journal_redact;

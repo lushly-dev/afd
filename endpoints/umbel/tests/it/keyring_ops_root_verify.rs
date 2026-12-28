@@ -25,8 +25,8 @@ use umbel_store::conformance::CertificationScope;
 use umbel_store::state::{Admission, LimitStore, UsageStore};
 use umbel_store_postgres::{
     ATTEST_KEY, Keyring, KeyringBackend, MS_PER_DAY, NAMING_KEY, PgLimitStore, PgStateContext,
-    PgUsageStore, Pkcs11Config, Pkcs11KeyService, PostgresKeyring, STATE_LOOKUP_KEY,
-    STATE_LOOKUP_PREV_KEY, STATE_SPACE_NAME, SchemaName,
+    PgStateKeyAdmin, PgUsageStore, Pkcs11Config, Pkcs11KeyService, PostgresKeyring,
+    STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, STATE_SPACE_NAME, SchemaName,
 };
 use umbel_testkit_pg::PgCluster;
 use zeroize::Zeroizing;
@@ -402,7 +402,11 @@ fn store_root_rotate_and_keyring_verify_with_postgres_softhsm() {
                 json!("warn")
             );
 
+            // `deployment.state` named before `store-init` made its schema does not stop it (#6277).
+            let config = ws.path().join("umbel.toml");
+            fs::write(&config, format!("{toml}\n[deployment]\nstate = \"pg\"\n")).unwrap();
             let rot_run = cli_at(ws.path(), future_405d, &["call", "store-root-rotate"]);
+            fs::write(&config, &toml).unwrap();
             assert_run_no_secrets(&rot_run, &base_secrets);
             let rot_json = rot_run.json();
             assert_eq!(
@@ -559,6 +563,27 @@ fn store_root_rotate_rotates_and_retires_state_lookup_key_under_new_root() {
                 state_schema.clone(),
                 24,
             );
+            // A `store-move --state` that is filling `@state` refuses the rotation (#6277).
+            let state_admin = PgStateKeyAdmin::new(state_ctx.clone());
+            state_admin
+                .reserve_for_state_move("root-rotate-fence")
+                .expect("reserve @state for a move");
+            let fenced = cli_at(ws.path(), now_ms, &["call", "store-root-rotate"]);
+            assert_run_no_secrets(&fenced, &secrets);
+            let fenced = fenced.json();
+            assert_eq!(fenced["success"], json!(false));
+            assert!(
+                fenced["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("store-move --state")),
+                "code={} message={}",
+                fenced["error"]["code"],
+                fenced["error"]["message"]
+            );
+            state_admin
+                .abort_state_move_reservation("root-rotate-fence", None)
+                .expect("abort the reservation");
+
             let usage_store = PgUsageStore::new(state_ctx.clone());
             let limits_store = PgLimitStore::new(state_ctx);
 

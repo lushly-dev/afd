@@ -76,7 +76,12 @@ where
 /// unless `space` is present.
 pub(super) fn should_run_direct_cli(command: &str, input: &Input) -> bool {
     match command {
-        "store-init" | "store-certify" | "store-rebind" | "store-rekey" => true,
+        "store-init"
+        | "store-certify"
+        | "store-rebind"
+        | "store-rekey"
+        | "store-root-rotate"
+        | "store-keyring-verify" => true,
         "store-move" | "store-move-abort" => !matches!(
             input,
             Input::Ready(value) | Input::ReadyFromStdin(value) if value.get("space").is_some()
