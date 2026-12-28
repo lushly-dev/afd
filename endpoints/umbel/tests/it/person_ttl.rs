@@ -237,3 +237,58 @@ async fn an_approval_later_than_decision_ttl_s_after_the_sign_in_is_refused() {
     assert_eq!(late.status, 403, "{}", late.text);
     assert!(late.text.contains("Sign in again"), "{}", late.text);
 }
+
+/// `prompt`'s link as the person types it, sending `cookie`.
+async fn reopened(page: &Page, prompt: &Asked, cookie: &str) -> u16 {
+    let headers = [("cookie", cookie), ("sec-fetch-site", "none")];
+    page.client.get(&prompt.path(), &headers).await.status
+}
+
+/// Approve with a sign-in too old to: it is refused, and its cookie, no other, is cleared.
+async fn refused_as_old(page: &Page, prompt: &Asked, cookies: &str, login: &str, csrf: &str) {
+    let late = decide(
+        &page.client,
+        &prompt.id(),
+        &format!("login={login}&csrf={csrf}&decision=approve"),
+        Some(cookies),
+        Some(ORIGIN),
+    )
+    .await;
+    assert_eq!(late.status, 403, "{}", late.text);
+    assert!(late.text.contains("Sign in again"), "{}", late.text);
+    let set: Vec<_> = late.headers.get_all("set-cookie").iter().collect();
+    assert_eq!(set.len(), 1, "{set:?}");
+    assert_eq!(
+        set[0].to_str().unwrap(),
+        format!("__Host-umbel-person-{login}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0")
+    );
+}
+
+#[tokio::test]
+async fn after_a_refusal_for_an_old_sign_in_the_link_starts_a_fresh_one() {
+    let page = Page::start().await;
+    let prompt = begin(&page).await;
+    let (old, old_login, old_csrf) = logged_in(&page, &prompt).await;
+    page.clock.advance(400_000);
+    page.host.check_person_logins().await;
+    // A recent sign-in is not asked again.
+    assert_eq!(reopened(&page, &prompt, &old).await, 200);
+    // The link followed from another site starts a second sign-in, in another tab.
+    let (new, new_login, new_csrf) = logged_in(&page, &prompt).await;
+    page.clock.advance(300_000);
+    page.host.check_person_logins().await;
+    let both = format!("{old}; {new}");
+    refused_as_old(&page, &prompt, &both, &old_login, &old_csrf).await;
+    // The second is still recent, and is not asked again.
+    assert_eq!(reopened(&page, &prompt, &new).await, 200);
+    page.clock.advance(400_000);
+    page.host.check_person_logins().await;
+    // Too old in turn. A browser that kept the first one's cookie finds it expired.
+    refused_as_old(&page, &prompt, &both, &new_login, &new_csrf).await;
+    assert_eq!(reopened(&page, &prompt, &old).await, 302);
+    assert_eq!(reopened(&page, &prompt, "").await, 302);
+    // Signing in there, the person decides.
+    let approved =
+        support::person::decide_as(&page, &page.client, &prompt.path(), "ada", "approve").await;
+    assert_eq!(approved.status, 200, "{}", approved.text);
+}
