@@ -38,11 +38,11 @@ jobs:
     steps:
       # The base commit, for the rule's own code and list. Without a filter the action fetches a
       # sparse checkout with `blob:none`, and `git checkout` then opens two more connections: one for
-      # the root .gitattributes, which it reads, and one for these two files, which it writes. The
+      # the root .gitattributes, which it reads, and one for these files, which it writes. The
       # action never retries them. In ci-ok's checkout of the same shape, one that never connected
       # ran into curl's 300-second connect timeout and failed the run (#5398). `blob:limit=1m`
       # brings every blob of the base commit under 1 MiB into the fetch, which the action retries,
-      # and those three are well under it (merge-group-contract.test.mjs holds them there), so
+      # and those are well under it (merge-group-contract.test.mjs holds them there), so
       # checking out reads nothing more from GitHub.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +53,8 @@ jobs:
           sparse-checkout: |
             scripts/check-pr-author.mjs
             scripts/policy/trusted-authors.json
+            scripts/check-january-breaks.mjs
+            scripts/policy/january-breaks.json
           sparse-checkout-cone-mode: false
 
       # The rule runs only from the event's base commit: anything else fails here, before it runs.
@@ -74,3 +76,18 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: node .verdict/scripts/check-pr-author.mjs ${{ github.event_name == 'merge_group' && '--merge-group "$HEAD_REF"' || '--pull-request "$PR_NUMBER"' }} --base "$BASE_SHA" --head "$HEAD_SHA"
+
+      # The January round's merge check and release hold (#5308), from the base's checker and list.
+      # It reads the change only as git objects, and nothing at all while both switches are off.
+      - name: Check January's approved breaking changes and the release hold
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          checker=.verdict/scripts/check-january-breaks.mjs
+          if [ ! -f "$checker" ]; then
+            echo "::error::The base commit $BASE_SHA has no scripts/check-january-breaks.mjs, so this change cannot be judged. Next: bring the branch up to date with main (pnpm base:sync) and push"
+            exit 1
+          fi
+          node "$checker" ${{ github.event_name == 'merge_group' && '--merge-group' || '--pull-request' }} --base "$BASE_SHA" --head "$HEAD_SHA"

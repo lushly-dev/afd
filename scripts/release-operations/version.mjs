@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import semver from 'semver';
+import { assertNoReleaseHold } from '../check-january-breaks.mjs';
 import { assertChannelVersions, planRelease, releaseChannel } from '../release/control.mjs';
 import {
 	json,
@@ -76,6 +77,7 @@ export function runChangesetVersion(cwd) {
 }
 
 export function versionSelected({ root, plan, inventory, invoke = runChangesetVersion }) {
+	assertNoReleaseHold(root);
 	const current = planRelease({
 		root,
 		inventory,

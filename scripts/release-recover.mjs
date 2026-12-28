@@ -2,6 +2,7 @@
 /** Explicit operator recovery of a reviewed, artifact-bound npm publication. */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
+import { assertNoReleaseHold } from './check-january-breaks.mjs';
 import { releaseClaim } from './release-claim.mjs';
 import { finalizeRelease } from './release-finalize.mjs';
 import { committedIntent } from './release-operations/intent.mjs';
@@ -40,6 +41,7 @@ if (!['preflight', 'prepare', 'finish'].includes(phase) || extra.length)
 
 const repository = 'lushly-dev/afd';
 const root = process.cwd();
+assertNoReleaseHold(root);
 const approvalPath = '.release/npm-recovery.json';
 const approvalBytes = readFileSync(resolve(root, approvalPath), 'utf8');
 if (run('git', ['show', `HEAD:${approvalPath}`], root) !== approvalBytes)

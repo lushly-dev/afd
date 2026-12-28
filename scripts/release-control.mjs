@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
+import { assertNoReleaseHold } from './check-january-breaks.mjs';
 import {
 	AUTOMATIC_ROUTES,
 	assertAdmission,
@@ -180,6 +181,8 @@ export function main(args = process.argv.slice(2)) {
 			),
 		};
 	} else if (command === 'select' || command === 'status' || command === 'version') {
+		// Read again where the files are written; here it refuses before the registry is asked.
+		if (command === 'version') assertNoReleaseHold(root);
 		const selected = selectRelease({
 			root,
 			selectedUnits,

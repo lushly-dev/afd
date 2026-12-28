@@ -720,6 +720,8 @@ describe('what the contract cannot read, or reads two ways', () => {
 		assert.deepEqual(sparse, [
 			'scripts/check-pr-author.mjs',
 			'scripts/policy/trusted-authors.json',
+			'scripts/check-january-breaks.mjs',
+			'scripts/policy/january-breaks.json',
 		]);
 		// The step is ci-ok's, word for word, so the two judge every change alike.
 		const step = (text) => {
@@ -748,7 +750,7 @@ describe('what the contract cannot read, or reads two ways', () => {
 			.split('\n')
 			.map((line) => line.trim())
 			.filter(Boolean);
-		// Checking out reads the root .gitattributes and the two files: a blob over the limit would
+		// Checking out reads the root .gitattributes and the listed files: a blob over the limit would
 		// leave the fetch and be read lazily again.
 		for (const path of ['.gitattributes', ...sparse])
 			assert.ok(
@@ -798,6 +800,8 @@ describe('what the contract cannot read, or reads two ways', () => {
 				'.gitattributes': '* text=auto eol=lf\n',
 				'scripts/check-pr-author.mjs': 'export const rule = 1;\n',
 				'scripts/policy/trusted-authors.json': '{ "pullRequests": [] }\n',
+				'scripts/check-january-breaks.mjs': 'export const checker = 1;\n',
+				'scripts/policy/january-breaks.json': '{ "merge": false }\n',
 				'README.md': 'outside the sparse paths\n',
 			};
 			for (const [path, text] of Object.entries(files)) writeFileSync(join(source, path), text);

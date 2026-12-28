@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import semver from 'semver';
+import { assertNoReleaseHold } from '../check-january-breaks.mjs';
 import { assertAdmission, loadInventory, releaseChannel, safePath } from '../release/control.mjs';
 import { hash, readRegistry, run, sourceDigest } from './shared.mjs';
 export const intentFile = '.release/npm-intent.json';
@@ -53,6 +54,7 @@ export function committedIntent(root, path = intentFile) {
 	};
 }
 export function saveIntent(root, selectedUnits, path = intentFile) {
+	assertNoReleaseHold(root);
 	const inventory = loadInventory(root);
 	const { route } = releaseChannel(inventory, selectedUnits);
 	const distributions = selectedUnits.flatMap((unit) =>

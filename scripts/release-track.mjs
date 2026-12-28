@@ -26,6 +26,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { readWorkspace } from './affected/workspace.mjs';
+import { assertNoReleaseHold } from './check-january-breaks.mjs';
 import { checkSkillVersions } from './check-skill-versions.mjs';
 import { loadInventory, parseFragments, safePath } from './release/control.mjs';
 import {
@@ -455,6 +456,7 @@ export function versionTrack({
 	// The clock the major windows are read and closed by; `date` is only what the section says.
 	today = new Date(),
 }) {
+	assertNoReleaseHold(root);
 	const track = tracks[name];
 	if (!track) throw new Error(`Unknown track ${name}; expected ${Object.keys(tracks).join(', ')}`);
 	if (!parseDay(date)) throw new Error(`--date takes a real day as YYYY-MM-DD: ${date}`);
