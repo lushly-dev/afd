@@ -226,8 +226,11 @@ const MARGIN = { left: 64, right: 40, top: 16, bottom: 36 };
 /** A date label is about 64 px wide at 12 px; labels closer than this would touch. */
 export const X_LABEL_SPACING = 80;
 
-/** Round tick steps (1, 2 or 5 times a power of ten) for about four intervals. */
-function niceTicks(min: number, max: number): number[] {
+/**
+ * Round tick steps (1, 2 or 5 times a power of ten) for about four intervals, or
+ * `undefined` when the values are too large, or too close together, for such steps to stay even.
+ */
+function niceTicks(min: number, max: number): number[] | undefined {
 	const span = max - min;
 	const raw = span / 4;
 	const power = 10 ** Math.floor(Math.log10(raw));
@@ -236,8 +239,12 @@ function niceTicks(min: number, max: number): number[] {
 	// Counted up front, never by adding: near 2^53 `v += step` can stop moving and never end.
 	const count = Math.min(12, Math.max(1, Math.ceil((max - start) / step)));
 	const ticks = Array.from({ length: count + 1 }, (_, index) => cleanFloat(start + index * step));
-	// Too large to step through: label the ends only, as they are.
-	return new Set(ticks).size === ticks.length ? ticks : [min, max];
+	// `cleanFloat` or 2^53 can merge ticks or move one far off, and then the gaps differ.
+	const gap = (ticks[1] as number) - (ticks[0] as number);
+	const even = ticks.every(
+		(tick, index) => !index || Math.abs(tick - (ticks[index - 1] as number) - gap) < gap / 10
+	);
+	return even ? ticks : undefined;
 }
 
 /**
@@ -270,11 +277,17 @@ export function plotGeometry(trend: Trend, size = PLOT_SIZE): PlotGeometry {
 		];
 	// A little room past the extremes keeps the outermost markers off the axis and the box edge.
 	const pad = (high - low) * 0.08;
-	const ticks = niceTicks(low - pad, high + pad);
+	const roundTicks = niceTicks(low - pad, high + pad);
+	// With no round steps, label the extremes themselves: padded, they are no longer whole (#6288).
+	const ticks = roundTicks ?? [low, high];
 	const bottomValue = Math.min(ticks[0] as number, low);
 	const topValue = Math.max(ticks.at(-1) as number, high);
+	// Those labels leave no room of their own. The pad is added to the differences, because
+	// near 2^53 `low - pad` rounds back to `low`.
+	const room = roundTicks ? 0 : pad;
 	const y = (value: number) =>
-		plot.bottom - ((value - bottomValue) / (topValue - bottomValue)) * (plot.bottom - plot.top);
+		plot.bottom -
+		((value - bottomValue + room) / (topValue - bottomValue + 2 * room)) * (plot.bottom - plot.top);
 
 	const round = (n: number) => Math.round(n * 100) / 100;
 	const slots = trend.points.map((point, index) => ({
