@@ -32,13 +32,9 @@ pub(super) enum Change {
     Cleanup,
 }
 
+/// Whether a proposal has no change under way: it is decided, or its plan was given back.
 pub(super) fn finished(cx: &Cx, call: &Call, id: &str) -> Result<bool, HostError> {
-    Ok(read_proposal(cx, call, id)?.is_some_and(|row| {
-        matches!(
-            row.proposal.state.as_str(),
-            "applied" | "undone" | "pulled" | "skipped"
-        )
-    }))
+    Ok(read_proposal(cx, call, id)?.is_some_and(|row| row.plan.is_none()))
 }
 impl Receipt<'_> {
     pub(super) fn covered(&self, keep: &str, ordinal: u64) -> Result<bool, HostError> {
@@ -59,7 +55,8 @@ impl Receipt<'_> {
             let owner = read_proposal(self.cx, self.call, self.owner)?.ok_or_else(conflict)?;
             let last = idea.progress.get(self.owner).copied();
             if matches!(change, Change::Cleanup) {
-                if owner.proposal.state == "staged" || idea.progress.remove(self.owner).is_none() {
+                // A staged proposal needs its entry only while it holds a plan.
+                if owner.plan.is_some() || idea.progress.remove(self.owner).is_none() {
                     return Ok(());
                 }
             } else {
@@ -68,18 +65,17 @@ impl Receipt<'_> {
                 }
                 match change {
                     Change::Reserve => {
-                        if last.is_some() {
-                            return Ok(());
-                        }
+                        // An entry already there is written again: the new revision stops the
+                        // cleanup of a plan given back from removing it.
                         for id in idea.progress.clone().keys() {
                             if finished(self.cx, self.call, id)? {
                                 idea.progress.remove(id);
                             }
                         }
-                        if idea.progress.len() >= LIMIT {
+                        if last.is_none() && idea.progress.len() >= LIMIT {
                             return Err(conflict());
                         }
-                        idea.progress.insert(self.owner.into(), 0);
+                        idea.progress.insert(self.owner.into(), last.unwrap_or(0));
                     }
                     Change::Check => return last.map(|_| ()).ok_or_else(conflict),
                     Change::Subtract(n, count) | Change::Add(n, count) => {

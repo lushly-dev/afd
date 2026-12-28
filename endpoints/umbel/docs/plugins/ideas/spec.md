@@ -457,7 +457,7 @@ label.
 | `declined` | The person declined it; its idea is declined | With `state: declined` | Yes, labelled declined |
 | `superseded` | A reword the person confirmed replaced it | No; in `ideas-open`'s history | No |
 | `folded` | Its idea was folded into another as a duplicate | No; in `ideas-open`'s history | No |
-| `withdrawn` | An undone reword's wording | No; in `ideas-open`'s history | No |
+| `withdrawn` | An undone reword's wording, or one whose decision is not recorded or was left out | No; in `ideas-open`'s history | No |
 
 An idea is `live` with one `held` wording, `declined` with its last wording `declined`, `folded` with its wordings
 `folded` and `into` set. These are the plugin's facts, written by the plugin. Only affirmation is the host's (D161).
@@ -867,7 +867,8 @@ decision always names a wording (the plan's decision 25). A review past `limits.
 `QUOTA_EXCEEDED`, suggestion "Apply or unstage part of the review first, or open another with review: new". Output:
 `review`, `staged` (the review's count), `added`, `proposals` (the ids written, in input order), `replaced`,
 `replayed`, `parts` (8.3's list, groups with a staged proposal only, each `{ part, count, digest }`), `digest` (of the
-whole), `counts` (the review's, by `decide`), `pending`.
+whole), `counts` (the review's, by `decide`), `pending`. A closed review the call names or its key found is opened
+again only when the call adds a proposal, so a call sent again after the review closed leaves it closed.
 
 **The agent triages.** The skill and the guide say how: match held seeds against each other (`ideas-match` with
 `ids`), group by likely duplicate set, by source of the conversation, and by confidence; propose affirm where the
@@ -963,7 +964,7 @@ handler:
 | --- | --- | --- |
 | `affirm` | The held wording is affirmed | `record_decide(Affirm)` |
 | `decline` | The held wording's role becomes `declined`, the idea's state `declined` | `record_decide(Withdraw)` when it was affirmed |
-| `reword` | A new wording `n + 1` with the proposal's statement, `role = held`, `said = person`, `proposal` set; the old one `superseded`; the idea's `held` and `wordings` move | `record_put` of the new wording, then `record_decide(Affirm)` on it |
+| `reword` | A new wording `n + 1` with the proposal's statement, `role = held`, `said = person`, `proposal` set; the old one `superseded`; the idea's `held` and `wordings` move | `record_put` of the new wording as `withdrawn`, then `record_decide(Affirm)` on it, then the roles and the idea |
 | `duplicate` | The folded idea's wordings become `folded`, its state `folded`, `into` the kept one; the kept idea's `sightings` gain the folded one's | `record_decide(Withdraw)` on the folded held wording when it was affirmed |
 | `undo` | 8.7 | as 8.7 |
 
@@ -994,7 +995,15 @@ caller finish cleanup and close the review if the last mark landed before the ca
 
 For a decline or fold, preserve the original affirmation and roles for undo. For a reword,
 reuse only the new wording written for this proposal with the confirmed text. Check the
-wording's current standing before recording a decision after an interruption.
+wording's current standing before recording a decision after an interruption. When such a
+rewording is pulled out or skipped before its decision, its wording stays `withdrawn` and the
+idea's `wordings` moves past it.
+
+When the host refuses a decision as `NotGranted` and the call has applied nothing, give back
+every proposal whose own decision never started, whatever its kind: withdraw a wording it
+wrote, replace its plan with who staged it, then remove its `reviewProgress` entries. It can
+then be unstaged or replaced. One that had started keeps its plan, and a fresh confirmation
+of the part finishes it with those given back.
 
 **What the handler may affirm** (records host specification, 6.1, which leaves it to this document): only wordings
 named by the confirmed part's `affirm` proposals and the wordings its `reword` proposals write, and in an `undo` only

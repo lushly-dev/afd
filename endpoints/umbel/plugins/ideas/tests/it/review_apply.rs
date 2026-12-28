@@ -1200,6 +1200,142 @@ fn a_refused_first_decision_leaves_no_lock_on_the_group() {
     assert_eq!(data(&unstage)["unstaged"], 3);
 }
 
+/// Capture ideas on `beds` and affirm all but the first `seeds`; their ids and the review.
+fn affirmed(stub: &Stub, beds: std::ops::Range<usize>, seeds: usize) -> (Vec<String>, Value) {
+    let ideas: Vec<_> = beds
+        .map(|i| json!({"statement":format!("Bed {i} is resting."),"type":"principle"}))
+        .collect();
+    let captured = stub.call("ideas-capture", json!({"ideas":ideas}));
+    let ids: Vec<String> = data(&captured)["ideas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    let input = beds_group(stub, ids[seeds..].iter().map(|id| affirm(id)).collect());
+    data(&stub.person("ideas-review-apply", input.clone()));
+    (ids, input["review"].clone())
+}
+
+/// Stage `proposals` as one group of a new review: the input that confirms it.
+fn beds_group(stub: &Stub, mut proposals: Vec<Value>) -> Value {
+    for proposal in &mut proposals {
+        proposal["group"] = json!("beds");
+    }
+    let staged = stub.call(
+        "ideas-review-stage",
+        json!({"review":"new","proposals":proposals}),
+    );
+    json!({"review":data(&staged)["review"],"part":"beds","digest":data(&staged)["parts"][0]["digest"]})
+}
+
+/// The group's digest as it now stands.
+fn fresh(stub: &Stub, input: &mut Value) {
+    let shown = stub.call("ideas-review-show", json!({"review":input["review"]}));
+    input["digest"] = data(&shown)["parts"][0]["digest"].clone();
+}
+
+#[test]
+fn a_refused_group_of_every_kind_can_be_unstaged() {
+    // Refused at once, and after a confirmation that stopped before its first decision.
+    for stopped in [false, true] {
+        let stub = Stub::default();
+        let (ids, _) = affirmed(&stub, 0..21, 3);
+        let mut proposals = vec![
+            affirm(&ids[0]),
+            json!({"decide":"reword","idea":ids[1],"version":1,"statement":"Rest a bed a year.","reason":"Clearer."}),
+            decline(&ids[3]),
+        ];
+        // More folds into one idea than it has slots, so that some wait for a second batch.
+        proposals.extend(
+            ids[4..]
+                .iter()
+                .map(|id| json!({"decide":"duplicate","idea":id,"keep":ids[2],"reason":"Same."})),
+        );
+        let mut input = beds_group(&stub, proposals);
+        if stopped {
+            stub.state.lock().unwrap().fail_decision = Some(stub.decided().len());
+            let out = stub.person("ideas-review-apply", input.clone());
+            assert_eq!(out["success"], false);
+            let keep = stub.body("idea", &ids[2]).unwrap();
+            assert!(keep["reviewProgress"].is_object());
+            fresh(&stub, &mut input);
+        }
+        stub.state.lock().unwrap().refuse_decision = true;
+        let out = stub.person("ideas-review-apply", input.clone());
+        assert_eq!(out["success"], false);
+        let keep = stub.body("idea", &ids[2]).unwrap();
+        assert!(keep.get("reviewProgress").is_none(), "{keep}");
+        assert_eq!(keep["sightings"], 1);
+        let out = stub.call(
+            "ideas-review-unstage",
+            json!({"review":input["review"],"all":true}),
+        );
+        assert_eq!(data(&out)["unstaged"], 20, "{out}");
+        assert_eq!(data(&out)["staged"], 0);
+    }
+}
+
+#[test]
+fn a_refusal_keeps_the_plan_of_a_step_that_started() {
+    // The first undo withdraws one of its two affirmations before the call stops. The group can
+    // then be confirmed as it is, or without the undo that was given back.
+    for unstage in [false, true] {
+        let stub = Stub::default();
+        let targets = [affirmed(&stub, 0..2, 0).1, affirmed(&stub, 2..4, 0).1];
+        let undos = targets.iter().map(|t| undo(t.as_str().unwrap())).collect();
+        let mut input = beds_group(&stub, undos);
+        stub.state.lock().unwrap().fail_decision = Some(5);
+        let out = stub.person("ideas-review-apply", input.clone());
+        assert_eq!(out["success"], false);
+        fresh(&stub, &mut input);
+        stub.state.lock().unwrap().refuse_decision = true;
+        let out = stub.person("ideas-review-apply", input.clone());
+        assert_eq!(out["success"], false);
+        stub.state.lock().unwrap().refuse_decision = false;
+        if unstage {
+            let out = stub.call(
+                "ideas-review-unstage",
+                json!({"review":input["review"],"all":true}),
+            );
+            assert_eq!(data(&out)["unstaged"], 1);
+            assert_eq!(data(&out)["unfinished"].as_array().unwrap().len(), 1);
+        }
+        fresh(&stub, &mut input);
+        let out = stub.person("ideas-review-apply", input);
+        let undone = if unstage { 1 } else { 2 };
+        assert_eq!(data(&out)["applied"]["undo"], undone);
+        assert_eq!(stub.state.lock().unwrap().affirmed.len(), 4 - 2 * undone);
+    }
+}
+
+#[test]
+fn a_slot_left_by_a_stopped_refusal_is_reclaimed() {
+    let stub = Stub::default();
+    let (ids, _) = affirmed(&stub, 0..3, 1);
+    let fold = |id: &str| json!({"decide":"duplicate","idea":id,"keep":ids[0],"reason":"Same."});
+    let input = beds_group(&stub, vec![fold(&ids[1])]);
+    {
+        // The plan, the slot, the armed plan and the plan given back; not the slot's removal.
+        let mut state = stub.state.lock().unwrap();
+        state.refuse_decision = true;
+        state.stop_write = Some(4);
+    }
+    let out = stub.person("ideas-review-apply", input.clone());
+    assert_eq!(out["success"], false);
+    stub.state.lock().unwrap().refuse_decision = false;
+    let out = stub.call(
+        "ideas-review-unstage",
+        json!({"review":input["review"],"all":true}),
+    );
+    assert_eq!(data(&out)["unstaged"], 1);
+    assert!(stub.body("idea", &ids[0]).unwrap()["reviewProgress"].is_object());
+    let next = beds_group(&stub, vec![fold(&ids[2])]);
+    data(&stub.person("ideas-review-apply", next));
+    let keep = stub.body("idea", &ids[0]).unwrap();
+    assert!(keep.get("reviewProgress").is_none(), "{keep}");
+}
+
 #[test]
 fn a_plan_conflict_preserves_the_skip_order() {
     let (stub, input) = stage_affirmations(3);

@@ -275,7 +275,12 @@ pub(crate) fn confirmed(
                 || (found == digest_given
                     && items
                         .iter()
-                        .any(|other| other.plan.is_none() && other.proposal.decide != "affirm"))
+                        // One a refused confirmation gave back names who staged it there.
+                        .any(|other| {
+                            other.plan.is_none()
+                                && other.proposal.decide != "affirm"
+                                && other.proposal.effect.is_none()
+                        }))
         })
     }) && items.iter().any(|s| s.proposal.decide != "affirm")
     {

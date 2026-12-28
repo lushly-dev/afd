@@ -113,6 +113,43 @@ impl Step {
         Ok(apply::affirmed(cx, call, &held)?.is_some_and(|now| now != self.affirmed))
     }
 
+    /// Withdraw the wording a reword wrote and never affirmed, and move the idea's count past it
+    /// so that the next reword has a free number.
+    pub(super) fn discard(&self, cx: &Cx, call: &Call, at: &str) -> Result<(), HostError> {
+        for step in &self.children {
+            step.discard(cx, call, at)?;
+        }
+        let Some(p) = read_proposal(cx, call, &self.id)?.map(|row| row.proposal) else {
+            return Ok(());
+        };
+        let Some(id) = p.idea.as_deref().filter(|_| p.decide == "reword") else {
+            return Ok(());
+        };
+        let new = wording_id(id, self.next);
+        let Some(row) = crate::records::read(cx, call, crate::records::WORDING, &new)? else {
+            return Ok(());
+        };
+        if row.record.body["proposal"] != p.id
+            || row
+                .label
+                .is_some_and(|l| l.standing == umbel_store::lane::Standing::Affirmed)
+        {
+            return Ok(());
+        }
+        // Only an earlier version left one held beside the idea's own. Any other role is not
+        // this reword's to change: the wording is withdrawn already, or was decided since.
+        if row.record.body["role"] == "held"
+            && read_idea(cx, call, id)?.is_some_and(|stored| stored.idea.held < self.next)
+        {
+            set_role(cx, call, &new, "withdrawn", at)?;
+        }
+        update_idea(cx, call, id, at, |idea| {
+            idea.wordings = idea.wordings.max(self.next);
+            true
+        })?;
+        Ok(())
+    }
+
     pub(super) fn keeps(&self, keys: &mut std::collections::BTreeSet<String>) {
         if let Some(k) = &self.keep {
             keys.insert(k.clone());
@@ -259,6 +296,7 @@ pub(super) fn execute(
             continue;
         }
         if member.hash.as_str() != child.hash {
+            child.discard(cx, call, at)?;
             unchanged.push(p.id);
             continue;
         }
@@ -285,6 +323,7 @@ pub(super) fn execute(
             child.eligible && restore(receipt, &p, child)?
         };
         if !changed {
+            child.discard(cx, call, at)?;
             unchanged.push(p.id);
             continue;
         }

@@ -17,7 +17,7 @@ use super::{
 use crate::{
     Call,
     capture::HOST_PUTS_MAX,
-    records::{PROPOSAL, WORDING, envelope, read, read_idea},
+    records::{PROPOSAL, WORDING, envelope, read, read_idea, wording_id},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -214,7 +214,7 @@ impl Batch<'_> {
             row.plan = Some(plan);
         }
         let width = self.capacity(&prepared)?;
-        let mut planned = Vec::new();
+        let mut all = Vec::new();
         for chunk in prepared.chunks(HOST_PUTS_MAX as usize) {
             let rows = chunk.to_vec();
             let puts = rows.iter().map(|row| self.put(row)).collect();
@@ -222,7 +222,7 @@ impl Batch<'_> {
                 match answer {
                     Ok(meta) => {
                         row.hash = meta.content_hash;
-                        planned.push(row);
+                        all.push(row);
                     }
                     Err(HostError::Conflict { .. }) => result.conflict(&row.proposal),
                     Err(e) => return Err(e),
@@ -230,7 +230,9 @@ impl Batch<'_> {
             }
         }
         // Finish bounded groups before reserving more slots on the same keep.
-        for planned in planned.chunks_mut(width) {
+        for start in (0..all.len()).step_by(width) {
+            let end = all.len().min(start + width);
+            let planned = &mut all[start..end];
             let mut arm = Vec::new();
             for (index, row) in planned.iter_mut().enumerate() {
                 let Some(mut plan) = row.plan.clone() else {
@@ -270,6 +272,7 @@ impl Batch<'_> {
                     }
                 }
             }
+            let planned = &all[start..end];
             let mut marks = Vec::new();
             for (i, row) in planned.iter().enumerate() {
                 if refused.contains(&i) {
@@ -309,31 +312,21 @@ impl Batch<'_> {
                 if let Err(HostError::NotGranted(_)) = &outcome {
                     // The terminal gate can prove human presence before the
                     // decision service checks that this is the space's person.
-                    // Restore only newly planned, still unchanged proposals.
-                    if !marks.iter().any(|s: &Stored| s.proposal.state == "applied") {
-                        for chunk in planned.chunks(HOST_PUTS_MAX as usize) {
-                            let puts: Vec<_> = chunk
-                                .iter()
-                                .filter_map(|s| {
-                                    let original =
-                                        &items[*positions.get(s.proposal.id.as_str())?];
-                                    if original.plan.is_some() || s.proposal.decide != "affirm" {
-                                        return None;
-                                    }
-                                    let mut put = self.put(original);
-                                    // The host seals this write under the current actor.
-                                    put.body["effect"] = json!({"stagedBy":original.by});
-                                    put.expect = Expect::Hash(s.hash.clone());
-                                    Some(put)
-                                })
-                                .collect();
-                            if !puts.is_empty() {
-                                let _ = self.cx.record_put_many(&self.call.space, puts);
-                            }
-                        }
+                    // Give back what no decision has touched, in every batch.
+                    if result.applied.is_empty()
+                        && !marks.iter().any(|s: &Stored| s.proposal.state == "applied")
+                    {
+                        self.give_back(&all);
                     }
                 }
-                match outcome? {
+                let outcome = outcome?;
+                if plan.armed
+                    && !matches!(outcome, Ok(Some(_)))
+                    && let Some(step) = &plan.step
+                {
+                    step.discard(self.cx, self.call, self.at)?;
+                }
+                match outcome {
                     Ok(Some(effect)) => {
                         marked.state = "applied".into();
                         marked.effect = Some(effect);
@@ -414,6 +407,62 @@ impl Batch<'_> {
                 .copied()
         });
         Ok(result)
+    }
+
+    /// Whether a planned decision has already changed anything.
+    fn started(&self, row: &Stored, plan: &Plan) -> Result<bool, HostError> {
+        let p = &row.proposal;
+        if let Some(step) = &plan.step {
+            return step.started(self.cx, self.call, p, &p.id);
+        }
+        let (Some(idea), Some(n)) = (&p.idea, p.version) else {
+            return Ok(false);
+        };
+        Ok(plan.before[3] != "affirmed"
+            && apply::affirmed(self.cx, self.call, &wording_id(idea, n))? == Some(true))
+    }
+
+    /// Return the proposals whose decision never started to plain staged ones, so that they can
+    /// be unstaged or replaced, and free their slots. The call is failing already: a proposal
+    /// that cannot be returned keeps its plan, which another confirmation takes over.
+    fn give_back(&self, rows: &[Stored]) {
+        let free: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                let current = read_proposal(self.cx, self.call, &row.proposal.id);
+                let ours = matches!(current, Ok(Some(now)) if now.hash == row.hash);
+                row.plan.as_ref().filter(|_| ours).is_some_and(|plan| {
+                    matches!(self.started(row, plan), Ok(false))
+                        && plan
+                            .step
+                            .as_ref()
+                            .is_none_or(|s| s.discard(self.cx, self.call, self.at).is_ok())
+                })
+            })
+            .collect();
+        for chunk in free.chunks(HOST_PUTS_MAX as usize) {
+            let puts = chunk
+                .iter()
+                .map(|row| {
+                    let mut put = self.put(row);
+                    // The host seals this write under the current actor.
+                    put.body["effect"] = json!({"stagedBy":row.by});
+                    put
+                })
+                .collect();
+            let Ok(answers) = put_chunk(self.cx, self.call, puts, chunk.to_vec()) else {
+                continue;
+            };
+            for (answer, row) in answers {
+                if answer.is_ok()
+                    && let Some(plan) = &row.plan
+                {
+                    for keep in plan.keeps() {
+                        let _ = self.receipt(row).change(&keep, Change::Cleanup);
+                    }
+                }
+            }
+        }
     }
 
     // Check every keep before the first plan write. Existing owners can
