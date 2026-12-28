@@ -400,10 +400,11 @@ function matchesExpectation(actual: unknown, expected: unknown): boolean {
 function hasDistinctAssignment(items: unknown[], patterns: unknown[]): boolean {
 	if (patterns.length === 0) return true;
 	if (patterns.length > items.length) return false;
-	const adj: number[][] = patterns.map((pattern) => {
+	const adj: number[][] = patterns.map((pattern, p) => {
+		if (!Object.hasOwn(patterns, p)) return [];
 		const edges: number[] = [];
 		for (let j = 0; j < items.length; j++) {
-			if (matchesExpectation(items[j], pattern)) {
+			if (Object.hasOwn(items, j) && matchesExpectation(items[j], pattern)) {
 				edges.push(j);
 			}
 		}
@@ -506,12 +507,14 @@ function runMatcher(actual: unknown, expected: unknown, matcher: MatcherType): b
 
 		case 'includes':
 			if (Array.isArray(actual)) {
-				return actual.some((item) => deepEqual(item, expected));
+				return someItem(actual, (item) => deepEqual(item, expected));
 			}
 			return false;
 
 		case 'containsMatch':
-			return Array.isArray(actual) && actual.some((item) => matchesExpectation(item, expected));
+			return (
+				Array.isArray(actual) && someItem(actual, (item) => matchesExpectation(item, expected))
+			);
 
 		case 'containsAll':
 			return (
@@ -519,10 +522,14 @@ function runMatcher(actual: unknown, expected: unknown, matcher: MatcherType): b
 			);
 
 		case 'notContainsMatch':
-			return Array.isArray(actual) && !actual.some((item) => matchesExpectation(item, expected));
+			return (
+				Array.isArray(actual) && !someItem(actual, (item) => matchesExpectation(item, expected))
+			);
 
 		case 'every':
-			return Array.isArray(actual) && actual.every((item) => matchesExpectation(item, expected));
+			return (
+				Array.isArray(actual) && everyItem(actual, (item) => matchesExpectation(item, expected))
+			);
 
 		case 'gte':
 			return typeof actual === 'number' && typeof expected === 'number' && actual >= expected;
@@ -553,8 +560,12 @@ function describeAssertion(
 	passed: boolean
 ): string {
 	const status = passed ? '✓' : '✗';
-	if (matcher === 'length') {
-		return `${status} ${path}.length equals ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
+	if (matcher === 'length' || matcher === 'minLength' || matcher === 'maxLength') {
+		// Only the length is shown: formatting the value could run its getters.
+		const comparison = { length: 'equals', minLength: '>=', maxLength: '<=' }[matcher];
+		const got =
+			Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual;
+		return `${status} ${path}.length ${comparison} ${expected} (got ${got})`;
 	}
 	const actualStr = formatValue(actual);
 	const expectedStr = formatValue(expected);
@@ -570,10 +581,6 @@ function describeAssertion(
 			return `${status} ${path} ${expected ? 'exists' : 'does not exist'} (got ${actualStr})`;
 		case 'notExists':
 			return `${status} ${path} ${expected ? 'does not exist' : 'exists'} (got ${actualStr})`;
-		case 'minLength':
-			return `${status} ${path}.length >= ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
-		case 'maxLength':
-			return `${status} ${path}.length <= ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
 		case 'includes':
 			return `${status} ${path} includes ${expectedStr} (got ${actualStr})`;
 		case 'containsMatch':
@@ -609,8 +616,24 @@ function valueLength(value: string | unknown[]): number {
 	return typeof value === 'string' ? [...value].length : value.length;
 }
 
+/** Whether a slot the array itself owns satisfies `test`; empty and inherited slots never do. */
+function someItem(items: unknown[], test: (item: unknown) => boolean): boolean {
+	for (let i = 0; i < items.length; i++) {
+		if (Object.hasOwn(items, i) && test(items[i])) return true;
+	}
+	return false;
+}
+
+/** Whether every slot is the array's own and satisfies `test`; `Array.every` skips empty ones. */
+function everyItem(items: unknown[], test: (item: unknown) => boolean): boolean {
+	for (let i = 0; i < items.length; i++) {
+		if (!Object.hasOwn(items, i) || !test(items[i])) return false;
+	}
+	return true;
+}
+
 /**
- * Deep equality check.
+ * Deep equality check. An empty array slot equals only another empty slot.
  */
 function deepEqual(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
@@ -621,7 +644,12 @@ function deepEqual(a: unknown, b: unknown): boolean {
 
 	if (Array.isArray(a) && Array.isArray(b)) {
 		if (a.length !== b.length) return false;
-		return a.every((item, i) => deepEqual(item, b[i]));
+		for (let i = 0; i < a.length; i++) {
+			const filled = Object.hasOwn(a, i);
+			if (filled !== Object.hasOwn(b, i)) return false;
+			if (filled && !deepEqual(a[i], b[i])) return false;
+		}
+		return true;
 	}
 
 	if (Array.isArray(a) !== Array.isArray(b)) return false;

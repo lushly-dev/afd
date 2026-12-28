@@ -6,7 +6,7 @@ import type { CommandResult } from '@lushly-dev/afd-core';
 import { describe, expect, it, vi } from 'vitest';
 import { evaluateResult } from '../runner/evaluator.js';
 import { evaluateStep } from '../runner/scenario-runner.js';
-import type { Expectation } from '../types/scenario.js';
+import type { Expectation, Step } from '../types/scenario.js';
 
 describe('Evaluator', () => {
 	describe('evaluateResult', () => {
@@ -385,6 +385,76 @@ describe('Evaluator', () => {
 				const result = evaluateResult(actual, expected);
 
 				expect(result.passed).toBe(true);
+			});
+
+			describe('arrays with empty slots', () => {
+				const passes = (items: unknown[], matcher: Record<string, unknown>): boolean =>
+					evaluateResult(
+						{ success: true, data: { items } },
+						{ success: true, data: { items: matcher } }
+					).passed;
+				const sparse = (length: number, own: Record<number, unknown> = {}): unknown[] =>
+					Object.assign(new Array(length), own);
+				/** One empty slot whose index 0 resolves to `value` through the prototype. */
+				const inherited = (value: unknown): unknown[] =>
+					Object.setPrototypeOf(
+						new Array(1),
+						Object.assign(Object.create(Array.prototype), { 0: value })
+					);
+
+				it('equals an empty slot only to another empty slot', () => {
+					expect(passes(sparse(2), { equals: [1, 2] })).toBe(false);
+					expect(passes([1, 2], { equals: sparse(2) })).toBe(false);
+					expect(passes(sparse(1), { equals: [undefined] })).toBe(false);
+					expect(passes([undefined], { equals: sparse(1) })).toBe(false);
+					expect(passes(inherited(1), { equals: [1] })).toBe(false);
+					expect(passes(sparse(2, { 1: 'b' }), { equals: sparse(2, { 1: 'b' }) })).toBe(true);
+				});
+
+				it('fails every on an empty slot', () => {
+					expect(passes(sparse(2, { 1: { ok: true } }), { every: { ok: true } })).toBe(false);
+					expect(passes(inherited({ ok: true }), { every: { ok: true } })).toBe(false);
+					expect(passes([], { every: { ok: true } })).toBe(true);
+				});
+
+				it('matches nothing in an empty slot', () => {
+					const absent = { id: { exists: false } };
+					expect(passes(sparse(1), { containsMatch: absent })).toBe(false);
+					expect(passes(sparse(1), { containsAll: [absent] })).toBe(false);
+					expect(passes(sparse(1), { notContainsMatch: absent })).toBe(true);
+					expect(passes(sparse(2, { 1: { ok: true } }), { containsAll: [{ ok: true }] })).toBe(
+						true
+					);
+				});
+
+				it('ignores a value inherited through the prototype', () => {
+					const item = { ok: true };
+					expect(passes(inherited(item), { includes: item })).toBe(false);
+					expect(passes(inherited(item), { containsMatch: item })).toBe(false);
+					expect(passes(inherited(item), { containsAll: [item] })).toBe(false);
+					expect(passes(inherited(item), { notContainsMatch: item })).toBe(true);
+				});
+			});
+
+			it.each([
+				['minLength', 1, true],
+				['maxLength', 1, true],
+				['minLength', 2, false],
+				['maxLength', 0, false],
+			])('checks %s: %i without reading the items', (matcher, limit, passed) => {
+				const getter = vi.fn(() => 1);
+				const item = Object.defineProperty({}, 'value', { get: getter, enumerable: true });
+				const actual = { success: true, data: { items: [item] } };
+				const step: Step = {
+					command: 'item-list',
+					expect: { success: true, data: { items: { [matcher]: limit } } },
+				};
+
+				const result = evaluateStep(step, 'list', actual, 1);
+
+				expect(result.outcome).toBe(passed ? 'pass' : 'fail');
+				if (!passed) expect(result.error?.message).toContain('(got 1)');
+				expect(getter).not.toHaveBeenCalled();
 			});
 		});
 

@@ -10,7 +10,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { type Actor, isActorKind } from '@lushly-dev/afd-core';
+import type { Actor, ActorKind } from '@lushly-dev/afd-core';
 import { parse as parseYaml, YAMLError } from 'yaml';
 import { findExpectationProblems, isStepReferenceString } from '../types/matchers.js';
 import type {
@@ -24,6 +24,12 @@ import type {
 	StepScope,
 } from '../types/scenario.js';
 import { UNSUPPORTED_SCENARIO_FIELDS } from '../types/scenario.js';
+import {
+	findStepActorProblem,
+	findStepScopeProblem,
+	findUnknownKeys,
+	isRecord,
+} from '../types/step-fields.js';
 
 // ============================================================================
 // Parser Result Types
@@ -70,7 +76,6 @@ const STEP_KEYS = [
 	'advanceClockMs',
 	'follow',
 ] as const;
-const ACTOR_KEYS = ['kind', 'id', 'label', 'onBehalfOf'] as const;
 const FOLLOW_KEYS = ['input', 'expect', 'retry'] as const;
 const EXPECT_KEYS = [
 	'success',
@@ -93,18 +98,9 @@ function fail(message: string): never {
 	throw new ScenarioShapeError(message);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function checkKeys(obj: Record<string, unknown>, allowed: readonly string[], where: string): void {
-	const unknown = Object.keys(obj).filter((key) => !allowed.includes(key));
-	if (unknown.length > 0) {
-		const list = unknown.map((key) => `'${key}'`).join(', ');
-		fail(
-			`Unknown ${unknown.length === 1 ? 'field' : 'fields'} ${list} in ${where} (allowed: ${allowed.join(', ')})`
-		);
-	}
+	const problem = findUnknownKeys(obj, allowed, where);
+	if (problem) fail(problem);
 }
 
 function requireString(value: unknown, message: string): string {
@@ -274,58 +270,18 @@ function parseStep(raw: unknown, stepNum: number): Step {
  * Parse a step's `actor`: shorthand `ActorKind` string or `{ kind, id?, label?, onBehalfOf? }`.
  */
 function parseStepActor(raw: unknown, stepNum: number): Actor {
-	if (typeof raw === 'string') {
-		if (!isActorKind(raw)) {
-			fail(
-				`Step ${stepNum} 'actor' must be a valid ActorKind ('human', 'agent', 'service', 'script', 'test') or an actor object`
-			);
-		}
-		return { kind: raw };
-	}
-	if (!isRecord(raw)) {
-		fail(`Step ${stepNum} 'actor' must be an ActorKind string or an actor object`);
-	}
-	checkKeys(raw, ACTOR_KEYS, `step ${stepNum} 'actor'`);
-	if (!isActorKind(raw.kind)) {
-		fail(
-			`Step ${stepNum} 'actor.kind' must be one of 'human', 'agent', 'service', 'script', 'test'`
-		);
-	}
-	const strictOptionalString = (field: 'id' | 'label' | 'onBehalfOf'): string | undefined => {
-		if (!(field in raw)) return undefined;
-		if (typeof raw[field] !== 'string') {
-			fail(`Step ${stepNum} 'actor.${field}' must be a string`);
-		}
-		return raw[field];
-	};
-	const id = strictOptionalString('id');
-	const label = strictOptionalString('label');
-	const onBehalfOf = strictOptionalString('onBehalfOf');
-	return {
-		kind: raw.kind,
-		...(id !== undefined ? { id } : {}),
-		...(label !== undefined ? { label } : {}),
-		...(onBehalfOf !== undefined ? { onBehalfOf } : {}),
-	};
+	const problem = findStepActorProblem(raw, stepNum);
+	if (problem) fail(problem);
+	return typeof raw === 'string' ? { kind: raw as ActorKind } : { ...(raw as Actor) };
 }
 
 /**
  * Parse a step's `scope`: non-empty string or plain JSON object.
  */
-function parseStepScope(raw: unknown, stepNum: number): StepScope | undefined {
-	if (raw === undefined) {
-		return undefined;
-	}
-	if (typeof raw === 'string') {
-		if (raw.trim() === '') {
-			fail(`Step ${stepNum} 'scope' must be a non-empty string or an object`);
-		}
-		return raw;
-	}
-	if (isRecord(raw)) {
-		return raw;
-	}
-	fail(`Step ${stepNum} 'scope' must be a non-empty string or an object`);
+function parseStepScope(raw: unknown, stepNum: number): StepScope {
+	const problem = findStepScopeProblem(raw, stepNum);
+	if (problem) fail(problem);
+	return raw as StepScope;
 }
 
 /**

@@ -454,6 +454,45 @@ describe('validateScenario', () => {
 		expect(result.errors.some((e) => e.includes('Invalid reference'))).toBe(true);
 	});
 
+	const validateStep = (fields: Record<string, unknown>) =>
+		validateScenario(
+			makeScenario({
+				steps: [{ command: 'test-cmd', expect: { success: true }, ...fields } as Step],
+			}),
+			{ checkFixtures: false }
+		);
+
+	it.each([[null], [''], ['   '], [[]], [5], [true]])(
+		'refuses the step scope %j',
+		async (scope) => {
+			const result = await validateStep({ scope });
+			expect(result.valid).toBe(false);
+			expect(result.errors).toEqual(["Step 1 'scope' must be a non-empty string or an object"]);
+		}
+	);
+
+	it.each([
+		[{ kind: 'agent', extra: 1 }, "Unknown field 'extra' in step 1 'actor'"],
+		[{ kind: 'robot' }, "Step 1 'actor.kind' must be one of"],
+		[{ kind: 'agent', id: 5 }, "Step 1 'actor.id' must be a string"],
+		['robot', "Step 1 'actor' must be a valid ActorKind"],
+		[null, "Step 1 'actor' must be an ActorKind string or an actor object"],
+	])('refuses the step actor %j', async (actor, message) => {
+		const result = await validateStep({ actor });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual([expect.stringContaining(message)]);
+	});
+
+	it('accepts text and object scopes and well-formed actors', async () => {
+		for (const fields of [
+			{ scope: 'workspace:personal', actor: 'agent' },
+			{ scope: { workspace: 'personal' }, actor: { kind: 'agent', id: 'a1', label: undefined } },
+			{ scope: undefined, actor: undefined },
+		]) {
+			expect((await validateStep(fields)).errors).toEqual([]);
+		}
+	});
+
 	it('returns metadata', async () => {
 		const result = await validateScenario(makeScenario(), { checkFixtures: false });
 		expect(result.metadata.name).toBe('Test Scenario');

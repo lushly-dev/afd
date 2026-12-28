@@ -9,6 +9,7 @@ import { dirname } from 'node:path';
 import { findExpectationProblems } from '../types/matchers.js';
 import type { Scenario } from '../types/scenario.js';
 import { UNSUPPORTED_SCENARIO_FIELDS } from '../types/scenario.js';
+import { findStepActorProblem, findStepScopeProblem } from '../types/step-fields.js';
 import { loadFixture } from './fixture-loader.js';
 
 /**
@@ -96,8 +97,6 @@ export async function validateScenario(
 		}
 	}
 
-	const validActorKinds = new Set(['human', 'agent', 'service', 'script', 'test']);
-
 	// Validate each step
 	for (const [index, step] of (scenario.steps ?? []).entries()) {
 		const stepNum = index + 1;
@@ -106,20 +105,11 @@ export async function validateScenario(
 			errors.push(`Step ${stepNum}: Missing required field 'command'`);
 		}
 
-		if (step.actor !== undefined) {
-			const validActor =
-				typeof step.actor === 'string'
-					? validActorKinds.has(step.actor)
-					: typeof step.actor === 'object' &&
-						step.actor !== null &&
-						!Array.isArray(step.actor) &&
-						validActorKinds.has(step.actor.kind) &&
-						(step.actor.id === undefined || typeof step.actor.id === 'string') &&
-						(step.actor.label === undefined || typeof step.actor.label === 'string') &&
-						(step.actor.onBehalfOf === undefined || typeof step.actor.onBehalfOf === 'string');
-			if (!validActor) {
-				errors.push(`Step ${stepNum}: 'actor' must be a valid ActorKind or Actor object`);
-			}
+		for (const problem of [
+			step.actor === undefined ? undefined : findStepActorProblem(step.actor, stepNum),
+			step.scope === undefined ? undefined : findStepScopeProblem(step.scope, stepNum),
+		]) {
+			if (problem) errors.push(problem);
 		}
 
 		if (
