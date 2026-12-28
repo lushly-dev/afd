@@ -9,10 +9,11 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { DocumentRecordV1, DocumentSourceV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter, TypedBatchOperation } from '@lushly-dev/local-db';
+import type { ListCommandV1 } from '../apps/connected-offer.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { keepAnswer, keptFor, type ShownWords } from './connected-answer.js';
-import { type Connected, type ListCommandV1, listCommandOf, readsList } from './connected-asked.js';
+import { type Connected, listCommandOf, readsList } from './connected-asked.js';
 import {
 	byAgent,
 	type ChangeInputV1,

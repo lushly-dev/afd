@@ -39,6 +39,7 @@ import {
 } from '../boot-commands.js';
 import { closedObject } from '../closed-object.js';
 import { PALETTE_SEARCH_LIMIT } from '../commands.js';
+import type { DocumentCheck } from '../documents/document-types.js';
 import {
 	DOCUMENTS_VIEW_ID,
 	documentsViewId,
@@ -91,9 +92,10 @@ export const paletteGroupOf = (item: object): number => GROUPS.get(item) ?? 2;
 const PICKER_HIDDEN: ReadonlySet<string> = new Set(['event-list', 'event-ack', 'shell-open']);
 
 /** The kinds `palette-search { kind }` filters by (3.10). */
-const PALETTE_KINDS = ['command', 'document', 'setting'] as const;
-/** On a tie of score: a command, then a document, then a setting (documents specification, 8.2), then by name. */
+const PALETTE_KINDS = ['app', 'command', 'document', 'setting'] as const;
+/** On a tie of score: an app to open (D272), a command, then a document, then a setting (documents specification, 8.2), then by name. */
 const KIND_RANK: Readonly<Record<string, number>> = {
+	app: -1,
 	command: 0,
 	'pack-command': 0,
 	document: 1,
@@ -120,6 +122,8 @@ export interface ShellCommandDeps {
 	paletteOnly?(): ReadonlySet<string> | undefined;
 	commandSet(): number;
 	scope: ScopeRuntime;
+	/** Whether who called may enter a project as the shared store has it (#6170). */
+	check: Pick<DocumentCheck, 'allows'>;
 	apps(): AppsRuntime;
 	/** What layout reads/refusals tell the journal's order (#6164). */
 	recordOrder?(
@@ -431,20 +435,26 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		const only = deps.paletteOnly?.();
 		// Rows of each kind the filter keeps (phase 4 specification, 3.10). A signed-out `provider` page lists only its
 		// commands (phase 3 specification, 2.1).
-		const settingRows =
-			only === undefined && (kind === undefined || kind === 'setting')
-				? ((await deps.settingRows?.()?.search(query, context, limit)) ?? [])
-				: [];
+		const wants = (rows: typeof kind) => only === undefined && (kind ?? rows) === rows;
+		const settingRows = wants('setting')
+			? ((await deps.settingRows?.()?.search(query, context, limit)) ?? [])
+			: [];
 		if (kind === 'setting') return settingRows;
-		const documentRows =
-			only === undefined && (kind === undefined || kind === 'document')
-				? ((await deps.documentRows?.search(query, context.actor, limit)) ?? [])
-				: [];
+		const documentRows = wants('document')
+			? ((await deps.documentRows?.search(query, context.actor, limit)) ?? [])
+			: [];
 		if (kind === 'document') return documentRows;
-		// Every app's commands that can open in this scope and are loaded (`paletteRows` leaves out the rest), ranked by the
-		// active app, then the active tab's owner, then the rest (phase 4 specification, 7.1; A-P0-1); each names its app.
 		const app = state.activeApp();
 		const owner = app === null ? ((await deps.editorOwner?.()) ?? null) : null;
+		// The way to an app's own page (D272). Rows that cannot be read, or whose chunk does not load, are left out alone.
+		const appRows = wants('app')
+			? await import('./apps-to-open.js')
+					.then(({ appsToOpen }) => appsToOpen(deps, context, query, limit, app))
+					.catch(() => [])
+			: [];
+		if (kind === 'app') return appRows;
+		// Every app's commands that can open in this scope and are loaded (`paletteRows` leaves out the rest), ranked by the
+		// active app, then the active tab's owner, then the rest (phase 4 specification, 7.1; A-P0-1); each names its app.
 		const commandSet = deps.commandSet();
 		// Built again when the rows themselves change, not only the commands: a change of scope or of an app's
 		// availability hides or shows an app's commands (the trust review's blocker 10).
@@ -466,10 +476,14 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		}
 		const { instances } = index;
 		// Every match, so the rank groups apply before the limit does.
-		const commands = index.index.search(query, Math.max(limit, index.index.size)).map((item) => {
-			const instance = instances.get(item.name);
+		const found = index.index.search(query, Math.max(limit, index.index.size));
+		const commands = [...appRows, ...found].map((item) => {
+			const instance = item.kind ? item.name : instances.get(item.name);
+			// An app's own row names it in its title, and is the same here as in a search for apps alone.
 			const row =
-				instance === undefined ? item : { ...item, app: deps.appTitle?.(instance) ?? instance };
+				item.kind || instance === undefined
+					? item
+					: { ...item, app: deps.appTitle?.(instance) ?? instance };
 			GROUPS.set(
 				row,
 				instance === undefined ? 2 : instance === app ? 0 : instance === owner ? 1 : 2
@@ -482,10 +496,9 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 			if (instance !== undefined)
 				GROUPS.set(row, instance === app ? 0 : instance === owner ? 1 : 2);
 		}
-		const packRows =
-			only === undefined && (kind === undefined || kind === 'command')
-				? (deps.packCommandRows?.()?.search(query, context, limit) ?? [])
-				: [];
+		const packRows = wants('command')
+			? (deps.packCommandRows?.()?.search(query, context, limit) ?? [])
+			: [];
 		// By rank group, then score, then a command, a document and a setting on a tie (8.2), then by name, so a result is
 		// deterministic (phase 4 specification, 3.10); the editor owner's document's instance commands first of all (5.4).
 		const first = owner !== null ? deps.instanceCommands?.(owner) : undefined;
@@ -629,7 +642,7 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 	>({
 		name: 'palette-search',
 		description:
-			'Search what the palette can run or open: commands, documents and settings, by name, title and description. Name a kind to search one',
+			'Search what the palette can run or open: apps, commands, documents and settings, by name, title and description. Name a kind to search one',
 		...PALETTE_READ,
 		input: paletteSearchInput,
 		jsonSchema: closedObject(

@@ -646,13 +646,11 @@ export function createPersona(deps: PersonaDeps) {
 					const sections = new Set<string>(persona?.emphasis.sections ?? []);
 					if (apps.size === 0 && sections.size === 0) return result;
 					const instances = new Map(rows().map((row) => [row.name, row.instance]));
-					const first = (item: PaletteItem): boolean =>
-						item.kind === 'document'
-							? sections.has('documents')
-							: item.kind === 'setting'
-								? sections.has('settings')
-								: apps.has(instances.get(item.name) as string) ||
-									sections.has(SECTION_OF[categoryOf(item.name) as string] as string);
+					const first = ({ kind, name }: PaletteItem): boolean =>
+						kind === 'document' || kind === 'setting'
+							? sections.has(`${kind}s`)
+							: apps.has((kind === 'app' ? name : instances.get(name)) as string) ||
+								sections.has(SECTION_OF[categoryOf(name) as string] as string);
 					// After the active app's rank (phase 4's 7.1, A-P0-1): emphasis orders within each rank group, hiding none.
 					return {
 						...result,

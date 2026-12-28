@@ -1,7 +1,7 @@
 /** `bandFor` over every row of the phase 2 specification's 7.1 (E3's units). */
 
 import { describe, expect, it } from 'vitest';
-import { bandFor, dimmedTip, railOrder } from './bands.js';
+import { bandFor, dimmedTip, landingFor, railOrder } from './bands.js';
 
 const row = (
 	scopeLevels: Array<'workspace' | 'project'>,
@@ -50,6 +50,17 @@ describe('P2-E3: bandFor (7.1)', () => {
 		expect(bandFor(row(['workspace'], { rail: false }), undefined)).toBeNull();
 		expect(bandFor(row(['project'], { state: 'disabled' }), 'prj_atlas')).toBeNull();
 		expect(bandFor(row(['workspace'], { state: 'gated' }), undefined)).toBeNull();
+	});
+
+	it('heads main with what can be chosen there, counting only the apps that have an entry (D272)', () => {
+		const none = row(['workspace'], { rail: false });
+		const dimmed = row(['project'], { available: false });
+		const off = row(['workspace'], { state: 'disabled' });
+		expect(landingFor([], undefined)).toBe('No apps yet');
+		expect(landingFor([none, row(['workspace'])], undefined)).toBe('Choose an app');
+		expect(landingFor([dimmed], undefined)).toBe('Choose an app');
+		expect(landingFor([none, off], undefined)).toBe('Choose a project');
+		expect(landingFor([none, off], 'prj_atlas')).toBe('Choose a document');
 	});
 
 	it('sorts by order, then instance, and says why an entry is dimmed', () => {

@@ -966,6 +966,7 @@ export async function createLateParts(
 			...boot,
 			...createShellCommands({
 				...deps,
+				check: documents,
 				writeAppearance: (patch, context) => (settings as Settings).writeAppearance(patch, context),
 				editorOwner: editor.owner,
 				documentRows: rows,

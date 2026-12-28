@@ -40,6 +40,7 @@ import {
 	type PresentationV0,
 	presentLayout,
 } from '../layout-class.js';
+import { landingFor } from '../rail/bands.js';
 import { RailBands } from '../rail/rail-bands.js';
 import type { CopyTargetV1 } from '../reference.js';
 import type { ResizeDetail } from '../resize.js';
@@ -116,7 +117,6 @@ interface ShellFailure {
 /** How long main stays busy for a persisted owner before saying it could not load (2.2). */
 const MAIN_BUSY_MS = 15_000;
 const COULD_NOT_LOAD = 'Could not load. Reload to try again.';
-const NO_APPS = 'No apps yet';
 
 const sideEmpty = {
 	sidebar: "The active app's navigation will appear here.",
@@ -391,7 +391,7 @@ export class LoamShell extends FASTElement {
 			panelMax: LAYOUT_DEFAULTS_V0.panel.default,
 			failure: null,
 			booted: false,
-			landing: NO_APPS,
+			landing: landingFor(),
 			mainBusy: false,
 			workspaceName: '',
 			projectName: '',
@@ -555,7 +555,7 @@ export class LoamShell extends FASTElement {
 					: null;
 		// A persisted documents section too: its editors restore in stage B (documents specification, 6).
 		if (found && (owner ?? state.section === 'documents')) this.#holdMain();
-		else this.landing = list?.apps.length ? 'Choose an app' : NO_APPS;
+		else this.landing = landingFor(list?.apps, state.scope.project);
 		this.booted = true;
 		this.#present();
 		await Updates.next();
@@ -660,7 +660,7 @@ export class LoamShell extends FASTElement {
 			return;
 		}
 		// The owner's surface is in, so a heading the 15-second timer set no longer holds.
-		if (this.landing === COULD_NOT_LOAD) this.landing = 'Choose an app';
+		if (this.landing === COULD_NOT_LOAD) this.landing = this.rail.landing;
 		this.releaseMain();
 	}
 
@@ -741,12 +741,7 @@ export class LoamShell extends FASTElement {
 	 */
 	async #appsListed(): Promise<void> {
 		if (!this.urlBooted || this.appCount === 0 || this.kernel?.lateFailure) return;
-		if (!this.$fastController.isConnected) return;
-		if (this.apps) {
-			// Surfaces a signed-out toast or modal loaded with no app listed: main's landing is the empty shell's.
-			if (this.landing === NO_APPS) this.landing = 'Choose an app';
-			return;
-		}
+		if (this.apps || !this.$fastController.isConnected) return;
 		await this.#loadApps();
 		// Read again: the load set it, which the check above cannot see.
 		await (this.apps as ShellApps | null)?.start();

@@ -9,12 +9,13 @@ import type { ConnectedDocumentType, ManifestV5 } from '@lushly-dev/loam-manifes
 import type { DocumentRecordV1, DocumentTypeV1, NewItemV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it, vi } from 'vitest';
+import { writeCommandOf } from '../apps/connected-offer.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { createKernelParts, type KernelPartsOptions } from '../kernel.js';
 import { DOCUMENT_KIT } from '../late/command-kit.js';
+import type { PaletteItem } from '../palette-index.js';
 import { createFixedEnvironment, createFixturePorts } from '../testing.js';
 import type { LoamKernel } from '../types.js';
-import { writeCommandOf } from './connected-asked.js';
 import { ASKED_MS } from './connected-create.js';
 import { connectedMake } from './connected-make.js';
 import {
@@ -1102,6 +1103,225 @@ describe('D271: an app that is turned off between Loam’s own checks and the ca
 		} as never);
 		expect(error?.code).toBe('DOCUMENT_TYPE_UNAVAILABLE');
 		expect(metadata).toEqual({ 'dev.loam/kept-by': '' });
+	});
+});
+
+describe('D272: an app that Loam has make its documents', () => {
+	const shown = async (kernel: LoamKernel) => {
+		const { data } = await kernel.call<{ apps: object[] }>('app-list');
+		return data?.apps[0];
+	};
+	/** Each app's place in the rail, beside New's lines in the project, for one that Loam may leave out of it. */
+	const stands = async ({ kernel, scope }: Pick<Started, 'kernel' | 'scope'>) => {
+		const { data } = await kernel.call<{ apps: Array<{ instance: string; rail: boolean }> }>(
+			'app-list'
+		);
+		const made = await kernel.call<{ items: NewItemV1[] }>('new-list', {}, { scope });
+		return {
+			rail: Object.fromEntries(data?.apps.map(({ instance, rail }) => [instance, rail]) ?? []),
+			lines: made.data?.items.length,
+		};
+	};
+	const TWIN = { instance: 'zeta', prefix: 'zeta', route: 'mounts/zeta/mcp' };
+	const search = async (kernel: LoamKernel, input: object, context: object = {}) => {
+		const { data, error } = await kernel.call<{ items: PaletteItem[] }>(
+			'palette-search',
+			input,
+			context
+		);
+		expect(error).toBeUndefined();
+		return data?.items ?? [];
+	};
+	const apps = (kernel: LoamKernel, query = 'stationer', context: object = {}) =>
+		search(kernel, { query, kind: 'app' }, context);
+
+	it('is found the same by a search for apps and by one for anything, and names no app twice', async () => {
+		const commands = { 'work-card-make': { expose: { palette: true } } };
+		const { kernel } = await started({ twin: TWIN, entry: { commands } });
+		const only = await apps(kernel);
+		expect(only.map(({ name }) => name)).toEqual(['work', 'zeta']);
+		const all = await search(kernel, { query: 'stationer' });
+		expect(all.filter(({ kind }) => kind === 'app')).toEqual(only);
+		for (const row of only) expect(row).not.toHaveProperty('app');
+		// A command still names its app.
+		const found = await search(kernel, { query: 'work-card-make' });
+		expect(found).toContainEqual(
+			expect.objectContaining({ name: 'work-card-make', app: 'Stationer (work)' })
+		);
+	});
+
+	it('has no place in the rail, unless its manifest asks for one or Loam makes none', async () => {
+		const { kernel } = await started();
+		expect(await shown(kernel)).toMatchObject({ state: 'ready', rail: false });
+		const asks = await started({ surfaces: { rail: { label: 'Stationer' } } });
+		expect(await shown(asks.kernel)).toMatchObject({ rail: true });
+		const lists = await started({
+			type: typeWith({
+				create: undefined,
+				rename: undefined,
+				remove: undefined,
+				restore: undefined,
+			}),
+		});
+		expect(await shown(lists.kernel)).toMatchObject({ rail: true });
+	});
+
+	it('is there for a second instance, whose type the first one has, until that one is turned off', async () => {
+		const made = await started({ twin: TWIN });
+		const { kernel } = made;
+		expect(await stands(made)).toEqual({ rail: { work: false, zeta: true }, lines: 2 });
+		const enable = async (enabled: boolean) =>
+			expect(
+				(await kernel.call('workspace-app-set', { instance: 'work', enabled })).error
+			).toBeUndefined();
+		// The line in New is the other's then.
+		await enable(false);
+		expect(await stands(made)).toMatchObject({ rail: { zeta: false }, lines: 2 });
+		await enable(true);
+		expect(await stands(made)).toEqual({ rail: { work: false, zeta: true }, lines: 2 });
+	});
+
+	it('is there for the instance that comes later in the order, whichever is written first', async () => {
+		const made = await started({ entry: { order: 9 }, twin: { ...TWIN, order: 1 } });
+		expect(await stands(made)).toEqual({ rail: { zeta: false, work: true }, lines: 2 });
+	});
+
+	it.each([
+		['deletes something', { is: { 'card-make': { destructive: true } } }, {}],
+		[
+			'is not offered to people here',
+			{},
+			{ commands: { 'work-card-make': { expose: { palette: false } } } },
+		],
+		['is one that it does not have', { lacks: ['card-make'] }, {}],
+	])('comes back there once it has connected and what makes them %s', async (_why, has, entry) => {
+		const app = Object.assign(new Stationer(), has);
+		const options = { entry };
+		// Until then New has a line, which says that it is not connected.
+		const before = await boot(app, options);
+		const { data } = await before.kernel.call<{ id: string }>('project-create', { name: 'Atlas' });
+		const scope = { workspace: 'personal', project: data?.id as string };
+		await vi.waitFor(async () =>
+			expect(await stands({ ...before, scope })).toEqual({ rail: { work: false }, lines: 2 })
+		);
+		const made = await started(options, app);
+		expect(await stands(made)).toEqual({ rail: { work: true }, lines: 0 });
+		// It does not go again while the app is away.
+		app.up = false;
+		await made.kernel.call('app-instance-refresh', { instance: 'work' });
+		expect(await shown(made.kernel)).toMatchObject({ state: 'failed' });
+		expect((await stands(made)).rail).toEqual({ work: true });
+	});
+
+	it('stays away while one of its types is still made in New', async () => {
+		const app = new Stationer();
+		const made = await started({}, app);
+		app.up = false;
+		await made.kernel.call('app-instance-refresh', { instance: 'work' });
+		expect(await stands(made)).toEqual({ rail: { work: false }, lines: 2 });
+	});
+
+	it('is back there while Loam refuses it, since New cannot say so', async () => {
+		const { kernel } = await boot(new Stationer(), { entry: { audience: undefined } });
+		await kernel.startInstances();
+		expect(await shown(kernel)).toMatchObject({ state: 'refused', rail: true });
+		expect(await apps(kernel)).toMatchObject([
+			{ kind: 'app', name: 'work', title: 'Open Stationer', description: 'Not loaded' },
+		]);
+	});
+
+	it('is found by its name, above its own commands, and by its kind alone', async () => {
+		const { kernel } = await started({ entry: { instance: 'stationer', prefix: 'stationer' } });
+		const [first, second] = await search(kernel, { query: 'stationer' });
+		expect(second).toMatchObject({ name: 'stationer-card-list', app: 'Stationer' });
+		expect(first).toMatchObject({
+			kind: 'app',
+			name: 'stationer',
+			title: 'Open Stationer',
+			description: 'Its own page',
+		});
+		expect(await apps(kernel, 'open')).toHaveLength(1);
+		// By its instance's own name too, where that is another.
+		const work = await started();
+		expect(await apps(work.kernel, 'work')).toMatchObject([
+			{ name: 'work', title: 'Open Stationer' },
+		]);
+		for (const kind of ['command', 'document', 'setting'])
+			for (const item of await search(kernel, { query: 'stationer', kind }))
+				expect(item.kind).not.toBe('app');
+		// Nothing was looked for, so nothing is offered.
+		expect(await apps(kernel, ' ')).toEqual([]);
+		// It is the page that shows, so there is nothing to open.
+		expect((await kernel.call('app-open', { instance: 'stationer' })).error).toBeUndefined();
+		expect(await apps(kernel)).toEqual([]);
+	});
+
+	it('leaves out its row alone where who may enter the project cannot be read', async () => {
+		const store = new MemoryAdapter();
+		const { kernel, scope } = await started({ store });
+		expect(await apps(kernel, 'stationer', { scope })).toHaveLength(1);
+		const get = store.get.bind(store);
+		const spy = vi.spyOn(store, 'get').mockImplementation(async (from, id) => {
+			if (from === 'project') throw new Error('The store is gone');
+			return get(from, id);
+		});
+		expect(await apps(kernel, 'stationer', { scope })).toEqual([]);
+		const found = await search(kernel, { query: 'project' }, { scope });
+		expect(found.map(({ name }) => name)).toContain('project-create');
+		expect(spy).toHaveBeenCalledWith('project', scope.project);
+	});
+
+	it('says there that it is not connected, from the start or once Loam has asked it something', async () => {
+		const app = new Stationer();
+		const made = await started({}, app);
+		app.up = false;
+		await sync(made);
+		expect(await shown(made.kernel)).toMatchObject({ state: 'ready' });
+		expect(await apps(made.kernel, 'stationer', { scope: made.scope })).toMatchObject([
+			{ description: 'Not connected' },
+		]);
+		const late = await boot(app);
+		await late.kernel.startInstances();
+		expect(await shown(late.kernel)).toMatchObject({ state: 'failed', rail: false });
+		expect(await apps(late.kernel)).toMatchObject([{ description: 'Not connected' }]);
+	});
+
+	it('says there what to do where it does not open, and nothing of a project one may not enter', async () => {
+		const { kernel } = await started({ entry: { projects: ['atlas'] } });
+		const choose = [
+			{ name: 'work', description: 'Choose a project to open Stationer', disabled: true },
+		];
+		const { data: made } = await kernel.call<{ id: string }>('project-create', { name: 'Beacon' });
+		const at = (project?: string) => ({ scope: { workspace: 'personal', project } });
+		expect(await apps(kernel, 'stationer', at())).toMatchObject(choose);
+		expect(await apps(kernel, 'stationer', at(made?.id))).toMatchObject([
+			{ description: 'Stationer is not available in Beacon', disabled: true },
+		]);
+		const { data } = await kernel.call<{ projects: Array<{ id: string; slug: string }> }>(
+			'project-list'
+		);
+		const atlas = data?.projects.find(({ slug }) => slug === 'atlas')?.id;
+		const [open] = await apps(kernel, 'stationer', at(atlas));
+		expect(open).toMatchObject({ description: 'Its own page' });
+		expect(open).not.toHaveProperty('disabled');
+		await otherSignsIn(kernel);
+		const closed = await kernel.call('project-update', {
+			project: atlas,
+			access: { mode: 'restricted', members: ['mock-user-other@example.com'] },
+		});
+		expect(closed.error).toBeUndefined();
+		expect(await apps(kernel, 'stationer', at(atlas))).toMatchObject([
+			{ description: 'Its own page' },
+		]);
+		const mine = { method: 'credentials', email: 'me@example.com', password: 'pw' };
+		expect((await kernel.call('auth-sign-in', mine)).error).toBeUndefined();
+		expect(await apps(kernel, 'stationer', at(atlas))).toMatchObject(choose);
+		// Turned off, it opens nowhere.
+		const off = await started();
+		expect(
+			(await off.kernel.call('workspace-app-set', { instance: 'work', enabled: false })).error
+		).toBeUndefined();
+		expect(await apps(off.kernel)).toEqual([]);
 	});
 });
 

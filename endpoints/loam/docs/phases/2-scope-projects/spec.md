@@ -413,7 +413,7 @@ change.**
 | `boot.title`, `icon`, `order` | What phase 1's `app-list` computes: the entry's override, then the manifest's, then the default |
 | `boot.kind` | `plugin.kind`, or `native` when the manifest cannot be read |
 | `boot.scope_levels` | `app.scope_levels`, default `["workspace"]`. A mounted entry with `projects` is `["project"]` ([9.1](#91-an-instance-and-its-projects-d55)) |
-| `boot.rail` | `false` when the manifest of a `native` or `view` app declares `ui.documents` and no rail, sidebar or main ([8.3](#83-new-keys)). `true` otherwise, also for a refused package and a connected app |
+| `boot.rail` | `false` when the manifest of a `native` or `view` app declares `ui.documents` and no rail, sidebar or main ([8.3](#83-new-keys)), or when that of a connected app declares no rail and has a document type that names `create` and that no entry before it in the rail's order declares (D272). `true` otherwise, also for a refused package. `inRail` and `typeHolders`, in the manifest package, are the rule here and in the kernel |
 | `boot.parts`, `boot.layout` | The parts the surfaces declare, and `ui.layout`. Stage A gives them to `firstLayoutOf(parts, layout)`, `firstLayout` of `apps/entry.ts` moved to `layout.ts` |
 | `boot.refusal` | `null`, or the `{ code, message, suggestion }` that `readManifest` or the entry's checks refused it with |
 
@@ -1142,7 +1142,7 @@ D5 and D29, with what the proposal adds. The rail has **two bands, with a divide
 - **One entry per app.** A dual-scope app moves with `moveBefore` where the browser has it, which keeps its state and focus, and otherwise by re-inserting it and restoring focus if it held it, since re-parenting blurs and reconnects. E3 tests that a focused entry keeps focus.
 - **D29 with no active project: the bottom band. Confirmed by the owner on 2026-11-03.** The table follows D29's "otherwise in workspace scope" and the proposal's text. D5's "lists apps that never take a project" was written before dual-scope apps were decided, and reads as apps with no project at this moment, as the band table above says ([decisions](../../decisions.md), D5 and D75).
 - **A dimmed entry** stays in the Tab order. A press does nothing but show its tooltip, and `app-open` from anyone answers `SCOPE_PROJECT_REQUIRED`, journaled.
-- **`rail: false`** apps, a document-only plugin such as `notes`, have no entry. `app-list` still lists them, with `rail: false`, since a person finds them through New and the documents section.
+- **`rail: false`** apps, a document-only plugin such as `notes`, have no entry. `app-list` still lists them, with `rail: false`, since a person finds them through New and the documents section, and the page of one that has a page through search, as `Open <app>` ([documents, 8.2](../2-documents/spec.md#82-moving-around)). While such an app is open nothing in the rail is marked (D272).
 - **A disabled instance** has no entry ([4.1](#41-the-workspace-store-d73)).
 - **With no apps at all,** the rail holds Projects, the switcher, Documents, the divider hidden, and Settings. **This changes phase 0's "rail holds only the settings entry",** for an empty shell, so step 6 amends those tests, and `design.md`'s line for `loam-rail`. The landing's text stays. Principle 1 stands: a section aggregates across apps and is the shell's.
 
@@ -1269,7 +1269,7 @@ P3 gives Loam `app`, `native`, `view`, `ui` and `agent`, so every new key is und
 | `ui.surfaces.sidebar.shape` | Adds `tree`, for native and view, needing `command`. Its row in `refusal-map.ts` goes |
 | `ui.project_summary` | `{ command }`, [7.7](#77-project-summary). `MANIFEST_SUMMARY_INVALID`. Refused for `mounted`, as its commands are unknown until discovery |
 | `ui.documents`, `ui.new` | [Documents specification](../2-documents/spec.md#2-the-document-type-registry) |
-| A rail-less plugin | No new key. A manifest with `ui.documents`, and no `ui.surfaces.rail`, `sidebar` or `main`, has `rail: false`. A `mounted` one keeps its entry, the way to its own page (D263). Phase 1's "absent, a default entry" stays for all others |
+| A rail-less plugin | No new key. A manifest with `ui.documents`, and no `ui.surfaces.rail`, `sidebar` or `main`, has `rail: false`. A `mounted` one that declares no `ui.surfaces.rail` has `rail: false` only while New has a line for one of its types that names `create`, so that New is the way to it (D272): the type is registered here to this instance, and its app runs the command as Loam needs, or has not been connected yet to say. One whose types another instance has keeps its entry, one that only lists documents does (D263), and so does a refused one. One found, once connected, to run none of those commands gets its entry then, in its place in the order, and no other entry is moved in the list or loses focus. Phase 1's "absent, a default entry" stays for all others |
 
 `REFUSALS_LATER` for those keys in `refusal-map.ts:103-105` goes. `ui.account`, `settings`, `experiments`, `menus` and `automations` keep theirs.
 

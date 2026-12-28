@@ -966,7 +966,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		} catch {}
 	for (const spec of installs) installArtifact(spec, false);
 
-	const ops = createOperations(records, host);
+	const ops = createOperations(records, host, commands);
 
 	/** A connected mounted instance enabled where `scope` is (9.3), or the refusal that says why not. */
 	function mountedIn(instance: string, scope: ScopeV1): MountedHost | CommandResult<never> {
