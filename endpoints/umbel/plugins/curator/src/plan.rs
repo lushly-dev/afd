@@ -52,6 +52,8 @@ struct Batch {
     drafts: Vec<Planned>,
     withdraw: Vec<Value>,
     withdrawals: Vec<Withdrawal>,
+    /// The records whose draft is to be withdrawn, in this batch or, past its cap, a later one.
+    stale: BTreeSet<String>,
     cited: BTreeSet<String>,
     deferred: u64,
 }
@@ -63,13 +65,16 @@ impl Batch {
             drafts: Vec::new(),
             withdraw: Vec::new(),
             withdrawals: Vec::new(),
+            stale: BTreeSet::new(),
             cited: BTreeSet::new(),
             deferred: 0,
         }
     }
 
-    /// Ask for `withdrawal` unless the batch's cap is reached (then it waits for a later run).
+    /// Ask for `withdrawal` unless the batch's cap is reached (then it waits for a later run, its
+    /// record left as it is).
     fn withdraw(&mut self, withdrawal: Withdrawal) {
+        self.stale.insert(withdrawal.id.clone());
         if self.withdrawals.len() >= MAX_ITEMS {
             self.deferred += 1;
             return;
@@ -89,9 +94,9 @@ impl Batch {
     }
 }
 
-/// Whether `id` is withdrawn in this batch.
+/// Whether `id`'s draft is to be withdrawn, so nothing is drafted over it this run.
 fn withdrawing(batch: &Batch, id: &str) -> bool {
-    batch.withdrawals.iter().any(|w| w.id == id)
+    batch.stale.contains(id)
 }
 
 fn plan(_input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {

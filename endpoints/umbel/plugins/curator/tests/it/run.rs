@@ -309,6 +309,70 @@ async fn the_scan_rotates_so_every_record_is_reached_across_runs() {
 }
 
 #[tokio::test]
+async fn the_scan_continues_from_the_last_record_the_reading_limit_allowed() {
+    // (records, listed at most, reads per run): the reading limit stops each run part way through
+    // what it may list, within one page and across the wrap to the newest.
+    for (records, max_records) in [(5u64, 10), (6, 4)] {
+        let mut fx = Fx::new();
+        for n in 1..=records {
+            plain(&mut fx, n);
+        }
+        fx.pack(|pack| {
+            pack.replace(
+                "max_records = 5000",
+                &format!("max_records = {max_records}"),
+            )
+            .replace("max_gets = 500", "max_gets = 2")
+        });
+        fx.at(day(8));
+        let state = state_id("main", "human:local");
+        let mut drafted = 0;
+        let mut cursors = Vec::new();
+        for _ in 0..3 {
+            let report = fx.report().await;
+            assert_eq!(report["counts"]["read"], 2, "{report}");
+            // What this run left unread, however many it could have listed.
+            assert_eq!(report["counts"]["remaining"], records - 2, "{report}");
+            drafted += report["counts"]["drafted"].as_u64().unwrap();
+            let cursor = fx.curator_body("state", &state).unwrap()["scanAfter"].clone();
+            assert!(cursor.is_object(), "{cursor}");
+            assert!(!cursors.contains(&cursor), "{cursor} again: {cursors:?}");
+            cursors.push(cursor);
+        }
+        assert_eq!(
+            drafted, records,
+            "every record reached in three runs of two: {cursors:?}"
+        );
+        assert_eq!(fx.stubs().len() as u64, records);
+
+        // The list of candidates still counts everything it may list.
+        let listed = records.min(max_records);
+        let counts = data(&fx.candidates().await)["counts"].clone();
+        assert_eq!(counts["listed"], listed, "{counts}");
+        assert_eq!(counts["eligible"], listed, "{counts}");
+        assert_eq!(counts["read"], 2, "{counts}");
+        assert_eq!(counts["unread"], listed - 2, "{counts}");
+    }
+}
+
+#[tokio::test]
+async fn a_scan_that_reads_its_limit_on_the_last_record_leaves_nothing() {
+    let mut fx = Fx::new();
+    for n in 1..=2 {
+        plain(&mut fx, n);
+    }
+    fx.pack(|pack| pack.replace("max_gets = 500", "max_gets = 2"));
+    fx.at(day(8));
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["drafted"], 2, "{report}");
+    assert_eq!(report["counts"]["remaining"], 0, "{report}");
+    let state = fx
+        .curator_body("state", &state_id("main", "human:local"))
+        .unwrap();
+    assert_eq!(state["scanAfter"], Value::Null, "{state}");
+}
+
+#[tokio::test]
 async fn the_rotating_scan_reaches_older_records_past_unreadable_ones() {
     // Helper: write record `n` at timestamp `T0 + n * 1000` in session s1 and observe it in s2.
     let write_plain_at = |fx: &mut Fx, n: u64| {

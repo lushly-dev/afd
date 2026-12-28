@@ -226,6 +226,108 @@ async fn a_rejected_review_is_quiet_and_a_changed_document_withdraws_its_draft()
 }
 
 #[tokio::test]
+async fn a_review_refused_for_its_used_key_is_withdrawn_then_drafted_again() {
+    let mut fx = Fx::new();
+    due(&mut fx, "due", Some(day(10)));
+    fx.at(day(1));
+    assert_eq!(fx.report().await["counts"]["reverify"], 1);
+    let id = review_id("main", "human:local", "notes/due");
+    let old = stub_for(&fx, "notes/due").unwrap();
+    // The review's record forgets that draft, so the next run renders another under its key.
+    let mut review = fx.curator_body("review", &id).unwrap();
+    review["status"] = json!("withdrawn");
+    review["proposal"] = Value::Null;
+    review["drafts"] = json!(0);
+    fx.put_curator_record("review", &id, review, &["principal:human:local"]);
+
+    fx.at(day(2));
+    let report = fx.report().await;
+    assert_eq!(
+        report["refused"],
+        json!([{ "doc": "notes/due", "code": "PROPOSAL_KEY_REUSED" }])
+    );
+    let review = fx.curator_body("review", &id).unwrap();
+    assert!(record_validator().is_valid(&review), "{review:#}");
+    assert_eq!(review["status"], "ready", "{review:#}");
+    assert_eq!(review["proposal"], old["id"]);
+    assert_eq!(review["drafts"], 2);
+    assert_eq!(review["quietUntil"], Value::Null);
+
+    // The next run, however soon, withdraws what the key holds and drafts nothing over it.
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["withdrawn"], 1, "{report}");
+    assert_eq!(report["counts"]["reverify"], 0, "{report}");
+    assert_eq!(stub_for(&fx, "notes/due").unwrap()["state"], "withdrawn");
+
+    // The one after drafts it again under a new key.
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["reverify"], 1, "{report}");
+    assert_eq!(report["refused"], json!([]));
+    let open: Vec<Value> = fx
+        .stubs()
+        .into_iter()
+        .filter(|s| s["state"] == "pending")
+        .collect();
+    assert_eq!(open.len(), 1, "{open:#?}");
+    assert_eq!(open[0]["key"], format!("curator/{id}/2"));
+    let review = fx.curator_body("review", &id).unwrap();
+    assert_eq!(review["status"], "drafted");
+    assert_eq!(review["proposal"], open[0]["id"]);
+}
+
+#[tokio::test]
+async fn a_stale_draft_past_the_withdrawal_cap_is_not_drafted_over() {
+    let mut fx = Fx::new();
+    fx.pack(|pack| {
+        pack.replace("max_proposals = 20", "max_proposals = 50")
+            .replace("max_per_run = 20", "max_per_run = 50")
+    });
+    // One more draft than a batch withdraws, all stale at once.
+    let names: Vec<String> = (10..=60).map(|n| format!("d{n}")).collect();
+    for name in &names {
+        due(&mut fx, name, Some(day(10)));
+    }
+    fx.at(day(1));
+    assert_eq!(fx.report().await["counts"]["reverify"], 50);
+    assert_eq!(fx.report().await["counts"]["reverify"], 1);
+    for name in &names {
+        fx.markdown(&format!("notes/{name}"), "# edited\n", |write| {
+            write.stale_after = Some(format_instant(day(10)));
+        });
+    }
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["withdrawn"], 50, "{report}");
+    assert_eq!(report["refused"], json!([]));
+    assert_eq!(report["counts"]["remaining"], 1);
+    // The next run withdraws the one that waited.
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["withdrawn"], 1, "{report}");
+    assert_eq!(report["refused"], json!([]));
+}
+
+#[tokio::test]
+async fn a_review_refused_for_another_open_proposal_waits() {
+    let mut fx = Fx::new();
+    due(&mut fx, "due", Some(day(10)));
+    fx.at(day(1));
+    // Another caller's proposal is open on the document.
+    let bo = fx.run_as(human("bo"), "main").await;
+    assert_eq!(data(&bo)["counts"]["reverify"], 1, "{bo}");
+    let report = fx.report().await;
+    assert_eq!(
+        report["refused"],
+        json!([{ "doc": "notes/due", "code": "PROPOSAL_ALREADY_OPEN" }])
+    );
+    let review = fx
+        .curator_body("review", &review_id("main", "human:local", "notes/due"))
+        .unwrap();
+    assert_eq!(review["status"], "refused", "{review:#}");
+    assert_eq!(review["proposal"], Value::Null);
+    assert_eq!(review["quietUntil"], format_instant(day(2)));
+    assert_eq!(fx.report().await["refused"], json!([]));
+}
+
+#[tokio::test]
 async fn at_most_max_per_run_reviews_in_document_id_order() {
     let mut fx = Fx::new();
     for name in ["c", "a", "d", "b"] {
