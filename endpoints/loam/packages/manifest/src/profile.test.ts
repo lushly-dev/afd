@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { AJV_OPTIONS, readCore, readSchema } from '../scripts/compile.mjs';
-import { COMPOSITIONS_V1, ICONS_V1, SHELL_DOMAINS_V2, SURFACE_CATALOG_V1 } from './catalogs.js';
+import {
+	COMPOSITIONS_V1,
+	ICONS_V1,
+	SHELL_DOMAINS_V2,
+	SHELL_DOMAINS_V3,
+	SURFACE_CATALOG_V1,
+} from './catalogs.js';
 import { versionTwoKeybindings } from './loam-rules.js';
 import { valueAt } from './pointers.js';
 import { readCoreManifest } from './read-core-manifest.js';
@@ -110,6 +116,10 @@ describe("Loam's profile", () => {
 		// `p` reads as a URL's project segment (phase 2 specification, 4.3); `loam` is the shell's settings namespace
 		// (phase 4 specification, 3.1).
 		expect($defs.plugin.properties.id.not.enum).toEqual([...SHELL_DOMAINS_V2, 'afd', 'p', 'loam']);
+		const v6Defs = readSchema('app-manifest', 6).$defs as {
+			plugin: { properties: { id: { not: { enum: string[] } } } };
+		};
+		expect(v6Defs.plugin.properties.id.not.enum).toEqual([...SHELL_DOMAINS_V3, 'afd', 'p', 'loam']);
 		expect($defs.icon.enum).toEqual(ICONS_V1);
 		expect($defs.ui.properties.compositions.items.enum).toEqual(
 			COMPOSITIONS_V1.filter((entry) => entry.servedFrom === 1).map((entry) => entry.name)
@@ -240,9 +250,9 @@ describe("Loam's profile", () => {
 			const v1 = validateV1(document);
 			const v1Errors = errorsOf(validateV1.errors);
 			const v2 = validateManifest(document);
-			// Step 4 reserves these ids for the shell (phase 2 specification, 4.3), and phase 3 `member` (12).
+			// Step 4 reserves these ids for the shell (phase 2 specification, 4.3), phase 3 `member` (12), and D245 `menu`.
 			if (
-				['workspace', 'section', 'editor', 'new', 'member', 'p', 'loam'].includes(
+				['workspace', 'section', 'editor', 'new', 'member', 'menu', 'p', 'loam'].includes(
 					String(valueAt(document, '/plugin/id'))
 				)
 			) {
@@ -272,6 +282,8 @@ describe("Loam's profile", () => {
 				valueAt(document, '/ui/route_reader') !== undefined ||
 				// Phase 7's step 14: `ui.automations` is version 5's (its 13.2), which `manifest-version-keys` refuses below it.
 				valueAt(document, '/ui/automations') !== undefined ||
+				// D245: `ui.menus` is version 6's, which `manifest-version-keys` refuses below it.
+				valueAt(document, '/ui/menus') !== undefined ||
 				valueAt(document, '/ui/surfaces/sidebar/shape') === 'tree';
 			if (holdsVersionTwo) continue;
 			expect(v2).toBe(false);

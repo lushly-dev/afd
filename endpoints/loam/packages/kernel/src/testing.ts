@@ -412,6 +412,8 @@ export function nestedReplay(
 	// In the order the calls were made: `run` numbers a trace ID when a call starts, and the journal gives
 	// it a `seq` when it finishes, so a handler's calls made together can be journaled in the other order.
 	for (const queue of byParent.values()) queue.sort((a, b) => callNumber(a) - callNumber(b));
+	const isWrappedAction = (name: string | undefined) =>
+		name === 'notification-act' || name === 'menu-run';
 	const commandOf = new Map(entries.map((entry) => [entry.traceId, entry.command]));
 	const passedOf = passedIn(entries);
 	const gateRefusals = new Map<string, { command: string; result: CommandResult }>();
@@ -420,7 +422,7 @@ export function nestedReplay(
 			entry as JournalEntry & { gateRefusal?: { command?: unknown; result?: CommandResult } }
 		).gateRefusal;
 		if (
-			entry.command === 'notification-act' &&
+			isWrappedAction(entry.command) &&
 			typeof entry.traceId === 'string' &&
 			typeof refused?.command === 'string' &&
 			refused.result?.success === false
@@ -478,7 +480,7 @@ export function nestedReplay(
 		if (!validated || !sameCall(next, validated.input, inputBytes)) return undefined;
 		queue?.shift();
 		const traceId = next.traceId;
-		const isAction = commandOf.get(parent) === 'notification-act';
+		const isAction = isWrappedAction(commandOf.get(parent));
 		const isNestedWrite = !isAction && rerunning.has(parent) && command?.mutation === true;
 		if (
 			traceId !== undefined &&
@@ -487,7 +489,11 @@ export function nestedReplay(
 		) {
 			rerunning.add(traceId);
 			// Run again, so its write (and any nested write inside it, #2325) lands (#2119), and compare whole with its entry.
-			const label = isNestedWrite ? `The nested write '${name}'` : `The notice's action '${name}'`;
+			const label = isNestedWrite
+				? `The nested write '${name}'`
+				: commandOf.get(parent) === 'menu-run'
+					? `The menu entry's action '${name}'`
+					: `The notice's action '${name}'`;
 			const done = (result: CommandResult) => {
 				rerunning.delete(traceId);
 				const shown =
@@ -975,7 +981,7 @@ export async function replayKernel(
 						}
 					}
 				} else if (
-					((entry?.command === 'notification-act' &&
+					(((entry?.command === 'notification-act' || entry?.command === 'menu-run') &&
 						(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined) ||
 						entry?.command === 'account-delete') &&
 					entry.actor?.kind === 'human' &&
@@ -1278,14 +1284,15 @@ export async function replayKernel(
 						// D215: a version's manifest is journaled as its digest, so the replay compares it so (phase 7's step 12).
 						result = { ...result, data: redactBuilderResultData(name, data) };
 					} else if (
-						name === 'notification-act' &&
+						(name === 'notification-act' || name === 'menu-run') &&
 						entry?.traceId !== undefined &&
 						ordered.some(
 							(child) =>
 								child.context?.parent === entry.traceId && DIGESTED_READS.has(child.command)
 						)
 					) {
-						const nestedResult = data.result as Record<string, unknown> | null | undefined;
+						const nestedKey = name === 'menu-run' ? 'data' : 'result';
+						const nestedResult = data[nestedKey] as Record<string, unknown> | null | undefined;
 						// The nested action's own redactor, by the child's command (a kit read's content, a draft's files).
 						const child = ordered.find(
 							(each) => each.context?.parent === entry.traceId && DIGESTED_READS.has(each.command)
@@ -1296,7 +1303,7 @@ export async function replayKernel(
 									...result,
 									data: {
 										...data,
-										result:
+										[nestedKey]:
 											'files' in nestedResult
 												? redactDraftReadData(nestedResult)
 												: redactBuilderResultData(child, nestedResult),
@@ -1311,7 +1318,7 @@ export async function replayKernel(
 									...result,
 									data: {
 										...data,
-										result: {
+										[nestedKey]: {
 											...nestedResult,
 											data: redactBuilderResultData(
 												child,

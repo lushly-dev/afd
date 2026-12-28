@@ -6,7 +6,7 @@
 
 import { AFD_CONTRACT } from './_generated/facts.js';
 import { fromJsonSchema } from './json-schema.js';
-import { needsInputShape } from './needs-input.js';
+import { needsInputBeyondDocumentShape, needsInputShape } from './needs-input.js';
 import { unfaithful } from './schema-fidelity.js';
 import { saysShellName } from './shell-name.js';
 import type { ManifestRefusalCode } from './types.js';
@@ -119,6 +119,31 @@ export function needsInput(schema: unknown): boolean {
 		return !fromJsonSchema(schema).safeParse({}).success;
 	} catch {
 		return false;
+	}
+}
+
+const SAMPLE_DOC_ID_128 = 'd'.repeat(128);
+const SAMPLE_DOC_ID_REALISTIC = 'doc_a0b1c2d3e4f5';
+
+/**
+ * Whether a menu entry's command needs input beyond `{ document }` (menus specification, section 3):
+ * checks `needsInputBeyondDocumentShape` and parses `{ document: 'd' }`, a realistic generated id,
+ * and a 128-character id through `fromJsonSchema` to catch `oneOf` met twice, `not`, `if`/`then`/`else`,
+ * `maxProperties`, or `propertyNames` at the root. A path string (read later by `app check`) says no.
+ */
+export function needsInputBeyondDocument(schema: unknown): boolean {
+	if (typeof schema === 'string') return false;
+	if (!isObject(schema)) return true;
+	if (needsInputBeyondDocumentShape(schema)) return true;
+	try {
+		const parsed = fromJsonSchema(schema);
+		return (
+			!parsed.safeParse({ document: SAMPLE_DOC_ID_128 }).success ||
+			!parsed.safeParse({ document: SAMPLE_DOC_ID_REALISTIC }).success ||
+			!parsed.safeParse({ document: 'd' }).success
+		);
+	} catch {
+		return true;
 	}
 }
 

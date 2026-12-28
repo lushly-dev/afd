@@ -20,7 +20,7 @@
 import { createHash } from 'node:crypto';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, type JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV5, PackManifestV1, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, PackManifestV1, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { type AppDefinitionV1, defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
@@ -315,7 +315,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 			domains: ['mail'],
 		},
 		mount: { prefix: 'mail', transport: 'http' },
-	} as unknown as ManifestV5;
+	} as unknown as ManifestV6;
 
 	const grantedAppManifest = {
 		manifest_version: 3,
@@ -341,7 +341,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 				input_schema: { type: 'object', properties: {}, additionalProperties: false },
 			},
 		],
-	} as unknown as ManifestV5;
+	} as unknown as ManifestV6;
 
 	const plainAppManifest = {
 		manifest_version: 3,
@@ -365,7 +365,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 				input_schema: { type: 'object', properties: {}, additionalProperties: false },
 			},
 		],
-	} as unknown as ManifestV5;
+	} as unknown as ManifestV6;
 
 	const commandsOverride: Record<string, unknown> = {
 		...(opts.omitMailSyncOverride
@@ -486,7 +486,7 @@ async function bootHarness(opts: HarnessOptions = {}) {
 			: {}),
 	};
 
-	const manifests: Record<string, ManifestV5> = {
+	const manifests: Record<string, ManifestV6> = {
 		mail: mailManifest,
 		callerapp: grantedAppManifest,
 		plainapp: plainAppManifest,

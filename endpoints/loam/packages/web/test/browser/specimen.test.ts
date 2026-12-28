@@ -252,6 +252,17 @@ const EDITOR_CAPTURES: [string, string[]][] = [
 		'editor-menu',
 		['menu "Actions for Roadmap"', 'menuitem "Pin"', 'menuitem "Move to a new group"'],
 	],
+	[
+		'editor-tab-menu-entries',
+		[
+			'menu "Actions for Roadmap"',
+			'menuitem "Pin"',
+			'menuitem "Copy for an agent"',
+			'separator',
+			'group "From Jots"',
+			'menuitem "Archive jot"',
+		],
+	],
 	['editor-frame-loading', ['Opening Roadmap']],
 	['editor-frame-failed', ['heading "Ledger"', 'DOCUMENT_CONTENT_VERSION_NEWER', 'button "Close"']],
 	// Phase 7's kit editors (13.1): a stale save's stored text beside the person's, and the table's grid.
@@ -557,6 +568,12 @@ describe('P2-D10: Specimen captures of the editor area', () => {
 				if (id.startsWith('editor-embed-depth')) {
 					expect(observation.channels.a11y.snapshot, id).not.toContain('Should not render.');
 				}
+				if (id.startsWith('editor-tab-menu-entries')) {
+					const a11y = await bench.a11y({ id, context: { ...CONTEXT, theme } });
+					expect(a11y.counts.total, `${id} axe total`).toBe(1);
+					expect(a11y.counts.notRun, `${id} axe notRun`).toBe(0);
+					expect(a11y.reports[0]?.violations, `${id} axe violations`).toEqual([]);
+				}
 			}
 		}, 300_000);
 });
@@ -582,6 +599,17 @@ const DOCUMENTS_CAPTURES: [string, string[]][] = [
 	[
 		'documents-tree-menu',
 		['menu "Actions for Roadmap"', 'menuitem "Open beside"', 'menuitem "Trash"'],
+	],
+	[
+		'documents-tree-menu-entries',
+		[
+			'menu "Actions for Roadmap"',
+			'menuitem "Open beside"',
+			'menuitem "Trash"',
+			'separator',
+			'group "From Jots"',
+			'menuitem "Archive jot"',
+		],
 	],
 	// #873: the sidebar's Rename and Links modal dialogs, each captured with a real ARIA snapshot.
 	[
@@ -640,7 +668,7 @@ describe('P2-D10: Specimen captures of the documents section and New', () => {
 				}
 				if (id.startsWith('documents-tree-rename') || id.startsWith('documents-tree-links'))
 					expect(observation.channels.a11y.snapshot, id).not.toContain('tree "Documents"');
-				if (/^(documents-tree-(rename|links)|new-menu)/.test(id)) {
+				if (/^(documents-tree-(rename|links|menu-entries)|new-menu)/.test(id)) {
 					const a11y = await bench.a11y({ id, context: { ...CONTEXT, theme } });
 					expect(a11y.counts.total, `${id} axe total`).toBe(1);
 					expect(a11y.counts.notRun, `${id} axe notRun`).toBe(0);

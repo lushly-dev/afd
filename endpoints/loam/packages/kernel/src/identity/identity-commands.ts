@@ -88,6 +88,8 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	'app-revoke-self',
 	// Phase 6's 10.8 (#5682): which project each agent outside Loam works in.
 	'connection-list',
+	// Menus specification (section 5, D248): choosing a menu entry is a person's gesture alone.
+	'menu-run',
 ]);
 
 /**

@@ -18,7 +18,7 @@ import type {
 	BootProjectionV2,
 	IdentityV1,
 	ManifestRefusal,
-	ManifestV5,
+	ManifestV6,
 	ProjectionMountedV1,
 	ProjectionV4,
 	ProjectionV5,
@@ -792,7 +792,7 @@ export interface WorkerViewBroker {
 export interface AppPort {
 	readonly instance: string;
 	/** The validated manifest: what the chrome renders from. */
-	readonly manifest: ManifestV5;
+	readonly manifest: ManifestV6;
 	readonly config: Readonly<Record<string, unknown>>;
 	readonly packageUrl: string;
 	/** The deployment's sandbox origin, for a kit element that shows a frame on it (D267). Absent: none. */

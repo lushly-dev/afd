@@ -9,11 +9,11 @@ import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { createAppCallRegistry } from '@lushly-dev/afd-server/direct';
 import {
 	type ManifestRead,
-	type ManifestV5,
+	type ManifestV6,
 	mountedKeyOf,
 	NOTICES_V1,
 	type ProjectionAppV1,
-	SHELL_DOMAINS_V2,
+	SHELL_DOMAINS_V3,
 } from '@lushly-dev/loam-manifest';
 import { checkManifest, needsInput } from '@lushly-dev/loam-manifest/validate';
 import type { AppDefinitionV1, ScopeV1 } from '@lushly-dev/loam-sdk';
@@ -126,7 +126,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	const owners = new Map<string, CommandOwner>();
 	const keybindings: AppKeybinding[] = [];
 	const chords = new Map<string, string>();
-	const domains = new DomainHolders(new Set(SHELL_DOMAINS_V2));
+	const domains = new DomainHolders(new Set(SHELL_DOMAINS_V3));
 	const hosts: Array<{ dispose(): void | Promise<void> }> = [];
 	const originOf = (url: string): string | undefined => {
 		try {
@@ -167,7 +167,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 
 	function hostFor(
 		record: AppRecord,
-		manifest: ManifestV5,
+		manifest: ManifestV6,
 		packageUrl: string,
 		config: Readonly<Record<string, unknown>>,
 		granted: ReadonlySet<string>,
@@ -358,7 +358,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			return invoke(name, input, context);
 		};
 
-	function admit(record: AppRecord, entry: ProjectionAppV1, manifest: ManifestV5) {
+	function admit(record: AppRecord, entry: ProjectionAppV1, manifest: ManifestV6) {
 		const { kind } = record;
 		const instanceRefusal =
 			kind !== 'mounted' && entry.instance !== entry.app
@@ -739,7 +739,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	function checkArtifactInstall(
 		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'> & { artifact?: string }
 	): CommandResult<never> | undefined {
-		const manifest = spec.manifest as ManifestV5;
+		const manifest = spec.manifest as ManifestV6;
 		const refuse = (code: LoamKernelErrorCode, message: string, suggestion: string) =>
 			kernelFailure(code, message, suggestion) as CommandResult<never>;
 		if (!isWorkerManifest(manifest) || spec.bundles.handlers === undefined)
@@ -780,7 +780,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			held ||
 			(own !== undefined && own.source !== 'artifact') ||
 			(spec.artifact !== undefined && other !== undefined && other !== spec.artifact) ||
-			[...names].some((name) => SHELL_DOMAINS_V2.includes(name))
+			[...names].some((name) => SHELL_DOMAINS_V3.includes(name))
 		)
 			return refuse(
 				'APP_INSTANCE_CONFLICT',
@@ -807,7 +807,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	): CommandResult<{ instance: string }> {
 		const refused = checkArtifactInstall(spec);
 		if (refused) return refused;
-		const manifest = spec.manifest as ManifestV5;
+		const manifest = spec.manifest as ManifestV6;
 		const instance = spec.instance;
 		const own = records.get(instance);
 		const entry = { instance, app: instance, package: '' } as ProjectionAppV1;

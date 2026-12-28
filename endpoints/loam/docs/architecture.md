@@ -248,7 +248,7 @@ for what happens when the active app changes.
 | agent | AFD contexts, skills, prompts, specialist agent records, agent packs | Shell | Contexts follow the active app and document |
 | automations | Triggers from the app's events and actions from its commands: event pattern or schedule, command, input mapping | Shell | Stays |
 | keybindings | Chords and two-key sequences bound to commands; `when` conditions | Shell | App-local bindings deactivate |
-| menus | Context-menu entries bound to commands; `when` conditions. **Deferred** to a specification of its own (phase 4's section 9, D127): `ui.menus` is refused, naming it, and the `menu` popover kind stays | Shell | App entries deactivate |
+| menus | Document-menu entries declared under `ui.menus` (manifest version 6, [menus specification](menus/spec.md), D245–D249): app instance commands in the documents-tree row and editor-tab menus; `when` conditions; the `menu` popover kind stays | Shell | An app's entries go when it is disabled or not discovered |
 | project-summary | A command returning counts, recent items and links for a project | Shell, rendered in the projects section | Stays |
 | account | Sections in the account area, as settings | Shell | Stays |
 
@@ -915,6 +915,7 @@ records any change this document needs as an amendment.
 | Editor area | The main part when documents are open: tabs, splits, pinned and preview editors |
 | Editor | One view of a document's model, rendered by the type's plugin inside the shell's frame |
 | New | The shell-owned menu of document types and creators the active scope allows |
+| Menu place | A shell-owned menu an app may add entries to through `ui.menus` (D245–D246); version 1 has `document`, shared by the documents-tree row and editor-tab menus; an app's entries go when it is disabled or not discovered |
 | Reference, embed | A recorded resource link between documents, and a read-only rendering of one document inside another |
 | Collaboration service | The shell's sync, presence, sharing and threads for every document type and run, bound by a declared contract |
 | Binding | A document type's declaration of its model, selection model, locator form and conflict semantics for collaboration |

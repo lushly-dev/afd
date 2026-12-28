@@ -251,4 +251,38 @@ export const handlers = {
 			);
 		});
 	},
+
+	async 'checklist-items-mark'(
+		input: { document: string; done: string[] },
+		context: AppCallContextV1
+	) {
+		const { store } = context;
+		if (!store) return failure(STORE_MISSING);
+		return serially(input.document, async () => {
+			const { items } = await read(store, input.document);
+			const previousDone = items.filter((item) => item.done).map((item) => item.id);
+			const wanted = new Set(input.done);
+			const next = items.map((item) => ({ ...item, done: wanted.has(item.id) }));
+			const checklist = await write(store, input.document, next, context);
+			return success(shown(checklist), {
+				undoCommand: 'checklist-items-mark',
+				undoArgs: { document: input.document, done: previousDone },
+			});
+		});
+	},
+
+	async 'checklist-reset'(input: { document: string }, context: AppCallContextV1) {
+		const { store } = context;
+		if (!store) return failure(STORE_MISSING);
+		return serially(input.document, async () => {
+			const { items } = await read(store, input.document);
+			const previousDone = items.filter((item) => item.done).map((item) => item.id);
+			const next = items.map((item) => (item.done ? { ...item, done: false } : item));
+			const checklist = await write(store, input.document, next, context);
+			return success(shown(checklist), {
+				undoCommand: 'checklist-items-mark',
+				undoArgs: { document: input.document, done: previousDone },
+			});
+		});
+	},
 };

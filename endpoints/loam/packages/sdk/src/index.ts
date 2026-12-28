@@ -5,7 +5,7 @@
  */
 
 import type { Actor, CommandResult } from '@lushly-dev/afd-core';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 
 export type { Actor, CommandError, CommandResult } from '@lushly-dev/afd-core';
 export { failure, success } from '@lushly-dev/afd-core/result';
@@ -15,6 +15,7 @@ export type {
 	ManifestV3,
 	ManifestV4,
 	ManifestV5,
+	ManifestV6,
 	SpecialistBudgetV1,
 	SpecialistManifestV1,
 } from '@lushly-dev/loam-manifest';
@@ -688,7 +689,17 @@ export interface RouteReaderResultV1 {
  * view app's `main` resource) through a surface port fixed to the workspace. Its handlers see the caller as
  * `context.actor`, never an email, a session or a credential.
  */
-export type AccountSectionV1 = NonNullable<NonNullable<ManifestV5['ui']>['account']>[number];
+export type AccountSectionV1 = NonNullable<NonNullable<ManifestV6['ui']>['account']>[number];
+
+/** One app entry listed in a shell-owned document menu (menus specification, section 4, D246). */
+export interface MenuEntryV1 {
+	id: string;
+	label: string;
+	command: string;
+	instance: string;
+	app: string;
+	input: { document: string };
+}
 
 /** A project as an app sees it: no members, and no one who wrote it (phase 2 specification, 4.3). */
 export interface AppProjectV1 {

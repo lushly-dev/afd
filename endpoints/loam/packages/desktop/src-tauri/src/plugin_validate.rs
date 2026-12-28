@@ -35,8 +35,8 @@ pub const BUNDLE_BYTES_MAX: usize = 256 * 1024 * 1024;
 /// Maximum size of `plugin-manifest.json` (1 MiB; amendment 4.4, rule 3).
 pub const MANIFEST_MAX_BYTES: usize = 1024 * 1024;
 
-/// Exact list from `@lushly-dev/loam-manifest`'s `SHELL_DOMAINS_V2` (`catalogs.ts`).
-const SHELL_DOMAINS_V2: &[&str] = &[
+/// Exact list from `@lushly-dev/loam-manifest`'s `SHELL_DOMAINS_V3` (`catalogs.ts`).
+const SHELL_DOMAINS_V3: &[&str] = &[
     "shell",
     "app",
     "project",
@@ -79,6 +79,7 @@ const SHELL_DOMAINS_V2: &[&str] = &[
     "member",
     "confirmation",
     "task",
+    "menu",
 ];
 
 /// A single validation refusal carrying the exact section 11 `code`, manifest/file `key`, and
@@ -109,7 +110,7 @@ impl ValidationRefusal {
 
 /// Whether `id` is reserved by the shell or AFD (amendment 4.4, rule 2).
 pub fn is_reserved_plugin_name(id: &str) -> bool {
-    matches!(id, "shell" | "loam" | "p" | "afd") || SHELL_DOMAINS_V2.contains(&id)
+    matches!(id, "shell" | "loam" | "p" | "afd") || SHELL_DOMAINS_V3.contains(&id)
 }
 
 /// Whether `text` holds any Unicode `Cc` control char, `Cf` invisible format char, or line/paragraph
@@ -516,7 +517,7 @@ pub struct PackedAppSummary {
     pub built_paths: Vec<String>,
 }
 
-/// Validates a packed `app-manifest.json` buffer against Loam's `app-manifest.v5.json` profile (versions 1 to 5)
+/// Validates a packed `app-manifest.json` buffer against Loam's `app-manifest.v6.json` profile (versions 1 to 6)
 /// (amendment 4.4, rule 4) and extracts the metadata required for cross-app coherence checks and
 /// consent proposals.
 pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'static str> {
@@ -528,7 +529,7 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         return Err("app-manifest.json must be a JSON object");
     }
     let manifest_version = match root.get("manifest_version") {
-        Some(Json::Int(v @ 1..=5)) => *v,
+        Some(Json::Int(v @ 1..=6)) => *v,
         _ => return Err("unsupported manifest_version"),
     };
     if root.get("protocol") != Some(&Json::Int(1)) {
@@ -646,13 +647,25 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
     {
         return Err("unpacked config.schema path");
     }
-    if let Some(ui) = root.get("ui")
-        && let Some(Json::Arr(docs)) = ui.get("documents")
-        && docs
-            .iter()
-            .any(|d| matches!(d.get("content_schema"), Some(Json::Str(_))))
-    {
-        return Err("unpacked document content_schema path");
+    if let Some(ui) = root.get("ui") {
+        if let Some(Json::Arr(docs)) = ui.get("documents") {
+            if docs
+                .iter()
+                .any(|d| matches!(d.get("content_schema"), Some(Json::Str(_))))
+            {
+                return Err("unpacked document content_schema path");
+            }
+            validate_packed_connected_documents(docs, manifest_version, &kind)?;
+        }
+        if let Some(menus_val) = ui.get("menus") {
+            if manifest_version < 6 {
+                return Err("ui.menus requires manifest_version = 6");
+            }
+            if kind == "mounted" {
+                return Err("mounted app forbids ui.menus");
+            }
+            validate_packed_menus(menus_val, &root, ui)?;
+        }
     }
 
     // Enforce kind-specific top-level tables (`app-manifest.v3.json` `allOf` conditionals).
@@ -1243,6 +1256,11 @@ fn validate_packed_agents(
     }
     Ok(())
 }
+
+#[path = "plugin_validate_ui.rs"]
+mod ui;
+
+use ui::{validate_packed_connected_documents, validate_packed_menus};
 
 #[cfg(test)]
 #[path = "plugin_validate_tests.rs"]

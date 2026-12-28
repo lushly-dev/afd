@@ -10,7 +10,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, runBatch, type TypedBatchOperation } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime } from '../apps-runtime.js';
@@ -48,7 +48,7 @@ export interface InstallPlanV1 {
 	version: number;
 	digest: string;
 	/** The manifest the fresh check parsed from the verified files: never an answer's own (10.7's fourth step). */
-	manifest: ManifestV5;
+	manifest: ManifestV6;
 	files: Record<string, string>;
 	bundles: { view?: string; handlers?: string };
 	remote?: string;
@@ -157,7 +157,7 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 	/** The fresh check of 10.7's third step on `files`: the manifest it parsed, or the refusal. */
 	async function freshCheck(
 		files: Record<string, string>
-	): Promise<{ manifest: ManifestV5 } | { refusal: CommandResult<never> }> {
+	): Promise<{ manifest: ManifestV6 } | { refusal: CommandResult<never> }> {
 		if (!deps.appCheck) return { refusal: deps.checkUnavailable() };
 		let loaded: [Awaited<ReturnType<AppCheckPortSource>>, typeof import('./check.js')];
 		try {
@@ -176,7 +176,7 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 				'Ask its author to fix it and publish a new version',
 				{ reason: 'check', refusals: report.refusals.map((finding) => finding.code) }
 			) as { refusal: CommandResult<never> };
-		return { manifest: report.manifest as ManifestV5 };
+		return { manifest: report.manifest as ManifestV6 };
 	}
 
 	/** 10.7's fifth step: the apps runtime's refusals, which a team install extends by the person's own artifacts. */

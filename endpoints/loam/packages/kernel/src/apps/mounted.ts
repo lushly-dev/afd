@@ -16,7 +16,7 @@ import {
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { defineCommandWithSchema } from '@lushly-dev/afd-server/define';
-import type { ManifestV5, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
 import { mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
 import type {
@@ -422,7 +422,7 @@ export async function discoverInstance(
 		labels?: unknown;
 		views?: unknown;
 	},
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	transport: MountTransport,
 	signal?: AbortSignal
 ): Promise<InstanceCatalogV1> {
@@ -701,7 +701,7 @@ export const MOUNTED_VIEW_LIMITS = Object.freeze({
 export interface MountedHostOptions {
 	record: AppRecord;
 	entry: ProjectionAppV1;
-	manifest: ManifestV5;
+	manifest: ManifestV6;
 	host: AppsHost;
 	ports: KernelPorts;
 	/** The runtime's live list and map, which the kernel's registries read from. */

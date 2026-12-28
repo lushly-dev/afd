@@ -71,6 +71,7 @@ function rendererFrame(): Plugin {
 const STAGED_DOMAIN_CHUNKS: ReadonlyArray<readonly [suffix: string, chunkName: string]> = [
 	['kernel/dist/documents/documents.js', 'assets/late-documents-[hash].js'],
 	['kernel/dist/documents/editor-commands.js', 'assets/late-editor-[hash].js'],
+	['kernel/dist/late/menu-commands.js', 'assets/late-menus-[hash].js'],
 	['kernel/dist/identity/session-settle.js', 'assets/late-identity-[hash].js'],
 	['kernel/dist/identity/hosted.js', 'assets/late-hosted-[hash].js'],
 	['kernel/dist/settings/settings.js', 'assets/late-settings-[hash].js'],

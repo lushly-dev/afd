@@ -170,17 +170,51 @@ const CLERK_MANIFEST = {
 } as unknown as ManifestV3;
 const CLERK = defineApp({ sdk: 1, handlers: { 'clerk-read': async () => success({}) } });
 
-/** The probe's notes, which another app may change too. */
+/** The probe's notes, which another app may change too, plus a document menu entry. */
 const PROBE_MANIFEST = {
 	...PROBE_DOCUMENTS_MANIFEST,
-	manifest_version: 4,
+	manifest_version: 6,
+	commands: [
+		...(PROBE_DOCUMENTS_MANIFEST.commands ?? []),
+		{
+			name: 'probe-tidy',
+			title: 'Tidy note',
+			description: 'Tidy a probe note.',
+			effects: ['store-write'],
+			input_schema: {
+				type: 'object',
+				properties: { document: { type: 'string' } },
+				required: ['document'],
+				additionalProperties: false,
+			},
+		},
+	],
 	ui: {
 		...PROBE_DOCUMENTS_MANIFEST.ui,
 		documents: PROBE_DOCUMENTS_MANIFEST.ui?.documents?.map((declared) =>
-			declared.id === 'probe' ? { ...declared, expose: { apps: true } } : declared
+			declared.id === 'probe'
+				? {
+						...declared,
+						expose: { apps: true },
+						instance_commands: [...(declared.instance_commands ?? []), 'probe-tidy'],
+					}
+				: declared
 		),
+		menus: [{ place: 'document', command: 'probe-tidy', label: 'Tidy note' }],
 	},
 } as typeof PROBE_DOCUMENTS_MANIFEST;
+
+const PROBE_DEFINITION = defineApp({
+	sdk: 1,
+	handlers: {
+		...PROBE_DOCUMENTS_DEFINITION.handlers,
+		'probe-tidy': (async ({ document }: { document: string }, context: AppCallContextV1) => {
+			await held(document);
+			await context.store?.put(`doc/${document}`, { text: 'Tidied' });
+			return success({ tidied: true });
+		}) as never,
+	},
+});
 
 const deployment = () => ({
 	deployment_version: 2 as const,
@@ -200,7 +234,7 @@ const ports = () =>
 		'fixtures/clerk/': { manifest: CLERK_MANIFEST, definition: CLERK },
 		'fixtures/probe/': {
 			manifest: PROBE_MANIFEST,
-			definition: PROBE_DOCUMENTS_DEFINITION,
+			definition: PROBE_DEFINITION,
 		},
 		'fixtures/kitprobe/': { manifest: kitProbeManifest(), definition: KIT_PROBE_DEFINITION },
 	});
@@ -1148,6 +1182,22 @@ describe('#5933: a call the person was asked about', () => {
 		const act = () => made.kernel.call('notification-act', { notification });
 		const { data } = good(await changedDuring(made, 'a', act, name, change));
 		expect(data).toMatchObject({ state: 'done' });
+		expect((await made.replayed()).different).toEqual([]);
+	});
+
+	it.each(CHANGES)('replays a document menu entry (menu-run) after %s', async (...row) => {
+		const [, name, change] = row;
+		const made = await boot();
+		const document = await note(made);
+		const off = name === 'workspace-app-set' ? { instance: 'probe', enabled: false } : change;
+		const run = () =>
+			made.kernel.call(
+				'menu-run',
+				{ place: 'document', document, entry: 'probe:probe-tidy' },
+				{ scope: made.scopes.atlas }
+			);
+		const { data } = good(await changedDuring(made, document, run, name, off));
+		expect(data).toEqual({ command: 'probe-tidy', data: { tidied: true } });
 		expect((await made.replayed()).different).toEqual([]);
 	});
 });

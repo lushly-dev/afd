@@ -374,6 +374,7 @@ export class EditorController implements FrameListener {
 				) as LoamEditorGroup;
 				element.group = group.id;
 				element.mac = this.#shell.mac;
+				element.kernel = this.#kernel;
 				this.#groups.set(group.id, element);
 			}
 			element.label = state.groups.length > 1 ? `Documents, group ${index + 1}` : 'Documents';
@@ -740,6 +741,9 @@ export class EditorController implements FrameListener {
 			await this.#shell.copyForAgent({ document: view?.document });
 		} else if (act === 'move') {
 			this.#shell.$emit('loam-move-document', { document: view?.document });
+		} else if (act === 'menu-entry' && view && action.entry) {
+			const { runTabMenuEntry } = await import('./tab-menu.js');
+			await runTabMenuEntry(kernel, view.document, action.entry);
 		} else {
 			// Focus stays on the tab, and follows it into its new group, from wherever the menu was opened.
 			this.#keepFocus(action.group, tab);

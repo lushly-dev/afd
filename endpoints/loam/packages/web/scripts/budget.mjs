@@ -44,6 +44,7 @@ export const CEILINGS = Object.freeze({
 	lateMinified: 230_000, // After D115 (D161): #5633's trusted apps, 227,100 → 230,000, measured 227,987 (D251); After D115 (D161): Mail step F8c's MCP Tasks kernel commands (`task-start`/`-get`/`-list`/`-cancel`/`-settle`), store table and poller, 205,300 → 227,100, measured 222,641 (spec 14.24); After D115 (D161): #4358's `confirmation-list` in the shell's command lists, 205,100 → 205,300, measured 205,121 (D238); After D115 (D161): phase 7 step 16's automations' wiring and the gate's admission beside step 13's revocation, 204,830 → 205,100, measured 204,996 (spec 14.18). Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 200,910 → 204,830, measured 200,808. After D115 (D161): phase 7 step 11's team wiring, the journals' team digests and the same names, 200,330 → 200,910, measured 200,809 (spec 14.11); phase 7 step 8's installs at boot, the autonomy settle after `app-publish` and `app-usage-get` at its call's scope, 200,100 → 200,330, measured 200,228; phase 7 step 7's `previewView` and `previewEnd`, 199,950 → 200,100, measured 200,034; phase 7 step 6's review fixes, 199,800 → 199,950, measured 199,850; D115: 150,050 (5ade6c0f4); step 10's 9.1–9.3 & #2719/#2784/#2781 to 173,280; phase 5 step 11a live card heldBy/declares, journal-wrappers group redaction and settle tracking, and cross-tab copilot.turn sync (measured 175,632); phase 5 step 12 agent pack runtime (`pack-list`/`pack-get`, scoped `projects`, pack palette replay parity, skills/specialists wiring; measured 184,025); phase 5 step 14 `run-*` bus projection, live unshare/archive/removal re-check, redaction & `limit-usage-get` runs accounting (combined measured 188,177); phase 5 step 16 `HOSTED_MCP_STEP16_COMMANDS`, `callOpener` MCP buckets, `personLabel` human-only server check, `withHost` routing version 2, `writerOf` agent attribution, and `trust-record-migrate` wiring (measured 190,944); #2104's shared virtual toast cap, `closeForNotice`, and `record:overlay` journal ordering (191,026 to 192,773 on `41b3298c0`); #3399 `pagehide-saves.ts` staging/drain and #3403 `personalWrites.orderedWrites` forwarding (193,300 → 198,500, measured 197,236); #3556 synchronous `localStorage` mirror for IndexedDB `pagehide` saves beside `main` at `083378d5dba3` (198,500 → 199,800, measured 198,998, 2026-11-30).
 	lateDocumentsMinified: 14_190, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 13,800 → 14,060, measured 13,780; phase 7 step 15's kit branches of create, export, import and the trash (coordinator), 14,060 → 14,190, measured 14,154 (spec 14.15).
 	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
+	lateMenusMinified: 3_600, // After D115 (D161): menus specification (#6136, D245–D249, approved in #5197), new `late-menus` chunk (`menu-list`, `menu-run`), measured 3,427.
 	lateIdentityMinified: 72_040, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 70,720 → 72,040, measured 70,619. After D115 (D161): phase 7 step 11's team commands in `HUMAN_COMMANDS` and `OWNER_COMMANDS`, 70,600 → 70,720, measured 70,619 (spec 14.11). D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
 	lateCopilotMinified: 141_100, // After D115 (D161): Mail step F8c's copilot task-command preflight, specialist tool filtering and `statusMessage` taint, 136,500 → 141,100, measured 138,336 (spec 14.24). Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 133,900 → 136,500, measured 133,814. After D115 (D161, `ceiling-amendments.mjs`): phase 7 step 9's builder profile hooks, 132,500 → 133,900, measured 133,814 (spec 14.9); phase 7 step 6's preview ceilings in enforcement, 132,400 → 132,500, measured 132,445; #4181's labels on inbound results, 131,800 → 132,200, measured 132,050; #4363's app-written titles read through links, the palette and attachments, 132,200 → 132,400, measured 132,282. D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring; phase 5 step 11b specialists runtime, `copilot-delegate`, child ports, host exchange ledger, bidirectional taint, live revocation & adversarial trust hardening (measured 88,535); phase 5 step 14 durable `run` store, boot-only `run-settle`, retention/2,000 cap pruning, `run-list`/`run-get`/`run-share`/`run-stop`, zero-payload sanitization allowlist, scoped `agt_*` isolation & stop/startup/admission concurrency hardening (combined with step 12 measured 128,820). Phase 5 step 17c1's server copilot taint, session and A6 refusal in enforcement (measured 129,618, 2026-11-30). Phase 5 step 17c2's deferred server `sntf_*` handoff, turn-stop/`run-stop` withdrawal and cross-tab waiter wakeup (measured 131,250, 2026-11-30).
 	lateSettingsMinified: 150_320, // #4668: shared settings schemas and command metadata, measured 147,369 plus 2% rounded up to 10. Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 150,200 → 153,180, measured 150,168. After D115 (D161): phase 7 step 6's review fixes, 150,100 → 150,200, measured 150,129; After D115 (D161): phase 7 step 6's grants and commands in a confirmation's record, 150,000 → 150,100, measured 150,018. D115 (measured 141,720): phase 5 step 11a `copilot.turn` owner section + `confirmation-group-act` with T40/D180 live TOCTOU guard and origin-bound replay; phase 5 step 12 `palette-run` two-step rendered pack prompt confirmation -> `copilot-message-send` with online/offline replay (measured 145,279); phase 5 step 14 `copilot.sessions` workspace retention section (combined measured 146,129); phase 5 step 16 server `sntf_*` confirmations, `runConfirmed` with pre-dispatch claim release, cross-tab Web Locks / shared-store `serial`, and `experiments.declaredDigest` (measured 148,718). Phase 5 step 17c1's copilot `cdkey` decline window and `sessionOfCall` (measured 149,560 with `main` at `4218c6dfc`, 2026-11-30).
@@ -398,7 +399,7 @@ async function measurePage() {
 	// Phase 4's `late-settings` too, its settings commands (phase 4 specification, 1 and 14).
 	// Phase 6's `late-hosted` too, loaded only in a hosted `provider` shell (phase 6 specification, 14): charged below.
 	const late = closure(
-		/^assets\/late-(?!documents-|editor-|identity-|copilot-|settings-|hosted-)/,
+		/^assets\/late-(?!documents-|editor-|menus-|identity-|copilot-|settings-|hosted-)/,
 		initial
 	);
 	if (late.size === 0) throw new Error('budget: the build has no `late` chunk to measure');
@@ -415,10 +416,18 @@ async function measurePage() {
 	if (lateEditor.size === 0) {
 		throw new Error('budget: the build has no `late-editor` chunk to measure');
 	}
+	// Menus specification (section 13 step 4, D245–D249): awaited beside `late-editor`, before `apps`.
+	const lateMenus = closure(
+		/^assets\/late-menus-/,
+		new Set([...initial, ...late, ...lateDocuments, ...lateEditor])
+	);
+	if (lateMenus.size === 0) {
+		throw new Error('budget: the build has no `late-menus` chunk to measure');
+	}
 	// Awaited beside them, phase 3's (13): charged after `late-editor`, whose state it shares.
 	const lateIdentity = closure(
 		/^assets\/late-identity-/,
-		new Set([...initial, ...late, ...lateDocuments, ...lateEditor])
+		new Set([...initial, ...late, ...lateDocuments, ...lateEditor, ...lateMenus])
 	);
 	if (lateIdentity.size === 0) {
 		throw new Error('budget: the build has no `late-identity` chunk to measure');
@@ -426,7 +435,7 @@ async function measurePage() {
 	// Phase 5's (its 2): awaited after them in `createLateParts`, so charged last of the late chunks.
 	const lateCopilot = closure(
 		/^assets\/late-copilot-/,
-		new Set([...initial, ...late, ...lateDocuments, ...lateEditor, ...lateIdentity])
+		new Set([...initial, ...late, ...lateDocuments, ...lateEditor, ...lateMenus, ...lateIdentity])
 	);
 	if (lateCopilot.size === 0) {
 		throw new Error('budget: the build has no `late-copilot` chunk to measure');
@@ -434,7 +443,15 @@ async function measurePage() {
 	// Phase 4's (its 1): awaited beside `late-identity` in `loadLate`, so charged after the late chunks before it.
 	const lateSettings = closure(
 		/^assets\/late-settings-/,
-		new Set([...initial, ...late, ...lateDocuments, ...lateEditor, ...lateIdentity, ...lateCopilot])
+		new Set([
+			...initial,
+			...late,
+			...lateDocuments,
+			...lateEditor,
+			...lateMenus,
+			...lateIdentity,
+			...lateCopilot,
+		])
 	);
 	if (lateSettings.size === 0) {
 		throw new Error('budget: the build has no `late-settings` chunk to measure');
@@ -444,6 +461,7 @@ async function measurePage() {
 		...late,
 		...lateDocuments,
 		...lateEditor,
+		...lateMenus,
 		...lateIdentity,
 		...lateCopilot,
 		...lateSettings,
@@ -682,6 +700,7 @@ async function measurePage() {
 		lateMinified: sizeOf(late),
 		lateDocumentsMinified: sizeOf(lateDocuments),
 		lateEditorMinified: sizeOf(lateEditor),
+		lateMenusMinified: sizeOf(lateMenus),
 		lateIdentityMinified: sizeOf(lateIdentity),
 		lateCopilotMinified: sizeOf(lateCopilot),
 		lateSettingsMinified: sizeOf(lateSettings),
@@ -798,6 +817,7 @@ const ROWS = [
 	['lateMinified', "The kernel's `late` chunk and its imports, minified"],
 	['lateDocumentsMinified', "The kernel's `late-documents` chunk and its imports, minified"],
 	['lateEditorMinified', "The kernel's `late-editor` chunk and its imports, minified"],
+	['lateMenusMinified', "The kernel's `late-menus` chunk and its imports, minified"],
 	['lateIdentityMinified', "The kernel's `late-identity` chunk and its imports, minified"],
 	['lateCopilotMinified', "The kernel's `late-copilot` chunk and its imports, minified"],
 	['lateSettingsMinified', "The kernel's `late-settings` chunk and its imports, minified"],

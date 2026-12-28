@@ -34,3 +34,92 @@ export const needsInputShape = (schema: unknown): boolean => {
 			))
 	);
 };
+
+const ALLOWED_DOCUMENT_KEYS = new Set([
+	'type',
+	'minLength',
+	'maxLength',
+	'title',
+	'description',
+	'examples',
+]);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Strip `document` from `required` at the root and in every `allOf`, `anyOf`, `oneOf` branch. */
+function withoutRequiredDocument(node: unknown, seen: WeakSet<object>): unknown {
+	if (!isPlainObject(node) || seen.has(node)) return node;
+	seen.add(node);
+	const out: Record<string, unknown> = { ...node };
+	if (Array.isArray(node.required)) {
+		out.required = node.required.filter((item) => item !== 'document');
+	}
+	for (const combinator of ['allOf', 'anyOf', 'oneOf'] as const) {
+		const branches = node[combinator];
+		if (Array.isArray(branches)) {
+			out[combinator] = branches.map((branch) => withoutRequiredDocument(branch, seen));
+		}
+	}
+	return out;
+}
+
+/** Check a single `properties.document` schema against the menu allowlist. */
+function isValidDocumentProperty(doc: unknown): boolean {
+	if (!isPlainObject(doc) || doc.type !== 'string') return false;
+	for (const key of Object.keys(doc)) {
+		if (!ALLOWED_DOCUMENT_KEYS.has(key)) return false;
+	}
+	if (
+		doc.minLength !== undefined &&
+		(typeof doc.minLength !== 'number' ||
+			!Number.isInteger(doc.minLength) ||
+			doc.minLength < 0 ||
+			doc.minLength > 1)
+	) {
+		return false;
+	}
+	if (
+		doc.maxLength !== undefined &&
+		(typeof doc.maxLength !== 'number' || !Number.isInteger(doc.maxLength) || doc.maxLength < 128)
+	) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Walk every composition branch (`allOf`, `anyOf`, `oneOf`) and ensure any branch that constrains
+ * `properties.document` also obeys the allowlist, failing closed on hidden constraints like
+ * `pattern`, `format`, `enum`, `const`, `$ref`, or tighter length bounds.
+ */
+function branchesAllowDocument(node: unknown, seen: WeakSet<object>): boolean {
+	if (!isPlainObject(node) || seen.has(node)) return true;
+	seen.add(node);
+	if (typeof node.$ref === 'string') return false;
+	if (isPlainObject(node.properties) && Object.hasOwn(node.properties, 'document')) {
+		if (!isValidDocumentProperty(node.properties.document)) return false;
+	}
+	for (const combinator of ['allOf', 'anyOf', 'oneOf'] as const) {
+		const branches = node[combinator];
+		if (!Array.isArray(branches)) continue;
+		if (!branches.every((branch) => branchesAllowDocument(branch, seen))) return false;
+	}
+	return true;
+}
+
+/**
+ * Pure shape predicate for `ui.menus` (menus specification, section 3): true when a command's input
+ * schema needs input beyond `{ document: <1..128 char id> }` or fails closed on an unsupported
+ * keyword on `properties.document` (at the root or in composition branches). Paired with
+ * `fromJsonSchema` in `needsInputBeyondDocument` (`core-rules.ts`).
+ */
+export function needsInputBeyondDocumentShape(schema: unknown): boolean {
+	if (typeof schema === 'string') return false;
+	if (!isPlainObject(schema)) return true;
+	const props = schema.properties;
+	if (!isPlainObject(props) || !Object.hasOwn(props, 'document')) return true;
+	if (!isValidDocumentProperty(props.document)) return true;
+	if (!branchesAllowDocument(schema, new WeakSet())) return true;
+	return needsInputShape(withoutRequiredDocument(schema, new WeakSet()));
+}

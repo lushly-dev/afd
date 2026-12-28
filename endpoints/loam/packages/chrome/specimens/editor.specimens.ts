@@ -151,8 +151,42 @@ export const [EditorMenu, EditorMenuCompact] = both(
 		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 		const active = element.tabs.find((each) => each.active) as EditorTabView;
 		element.openMenu(active, new KeyboardEvent('keydown', { key: 'F10', shiftKey: true }));
+		await until(() => Boolean(element.shadowRoot?.querySelector('.menu:popover-open')));
 	},
 	{ inline: '640px', block: '360px' }
+);
+
+/** The group's tab menu with an app's entries appended after a separator (menus spec, section 9). */
+export const [EditorTabMenuEntries, EditorTabMenuEntriesCompact] = both(
+	async (wrapper) => {
+		const element = group('g1', 'Documents', GROUP_TABS(), frame('t3', 'Roadmap'));
+		element.kernel = {
+			call: async (name: string, input: Record<string, unknown> = {}) =>
+				name === 'menu-list'
+					? {
+							success: true,
+							data: {
+								entries: [
+									{
+										id: 'jots:jots-archive',
+										label: 'Archive jot',
+										command: 'jots-archive',
+										instance: 'jots',
+										app: 'Jots',
+										input: { document: String(input.document ?? 'doc_t3') },
+									},
+								],
+							},
+						}
+					: { success: true, data: {} },
+		} as never;
+		wrapper.append(element);
+		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		const active = element.tabs.find((each) => each.active) as EditorTabView;
+		element.openMenu(active, new KeyboardEvent('keydown', { key: 'F10', shiftKey: true }));
+		await until(() => Boolean(element.shadowRoot?.querySelector('.menu:popover-open .menu-group')));
+	},
+	{ inline: '640px', block: '440px' }
 );
 
 /** A frame on its own: opening, and failed with its notice and Close. */

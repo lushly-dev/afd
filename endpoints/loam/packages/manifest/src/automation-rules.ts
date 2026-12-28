@@ -6,7 +6,7 @@
  */
 
 import { flatSchemaProblem } from './document-rules.js';
-import type { ManifestRefusalCode, ManifestV5 } from './types.js';
+import type { ManifestRefusalCode, ManifestV6 } from './types.js';
 
 type Refuse = (
 	code: ManifestRefusalCode,
@@ -16,7 +16,7 @@ type Refuse = (
 ) => void;
 
 /** `ui.automations`' rules, for a manifest that passed the schema. */
-export function automationRules(manifest: ManifestV5, refuse: Refuse): void {
+export function automationRules(manifest: ManifestV6, refuse: Refuse): void {
 	const automations = manifest.ui?.automations;
 	if (!automations) return;
 	if (manifest.plugin.kind === 'mounted') {

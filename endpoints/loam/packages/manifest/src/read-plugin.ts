@@ -8,7 +8,7 @@
 
 import type { ManifestV2, PluginManifestV1 } from './_generated/types.js';
 import { approvalsRefusals } from './approvals-rules.js';
-import { SHELL_DOMAINS_V2 } from './catalogs.js';
+import { SHELL_DOMAINS_V3 } from './catalogs.js';
 import { keyOf, suggestKey } from './pointers.js';
 import { saysShellName } from './shell-name.js';
 import type { Refusal } from './types.js';
@@ -115,7 +115,7 @@ const SCRIPT_SUFFIX = /\.(bat|cmd|com|ps1|vbs|sh)$/i;
 /** An id the shell or AFD holds: a shell domain, `afd`, `p` or `loam`, or `shell` (4.4, rule 2). */
 export function isReservedPluginName(id: string): boolean {
 	return (
-		id === 'shell' || id === 'loam' || id === 'p' || id === 'afd' || SHELL_DOMAINS_V2.includes(id)
+		id === 'shell' || id === 'loam' || id === 'p' || id === 'afd' || SHELL_DOMAINS_V3.includes(id)
 	);
 }
 

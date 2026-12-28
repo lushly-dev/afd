@@ -10,7 +10,7 @@ import {
 	type JournalEntry,
 	MemoryJournalSink,
 } from '@lushly-dev/afd-core';
-import type { ManifestV5, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -1494,7 +1494,7 @@ describe('four more overlaps while a confirmed call runs or notices are read (#6
 					input_schema: { type: 'object', properties: {}, additionalProperties: false },
 				},
 			],
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 		const shelfManifest = {
 			manifest_version: 4,
 			protocol: 1,
@@ -1519,7 +1519,7 @@ describe('four more overlaps while a confirmed call runs or notices are read (#6
 					input_schema: { type: 'object', properties: {}, additionalProperties: false },
 				},
 			],
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 		const callerDef = defineApp({
 			sdk: 1,
 			handlers: {

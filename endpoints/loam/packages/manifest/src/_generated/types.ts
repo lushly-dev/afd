@@ -2381,6 +2381,598 @@ export interface ManifestV5 {
 	}[];
 }
 
+export interface ManifestV6 {
+	manifest_version: 1 | 2 | 3 | 4 | 5 | 6;
+	protocol: 1;
+	afd_contract?: string;
+	plugin: {
+		id: string;
+		title: string;
+		version: string;
+		description: string;
+		kind: 'native' | 'view' | 'mounted';
+		/**
+		 * @minItems 1
+		 */
+		domains: [string, ...string[]];
+		homepage?: string;
+		license?: string;
+	};
+	mount?: {
+		prefix: string;
+		transport: 'stdio' | 'http';
+		only?: string[];
+		tools?: {
+			tool: string;
+			name?: string;
+			/**
+			 * @minItems 1
+			 */
+			effects?: [
+				'inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write',
+				...('inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write')[]
+			];
+			sends?: boolean;
+			acts_on?: string;
+		}[];
+	};
+	grants?: {
+		name: string;
+		required?: boolean;
+		reason: string;
+	}[];
+	commands?: {
+		name: string;
+		title?: string;
+		description: string;
+		/**
+		 * @minItems 1
+		 */
+		effects: [
+			'inspect' | 'plugin-state' | 'external' | 'store-write',
+			...('inspect' | 'plugin-state' | 'external' | 'store-write')[]
+		];
+		input_schema:
+			| string
+			| {
+					[k: string]: unknown;
+			  };
+		returns?:
+			| string
+			| {
+					[k: string]: unknown;
+			  };
+		category?: string;
+		tags?: string[];
+		version?: string;
+		requires?: string[];
+		contexts?: string[];
+		confirm_prompt?: string;
+		destructive?: boolean;
+		undoable?: boolean;
+		approval?: 'none';
+		execution_time?: 'instant' | 'fast' | 'slow' | 'long-running';
+		expose?: {
+			mcp?: boolean;
+			agent?: boolean;
+			cli?: boolean;
+			palette?: boolean;
+			apps?: boolean;
+		};
+		examples?: {
+			title: string;
+			input: {
+				[k: string]: unknown;
+			};
+		}[];
+		errors?: string[];
+		tool_meta?: {
+			[k: string]: unknown;
+		};
+	}[];
+	contexts?: {
+		name: string;
+		description: string;
+		triggers?: string[];
+		priority?: number;
+	}[];
+	skills?: {
+		name: string;
+		path: string;
+	}[];
+	config?: {
+		schema:
+			| string
+			| {
+					[k: string]: unknown;
+			  };
+	};
+	ui?: {
+		surfaces?: {
+			rail?: {
+				label?: string;
+				icon?:
+					| 'system/attach'
+					| 'system/calendar'
+					| 'system/checkmark'
+					| 'system/clock'
+					| 'system/document'
+					| 'system/folder'
+					| 'system/image'
+					| 'system/layout'
+					| 'system/music'
+					| 'system/search'
+					| 'system/shapes'
+					| 'system/type'
+					| 'system/video'
+					| 'system/warning';
+				order?: number;
+			};
+			sidebar?: {
+				shape: 'list' | 'custom' | 'tree';
+				command?: string;
+				element?: string;
+				title?: string;
+				requires_experiment?: string;
+			};
+			header?: {
+				title?: string;
+				/**
+				 * @maxItems 3
+				 */
+				actions?: {
+					command: string;
+					label: string;
+				}[];
+				requires_experiment?: string;
+			};
+			main?: {
+				element?: string;
+				resource?: string;
+				command?: string;
+			};
+			inspector?: {
+				element: string;
+				title?: string;
+				requires_experiment?: string;
+			};
+			panel?: {
+				/**
+				 * @minItems 1
+				 */
+				views: [
+					{
+						id: string;
+						title: string;
+						element: string;
+					},
+					...{
+						id: string;
+						title: string;
+						element: string;
+					}[]
+				];
+				requires_experiment?: string;
+			};
+			status?: {
+				/**
+				 * @maxItems 4
+				 */
+				items: {
+					id: string;
+					label: string;
+					command?: string;
+					priority?: number;
+				}[];
+				requires_experiment?: string;
+			};
+			keybindings?: {
+				chord: string;
+				command: string;
+				when?: string;
+			}[];
+		};
+		layout?: {
+			sidebar?: {
+				open?: boolean;
+				width?: number;
+			};
+			inspector?: {
+				open?: boolean;
+				width?: number;
+			};
+			panel?: {
+				open?: boolean;
+				height?: number;
+			};
+		};
+		compositions?: ('console' | 'list-detail')[];
+		resources?: {
+			uri: string;
+			path: string;
+			title?: string;
+			prefers_border?: boolean;
+			csp?: {
+				connectDomains?: string[];
+				resourceDomains?: string[];
+				frameDomains?: string[];
+				baseUriDomains?: string[];
+			};
+			permissions?: {
+				camera?: {};
+				microphone?: {};
+				geolocation?: {};
+				clipboardWrite?: {};
+			};
+		}[];
+		project_summary?: {
+			command: string;
+		};
+		route_reader?: {
+			command: string;
+		};
+		documents?: {
+			id: string;
+			title: string;
+			icon?:
+				| 'system/attach'
+				| 'system/calendar'
+				| 'system/checkmark'
+				| 'system/clock'
+				| 'system/document'
+				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
+				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
+				| 'system/warning';
+			content_schema?:
+				| string
+				| {
+						[k: string]: unknown;
+				  };
+			content_version?: number;
+			autosave_ms?: number;
+			instance_commands?: string[];
+			export_command?: string;
+			import_command?: string;
+			/**
+			 * @minItems 1
+			 */
+			scope_levels?: ['workspace' | 'project', ...('workspace' | 'project')[]];
+			editor?: {
+				element?: string;
+				resource?: string;
+				kit?: 'text' | 'table';
+			};
+			embed?: {
+				element?: string;
+				resource?: string;
+			};
+			inspector?: {
+				element: string;
+			};
+			binding?: {
+				model: 'command' | 'crdt';
+				selection: 'none' | 'text-range' | 'item';
+				locator: 'none' | 'text-range' | 'item';
+				conflict: 'last-writer-wins';
+			};
+			templates?: {
+				id: string;
+				title: string;
+				content: unknown;
+			}[];
+			expose?: {
+				apps:
+					| boolean
+					| [
+							'create' | 'rename' | 'update' | 'move' | 'trash' | 'restore',
+							...('create' | 'rename' | 'update' | 'move' | 'trash' | 'restore')[]
+					  ];
+			};
+			row_schema?: {
+				[k: string]: unknown;
+			};
+			list?: {
+				command: string;
+				items: string;
+				id?: string;
+				title?: string;
+				updated?: string;
+				kind?: string;
+			};
+			open?: {
+				command: string;
+				id?: string;
+				summary?: string;
+			};
+			create?: {
+				command: string;
+				title?: string;
+				id?: string;
+				kind?: string;
+				request?: string;
+			};
+			rename?: {
+				command: string;
+				id?: string;
+				title?: string;
+			};
+			remove?: {
+				command: string;
+				id?: string;
+			};
+			restore?: {
+				command: string;
+				id?: string;
+			};
+			/**
+			 * @minItems 1
+			 * @maxItems 20
+			 */
+			kinds?: [
+				{
+					id: string;
+					title: string;
+					icon?:
+						| 'system/attach'
+						| 'system/calendar'
+						| 'system/checkmark'
+						| 'system/clock'
+						| 'system/document'
+						| 'system/folder'
+						| 'system/image'
+						| 'system/layout'
+						| 'system/music'
+						| 'system/search'
+						| 'system/shapes'
+						| 'system/type'
+						| 'system/video'
+						| 'system/warning';
+				},
+				...{
+					id: string;
+					title: string;
+					icon?:
+						| 'system/attach'
+						| 'system/calendar'
+						| 'system/checkmark'
+						| 'system/clock'
+						| 'system/document'
+						| 'system/folder'
+						| 'system/image'
+						| 'system/layout'
+						| 'system/music'
+						| 'system/search'
+						| 'system/shapes'
+						| 'system/type'
+						| 'system/video'
+						| 'system/warning';
+				}[]
+			];
+		}[];
+		new?: {
+			title: string;
+			icon:
+				| 'system/attach'
+				| 'system/calendar'
+				| 'system/checkmark'
+				| 'system/clock'
+				| 'system/document'
+				| 'system/folder'
+				| 'system/image'
+				| 'system/layout'
+				| 'system/music'
+				| 'system/search'
+				| 'system/shapes'
+				| 'system/type'
+				| 'system/video'
+				| 'system/warning';
+			command: string;
+			/**
+			 * @minItems 1
+			 */
+			scope_levels?: ['workspace' | 'project', ...('workspace' | 'project')[]];
+		}[];
+		settings?: {
+			id: string;
+			title: string;
+			description?: string;
+			/**
+			 * @minItems 1
+			 */
+			levels: ['person' | 'workspace' | 'project', ...('person' | 'workspace' | 'project')[]];
+			schema: {
+				type: 'object';
+				properties: {
+					[k: string]: {
+						type: 'boolean' | 'string' | 'integer' | 'number' | 'array';
+						title: string;
+						description?: string;
+						/**
+						 * @minItems 1
+						 */
+						levels?: [
+							'person' | 'workspace' | 'project',
+							...('person' | 'workspace' | 'project')[]
+						];
+						default?: unknown;
+						/**
+						 * @minItems 1
+						 * @maxItems 32
+						 */
+						enum?: [string, ...string[]];
+						/**
+						 * @minItems 1
+						 * @maxItems 32
+						 */
+						enumTitles?: [string, ...string[]];
+						maxLength?: number;
+						minimum?: number;
+						maximum?: number;
+						items?: {
+							type: 'string';
+							/**
+							 * @minItems 1
+							 * @maxItems 32
+							 */
+							enum: [string, ...string[]];
+						};
+						maxItems?: number;
+						uniqueItems?: true;
+					};
+				};
+				additionalProperties: false;
+			};
+			requires_experiment?: string;
+		}[];
+		/**
+		 * @maxItems 2
+		 */
+		account?: {
+			id: string;
+			title: string;
+			surface: string;
+		}[];
+		experiments?: {
+			id: string;
+			title: string;
+			changes: string;
+			ends: string;
+			stage: 'hidden' | 'visible' | 'graduated' | 'removed';
+		}[];
+		automations?: {
+			/**
+			 * @minItems 1
+			 * @maxItems 16
+			 */
+			triggers?: [
+				{
+					event: string;
+					title: string;
+					description?: string;
+					schema: {
+						[k: string]: unknown;
+					};
+				},
+				...{
+					event: string;
+					title: string;
+					description?: string;
+					schema: {
+						[k: string]: unknown;
+					};
+				}[]
+			];
+			/**
+			 * @minItems 1
+			 * @maxItems 32
+			 */
+			actions?: [string, ...string[]];
+		};
+		menus?: {
+			place: 'document';
+			command: string;
+			label?: string;
+			/**
+			 * @minItems 1
+			 */
+			types?: [string, ...string[]];
+			when?: 'project' | '!project';
+		}[];
+	};
+	native?: {
+		entry: string;
+	};
+	view?: {
+		handlers?: string;
+		runtime?: 'frame' | 'worker';
+	};
+	app?: {
+		/**
+		 * @minItems 1
+		 */
+		scope_levels?: ['workspace' | 'project', ...('workspace' | 'project')[]];
+		resource_keys?: {
+			[k: string]: string;
+		};
+		requires_experiment?: string;
+	};
+	calls?: ((
+		| {
+				commands: unknown;
+		  }
+		| {
+				documents: unknown;
+		  }
+	) & {
+		app: string;
+		/**
+		 * @minItems 1
+		 * @maxItems 64
+		 */
+		commands?: [string, ...string[]];
+		/**
+		 * @minItems 1
+		 * @maxItems 16
+		 */
+		documents?: [
+			{
+				type: string;
+				/**
+				 * @minItems 1
+				 * @maxItems 6
+				 */
+				actions: [
+					'create' | 'rename' | 'update' | 'move' | 'trash' | 'restore',
+					...('create' | 'rename' | 'update' | 'move' | 'trash' | 'restore')[]
+				];
+			},
+			...{
+				type: string;
+				/**
+				 * @minItems 1
+				 * @maxItems 6
+				 */
+				actions: [
+					'create' | 'rename' | 'update' | 'move' | 'trash' | 'restore',
+					...('create' | 'rename' | 'update' | 'move' | 'trash' | 'restore')[]
+				];
+			}[]
+		];
+	})[];
+	/**
+	 * @maxItems 16
+	 */
+	agents?: {
+		id: string;
+		title: string;
+		description: string;
+		instructions: string;
+		/**
+		 * @minItems 1
+		 * @maxItems 124
+		 */
+		tools: [string, ...string[]];
+		input_schema?:
+			| string
+			| {
+					[k: string]: unknown;
+			  };
+		budget?: {
+			calls?: number;
+			rounds?: number;
+			inputTokens?: number;
+			outputTokens?: number;
+			seconds?: number;
+		};
+	}[];
+}
+
 export interface DeploymentV1 {
 	deployment_version: 1;
 	sandbox?: {

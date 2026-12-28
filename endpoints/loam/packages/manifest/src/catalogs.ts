@@ -141,8 +141,8 @@ export const SURFACE_CATALOG_V1: readonly SurfaceEntry[] = [
 		id: 'menus',
 		place: 'ui.menus',
 		owner: 'Shell',
-		onSwitch: 'App entries deactivate',
-		servedFrom: 4,
+		onSwitch: "An app's entries go when it is disabled or not discovered",
+		servedFrom: 8,
 	},
 	{
 		id: 'project-summary',
@@ -238,6 +238,9 @@ export const SHELL_DOMAINS_V1: readonly string[] = [
 
 /** Version 2 (Mail step F8c, kernel interface 8): adds the `task` domain for MCP Tasks (`task-*`). */
 export const SHELL_DOMAINS_V2: readonly string[] = [...SHELL_DOMAINS_V1, 'task'];
+
+/** Version 3 (menus specification, D245): adds the `menu` domain for document menus (`menu-*`). */
+export const SHELL_DOMAINS_V3: readonly string[] = [...SHELL_DOMAINS_V2, 'menu'];
 
 /**
  * The grants this build serves: phase 1's, and `projects` from phase 2's step 4 (phase 2 specification,

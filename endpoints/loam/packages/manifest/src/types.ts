@@ -14,6 +14,7 @@ import type {
 	ManifestV3,
 	ManifestV4,
 	ManifestV5,
+	ManifestV6,
 	PackManifestV1,
 	ProjectionV1,
 	ProjectionV2,
@@ -34,6 +35,7 @@ export type {
 	ManifestV3,
 	ManifestV4,
 	ManifestV5,
+	ManifestV6,
 	PackManifestV1,
 	ProjectionV1,
 	ProjectionV2,
@@ -176,6 +178,9 @@ export type ManifestRefusalCode =
 	| 'MANIFEST_KIT_SCHEMA_REFUSED'
 	| 'MANIFEST_KIND_UNKNOWN'
 	| 'MANIFEST_LAYOUT_INVALID'
+	| 'MANIFEST_MENU_LIMIT'
+	| 'MANIFEST_MENU_NOT_INSTANCE'
+	| 'MANIFEST_MENU_TYPE_UNKNOWN'
 	| 'MANIFEST_MOUNT_PREFIX'
 	| 'MANIFEST_NAME_DOMAIN'
 	| 'MANIFEST_NOT_PACKED'
@@ -254,7 +259,7 @@ export type ManifestRefusal = Refusal<ManifestRefusalCode>;
 export type DeploymentRefusal = Refusal<DeploymentRefusalCode>;
 
 export type ManifestRead =
-	| { ok: true; manifest: ManifestV5; warnings: ManifestRefusal[] }
+	| { ok: true; manifest: ManifestV6; warnings: ManifestRefusal[] }
 	| { ok: false; refusals: ManifestRefusal[]; warnings: ManifestRefusal[] };
 
 /** A deployment's workspace (phase 2 specification, 4.2). */

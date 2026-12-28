@@ -2,9 +2,9 @@
 
 import { describe, expect, it } from 'vitest';
 import { inRail, typeHolders } from './in-rail.js';
-import type { ManifestV5 } from './types.js';
+import type { ManifestV6 } from './types.js';
 
-const of = (kind: string, ui?: object) => ({ plugin: { kind }, ui }) as unknown as ManifestV5;
+const of = (kind: string, ui?: object) => ({ plugin: { kind }, ui }) as unknown as ManifestV6;
 const every = () => true;
 const LISTS = { id: 'pictures', title: 'Picture', list: { command: 'picture-list' } };
 const MAKES = { ...LISTS, id: 'drawings', create: { command: 'drawing-make' } };

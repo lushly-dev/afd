@@ -45,6 +45,7 @@ const PHASE_7_C = `${PHASE_7}milestone-c/`;
 const MAIL_F8 = fileURLToPath(
 	new URL('../../../plugins/mail/docs/tasks/scenarios/', import.meta.url)
 );
+const MENUS = fileURLToPath(new URL('../../../docs/menus/scenarios/', import.meta.url));
 
 /**
  * Phase 4's files, by the step that makes each runnable (its section 20). Step 1 built the settings core and
@@ -612,4 +613,11 @@ describe('Mail F8 scenarios (tasks/spec.md)', () => {
 			expect(ran.passed, ran.detail).toBe(true);
 		});
 	}
+});
+
+describe('Menus scenario (docs/menus/spec.md)', () => {
+	it('runs act-on-a-document-from-its-row on p4-base', async () => {
+		const ran = await runFile(MENUS, 'act-on-a-document-from-its-row.scenario.yaml', 'p4-base');
+		expect(ran.passed, ran.detail).toBe(true);
+	});
 });

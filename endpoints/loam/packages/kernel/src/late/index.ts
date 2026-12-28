@@ -29,7 +29,7 @@ import {
 } from '../identity/auth-gate.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
 import type { SessionSettle } from '../identity/session-settle.js';
-import { journalsCommand } from '../journal-redact.js';
+import { byAgent, journalsCommand } from '../journal-redact.js';
 import { SHELL_KEY_ACTIONS } from '../keybindings.js';
 import { createDefaultLayout } from '../layout.js';
 import { createOverlayCommands, openerOf, ownerTitle } from '../overlays/commands.js';
@@ -56,8 +56,7 @@ import type { Settings } from '../settings/settings.js';
 import { type TabSync, wireTabSync } from '../settings/tab-sync.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import { canonicalJson } from '../trust-records.js';
-import type { AppsLoad } from '../types.js';
-import { type AppliedProjection, applyDeployment } from './apply-deployment.js';
+import { type AppliedProjection, applyDeployment, readDeploymentApps } from './apply-deployment.js';
 import { DOCUMENT_KIT, inputFault } from './command-kit.js';
 import { busLocal, createBus } from './events.js';
 import { wirePagehideSaves } from './pagehide-saves.js';
@@ -167,6 +166,7 @@ export async function createLateParts(
 		{ createKitContent },
 		// `project-work-list` (#5769): definition in its own chunk so `late-settings` keeps room; rows load on first call.
 		{ createProjectWorkCommand },
+		{ createMenuCommands },
 	] = await Promise.all([
 		loadChunk(() => import('../documents/documents.js')),
 		loadChunk(() => import('../documents/editor-commands.js')),
@@ -177,6 +177,7 @@ export async function createLateParts(
 		deps.localWorkspace ? loadChunk(() => import('./local-workspace-commands.js')) : undefined,
 		loadChunk(() => import('../documents/kit-content.js')),
 		loadChunk(() => import('../scope/project-work.js')),
+		loadChunk(() => import('./menu-commands.js')),
 	]);
 	// The copilot's records and commands, `late-copilot`, beside them (phase 5 specification, 2 and 3.5).
 	const { createCopilotParts } = await loadChunk(() => import('../copilot/commands.js'));
@@ -184,8 +185,10 @@ export async function createLateParts(
 	 * The kernel disposed while the load awaited: it ends there, reading and writing nothing more, and the kernel's
 	 * `loadLate`, which knows it is disposed, says nothing of it (step 7's fifth and sixth rounds, 1 and 2).
 	 */
+	const disposed = () => deps.disposed?.() === true;
+	const notLocal = () => deps.scope.membership.mode !== 'local';
 	const endIfDisposed = () => {
-		if (deps.disposed?.()) throw new Error('The kernel was disposed');
+		if (disposed()) throw new Error('The kernel was disposed');
 	};
 	endIfDisposed();
 	const replaying = () => deps.internals?.replaying === true;
@@ -197,6 +200,29 @@ export async function createLateParts(
 	let previewRegistries: Map<string, PreviewRegistry> | undefined;
 	const shellPersonOrLocal = personOrLocalOf(deps, () => shellPerson());
 	const humanOnly = humanOnlyOf(HUMAN_COMMANDS, OWNER_COMMANDS);
+	const appTitle = (instance: string) => ownerTitle(deps.summaries(), instance);
+	const isTypeGated = (type: string) => isManifestTypeGated(deps.apps(), experiments, type);
+	const checkOwner = (person: string | undefined, call: CommandContext) =>
+		isOwner(deps.scope.membershipOf(call), person);
+	const personKit = { ...DOCUMENT_KIT, personKey };
+	const archivedKit = { ...personKit, archivedRefusal };
+	const workspaceId = () => deps.scope.workspace.id;
+	const digestJson = (value: unknown) => sha256(canonicalJson(value));
+	const clockNow = () => deps.clock?.now() ?? Date.now();
+	const noteInbox = (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true });
+	const experimentOpen = (experiment: string) => experiments?.open(experiment) === true;
+	const safely = async (work: () => Promise<void>) => {
+		try {
+			await work();
+		} catch (cause) {
+			reportLate(cause);
+		}
+	};
+	const shellNotice = (
+		context: CommandContext,
+		person: string,
+		fields: Parameters<typeof notifications.shellNotice>[2]
+	) => notifications.shellNotice(context, person, fields);
 	const builder = createArtifactParts({
 		...deps,
 		isHostedOwner: (person, call) => {
@@ -214,7 +240,7 @@ export async function createLateParts(
 		person: shellPersonOrLocal,
 		// Step 11: the hosted wiring and the shell's notices (phase 7's 10.1, 10.5).
 		trust: () => trust,
-		notice: (context, person, fields) => notifications.shellNotice(context, person, fields),
+		notice: shellNotice,
 	});
 	const kitContent = createKitContent(
 		{ ...deps, check: documents, artifactOf: builder.artifactOf },
@@ -227,7 +253,7 @@ export async function createLateParts(
 		artifactOf: (instance) => builder.installedArtifactOf(instance),
 		trust: () => trust,
 		sanitizeCode: (command, code) => copilot.sanitizeCode(command, code),
-		shellNotice: (context, person, fields) => notifications.shellNotice(context, person, fields),
+		shellNotice,
 	});
 	let editor: EditorParts | undefined;
 	const tasks = createTasks({ deps, definitionOf: (name) => definitionOf(name) });
@@ -238,7 +264,7 @@ export async function createLateParts(
 		confirmations: () => confirmations,
 		definitionOf: (name) => definitionOf(name),
 		confirmPromptOf: (name) => confirmPromptOf(name),
-		digest: (value) => sha256(canonicalJson(value)),
+		digest: digestJson,
 		humanOnly,
 		personSession: (name) => PERSON_SESSION.includes(name),
 		isDesktop: () =>
@@ -420,7 +446,7 @@ export async function createLateParts(
 			check: documents,
 			drafts,
 			shellPerson,
-			isTypeGated: (type) => isManifestTypeGated(deps.apps(), experiments, type),
+			isTypeGated,
 			// The active tab's owner and type, which a binding's `when` reads (phase 4 specification, 8.1).
 			...(deps.keybindings ? { editorHeld: (held) => deps.keybindings?.setEditor(held) } : {}),
 		},
@@ -467,7 +493,7 @@ export async function createLateParts(
 			},
 			...(quiet ? { quiet } : {}),
 		});
-	if (deps.disposed?.()) sessions?.stop();
+	if (disposed()) sessions?.stop();
 	// The kernel's `dispose` destroys the view state last: the listener and the timer stop with it.
 	const destroy = deps.viewState.destroy.bind(deps.viewState);
 	deps.viewState.destroy = () => {
@@ -494,6 +520,7 @@ export async function createLateParts(
 	let desktop = false;
 	const stores = createShellStores(deps.store, deps.scope);
 	const provider = deps.identity?.mode === 'provider';
+	const currentPerson = () => shellPerson() ?? (provider ? undefined : 'local');
 	/**
 	 * The deployment's host kind (phase 6 specification, 3.3), decided apart from its apps: a deployment the kernel was
 	 * given names it at once, a version 4 file by its `host` and an older one `static`. A boot decides it from
@@ -559,12 +586,12 @@ export async function createLateParts(
 		paletteIndex: createPaletteIndex,
 		...(deps.limits ? { limits: deps.limits } : {}),
 		...(deps.keybindings ? { keybindings: deps.keybindings } : {}),
-		experimentOpen: (experiment) => experiments?.open(experiment) === true,
+		experimentOpen,
 		onTabWrite: (kind, person) => tabSync?.notify(kind, person),
-		kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
+		kit: archivedKit,
 	});
 	// Made after a disposal, it reads nothing (the fifth round's 1).
-	if (deps.disposed?.()) settings.stop();
+	if (disposed()) settings.stop();
 	// The workspace's `loam.limits` and `copilot.turn` read into the limits enforced since boot (4.4 / 9.5 / 11).
 	await settings.readLimits();
 	await settings.readCopilotLimits();
@@ -579,11 +606,11 @@ export async function createLateParts(
 		scope: deps.scope,
 		apps: deps.apps,
 		...(deps.limits ? { limits: deps.limits } : {}),
-		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
+		isOwner: checkOwner,
 		provider,
 		// The owners' notice (section 11), through step 5's inbox: in `local` mode to the one person; in `provider` none.
 		async notice(context, { instance, limit }) {
-			if (deps.scope.membership.mode !== 'local') return 0;
+			if (notLocal()) return 0;
 			await notifications.shellNotice(
 				context,
 				shellPerson() ?? 'local',
@@ -591,18 +618,20 @@ export async function createLateParts(
 			);
 			return 1;
 		},
-		kit: { ...DOCUMENT_KIT, personKey },
+		kit: personKit,
 	});
 	// The first refusal of an instance in an hour, told through boot's journaled `limit-notice-push`, after the call that
 	// met it: never in a replay, whose entries hold it, and never in `provider` mode (above).
 	if (deps.limits) {
 		deps.limits.notify = ({ instance, limit }) => {
-			if (replaying() || deps.scope.membership.mode !== 'local') return;
+			if (replaying() || notLocal()) return;
 			void Promise.resolve()
 				.then(() => deps.runBoot('limit-notice-push', { instance, limit }))
 				.catch(reportLate);
 		};
 	}
+	const writeOwn = (...asked: Parameters<Settings['writeOwn']>) =>
+		(settings as Settings).writeOwn(...asked);
 	// Phase 4's autonomy (its section 4), in `late-settings` beside the settings: stored, resolved and shown, never
 	// enforced here (D41), so it is an input to no access decision (P4-E2).
 	const autonomy = createAutonomy({
@@ -614,17 +643,17 @@ export async function createLateParts(
 		internal: (name) => INTERNAL_COMMANDS.includes(name),
 		isMutation: deps.isMutation,
 		hosted,
-		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
+		isOwner: checkOwner,
 		// The rule `project-update { access }` decides by (D87, D110): a `team` instance still listed names it.
 		teamListed: (project) => teamListed(deps.scope.workspaceApps.all(), project.slug),
 		ownValue: (...asked) => (settings as Settings).ownValue(...asked),
-		writeOwn: (...asked) => (settings as Settings).writeOwn(...asked),
+		writeOwn,
 		replaying,
 		// The orphan notice (4.2, 10.2), through step 5's inbox: in `local` mode to the one person, an owner. In `provider`
 		// mode none (the coordinator's ruling) until the owner roster is a server record: the kernel holds only the people
 		// it settled, and the boot settle's membership is unjournaled, so a replay could not send it. Flags shown either way.
 		async orphaned(rows, context) {
-			if (deps.scope.membership.mode !== 'local') return;
+			if (notLocal()) return;
 			const owners = [shellPerson() ?? 'local'];
 			const heard = orphanRecipients(rows, owners, (person, project) =>
 				deps.scope.allows(
@@ -635,7 +664,7 @@ export async function createLateParts(
 			for (const [owner, theirs] of heard)
 				await notifications.shellNotice(context, owner, orphanNotice(theirs));
 		},
-		kit: { ...DOCUMENT_KIT, personKey },
+		kit: personKit,
 	});
 	/** The autonomy rows the apps no longer back, or back again, flagged by boot's journaled settle; never in a replay or hosted browser copy. */
 	const settleAutonomy = async (): Promise<void> => {
@@ -741,7 +770,7 @@ export async function createLateParts(
 	// The inbox (phase 4 specification, section 10), in `late-settings` beside the settings it reads (3.7).
 	const notifications = createNotifications({
 		store: deps.store,
-		workspace: () => deps.scope.workspace.id,
+		workspace: workspaceId,
 		provider,
 		allows,
 		sourceOf(context) {
@@ -770,7 +799,7 @@ export async function createLateParts(
 				? undefined
 				: source.startsWith('agent:')
 					? { kind: 'agent', agent: source.slice('agent:'.length), person: personLabel() }
-					: { kind: 'app', title: ownerTitle(deps.summaries(), source) },
+					: { kind: 'app', title: appTitle(source) },
 		run: (name, input, fields) =>
 			deps.run('palette', name, input, {}, fields as Parameters<typeof deps.run>[4]),
 		confirmationChain: (person, work) => confirmations.chain(person, work),
@@ -780,7 +809,7 @@ export async function createLateParts(
 			const ticket = (context as unknown as Record<symbol, QueuedTicket | undefined>)[deps.queued];
 			return ticket ? { [deps.queued]: ticket } : {};
 		},
-		kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
+		kit: archivedKit,
 		answer: (row, answer, context) => confirmations.answer(row, answer, context),
 		bucketOf: (context) => bucketOf(confirmationOpener(context)),
 		...ordered,
@@ -798,7 +827,7 @@ export async function createLateParts(
 	const confirmations: Confirmations = released.wrap(
 		createConfirmations({
 			store: deps.store,
-			workspace: () => deps.scope.workspace.id,
+			workspace: workspaceId,
 			provider,
 			overlays: deps.overlays,
 			openerOf: confirmationOpener,
@@ -822,7 +851,7 @@ export async function createLateParts(
 					definitionOf(command),
 					deps.apps().owners.get(command)?.instance,
 					enforced,
-					(id) => ownerTitle(deps.summaries(), id)
+					appTitle
 				),
 			heldBy: (command) => heldByOf(command, definitionOf(command), deps.apps()),
 			// Approval health and the copilot's waiting turn (phase 5's 6.3, 3.5).
@@ -872,12 +901,12 @@ export async function createLateParts(
 					? undefined
 					: `'${caller}' may not call it`;
 			},
-			appTitle: (instance) => ownerTitle(deps.summaries(), instance),
+			appTitle,
 			projectName: (project) => deps.scope.project(project)?.name,
 			personLabel,
 			runBoot: (name, input) => deps.runBoot(name, input) as Promise<CommandResult>,
 			replaying,
-			noteInbox: (context) => deps.scope.note(context.traceId, { inbox: true }),
+			noteInbox,
 			archived: (project, call) => !unarchived(call, deps.scope.projects.get(project as string)),
 			chainOf: documentChainOf,
 			targetsOf: copilot.targetsOf,
@@ -886,7 +915,7 @@ export async function createLateParts(
 			// On a principal-gated server, reads `context.actor` (its freshly minted principal, phase 5, 10.1.5).
 			personNow: (context) => {
 				if (deps.gated) return personKey(context?.actor as AccessActorV1);
-				const settled = shellPerson() ?? (provider ? undefined : 'local');
+				const settled = currentPerson();
 				const adapter =
 					personKey(sessionActor(deps.auth, deps.clock)) ?? (provider ? undefined : 'local');
 				return settled === adapter ? settled : undefined;
@@ -896,9 +925,9 @@ export async function createLateParts(
 				if (context.traceId !== undefined) deps.suspendOrder?.(context.traceId);
 				(context as unknown as Record<symbol, QueuedTicket | undefined>)[deps.queued]?.release?.();
 			},
-			digest: (value) => sha256(canonicalJson(value)),
+			digest: digestJson,
 			...ordered,
-			kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
+			kit: archivedKit,
 		})
 	);
 	// Phase 4's experiments (its section 5), in `late-settings` beside the settings: gates decide presence, never access.
@@ -908,29 +937,28 @@ export async function createLateParts(
 		apps: deps.apps,
 		provider,
 		hosted,
-		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
-		person: () => shellPerson() ?? (provider ? undefined : 'local'),
+		isOwner: checkOwner,
+		person: currentPerson,
 		ownSection: (person, section) => (settings as Settings).ownSection(person, section),
-		writeOwn: (...asked) => (settings as Settings).writeOwn(...asked),
+		writeOwn,
 		digest: sha256,
-		notice: (context, person, fields) =>
-			notifications.shellNotice(context, person, fields).then(() => undefined),
+		notice: (context, person, fields) => shellNotice(context, person, fields).then(() => undefined),
 		...experimentHost({
 			...deps,
 			drafts,
 			documentTable: DOCUMENT_TABLE,
 			closeTabs: editorParts.closeApp,
-			person: () => shellPerson() ?? (provider ? undefined : 'local'),
-			now: () => deps.clock?.now() ?? Date.now(),
+			person: currentPerson,
+			now: clockNow,
 			confirmations,
 		}),
 		regate: () => deps.regate?.(),
 		onTabWrite: (person) => tabSync?.notify('experiments', person),
 		replaying,
 		...ordered,
-		kit: { ...DOCUMENT_KIT, personKey },
+		kit: personKit,
 	});
-	if (deps.disposed?.()) experiments.stop();
+	if (disposed()) experiments.stop();
 	let tabSyncReady = false;
 	/** Both limit rows, the workspace's and the copilot's; whether either changed. */
 	const readLimits = () =>
@@ -942,18 +970,18 @@ export async function createLateParts(
 		experiments: () => experiments,
 		served: () => trust?.servesPhase4() === true,
 	});
-	if (!deps.gated && !replaying() && !deps.disposed?.()) {
+	if (!deps.gated && !replaying() && !disposed()) {
 		tabSync = wireTabSync({
 			workspace: deps.scope.workspace.id,
 			provider,
-			person: () => shellPerson() ?? (provider ? undefined : 'local'),
-			ready: () => tabSyncReady && !deps.disposed?.(),
+			person: currentPerson,
+			ready: () => tabSyncReady && !disposed(),
 			readLimits,
 			readOverrides: () => (settings as Settings).readOverrides(),
 			refreshExperiments: async () => {
 				const changed = await (experiments as Experiments).refresh();
-				if (changed && !deps.disposed?.()) await declare();
-				if (!deps.disposed?.()) await settleExperiments(true);
+				if (changed && !disposed()) await declare();
+				if (!disposed()) await settleExperiments(true);
 				return changed;
 			},
 			emit: deps.emit,
@@ -971,7 +999,7 @@ export async function createLateParts(
 				documentRows: rows,
 				settingRows: () => settings?.rows,
 				packCommandRows: () => packs.paletteRows,
-				appTitle: (instance) => ownerTitle(deps.summaries(), instance),
+				appTitle,
 				desktop: () => desktop,
 				// A signed-out `provider` page lists only the signed-out commands, filtered before the search ranks (2.1, I4).
 				paletteOnly: () =>
@@ -996,7 +1024,7 @@ export async function createLateParts(
 				editorOwner: editor.owner,
 				pushRate,
 				humanGesture: isHumanGesture,
-				appTitle: (instance) => ownerTitle(deps.summaries(), instance),
+				appTitle,
 				isNative: (instance) =>
 					deps.summaries().find((app) => app.instance === instance)?.kind === 'native',
 				// The signed-in person's name, never an email; null for none, and the chrome says "for you" (6.6).
@@ -1031,6 +1059,19 @@ export async function createLateParts(
 			...kitContent.commands,
 			...createLinkCommands({ ...deps, check: documents, index }),
 			...editor.commands,
+			...createMenuCommands(
+				{
+					deps,
+					check: documents,
+					appTitle,
+					isTypeGated,
+					byAgent,
+					isHumanGesture,
+					noteAction: wrappers.noteAction,
+					noteReturned: wrappers.noteReturned,
+				},
+				DOCUMENT_KIT
+			),
 			created.command,
 			...(sessions ? [sessions.command] : []),
 			...identityCommands.commands,
@@ -1068,11 +1109,10 @@ export async function createLateParts(
 			limitCommands.noticeCommand,
 		].map((command) => [command.name, command])
 	);
+	const wrap = (name: string, fn: (cmd: AnyZodCommandDefinition) => AnyZodCommandDefinition) =>
+		byName.set(name, fn(byName.get(name) as AnyZodCommandDefinition));
 	// A sticky toast lands in the inbox, a muted app's unseen one too (6.1, 3.7).
-	byName.set(
-		'toast-show',
-		notifications.toastShow(byName.get('toast-show') as AnyZodCommandDefinition)
-	);
+	wrap('toast-show', (cmd) => notifications.toastShow(cmd));
 	appearance = byName.get('appearance-set');
 	const own = {
 		agentMembers,
@@ -1097,7 +1137,7 @@ export async function createLateParts(
 			copilot.recheck(rows);
 		},
 		taintOf: (session: string) => copilot.taintOf(session),
-		noteInbox: (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true }),
+		noteInbox,
 		team: builder.teamSettle,
 		teamLock: builder.teamLock,
 		automations,
@@ -1170,30 +1210,18 @@ export async function createLateParts(
 		},
 	} as AnyZodCommandDefinition);
 	// The kernel's wrapper of `auth-sign-in`, and a signed-out `provider` page's palette (phase 3 specification, 2.1, 4.6).
-	byName.set(
-		'auth-sign-in',
-		identityCommands.signIn(byName.get('auth-sign-in') as AnyZodCommandDefinition)
-	);
+	wrap('auth-sign-in', (cmd) => identityCommands.signIn(cmd));
 	const categories = new Map(
 		[...byName.values()].map((command) => [command.name, command.category])
 	);
-	byName.set(
-		'palette-search',
+	wrap('palette-search', (cmd) =>
 		identityCommands.paletteSearch(
-			persona.paletteSearch(
-				byName.get('palette-search') as AnyZodCommandDefinition,
-				deps.paletteRows,
-				(name) => categories.get(name),
-				paletteGroupOf
-			),
+			persona.paletteSearch(cmd, deps.paletteRows, (name) => categories.get(name), paletteGroupOf),
 			SIGNED_OUT_COMMANDS
 		)
 	);
 	// The New menu's `document-create { recent: true }` keeps its type and template first (documents specification, 7).
-	byName.set(
-		'document-create',
-		created.recording(byName.get('document-create') as AnyZodCommandDefinition)
-	);
+	wrap('document-create', (cmd) => created.recording(cmd));
 	// After stage B, layout reads present `~documents` inspector as closed when no inspector is declared (5.1).
 	const presented = (layout: Presented): Presented =>
 		inspector
@@ -1227,10 +1255,7 @@ export async function createLateParts(
 			},
 		} as AnyZodCommandDefinition);
 	}
-	byName.set(
-		'section-get',
-		editor.sectionGet(byName.get('section-get') as AnyZodCommandDefinition)
-	);
+	wrap('section-get', (cmd) => editor.sectionGet(cmd));
 	const parts: Omit<LateParts, 'activity'> = {
 		shell: [
 			...SHELL_COMMAND_NAMES.map((name) => byName.get(name) as AnyZodCommandDefinition),
@@ -1301,7 +1326,7 @@ export async function createLateParts(
 						if (
 							instancesStarted &&
 							!replaying() &&
-							!deps.disposed?.() &&
+							!disposed() &&
 							deps.apps().mountedInstances().length > 0
 						) {
 							void parts.startInstances().catch(reportLate);
@@ -1336,104 +1361,80 @@ export async function createLateParts(
 			),
 		hidden: hiddenApps,
 		inboundFacts: (apps) => inboundFacts(deps, apps, copilot.listed, connections),
-		experimentOpen: (experiment) => experiments?.open(experiment) === true,
+		experimentOpen,
 		appGated: (instance) => experiments?.gated(instance) === true,
 		...(deps.internals?.replaying ? { replayExperimentGate: experiments.replayGate } : {}),
 		pagehideSaves,
 		async migrate(run) {
-			try {
-				await (settings as Settings).migrate(run);
-			} catch (cause) {
-				// As the apply: a failure fails the move alone, which the next stage B tries again.
-				reportLate(cause);
-			}
-			try {
-				await pagehideSaves.drain();
-			} catch (cause) {
-				reportLate(cause);
-			}
+			// As the apply: a failure fails the move alone, which the next stage B tries again.
+			await safely(() => (settings as Settings).migrate(run));
+			await safely(() => pagehideSaves.drain());
 		},
 		async apply(projection, run, settle) {
 			desktop = projection.host?.kind === 'desktop';
 			// A replay's entries are what ran (10): it reads its own `internals`, so first paint passes nothing.
-			const replaying = deps.internals?.replaying === true;
+			const isReplaying = deps.internals?.replaying === true;
+			const skipPhase4 = () => isReplaying || trust?.servesPhase4() === true;
 			// A replay applies through its entries; an empty projection there holds nothing to apply. A
 			// failure fails the apply alone, which the next stage B tries again: the shell's commands load.
-			try {
-				applied = replaying
+			await safely(async () => {
+				applied = isReplaying
 					? projection.apps.length === 0
 					: await applyDeployment(stores, withHost(trust, projection), run);
-			} catch (cause) {
-				reportLate(cause);
-			}
+			});
 			// Then the trash older than the workspace's `trashDays`, journaled, and only when there is some
 			// (documents specification, 4.1); a replay's entries are what ran. A failure fails it alone.
-			try {
-				const before = replaying
+			await safely(async () => {
+				const before = isReplaying
 					? undefined
 					: await trashBefore(
 							DOCUMENT_KIT,
 							deps.store,
 							deps.scope.workspace.id,
 							(await stores.workspace())?.trashDays ?? 30,
-							deps.clock?.now() ?? Date.now()
+							clockNow()
 						);
 				if (before !== undefined) await run('document-trash-expire', { before });
-			} catch (cause) {
-				reportLate(cause);
-			}
+			});
 			// Autonomy rows no longer backed (or backed again): journaled only when changed (4.2).
 			// On a hosted browser, the server owns `autonomy` and settles it on `loam.sqlite` (phase 5, 10.1.2).
-			try {
-				const changed =
-					replaying || trust?.servesPhase4() ? undefined : await autonomy.orphanChanges();
+			await safely(async () => {
+				const changed = skipPhase4() ? undefined : await autonomy.orphanChanges();
 				if (changed && (changed.orphaned.length > 0 || changed.restored.length > 0))
 					await run('autonomy-settle', changed);
-			} catch (cause) {
-				reportLate(cause);
-			}
+			});
 			// Removed/changed experiments settled before any enable can run (5.1, I6); none is removed while a plugin is left
 			// out, as the projection's host says (#5670).
 			// On a hosted browser, skip before `trust.begin()` so pre-existing browser-local entries are migrated first (10.1.3).
-			try {
-				const kept = replaying || trust?.servesPhase4();
-				const changed = kept ? undefined : await experiments?.settleChanges(projection.host);
+			await safely(async () => {
+				const changed = skipPhase4()
+					? undefined
+					: await experiments?.settleChanges(projection.host);
 				if (changed) await run('experiment-settle', changed);
-			} catch (cause) {
-				reportLate(cause);
-			}
+			});
 			// Read gates for the shell's person before app commands register (5.3), then withdraw held-out confirmations (R14).
-			try {
+			await safely(async () => {
 				gatesPerson = shellPerson();
 				await experiments?.refresh();
 				await declare();
-				const held =
-					replaying || trust?.servesPhase4()
-						? undefined
-						: await experiments?.settleChanges({ postRefresh: true });
+				const held = skipPhase4()
+					? undefined
+					: await experiments?.settleChanges({ postRefresh: true });
 				if (held) await run('experiment-settle', held);
-			} catch (cause) {
-				reportLate(cause);
-			}
+			});
 			// Recount app stored bytes where rows differ (section 11), and reconcile persisted MCP task records (F8 §6.3–6.4).
-			try {
-				const usage = replaying
-					? []
-					: await limitCommands.usageChanges(deps.clock?.now() ?? Date.now());
+			await safely(async () => {
+				const usage = isReplaying ? [] : await limitCommands.usageChanges(clockNow());
 				if (usage.length > 0) await run('store-usage-settle', { usage });
-				if (!replaying) await tasks.reconcile();
-			} catch (cause) {
-				reportLate(cause);
-			}
+				if (!isReplaying) await tasks.reconcile();
+			});
 			if (settle) await parts.settle(run);
 		},
 		async settle(run) {
-			try {
+			await safely(async () => {
 				if (deps.internals?.replaying !== true && lateScope.activeRefusal())
 					await run('app-settle', {});
-			} catch (cause) {
-				reportLate(cause);
-			}
+			});
 		},
 		async reload() {
 			deps.overlays.reset();
@@ -1453,32 +1454,15 @@ export async function createLateParts(
 			tabSyncReady = true;
 		},
 		async readApps() {
-			try {
-				const listed = deps.deployment;
-				const hasListed =
-					listed !== undefined &&
-					(listed.apps.length > 0 ||
-						('packs' in listed && Array.isArray(listed.packs) && listed.packs.length > 0));
-				const loaded = deps.boot
-					? await deps.appsLoader?.()
-					: !hasListed
-						? undefined
-						: ({
-								deployment: listed,
-								...(deps.ports !== undefined ? { ports: deps.ports } : {}),
-							} as AppsLoad);
-				if (loaded && 'deployment' in loaded) {
-					hostKind =
-						(loaded.deployment as { host?: { kind: 'static' | 'hosted' | 'desktop' } }).host
-							?.kind ?? 'static';
+			return readDeploymentApps(
+				deps,
+				async (kind) => {
+					hostKind = kind;
 					// Both rows, as the late load, tab sync and trust read them: the host decides each (R3, #4042).
 					await readLimits();
-				}
-				return loaded ?? { unavailable: 'no apps loader' };
-			} catch (cause) {
-				reportLate(cause);
-				return { unavailable: String((cause as Error)?.message ?? cause) };
-			}
+				},
+				reportLate
+			);
 		},
 		setPacks: packs.setLoaded,
 		async startInstances() {

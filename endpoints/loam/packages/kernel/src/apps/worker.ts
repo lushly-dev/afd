@@ -5,7 +5,7 @@
  */
 
 import { type CommandResult, failure } from '@lushly-dev/afd-core';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import type { LoamClientV1 } from '@lushly-dev/loam-sdk';
 import { type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import type { WorkerViewBroker } from '../types.js';
@@ -35,7 +35,7 @@ export interface WorkerLogEntryV1 {
 const LEVELS: ReadonlySet<string> = new Set(['debug', 'info', 'warn', 'error']);
 
 /** Whether a manifest is a worker app's: `kind = "view"` with `[view] runtime = "worker"` (D221). */
-export const isWorkerManifest = (manifest: ManifestV5 | undefined): boolean =>
+export const isWorkerManifest = (manifest: ManifestV6 | undefined): boolean =>
 	manifest?.plugin.kind === 'view' && manifest.view?.runtime === 'worker';
 
 /**
@@ -43,7 +43,7 @@ export const isWorkerManifest = (manifest: ManifestV5 | undefined): boolean =>
  * it carries, `item-add` for `groceries-item-add`. A name a worker gives is the app's own exactly when this map holds
  * it; any other is a shell command's, under the app's grants, even one that spells an own command in full.
  */
-export function workerNames(manifest: ManifestV5): {
+export function workerNames(manifest: ManifestV6): {
 	/** The full name of a short one the manifest declares, else undefined. */
 	own(short: string): string | undefined;
 	/** The short name the handler worker serves a full one under. */
@@ -125,7 +125,7 @@ export function createWorkerViewBroker(options: {
 	call: LoamClientV1['call'];
 	readResource(uri: string): Promise<string>;
 	log: WorkerLog;
-	manifest: ManifestV5;
+	manifest: ManifestV6;
 	limits?: KernelLimits | undefined;
 }): WorkerViewBroker {
 	const names = workerNames(options.manifest);

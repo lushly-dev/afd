@@ -22,7 +22,7 @@ import {
 	type ReplayKernelResult,
 	replayKernel,
 } from '@lushly-dev/loam-kernel/testing';
-import type { AppDefinitionV1, ManifestV5 } from '@lushly-dev/loam-sdk';
+import type { AppDefinitionV1, ManifestV6 } from '@lushly-dev/loam-sdk';
 import type { WorkerHandlersV1 } from '@lushly-dev/loam-sdk/remote';
 import { type RegistryScope, watchGlobalRegistry } from './global-registry.js';
 
@@ -64,7 +64,7 @@ export type WorkerHandlersSource =
 
 interface AppTestKernelBaseOptions {
 	/** A packed or scaffolded manifest: `readAppManifest` from `@lushly-dev/loam-cli` reads one. */
-	manifest: ManifestV5;
+	manifest: ManifestV6;
 	/** Keep only these of the manifest's grants, to test the app without the others. */
 	grants?: readonly string[];
 	/** The deployment entry's `config`. */
@@ -118,7 +118,7 @@ async function workerHandlersOf(source: WorkerHandlersSource): Promise<WorkerHan
  *   the manifest's own refusal when the kernel refuses the app
  */
 export async function createAppTestKernel(options: AppTestKernelOptions): Promise<AppTestKernel> {
-	// Kernel interface 2 holds a `ManifestV5` as the reader returns it (phase 2 specification, 8.1).
+	// Kernel interface 2 holds a `ManifestV6` as the reader returns it (phase 2 specification, 8.1).
 	const manifest =
 		options.grants === undefined
 			? options.manifest

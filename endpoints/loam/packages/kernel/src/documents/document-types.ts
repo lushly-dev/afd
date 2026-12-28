@@ -10,7 +10,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type {
 	ConnectedDocumentType,
 	KitDocumentType,
-	ManifestV5,
+	ManifestV6,
 	NativeDocumentType,
 } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
@@ -64,7 +64,7 @@ type ManifestType = NativeDocumentType;
 
 /** Whether a declared type is a native or view one, whose instance commands are its own (13.1). */
 const isNativeType = (
-	declared: NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number]
+	declared: NonNullable<NonNullable<ManifestV6['ui']>['documents']>[number]
 ): declared is NativeDocumentType =>
 	declared.editor !== undefined && declared.editor.kit === undefined;
 
@@ -95,7 +95,7 @@ export interface TypedApp {
 	instance: string;
 	app: string;
 	kind: 'native' | 'view' | 'mounted';
-	manifest?: ManifestV5;
+	manifest?: ManifestV6;
 }
 
 /**
@@ -324,7 +324,7 @@ export function markOversized(scope: ScopeRuntime, call: CommandContext): void {
 }
 
 /** An instance's manifest, or undefined for a refused one, or one not deployed. Only a mounted one has no port. */
-function manifestOf(apps: AppsRuntime, instance: string): ManifestV5 | undefined {
+function manifestOf(apps: AppsRuntime, instance: string): ManifestV6 | undefined {
 	try {
 		return apps.mountedManifest?.(instance) ?? apps.port(instance).manifest;
 	} catch {
@@ -416,15 +416,15 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		return buildDocumentTypes(typed);
 	}
 
-	/** The type whose `instance_commands` hold `name`, of the app that owns it, or undefined. */
-	function typeOfCommand(name: string): { type: string; instance: string } | undefined {
+	/** All document types whose `instance_commands` hold `name`, of the app that owns it, or undefined. */
+	function typeOfCommand(name: string): { types: readonly string[]; instance: string } | undefined {
 		const apps = deps.apps();
 		const instance = apps.owners.get(name)?.instance;
 		if (instance === undefined) return undefined;
-		const declared = manifestOf(apps, instance)?.ui?.documents?.find(
-			(type) => isNativeType(type) && type.instance_commands.includes(name)
-		);
-		return declared ? { type: declared.id, instance } : undefined;
+		const declared = (manifestOf(apps, instance)?.ui?.documents ?? [])
+			.filter((type) => isNativeType(type) && type.instance_commands.includes(name))
+			.map((type) => type.id);
+		return declared.length > 0 ? { types: declared, instance } : undefined;
 	}
 
 	const onRead = (context?: CommandContext, refused?: boolean) => () =>
@@ -482,7 +482,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		document: unknown,
 		name: string,
 		context: CommandContext,
-		type?: string
+		type?: string | readonly string[]
 	): Promise<DocumentRecordV1 | CommandResult<never>> {
 		const call = context as CommandContext & KernelFieldContext;
 		const here = call.scope as ScopeV1;
@@ -550,12 +550,16 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 				}
 			}
 		}
-		if (type !== undefined && record.type !== type) {
-			return kernelFailure(
-				'DOCUMENT_TYPE_MISMATCH',
-				`\`${record.id}\` is a document of the type '${record.type}', not '${type}'`,
-				"Read its type with document-get, and call that type's own commands"
-			);
+		if (type !== undefined) {
+			const allowed = typeof type === 'string' ? [type] : type;
+			if (!allowed.includes(record.type)) {
+				const expected = allowed.map((id) => `'${id}'`).join(' or ');
+				return kernelFailure(
+					'DOCUMENT_TYPE_MISMATCH',
+					`\`${record.id}\` is a document of the type '${record.type}', not ${expected}`,
+					"Read its type with document-get, and call that type's own commands"
+				);
+			}
 		}
 		return record;
 	}
@@ -633,7 +637,7 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 				);
 			}
 			const id = (input as { document?: unknown } | null)?.document;
-			const found = await find(id, name, call, owned.type);
+			const found = await find(id, name, call, owned.types);
 			// Noted when it is refused too, for a replay that runs a decided call past this (`late/scope-change.ts`; #5769).
 			if (typeof id === 'string') checked.set(call, id);
 			return 'success' in found ? found : undefined;

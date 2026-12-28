@@ -5,7 +5,7 @@ import {
 	type AppCallContextV1,
 	defineApp,
 	type ManifestV1,
-	type ManifestV5,
+	type ManifestV6,
 } from '@lushly-dev/loam-sdk';
 import type { WorkerCallContextV1, WorkerHandlersV1 } from '@lushly-dev/loam-sdk/remote';
 import { describe, expect, it } from 'vitest';
@@ -238,7 +238,7 @@ describe('createAppTestKernel', () => {
 				resources: [{ uri: 'ui://greeter/main', path: 'dist/view.js', title: 'Greeter' }],
 				surfaces: { main: { resource: 'ui://greeter/main' } },
 			},
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 		const workerHandlers: WorkerHandlersV1 = {
 			greet: async (input: { name: string }, ctx: WorkerCallContextV1) => {
 				await ctx.store?.put(input.name, { at: ctx.now?.() });
@@ -353,7 +353,7 @@ describe('createAppTestKernel', () => {
 			plugin: { ...manifest.plugin, kind: 'view' },
 			native: undefined,
 			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 		await expect(
 			createAppTestKernel({ manifest: workerManifest, definition } as never)
 		).rejects.toMatchObject({ code: 'APP_WORKER_UNAVAILABLE' });

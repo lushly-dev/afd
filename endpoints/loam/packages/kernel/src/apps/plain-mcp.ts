@@ -4,7 +4,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
-import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { kernelFailure } from '../errors.js';
 import type { McpTool, McpToolCallResult, MountTransport } from '../types.js';
@@ -139,7 +139,7 @@ export async function discoverPlainMcp(
 		labels?: unknown;
 		views?: unknown;
 	},
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	transport: MountTransport,
 	protocolVersion: string,
 	approvals: true | undefined,

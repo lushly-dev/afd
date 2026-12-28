@@ -6,7 +6,7 @@
  * Exported from `@lushly-dev/loam-kernel/testing`.
  */
 
-import type { ManifestV5, ProjectionV3 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV3 } from '@lushly-dev/loam-manifest';
 import {
 	type AppCallContextV1,
 	defineApp,
@@ -39,7 +39,7 @@ const command = (name: string, effects: string[], input: object) => ({
 });
 
 /** The fixture's manifest: version 2, with `store`, `clock` and `documents`. */
-export const PROBE_DOCUMENTS_MANIFEST: ManifestV5 = {
+export const PROBE_DOCUMENTS_MANIFEST: ManifestV6 = {
 	manifest_version: 2,
 	protocol: 1,
 	plugin: {
@@ -141,7 +141,7 @@ export const PROBE_DOCUMENTS_MANIFEST: ManifestV5 = {
 			},
 		],
 	},
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 
 /** The fixture's handlers. Each reads and writes only its own store, under the call's scope. */
 export const PROBE_DOCUMENTS_DEFINITION = defineApp({
@@ -239,7 +239,7 @@ export const KIT_PROBE_ROW_SCHEMA = {
 export const kitProbeManifest = (
 	rowSchema: object = KIT_PROBE_ROW_SCHEMA,
 	listKit: 'text' | 'table' = 'table'
-): ManifestV5 =>
+): ManifestV6 =>
 	({
 		manifest_version: 5,
 		protocol: 1,
@@ -280,7 +280,7 @@ export const kitProbeManifest = (
 				},
 			],
 		},
-	}) as unknown as ManifestV5;
+	}) as unknown as ManifestV6;
 
 /** `kitprobe`'s one handler: a shell command through its nested client, the answer whole. */
 export const KIT_PROBE_DEFINITION = defineApp({

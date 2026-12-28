@@ -5,7 +5,7 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it } from 'vitest';
 import { createArtifactStore } from '../builder/preview.js';
@@ -30,7 +30,7 @@ const manifest = {
 			tool_meta: { ui: { visibility: ['model'] } },
 		},
 	],
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 
 const limitsOf = (values: Partial<typeof LIMIT_DEFAULTS>): KernelLimits =>
 	({ values: () => ({ ...LIMIT_DEFAULTS, ...values }) }) as unknown as KernelLimits;

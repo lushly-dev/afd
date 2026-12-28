@@ -64,7 +64,7 @@ async function loadTables() {
 	]);
 
 	const manifestSchema = JSON.parse(
-		readFileSync(join(PACKAGES_DIR, 'manifest/schemas/app-manifest.v5.json'), 'utf8')
+		readFileSync(join(PACKAGES_DIR, 'manifest/schemas/app-manifest.v6.json'), 'utf8')
 	);
 	const rendererAllowList = JSON.parse(
 		readFileSync(join(PACKAGES_DIR, 'renderer/src/allow.generated.json'), 'utf8')
@@ -178,9 +178,9 @@ function renderManifest(manifestSchema, admitted, builderCheck) {
 	const lines = [
 		GENERATED_BANNER,
 		'',
-		'# App manifest reference (version 5)',
+		'# App manifest reference (version 6)',
 		'',
-		'Reader: **Author**. Generated from `endpoints/loam/packages/manifest/schemas/app-manifest.v5.json`, `ADMITTED_KEYS.manifest` in `endpoints/loam/packages/manifest/src/_generated/admitted-keys.ts`, and `ARTIFACT_MANIFEST_KEYS` in `endpoints/loam/packages/kernel/src/builder/check.ts`.',
+		'Reader: **Author**. Generated from `endpoints/loam/packages/manifest/schemas/app-manifest.v6.json`, `ADMITTED_KEYS.manifest` in `endpoints/loam/packages/manifest/src/_generated/admitted-keys.ts`, and `ARTIFACT_MANIFEST_KEYS` in `endpoints/loam/packages/kernel/src/builder/check.ts`.',
 		'',
 		'## Schema summary',
 		'',

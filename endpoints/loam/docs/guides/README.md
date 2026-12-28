@@ -39,7 +39,7 @@ Loam is an application shell for AFD applications: one chrome, one Violet design
 
 Generated directly from workspace schemas and catalogs (verified by `guide-refs.test.ts`):
 
-- [Manifest reference](reference/manifest.md) — `app-manifest.v5.json` keys, `ADMITTED_KEYS`, and `ARTIFACT_MANIFEST_KEYS`.
+- [Manifest reference](reference/manifest.md) — `app-manifest.v6.json` keys, `ADMITTED_KEYS`, and `ARTIFACT_MANIFEST_KEYS`.
 - [Grants reference](reference/grants.md) — `GRANT_CATALOG_V1`, `SERVED_GRANTS_V2`, and `ARTIFACT_GRANTS`.
 - [Surfaces and compositions reference](reference/surfaces.md) — `SURFACE_CATALOG_V1`, `COMPOSITIONS_V1`, `ICONS_V1`, and `SHELL_RESERVED_CHORDS_V1`.
 - [Kit elements reference](reference/kit.md) — `KIT_ELEMENT_NAMES_V1`, `WORKER_KIT_ELEMENT_NAMES_V1`, and `RENDERER_ALLOW_LIST`.

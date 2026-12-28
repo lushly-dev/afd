@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV5, PackManifestV1, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, PackManifestV1, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel } from '../kernel.js';
@@ -131,7 +131,7 @@ describe('F8c ID 3: specialist task-* access restricted to live allowed tools', 
 				domains: ['mail'],
 			},
 			mount: { prefix: 'mail', transport: 'http' },
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 
 		const notesManifest = {
 			manifest_version: 2,
@@ -145,7 +145,7 @@ describe('F8c ID 3: specialist task-* access restricted to live allowed tools', 
 				domains: ['acme'],
 			},
 			mount: { prefix: 'acme', transport: 'http' },
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 
 		const packManifest: PackManifestV1 = {
 			pack_version: 1,
@@ -224,12 +224,12 @@ describe('F8c ID 3: specialist task-* access restricted to live allowed tools', 
 			],
 		};
 
-		const manifests: Record<string, ManifestV5> = { mail: mailManifest, notes: notesManifest };
+		const manifests: Record<string, ManifestV6> = { mail: mailManifest, notes: notesManifest };
 		const ports: KernelPorts = {
 			baseUrl: 'http://loam.test/',
 			async fetchJson(url) {
 				const m = /\/apps\/([^/]+)\/app-manifest\.json$/.exec(url);
-				return structuredClone(manifests[m?.[1] ?? ''] as ManifestV5);
+				return structuredClone(manifests[m?.[1] ?? ''] as ManifestV6);
 			},
 			async fetchText(url) {
 				if (url.endsWith('/packs/acme-pack/pack-manifest.json')) return packJson;

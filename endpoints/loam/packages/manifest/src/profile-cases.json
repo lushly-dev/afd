@@ -1033,15 +1033,15 @@
 			"suggestion": "bind_space"
 		},
 		{
-			"id": "version-six",
+			"id": "version-seven",
 			"base": "native",
 			"set": {
-				"/manifest_version": 6
+				"/manifest_version": 7
 			},
 			"accepted": false,
 			"code": "MANIFEST_VERSION_UNSUPPORTED",
 			"key": "manifest_version",
-			"suggestion": "1 to 5"
+			"suggestion": "1 to 6"
 		},
 		{
 			"id": "version-two-native",
@@ -6834,15 +6834,822 @@
 			"suggestion": "Admitted keys"
 		},
 		{
-			"id": "later-ui-menus",
+			"id": "ui-menus-served",
 			"base": "native",
 			"set": {
-				"/ui/menus": {}
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-reset",
+					"title": "Reset",
+					"description": "Reset a hello document.",
+					"effects": ["store-write"],
+					"input_schema": {
+						"type": "object",
+						"properties": {
+							"document": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 128
+							}
+						},
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-reset"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-reset",
+						"label": "Reset items",
+						"types": ["hello"],
+						"when": "project"
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"id": "ui-menus-version-five",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-list"
+					}
+				]
 			},
 			"accepted": false,
 			"code": "MANIFEST_SURFACE_UNAVAILABLE",
 			"key": "ui.menus",
-			"suggestion": "until that specification adds it"
+			"suggestion": "Set manifest_version = 6."
+		},
+		{
+			"id": "ui-menus-place-invalid",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/ui/menus": [
+					{
+						"place": "sidebar",
+						"command": "hello-list"
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.menus[0].place",
+			"suggestion": "Use `document`, the one place version 1 serves"
+		},
+		{
+			"id": "ui-menus-when-invalid",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-list",
+						"when": "editor"
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.menus[0].when",
+			"suggestion": "Use `project` or `!project`"
+		},
+		{
+			"id": "ui-menus-command-unknown",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-nowhere"
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_COMMAND_UNKNOWN",
+			"key": "ui.menus[0].command",
+			"suggestion": "Declare it in `commands`"
+		},
+		{
+			"id": "ui-menus-not-instance",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Not an instance command.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-doc"
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_MENU_NOT_INSTANCE",
+			"key": "ui.menus[0].command",
+			"suggestion": "List it in a document type's `instance_commands`"
+		},
+		{
+			"id": "ui-menus-type-not-instance",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Instance command of one type only.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					},
+					{
+						"id": "hello-other",
+						"title": "Other doc",
+						"editor": { "kit": "text" }
+					}
+				],
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-doc",
+						"types": ["hello-other"]
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_MENU_NOT_INSTANCE",
+			"key": "ui.menus[0].types[0]",
+			"suggestion": "List the command in that type's `instance_commands`"
+		},
+		{
+			"id": "ui-menus-type-unknown",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-doc",
+						"types": ["notes"]
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_MENU_TYPE_UNKNOWN",
+			"key": "ui.menus[0].types[0]",
+			"suggestion": "Name one of the app's own `ui.documents`"
+		},
+		{
+			"id": "ui-menus-needs-input",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-toggle",
+					"title": "Toggle",
+					"description": "Needs item too.",
+					"effects": ["store-write"],
+					"input_schema": {
+						"type": "object",
+						"properties": {
+							"document": { "type": "string" },
+							"item": { "type": "string" }
+						},
+						"required": ["document", "item"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-toggle"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-toggle"
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_COMMAND_NEEDS_INPUT",
+			"key": "ui.menus[0].command",
+			"suggestion": "Give the command's other inputs defaults"
+		},
+		{
+			"id": "ui-menus-limit",
+			"base": "native",
+			"remove": ["/ui/surfaces/keybindings"],
+			"set": {
+				"/manifest_version": 6,
+				"/commands": [
+					{
+						"name": "hello-a",
+						"title": "A",
+						"description": "A.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": { "document": { "type": "string" } },
+							"required": ["document"],
+							"additionalProperties": false
+						}
+					},
+					{
+						"name": "hello-b",
+						"title": "B",
+						"description": "B.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": { "document": { "type": "string" } },
+							"required": ["document"],
+							"additionalProperties": false
+						}
+					},
+					{
+						"name": "hello-c",
+						"title": "C",
+						"description": "C.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": { "document": { "type": "string" } },
+							"required": ["document"],
+							"additionalProperties": false
+						}
+					},
+					{
+						"name": "hello-d",
+						"title": "D",
+						"description": "D.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": { "document": { "type": "string" } },
+							"required": ["document"],
+							"additionalProperties": false
+						}
+					},
+					{
+						"name": "hello-e",
+						"title": "E",
+						"description": "E.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": { "document": { "type": "string" } },
+							"required": ["document"],
+							"additionalProperties": false
+						}
+					},
+					{
+						"name": "hello-f",
+						"title": "F",
+						"description": "F.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": { "document": { "type": "string" } },
+							"required": ["document"],
+							"additionalProperties": false
+						}
+					}
+				],
+				"/ui/surfaces/sidebar/command": "hello-a",
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-a", "hello-b", "hello-c", "hello-d", "hello-e", "hello-f"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [
+					{ "place": "document", "command": "hello-a" },
+					{ "place": "document", "command": "hello-b" },
+					{ "place": "document", "command": "hello-c" },
+					{ "place": "document", "command": "hello-d" },
+					{ "place": "document", "command": "hello-e" },
+					{ "place": "document", "command": "hello-f" }
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_MENU_LIMIT",
+			"key": "ui.menus[5]",
+			"suggestion": "Keep at most 5 entries per place"
+		},
+		{
+			"id": "ui-menus-duplicate",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [
+					{ "place": "document", "command": "hello-doc" },
+					{ "place": "document", "command": "hello-doc" }
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_DUPLICATE",
+			"key": "ui.menus[1].command",
+			"suggestion": "Keep one entry per command"
+		},
+		{
+			"id": "ui-menus-label-reserved",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [{ "place": "document", "command": "hello-doc", "label": "Open in Loam" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_TITLE_RESERVED",
+			"key": "ui.menus[0].label",
+			"suggestion": "Leave \"Loam\" out of the label"
+		},
+		{
+			"id": "ui-menus-default-title-reserved",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Open in Loam",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [{ "place": "document", "command": "hello-doc" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_TITLE_RESERVED",
+			"key": "ui.menus[0].label",
+			"suggestion": "Leave \"Loam\" out of the label"
+		},
+		{
+			"id": "ui-menus-label-too-long",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-doc",
+						"label": "A menu label that is definitely over forty characters"
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_TEXT_INVALID",
+			"key": "ui.menus[0].label",
+			"suggestion": "Give a plain `label` of at most 40 characters"
+		},
+		{
+			"id": "ui-menus-default-title-too-long",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "A command title that is definitely over forty characters",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [{ "place": "document", "command": "hello-doc" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_TEXT_INVALID",
+			"key": "ui.menus[0].label",
+			"suggestion": "Give a plain `label` of at most 40 characters"
+		},
+		{
+			"id": "ui-menus-label-bidi",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/2": {
+					"name": "hello-doc",
+					"title": "Doc op",
+					"description": "Doc op.",
+					"effects": ["inspect"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string" } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Hello doc",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"instance_commands": ["hello-doc"],
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }]
+					}
+				],
+				"/ui/menus": [{ "place": "document", "command": "hello-doc", "label": "Reset\u202eitems" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_TEXT_INVALID",
+			"key": "ui.menus[0].label",
+			"suggestion": "Give a plain `label` of at most 40 characters"
+		},
+		{
+			"id": "ui-menus-mounted",
+			"base": "mounted",
+			"set": {
+				"/manifest_version": 6,
+				"/ui/menus": [{ "place": "document", "command": "hello-doc" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_SURFACE_KIND",
+			"key": "ui.menus",
+			"suggestion": "Menus are for native and view apps"
+		},
+		{
+			"id": "ui-menus-missing-label-and-title",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/3": {
+					"name": "hello-doc",
+					"description": "Document command without a title.",
+					"effects": ["store-write"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string", "minLength": 1, "maxLength": 128 } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }],
+						"instance_commands": ["hello-doc"]
+					}
+				],
+				"/ui/menus": [{ "place": "document", "command": "hello-doc" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_TEXT_INVALID",
+			"key": "ui.menus[0].label",
+			"suggestion": "Give a plain `label` of at most 40 characters"
+		},
+		{
+			"id": "ui-menus-needs-input-allof-pattern",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/3": {
+					"name": "hello-doc",
+					"title": "Run on greeting",
+					"description": "Document command with an allOf document pattern.",
+					"effects": ["store-write"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string", "minLength": 1, "maxLength": 128 } },
+						"required": ["document"],
+						"allOf": [
+							{
+								"type": "object",
+								"properties": { "document": { "type": "string", "pattern": "^d+$" } }
+							}
+						]
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }],
+						"instance_commands": ["hello-doc"]
+					}
+				],
+				"/ui/menus": [{ "place": "document", "command": "hello-doc" }]
+			},
+			"accepted": false,
+			"code": "MANIFEST_COMMAND_NEEDS_INPUT",
+			"key": "ui.menus[0].command",
+			"suggestion": "Give the command's other inputs defaults"
+		},
+		{
+			"id": "ui-menus-label-zwj-and-emoji",
+			"base": "native",
+			"set": {
+				"/manifest_version": 6,
+				"/commands/3": {
+					"name": "hello-doc",
+					"title": "Run on greeting",
+					"description": "Document command with a ZWJ and 40-code-point emoji label.",
+					"effects": ["store-write"],
+					"input_schema": {
+						"type": "object",
+						"properties": { "document": { "type": "string", "minLength": 1, "maxLength": 128 } },
+						"required": ["document"],
+						"additionalProperties": false
+					}
+				},
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"icon": "system/document",
+						"content_schema": { "type": "object" },
+						"content_version": 1,
+						"editor": { "element": "hello-editor" },
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [{ "id": "blank", "title": "Blank", "content": {} }],
+						"instance_commands": ["hello-doc"]
+					}
+				],
+				"/ui/menus": [
+					{
+						"place": "document",
+						"command": "hello-doc",
+						"label": "👨‍👩‍👧😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"id": "reserved-id-menu",
+			"base": "native",
+			"set": {
+				"/plugin/id": "menu",
+				"/plugin/domains": ["menu"],
+				"/commands/0/name": "menu-list",
+				"/commands/1/name": "menu-greet",
+				"/ui/surfaces/sidebar/command": "menu-list"
+			},
+			"accepted": false,
+			"code": "MANIFEST_ID_RESERVED",
+			"key": "plugin.id",
+			"suggestion": "Choose another id"
 		},
 		{
 			"id": "later-ui-surfaces-menus",
@@ -6855,7 +7662,7 @@
 			"accepted": false,
 			"code": "MANIFEST_SURFACE_UNAVAILABLE",
 			"key": "ui.surfaces.menus",
-			"suggestion": "until that specification adds"
+			"suggestion": "Declare entries at `ui.menus` and set `manifest_version = 6`."
 		},
 		{
 			"id": "later-ui-automations",

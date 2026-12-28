@@ -4,7 +4,7 @@
  */
 
 import type { ConnectedDocumentType } from './document-rules.js';
-import type { ManifestV5 } from './types.js';
+import type { ManifestV6 } from './types.js';
 
 /**
  * A `native` or `view` app has none when it declares documents and no rail, sidebar or main. A connected app that
@@ -13,7 +13,7 @@ import type { ManifestV5 } from './types.js';
  * only lists its documents keeps its place, since nothing else leads to it in an empty project (D263).
  */
 export function inRail(
-	manifest: ManifestV5 | undefined,
+	manifest: ManifestV6 | undefined,
 	offers: false | ((type: ConnectedDocumentType) => boolean)
 ): boolean {
 	const { documents, surfaces } = manifest?.ui ?? {};
@@ -29,7 +29,7 @@ export function inRail(
  * declares it. The kernel's registry of types gives each to the same one.
  */
 export function typeHolders(
-	apps: Iterable<{ instance: string; manifest?: ManifestV5 | undefined }>
+	apps: Iterable<{ instance: string; manifest?: ManifestV6 | undefined }>
 ): Map<string, string> {
 	const holders = new Map<string, string>();
 	// A connected app's type without a list is none (D263).

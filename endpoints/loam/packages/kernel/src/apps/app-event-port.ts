@@ -5,7 +5,7 @@
  */
 
 import type { CommandContext } from '@lushly-dev/afd-core';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { LoamKernelError, type LoamKernelErrorCode } from '../errors.js';
 import type { AppRecord } from './operations.js';
@@ -35,7 +35,7 @@ export interface AppEventRatesV1 {
 
 export interface LazyAppEventsOptionsV1 {
 	record: Pick<AppRecord, 'instance' | 'app' | 'source'>;
-	manifest: ManifestV5;
+	manifest: ManifestV6;
 	/** An installed artifact's id and the version that runs (13.2), so revocation and provenance can find its events. */
 	artifact?: { artifact: string; version: number };
 	/** Whether this lane keeps the stream: the local and desktop lanes, and a hosted lane through its server (step 16). */

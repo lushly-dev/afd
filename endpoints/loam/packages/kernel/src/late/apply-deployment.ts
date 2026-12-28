@@ -4,6 +4,8 @@
  */
 
 import type { ShellStores } from '../scope/stores.js';
+import type { AppsLoad } from '../types.js';
+import type { LateCommandDeps } from './types.js';
 
 /** A projection as stage B keeps it in the workspace store (4.1). */
 export interface AppliedProjection {
@@ -46,4 +48,39 @@ export async function applyDeployment(
 			: {}),
 	});
 	return result.success;
+}
+
+/**
+ * Read the deployment's apps for stage B, invoking `onHost` with the host kind when a deployment loaded.
+ */
+export async function readDeploymentApps(
+	deps: Pick<LateCommandDeps, 'boot' | 'deployment' | 'ports' | 'appsLoader'>,
+	onHost: (kind: 'static' | 'hosted' | 'desktop') => Promise<void>,
+	report: (cause: unknown) => void
+): Promise<AppsLoad | { unavailable: string }> {
+	try {
+		const listed = deps.deployment;
+		const hasListed =
+			listed !== undefined &&
+			(listed.apps.length > 0 ||
+				('packs' in listed && Array.isArray(listed.packs) && listed.packs.length > 0));
+		const loaded = deps.boot
+			? await deps.appsLoader?.()
+			: !hasListed
+				? undefined
+				: ({
+						deployment: listed,
+						...(deps.ports !== undefined ? { ports: deps.ports } : {}),
+					} as AppsLoad);
+		if (loaded && 'deployment' in loaded) {
+			const kind =
+				(loaded.deployment as { host?: { kind: 'static' | 'hosted' | 'desktop' } }).host?.kind ??
+				'static';
+			await onHost(kind);
+		}
+		return loaded ?? { unavailable: 'no apps loader' };
+	} catch (cause) {
+		report(cause);
+		return { unavailable: String((cause as Error)?.message ?? cause) };
+	}
 }

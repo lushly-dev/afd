@@ -3,9 +3,9 @@
 # `afd scenario run --server` ignores (phase 4's "Jobs and scenarios" gives the grammar). The data is invented.
 # Lists are asserted by index ('0'), since AFD compares a YAML list whole; an empty list is asserted whole.
 #
-# Checked, not run: `menu-list`, `menu-run` and checklist's `checklist-reset` do not exist yet, and `ui.menus` is
-# still refused at load (D127). Steps 3 and 4 assert what `popover-open` answers today: they are why a popover cannot
-# serve this job. Step 4's `[caller: checklist, inactive]` leaves console the active app, so every later step lists
+# Run by `packages/kernel/src/scenarios.test.ts` (`Menus scenario`) against `menu-list`, `menu-run`, and checklist's
+# manifest v6 `ui.menus` (`checklist-reset`). Steps 3 and 4 assert what `popover-open` answers: they are why a popover
+# cannot serve this job. Step 4's `[caller: checklist, inactive]` leaves console the active app, so every later step lists
 # and runs the checklist's entry while another app is active. The checklist document is in prj_atlas, so the steps
 # that touch it run in that project's scope; step 10 shows the scope rule.
 name: Act on a document from its row

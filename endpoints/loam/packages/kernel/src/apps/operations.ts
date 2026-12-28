@@ -12,7 +12,7 @@ import {
 import {
 	inRail,
 	type ManifestRefusal,
-	type ManifestV5,
+	type ManifestV6,
 	type ProjectionAppV1,
 	typeHolders,
 } from '@lushly-dev/loam-manifest';
@@ -58,7 +58,7 @@ export interface AppRecord {
 	readonly scopeLevels: Array<'workspace' | 'project'>;
 	readonly entry: ProjectionAppV1;
 	/** Absent when the manifest was refused or could not be read. */
-	readonly manifest?: ManifestV5;
+	readonly manifest?: ManifestV6;
 	port?: AppPort;
 	/** A mounted `http` instance's discovery and calls. */
 	mounted?: MountedHost;

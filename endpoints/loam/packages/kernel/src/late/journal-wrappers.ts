@@ -16,6 +16,7 @@ export const JOURNAL_WRAPPERS: readonly string[] = Object.freeze([
 	'palette-run',
 	'notification-act',
 	'confirmation-group-act',
+	'menu-run',
 ]);
 
 /** At most this many wrappers are tracked at once; another runs untracked and journals no result data. */
@@ -430,8 +431,8 @@ export function redactWrapped(
 				}),
 			};
 		// An act's result is its action's, else dropped (fail closed: Opus 4): nested, with no provenance, it is (#1672).
-		if (command === 'notification-act' && depth > 0) {
-			const { result: _result, ...rest } = data;
+		if ((command === 'notification-act' || command === 'menu-run') && depth > 0) {
+			const { [command === 'menu-run' ? 'data' : 'result']: _nested, ...rest } = data;
 			return rest;
 		}
 		// Any other command's result is its own entry's, or a domain redaction hook's (D215).
@@ -529,12 +530,13 @@ export function redactWrapped(
 	// outcome is the action's, from its entry, a failure whole and a success's `result`; with no entry held, a journaled
 	// action's is missing, so fail closed, and an unjournaled one's by its own rule. No action started: the act's own (a
 	// confirmation's answer, a settle's failure), as it is.
-	if (command === 'notification-act' && record.result && provenance) {
+	if ((command === 'notification-act' || command === 'menu-run') && record.result && provenance) {
 		if (!provenance.tracked(record.traceId)) return closedEntry(record, record.input);
 		if (provenance.startedNested(record.traceId)) {
+			const key = command === 'menu-run' ? 'data' : 'result';
 			const child = provenance.nested(record.traceId);
 			const own = objectOf(record.result.data) ?? {};
-			const { result: given, ...rest } = own;
+			const { [key]: given, ...rest } = own;
 			// A failure is the action's only when the act returned it (ninth round): any other, a store's throw while the
 			// claim is released among them, is the act's own, which a replay with a healthy store cannot reconstruct, so it
 			// stops there.
@@ -552,7 +554,7 @@ export function redactWrapped(
 					...record,
 					result: {
 						...record.result,
-						data: child.data === undefined ? rest : { ...rest, result: child.data },
+						data: child.data === undefined ? rest : { ...rest, [key]: child.data },
 					},
 				};
 			}
@@ -565,7 +567,7 @@ export function redactWrapped(
 				result: {
 					...record.result,
 					...(record.result.success
-						? { data: object ? { ...rest, result: forwarded(action, object) } : rest }
+						? { data: object ? { ...rest, [key]: forwarded(action, object) } : rest }
 						: {}),
 				},
 			};

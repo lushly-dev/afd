@@ -27,7 +27,7 @@ Reader: **Author**. Generated from `SURFACE_CATALOG_V1`, `COMPOSITIONS_V1`, `ICO
 | `agent` | `contexts[], skills[]; later agent` | Shell | Contexts follow the active app and document | 5 |
 | `automations` | `ui.automations` | Shell | Stays | 7 |
 | `keybindings` | `ui.surfaces.keybindings` | Shell | App-local bindings deactivate | 1 |
-| `menus` | `ui.menus` | Shell | App entries deactivate | 4 |
+| `menus` | `ui.menus` | Shell | An app's entries go when it is disabled or not discovered | 8 |
 | `project-summary` | `ui.project_summary` | Shell, rendered in the projects section | Stays | 2 |
 | `account` | `ui.account` | Shell | Stays | 3 |
 

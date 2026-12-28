@@ -63,6 +63,24 @@ export const UNJOURNALED_COMMANDS: readonly string[] = Object.freeze([
 	'connection-list',
 ]);
 
+/**
+ * Commands whose journal entries need `late/journal-wrappers.ts`'s `redactWrapped`: withheld from stage A's host
+ * registry so a colliding `options.commands` entry can never journal nested inputs before `late/` loads or after a
+ * late-load failure (#2107).
+ */
+export const LATE_WRAPPED_COMMANDS: readonly string[] = Object.freeze([
+	'palette-run',
+	'prompt-settle',
+	'notification-push',
+	'notification-list',
+	'notification-act',
+	'confirmation-list',
+	'confirmation-group-act',
+	'overlay-list',
+	'popover-open',
+	'menu-run',
+]);
+
 /** Context fields the per-caller journal filter reads (#2105). */
 export interface JournalFilterContext {
 	readonly interface?: unknown;
@@ -88,7 +106,7 @@ export function journalsCommand(
 	context?: JournalFilterContext,
 	unjournaled: readonly string[] = UNJOURNALED_COMMANDS
 ): boolean {
-	return command === 'notification-list'
+	return command === 'notification-list' || command === 'menu-list'
 		? byAgent(context) || typeof context?.caller === 'string'
 		: !unjournaled.includes(command);
 }

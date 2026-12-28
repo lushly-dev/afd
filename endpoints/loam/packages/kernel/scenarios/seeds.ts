@@ -48,7 +48,7 @@ import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import type { ModelScriptV1, TestProviderV1 } from '@lushly-dev/loam-copilot/test-provider';
 import type {
 	IdentityV1,
-	ManifestV5,
+	ManifestV6,
 	PackManifestV1,
 	ProjectionPackV5,
 	ProjectionV4,
@@ -213,7 +213,7 @@ export const P4_SEED: SeedFileV1 = JSON.parse(
  */
 function documentWrites(
 	document: SeedFileV1['documents'][number],
-	manifests: Record<string, ManifestV5>
+	manifests: Record<string, ManifestV6>
 ): TypedBatchOperation[] {
 	const manifest = manifests[document.instance];
 	const type = (manifest?.ui?.documents ?? []).find((declared) => declared.id === document.type);
@@ -282,7 +282,7 @@ async function p4Base(
 		/** Keys over a served app's entry, by instance, for a test of a native app's own `commands` (9.1). */
 		entries?: Readonly<Record<string, Record<string, unknown>>>;
 		/** Changes to the apps' manifests as read, by instance: `p5-base`'s milestone B overlay. */
-		overlay?: Readonly<Record<string, (manifest: ManifestV5) => ManifestV5>>;
+		overlay?: Readonly<Record<string, (manifest: ManifestV6) => ManifestV6>>;
 		/** `provider` identity on a desktop host, with its membership, for a test of a signed-in person's view. */
 		identity?: { identity: IdentityV1; membership: MembershipV1 };
 		/** `false`: a deployment with no sandbox origin, for a test of what needs one. */
@@ -413,9 +413,9 @@ async function p4Base(
 interface OverlayV1 {
 	manifest_version?: 3 | 4;
 	expose_apps?: string[];
-	grants?: NonNullable<ManifestV5['grants']>;
-	calls?: NonNullable<ManifestV5['calls']>;
-	agents?: NonNullable<ManifestV5['agents']>;
+	grants?: NonNullable<ManifestV6['grants']>;
+	calls?: NonNullable<ManifestV6['calls']>;
+	agents?: NonNullable<ManifestV6['agents']>;
 }
 
 /** Milestone B's overlay file, beside phase 5's scenarios, which names the apps and packs (9.4's second amendment, 9.6). */
@@ -429,7 +429,7 @@ const P5_OVERLAY_FILE: {
 /** The overlay's change of one manifest: generic, so this file names no app. */
 const overlaid =
 	(change: OverlayV1) =>
-	(manifest: ManifestV5): ManifestV5 => ({
+	(manifest: ManifestV6): ManifestV6 => ({
 		...manifest,
 		...(change.manifest_version !== undefined ? { manifest_version: change.manifest_version } : {}),
 		commands: (manifest.commands ?? []).map((command) =>
@@ -440,7 +440,7 @@ const overlaid =
 		...(change.grants ? { grants: [...(manifest.grants ?? []), ...change.grants] } : {}),
 		...(change.calls ? { calls: [...(manifest.calls ?? []), ...change.calls] } : {}),
 		...(change.agents
-			? { agents: [...(manifest.agents ?? []), ...change.agents] as ManifestV5['agents'] }
+			? { agents: [...(manifest.agents ?? []), ...change.agents] as ManifestV6['agents'] }
 			: {}),
 	});
 
@@ -448,7 +448,7 @@ const overlaid =
  * Milestone B's overlay on `p5-base`'s apps (phase 5 specification, 9.4's second amendment), from its file: one app at
  * manifest version 3 letting other apps call a command (`expose.apps`), and another's `calls` grant naming it (9.1).
  */
-export const P5_OVERLAY: Readonly<Record<string, (manifest: ManifestV5) => ManifestV5>> =
+export const P5_OVERLAY: Readonly<Record<string, (manifest: ManifestV6) => ManifestV6>> =
 	Object.freeze(
 		Object.fromEntries(
 			Object.entries(P5_OVERLAY_FILE.apps).map(([instance, change]) => [instance, overlaid(change)])
@@ -495,7 +495,7 @@ export async function p5Base(options: {
 	/** Keys over a served app's entry, by instance, for a test of a native app's own `commands` (9.1). */
 	entries?: Readonly<Record<string, Record<string, unknown>>>;
 	/** A test's own changes to the apps' manifests as read, after milestone B's overlay. */
-	overlay?: Readonly<Record<string, (manifest: ManifestV5) => ManifestV5>>;
+	overlay?: Readonly<Record<string, (manifest: ManifestV6) => ManifestV6>>;
 	/** `provider` identity on a desktop host, with its membership (the person signs in as in `p4-base`). */
 	identity?: { identity: IdentityV1; membership: MembershipV1 };
 	/** `false`: no sandbox origin. */
@@ -529,7 +529,7 @@ export async function p5Base(options: {
 		overlay: Object.fromEntries(
 			[...new Set([...Object.keys(P5_OVERLAY), ...Object.keys(extra)])].map((instance) => [
 				instance,
-				(manifest: ManifestV5) => {
+				(manifest: ManifestV6) => {
 					const first = P5_OVERLAY[instance]?.(manifest) ?? manifest;
 					return extra[instance]?.(first) ?? first;
 				},
@@ -612,7 +612,7 @@ export async function p7Base(
 		grade?: string;
 		provider?: boolean;
 		/** Changes to the deployment apps' manifests as read (a local overlay seed's, 14.15). */
-		overlay?: Readonly<Record<string, (manifest: ManifestV5) => ManifestV5>>;
+		overlay?: Readonly<Record<string, (manifest: ManifestV6) => ManifestV6>>;
 	} = {}
 ): Promise<SeededKernel> {
 	// `provider: false` is local mode's one person, Ada, for a unit that needs that lane (phase 7's step 12).
@@ -730,12 +730,12 @@ export async function p7Overlay(name: string): Promise<SeededKernel> {
 	const overlay = Object.fromEntries(
 		Object.entries(seed.automationActions ?? {}).map(([instance, actions]) => [
 			instance,
-			(manifest: ManifestV5) =>
+			(manifest: ManifestV6) =>
 				({
 					...manifest,
 					manifest_version: 5,
 					ui: { ...manifest.ui, automations: { actions: [...actions] } },
-				}) as ManifestV5,
+				}) as ManifestV6,
 		])
 	);
 	const seeded = await p7Base({ overlay });
