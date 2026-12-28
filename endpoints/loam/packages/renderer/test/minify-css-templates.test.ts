@@ -1,3 +1,4 @@
+import { parseAst } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
 	deterministicShortPropName,
@@ -56,6 +57,29 @@ describe('minifyCssChunk', () => {
 		};
 		const out = minifyCssTemplatesInSource(source, fakeParse);
 		expect(out).toBe('const s = css`:host{content:"${x}  :   tail";color:red}`;');
+	});
+
+	it.each([
+		['one value', '/* ${legacy} */ :host { color: red; }', '/* ${legacy} */ :host{color:red}'],
+		[
+			'two values',
+			'/* ${a} and ${b} */ :host { color: red; }',
+			'/* ${a} and ${b} */ :host{color:red}',
+		],
+		[
+			'a comment per value',
+			'a { /* ${x} */ /* ${y} */ color: ${z}; }',
+			'a{/* ${x} */ /* ${y} */ color: ${z}}',
+		],
+		[
+			'comments without a value beside one with',
+			'/* gone */ a { /* ${x} */ color: red; /* gone */ } b { /* gone */ top: ${y}; } /* gone */',
+			'a{/* ${x} */ color:red}b{top: ${y}}',
+		],
+	])('keeps a comment that crosses an interpolation around its value: %s', (_, css, expected) => {
+		expect(minifyCssTemplatesInSource(`const s = css\`${css}\`;`, parseAst)).toBe(
+			`const s = css\`${expected}\`;`
+		);
 	});
 
 	it('strips CSS comments without inserting spaces that split compound selectors', () => {

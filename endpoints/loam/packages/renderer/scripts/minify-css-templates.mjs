@@ -1,9 +1,10 @@
 /**
  * minifyCssTemplates: a Vite plugin that minifies static CSS inside FAST-AF `css\`...\`` and
  * `css.partial\`...\`` tagged template literals at build time (stripping CSS comments and collapsing
- * formatting whitespace while preserving quoted strings, `calc()` operator spacing, and `${...}`
- * interpolations). Lives in `loam-renderer/scripts/` beside `module-record.mjs` so both the
- * renderer frame build and `loam-web` share it cleanly (`architecture.json`).
+ * formatting whitespace while preserving quoted strings, `calc()` operator spacing, `${...}`
+ * interpolations, and any comment that holds one). Lives in `loam-renderer/scripts/` beside
+ * `module-record.mjs` so both the renderer frame build and `loam-web` share it cleanly
+ * (`architecture.json`).
  */
 
 const CSS_TAG_HINT = /\bcss(?:\s*\.\s*partial)?\s*`/;
@@ -39,14 +40,12 @@ function minifyCssQuasi(
 	};
 	while (i < css.length) {
 		if (comment) {
+			// The comment holds a `${...}`: it stays as written, so the value stays inside it.
 			const end = css.indexOf('*/', i);
-			if (end === -1) {
-				i = css.length;
-				break;
-			}
-			comment = false;
-			i = end + 2;
-			buf += ' ';
+			const stop = end === -1 ? css.length : end + 2;
+			tokens.push({ kind: 'comment', text: css.slice(i, stop) });
+			comment = end === -1;
+			i = stop;
 			continue;
 		}
 		if (q) {
@@ -92,6 +91,11 @@ function minifyCssQuasi(
 		if (ch === '/' && css[i + 1] === '*') {
 			const end = css.indexOf('*/', i + 2);
 			if (end === -1) {
+				// `preserveEnd` means a `${...}` follows, so the comment crosses it.
+				if (preserveEnd) {
+					flush();
+					tokens.push({ kind: 'comment', text: css.slice(i) });
+				}
 				comment = true;
 				i = css.length;
 				break;
@@ -114,7 +118,7 @@ function minifyCssQuasi(
 	let out = '';
 	for (let t = 0; t < tokens.length; t++) {
 		const tok = tokens[t];
-		if (tok.kind === 'str') {
+		if (tok.kind !== 'code') {
 			out += tok.text;
 			continue;
 		}
