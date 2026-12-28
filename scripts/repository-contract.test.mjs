@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { actionPinProblems } from './ci/check-workflow-yaml.mjs';
+import { actionPinProblems, validateWorkflowYaml } from './ci/check-workflow-yaml.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import './view-state-package.test.mjs';
 
@@ -1311,6 +1311,72 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 	// The knowledge job uploads its eval report as a workflow artifact; that is not publication.
 	assert.doesNotMatch(umbel, /publish|upload(?!-artifact)|id-token|secrets\./);
 	assert.match(umbel, /actions\/upload-artifact@[0-9a-f]{40} # v/);
+});
+
+/** What is wrong with how a job divides its steps among the slices of its matrix. */
+function sliceProblems(job) {
+	const problems = [];
+	// Another axis, `include`, `exclude` or a repeated slice changes which steps run, or how often.
+	const { slice: slices = [], ...others } = job.strategy.matrix;
+	if (Object.keys(others).length > 0 || new Set(slices).size !== slices.length)
+		problems.push('the matrix is more than a list of different slices');
+	const owners = new Map();
+	for (const step of [job, ...job.steps])
+		if ('continue-on-error' in step) problems.push(`${step.name}: a failure can pass`);
+	for (const { name, uses, if: condition, run } of job.steps) {
+		// Every slice checks out, installs the toolchain and restores its cache.
+		if (condition === undefined && (uses || run === 'rustup toolchain install')) continue;
+		const slice = /^matrix\.slice == '([\w-]+)'$/.exec(condition ?? '')?.[1];
+		if (!slices.includes(slice)) problems.push(`${name}: in no one slice (${condition})`);
+		owners.set(run, [...(owners.get(run) ?? []), slice]);
+	}
+	for (const found of owners.values())
+		if (found.length > 1) problems.push(`one step runs in [${found}]`);
+	for (const slice of slices)
+		if (![...owners.values()].flat().includes(slice)) problems.push(`${slice}: no step`);
+	// The three steps of the slice that #6356 split, none of which `host` runs.
+	for (const packages of [
+		'-p umbel-windows -p umbel-store -p umbel-store-embedded -p umbel-okf -p umbel-scan -p umbel-plugin-sources-filesystem -p umbel-plugin-knowledge',
+		'-p umbel-plugin-knowledge --no-default-features',
+		'-p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook',
+	]) {
+		const [slice = 'host'] = owners.get(`cargo test --locked --no-fail-fast ${packages}`) ?? [];
+		if (slice === 'host') problems.push(`lost from the split slices: ${packages}`);
+	}
+	return problems;
+}
+
+test("each step of Umbel's Windows job runs in exactly one of its slices (#6356)", () => {
+	const { value } = validateWorkflowYaml(read('.github/workflows/umbel.yml'));
+	const { windows } = value.jobs;
+	assert.deepEqual(sliceProblems(windows), []);
+	const named = (job, name) => job.steps.find((step) => step.name === name);
+	const stores = 'Test (stores and knowledge)';
+	const again = (job, name, slice) =>
+		job.steps.push({ ...named(job, name), if: `matrix.slice == '${slice}'` });
+	for (const [change, problem] of [
+		// A slice that is not started takes its tests with it, and no other job reports them.
+		[(job) => job.strategy.matrix.slice.splice(1, 1), /stores and knowledge.*in no one slice/],
+		[(job) => job.strategy.matrix.slice.push('extra'), /^extra: no step/],
+		[(job) => job.strategy.matrix.slice.push('stores'), /list of different slices/],
+		[(job) => Object.assign(job.strategy.matrix, { exclude: [] }), /list of different slices/],
+		[(job) => Object.assign(named(job, stores), { if: "matrix.slice == 'store'" }), /in no one/],
+		[(job) => delete named(job, stores).if, /stores and knowledge.*in no one slice/],
+		[(job) => job.steps.push({ name: 'Lint', run: 'node lint.mjs' }), /Lint: in no one slice/],
+		[(job) => job.steps.splice(job.steps.indexOf(named(job, stores)), 1), /lost.*umbel-windows/],
+		[(job) => again(job, stores, 'plugins'), /runs in \[stores,plugins\]/],
+		[(job) => again(job, 'Clippy (stores)', 'stores'), /runs in \[host,stores\]/],
+		[(job) => Object.assign(job, { 'continue-on-error': true }), /a failure can pass/],
+		[(job) => Object.assign(named(job, stores), { 'continue-on-error': true }), /can pass/],
+	]) {
+		const job = structuredClone(windows);
+		change(job);
+		const problems = sliceProblems(job);
+		assert.ok(
+			problems.some((found) => problem.test(found)),
+			`${change}: ${problems}`
+		);
+	}
 });
 
 test("Mail's engine is a private, route-less Loam plugin outside Loam's workflow", async () => {
