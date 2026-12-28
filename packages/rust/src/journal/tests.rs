@@ -409,6 +409,25 @@ mod file_sink {
     }
 
     #[tokio::test]
+    async fn large_tail_reads_and_reopens_skip_earlier_corruption() {
+        let path = temp_path("journal.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut large = entry(9);
+        large.input = json!({"payload":"é".repeat(150_000)});
+        let line = serialize_journal_entry(&large);
+        std::fs::write(&path, format!("bad\n{line}\n{{\"seq\":10")).unwrap();
+        let sink = FileJournalSink::new(&path);
+        assert_eq!(
+            sink.read(JournalRange::new().last(1)).await.unwrap(),
+            [large]
+        );
+        assert_eq!(sink.append(record()).await.unwrap().seq, 10);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 3);
+        assert!(sink.read(JournalRange::all()).await.is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[tokio::test]
     async fn a_torn_last_line_is_skipped_then_removed() {
         let path = temp_path("journal.jsonl");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

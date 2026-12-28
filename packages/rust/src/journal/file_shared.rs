@@ -6,25 +6,19 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{
-    parse_journal, serialize_journal_entry, FileJournalSink, JournalEntry, JournalError,
-    JournalRecord,
-};
+use super::{serialize_journal_entry, FileJournalSink, JournalEntry, JournalError, JournalRecord};
 
 /// How long [`FileJournalSink::lock`] waits when no timeout is set.
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a waiting [`FileJournalSink::lock`] retries.
 const RETRY_INTERVAL: Duration = Duration::from_millis(10);
-/// How many bytes each step of the backward scan reads.
-const CHUNK: u64 = 8192;
-
 /// An open journal file handle and its platform file identity, kept between appends so the shared
 /// sink avoids opening and closing the file for write on every call (#3097).
 #[derive(Debug)]
@@ -179,16 +173,6 @@ impl From<JournalLockError> for JournalError {
     fn from(error: JournalLockError) -> Self {
         Self::Lock(error.to_string())
     }
-}
-
-/// What the end of a journal file holds.
-struct Tail {
-    /// The last complete entry's `seq`, or 0 for an empty journal.
-    last: u64,
-    /// The length to cut the file to, when its last line is a write that did not finish.
-    truncate_to: Option<u64>,
-    /// Whether the last line is a complete entry that lacks its newline.
-    needs_newline: bool,
 }
 
 impl FileJournalSink {
@@ -362,7 +346,7 @@ impl FileJournalSink {
                 file.set_len(length)
                     .map_err(|error| JournalError::Io(self.describe(error)))?;
             }
-            let entry = record.into_entry(tail.last + 1);
+            let entry = record.into_entry(tail.last.map_or(1, |entry| entry.seq + 1));
             let prefix = if tail.needs_newline { "\n" } else { "" };
             let line = format!("{prefix}{}\n", serialize_journal_entry(&entry));
             file.seek(SeekFrom::End(0))
@@ -389,104 +373,4 @@ impl FileJournalSink {
         }
         result
     }
-
-    /// Find the last `seq` by reading backward from the end of the file.
-    fn read_tail(&self, file: &mut File) -> Result<Tail, JournalError> {
-        let io = |error: std::io::Error| JournalError::Io(self.describe(error));
-        let length = file.metadata().map_err(io)?.len();
-        let mut tail = Tail {
-            last: 0,
-            truncate_to: None,
-            needs_newline: false,
-        };
-        let mut end = length;
-        if end > 0 && byte_at(file, end - 1).map_err(io)? != b'\n' {
-            // The file stops inside a line: a complete entry that lacks its newline, or a write
-            // that did not finish (also when it was cut inside a multi-byte character).
-            let (start, bytes) = line_before(file, end).map_err(io)?;
-            match std::str::from_utf8(&bytes) {
-                Ok(text) if text.trim().is_empty() => tail.needs_newline = true,
-                Ok(text) => match parse_journal(text) {
-                    Ok(entries) => {
-                        tail.needs_newline = true;
-                        tail.last = entries.last().map_or(0, |entry| entry.seq);
-                        return Ok(tail);
-                    }
-                    Err(_) => tail.truncate_to = Some(start),
-                },
-                Err(_) => tail.truncate_to = Some(start),
-            }
-            end = start;
-        }
-        // `end` is now just past a newline, or 0: the last complete line is the one before it.
-        while end > 0 {
-            let (start, bytes) = line_before(file, end - 1).map_err(io)?;
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|error| JournalError::Io(self.describe(error)))?;
-            if !text.trim().is_empty() {
-                let entries = parse_journal(text).map_err(|error| match error {
-                    JournalError::Parse { message, .. } => {
-                        let actual_line = line_number_at(file, start).unwrap_or(1);
-                        let fixed = message
-                            .strip_prefix("Journal line 1")
-                            .map_or(message.clone(), |rest| {
-                                format!("Journal line {actual_line}{rest}")
-                            });
-                        JournalError::Parse {
-                            line: actual_line,
-                            message: self.describe(fixed),
-                        }
-                    }
-                    other => JournalError::Io(self.describe(other)),
-                })?;
-                tail.last = entries.last().map_or(0, |entry| entry.seq);
-                break;
-            }
-            end = start;
-        }
-        Ok(tail)
-    }
-}
-
-fn byte_at(file: &mut File, offset: u64) -> std::io::Result<u8> {
-    let mut byte = [0u8; 1];
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(&mut byte)?;
-    Ok(byte[0])
-}
-
-/// 1-based line number of the line starting at byte `offset`, computed only on parse-error paths.
-fn line_number_at(file: &mut File, offset: u64) -> std::io::Result<usize> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut remaining = offset;
-    let mut newlines: usize = 0;
-    let mut buf = [0u8; CHUNK as usize];
-    while remaining > 0 {
-        let take = usize::try_from(remaining.min(CHUNK)).unwrap_or(CHUNK as usize);
-        file.read_exact(&mut buf[..take])?;
-        newlines = newlines.saturating_add(buf[..take].iter().filter(|&&b| b == b'\n').count());
-        remaining -= take as u64;
-    }
-    Ok(newlines.saturating_add(1))
-}
-
-/// The line that ends at byte `end` (exclusive, and not counting a newline): where it starts, and
-/// its bytes. Reads backward in chunks until a newline, or the start of the file.
-fn line_before(file: &mut File, end: u64) -> std::io::Result<(u64, Vec<u8>)> {
-    let mut line: Vec<u8> = Vec::new();
-    let mut position = end;
-    while position > 0 {
-        let from = position.saturating_sub(CHUNK);
-        let mut chunk = vec![0u8; usize::try_from(position - from).unwrap_or(CHUNK as usize)];
-        file.seek(SeekFrom::Start(from))?;
-        file.read_exact(&mut chunk)?;
-        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
-            chunk.drain(..=index);
-            line.splice(0..0, chunk);
-            return Ok((from + index as u64 + 1, line));
-        }
-        line.splice(0..0, chunk);
-        position = from;
-    }
-    Ok((0, line))
 }

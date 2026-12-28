@@ -143,6 +143,14 @@ fn has_approval_token_obj(value: &Value) -> bool {
         .is_some_and(|details| details.contains_key("approvalToken"))
 }
 
+fn parse_approval_candidate(text: &str) -> Option<Value> {
+    // A custom task store can encode any letter of the key as a Unicode escape.
+    if !text.contains("approvalToken") && !text.contains(r"\u") {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
 /// Whether `result` carries `error.details.approvalToken` in `structuredContent` or text JSON.
 pub(crate) fn has_approval_token_in_result(result: Option<&Map<String, Value>>) -> bool {
     let Some(result) = result else {
@@ -163,7 +171,7 @@ pub(crate) fn has_approval_token_in_result(result: Option<&Map<String, Value>>) 
                 continue;
             }
             if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                if let Some(parsed) = parse_approval_candidate(text) {
                     if has_approval_token_obj(&parsed) {
                         return true;
                     }
@@ -203,7 +211,7 @@ pub(crate) fn strip_approval_token_from_result(result: &Map<String, Value>) -> M
                 continue;
             }
             if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                if let Ok(mut parsed) = serde_json::from_str::<Value>(text) {
+                if let Some(mut parsed) = parse_approval_candidate(text) {
                     if strip_obj(&mut parsed) {
                         if let Ok(updated) = serde_json::to_string(&parsed) {
                             obj.insert("text".into(), Value::String(updated));
@@ -326,6 +334,33 @@ pub(crate) async fn prepare_relay_approval(
 mod tests {
     use super::*;
     use crate::server::confirmations::confirm_requested_schema;
+
+    #[test]
+    fn large_poll_results_only_need_parsing_for_possible_approval_fields() {
+        let payload = "x".repeat(300_000);
+        let plain = json!({"data":payload}).to_string();
+        let expected = json!({"data":payload,"error":{"details":{"keep":1}}});
+        for key in [None, Some("approvalToken"), Some(r"\u0061pprovalToken")] {
+            let text = match key {
+                None => plain.clone(),
+                Some(name) => format!(
+                    r#"{{"data":"{payload}","error":{{"details":{{"{name}":"test","keep":1}}}}}}"#
+                ),
+            };
+            let result = json!({"content":[{"type":"text","text":text}]});
+            let map = result.as_object().unwrap();
+            assert_eq!(has_approval_token_in_result(Some(map)), key.is_some());
+            let stripped = strip_approval_token_from_result(map);
+            if key.is_some() {
+                let clean: Value =
+                    serde_json::from_str(stripped["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(clean, expected);
+            } else {
+                assert_eq!(stripped, *map);
+            }
+        }
+        assert!(parse_approval_candidate(&plain).is_none());
+    }
 
     #[test]
     fn validate_task_input_response_rejects_null_meta_and_extra_form_fields() {
