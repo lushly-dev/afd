@@ -195,28 +195,34 @@ async function resetTodoState(context: AdapterContext): Promise<void> {
 // Fixture Validation
 // ============================================================================
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function validateTodoFixture(fixture: unknown): FixtureValidationResult {
 	const errors: string[] = [];
 
-	if (typeof fixture !== 'object' || fixture === null) {
+	if (!isPlainRecord(fixture)) {
 		errors.push('Fixture must be an object');
 		return { valid: false, errors };
 	}
 
-	const obj = fixture as Record<string, unknown>;
-
 	// Check app identifier
-	if (obj.app !== 'todo') {
-		errors.push(`Fixture 'app' must be 'todo', got '${obj.app}'`);
+	if (fixture.app !== 'todo') {
+		errors.push(`Fixture 'app' must be 'todo', got '${fixture.app}'`);
 	}
 
 	// Validate todos array
-	if (obj.todos !== undefined) {
-		if (!Array.isArray(obj.todos)) {
+	if (fixture.todos !== undefined) {
+		if (!Array.isArray(fixture.todos)) {
 			errors.push("Fixture 'todos' must be an array");
 		} else {
-			for (let i = 0; i < obj.todos.length; i++) {
-				const todo = obj.todos[i] as Record<string, unknown>;
+			for (let i = 0; i < fixture.todos.length; i++) {
+				const todo: unknown = fixture.todos[i];
+				if (!isPlainRecord(todo)) {
+					errors.push(`todos[${i}] must be an object`);
+					continue;
+				}
 				if (!todo.title || typeof todo.title !== 'string') {
 					errors.push(`todos[${i}] must have a 'title' string`);
 				}

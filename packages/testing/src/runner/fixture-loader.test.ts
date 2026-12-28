@@ -60,6 +60,29 @@ describe('loadFixture', () => {
 			}
 		});
 
+		it.each(['null', '[]', '"abc"', '42'])(
+			'rejects a fixture file holding %s, naming the file',
+			async (json) => {
+				const path = join(testDir, 'fixture.json');
+				await writeFile(path, json);
+				const expected = {
+					success: false,
+					error: `Fixture file must hold a JSON object: ${path}`,
+					path,
+				};
+
+				expect(await loadFixture({ file: 'fixture.json' }, { basePath: testDir })).toEqual(
+					expected
+				);
+				expect(
+					await loadFixture(
+						{ file: 'fixture.json', overrides: { app: 'todo' } },
+						{ basePath: testDir }
+					)
+				).toEqual(expected);
+			}
+		);
+
 		it('resolves relative paths from basePath', async () => {
 			const subDir = join(testDir, 'fixtures');
 			await mkdir(subDir, { recursive: true });
@@ -119,6 +142,19 @@ describe('loadFixture', () => {
 			if (!result.success) {
 				expect(result.error).toContain('base fixture');
 			}
+		});
+
+		it('rejects a base fixture that is not an object, naming the base file', async () => {
+			await writeFile(join(testDir, 'base.json'), '[]');
+			await writeFile(join(testDir, 'main.json'), JSON.stringify({ app: 'todo' }));
+
+			const result = await loadFixture(
+				{ file: 'main.json', base: 'base.json' },
+				{ basePath: testDir }
+			);
+
+			expect(result.success).toBe(false);
+			expect(result.path).toBe(join(testDir, 'base.json'));
 		});
 
 		it('handles nested object merging', async () => {
@@ -535,6 +571,23 @@ describe('applyFixture', () => {
 	});
 
 	describe('error handling', () => {
+		it.each([[null], [[]], ['abc'], [42]])(
+			'returns an error and applies nothing for non-object data %j',
+			async (data) => {
+				const handler = vi.fn(async () => ({ success: true as const, data: {} }));
+
+				for (const options of [{}, { adapter: todoAdapter }]) {
+					const result = await applyFixture(data as unknown as FixtureData, handler, options);
+					expect(result).toEqual({
+						success: false,
+						error: 'Fixture must be an object',
+						appliedCommands: [],
+					});
+				}
+				expect(handler).not.toHaveBeenCalled();
+			}
+		);
+
 		it('returns error when handler throws', async () => {
 			const handler = async () => {
 				throw new Error('Handler failed');

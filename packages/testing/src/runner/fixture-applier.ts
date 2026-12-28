@@ -239,6 +239,7 @@ function describeFailure(command: string, result: CommandResult<unknown>): strin
 /**
  * Apply fixture data to a system via commands.
  *
+ * Data that isn't an object is an error, and nothing is applied.
  * The adapter is chosen by `resolveFixtureAdapter` (or `options.adapter`).
  * Each command's real `CommandResult` is passed to the adapter; the first
  * failed command fails the whole application, and adapter warnings are
@@ -254,6 +255,10 @@ export async function applyFixture(
 	handler: FixtureCommandHandler,
 	options: ApplyFixtureOptions = {}
 ): Promise<ApplyFixtureResult> {
+	if (!isPlainRecord(data)) {
+		return { success: false, error: 'Fixture must be an object', appliedCommands: [] };
+	}
+
 	const adapter = options.adapter ?? resolveFixtureAdapter(data);
 	if (!adapter) {
 		return { success: false, error: noAdapterError(data), appliedCommands: [] };
