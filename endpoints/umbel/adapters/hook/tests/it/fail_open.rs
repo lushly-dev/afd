@@ -297,3 +297,34 @@ fn version_flags_print_exact_line_exit_zero_and_record_nothing() {
         extra.stderr
     );
 }
+
+#[test]
+fn status_with_extra_argument_exits_2_and_preserves_last_error() {
+    let fx = Fx::new();
+    let transcript = fx.transcript("session.jsonl", FIXTURE);
+    fx.set_mode("busy");
+    let _ = hook(
+        &fx,
+        fixture_bin(),
+        &["claude-code", "stop"],
+        &stop_stdin(&fx, &transcript),
+    );
+    let before = last_error(&fx).expect("last-error.json recorded");
+    assert_eq!(before["code"], "STORE_BUSY");
+
+    for args in [&["status", "extra"][..], &["status", "--unknown"][..]] {
+        let ran = hook(&fx, fixture_bin(), args, b"");
+        assert_eq!(ran.code, Some(2), "{args:?}");
+        assert_eq!(ran.stdout, "", "{args:?}");
+        assert!(
+            ran.stderr.contains("usage: umbel-hook "),
+            "{args:?}: {}",
+            ran.stderr
+        );
+        assert_eq!(
+            last_error(&fx),
+            Some(before.clone()),
+            "{args:?} must leave last-error.json untouched"
+        );
+    }
+}

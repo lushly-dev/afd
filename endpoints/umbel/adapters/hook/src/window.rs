@@ -26,12 +26,15 @@ pub(crate) struct Part {
     pub started_at: Option<String>,
 }
 
-/// A turn as it appears in a window: its role on its own line, then its text.
+/// A turn as it appears in a window: its role on its own line, then its text with NUL characters
+/// removed so `memory-capture` never refuses a window over a stray NUL byte.
 fn render(turn: &Turn) -> String {
     let mut text = String::with_capacity(turn.text.len() + 16);
     text.push_str(turn.role.label());
     text.push('\n');
-    text.push_str(&turn.text);
+    for piece in turn.text.split('\0') {
+        text.push_str(piece);
+    }
     if !text.ends_with('\n') {
         text.push('\n');
     }
@@ -231,18 +234,46 @@ fn version_like(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
-/// `YYYY-MM-DDTHH:MM:SS`, optional fraction, then `Z` or `±HH:MM`: the shape the memory plugin
-/// reads. A timestamp of another shape is left out, and the record's valid time is the clock.
+/// Matches `chrono::DateTime::parse_from_rfc3339` (the parser `memory-capture` uses):
+/// `YYYY-MM-DD[T|t| ]HH:MM:SS[.frac](Z|z|[+|-|−]HH:MM)` with real calendar dates, `00..=23`
+/// hours, `00..=59` minutes, `00..=60` seconds (leap second) and `±00:00..=±23:59` offsets.
+/// A timestamp `chrono` would refuse is left out, and the record's valid time is the clock.
 fn rfc3339(text: &str) -> bool {
     let b = text.as_bytes();
-    let digits = |range: std::ops::Range<usize>| range.into_iter().all(|i| b[i].is_ascii_digit());
-    if b.len() < 20 || !digits(0..4) || b[4] != b'-' || !digits(5..7) || b[7] != b'-' {
+    if b.len() < 20 {
         return false;
     }
-    if !digits(8..10) || !matches!(b[10], b'T' | b't') || !digits(11..13) || b[13] != b':' {
+    let digit = |i: usize| b[i].is_ascii_digit().then(|| u16::from(b[i] - b'0'));
+    let pair = |i: usize| Some((digit(i)? * 10 + digit(i + 1)?) as u8);
+    let (Some(y0), Some(y1), Some(y2), Some(y3)) = (digit(0), digit(1), digit(2), digit(3)) else {
+        return false;
+    };
+    let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
+    if b[4] != b'-' || b[7] != b'-' {
         return false;
     }
-    if !digits(14..16) || b[16] != b':' || !digits(17..19) {
+    let (Some(month), Some(day)) = (pair(5), pair(8)) else {
+        return false;
+    };
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => {
+            29
+        }
+        2 => 28,
+        _ => return false,
+    };
+    if !(1..=max_day).contains(&day) {
+        return false;
+    }
+    if !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return false;
+    }
+    let (Some(hour), Some(minute), Some(second)) = (pair(11), pair(14), pair(17)) else {
+        return false;
+    };
+    if hour > 23 || minute > 59 || second > 60 {
         return false;
     }
     let mut i = 19;
@@ -258,7 +289,14 @@ fn rfc3339(text: &str) -> bool {
     }
     match &b[i..] {
         [b'Z' | b'z'] => true,
-        [b'+' | b'-', h1, h2, b':', m1, m2] => [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit()),
+        [b'+' | b'-', h1, h2, b':', m1, m2] | [0xE2, 0x88, 0x92, h1, h2, b':', m1, m2] => {
+            if ![h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit()) {
+                return false;
+            }
+            let off_h = (h1 - b'0') * 10 + (h2 - b'0');
+            let off_m = (m1 - b'0') * 10 + (m2 - b'0');
+            off_h <= 23 && off_m <= 59
+        }
         _ => false,
     }
 }
@@ -275,6 +313,40 @@ mod tests {
         assert!(!rfc3339("2026-11-03 10:00:00"));
         assert!(!rfc3339("yesterday"));
         assert!(!rfc3339("2026-11-03T10:00:00."));
+    }
+
+    #[test]
+    fn rfc3339_matches_chrono_calendar_and_offset_rules() {
+        for valid in [
+            "2024-02-29T10:00:00Z",
+            "2000-02-29T23:59:60Z",
+            "0000-02-29T00:00:00.123456789012z",
+            "2026-11-03 10:00:00Z",
+            "2026-11-03t10:00:00+23:59",
+            "2026-11-03T10:00:00-23:59",
+            "2026-11-03T10:00:00\u{2212}05:00",
+        ] {
+            assert!(rfc3339(valid), "expected valid: {valid}");
+        }
+        for invalid in [
+            "2026-02-30T10:00:00Z",
+            "2026-02-29T10:00:00Z",
+            "1900-02-29T10:00:00Z",
+            "2026-00-01T10:00:00Z",
+            "2026-13-01T10:00:00Z",
+            "2026-04-31T10:00:00Z",
+            "2026-01-00T10:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T10:60:00Z",
+            "2026-01-01T10:00:61Z",
+            "2026-01-01T10:00:00+24:00",
+            "2026-01-01T10:00:00-24:00",
+            "2026-01-01T10:00:00+01:60",
+            "2026-01-01T10:00:00+99:99",
+            "2026-01-01T10:00:00\u{2212}24:00",
+        ] {
+            assert!(!rfc3339(invalid), "expected invalid: {invalid}");
+        }
     }
 
     #[test]

@@ -1940,7 +1940,9 @@ window's parts never change. **One call holds one window's parts**, at most 800 
 part. A re-send is a replay and costs no write. Text from a tail may later reappear in its closed window as a second record with other content:
 both are episodic and short lived, and a forget of either erases the window's prefix (7.2).
 
-**State.** `<state>/<session>.json`, `{ scanned, turns, nextWindow, nextWindowOffset, messageIds }`, written by rename, holds no text. `Stop` reads
+**State.** `<state>/<session>.json` (or `_<session>.json` for a session named `last-error` in any
+ASCII case, so it never shares `last-error.json`), `{ scanned, turns, nextWindow, nextWindowOffset,
+messageIds }`, written by rename, holds no text. `Stop` reads
 only the bytes after `scanned`, so it is cheap on a long transcript and starts no process unless a window closed. A send advances `nextWindow`
 after it succeeds. If the file is missing, or the transcript is shorter than `scanned`, it rescans; state is an optimisation and losing it costs only
 replays. Two concurrent hooks are safe, since the keys are idempotent. The session id must match the pattern of 3.1, else the hook fails open with
@@ -2734,13 +2736,14 @@ is unchanged.
    an assistant message still open, so the next read takes it whole, and `turns` counts the turns
    before `scanned`. A state whose `nextWindowOffset` is past `scanned` is discarded, as for a
    transcript shorter than `scanned`. The directory is made `0700` and each file `0600`, by rename.
-9. **Window text and parts.** A turn is its `[user]` or `[assistant]` line, then its text, ending in a
+9. **Window text and parts.** A turn is its `[user]` or `[assistant]` line, then its text with NUL
+   characters removed, ending in a
    newline; a window is its turns concatenated. The part before a turn over 64 KiB ends at that turn; a
    line over 64 KiB is split at character boundaries. A call's entries are at most 800 KiB **as JSON**,
    stricter than counting text, and at most 256.
 10. **Episode fields.** `subject` is `Session <session> window <n>`, and a tail's adds
     ` (open, <t> turns)`; `turns` is the part's first and last turn; `startedAt` is its first turn's
-    `timestamp` when that is RFC 3339, else absent; `harness.version` is the last `version` on a
+    `timestamp` when `chrono::DateTime::parse_from_rfc3339` would accept it, else absent; `harness.version` is the last `version` on a
     conversation line when it is 1 to 64 letters, digits, `.`, `-` or `+`.
 11. **The child.** `$UMBEL_BIN [--workspace <dir>] --format json call <command> @-`, its stderr
     discarded. A child running past 9 seconds (`context-bundle`) or 25 seconds (`memory-capture`,
@@ -2756,7 +2759,8 @@ is unchanged.
     `session` and `task` (empty stdin is none), and `UMBEL_TASK` fills a missing task.
     `print-settings generic` exits 2, since a deployer wires that profile themselves.
     `print-settings claude-code` adds the matcher `startup|clear|compact` on `SessionStart` and names
-    `umbel-hook` on `PATH`. `umbel-hook status` prints `{ stateDir, lastError }`.
+    `umbel-hook` on `PATH`. `umbel-hook status` prints `{ stateDir, lastError }`; any extra argument
+    prints usage on stderr, exits 2 and leaves `last-error.json` untouched.
 14. **The fixture binary** `umbel-hook-fixture` stands in for `$UMBEL_BIN` (feature `fixture`, enabled
     by the crate's dev-dependency on itself, as the host's `testkit` binary is): it records each call
     in its `--workspace` directory and answers as a `mode` file there says. Tests set no process
@@ -2811,18 +2815,22 @@ items 4 and 6 export less than the text did. The host is unchanged.
    may hold, does not fit alone. When not even the first record fits, the page holds none, names its id
    in `tooLarge`, and `next` moves past it, so a pager never asks for the same page twice. Such a record
    is not exported, and the hook counts it.
-5. **How the hook reads a directory.** Only regular files directly in it: a link, a file over 16 MiB or
+5. **How the hook reads a directory.** Only regular files directly in it: a link, a file over 16 MiB,
+   one whose name holds a control character, or
    one that is not UTF-8 is skipped and counted. The subset reader takes top-level `key: value` lines,
    plain, single- or double-quoted, and a `type` directly under a top-level `metadata:` when no top-level
    `type` is given; no closing `---` means no frontmatter. `--class` replaces the default
-   `semantic` only, so a `type` of `feedback` or `episode` keeps its class. The `description`, when
+   `semantic` only, so a `type` of `feedback` or `episode` keeps its class. NUL characters are removed
+   from subjects, descriptions and bodies before trimming and splitting. The `description`, when
    present, leads the text, then a blank line and the body, so nothing the file said is lost. A subject is
-   one line, control characters as spaces, at most 256 characters with room for a part's suffix. A part
+   one line, NUL removed and other control characters as spaces, at most 256 characters with room for a part's suffix. A part
    is at most 64 KiB, split at line boundaries and a longer line at character boundaries, and a call's
    entries are at most 800 KiB as JSON, as step 8's capture counts them. The hook sends no `share` and no
    `space`, so an import from it is private.
 6. **How the hook writes one.** Every page is read before anything is written, so a failure part way
-   writes nothing. A file is `umbel-<id>.md` only for an id of `mem-` and 24 lowercase hex digits, written
+   writes nothing and removes nothing: a page with a missing or non-array `records`, a missing, empty or
+   wrong-typed `next` (not `null` or a non-empty string), or any cursor already seen fails with
+   `child-failed`. A file is `umbel-<id>.md` only for an id of `mem-` and 24 lowercase hex digits, written
    as a new `0600` temporary file and renamed. In the `umbel` map `recordedAt` is a quoted instant; the
    description's date is its UTC day. Then each `umbel-mem-<hex>.md` file the export no longer holds (a
    forgotten, expired or invalidated record's old copy) is removed, and `umbel-index.md` rewritten with a

@@ -158,7 +158,11 @@ pub fn run(
                 }
             };
         }
-        Some("status") if words.len() == 1 => {
+        Some("status") => {
+            if words.len() != 1 {
+                let _ = writeln!(stderr, "{USAGE}");
+                return 2;
+            }
             let _ = writeln!(
                 stdout,
                 "{}",

@@ -53,10 +53,11 @@ pub(crate) fn class_of(kind: Option<&str>, default: Option<&str>) -> String {
     }
 }
 
-/// One line of at most `max` characters, control characters as spaces.
+/// One line of at most `max` characters, NUL removed and other control characters as spaces.
 fn one_line(text: &str, max: usize) -> String {
     let line: String = text
         .chars()
+        .filter(|&c| c != '\0')
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     line.trim().chars().take(max).collect()
@@ -104,14 +105,20 @@ pub(crate) fn entries_of(name: &str, text: &str, default_class: Option<&str>) ->
     }
     let class = class_of(front.kind.as_deref(), default_class);
     // The description is the harness's one-line summary; it leads the text, so nothing the file
-    // said is lost (amendments from step 9).
+    // said is lost (amendments from step 9). Strip NUL characters from both before trimming and
+    // splitting so one NUL never refuses the whole import batch.
+    let body = body.replace('\0', "");
     let body = body.trim_start_matches(['\r', '\n']).trim_end();
-    let text = match front.description.as_deref().map(str::trim) {
-        Some(description) if !description.is_empty() && !body.is_empty() => {
-            format!("{description}\n\n{body}")
-        }
-        Some(description) if !description.is_empty() => description.to_owned(),
-        _ => body.to_owned(),
+    let description = front
+        .description
+        .as_deref()
+        .map(|d| d.replace('\0', ""))
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty());
+    let text = match description {
+        Some(description) if !body.is_empty() => format!("{description}\n\n{body}"),
+        Some(description) => description,
+        None => body.to_owned(),
     };
     let pieces = parts(&text, MAX_ENTRY_BYTES);
     let n = pieces.len();
@@ -146,6 +153,10 @@ pub(crate) fn read_dir(args: &Args) -> Result<Read, Failure> {
             continue;
         };
         if !wanted(&name) {
+            continue;
+        }
+        if name.chars().any(char::is_control) {
+            read.skipped += 1;
             continue;
         }
         // A regular file directly in the directory: never a link, never a directory.

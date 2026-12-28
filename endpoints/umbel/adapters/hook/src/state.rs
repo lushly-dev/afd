@@ -1,6 +1,7 @@
-//! The hook's state directory (section 10.3): `<session>.json`, the reader's position in a
-//! session's transcript, and `last-error.json`, the last unresolved failure. Both are written by
-//! rename, in a directory of mode `0700`, and neither holds text.
+//! The hook's state directory (section 10.3): `<session>.json` (or `_<session>.json` for a
+//! session named `last-error` in any ASCII case), the reader's position in a session's transcript,
+//! and `last-error.json`, the last unresolved failure. Both are written by rename, in a directory
+//! of mode `0700`, and neither holds text.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -77,9 +78,20 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// The state file for `session`. A label named `last-error` (in any ASCII case, for
+/// case-insensitive file systems) gets a leading `_`, which no session label can start with
+/// (`project::is_label`), so it never shares `last-error.json`.
+fn session_file(session: &str) -> String {
+    if session.eq_ignore_ascii_case("last-error") {
+        format!("_{session}.json")
+    } else {
+        format!("{session}.json")
+    }
+}
+
 /// A session's state, or the default when it is missing or does not parse.
 pub(crate) fn load(dir: &Path, session: &str) -> State {
-    std::fs::read(dir.join(format!("{session}.json")))
+    std::fs::read(dir.join(session_file(session)))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
@@ -88,7 +100,7 @@ pub(crate) fn load(dir: &Path, session: &str) -> State {
 /// Save a session's state.
 pub(crate) fn save(dir: &Path, session: &str, state: &State) -> Result<(), Failure> {
     let bytes = serde_json::to_vec(state).unwrap_or_default();
-    write_file(dir, &format!("{session}.json"), &bytes)
+    write_file(dir, &session_file(session), &bytes)
         .map_err(|_| Failure::new("state-unwritable", "the session's state cannot be written"))
 }
 
@@ -173,12 +185,20 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::civil_from_days;
+    use super::{civil_from_days, session_file};
 
     #[test]
     fn days_become_dates() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_760), (2026, 11, 3));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+    }
+
+    #[test]
+    fn last_error_session_uses_non_label_filename_case_insensitively() {
+        assert_eq!(session_file("last-error"), "_last-error.json");
+        assert_eq!(session_file("Last-Error"), "_Last-Error.json");
+        assert_eq!(session_file("LAST-ERROR"), "_LAST-ERROR.json");
+        assert_eq!(session_file("abc"), "abc.json");
     }
 }
