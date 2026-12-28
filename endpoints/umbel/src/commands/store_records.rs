@@ -953,6 +953,25 @@ pub(crate) fn checks(
     let mut failed = Vec::new();
     let (mut unheld, mut own_failed, mut own_collections) = (Vec::new(), Vec::new(), 0usize);
     for space in workspace.spaces() {
+        let own: Vec<&str> = space
+            .collections
+            .iter()
+            .filter(|collection| collection.own)
+            .map(|collection| collection.id.as_str())
+            .collect();
+        let declared = declared_in(loaded, space.id.as_str());
+        // Nothing here to read, so a store that cannot be reached fails neither check (#6276).
+        if own.is_empty() && declared.is_empty() {
+            continue;
+        }
+        let mut unread = |msg: String| {
+            if !own.is_empty() {
+                own_failed.push(msg.clone());
+            }
+            if !declared.is_empty() {
+                failed.push(msg);
+            }
+        };
         let is_embedded =
             workspace.config().backends.backend_of(&space.id) == crate::workspace::EMBEDDED_BACKEND;
         if is_embedded {
@@ -966,30 +985,20 @@ pub(crate) fn checks(
                 Ok(false) => continue,
                 Ok(true) => {}
                 Err(error) => {
-                    let msg = format!("{}: the store cannot be probed: {error}", space.id);
-                    own_failed.push(msg.clone());
-                    failed.push(msg);
+                    unread(format!("{}: the store cannot be probed: {error}", space.id));
                     continue;
                 }
             }
             #[cfg(not(feature = "store-postgres"))]
             {
                 let backend_id = workspace.config().backends.backend_of(&space.id);
-                let msg = format!(
+                unread(format!(
                     "{}: uses backend `{backend_id}`, which requires the `store-postgres` feature",
                     space.id
-                );
-                own_failed.push(msg.clone());
-                failed.push(msg);
+                ));
                 continue;
             }
         }
-        let own: Vec<&str> = space
-            .collections
-            .iter()
-            .filter(|collection| collection.own)
-            .map(|collection| collection.id.as_str())
-            .collect();
         if !own.is_empty() {
             match stores.space_readonly(space.id.as_str()) {
                 Ok(opened) => {
@@ -1008,7 +1017,6 @@ pub(crate) fn checks(
                 }
             }
         }
-        let declared = declared_in(loaded, space.id.as_str());
         if declared.is_empty() {
             continue;
         }

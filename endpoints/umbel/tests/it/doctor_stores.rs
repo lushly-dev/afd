@@ -480,6 +480,79 @@ async fn a_store_newer_than_this_build_fails_stores_version() {
             )),
         "{message}"
     );
+    // `store-check` says to upgrade too, and not to move the store aside (#6276).
+    let checked = call(&host, agent("a"), "store-check", json!({})).await;
+    let suggestion = checked.error.unwrap().suggestion.unwrap();
+    assert!(suggestion.starts_with("Upgrade umbel"), "{suggestion}");
+}
+
+#[tokio::test]
+async fn stores_version_names_every_failing_space_and_each_piece_of_advice() {
+    let dir = support::workspace(&config("", "", ALLOW_ALL));
+    for space in ["main", "beta"] {
+        std::fs::create_dir_all(dir.path().join(format!("spaces/{space}/notes"))).unwrap();
+    }
+    {
+        let host = host(dir.path());
+        for space in ["main", "beta"] {
+            let mut args = put("notes/a");
+            args["space"] = json!(space);
+            let written = call(&host, agent("a"), "sp-write", args).await;
+            assert!(written.success, "{written:?}");
+            let shown = call(&host, agent("a"), "store-check", json!({ "space": space })).await;
+            assert!(shown.success, "{shown:?}");
+        }
+    }
+    // `beta` needs a newer build (`PRAGMA user_version`, as above) and `main` is damaged.
+    let database = |space: &str| {
+        dir.path()
+            .join(format!("state/spaces/{space}/store/store.sqlite3"))
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(database("beta"))
+        .unwrap();
+    file.seek(SeekFrom::Start(60)).unwrap();
+    file.write_all(&99u32.to_be_bytes()).unwrap();
+    drop(file);
+    std::fs::write(database("main"), "not a database ".repeat(100)).unwrap();
+    let host = host(dir.path());
+    let (summary, data) = doctor(&host).await;
+    assert!(summary.contains("stores.version=fail"), "{summary}");
+    let version = data["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "stores.version")
+        .unwrap();
+    let message = version["message"].as_str().unwrap();
+    assert!(
+        message.contains("`beta` is version 99") && message.contains("`main` cannot be opened"),
+        "{message}"
+    );
+    let suggestion = version["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("Upgrade umbel to a version that serves the store of `beta`")
+            && suggestion.contains("Run store-check for `main`"),
+        "{suggestion}"
+    );
+}
+
+/// A space another process holds is busy, not damaged: `store-check` says to retry, and never to
+/// move its files aside (#6276).
+#[tokio::test]
+async fn store_check_of_a_space_it_cannot_lock_says_to_retry() {
+    let dir = support::workspace(&config("", "[store]\nlock_timeout_ms = 100\n", ALLOW_ALL));
+    let space = dir.path().join("state/spaces/main");
+    std::fs::create_dir_all(&space).unwrap();
+    let held = std::fs::File::create(space.join("move.lock")).unwrap();
+    held.lock().unwrap();
+    let checked = call(&host(dir.path()), agent("a"), "store-check", json!({})).await;
+    let error = checked.error.unwrap();
+    assert!(error.message.contains("(store.open)"), "{error:?}");
+    assert!(error.message.contains("cannot be opened"), "{error:?}");
+    let suggestion = error.suggestion.unwrap();
+    assert!(suggestion.starts_with("Retry store-check"), "{suggestion}");
 }
 
 // ── The memory checks (phase 3 section 5.3) ────────────────────────────────────────────────────
@@ -592,6 +665,30 @@ mod memory {
         let (status, message) = status_of(&found, "stores.memory_keys");
         assert_eq!(status, "fail", "{message}");
         assert!(message.contains("MEMORY_KEYS_MISSING"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_memory_store_fails_and_its_files_are_still_checked() {
+        let dir = support::workspace(&memory_config("", "on_behalf_of = \"ada\""));
+        let store = dir.path().join("state/spaces/main/store");
+        std::fs::create_dir_all(&store).unwrap();
+        let file = store.join("memory.sqlite3");
+        std::fs::write(&file, "not a database ".repeat(100)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let found = statuses(&memory_host(dir.path())).await;
+        let (status, message) = status_of(&found, "stores.memory");
+        assert_eq!(status, "fail", "{message}");
+        assert!(message.contains("main: "), "{message}");
+        #[cfg(unix)]
+        {
+            let (status, message) = status_of(&found, "stores.memory_modes");
+            assert_eq!(status, "fail", "{message}");
+            assert!(message.contains("memory.sqlite3"), "{message}");
+        }
     }
 
     #[tokio::test]
