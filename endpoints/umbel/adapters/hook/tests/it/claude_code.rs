@@ -525,3 +525,138 @@ fn print_settings_prints_the_fragment_and_writes_nothing() {
     let generic = fx.run(&["print-settings", "generic"], &json!({}));
     assert_eq!((generic.code, generic.stdout.as_str()), (2, ""));
 }
+
+#[test]
+fn nul_characters_and_impossible_timestamps_do_not_poison_capture() {
+    let fx = Fx::new();
+    let bad_date = json!({
+        "type": "user",
+        "isSidechain": false,
+        "message": { "role": "user", "content": "before\0after" },
+        "timestamp": "2026-02-30T10:00:00Z",
+        "version": "2.1.316",
+    })
+    .to_string();
+    let bad_offset = json!({
+        "type": "assistant",
+        "isSidechain": false,
+        "message": {
+            "id": "msg_nul_1",
+            "role": "assistant",
+            "model": "claude-synthetic-1",
+            "content": [{ "type": "text", "text": "mid\0nul" }],
+        },
+        "timestamp": "2026-11-03T10:00:00+99:99",
+    })
+    .to_string();
+    let valid_leap = json!({
+        "type": "user",
+        "isSidechain": false,
+        "message": { "role": "user", "content": "next\0window" },
+        "timestamp": "2024-02-29T10:00:00+02:00",
+        "version": "2.1.316",
+    })
+    .to_string();
+    // 21 turns: turns 0..=19 close window 0 once turn 20 (`valid_leap`) exists.
+    let mut text = format!(
+        "{bad_date}\n{bad_offset}\n{}{valid_leap}\n",
+        turns(18, "w0")
+    );
+    let transcript = fx.transcript("nul-ts.jsonl", &text);
+    let stdin = fx.stdin("Stop", &transcript);
+    let ran = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!((ran.code, ran.stderr.as_str()), (0, ""));
+    let captures = fx.captures();
+    assert_eq!(captures.len(), 1);
+    let ep0 = &captures[0]["episodes"][0];
+    let ep0_text = ep0["text"].as_str().unwrap();
+    assert!(
+        !ep0_text.contains('\0'),
+        "NUL must be removed: {ep0_text:?}"
+    );
+    assert!(ep0_text.contains("beforeafter"), "{ep0_text:?}");
+    assert!(ep0_text.contains("midnul"), "{ep0_text:?}");
+    assert!(
+        ep0.get("startedAt").is_none(),
+        "impossible date must be omitted: {ep0}"
+    );
+
+    // 20 more turns close window 1, starting at turn 20 (`valid_leap`), advancing cleanly past
+    // the NUL turns while preserving the valid leap-day timestamp.
+    text.push_str(&turns(20, "w1"));
+    std::fs::write(&transcript, &text).unwrap();
+    let ran = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!((ran.code, ran.stderr.as_str()), (0, ""));
+    let captures = fx.captures();
+    assert_eq!(captures.len(), 2);
+    assert_eq!(captures[1]["idempotencyKey"], key("w1:p0"));
+    let ep1 = &captures[1]["episodes"][0];
+    let ep1_text = ep1["text"].as_str().unwrap();
+    assert!(
+        !ep1_text.contains('\0'),
+        "NUL must be removed: {ep1_text:?}"
+    );
+    assert!(ep1_text.contains("nextwindow"), "{ep1_text:?}");
+    assert_eq!(ep1["startedAt"], "2024-02-29T10:00:00+02:00");
+
+    // An out-of-range timezone offset at the start of a window is omitted too.
+    let fx2 = Fx::new();
+    let transcript2 = fx2.transcript("bad-offset.jsonl", &format!("{bad_offset}\n"));
+    let ran = fx2.run(
+        &["claude-code", "pre-compact"],
+        &fx2.stdin("PreCompact", &transcript2),
+    );
+    assert_eq!((ran.code, ran.stderr.as_str()), (0, ""));
+    let ep = &fx2.captures()[0]["episodes"][0];
+    assert!(
+        ep.get("startedAt").is_none(),
+        "out-of-range offset must be omitted: {ep}"
+    );
+}
+
+#[test]
+fn session_named_last_error_keeps_its_position() {
+    let fx = Fx::new();
+    let transcript = fx.transcript("session.jsonl", FIXTURE);
+    let mut stdin = fx.stdin("Stop", &transcript);
+    stdin["session_id"] = json!("last-error");
+
+    let first = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!(first.code, 0);
+    assert_eq!(fx.captures().len(), 3);
+    assert!(
+        !fx.state().join("last-error.json").exists(),
+        "session state must not share last-error.json"
+    );
+
+    // A second stop makes no new calls instead of replaying windows 0..2.
+    let second = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!(second.code, 0);
+    assert_eq!(
+        fx.captures().len(),
+        3,
+        "session named last-error must keep its position across runs"
+    );
+
+    // Recording and then clearing an error does not lose the session's state either.
+    let mut grown = FIXTURE.to_owned();
+    grown.push_str(&turns(16, "extra"));
+    std::fs::write(&transcript, &grown).unwrap();
+    fx.set_mode("busy");
+    let failed = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!(failed.code, 0);
+    assert!(fx.state().join("last-error.json").exists());
+    fx.set_mode("ok");
+    let recovered = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!(recovered.code, 0);
+    assert!(!fx.state().join("last-error.json").exists());
+    // One failed attempt + one successful send for window 3 (no replay of windows 0..2).
+    assert_eq!(fx.captures().len(), 5);
+    assert_eq!(
+        fx.captures()[4]["idempotencyKey"],
+        "claude-code:last-error:w3:p0"
+    );
+    let idle = fx.run(&["claude-code", "stop"], &stdin);
+    assert_eq!(idle.code, 0);
+    assert_eq!(fx.captures().len(), 5);
+}

@@ -515,3 +515,105 @@ fn an_export_that_fails_part_way_writes_nothing() {
     assert_eq!(missing.code, 1);
     assert!(missing.stderr.starts_with("umbel-hook: dir-unreadable:"));
 }
+
+#[test]
+fn import_strips_nul_and_skips_control_char_filenames() {
+    let fx = Fx::new();
+    let dir = memory_dir(&fx);
+    write(
+        &dir,
+        "good.md",
+        "---\nname: \"Note\\0title\"\ndescription: \"Desc\\0line\"\n---\n\nBody\0text.\n",
+    );
+    write(
+        &dir,
+        "desc_only_nul.md",
+        "---\ndescription: \"\\0\"\n---\n\nClean body.\n",
+    );
+    write(&dir, "bad\u{0085}name.md", "control char C1 in name\n");
+    #[cfg(unix)]
+    {
+        write(&dir, "bad\nname.md", "newline in name\n");
+        write(&dir, "bad\tname.md", "tab in name\n");
+    }
+
+    let ran = run(&fx, &["import", "claude-code", dir.to_str().unwrap()]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let sent = entries(&fx);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for entry in &sent {
+        let text = entry["text"].as_str().unwrap();
+        let subject = entry["subject"].as_str().unwrap();
+        let path = entry["path"].as_str().unwrap();
+        assert!(!text.contains('\0'), "NUL in text: {entry}");
+        assert!(!subject.contains('\0'), "NUL in subject: {entry}");
+        assert!(
+            !path.chars().any(char::is_control),
+            "control char in path: {entry}"
+        );
+    }
+    assert_eq!(sent[0]["path"], "desc_only_nul.md");
+    assert_eq!(sent[0]["text"], "Clean body.");
+    assert_eq!(sent[1]["path"], "good.md");
+    assert_eq!(sent[1]["subject"], "Notetitle");
+    assert_eq!(sent[1]["text"], "Descline\n\nBodytext.");
+    let said = summary(&ran);
+    assert_eq!(said["files"], 2);
+    #[cfg(unix)]
+    assert_eq!(said["skipped"], 3);
+    #[cfg(not(unix))]
+    assert_eq!(said["skipped"], 1);
+}
+
+#[test]
+fn malformed_export_page_and_two_step_cursor_cycle_leave_files_unchanged() {
+    let cases: [(&str, Value); 7] = [
+        ("missing records", json!({ "": { "next": null } })),
+        (
+            "non-array records",
+            json!({ "": { "records": "bad", "next": null } }),
+        ),
+        ("missing next", json!({ "": { "records": [] } })),
+        (
+            "numeric next",
+            json!({ "": { "records": [], "next": 123 } }),
+        ),
+        ("object next", json!({ "": { "records": [], "next": {} } })),
+        ("empty next", json!({ "": { "records": [], "next": "" } })),
+        (
+            "two-step cursor cycle",
+            json!({
+                "": { "records": [exported(ID_A, "A", "a", "agent", json!([]))], "next": "c1", "unreadable": 0, "tooLarge": [] },
+                "c1": { "records": [], "next": "c2", "unreadable": 0, "tooLarge": [] },
+                "c2": { "records": [], "next": "c1", "unreadable": 0, "tooLarge": [] },
+            }),
+        ),
+    ];
+    for (label, payload) in cases {
+        let fx = Fx::new();
+        let dir = memory_dir(&fx);
+        write(&dir, &format!("umbel-{ID_STALE}.md"), "kept\n");
+        pages(&fx, &payload);
+        let ran = run(&fx, &["export", "claude-code", dir.to_str().unwrap()]);
+        assert_eq!((ran.code, ran.stdout.as_str()), (1, ""), "{label}");
+        assert!(
+            ran.stderr.starts_with("umbel-hook: child-failed:"),
+            "{label}: {}",
+            ran.stderr
+        );
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            [std::ffi::OsString::from(format!("umbel-{ID_STALE}.md"))],
+            "{label}: existing export files must stay unchanged"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("umbel-{ID_STALE}.md"))).unwrap(),
+            "kept\n",
+            "{label}"
+        );
+    }
+}

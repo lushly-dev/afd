@@ -170,6 +170,7 @@ fn pages(args: &Args, environment: &Environment) -> Result<(Vec<Record>, [u64; 3
     let mut counts = [0u64; 3];
     let mut after: Option<String> = None;
     let mut seen = BTreeSet::new();
+    let mut seen_cursors = BTreeSet::new();
     for _ in 0..MAX_PAGES {
         let mut input = json!({ "limit": 50 });
         if let Some(project) = &args.project {
@@ -179,26 +180,41 @@ fn pages(args: &Args, environment: &Environment) -> Result<(Vec<Record>, [u64; 3
             input["after"] = json!(after);
         }
         let data = child::call(environment, "memory-export", &input, CALL_TIMEOUT)?;
-        for value in data["records"].as_array().into_iter().flatten() {
+        let Some(page_records) = data.get("records").and_then(Value::as_array) else {
+            return Err(Failure::new(
+                "child-failed",
+                "memory-export did not return a records list",
+            ));
+        };
+        for value in page_records {
             match record(value) {
                 Some(record) if seen.insert(record.id.clone()) => records.push(record),
                 Some(_) => {}
                 None => counts[2] += 1,
             }
         }
-        counts[0] += data["tooLarge"]
-            .as_array()
+        counts[0] += data
+            .get("tooLarge")
+            .and_then(Value::as_array)
             .map_or(0, |ids| ids.len() as u64);
-        counts[1] += data["unreadable"].as_u64().unwrap_or(0);
-        match data["next"].as_str() {
-            Some(next) if after.as_deref() == Some(next) => {
+        counts[1] += data.get("unreadable").and_then(Value::as_u64).unwrap_or(0);
+        match data.get("next") {
+            Some(Value::Null) => return Ok((records, counts)),
+            Some(Value::String(next)) if !next.is_empty() => {
+                if !seen_cursors.insert(next.clone()) {
+                    return Err(Failure::new(
+                        "child-failed",
+                        "memory-export returned the same page twice",
+                    ));
+                }
+                after = Some(next.clone());
+            }
+            _ => {
                 return Err(Failure::new(
                     "child-failed",
-                    "memory-export returned the same page twice",
+                    "memory-export returned an invalid next cursor",
                 ));
             }
-            Some(next) => after = Some(next.to_owned()),
-            None => return Ok((records, counts)),
         }
     }
     Err(Failure::new("child-failed", "memory-export did not end"))
