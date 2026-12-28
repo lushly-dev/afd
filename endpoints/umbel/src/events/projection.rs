@@ -119,11 +119,15 @@ impl Projection for HostProjection {
                     "is event version {version}, which this umbel no longer reads; it reads event version {EVENT_VERSION}. Run `umbel workspace migrate backup=<dir>` to move it."
                 )));
             }
-            other => {
+            Some(version) => {
                 return Err(LineError::UpgradeRequired(format!(
-                    "is event version {}; this umbel reads event version {EVENT_VERSION}; upgrade umbel to read it.",
-                    other.map_or_else(|| "unknown".to_owned(), |version| version.to_string())
+                    "is event version {version}; this umbel reads event version {EVENT_VERSION}; upgrade umbel to read it."
                 )));
+            }
+            None => {
+                return Err(LineError::Damaged(
+                    "has no whole-number event version".to_owned(),
+                ));
             }
         }
         // A version 5 line written before the cursor's collapse (D259) holds version 0's cursor:
@@ -222,6 +226,27 @@ mod tests {
             panic!("a line without an event was read");
         };
         assert!(problem.starts_with("is not an event: "), "{problem}");
+        // A version that is missing or not a whole number says nothing of a newer umbel (#6280).
+        for line in [
+            "{}",
+            r#"{"version":"bad"}"#,
+            r#"{"version":null}"#,
+            r#"{"version":-1}"#,
+            r#"{"version":7.5}"#,
+            "[]",
+        ] {
+            match HostProjection.event(line.as_bytes()) {
+                Err(LineError::Damaged(problem)) => {
+                    assert_eq!(problem, "has no whole-number event version", "{line}");
+                }
+                Err(other) => panic!("{line} is not reported as damage: {other:?}"),
+                Ok(_) => panic!("{line} was read"),
+            }
+        }
+        assert!(matches!(
+            HostProjection.event(br#"{"version":7}"#),
+            Err(LineError::UpgradeRequired(_))
+        ));
         let Err(problem) = HostProjection.entry(b"{\"seq\":0}") else {
             panic!("a line without an entry was read");
         };
