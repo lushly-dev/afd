@@ -11,9 +11,11 @@ for a branch), goes to GitHub as before, and a plain scan refreshes the cache wi
 The gateway never serves its own write's past, whether the write succeeded or not. A write to
 one issue or pull request (a label, an assignee, a comment, a claim) marks that number, and the
 next cached read re-reads only the marked numbers (``issue`` or ``pull``) into the scan: a burst
-of claims or label writes no longer sends every caller behind fresh full scans (#4844). Any other
-write drops its repository's scans. Callers that waited behind a scan take what it read even
-when the scan outlasted the window, so a slow scan is not repeated once per caller.
+of claims or label writes no longer sends every caller behind fresh full scans (#4844). A write
+that changes no issue (``KEEPS_ISSUES``, such as a check result) drops only the pull request scan
+(#6341). Any other write drops its repository's scans. Callers that waited behind a scan take
+what it read even when the scan outlasted the window, so a slow scan is not repeated once per
+caller.
 
 When a cached issue scan expires within ``cache.fullScanSeconds`` (300 s by default), the next
 caller reads only the issues GitHub reports as updated since the previous scan started, with a
@@ -43,7 +45,7 @@ DEFAULT_FULL_SCAN_SECONDS = 300.0
 DEFAULT_OVERLAP_SECONDS = 30.0
 
 #: The port's methods that change GitHub; each drops its repository's cached scans unless
-#: ``NUMBERED`` says which numbers it changes.
+#: ``NUMBERED`` says which numbers it changes or ``KEEPS_ISSUES`` that it changes no issue.
 WRITES = frozenset(
     {
         "set_labels",
@@ -101,6 +103,14 @@ NUMBERED: dict[str, tuple[tuple[str, ...], tuple[int, ...] | None]] = {
     "enqueue_pull": (("pulls",), (0,)),
     "create_pull": (("pulls",), None),
 }
+
+#: Writes that change nothing an issue row holds themselves, so only the pull request scan is
+#: dropped: a check result can move a pull request's ``mergeable``, and the gateway writes files
+#: to and deletes only ``refs/factory/*`` refs. ``update_ref`` is not one, since a push that
+#: reaches the default branch can close issues, nor is a comment edit, which can change a claim.
+#: Issues that close because a check let auto-merge finish show when the scan expires, as they do
+#: after ``enable_auto_merge``; ``issue-claim`` never reads this cache (#6341).
+KEEPS_ISSUES = frozenset({"create_check_run", "write_ref_files", "delete_ref"})
 
 #: Keys only the one-issue read carries; a patched row keeps a scan row's shape.
 _ISSUE_ONLY = (
@@ -193,6 +203,8 @@ class CachedGitHub:
                     numbers = [result] if isinstance(result, int) else []
                 if kinds and numbers and all(isinstance(n, int) for n in numbers):
                     self._mark(repo, kinds, numbers)
+                elif name in KEEPS_ISSUES:
+                    self.forget(repo, kind="pulls")
                 else:
                     self.forget(repo)
 
@@ -214,11 +226,11 @@ class CachedGitHub:
         """Every pull request ``pulls`` returns, as read at most ``seconds`` ago."""
         return self._cached("pulls", repo)
 
-    def forget(self, repo: str | None = None) -> None:
-        """Drop the cached scans of ``repo``, or of every repository."""
+    def forget(self, repo: str | None = None, *, kind: str | None = None) -> None:
+        """Drop the cached scans of ``repo``, or of every repository; with ``kind``, only those."""
         with self._lock:
-            for (_kind, cached_repo), entry in self._entries.items():
-                if repo is None or cached_repo == repo:
+            for (cached_kind, cached_repo), entry in self._entries.items():
+                if repo in (None, cached_repo) and kind in (None, cached_kind):
                     entry.generation += 1
                     entry.value = None
                     entry.wall_at = None
