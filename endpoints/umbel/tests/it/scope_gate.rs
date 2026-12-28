@@ -24,7 +24,8 @@ readers = ["human:corp/ada"]
 readers = ["human:corp/bo"]
 "#;
 
-/// Runs of `fixture-spaced-write`, a mutation with a `space` input and an open schema.
+/// Runs of `fixture-spaced-write` and `fixture-many-write`, mutations with only a `space` and only
+/// a `spaces` input and open schemas.
 static SPACED_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 async fn running() -> Running {
@@ -36,11 +37,14 @@ async fn running() -> Running {
         |builder| {
             let mut erase = support::fixture("fixture-erase", |_, _| afd::success(json!("erased")));
             erase.mutation = Some(true);
-            let mut spaced = support::fixture("fixture-spaced-write", |_, _| {
-                SPACED_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                afd::success(json!(true))
+            let [spaced, many] = ["fixture-spaced-write", "fixture-many-write"].map(|name| {
+                let mut command = support::fixture(name, |_, _| {
+                    SPACED_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    afd::success(json!(true))
+                });
+                command.mutation = Some(true);
+                command
             });
-            spaced.mutation = Some(true);
             builder
                 .register(support::needs_approval(
                     "fixture-approved",
@@ -52,6 +56,16 @@ async fn running() -> Running {
                     json!({
                         "type": "object",
                         "properties": { "space": { "type": "string" } },
+                        "additionalProperties": true,
+                    }),
+                )
+                .register_with_schema(
+                    many,
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "spaces": { "type": "array", "items": { "type": "string" } },
+                        },
                         "additionalProperties": true,
                     }),
                 )
@@ -381,39 +395,59 @@ async fn a_space_member_the_command_does_not_declare_is_refused_before_anything_
     let running = running().await;
     // write:main (the default space) and read:alpha: the scope rules decide a space-only command
     // on its `space`, so a `spaces` member naming alpha must never reach the handler.
-    let token = token(&running, &["umbel:write:main", "umbel:read:alpha"]);
+    let write_main = token(&running, &["umbel:write:main", "umbel:read:alpha"]);
+    // Tokens that could not, and could, make the call: neither learns of a scope it lacks (a 403)
+    // before the member is refused, and neither runs it.
+    let read = token(&running, &["umbel:read"]);
+    let write = token(&running, &["umbel:write"]);
     let before = SPACED_RUNS.load(std::sync::atomic::Ordering::SeqCst);
-    for input in [
-        json!({ "spaces": ["alpha"] }),
-        json!({ "space": "main", "spaces": ["alpha"] }),
+    for (command, member, input) in [
+        (
+            "fixture-spaced-write",
+            "`spaces`",
+            json!({ "spaces": ["alpha"] }),
+        ),
+        (
+            "fixture-spaced-write",
+            "`spaces`",
+            json!({ "space": "main", "spaces": ["alpha"] }),
+        ),
+        ("fixture-many-write", "`space`", json!({ "space": "alpha" })),
+        (
+            "fixture-many-write",
+            "`space`",
+            json!({ "space": "alpha", "spaces": ["main"] }),
+        ),
     ] {
-        let refused = result(&call(&running, &token, "fixture-spaced-write", input.clone()).await);
-        assert_eq!(
-            refused["error"]["code"],
-            json!("VALIDATION_ERROR"),
-            "{input}: {refused}"
-        );
-        assert!(
-            refused["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("`spaces`"),
-            "{refused}"
-        );
+        for token in [&write_main, &read, &write] {
+            let refused = result(&call(&running, token, command, input.clone()).await);
+            assert_eq!(
+                refused["error"]["code"],
+                json!("VALIDATION_ERROR"),
+                "{command} {input}: {refused}"
+            );
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(member),
+                "{refused}"
+            );
+        }
     }
     assert_eq!(
         SPACED_RUNS.load(std::sync::atomic::Ordering::SeqCst),
         before
     );
-    // The declared member runs.
-    let done = result(
-        &call(
-            &running,
-            &token,
-            "fixture-spaced-write",
-            json!({ "space": "main" }),
-        )
-        .await,
-    );
-    assert_eq!(done["success"], json!(true), "{done}");
+    // The declared member runs, beside a null for the other, which names nothing.
+    for (command, input) in [
+        ("fixture-spaced-write", json!({ "space": "main" })),
+        (
+            "fixture-many-write",
+            json!({ "spaces": ["main"], "space": null }),
+        ),
+    ] {
+        let done = result(&call(&running, &write_main, command, input).await);
+        assert_eq!(done["success"], json!(true), "{command}: {done}");
+    }
 }

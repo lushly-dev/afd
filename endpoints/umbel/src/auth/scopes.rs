@@ -47,10 +47,46 @@ enum Placement {
     Input { space: bool, spaces: bool },
 }
 
+/// The space members a command does not take, which the space check refuses before anything reads
+/// them (phase 5 step 3's review) and which leave its scope undecided: a member the scope rules
+/// never looked at must not name the spaces a plugin's host services reach. `entry` is a plugin
+/// command's; `space` and `spaces` say which members the host resolves for the command.
+///
+/// A mounted tool's own arguments are the server's, and a pipeline that takes neither may carry a
+/// space for its steps, each checked on its own input.
+pub(crate) fn stray_members(
+    entry: Option<&GateEntry>,
+    space: bool,
+    spaces: bool,
+) -> &'static [&'static str] {
+    match (space, spaces) {
+        (true, true) => &[],
+        (true, false) => &["spaces"],
+        (false, true) => &["space"],
+        (false, false) if entry.is_some_and(|e| e.kind != PluginKind::Mounted && !e.pipeline) => {
+            &["space", "spaces"]
+        }
+        (false, false) => &[],
+    }
+}
+
+/// The first of `members` that `input` names; a null names nothing.
+pub(crate) fn stray_member(
+    members: &'static [&'static str],
+    input: &Value,
+) -> Option<&'static str> {
+    members
+        .iter()
+        .copied()
+        .find(|member| input.get(*member).is_some_and(|value| !value.is_null()))
+}
+
 /// What one registered command needs, fixed at seal.
 #[derive(Debug, Clone)]
 struct Needs {
     placement: Placement,
+    /// The space members it does not take ([`stray_members`]).
+    stray: &'static [&'static str],
     /// Whether MCP exposes the command; the resolver treats any other as unknown.
     mcp: bool,
     /// The verbs needed in each space of the call, in 5.1's order; `read` always.
@@ -176,6 +212,10 @@ impl ScopePolicy {
                 name.to_owned(),
                 Needs {
                     placement,
+                    stray: match placement {
+                        Placement::Input { space, spaces } => stray_members(entry, space, spaces),
+                        _ => stray_members(entry, false, false),
+                    },
                     mcp: definition.expose.mcp,
                     verbs,
                     unqualified,
@@ -341,8 +381,13 @@ impl ScopePolicy {
 
     /// The spaces a call of `needs` runs in, from `input` as the host resolves them
     /// (`Workspace::resolve_spaces`), without asking whether they exist: `None` when the input
-    /// names them in a form the host refuses (the registry then answers it).
+    /// names them in a form the host refuses, a member the command does not take included (the
+    /// registry then answers it).
     fn call_spaces(&self, needs: &Needs, input: &Value) -> Option<Vec<String>> {
+        // The space check answers such a call, whatever the token holds, so no scope is named.
+        if stray_member(needs.stray, input).is_some() {
+            return None;
+        }
         let default = || self.workspace.default_space().as_str().to_owned();
         match needs.placement {
             Placement::Spaceless => Some(Vec::new()),
@@ -697,8 +742,10 @@ mod tests {
     }
 
     /// A policy over: `p-read` (a plugin command with a space input), `p-write` (the same, a
-    /// mutation), `p-plain` (a plugin command without one), `m-tool` (a mount without
-    /// `bind_space`), `p-flow` (a pipeline of `p-write`), `x-erase`, `x-gated` (an approval
+    /// mutation), `p-one` and `p-many` (mutations taking only `space` and only `spaces`),
+    /// `p-plain` (a plugin command without one), `m-tool` (a mount without
+    /// `bind_space`), `p-flow` and `p-steps` (pipelines of `p-write`, with and
+    /// without a space input), `x-erase`, `x-gated` (an approval
     /// policy) and `x-plain` (an embedder's), `x-show` (a space-less built-in), `x-hidden` (not on
     /// MCP), and `afd-help`.
     fn policy(dir: &std::path::Path) -> ScopePolicy {
@@ -727,6 +774,9 @@ mod tests {
             command("p-plain", false),
             command("m-tool", false),
             command("p-flow", false),
+            command("p-steps", false),
+            command("p-one", true),
+            command("p-many", true),
             command("x-erase", true),
             gated,
             conditional,
@@ -747,6 +797,12 @@ mod tests {
             "p-write".to_owned(),
             entry(&["main", "alpha"], true, PluginKind::Compiled),
         );
+        let mut one = entry(&["main", "alpha"], true, PluginKind::Compiled);
+        one.spaces_command = false;
+        gate.insert("p-one".to_owned(), one);
+        let mut many = entry(&["main", "alpha"], true, PluginKind::Compiled);
+        many.space_command = false;
+        gate.insert("p-many".to_owned(), many);
         gate.insert(
             "p-plain".to_owned(),
             entry(&["main"], false, PluginKind::Compiled),
@@ -759,6 +815,10 @@ mod tests {
         flow.pipeline = true;
         flow.steps = vec!["p-write".into()];
         gate.insert("p-flow".to_owned(), flow);
+        let mut steps = entry(&["main"], false, PluginKind::Compiled);
+        steps.pipeline = true;
+        steps.steps = vec!["p-write".into()];
+        gate.insert("p-steps".to_owned(), steps);
         let builtins = HashSet::from(["x-show".to_owned(), "x-hidden".to_owned()]);
         let none = HashSet::new();
         ScopePolicy::new(workspace, &registry, &gate, &builtins, &none, &none)
@@ -809,12 +869,7 @@ mod tests {
         );
         // A plugin command without a space input runs in the default space.
         assert_eq!(
-            decide(
-                &policy,
-                "p-plain",
-                json!({ "space": "alpha" }),
-                &["umbel:read:alpha"]
-            ),
+            decide(&policy, "p-plain", json!({}), &["umbel:read:alpha"]),
             Verdict::Unreadable
         );
         assert_eq!(
@@ -858,6 +913,60 @@ mod tests {
             decide(&policy, "m-tool", json!({}), &["umbel:write:main"]),
             missing(&["umbel:write"])
         );
+    }
+
+    #[test]
+    fn a_space_member_the_command_does_not_take_leaves_the_decision_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = policy(dir.path());
+        for (command, input) in [
+            ("p-many", json!({ "space": "alpha" })),
+            ("p-many", json!({ "space": "alpha", "spaces": ["alpha"] })),
+            ("p-many", json!({ "space": 7 })),
+            ("p-one", json!({ "spaces": ["alpha"] })),
+            ("p-one", json!({ "space": "alpha", "spaces": ["alpha"] })),
+            ("p-one", json!({ "spaces": "alpha" })),
+            ("p-plain", json!({ "space": "alpha" })),
+            ("p-plain", json!({ "spaces": ["main"] })),
+        ] {
+            // Whether or not the token could make the call: never a scope named, never allowed.
+            for scopes in ["umbel:read", "umbel:write"] {
+                assert_eq!(
+                    decide(&policy, command, input.clone(), &[scopes]),
+                    Verdict::Undecided,
+                    "{command} {input} {scopes}"
+                );
+            }
+        }
+        // A null member names nothing, and the space check lets it pass: the declared one decides.
+        for (command, input) in [
+            ("p-many", json!({ "space": null, "spaces": ["alpha"] })),
+            ("p-one", json!({ "space": "alpha", "spaces": null })),
+        ] {
+            assert_eq!(
+                decide(&policy, command, input.clone(), &["umbel:read"]),
+                missing(&["umbel:write:alpha"]),
+                "{command} {input}"
+            );
+            assert_eq!(
+                decide(&policy, command, input, &["umbel:write:alpha"]),
+                Verdict::Allowed
+            );
+        }
+        // Where the space check leaves the members alone, so do the scope rules: a mounted tool's
+        // own arguments, a pipeline's for its steps, an embedder's command.
+        for command in ["m-tool", "p-steps", "x-plain"] {
+            assert_eq!(
+                decide(
+                    &policy,
+                    command,
+                    json!({ "space": "alpha" }),
+                    &["umbel:write"]
+                ),
+                Verdict::Allowed,
+                "{command}"
+            );
+        }
     }
 
     #[test]

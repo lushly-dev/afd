@@ -1157,7 +1157,7 @@ async fn the_doctor_names_the_relays_areas_a_namespace_without_a_person_login_ca
     let (status, message) =
         relay_kit::check(&relay_kit::doctor(r.dir(), &r.kit).await, "auth.person");
     assert_eq!(status, "pass", "{message}");
-    // A second namespace whose token callers have no person login: they cannot approve or reject
+    // A second namespace whose callers have no person login: they cannot approve or reject
     // over MCP in the areas that opt in, and the doctor says which.
     let text = std::fs::read_to_string(r.dir().join("umbel.toml")).unwrap();
     let text = text.replace(
@@ -1170,7 +1170,7 @@ async fn the_doctor_names_the_relays_areas_a_namespace_without_a_person_login_ca
     assert_eq!(status, "warn", "{message}");
     assert!(
         message.contains(
-            "namespace ext has token callers and no person login, so they cannot approve or reject over MCP in the approve_over_mcp areas plugins.knowledge.config.areas.beta, plugins.knowledge.config.areas.handbook, plugins.knowledge.config.areas.private"
+            "namespace ext has callers and no person login, so they cannot approve or reject over MCP in the approve_over_mcp areas plugins.knowledge.config.areas.beta, plugins.knowledge.config.areas.handbook, plugins.knowledge.config.areas.private"
         ),
         "{message}"
     );

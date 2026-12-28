@@ -983,32 +983,17 @@ fn install_middleware(
             }
         })
         .collect();
-    // The space members a command does not declare, refused before anything reads them (phase 5
-    // step 3's review): a member the scope rules never looked at must not name the spaces a
-    // plugin's host services reach.
-    let stray: BTreeMap<String, Vec<&'static str>> = commands
+    // The space members a command does not take, refused before anything reads them.
+    let stray: BTreeMap<String, &'static [&'static str]> = commands
         .iter()
-        .filter_map(|command| {
+        .map(|command| {
             let name = &command.name;
-            let space = with_space.contains(name);
-            let spaces = with_spaces.contains(name);
-            let members: Vec<&'static str> = match loaded.gate.get(name) {
-                Some(entry) if entry.kind == plugins::PluginKind::Mounted => {
-                    if space && !spaces {
-                        vec!["spaces"]
-                    } else {
-                        Vec::new()
-                    }
-                }
-                Some(_) | None if space && !spaces => vec!["spaces"],
-                Some(_) | None if spaces && !space => vec!["space"],
-                // A pipeline's steps run through the registry, each checked on its own input,
-                // so its own input may carry a space for them; a compiled or component
-                // command's host services would read one.
-                Some(entry) if !space && !spaces && !entry.pipeline => vec!["space", "spaces"],
-                _ => Vec::new(),
-            };
-            (!members.is_empty()).then(|| (name.clone(), members))
+            let members = crate::auth::scopes::stray_members(
+                loaded.gate.get(name),
+                with_space.contains(name),
+                with_spaces.contains(name),
+            );
+            (name.clone(), members)
         })
         .collect();
     registry.add_middleware(middleware::space_check(
