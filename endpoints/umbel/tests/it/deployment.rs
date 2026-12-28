@@ -3440,6 +3440,19 @@ fn store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_share
             });
             std::fs::write(ws.path().join("state/moved.json"), "{}").unwrap();
             std::fs::write(ws.path().join("state/spaces/main/moved.json"), "{}").unwrap();
+            // #6273: what a finished space move, the HTTP server and a host-key rotation leave.
+            for (rel, body) in [
+                (
+                    "spaces/main/move.json",
+                    r#"{"version":1,"state":"retired","moveId":"mv-1","targetBackend":"pg","retiredAt":"2026-12-01T00:01:00.000Z"}"#,
+                ),
+                ("spaces/main/move.lock", ""),
+                ("spaces/main/handle.lock", ""),
+                ("keys/.rekey.lock", ""),
+                ("keys/http.token.generation", "generation-1"),
+            ] {
+                std::fs::write(ws.path().join("state").join(rel), body).unwrap();
+            }
             drop(host);
 
             let key_hexes: Vec<String> = [
