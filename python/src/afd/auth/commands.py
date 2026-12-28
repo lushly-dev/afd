@@ -10,7 +10,7 @@ import asyncio
 import contextlib
 import copy
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from afd.auth.errors import AuthAdapterError
@@ -38,6 +38,13 @@ from afd.core.schema_validation import (
 )
 
 DEFAULT_SIGN_IN_TIMEOUT_MS = 10_000
+# How long _AuthStateWatcher waits before failing on an ``unauthenticated``
+# transition emitted while ``adapter.sign_in()`` was still pending. Providers
+# such as Better Auth schedule their post-sign-in session refetch after a
+# short delay (10 ms), so an ``unauthenticated`` emission during ``sign_in()``
+# can belong to an unrelated earlier mount or focus fetch. If ``loading`` or
+# ``authenticated`` arrives within this grace window, the normal wait continues.
+_PROVISIONAL_UNAUTHENTICATED_GRACE_MS = 100
 _SESSION_GET_SUGGESTION = "Call auth-session-get to check whether the session is active"
 
 _EMAIL_PATTERN = (
@@ -233,36 +240,69 @@ class _AuthStateWatcher:
     def __init__(self, adapter: AuthAdapter) -> None:
         self._adapter = adapter
         self._changed = False
-        self._waiter: asyncio.Future[AuthSessionState] | None = None
+        self._last_settled: AuthSessionState | None = None
+        self._waiter: asyncio.Future[AuthSessionState | None] | None = None
+        self._grace_handle: asyncio.TimerHandle | None = None
+        self._timeout_handle: asyncio.TimerHandle | None = None
         self._subscription = adapter.on_auth_state_change(self._on_change)
 
     def _on_change(self, state: AuthSessionState) -> None:
         self._changed = True
         if state.status == "loading":
+            self._last_settled = None
+            waiter = self._waiter
+            if waiter is None or waiter.done():
+                return
+            self._dispatch_to_loop(waiter, self._cancel_grace, waiter)
             return
+
+        self._last_settled = state
         waiter = self._waiter
         if waiter is None or waiter.done():
             return
         self._waiter = None
+        self._dispatch_to_loop(waiter, self._resolve_waiter, waiter, state)
+
+    @staticmethod
+    def _dispatch_to_loop(
+        waiter: asyncio.Future[AuthSessionState | None],
+        callback: Callable[..., None],
+        *args: Any,
+    ) -> None:
         loop = waiter.get_loop()
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
         if running is loop:
-            if not waiter.done():
-                waiter.set_result(state)
+            callback(*args)
         elif not loop.is_closed():
             with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(self._resolve_waiter, waiter, state)
+                loop.call_soon_threadsafe(callback, *args)
 
-    @staticmethod
+    def _cancel_grace(self, waiter: asyncio.Future[AuthSessionState | None]) -> None:
+        if not waiter.done() and self._grace_handle is not None:
+            self._grace_handle.cancel()
+            self._grace_handle = None
+
     def _resolve_waiter(
-        waiter: asyncio.Future[AuthSessionState],
-        state: AuthSessionState,
+        self,
+        waiter: asyncio.Future[AuthSessionState | None],
+        state: AuthSessionState | None,
     ) -> None:
         if not waiter.done():
+            self._clear_timers()
+            if self._waiter is waiter:
+                self._waiter = None
             waiter.set_result(state)
+
+    def _clear_timers(self) -> None:
+        if self._grace_handle is not None:
+            self._grace_handle.cancel()
+            self._grace_handle = None
+        if self._timeout_handle is not None:
+            self._timeout_handle.cancel()
+            self._timeout_handle = None
 
     async def settle(
         self,
@@ -276,7 +316,7 @@ class _AuthStateWatcher:
             return current
 
         loop = asyncio.get_running_loop()
-        waiter: asyncio.Future[AuthSessionState] = loop.create_future()
+        waiter: asyncio.Future[AuthSessionState | None] = loop.create_future()
         self._waiter = waiter
         # Re-check after arming so a background-thread emission in the narrow
         # window between the first get_session() and assigning self._waiter
@@ -287,15 +327,47 @@ class _AuthStateWatcher:
         ):
             self._waiter = None
             return rechecked
+
+        last_settled = self._last_settled
+        provisional = (
+            last_settled
+            if last_settled is not None
+            and last_settled.status == "unauthenticated"
+            and rechecked.status == "unauthenticated"
+            else None
+        )
+
+        if provisional is not None:
+            grace_ms = min(_PROVISIONAL_UNAUTHENTICATED_GRACE_MS, timeout_ms)
+            self._grace_handle = loop.call_later(
+                grace_ms / 1000.0,
+                self._resolve_waiter,
+                waiter,
+                provisional,
+            )
+
+        def on_timeout() -> None:
+            # Guard against equal asyncio timer deadlines when timeout_ms <= grace_ms.
+            result = (
+                provisional
+                if provisional is not None
+                and self._grace_handle is not None
+                and timeout_ms <= _PROVISIONAL_UNAUTHENTICATED_GRACE_MS
+                else None
+            )
+            self._resolve_waiter(waiter, result)
+
+        self._timeout_handle = loop.call_later(timeout_ms / 1000.0, on_timeout)
+
         try:
-            return await asyncio.wait_for(waiter, timeout=timeout_ms / 1000.0)
-        except TimeoutError:
-            return None
+            return await waiter
         finally:
+            self._clear_timers()
             if self._waiter is waiter:
                 self._waiter = None
 
     def stop(self) -> None:
+        self._clear_timers()
         self._waiter = None
         self._subscription.unsubscribe()
 

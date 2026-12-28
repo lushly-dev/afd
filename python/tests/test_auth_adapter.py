@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import logging
 import threading
+import time
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -1147,3 +1148,136 @@ async def test_auth_sign_in_redirect_pending_async_settle_timeout_threads_and_er
     # 9. Invalid sign_in_timeout_ms fails fast at construction.
     with pytest.raises(ValueError, match="sign_in_timeout_ms"):
         create_auth_mutation_commands(silent_adapter, sign_in_timeout_ms=-1)
+
+
+@pytest.mark.parametrize("timeout_ms", [500, 20, 0])
+async def test_auth_sign_in_fails_quickly_when_unauthenticated_emitted_during_sign_in(
+    timeout_ms: int,
+) -> None:
+    def emit_loading_then_unauth(adp: _ProgrammableAdapter) -> None:
+        adp.emit(LOADING)
+        adp.emit(UNAUTHENTICATED)
+
+    adapter = _ProgrammableAdapter(
+        outcome=SignedInOutcome(),
+        after_sign_in=emit_loading_then_unauth,
+    )
+    sign_in_cmd = create_auth_mutation_commands(adapter, sign_in_timeout_ms=timeout_ms)[0]
+
+    started = time.monotonic()
+    res = await sign_in_cmd.handler({"method": "credentials", "email": "alice@example.com"}, None)
+    elapsed = time.monotonic() - started
+
+    assert res.success is False
+    assert res.error is not None
+    assert res.error.code == "PROVIDER_ERROR"
+    assert res.error.retryable is False
+    assert res.error.suggestion
+    if timeout_ms >= 500:
+        assert elapsed < 0.45
+    assert adapter._listeners.size == 0
+
+
+@pytest.mark.parametrize("emitter", ["loop", "thread"])
+async def test_auth_sign_in_succeeds_when_stale_unauthenticated_during_sign_in_is_followed_by_session(
+    emitter: str,
+) -> None:
+    signed_in = AuthenticatedSessionState(
+        session=Session(id="s-fresh"),
+        user=User(id="u-fresh", email="alice@example.com"),
+    )
+
+    def emit_stale_then_session(adp: _ProgrammableAdapter) -> None:
+        adp.emit(LOADING)
+        adp.emit(UNAUTHENTICATED)
+        if emitter == "loop":
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.015, adp.emit, LOADING)
+            loop.call_later(0.130, adp.emit, signed_in)
+        else:
+
+            def worker() -> None:
+                time.sleep(0.015)
+                adp.emit(LOADING)
+                time.sleep(0.115)
+                adp.emit(signed_in)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+    adapter = _ProgrammableAdapter(
+        outcome=SignedInOutcome(),
+        after_sign_in=emit_stale_then_session,
+    )
+    sign_in_cmd = create_auth_mutation_commands(adapter, sign_in_timeout_ms=500)[0]
+
+    res = await sign_in_cmd.handler({"method": "credentials", "email": "alice@example.com"}, None)
+
+    assert res.success is True
+    assert res.data == signed_in
+    assert adapter._listeners.size == 0
+
+
+async def test_auth_sign_in_cancels_grace_when_thread_preempted_after_clearing_waiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signed_in = AuthenticatedSessionState(
+        session=Session(id="s-preempt"),
+        user=User(id="u-preempt", email="alice@example.com"),
+    )
+    loop = asyncio.get_running_loop()
+    real_call_soon_threadsafe = loop.call_soon_threadsafe
+    pending_cancel: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+
+    def ordered_dispatch(callback: Any, *args: Any, **kwargs: Any) -> Any:
+        name = getattr(callback, "__name__", "")
+        if name == "_cancel_grace":
+            # Hold _cancel_grace until _on_change(signed_in) has cleared self._waiter.
+            pending_cancel.append((callback, args, kwargs))
+            return None
+        if name == "_resolve_waiter":
+            for cb, cb_args, cb_kwargs in pending_cancel:
+                real_call_soon_threadsafe(cb, *cb_args, **cb_kwargs)
+            pending_cancel.clear()
+            time.sleep(0.13)
+        return real_call_soon_threadsafe(callback, *args, **kwargs)
+
+    monkeypatch.setattr(loop, "call_soon_threadsafe", ordered_dispatch)
+
+    def emit_with_preemption(adp: _ProgrammableAdapter) -> None:
+        adp.emit(LOADING)
+        adp.emit(UNAUTHENTICATED)
+
+        def worker() -> None:
+            time.sleep(0.015)
+            adp.emit(LOADING)
+            adp.emit(signed_in)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    adapter = _ProgrammableAdapter(
+        outcome=SignedInOutcome(),
+        after_sign_in=emit_with_preemption,
+    )
+    sign_in_cmd = create_auth_mutation_commands(adapter, sign_in_timeout_ms=500)[0]
+
+    res = await sign_in_cmd.handler({"method": "credentials", "email": "alice@example.com"}, None)
+
+    assert res.success is True
+    assert res.data == signed_in
+    assert adapter._listeners.size == 0
+
+
+async def test_auth_sign_in_without_emission_ends_as_pending_at_limit() -> None:
+    adapter = _ProgrammableAdapter(outcome=SignedInOutcome())
+    sign_in_cmd = create_auth_mutation_commands(adapter, sign_in_timeout_ms=180)[0]
+
+    started = time.monotonic()
+    res = await sign_in_cmd.handler({"method": "credentials", "email": "alice@example.com"}, None)
+    elapsed = time.monotonic() - started
+
+    assert res.success is True
+    assert res.data == UNAUTHENTICATED
+    assert res.warnings is not None
+    assert res.warnings[0].code == "SIGN_IN_PENDING"
+    assert elapsed >= 0.15
+    assert adapter._listeners.size == 0
