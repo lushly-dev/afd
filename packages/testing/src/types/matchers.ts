@@ -8,8 +8,8 @@
 
 import type { AssertionMatcher, Expectation } from './scenario.js';
 
-/** Keys that make an expectation object a matcher. */
-const MATCHER_KEYS: ReadonlySet<string> = new Set([
+/** Matcher keys in assertion report order. */
+export const MATCHER_ORDER = [
 	'equals',
 	'contains',
 	'matches',
@@ -26,7 +26,9 @@ const MATCHER_KEYS: ReadonlySet<string> = new Set([
 	'gte',
 	'lte',
 	'between',
-]);
+] as const;
+
+const MATCHER_KEYS: ReadonlySet<string> = new Set(MATCHER_ORDER);
 
 /**
  * Thrown when a scenario expectation is malformed (for example a matcher

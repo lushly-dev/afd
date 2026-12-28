@@ -282,6 +282,14 @@ function sortScenarios(
 export async function scenarioList(
 	input: ScenarioListInput = {}
 ): Promise<CommandResult<ScenarioListOutput>> {
+	return listScenarios(input);
+}
+
+/** Internal listing for coverage, which also needs the parsed files behind the summaries. */
+export async function listScenarios(
+	input: ScenarioListInput,
+	parsed?: Map<string, Scenario>
+): Promise<CommandResult<ScenarioListOutput>> {
 	if (input.status === 'passed' || input.status === 'failed') {
 		return failure({
 			code: 'UNSUPPORTED_FILTER',
@@ -310,6 +318,7 @@ export async function scenarioList(
 		for (const file of files) {
 			const result = await parseScenarioFile(file);
 			if (result.success) {
+				parsed?.set(file, result.scenario);
 				scenarios.push(scenarioToSummary(result.scenario, file));
 			} else {
 				parseErrors.push({ path: file, error: result.error });

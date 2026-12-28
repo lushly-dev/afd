@@ -593,7 +593,13 @@ describe('validateCommandSurface', () => {
 		];
 		const result = validateCommandSurface(commands, {
 			similarityThreshold: 0.5,
-			suppressions: ['similar-descriptions:user-get:user-fetch'],
+			suppressions: [
+				'similar-descriptions:user-fetch:user-get',
+				'missing-category:user-get',
+				'missing-output-schema',
+				'',
+				'missing-category:user-fetch:extra:field',
+			],
 			enforceNaming: false,
 			checkDescriptionQuality: false,
 		});
@@ -601,6 +607,14 @@ describe('validateCommandSurface', () => {
 		const similarFindings = result.findings.filter((f) => f.rule === 'similar-descriptions');
 		expect(similarFindings.length).toBeGreaterThanOrEqual(1);
 		expect(similarFindings.every((f) => f.suppressed)).toBe(true);
+		expect(
+			result.findings
+				.filter((f) => f.suppressed && f.rule === 'missing-category')
+				.map((f) => f.commands)
+		).toEqual([['user-get']]);
+		expect(
+			result.findings.filter((f) => f.suppressed && f.rule === 'missing-output-schema')
+		).toHaveLength(2);
 		expect(result.summary.suppressedCount).toBeGreaterThanOrEqual(1);
 	});
 

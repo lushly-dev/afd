@@ -135,7 +135,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Check if a finding should be suppressed.
+ * Build a lookup once for all findings.
  *
  * Suppression format:
  * - `"rule"` — suppresses all findings of that rule
@@ -143,34 +143,29 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
  * - `"rule:cmdA:cmdB"` — suppresses only a finding with exactly those two commands
  *   (order-independent), never one that involves a third
  */
-function isSuppressed(finding: SurfaceFinding, suppressions: string[]): boolean {
-	for (const sup of suppressions) {
-		const parts = sup.split(':');
-		const rule = parts[0];
-
-		if (rule !== finding.rule) continue;
-
-		// Rule-level suppression (no command specified)
-		if (parts.length === 1) return true;
-
-		// Single-command suppression
-		if (parts.length === 2) {
-			if (finding.commands.length === 1 && finding.commands[0] === parts[1]) {
-				return true;
-			}
-		}
-
-		// Pair-level suppression
+function indexSuppressions(suppressions: string[]) {
+	const pairKey = (rule: string, a: string, b: string) =>
+		JSON.stringify(a < b ? [rule, a, b] : [rule, b, a]);
+	const rules = new Set<string>();
+	const singles = new Set<string>();
+	const pairs = new Set<string>();
+	for (const entry of suppressions) {
+		const parts = entry.split(':');
+		if (parts.length === 1) rules.add(entry);
+		if (parts.length === 2) singles.add(entry);
 		if (parts.length === 3) {
-			const supCmds = [parts[1], parts[2]].sort();
-			const findCmds = [...finding.commands].sort();
-			if (findCmds.length === 2 && supCmds[0] === findCmds[0] && supCmds[1] === findCmds[1]) {
-				return true;
-			}
+			const [rule = '', a = '', b = ''] = parts;
+			pairs.add(pairKey(rule, a, b));
 		}
 	}
 
-	return false;
+	return ({ rule, commands }: SurfaceFinding): boolean => {
+		if (rules.has(rule)) return true;
+		if (commands.length === 1) return singles.has(`${rule}:${commands[0]}`);
+		if (commands.length !== 2 || pairs.size === 0) return false;
+		const [a = '', b = ''] = commands;
+		return pairs.has(pairKey(rule, a, b));
+	};
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -306,9 +301,10 @@ export function validateCommandSurface(
 	}
 
 	// Apply suppressions
+	const isSuppressed = indexSuppressions(suppressions);
 	let suppressedCount = 0;
 	for (const finding of allFindings) {
-		if (isSuppressed(finding, suppressions)) {
+		if (isSuppressed(finding)) {
 			finding.suppressed = true;
 			suppressedCount++;
 		}

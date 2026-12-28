@@ -402,6 +402,43 @@ describe('Evaluator', () => {
 						Object.assign(Object.create(Array.prototype), { 0: value })
 					);
 
+				it('matches nested arrays like reported assertions, including empty slots', () => {
+					const pattern = [{ id: { gte: 1, lte: 3 } }];
+					for (const value of [
+						sparse(1),
+						inherited({ id: 2 }),
+						[{ id: 2, extra: true }],
+						[{ id: 4 }],
+						[],
+					]) {
+						const full = evaluateResult(
+							{ success: true, data: { value } },
+							{ success: true, data: { value: pattern } }
+						);
+						expect(passes([value], { containsAll: [pattern] })).toBe(full.passed);
+					}
+				});
+
+				it('stops at the first mismatch and formats only the reported assertion', () => {
+					let formatted = 0;
+					let visited = 0;
+					const item = {
+						id: 0,
+						get later() {
+							visited++;
+							return true;
+						},
+						toJSON() {
+							formatted++;
+							return { id: 0 };
+						},
+					};
+					expect(passes([item], { containsAll: [{ id: 1, later: true }] })).toBe(false);
+					expect(visited).toBe(0);
+					expect(passes([item], { containsAll: [{ exists: true }] })).toBe(true);
+					expect(formatted).toBe(2);
+				});
+
 				it('equals an empty slot only to another empty slot', () => {
 					expect(passes(sparse(2), { equals: [1, 2] })).toBe(false);
 					expect(passes([1, 2], { equals: sparse(2) })).toBe(false);

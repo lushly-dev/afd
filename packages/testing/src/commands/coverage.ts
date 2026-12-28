@@ -12,7 +12,7 @@ import { type CommandResult, failure, success } from '@lushly-dev/afd-core';
 import { parseScenarioFile } from '../parsers/yaml.js';
 import type { Scenario, Step } from '../types/scenario.js';
 import { formatCoverageMarkdown, formatCoverageTerminal } from './coverage-format.js';
-import { scenarioList } from './list.js';
+import { listScenarios } from './list.js';
 
 // ============================================================================
 // Types
@@ -229,11 +229,15 @@ export async function scenarioCoverage(
 			}
 		} else {
 			// List and filter scenarios
-			const listResult = await scenarioList({
-				directory: input.directory,
-				job: input.job,
-				tags: input.tags,
-			});
+			const parsed = new Map<string, Scenario>();
+			const listResult = await listScenarios(
+				{
+					directory: input.directory,
+					job: input.job,
+					tags: input.tags,
+				},
+				parsed
+			);
 
 			if (!listResult.success || !listResult.data) {
 				return failure({
@@ -247,14 +251,9 @@ export async function scenarioCoverage(
 				parseErrors.push(`${parseFailure.path}: ${parseFailure.error}`);
 			}
 
-			// Parse each scenario
-			for (const summary of listResult.data.scenarios) {
-				const result = await parseScenarioFile(summary.path);
-				if (result.success) {
-					scenariosToAnalyze.push({ scenario: result.scenario, path: summary.path });
-				} else {
-					parseErrors.push(`${summary.path}: ${result.error}`);
-				}
+			for (const { path } of listResult.data.scenarios) {
+				const scenario = parsed.get(path);
+				if (scenario) scenariosToAnalyze.push({ scenario, path });
 			}
 		}
 
@@ -337,6 +336,8 @@ export async function scenarioCoverage(
 			const jobCoverage = jobMap.get(job);
 			if (!jobCoverage) continue;
 			jobCoverage.scenarioCount++;
+			// Accumulate the total until every scenario has been counted.
+			jobCoverage.avgSteps += steps.length;
 			// Merge tags
 			const scenarioTags = scenario.tags ?? [];
 			for (const tag of scenarioTags) {
@@ -346,18 +347,8 @@ export async function scenarioCoverage(
 			}
 		}
 
-		// Calculate average steps per job
-		for (const { scenario } of scenariosToAnalyze) {
-			const job = scenario.job;
-			const jobCoverage = jobMap.get(job);
-			if (jobCoverage) {
-				const scenariosForJob = scenariosToAnalyze.filter((s) => s.scenario.job === job);
-				const totalJobSteps = scenariosForJob.reduce(
-					(sum, s) => sum + (s.scenario.steps?.length ?? 0),
-					0
-				);
-				jobCoverage.avgSteps = Math.round(totalJobSteps / scenariosForJob.length);
-			}
+		for (const job of jobMap.values()) {
+			job.avgSteps = Math.round(job.avgSteps / job.scenarioCount);
 		}
 
 		// Build arrays

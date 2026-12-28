@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { failure, success } from '@lushly-dev/afd-core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	generateAgentHints,
 	generateCoverageHints,
@@ -21,6 +21,8 @@ import { scenarioCreate } from './create.js';
 import { listTemplates } from './create-templates.js';
 import { scenarioList } from './list.js';
 import { scenarioSuggest } from './suggest.js';
+
+vi.mock('node:fs/promises', { spy: true });
 
 const SCENARIO = (job: string, commands: string[], extra = '') => `name: ${job}
 description: Scenario ${job}
@@ -173,6 +175,25 @@ describe('scenario-create templates', () => {
 });
 
 describe('scenario-coverage', () => {
+	it('reads each scenario once and averages steps per job in filtered order', async () => {
+		const paths: string[] = [];
+		for (const [i, name] of ['z', 'a', 'b', 'excluded'].entries()) {
+			const scenario = SCENARIO(i === 2 ? 'other' : 'sample', Array(i + 1).fill('todo-get'));
+			const path = join(dir, `${i}.scenario.yaml`);
+			paths.push(path);
+			const named = scenario.replace(/^name: .*/, `name: ${name}`);
+			await writeFile(path, name === 'excluded' ? named.replace('[smoke]', '[slow]') : named);
+		}
+		const reads = vi.mocked(readFile).mockClear();
+		const result = await scenarioCoverage({ directory: dir, tags: ['smoke'] });
+		expect(result.data?.commandCoverage[0]?.usedIn).toEqual([paths[1], paths[2], paths[0]]);
+		expect(result.data?.jobCoverage.map(({ job, avgSteps }) => [job, avgSteps])).toEqual([
+			['sample', 2],
+			['other', 3],
+		]);
+		expect(reads.mock.calls.map(([path]) => path).sort()).toEqual([...paths].sort());
+	});
+
 	it('computes coverage only over known commands and counts error codes once', async () => {
 		await writeFile(
 			join(dir, 'a.scenario.yaml'),
