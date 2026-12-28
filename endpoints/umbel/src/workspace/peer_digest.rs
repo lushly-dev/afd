@@ -9,11 +9,14 @@ use serde_json::{Value, json};
 
 use super::backends::{BackendConfig, BackendsConfig, Instances, KeyringConfig};
 use super::config::{
-    AccessConfig, CollectionConfig, Config, HttpConfig, LogConfig, McpConfig, PrincipalConfig,
-    SpaceConfig, StoreConfig,
+    AccessConfig, AccessGroup, CollectionConfig, Config, HttpConfig, LogConfig, McpConfig,
+    PrincipalConfig, SpaceConfig, StoreConfig,
 };
 use super::discovery_config::DiscoveryConfig;
-use super::hosted::{AuthConfig, ClientAuth, RateLimits, TlsConfig, UsageConfig};
+use super::hosted::{
+    AuthConfig, ClientAuth, GatewayConfig, GroupClaim, NamespaceConfig, RateLimits, ServicesConfig,
+    TlsConfig, UsageConfig,
+};
 use super::journal_config::JournalConfig;
 use super::person::PersonConfig;
 use super::plugins_config::PluginsConfig;
@@ -49,7 +52,13 @@ impl Config {
             auth,
             limits,
             usage,
-            policy_version,
+            // Left out: it hashes the `[auth]` and `[access]` tables as written, so peers that
+            // differ only in a local path, a secret variable's name or the order of a list would
+            // refuse each other (#6256). What those tables decide is hashed field by field below,
+            // and the bytes of the files they name in `deployment_config_digest`. Every structure
+            // of the two is destructured in full, or hashed whole by its derived `Debug`, so a
+            // new field cannot be missed.
+            policy_version: _,
             models,
             person,
             record_quota,
@@ -152,17 +161,27 @@ impl Config {
         let mut access_groups: Vec<Value> = groups
             .iter()
             .map(|g| {
-                let mut members = g.members.clone();
+                let AccessGroup {
+                    id,
+                    members: raw_members,
+                    claim: raw_claim,
+                } = g;
+                let mut members = raw_members.clone();
                 members.sort();
-                let claim = g.claim.as_ref().map(|c| {
+                let claim = raw_claim.as_ref().map(|c| {
+                    let GroupClaim {
+                        issuer,
+                        name,
+                        value,
+                    } = c;
                     json!({
-                        "issuer": c.issuer,
-                        "name": c.name,
-                        "value": c.value,
+                        "issuer": issuer,
+                        "name": name,
+                        "value": value,
                     })
                 });
                 json!({
-                    "id": g.id,
+                    "id": id,
                     "members": members,
                     "claim": claim,
                 })
@@ -247,7 +266,8 @@ impl Config {
         let mut namespaces_json: Vec<Value> = ns_list
             .iter()
             .map(|ns| {
-                let person_cfg = ns.person.as_ref().map(|p| {
+                let NamespaceConfig { id, person } = ns;
+                let person_cfg = person.as_ref().map(|p| {
                     let super::PersonLogin {
                         issuer,
                         client_id,
@@ -282,7 +302,7 @@ impl Config {
                     })
                 });
                 json!({
-                    "id": ns.id,
+                    "id": id,
                     "person": person_cfg,
                 })
             })
@@ -315,11 +335,15 @@ impl Config {
                 let mut algs = algorithms.clone();
                 algs.sort();
                 let services = raw_services.as_ref().map(|sv| {
-                    let mut clients = sv.clients.clone();
+                    let ServicesConfig {
+                        clients: raw_clients,
+                        claim,
+                    } = sv;
+                    let mut clients = raw_clients.clone();
                     clients.sort();
                     json!({
                         "clients": clients,
-                        "claim": sv.claim.as_ref().map(|c| format!("{c:?}")),
+                        "claim": claim.as_ref().map(|c| format!("{c:?}")),
                     })
                 });
                 let introspection_json = introspection.as_ref().map(|ic| {
@@ -349,16 +373,27 @@ impl Config {
         issuers_json.sort_by(|a, b| a["alias"].as_str().cmp(&b["alias"].as_str()));
 
         let gateway_json = gw_cfg.as_ref().map(|g| {
-            let mut certs = g.client_cert_sha256.clone();
+            let GatewayConfig {
+                alias,
+                namespace,
+                issuer,
+                // Node-local path: the pinned keys themselves are fingerprinted in
+                // `deployment_config_digest`.
+                keys: _,
+                client_cert_sha256,
+                max_assertion_age_s,
+                max_scopes,
+            } = g;
+            let mut certs = client_cert_sha256.clone();
             certs.sort();
-            let mut scopes = g.max_scopes.clone();
+            let mut scopes = max_scopes.clone();
             scopes.sort();
             json!({
-                "alias": g.alias,
-                "namespace": g.namespace,
-                "issuer": g.issuer,
+                "alias": alias,
+                "namespace": namespace,
+                "issuer": issuer,
                 "clientCertSha256": certs,
-                "maxAssertionAgeS": g.max_assertion_age_s,
+                "maxAssertionAgeS": max_assertion_age_s,
                 "maxScopes": scopes,
             })
         });
@@ -662,7 +697,6 @@ impl Config {
         json!({
             "version": version,
             "profile": profile,
-            "policyVersion": policy_version,
             "defaultSpace": default_space.as_str(),
             "deployment": {
                 "instances": match instances {

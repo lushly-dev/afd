@@ -452,7 +452,7 @@ pub(crate) fn deployment_config_digest(
         plugin_artifact_digests(config, workspace_root, catalog, loaded_plugin_digests)?;
 
     let payload = json!({
-        "v": 11,
+        "v": 12,
         "tasksProfile": "1.1",
         "config": config.canonical_peer_json(),
         "compiledLimits": {
@@ -567,7 +567,7 @@ mod tests {
 
     use super::*;
     use crate::plugins::{Asset, CompiledCatalog};
-    use crate::workspace::{Config, ConfigFile};
+    use crate::workspace::{AuthMode, Config, ConfigFile};
 
     fn base_shared_toml(extra: &str) -> String {
         format!(
@@ -661,50 +661,15 @@ client_secret_env = "UMBEL_INTROSPECT_SECRET"
         write_self_signed_ca(&dir_a.path().join("ca.pem"), "ca-a.example.test");
         write_self_signed_ca(&dir_b.path().join("ca.pem"), "ca-b.example.test");
 
-        let mut ids = BTreeMap::new();
-        ids.insert(
-            "pg".to_owned(),
-            VerifiedBackendIdentity {
-                system_identifier: "sys-1".to_owned(),
-                database: "db1".to_owned(),
-            },
-        );
-        let kr = VerifiedBackendIdentity {
-            system_identifier: "kr-1".to_owned(),
-            database: "krdb".to_owned(),
-        };
+        let (ids, kr) = identities();
 
         let cfg_a = parse_oauth_config(dir_a.path(), "ca.pem", "client-alpha");
         let cfg_b_client = parse_oauth_config(dir_a.path(), "ca.pem", "client-beta");
         let defaults = crate::workspace::CallLimits::default();
 
-        let d_a = deployment_config_digest(
-            &cfg_a,
-            dir_a.path(),
-            defaults,
-            &ids,
-            Some(&kr),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("digest a");
+        let d_a = peer_digest(&cfg_a, dir_a.path());
         // Identical config + identical CA cert -> identical digest.
-        let d_a_again = deployment_config_digest(
-            &cfg_a,
-            dir_a.path(),
-            defaults,
-            &ids,
-            Some(&kr),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("digest a again");
+        let d_a_again = peer_digest(&cfg_a, dir_a.path());
         assert_eq!(d_a, d_a_again);
 
         // Astra #6: Preloaded issuer CA snapshot pins the exact validated certs even if `ca.pem`
@@ -771,38 +736,14 @@ client_secret_env = "UMBEL_INTROSPECT_SECRET"
         );
 
         // Different `introspection.client_id` -> DIFFERENT digest!
-        let d_client = deployment_config_digest(
-            &cfg_b_client,
-            dir_a.path(),
-            defaults,
-            &ids,
-            Some(&kr),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("digest different client_id");
+        let d_client = peer_digest(&cfg_b_client, dir_a.path());
         assert_ne!(
             d_a, d_client,
             "OAuth introspection.client_id MUST affect deployment_config_digest"
         );
 
         // Same `ca_file` path string, DIFFERENT CA root cert contents -> DIFFERENT digest!
-        let d_ca = deployment_config_digest(
-            &cfg_a,
-            dir_b.path(),
-            defaults,
-            &ids,
-            Some(&kr),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("digest different ca cert");
+        let d_ca = peer_digest(&cfg_a, dir_b.path());
         assert_ne!(
             d_a, d_ca,
             "OAuth issuer ca_file certificate bytes MUST affect deployment_config_digest"
@@ -879,18 +820,7 @@ input_schema = "schemas/ping.json"
             path: "schemas/ping.json",
             bytes: br#"{"type":"object","properties":{"b":{"type":"integer"}},"additionalProperties":false}"#,
         }];
-        let mut ids = BTreeMap::new();
-        ids.insert(
-            "pg".to_owned(),
-            VerifiedBackendIdentity {
-                system_identifier: "sys-1".to_owned(),
-                database: "db1".to_owned(),
-            },
-        );
-        let kr = VerifiedBackendIdentity {
-            system_identifier: "kr-1".to_owned(),
-            database: "krdb".to_owned(),
-        };
+        let (ids, kr) = identities();
 
         let cat_a = CompiledCatalog::new().with_assets("assetplug", manifest, ASSETS_A);
         let cat_b = CompiledCatalog::new().with_assets("assetplug", manifest, ASSETS_B);
@@ -1008,34 +938,9 @@ key = "{key_path}"
                 .expect("into tls config")
         };
 
-        let mut ids = BTreeMap::new();
-        ids.insert(
-            "pg".to_owned(),
-            VerifiedBackendIdentity {
-                system_identifier: "sys-1".to_owned(),
-                database: "db1".to_owned(),
-            },
-        );
-        let kr = VerifiedBackendIdentity {
-            system_identifier: "kr-1".to_owned(),
-            database: "krdb".to_owned(),
-        };
+        let (ids, kr) = identities();
         let defaults = crate::workspace::CallLimits::default();
-        let digest = |cfg: &Config, root: &Path| {
-            deployment_config_digest(
-                cfg,
-                root,
-                defaults,
-                &ids,
-                Some(&kr),
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .expect("compute digest")
-        };
+        let digest = peer_digest;
 
         let cfg_none_1 = parse_tls(dir_a.path(), "node1.crt", "node1.key", "");
         let cfg_none_2 = parse_tls(dir_b.path(), "node2.crt", "node2.key", "");
@@ -1110,27 +1015,152 @@ key = "{key_path}"
         );
     }
 
-    #[test]
-    fn deployment_config_digest_separates_tasks_1_1_peers_from_pre_4544_v10_peers() {
-        let dir = tempfile::tempdir().unwrap();
-        write_self_signed_ca(&dir.path().join("ca.pem"), "ca-a.example.test");
-        let cfg = parse_oauth_config(dir.path(), "ca.pem", "client-alpha");
-        let defaults = crate::workspace::CallLimits::default();
-        let ids = BTreeMap::from([(
-            "pg".to_owned(),
-            VerifiedBackendIdentity {
-                system_identifier: "sys-1".to_owned(),
-                database: "db1".to_owned(),
-            },
-        )]);
-        let kr = VerifiedBackendIdentity {
-            system_identifier: "kr-1".to_owned(),
-            database: "krdb".to_owned(),
+    /// Every `[auth]` and `[access]` setting mode `oauth` takes: an introspected issuer with its
+    /// own CA, and a JWT issuer with a claim profile that serves a person login.
+    const OAUTH_POLICY: &str = r#"
+[http.tls]
+cert = "node.crt"
+key = "node.key"
+client_auth = "any"
+
+[auth]
+mode = "oauth"
+scope_prefix = "umbel"
+scope_qualifier = "https://umbel.example.com/"
+filter_tools_by_scope = true
+clock_skew_s = 30
+max_token_lifetime_s = 1800
+require_bound_tokens = false
+
+[auth.namespaces.corp.person]
+issuer = "login"
+client_id = "person-client"
+client_secret_env = "UMBEL_PERSON_SECRET"
+subject_claim = "sub"
+max_age_s = 300
+acr_values = ["urn:example:uv", "urn:example:hw"]
+uv_amr = ["pin", "fpt"]
+scopes = ["openid", "profile"]
+claims_supported_check = "fail"
+
+[[auth.namespaces.corp.person.assurance]]
+name = "badge"
+acr_claim = "acr"
+acr_values = ["badge-1"]
+amr_all = ["swk"]
+amr_any = ["otp"]
+
+[auth.namespaces.lab]
+
+[auth.issuers.corp]
+issuer = "https://idp.example.test"
+access_tokens = true
+namespace = "corp"
+verify = "introspection"
+ca_file = "ca.pem"
+
+[auth.issuers.corp.introspection]
+client_id = "client-alpha"
+client_secret_env = "UMBEL_INTROSPECT_SECRET"
+
+[auth.issuers.login]
+issuer = "https://login.example.test"
+access_tokens = true
+namespace = "corp"
+subject_claim = "employee_id"
+algorithms = ["ES256", "RS256"]
+delegation = "none"
+services = { clients = ["bot-a", "bot-b"], claim = { name = "idtyp", value = "app" } }
+audience = "api://umbel"
+token_types = ["at+jwt", "JWT"]
+token_id_claim = "jti"
+client_id_claim = "client_id"
+scope_claims = ["scope", "roles"]
+
+[access.groups.staff]
+members = ["human:corp/ada", "human:corp/grace"]
+claim = { issuer = "login", name = "teams", value = "staff" }
+"#;
+
+    /// Every `[auth]` setting mode `gateway` adds.
+    const GATEWAY_POLICY: &str = r#"
+[http.tls]
+cert = "node.crt"
+key = "node.key"
+client_auth = "any"
+
+[auth]
+mode = "gateway"
+
+[auth.namespaces.corp]
+
+[auth.namespaces.lab]
+
+[auth.gateway]
+alias = "edge"
+namespace = "corp"
+issuer = "https://gateway.example.test"
+keys = "jwks.json"
+client_cert_sha256 = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+max_assertion_age_s = 30
+max_scopes = ["umbel:read", "umbel:write"]
+"#;
+
+    fn parse_policy(root: &Path, policy: &str) -> Config {
+        ConfigFile::parse(&base_shared_toml(policy))
+            .expect("parse policy")
+            .into_config(root)
+            .unwrap_or_else(|err| panic!("{err:?} in {policy}"))
+    }
+
+    /// `policy` with its one `from` written as `to`.
+    fn edited(policy: &str, from: &str, to: &str) -> String {
+        assert_eq!(policy.matches(from).count(), 1, "`{from}` must occur once");
+        policy.replace(from, to)
+    }
+
+    /// RFC 7517 appendix A.1's P-256 key as a pinned key set.
+    fn write_jwks(path: &Path, kid: &str) {
+        let jwks = json!({ "keys": [{
+            "kty": "EC", "crv": "P-256", "kid": kid, "alg": "ES256", "use": "sig",
+            "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+            "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
+        }] });
+        std::fs::write(path, jwks.to_string()).expect("write jwks");
+        // The key set is refused when others can write it or its folder, whatever the umask is.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let folder = path.parent().expect("jwks folder");
+            for (path, mode) in [(path, 0o644), (folder, 0o700)] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                    .expect("jwks mode");
+            }
+        }
+    }
+
+    /// The verified identities of the state backend `pg` and the keyring.
+    fn identities() -> (
+        BTreeMap<String, VerifiedBackendIdentity>,
+        VerifiedBackendIdentity,
+    ) {
+        let identity = |system: &str, database: &str| VerifiedBackendIdentity {
+            system_identifier: system.to_owned(),
+            database: database.to_owned(),
         };
-        let current = deployment_config_digest(
-            &cfg,
-            dir.path(),
-            defaults,
+        (
+            BTreeMap::from([("pg".to_owned(), identity("sys-1", "db1"))]),
+            identity("kr-1", "krdb"),
+        )
+    }
+
+    /// The digest with default call limits, no plugins and every named file read from `root`.
+    fn peer_digest(config: &Config, root: &Path) -> String {
+        let (ids, kr) = identities();
+        deployment_config_digest(
+            config,
+            root,
+            crate::workspace::CallLimits::default(),
             &ids,
             Some(&kr),
             None,
@@ -1139,13 +1169,244 @@ key = "{key_path}"
             None,
             None,
         )
-        .expect("current v11 digest");
+        .expect("peer digest")
+    }
 
-        // Pre-#4544 `tasks` 1.0 peers hashed payload `"v": 10` without `"tasksProfile"`.
-        let issuer_ca_roots =
-            serde_json::to_value(issuer_ca_root_digests(&cfg, dir.path(), None).unwrap()).unwrap();
-        let mut expected_v11_payload = json!({
-            "v": 10,
+    /// A shared policy's files: the CA and key set at two paths each, and one other of each.
+    fn policy_files() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        write_self_signed_ca(&at("ca.pem"), "ca-a.example.test");
+        std::fs::copy(at("ca.pem"), at("same-ca.pem")).unwrap();
+        write_self_signed_ca(&at("other-ca.pem"), "ca-b.example.test");
+        write_jwks(&at("jwks.json"), "key-a");
+        write_jwks(&at("same-jwks.json"), "key-a");
+        write_jwks(&at("other-jwks.json"), "key-b");
+        dir
+    }
+
+    #[test]
+    fn deployment_config_digest_matches_across_local_paths_secret_envs_and_member_order() {
+        let dir = policy_files();
+        let digest = |policy: &str| peer_digest(&parse_policy(dir.path(), policy), dir.path());
+        let mut refused = Vec::new();
+        for (label, policy, from, to) in [
+            (
+                "the same CA certificate at another path",
+                OAUTH_POLICY,
+                r#""ca.pem""#,
+                r#""same-ca.pem""#,
+            ),
+            (
+                "another introspection secret variable name",
+                OAUTH_POLICY,
+                "UMBEL_INTROSPECT_SECRET",
+                "NODE_B_INTROSPECT_SECRET",
+            ),
+            (
+                "another person login secret variable name",
+                OAUTH_POLICY,
+                "UMBEL_PERSON_SECRET",
+                "NODE_B_PERSON_SECRET",
+            ),
+            (
+                "group members in another order",
+                OAUTH_POLICY,
+                r#"["human:corp/ada", "human:corp/grace"]"#,
+                r#"["human:corp/grace", "human:corp/ada"]"#,
+            ),
+            (
+                "the same gateway keys at another path",
+                GATEWAY_POLICY,
+                r#""jwks.json""#,
+                r#""same-jwks.json""#,
+            ),
+        ] {
+            if digest(policy) != digest(&edited(policy, from, to)) {
+                refused.push(label);
+            }
+        }
+        assert!(
+            refused.is_empty(),
+            "peers that differ only in these MUST agree: {refused:?}"
+        );
+    }
+
+    /// The backstop `policyVersion` was: a changed value of any `[auth]` or `[access]` key that
+    /// affects behaviour, or other bytes in a file one names, makes peers disagree.
+    #[test]
+    fn deployment_config_digest_covers_every_auth_and_access_setting() {
+        let dir = policy_files();
+        let digest = |policy: &str| {
+            let config = parse_policy(dir.path(), policy);
+            assert!(
+                config.canonical_peer_json().get("policyVersion").is_none(),
+                "the hash of the raw tables would hide a setting this test is to find missing"
+            );
+            peer_digest(&config, dir.path())
+        };
+        let issuer_edits: &[(&str, &str)] = &[
+            // [auth]
+            (r#"scope_prefix = "umbel""#, r#"scope_prefix = "acme""#),
+            (
+                r#"scope_qualifier = "https://umbel.example.com/""#,
+                r#"scope_qualifier = "api://umbel/""#,
+            ),
+            (
+                "filter_tools_by_scope = true",
+                "filter_tools_by_scope = false",
+            ),
+            ("clock_skew_s = 30", "clock_skew_s = 31"),
+            ("max_token_lifetime_s = 1800", "max_token_lifetime_s = 1801"),
+            (
+                "require_bound_tokens = false",
+                "require_bound_tokens = true",
+            ),
+            ("[auth.namespaces.lab]", "[auth.namespaces.plant]"),
+            // [auth.namespaces.<ns>.person]
+            (
+                r#"issuer = "login"
+client_id"#,
+                r#"issuer = "corp"
+client_id"#,
+            ),
+            (r#""person-client""#, r#""person-client-b""#),
+            (r#"subject_claim = "sub""#, r#"subject_claim = "oid""#),
+            ("max_age_s = 300", "max_age_s = 301"),
+            (
+                r#"["urn:example:uv", "urn:example:hw"]"#,
+                r#"["urn:example:uv"]"#,
+            ),
+            // The order the authorization request sends is the deployer's preference.
+            (
+                r#"["urn:example:uv", "urn:example:hw"]"#,
+                r#"["urn:example:hw", "urn:example:uv"]"#,
+            ),
+            (r#"["pin", "fpt"]"#, r#"["pin"]"#),
+            (r#"["openid", "profile"]"#, r#"["openid"]"#),
+            (
+                r#"claims_supported_check = "fail""#,
+                r#"claims_supported_check = "warn""#,
+            ),
+            (r#"name = "badge""#, r#"name = "badge-b""#),
+            (r#"acr_claim = "acr""#, r#"acr_claim = "acrs""#),
+            (r#"["badge-1"]"#, r#"["badge-2"]"#),
+            (r#"amr_all = ["swk"]"#, r#"amr_all = ["hwk"]"#),
+            (r#"amr_any = ["otp"]"#, r#"amr_any = ["sms"]"#),
+            // [auth.issuers.<alias>]
+            ("https://idp.example.test", "https://idp-b.example.test"),
+            (
+                r#"namespace = "corp"
+verify = "introspection""#,
+                r#"namespace = "lab"
+verify = "introspection""#,
+            ),
+            (r#""ca.pem""#, r#""other-ca.pem""#),
+            (r#"ca_file = "ca.pem""#, ""),
+            (r#""client-alpha""#, r#""client-beta""#),
+            (
+                r#"verify = "introspection"
+ca_file = "ca.pem"
+
+[auth.issuers.corp.introspection]
+client_id = "client-alpha"
+client_secret_env = "UMBEL_INTROSPECT_SECRET""#,
+                r#"verify = "jwt"
+ca_file = "ca.pem""#,
+            ),
+            (r#""employee_id""#, r#""oid""#),
+            (r#"["ES256", "RS256"]"#, r#"["ES256"]"#),
+            (r#"delegation = "none""#, r#"delegation = "act""#),
+            (r#"["bot-a", "bot-b"]"#, r#"["bot-a"]"#),
+            (r#"name = "idtyp""#, r#"name = "kind""#),
+            (r#"value = "app""#, r#"value = "service""#),
+            (r#""api://umbel""#, r#""api://umbel-b""#),
+            (r#"["at+jwt", "JWT"]"#, r#"["at+jwt"]"#),
+            (r#"token_id_claim = "jti""#, r#"token_id_claim = "uti""#),
+            (
+                r#"client_id_claim = "client_id""#,
+                r#"client_id_claim = "azp""#,
+            ),
+            (r#"["scope", "roles"]"#, r#"["scope"]"#),
+            // Claims are read in this order.
+            (r#"["scope", "roles"]"#, r#"["roles", "scope"]"#),
+            (
+                r#"token_id_claim = "jti""#,
+                r#"token_id_claim = "jti"
+preset = "entra""#,
+            ),
+            // [access.groups.<id>]
+            ("[access.groups.staff]", "[access.groups.crew]"),
+            (r#""human:corp/grace""#, r#""human:corp/edsger""#),
+            (r#", "human:corp/grace""#, ""),
+            (
+                r#"claim = { issuer = "login", name = "teams""#,
+                r#"claim = { issuer = "corp", name = "teams""#,
+            ),
+            (r#"name = "teams""#, r#"name = "units""#),
+            (r#"value = "staff""#, r#"value = "crew""#),
+        ];
+        let gateway_edits: &[(&str, &str)] = &[
+            (r#"alias = "edge""#, r#"alias = "edge-b""#),
+            (r#"namespace = "corp""#, r#"namespace = "lab""#),
+            (
+                "https://gateway.example.test",
+                "https://gateway-b.example.test",
+            ),
+            (r#""jwks.json""#, r#""other-jwks.json""#),
+            (r#"["aaaa"#, r#"["bbbb"#),
+            ("max_assertion_age_s = 30", "max_assertion_age_s = 31"),
+            (r#"["umbel:read", "umbel:write"]"#, r#"["umbel:read"]"#),
+        ];
+        let mut unseen = Vec::new();
+        for (policy, edits) in [
+            (OAUTH_POLICY, issuer_edits),
+            (GATEWAY_POLICY, gateway_edits),
+        ] {
+            let base = digest(policy);
+            for (from, to) in edits {
+                if digest(&edited(policy, from, to)) == base {
+                    unseen.push(format!("{from} -> {to}"));
+                }
+            }
+        }
+        // `access_tokens = false` needs an issuer that no group claim names.
+        let login_only = OAUTH_POLICY.replace(
+            r#"claim = { issuer = "login", name = "teams", value = "staff" }"#,
+            "",
+        );
+        let profile = login_only
+            .split_once("audience = ")
+            .and_then(|(_, rest)| rest.split_once("\n[access"))
+            .map(|(profile, _)| format!("audience = {profile}"))
+            .expect("the login issuer's claim profile");
+        let login_only = login_only.replace(&profile, "");
+        let refuses_tokens = login_only.replace(
+            "issuer = \"https://login.example.test\"\naccess_tokens = true",
+            "issuer = \"https://login.example.test\"\naccess_tokens = false",
+        );
+        assert_ne!(login_only, refuses_tokens);
+        if digest(&login_only) == digest(&refuses_tokens) {
+            unseen.push("access_tokens".to_owned());
+        }
+        // No file can change `mode` alone: each mode needs tables the other refuses.
+        let mut config = parse_policy(dir.path(), OAUTH_POLICY);
+        config.auth.mode = AuthMode::Gateway;
+        if digest(OAUTH_POLICY) == peer_digest(&config, dir.path()) {
+            unseen.push("mode".to_owned());
+        }
+        assert!(
+            unseen.is_empty(),
+            "each of these MUST affect deployment_config_digest: {unseen:#?}"
+        );
+    }
+
+    /// The payload of [`peer_digest`] for [`parse_oauth_config`], as version 12 writes it.
+    fn oauth_payload(cfg: &Config, root: &Path) -> Value {
+        let defaults = crate::workspace::CallLimits::default();
+        json!({
+            "v": 12,
+            "tasksProfile": "1.1",
             "config": cfg.canonical_peer_json(),
             "compiledLimits": {
                 "compiledCalls": defaults.compiled_calls,
@@ -1162,20 +1423,57 @@ key = "{key_path}"
                 "database": "krdb",
             },
             "gatewayKeysFingerprint": Value::Null,
-            "issuerCaRoots": issuer_ca_roots,
+            "issuerCaRoots": issuer_ca_root_digests(cfg, root, None).unwrap(),
             "httpTlsClientCaRoots": [],
             "pluginArtifacts": [],
-        });
-        let legacy_v10 = sha256_prefixed(canonical_json(&expected_v11_payload).as_bytes());
-        expected_v11_payload["v"] = json!(11);
-        expected_v11_payload["tasksProfile"] = json!("1.1");
-        let expected_v11 = sha256_prefixed(canonical_json(&expected_v11_payload).as_bytes());
-        assert_eq!(
-            current, expected_v11,
-            "v11 payload must match legacy v10 payload plus only v=11 and tasksProfile=1.1"
-        );
+        })
+    }
+
+    fn payload_digest(payload: &Value) -> String {
+        sha256_prefixed(canonical_json(payload).as_bytes())
+    }
+
+    #[test]
+    fn deployment_config_digest_separates_v12_peers_from_v11_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        write_self_signed_ca(&dir.path().join("ca.pem"), "ca-a.example.test");
+        let cfg = parse_oauth_config(dir.path(), "ca.pem", "client-alpha");
+        let current = peer_digest(&cfg, dir.path());
+
+        let v12 = oauth_payload(&cfg, dir.path());
+        assert_eq!(current, payload_digest(&v12), "the payload is version 12's");
+
+        // Version 11 (before #6256) also bound `policyVersion`, the hash of the raw tables.
+        let mut v11 = v12.clone();
+        v11["v"] = json!(11);
         assert_ne!(
-            current, legacy_v10,
+            current,
+            payload_digest(&v11),
+            "the version alone MUST separate v12 peers from v11 peers"
+        );
+        v11["config"]["policyVersion"] = json!(cfg.policy_version);
+        assert_ne!(
+            current,
+            payload_digest(&v11),
+            "v12 peers MUST compute a distinct deployment_config_digest from v11 peers"
+        );
+    }
+
+    #[test]
+    fn deployment_config_digest_separates_tasks_1_1_peers_from_pre_4544_v10_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        write_self_signed_ca(&dir.path().join("ca.pem"), "ca-a.example.test");
+        let cfg = parse_oauth_config(dir.path(), "ca.pem", "client-alpha");
+        let current = peer_digest(&cfg, dir.path());
+
+        // Pre-#4544 `tasks` 1.0 peers hashed payload `"v": 10` without `"tasksProfile"`.
+        let mut v10 = oauth_payload(&cfg, dir.path());
+        v10["v"] = json!(10);
+        v10["config"]["policyVersion"] = json!(cfg.policy_version);
+        v10.as_object_mut().unwrap().remove("tasksProfile");
+        assert_ne!(
+            current,
+            payload_digest(&v10),
             "tasks 1.1 peers MUST compute a distinct deployment_config_digest from pre-#4544 v10 tasks 1.0 peers"
         );
     }

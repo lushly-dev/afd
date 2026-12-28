@@ -3203,8 +3203,8 @@ fn shared_deployment_keeps_task_input_and_advertises_tasks_1_1() {
             });
 
             // A peer registered with a different deployment config digest cannot coexist with this
-            // `tasks` 1.1 (v11) peer: `check_backends_at_start` fails closed with
-            // `deployment.config`. (That a real pre-#4544 v10 digest differs from v11 is proven by
+            // `tasks` 1.1 peer: `check_backends_at_start` fails closed with
+            // `deployment.config`. (That a real pre-#4544 v10 digest differs is proven by
             // `deployment_config_digest_separates_tasks_1_1_peers_from_pre_4544_v10_peers`.)
             host.deregister_shared_instance().unwrap();
             umbel_store::blocking::in_blocking(|| {
