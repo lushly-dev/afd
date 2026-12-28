@@ -2,7 +2,7 @@
 //! statement, before ordering and limits, and never writes or waits on a write lock. Recall
 //! ranks by BM25 over what the reader may read (phase 5 section 9.2, [`super::rank`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, params_from_iter};
 use umbel_store::memory::rank::{self, Columns, Corpus, Phrase, RecallRankKey};
@@ -256,6 +256,17 @@ impl SqliteMemoryStore {
         query: &RecallQuery,
         reader: &ReaderFilter,
     ) -> Result<RecallPage, StoreError> {
+        self.recall_with_matches_read(query, reader, || {})
+    }
+
+    /// [`Self::read_recall`], running `matches_read` between reading the matches with their keys
+    /// and reading the statistics, where a test commits a forget.
+    fn recall_with_matches_read(
+        &self,
+        query: &RecallQuery,
+        reader: &ReaderFilter,
+        matches_read: impl FnOnce(),
+    ) -> Result<RecallPage, StoreError> {
         refuse_derivation(reader)?;
         check_limit("recall", query.limit, MAX_RECALL_LIMIT)?;
         self.pool.read(|conn| {
@@ -298,13 +309,24 @@ impl SqliteMemoryStore {
                 if matches > ceiling {
                     return Err(StoreError::QueryTooBroad { limit: ceiling }.into());
                 }
+                matches_read();
 
-                // 2. Open each match's body: a forgotten one is left out, one that does not
+                // 2. The reader's statistics, in the matches' snapshot. The key file is read again
+                // here, and a forget may have committed since step 1, so this read decides which
+                // records are forgotten for the results too: a marker is never removed, and every
+                // match is one of the records it covers. No transaction spans the two reads,
+                // because it would hold the key file's shared lock through the scan, which a
+                // write or a forget would wait for.
+                let terms = query.query.phrases();
+                let phrases: Vec<Phrase> = terms.iter().map(|t| Phrase::of(t)).collect();
+                let (corpus, forgotten) = corpus(&tx, kc, reader, &terms, &phrases)?;
+
+                // 3. Open each match's body: a forgotten one is left out, one that does not
                 // open is counted.
                 let mut unreadable = 0;
                 let mut matched = Vec::with_capacity(found.len());
                 for (rec, v) in found {
-                    if keys.destroyed(&rec.id).is_some() {
+                    if forgotten.contains(&rec.id) {
                         continue;
                     }
                     match keys
@@ -320,10 +342,7 @@ impl SqliteMemoryStore {
                     }
                 }
 
-                // 3. BM25 over the reader's records; then the tier, recency and id.
-                let terms = query.query.phrases();
-                let phrases: Vec<Phrase> = terms.iter().map(|t| Phrase::of(t)).collect();
-                let corpus = corpus(&tx, kc, reader, &terms, &phrases)?;
+                // 4. BM25 over the reader's records; then the tier, recency and id.
                 let mut ranked: Vec<(i64, _, _)> = matched
                     .into_iter()
                     .map(|(rec, v, columns)| {
@@ -351,7 +370,7 @@ impl SqliteMemoryStore {
                     )
                 });
 
-                // 4. The hits: each record at its version, with FTS5's snippet of its text.
+                // 5. The hits: each record at its version, with FTS5's snippet of its text.
                 let mut hits = Vec::new();
                 let mut kept = Vec::new();
                 for (_, rec, v) in ranked {
@@ -618,14 +637,14 @@ fn row_length(sz: &[u8]) -> Result<u64, Fail> {
 
 /// The reader's statistics (phase 5 section 9.2): the indexed records it may read that are not
 /// forgotten, their total length, and per phrase how many of them hold it, as FTS5 would count
-/// a phrase alone over just those records.
+/// a phrase alone over just those records. With them, the forgotten ids they leave out.
 fn corpus(
     conn: &Connection,
     kc: &Connection,
     reader: &ReaderFilter,
     terms: &[&QueryTerm],
     phrases: &[Phrase],
-) -> Result<Corpus, Fail> {
+) -> Result<(Corpus, HashSet<String>), Fail> {
     let mut sql = Sql::new(
         "SELECT r.id, d.sz FROM records r JOIN records_fts_docsize d ON d.id = r.rowid \
          WHERE r.indexed = 1",
@@ -676,11 +695,12 @@ fn corpus(
         counted.insert(expression, count);
         holding.push(count);
     }
-    Ok(Corpus {
+    let corpus = Corpus {
         records,
         tokens,
         holding,
-    })
+    };
+    Ok((corpus, forgotten))
 }
 
 /// The owner's stored records and bytes, and the writes and bytes of `(owner, agent)` at or after
@@ -708,4 +728,96 @@ pub(super) fn usage(
         writes: to_u64(writes)?,
         bytes: to_u64(written)?,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use umbel_store::conformance::samples;
+    use umbel_store::memory::{Forget, ForgetSelector, MAX_MEMORY_BATCH};
+    use umbel_store::{MemoryQuery, MemoryStore};
+
+    use super::*;
+    use crate::StoreOptions;
+
+    /// #6210: a forget that commits after a recall read its matches and before it reads the
+    /// statistics leaves its records out of both. The page is the one a recall after the forget
+    /// answers: the hits, the matches that do not open, and an order that shows the totals.
+    #[test]
+    fn a_forget_between_a_recalls_reads_leaves_the_record_out_of_results_and_totals() {
+        const OWNER: &str = "human:ada";
+        let at = samples::MEMORY_AT;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteMemoryStore::open(
+            dir.path(),
+            "main",
+            StoreOptions {
+                // The forget cannot truncate the log under the recall's snapshot: do not wait.
+                lock_timeout_ms: 200,
+            },
+        )
+        .unwrap();
+        let note = |n: u64, text: &str| {
+            samples::memory_entry(n, OWNER, &["space"], &format!("note {n}"), text)
+        };
+        // `alpha` is the rarer word among the records that stay, so record 1 leads. The records
+        // to forget make it the common one: while the totals count them, record 2 leads.
+        let gone = 100..140;
+        let mut entries = vec![note(1, "alpha words"), note(2, "beta words")];
+        entries.extend((3..=5).map(|n| note(n, "beta padding padding padding padding")));
+        entries.extend((6..=20).map(|n| note(n, "filler words")));
+        let padded = "alpha padding padding padding padding";
+        entries.extend(gone.clone().map(|n| note(n, padded)));
+        for batch in entries.chunks(MAX_MEMORY_BATCH) {
+            store
+                .write(samples::memory_batch(at, batch.to_vec()))
+                .unwrap();
+        }
+        // One match that stays and one to forget do not open, so a recall counts them.
+        let lost = [samples::memory_id(5), samples::memory_id(100)];
+        Connection::open(store.keys_path())
+            .unwrap()
+            .execute("DELETE FROM record_keys WHERE id IN (?1, ?2)", lost)
+            .unwrap();
+        let reader = ReaderFilter::tokens(["space"]).unwrap();
+        let query = RecallQuery {
+            query: MemoryQuery::parse("alpha beta").unwrap(),
+            scope: ScopeQuery::default(),
+            classes: Vec::new(),
+            tags: Vec::new(),
+            authorities: Vec::new(),
+            push: None,
+            as_of: AsOf::at(at + 1),
+            flags: ReadFlags {
+                include_flagged: true,
+                include_expired: false,
+                now: at + 1,
+            },
+            limit: 200,
+        };
+        // How many hits, the first one, and the matches that did not open.
+        let seen = |page: &RecallPage| {
+            let first = page.hits[0].record.id.clone();
+            (page.hits.len(), first, page.unreadable)
+        };
+        let before = store.recall(&query, &reader).unwrap();
+        assert_eq!(seen(&before), (43, samples::memory_id(2), 2));
+
+        let overlapped = store
+            .recall_with_matches_read(&query, &reader, || {
+                let receipt = store
+                    .forget(Forget {
+                        owner: OWNER.to_owned(),
+                        equivalents: Vec::new(),
+                        selector: ForgetSelector::Ids(gone.map(samples::memory_id).collect()),
+                        at: at + 1,
+                        trace_id: None,
+                    })
+                    .unwrap();
+                assert_eq!(receipt.erased, 40);
+            })
+            .unwrap();
+        assert_eq!(seen(&overlapped), (4, samples::memory_id(1), 1));
+        assert_eq!(overlapped, store.recall(&query, &reader).unwrap());
+    }
 }
