@@ -235,6 +235,8 @@ fn edge_case_access_authority_and_token_precedence() {
         .person(true)
         .sealed_positions(true)
         .reader_tokens("main", ["space"])
+        // The host gives every caller its own `principal:` token.
+        .principal_tokens("main", "human:alice", ["space", "principal:human:alice"])
         .principal_tokens("main", "human:carol", ["space", "group:team"])
         .clock_ms(now)
         .build();

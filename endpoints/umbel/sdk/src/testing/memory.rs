@@ -4,14 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use umbel_store::memory::{
     ClassCounts, Confirm, EntryReceipt, EntryState, EraseTarget, ForgetReceipt, Invalidate,
-    Invalidation, KeyFileState, LeftOut, LeftOutCounts, MAX_MEMORY_LIST_LIMIT, MAX_RECALL_LIMIT,
-    MemoryChange, MemoryChangeKind, MemoryCounts, MemoryCursor, MemoryList, MemoryMeta, MemoryPage,
-    MemoryReceipt, MemoryUsage, MemoryVersionMeta, Observations, Occur, QueryTerm, RecallHit,
-    RecallPage, RecallQuery, ReindexReceipt, Retention, SweepReceipt, TermField, WalState,
-    content_hash_prefix_matches, erase_plan, memory_content_hash,
+    Invalidation, InvalidationReason, KeyFileState, LeftOut, LeftOutCounts, MAX_MEMORY_LIST_LIMIT,
+    MAX_RECALL_LIMIT, MemoryChange, MemoryChangeKind, MemoryCounts, MemoryCursor, MemoryList,
+    MemoryMeta, MemoryPage, MemoryReceipt, MemoryUsage, MemoryVersionMeta, Observations, Occur,
+    QueryTerm, RecallHit, RecallPage, RecallQuery, ReindexReceipt, Retention, SweepReceipt,
+    TermField, WalState, content_hash_prefix_matches, erase_plan, memory_content_hash,
 };
 use umbel_store::{
-    AccessSet, AsOf, Authority, ForgetSelector, MemoryClass, MemoryRecord, Millis, ReadFlags, Rev,
+    AccessSet, AsOf, Authority, ForgetSelector, MemoryClass, MemoryRecord, Millis, ReadFlags,
+    ReaderFilter, Rev,
 };
 
 use super::{SpaceState, StoredMemoryChange, TestServices, lock_state, store_error_to_host};
@@ -129,6 +130,7 @@ fn derive_memory_access(
     path: MemoryPath,
     share: Option<&str>,
     principal: &str,
+    reader: &ReaderFilter,
 ) -> Result<AccessSet, HostError> {
     let owner_token = format!("principal:{principal}");
     if path == MemoryPath::Capture {
@@ -138,7 +140,13 @@ fn derive_memory_access(
         None | Some("private") => AccessSet::new([owner_token]).map_err(store_error_to_host),
         Some("space") => AccessSet::new(["space"]).map_err(store_error_to_host),
         Some(group) if group.starts_with("group:") => {
-            AccessSet::new([group.to_owned(), owner_token]).map_err(store_error_to_host)
+            let held = reader.token_list().unwrap_or_default();
+            if !held.iter().any(|token| token == group) {
+                return Err(HostError::NotGranted(format!(
+                    "MEMORY_SHARE_NOT_ALLOWED: sharing with `{group}` needs a writer who holds it"
+                )));
+            }
+            AccessSet::new([group]).map_err(store_error_to_host)
         }
         Some(other) => Err(HostError::Invalid(format!(
             "unsupported share `{other}`; use private, space, or group:<id>"
@@ -160,12 +168,17 @@ fn derive_memory_authority(path: MemoryPath, person: bool) -> &'static str {
     }
 }
 
+/// The terminal check, or a hosted person-page decision: `verified` with no evidence, or
+/// `declared` with valid evidence, as the host's `verified_decision` admits.
 fn has_memory_person_authority(services: &TestServices) -> bool {
     services.person
-        || services
-            .person_decision
-            .as_ref()
-            .is_some_and(|d| d.level != "local")
+        || services.person_decision.as_ref().is_some_and(|d| {
+            match (d.level.as_str(), &d.evidence) {
+                ("verified", None) => true,
+                ("declared", Some(evidence)) => evidence.is_valid(),
+                _ => false,
+            }
+        })
 }
 
 fn check_memory_authority(services: &TestServices, record: &MemoryRecord) -> Result<(), HostError> {
@@ -176,6 +189,44 @@ fn check_memory_authority(services: &TestServices, record: &MemoryRecord) -> Res
         )));
     }
     Ok(())
+}
+
+fn memory_not_found(id: &str) -> HostError {
+    HostError::NotFound(format!(
+        "MEMORY_NOT_FOUND: no record `{id}` the caller can read"
+    ))
+}
+
+/// The current version of `id`, when `reader` can read it.
+fn readable_current<'a>(
+    space_state: &'a SpaceState,
+    id: &str,
+    reader: &ReaderFilter,
+) -> Option<&'a MemoryRecord> {
+    space_state
+        .memory_records
+        .get(id)
+        .and_then(|versions| versions.last())
+        .filter(|record| reader.admits(&record.access))
+}
+
+/// The record a call may invalidate or supersede, checked in the host's order (`may_change`):
+/// readable, then authority, then ownership.
+fn replaceable<'a>(
+    services: &TestServices,
+    space_state: &'a SpaceState,
+    id: &str,
+    reader: &ReaderFilter,
+    caller: &str,
+) -> Result<&'a MemoryRecord, HostError> {
+    let current = readable_current(space_state, id, reader).ok_or_else(|| memory_not_found(id))?;
+    check_memory_authority(services, current)?;
+    if current.scope.principal != caller {
+        return Err(HostError::NotGranted(format!(
+            "MEMORY_NOT_OWNED: `{caller}` does not own `{id}`"
+        )));
+    }
+    Ok(current)
 }
 
 impl MemoryServices for TestServices {
@@ -502,8 +553,6 @@ impl MemoryWriteServices for TestServices {
         let mut state = lock_state(&self.state);
         state.check_grant("memory_write")?;
         let caller_principal = self.effective_principal();
-        let derived_access =
-            derive_memory_access(request.path, request.share.as_deref(), &caller_principal)?;
         let derived_authority = derive_memory_authority(request.path, self.person);
         let at = if request.batch.at == 0 {
             state.clock_ms
@@ -511,17 +560,51 @@ impl MemoryWriteServices for TestServices {
             request.batch.at
         };
         let space_state = state.space_mut(space)?;
-        if let Some(key) = &request.batch.idempotency
-            && let Some(cached) = space_state.memory_idempotency.get(key)
-        {
-            let mut replayed = cached.clone();
-            replayed.replayed = true;
-            return Ok(replayed);
+        let reader = self.reader_filter(space_state);
+        let derived_access = derive_memory_access(
+            request.path,
+            request.share.as_deref(),
+            &caller_principal,
+            &reader,
+        )?;
+        // The host's order: every superseded record, then the replay, then the ids.
+        for entry in &request.batch.entries {
+            for old_id in &entry.supersedes {
+                let current = replaceable(self, space_state, old_id, &reader, &caller_principal)?;
+                if current.scope.project != entry.scope.project || current.access != derived_access
+                {
+                    return Err(HostError::Invalid(format!(
+                        "MEMORY_SCOPE_MISMATCH: `{old_id}` is in another project or has another access set than the record replacing it"
+                    )));
+                }
+            }
         }
         if request.batch.entries.is_empty() {
             return Err(HostError::Invalid(
                 "memory_write requires at least one entry".to_owned(),
             ));
+        }
+        if request
+            .batch
+            .entries
+            .iter()
+            .any(|entry| entry.supersedes.contains(&entry.id))
+        {
+            return Err(HostError::Invalid(
+                "memory write: a record cannot supersede itself".to_owned(),
+            ));
+        }
+        let idempotency = request
+            .batch
+            .idempotency
+            .map(|key| (caller_principal.clone(), derived_authority.to_owned(), key));
+        if let Some(cached) = idempotency
+            .as_ref()
+            .and_then(|key| space_state.memory_idempotency.get(key))
+        {
+            let mut replayed = cached.clone();
+            replayed.replayed = true;
+            return Ok(replayed);
         }
 
         // Pre-validate every entry before mutating state so a failed batch writes nothing.
@@ -533,20 +616,6 @@ impl MemoryWriteServices for TestServices {
                 return Err(HostError::Conflict {
                     current: Some(entry.id.clone()),
                 });
-            }
-            for old_id in &entry.supersedes {
-                if let Some(last) = space_state
-                    .memory_records
-                    .get(old_id)
-                    .and_then(|versions| versions.last())
-                {
-                    if last.scope.principal != caller_principal {
-                        return Err(HostError::NotGranted(format!(
-                            "MEMORY_NOT_OWNED: `{caller_principal}` does not own `{old_id}`"
-                        )));
-                    }
-                    check_memory_authority(self, last)?;
-                }
             }
         }
 
@@ -560,12 +629,21 @@ impl MemoryWriteServices for TestServices {
                     && let Some(last) = versions.last_mut()
                 {
                     let old_access = last.access.clone();
-                    last.recorded_until = Some(at);
+                    let recorded = at.max(last.recorded_at);
+                    last.recorded_until = Some(recorded);
                     let mut closed = last.clone();
                     closed.record_version = closed.record_version.saturating_add(1);
-                    closed.recorded_at = at;
+                    closed.recorded_at = recorded;
                     closed.recorded_until = None;
-                    closed.valid_until = Some(at);
+                    closed.valid_until =
+                        Some(entry.valid_from.max(last.valid_from.saturating_add(1)));
+                    // The mark by which `memory_sweep` finds it.
+                    closed.invalidation = Some(Invalidation {
+                        at: recorded,
+                        by: caller_principal.clone(),
+                        reason: InvalidationReason::Other,
+                        note: None,
+                    });
                     closed.superseded_by = Some(entry.id.clone());
                     let closed_version = closed.record_version;
                     versions.push(closed);
@@ -580,7 +658,7 @@ impl MemoryWriteServices for TestServices {
                             record_version: closed_version,
                             trace_id: self.trace_id.clone(),
                             principal: Some(caller_principal.clone()),
-                            at,
+                            at: recorded,
                         },
                         access: old_access,
                     });
@@ -660,7 +738,7 @@ impl MemoryWriteServices for TestServices {
             replayed: false,
             refused: None,
         };
-        if let Some(key) = request.batch.idempotency {
+        if let Some(key) = idempotency {
             space_state.memory_idempotency.insert(key, receipt.clone());
         }
         Ok(receipt)
@@ -681,20 +759,15 @@ impl MemoryWriteServices for TestServices {
             request.at
         };
         let space_state = state.space_mut(space)?;
+        let reader = self.reader_filter(space_state);
+        replaceable(self, space_state, &request.id, &reader, &caller)?;
         let versions = space_state
             .memory_records
             .get_mut(&request.id)
-            .ok_or_else(|| HostError::NotFound(format!("MEMORY_NOT_FOUND: {}", request.id)))?;
+            .ok_or_else(|| memory_not_found(&request.id))?;
         let latest = versions
             .last_mut()
-            .ok_or_else(|| HostError::NotFound(format!("MEMORY_NOT_FOUND: {}", request.id)))?;
-        if latest.scope.principal != caller {
-            return Err(HostError::NotGranted(format!(
-                "MEMORY_NOT_OWNED: `{caller}` does not own `{}`",
-                request.id
-            )));
-        }
-        check_memory_authority(self, latest)?;
+            .ok_or_else(|| memory_not_found(&request.id))?;
         if let Some(expected) = request.expect_version
             && latest.record_version != expected
         {
@@ -748,7 +821,12 @@ impl MemoryWriteServices for TestServices {
         self.check_space_access(space)?;
         let mut state = lock_state(&self.state);
         state.check_grant("memory_write")?;
-        if !has_memory_person_authority(self) {
+        // A decision on the local person page confirms nothing, even at a terminal.
+        let local = self
+            .person_decision
+            .as_ref()
+            .is_some_and(|decision| decision.level == "local");
+        if local || !has_memory_person_authority(self) {
             return Err(HostError::NotGranted(
                 "MEMORY_CONFIRM_NOT_ALLOWED: confirming a memory record requires person authority"
                     .to_owned(),
@@ -761,13 +839,17 @@ impl MemoryWriteServices for TestServices {
             request.at
         };
         let space_state = state.space_mut(space)?;
+        let reader = self.reader_filter(space_state);
+        if readable_current(space_state, &request.id, &reader).is_none() {
+            return Err(memory_not_found(&request.id));
+        }
         let versions = space_state
             .memory_records
             .get_mut(&request.id)
-            .ok_or_else(|| HostError::NotFound(format!("MEMORY_NOT_FOUND: {}", request.id)))?;
+            .ok_or_else(|| memory_not_found(&request.id))?;
         let latest = versions
             .last_mut()
-            .ok_or_else(|| HostError::NotFound(format!("MEMORY_NOT_FOUND: {}", request.id)))?;
+            .ok_or_else(|| memory_not_found(&request.id))?;
         if latest.scope.principal != caller {
             return Err(HostError::NotGranted(format!(
                 "MEMORY_NOT_OWNED: `{caller}` does not own `{}`",
@@ -821,7 +903,7 @@ impl MemoryWriteServices for TestServices {
         self.check_space_access(space)?;
         let mut state = lock_state(&self.state);
         state.check_grant("memory_write")?;
-        if !matches!(selector, ForgetSelector::Ids(_)) && !has_memory_person_authority(self) {
+        if !matches!(selector, ForgetSelector::Ids(_)) && !self.person {
             return Err(HostError::NotGranted(
                 "MEMORY_FORGET_HUMAN_REQUIRED: bulk forget selectors require person authority"
                     .to_owned(),
@@ -830,18 +912,23 @@ impl MemoryWriteServices for TestServices {
         let caller = self.effective_principal();
         let at = state.clock_ms;
         let space_state = state.space_mut(space)?;
+        let reader = self.reader_filter(space_state);
         let mut to_remove = Vec::new();
         let mut not_found = Vec::new();
         match selector {
             ForgetSelector::Ids(ids) => {
                 for id in ids {
-                    let existing = space_state
+                    // As in the host: the authority of any record the caller can read, whoever
+                    // owns it, then the owner's records alone.
+                    if let Some(record) = readable_current(space_state, &id, &reader) {
+                        check_memory_authority(self, record)?;
+                    }
+                    let owned = space_state
                         .memory_records
                         .get(&id)
-                        .and_then(|v| v.last())
-                        .filter(|r| r.scope.principal == caller);
-                    if let Some(record) = existing {
-                        check_memory_authority(self, record)?;
+                        .and_then(|versions| versions.last())
+                        .is_some_and(|record| record.scope.principal == caller);
+                    if owned {
                         to_remove.push(id);
                     } else {
                         not_found.push(id);

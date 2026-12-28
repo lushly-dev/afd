@@ -103,6 +103,9 @@ pub(crate) struct StoredRecord {
     pub(crate) created_at: String,
     pub(crate) evidence: Option<Evidence>,
     pub(crate) affirmed: Option<Affirmation>,
+    /// Whether a put that only a declared kind takes has written it: the host keeps such a
+    /// record's access set whatever a later put says.
+    pub(crate) declared: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +143,8 @@ pub(crate) struct SpaceState {
     pub(crate) memory_rev: Rev,
     pub(crate) memory_records: BTreeMap<String, Vec<MemoryRecord>>,
     pub(crate) memory_changes: Vec<StoredMemoryChange>,
-    pub(crate) memory_idempotency: BTreeMap<String, MemoryReceipt>,
+    /// By owner, authority and key.
+    pub(crate) memory_idempotency: BTreeMap<(String, String, String), MemoryReceipt>,
     pub(crate) events: Vec<Value>,
     pub(crate) checkpoints: u64,
     pub(crate) wal_truncations: u64,
@@ -951,13 +955,16 @@ fn parse_event_cursor(target: &str, cursor: &str) -> Result<usize, HostError> {
         .map_err(|_| HostError::Invalid(format!("invalid event cursor `{cursor}`")))
 }
 
+/// Whether `reader` may read `event`, by its provenance's `access` as in the host. A fixture with
+/// no `provenance` is shorthand: read by its top-level `access`, or by everyone.
 fn event_admitted(reader: &ReaderFilter, event: &Value) -> bool {
-    let access_arr = event
+    let provenance = event.get("provenance");
+    let Some(tokens) = provenance
+        .unwrap_or(event)
         .get("access")
-        .or_else(|| event.get("envelope").and_then(|env| env.get("access")))
-        .and_then(Value::as_array);
-    let Some(tokens) = access_arr else {
-        return true;
+        .and_then(Value::as_array)
+    else {
+        return provenance.is_none();
     };
     let parsed: Vec<String> = tokens
         .iter()

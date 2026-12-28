@@ -659,6 +659,82 @@ fn record_and_record_write_lane_services_work() {
 }
 
 #[test]
+fn record_put_with_gives_a_new_record_the_meet_of_its_targets_access() {
+    let cx = TestCx::builder()
+        .space("main")
+        .actor("human", Some("alice"))
+        .principal_tokens(
+            "main",
+            "human:alice",
+            ["space", "group:a", "group:b", "principal:human:alice"],
+        )
+        .build();
+    let put = |id: &str, access: &[&str], targets: &[&str]| {
+        let mut envelope = sample_envelope("main", None);
+        envelope.access = access.iter().map(|&token| token.to_owned()).collect();
+        let refs = targets.iter().map(|&target| RecordRef::new("note", target));
+        cx.record_put_with(
+            "main",
+            "note",
+            id,
+            json!({ "statement": id }),
+            envelope,
+            Expect::Any,
+            RecordPutOptions::default().with_inherit_access_from(refs),
+        )
+    };
+    let access = |id: &str| {
+        let record = cx.record_get("main", "note", id).unwrap().unwrap();
+        record.envelope.access
+    };
+    put("all", &["space"], &[]).unwrap();
+    put("a", &["group:a"], &[]).unwrap();
+    put("ab", &["group:a", "group:b"], &[]).unwrap();
+    put("b", &["group:b"], &[]).unwrap();
+
+    put("meet", &["space"], &["all", "ab", "a"]).unwrap();
+    assert_eq!(access("meet"), ["group:a"]);
+    // No common token: private to the writer.
+    put("apart", &["space"], &["a", "b"]).unwrap();
+    assert_eq!(access("apart"), ["principal:human:alice"]);
+    // A record that exists keeps its access, whichever way it is put again.
+    put("meet", &["space"], &["all"]).unwrap();
+    assert_eq!(access("meet"), ["group:a"]);
+    cx.record_put(
+        "main",
+        "note",
+        "meet",
+        json!({ "statement": "again" }),
+        sample_envelope("main", None),
+        Expect::Any,
+    )
+    .unwrap();
+    assert_eq!(access("meet"), ["group:a"]);
+
+    let bob = cx.with_call(CallContext {
+        space: Some("main".to_owned()),
+        spaces: vec!["main".to_owned()],
+        actor_kind: "human".to_owned(),
+        actor_id: Some("bob".to_owned()),
+        ..CallContext::default()
+    });
+    assert!(bob.record_get("main", "note", "meet").unwrap().is_none());
+    assert!(bob.record_get("main", "note", "all").unwrap().is_some());
+
+    let many: Vec<String> = (0..=umbel_store::lane::MAX_ACCESS_REFS)
+        .map(|n| format!("n{n}"))
+        .collect();
+    for id in &many {
+        put(id, &["space"], &[]).unwrap();
+    }
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert!(matches!(
+        put("many", &["space"], &many),
+        Err(HostError::Invalid(msg)) if msg.starts_with("RECORD_ACCESS_TARGET_INVALID")
+    ));
+}
+
+#[test]
 fn index_and_graph_services_round_trip_and_enforce_revisions() {
     let cx = TestCx::builder().space("main").build();
     let origin = sample_doc("main", "docs", "a.md", b"graph origin");
