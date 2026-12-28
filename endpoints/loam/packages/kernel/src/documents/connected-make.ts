@@ -14,13 +14,14 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
+import { type ChangeV1, writeCommandOf } from '../apps/connected-offer.js';
 import { personKey } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import { sessionActor } from '../scope/middleware.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { CHANGE_ASKED, type ChangeAskedV1 } from '../trust-records.js';
 import type { ShownWords } from './connected-answer.js';
-import { type ChangeV1, mayAsk, standingOf, stillAsks, writeCommandOf } from './connected-asked.js';
+import { mayAsk, standingOf, stillAsks } from './connected-asked.js';
 import {
 	byAgent,
 	type ChangeCommandV1,

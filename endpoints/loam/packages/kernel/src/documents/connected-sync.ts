@@ -17,6 +17,13 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ConfirmationAskedV1, DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { TypedBatchOperation } from '@lushly-dev/local-db';
+import {
+	type ListCommandV1,
+	offeredOf,
+	type Problem,
+	stateOf,
+	titleOf,
+} from '../apps/connected-offer.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelCallFields, KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
@@ -29,20 +36,15 @@ import {
 	type Connected,
 	closedToAgent,
 	connectedIn,
-	type ListCommandV1,
 	listCommandOf,
 	mayAsk,
 	mayRead,
 	nobody,
-	offeredOf,
-	type Problem,
 	type Refused,
 	type StandingV1,
 	standingOf,
-	stateOf,
 	UNREAD,
 } from './connected-asked.js';
-import { titleOf } from './connected-open.js';
 import {
 	ANSWERS,
 	alone,

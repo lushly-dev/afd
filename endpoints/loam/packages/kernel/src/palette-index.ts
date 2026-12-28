@@ -28,15 +28,17 @@ export interface PaletteItem {
 	/**
 	 * A document's row, whose `name` is its id (documents specification, 8.2), a setting's, whose `name` is
 	 * `<section>.<key>` (phase 4 specification, 3.10), or an agent pack palette command (`pack:<packId>/<id>`,
-	 * phase 5 specification, 9.6); a regular command's has none.
+	 * phase 5 specification, 9.6), or an app to open, whose `name` is its instance (D272); a regular command's has none.
 	 */
-	kind?: 'document' | 'setting' | 'pack-command';
+	kind?: 'app' | 'document' | 'setting' | 'pack-command';
+	/** An app that does not open here, as its description says: not to be chosen. */
+	disabled?: true;
 	/** A setting row's section's full id, and its key, apart (3.10). */
 	section?: string;
 	key?: string;
 	/**
 	 * The owning app's title: a setting row's, and from phase 4's step 6 a command row's (A-P0-1, A-P1-1); none for the
-	 * shell's own.
+	 * shell's own, and none for an app's own row, whose title names it (D272).
 	 */
 	app?: string;
 }

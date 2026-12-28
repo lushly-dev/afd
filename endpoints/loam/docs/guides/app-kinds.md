@@ -108,7 +108,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   - A list that is wrong anywhere, over 1,000 long or over 256 KiB changes nothing, and so does one that takes over 15 seconds, or that your app gave before it dropped or connected again. Where one answer lists two types, a mistake in either changes neither. `app-get` in that project says why in `notices`; `document-sync` asks again.
   - Loam asks when your app connects, when a person opens the project or comes back to Loam's window, and after your app's own commands changed something there. While the window stays in front Loam does not ask by itself, so work done elsewhere shows at the next of these.
   - Loam reads the id, the title and the time, and keeps nothing else you send, in its journal either.
-  - Your app keeps its place in the rail. You need not declare one.
+  - Your app keeps its icon in the rail while it only lists documents. Once New has a line for one of its types (below), New is the way to it and it has none.
 
   Name the command that shows one document, and it opens in a tab with your app's page for it, beside notes and everything else:
 
@@ -164,6 +164,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   - **`restore` decides the word.** With it the menu says `Move to trash`, and nobody is asked. Without it the menu says `Delete`, and a person is asked first, for an agent too.
   - **An agent asks a person** wherever its own call of your command would, so what you say of each command holds here too. Mark `remove` as destructive and an agent asks before it, also with a `restore`.
   - **When you refuse**, say why in `error.message` in a person's words. Loam shows it as text after its own: `Short clip could not be created.` and then your message.
+  - **Your app has no icon in the rail** while New has a line for one of its types. It gets one back if Loam finds that it runs none of the `create` commands you name, and a second instance of your app has one, since the first has the types. A person gets to your own page with `Open <your app>`, in a document's tab and in search. To keep an icon, declare `[ui.surfaces.rail]` with a `label` and an `icon`.
   - **Answer within a minute.** A later answer counts as lost, and Loam tells the person that it does not know what came of it.
 
   [Every key](../phases/2-documents/spec.md#23-documents-a-connected-app-keeps) is in the specification.

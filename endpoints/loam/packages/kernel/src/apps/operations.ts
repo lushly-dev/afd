@@ -9,7 +9,13 @@ import {
 	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 } from '@lushly-dev/afd-server/define';
-import type { ManifestRefusal, ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import {
+	inRail,
+	type ManifestRefusal,
+	type ManifestV5,
+	type ProjectionAppV1,
+	typeHolders,
+} from '@lushly-dev/loam-manifest';
 import * as z from 'zod/mini';
 import {
 	type AppCommandRowV1,
@@ -29,6 +35,7 @@ import type {
 	AppSelection,
 	AppSummary,
 } from '../types.js';
+import { type OfferingApps, offeredOf } from './connected-offer.js';
 import { declaredPartsOf } from './entry.js';
 import { boundRecorded, type MountedHost } from './mounted.js';
 import { giveWay, shownSpecialist, specialistsOf } from './specialists.js';
@@ -47,9 +54,8 @@ export interface AppRecord {
 	readonly title: string;
 	readonly icon: string;
 	readonly order: number;
-	/** The levels it serves, and whether the rail lists it (phase 2 specification, 2.2). */
+	/** The levels it serves (phase 2 specification, 2.2). */
 	readonly scopeLevels: Array<'workspace' | 'project'>;
-	readonly rail: boolean;
 	readonly entry: ProjectionAppV1;
 	/** Absent when the manifest was refused or could not be read. */
 	readonly manifest?: ManifestV5;
@@ -155,7 +161,8 @@ function gatesOf(
 
 function summaryOf(
 	record: AppRecord,
-	host: Pick<AppsHost, 'gate'>
+	host: Pick<AppsHost, 'gate'>,
+	rail: boolean
 ): AppSummary & { state: AppBaseState } {
 	return {
 		instance: record.instance,
@@ -167,7 +174,7 @@ function summaryOf(
 		state: stateOf(record, host),
 		...(record.error !== undefined ? { error: record.error } : {}),
 		scopeLevels: [...record.scopeLevels],
-		rail: record.rail,
+		rail,
 		// The kernel reads it against the active scope (phase 2 specification, 7.1).
 		available: true,
 	};
@@ -215,7 +222,9 @@ const startable = (record: AppRecord): boolean =>
 
 export function createOperations(
 	records: ReadonlyMap<string, AppRecord>,
-	host: AppsHost
+	host: AppsHost,
+	/** Every app's commands, as they are now. */
+	commands: AppsRuntime['commands']
 ): Operations {
 	const { state, overlays } = host;
 	const enabled = (record: AppRecord) =>
@@ -223,6 +232,50 @@ export function createOperations(
 	/** Only a ready app that is turned on has any (phase 5 specification, 9.5). */
 	const liveSpecialists = (record: AppRecord) =>
 		stateOf(record, host) === 'ready' && enabled(record) ? specialistsOf(record) : [];
+
+	const ordered = () =>
+		[...records.values()].sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1));
+	const mountedManifest = (instance: string) => {
+		const record = records.get(instance);
+		return record?.kind === 'mounted' && record.state !== 'refused' ? record.manifest : undefined;
+	};
+	/**
+	 * Which apps have a place in the rail (D272). One whose type another instance has, or whose commands Loam found that it
+	 * does not run, has no line in New, so it keeps its icon. What Loam found stands while the app is away, so an icon does
+	 * not come and go with a connection.
+	 */
+	const rails = (): ((record: AppRecord) => boolean) => {
+		const holders = typeHolders(
+			ordered().filter(
+				(record) =>
+					// As the registry of types reads the apps (`document-types.ts`).
+					enabled(record) &&
+					record.state !== 'refused' &&
+					stateOf(record, host) !== 'gated' &&
+					(record.state !== 'failed' || record.kind === 'mounted')
+			)
+		);
+		const found = ordered().map(({ instance, title, state, mounted }) => ({
+			instance,
+			title,
+			state: mounted?.reading.discoveredAt ? ('ready' as const) : state,
+		}));
+		const apps: OfferingApps = {
+			commands,
+			mountedManifest,
+			owners: host.owners(),
+			summaries: () => found,
+		};
+		return ({ instance, manifest, state }) =>
+			inRail(
+				manifest,
+				state !== 'refused' &&
+					((type) =>
+						// One that is turned off, and whose type nobody else has, is as it will be once it is on.
+						(holders.get(type.id) ?? instance) === instance &&
+						offeredOf(apps, { instance, connected: type }).can.includes('create'))
+			);
+	};
 
 	/**
 	 * Leave the active app (section 8): atomically and before the next app's surfaces render, its
@@ -324,25 +377,19 @@ export function createOperations(
 			[...records.values()]
 				.filter((record) => startable(record) && enabled(record))
 				.map((record) => record.instance),
-		mountedManifest(instance) {
-			const record = records.get(instance);
-			return record?.kind === 'mounted' && record.state !== 'refused' ? record.manifest : undefined;
+		mountedManifest,
+		summaries() {
+			const rail = rails();
+			return ordered().map((record) => summaryOf(record, host, rail(record)));
 		},
-		summaries: () =>
-			[...records.values()]
-				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
-				.map((record) => summaryOf(record, host)),
-		specialists: () =>
-			[...records.values()]
-				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
-				.flatMap(liveSpecialists),
+		specialists: () => ordered().flatMap(liveSpecialists),
 		giveWay: (listed, specialists, max, first) =>
 			giveWay(listed, specialists, max, first, (name) => host.owners().get(name)?.instance),
 		detail(instance, project) {
 			const record = records.get(instance);
 			if (!record) return unknownApp(instance);
 			const gates = gatesOf(record, host);
-			const summary = summaryOf(record, host);
+			const summary = summaryOf(record, host, rails()(record));
 			return success({
 				...summary,
 				...record.detail,

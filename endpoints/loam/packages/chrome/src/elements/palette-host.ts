@@ -2,7 +2,8 @@
  * @fileoverview The command palette's host for `loam-shell` (phase 0 specification, 7): the palette's
  * search, run and close, each a command, and its rows' flags from the kernel's command summaries. It loads
  * with the palette, when the page is idle, so first paint holds only the boundary (phase 2 specification,
- * 2.4). A document's row, `palette-search`'s `kind: 'document'`, opens it with `document-open`; a setting's,
+ * 2.4). A document's row, `palette-search`'s `kind: 'document'`, opens it with `document-open`; an app's, `kind: 'app'`,
+ * opens its page with `app-open` (D272); a setting's,
  * `kind: 'setting'`, opens the settings section at its key with `section-open` (phase 4 specification, 3.10); a query that
  * starts `new` lists what New creates, as `New: <title>`, from the `new` chunk, loaded on that first query
  * (documents specification, 7 and 8.2). A query for the inbox lists "Open inbox" first, `section-open { section:
@@ -31,12 +32,13 @@ interface PaletteShell extends NewHost {
 }
 
 /**
- * A row that is not a plain command: a document to open, a setting to show, what New creates, the inbox, the builder,
+ * A row that is not a plain command: a document or an app to open, a setting to show, what New creates, the inbox, the builder,
  * background tasks, a line to copy for an agent (D262), a command run as a background task (Mail step F8e, §9.1), or a
  * command that needs input, which the palette's input prompt asks for (7.1).
  */
 type Row =
 	| { document: string }
+	| { app: string }
 	| { setting: string }
 	| { item: NewChoice }
 	| { inbox: true }
@@ -245,13 +247,15 @@ export class ShellPalette {
 				});
 				continue;
 			}
-			if (item.kind === 'document') {
-				this.#rows.set(item.name, { document: item.name });
+			if (item.kind === 'document' || item.kind === 'app') {
+				// An app's instance may be a command's name, so its row has a name of its own.
+				const name = item.kind === 'app' ? `app:${item.name}` : item.name;
+				this.#rows.set(name, item.kind === 'app' ? { app: item.name } : { document: item.name });
 				rows.push({
-					name: item.name,
+					name,
 					...(item.title !== undefined ? { title: item.title } : {}),
 					description: item.description,
-					disabled: false,
+					disabled: item.disabled === true,
 				});
 				continue;
 			}
@@ -348,7 +352,9 @@ export class ShellPalette {
 							? await kernel.call('section-open', { section: 'builder' })
 							: 'setting' in row
 								? await kernel.call('section-open', { section: 'settings', target: row.setting })
-								: await kernel.call('document-open', { document: row.document, preview: false });
+								: 'app' in row
+									? await kernel.call('app-open', { instance: row.app })
+									: await kernel.call('document-open', { document: row.document, preview: false });
 		if (!result.success) {
 			if (shellKey) {
 				await kernel.call('toast-show', {

@@ -51,7 +51,7 @@ const resultTemplate = html<PaletteResult, LoamPalette>`
 		<span class="result-name">${(x) => x.title ?? x.name}</span
 		><span class="pause">, </span>
 		<span slot="description" class="result-description">
-			${(x) => (x.disabled ? `${x.description} (needs input)` : x.description)}
+			${(x) => x.description}
 		</span>
 		${when(
 			(x) => Boolean(x.keybinding),

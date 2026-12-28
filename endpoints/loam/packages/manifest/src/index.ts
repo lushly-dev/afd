@@ -34,6 +34,7 @@ export {
 	isExperimentDate,
 	MANIFEST_EXPERIMENTS_MAX,
 } from './experiments.js';
+export { inRail, typeHolders } from './in-rail.js';
 export { LAYOUT_DEFAULTS_V0, type LayoutDefaultsV0 } from './layout-defaults.js';
 export { mountToolKey } from './naming.js';
 export { mountedKeyOf, nativeEntryProblem } from './narrowing.js';

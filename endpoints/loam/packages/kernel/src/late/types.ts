@@ -44,7 +44,7 @@ import type { JournalWrappers } from './journal-wrappers.js';
 import type { LateScopeDeps } from './scope-change.js';
 import type { ShellCommandDeps } from './shell-commands.js';
 
-export type LateCommandDeps = ShellCommandDeps &
+export type LateCommandDeps = Omit<ShellCommandDeps, 'check'> &
 	AppCommandDeps & {
 		auth: AuthAdapter;
 		/** The limits the kernel enforces from boot, which `late-settings` reads into (phase 4 specification, section 11). */

@@ -882,29 +882,84 @@ describe('deployment write, version 2 (phase 2 specification, 2.2 and 4.2)', () 
 		);
 	});
 
-	it('keeps a connected app that declares a document type in the rail (D263)', async () => {
-		const paths = await layout(
-			'deployment_version = 4\n\n[apps.shelf]\napp = "shelf"\npackage = "shelf"\ntransport = "http"\nurl = "https://shelf.example.com/mcp"\naudience = "person"\n',
-			{
-				shelf: {
-					...mountedPackage('shelf'),
-					manifest_version: 5,
-					app: { scope_levels: ['project'] },
-					ui: {
-						documents: [
-							{ id: 'shelf', title: 'Clip', list: { command: 'clip-list', items: 'clips' } },
-						],
+	it('has a place in the rail for a connected app, as the kernel has (D263, D272)', async () => {
+		const boot = async (type: object, surfaces: object = {}, app = 'shelf') => {
+			const paths = await layout(
+				`deployment_version = 4\n\n[apps.shelf]\napp = "${app}"\npackage = "shelf"\ntransport = "http"\nurl = "https://shelf.example.com/mcp"\naudience = "person"\n`,
+				{
+					shelf: {
+						...mountedPackage('shelf'),
+						manifest_version: 5,
+						app: { scope_levels: ['project'] },
+						ui: {
+							documents: [
+								{
+									id: 'shelf',
+									title: 'Clip',
+									list: { command: 'clip-list', items: 'clips' },
+									...type,
+								},
+							],
+							surfaces,
+						},
 					},
-				},
-			}
-		);
-		const written = await write_(paths);
-		expect(written.ok).toBe(true);
-		expect(written.ok && written.projection.apps[0]?.boot).toMatchObject({
-			kind: 'mounted',
-			refusal: null,
+				}
+			);
+			const written = await write_(paths);
+			expect(written.ok).toBe(true);
+			return written.ok ? written.projection.apps[0]?.boot : undefined;
+		};
+		const create = { create: { command: 'clip-make' } };
+		expect(await boot({})).toMatchObject({ kind: 'mounted', refusal: null, rail: true });
+		expect(await boot(create)).toMatchObject({ kind: 'mounted', refusal: null, rail: false });
+		expect(await boot(create, { rail: { label: 'Shelf' } })).toMatchObject({ rail: true });
+		// Refused, its types are in no list, so its place says what is wrong.
+		expect(await boot(create, {}, 'other')).toMatchObject({
+			refusal: { code: 'DEPLOYMENT_APP_MISMATCH' },
 			rail: true,
 		});
+	});
+
+	it('has one for each instance of a connected app but the one whose types New has a line for (D272)', async () => {
+		const rails = async (...entries: string[]) => {
+			const paths = await layout(
+				`deployment_version = 4\n${['alpha', 'beta']
+					.map(
+						(instance, at) =>
+							`\n[apps.${instance}]\napp = "shelf"\npackage = "shelf"\ntransport = "http"\nurl = "https://shelf.example.com/mcp"\naudience = "person"\n${entries[at] ?? ''}\n`
+					)
+					.join('')}`,
+				{
+					shelf: {
+						...mountedPackage('shelf'),
+						manifest_version: 5,
+						app: { scope_levels: ['project'] },
+						ui: {
+							documents: [
+								{
+									id: 'shelf',
+									title: 'Clip',
+									list: { command: 'clip-list', items: 'clips' },
+									create: { command: 'clip-make' },
+								},
+							],
+						},
+					},
+				}
+			);
+			const written = await write_(paths);
+			if (!written.ok) throw new Error(JSON.stringify(written.refusals));
+			return written.projection.apps.map(({ instance, boot }) => [instance, boot?.rail]);
+		};
+		// The first in the rail's order has the type, as in the kernel.
+		expect(await rails('prefix = "alpha"', 'prefix = "beta"')).toEqual([
+			['alpha', false],
+			['beta', true],
+		]);
+		expect(await rails('prefix = "alpha"', 'prefix = "beta"\norder = 1')).toEqual([
+			['alpha', true],
+			['beta', false],
+		]);
 	});
 
 	it("carries a refused package's reason in its boot record, and keeps it listed", async () => {

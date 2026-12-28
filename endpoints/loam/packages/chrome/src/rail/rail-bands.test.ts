@@ -54,6 +54,33 @@ const change = (extra: Partial<ScopeChangeV2>): ScopeChangeV2 => ({
 	...extra,
 });
 
+it("keeps main's heading to what the rail shows, and leaves one that says what could not load (D272)", async () => {
+	const project = { id: 'prj_atlas', slug: 'atlas', name: 'Atlas' };
+	const shell = Object.assign(shellAt(null), { landing: 'No apps yet' });
+	const { data } = await shell.kernel.call();
+	const has = (rail: boolean) => {
+		const apps = data.apps.map((app) => ({ ...app, rail }));
+		shell.kernel.call = async () => ({ success: true, data: { ...data, apps } });
+	};
+	const rail = new RailBands(shell as unknown as LoamShell);
+	has(false);
+	await rail.refresh();
+	expect(shell.landing).toBe('Choose a project');
+	// The icon comes once its app has connected.
+	has(true);
+	await rail.refresh();
+	expect(shell.landing).toBe('Choose an app');
+	has(false);
+	shell.readState = shellAt(project).readState;
+	await rail.refresh();
+	expect(shell.landing).toBe('Choose a document');
+	shell.landing = 'Apps could not load. Reload to try again.';
+	has(true);
+	await rail.refresh();
+	expect(shell.landing).toBe('Apps could not load. Reload to try again.');
+	expect(rail.landing).toBe('Choose an app');
+});
+
 it('discards a late app list across disconnect and reconnect', async () => {
 	const shell = shellAt(null);
 	const rail = new RailBands(shell as unknown as LoamShell);

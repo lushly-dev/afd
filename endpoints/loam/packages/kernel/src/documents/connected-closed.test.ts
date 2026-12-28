@@ -7,6 +7,7 @@
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { describe, expect, it, vi } from 'vitest';
+import type { PaletteItem } from '../palette-index.js';
 import {
 	cards,
 	differs,
@@ -223,6 +224,41 @@ describe('D271, #6170: a project that another window closed or archived', () => 
 			await made.change('closed');
 			expect((await make())?.code).toBe('PROJECT_NOT_FOUND');
 			await made.end();
+		}
+	);
+
+	it.each(HOWS)(
+		'offers to open the app in search as it stands in the project, once that is %s (D272)',
+		async (how) => {
+			const made = await windows({ entry: { projects: ['atlas'] } });
+			const { kernel, scope } = made;
+			const rows = async (input: object) => {
+				const { data, error } = await kernel.call<{ items: PaletteItem[] }>(
+					'palette-search',
+					{ query: 'stationer', ...input },
+					{ scope }
+				);
+				expect(error).toBeUndefined();
+				return data?.items.filter(({ kind }) => kind === 'app');
+			};
+			const opens = [{ name: 'work', description: 'Its own page' }];
+			for (const input of [{ kind: 'app' }, {}]) expect(await rows(input)).toMatchObject(opens);
+			await made.change(how);
+			for (const input of [{ kind: 'app' }, {}]) {
+				const found = await rows(input);
+				// One that is archived may be read, and so may the app's page in it. One that is closed is as none.
+				if (how === 'archived') {
+					expect(found).toMatchObject(opens);
+					expect(found?.[0]).not.toHaveProperty('disabled');
+				} else {
+					expect(found).toMatchObject([
+						{ name: 'work', description: 'Choose a project to open Stationer', disabled: true },
+					]);
+					expect(JSON.stringify(found)).not.toMatch(/atlas/i);
+				}
+			}
+			// With its app gone there is nothing to open, whatever became of the project.
+			await made.end(async (it) => expect(await differs(it)).toEqual([]));
 		}
 	);
 

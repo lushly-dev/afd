@@ -9,7 +9,6 @@ import type { ManifestV1, ProjectionV3 } from '@lushly-dev/loam-manifest';
 import { type DocumentRecordV1, defineApp } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { railOf } from '../apps/entry.js';
 import { APP_TAINT_TABLE } from '../copilot/taint.js';
 import { createKernelParts } from '../kernel.js';
 import * as words from '../scope/project-summary-rows.js';
@@ -369,10 +368,11 @@ describe('D263: what a connected app holds is listed in its project', () => {
 		await kernel.dispose();
 	});
 
-	it('leaves its app in the rail, which is the way to it', () => {
-		expect(railOf(manifest() as never)).toBe(true);
-		const own = { ...manifest(), plugin: { ...manifest().plugin, kind: 'native' } };
-		expect(railOf(own as never)).toBe(false);
+	it('leaves its app in the rail, which is the way to it where Loam has it make none', async () => {
+		const { kernel } = await started();
+		const { data } = await kernel.call<{ apps: object[] }>('app-list');
+		expect(data?.apps).toMatchObject([{ kind: 'mounted', rail: true }]);
+		await kernel.dispose();
 	});
 
 	it('keeps them across a restart, with the app gone, and says why it cannot be reached', async () => {

@@ -48,9 +48,23 @@ export const railOrder = (
 		rank(a) - rank(b) ||
 		(a.railRank ?? 1e9) - (b.railRank ?? 1e9) ||
 		a.order - b.order ||
-		(a.instance < b.instance ? -1 : a.instance > b.instance ? 1 : 0)
+		(a.instance < b.instance ? -1 : 1)
 	);
 };
+
+/**
+ * Main's heading while nothing is open: what a person can choose from here. Apps with no icon are not in the list under
+ * it, so with none that has one it names what leads on: a project, or in one a document.
+ */
+export const landingFor = (
+	apps?: ReadonlyArray<Parameters<typeof bandFor>[0]>,
+	project?: string
+): string =>
+	!apps?.length
+		? 'No apps yet'
+		: apps.some((app) => bandFor(app, project))
+			? 'Choose an app'
+			: `Choose a ${project ? 'document' : 'project'}`;
 
 /** A dimmed entry's tooltip: why it cannot open here. */
 export const dimmedTip = (title: string, project: string | undefined): string =>

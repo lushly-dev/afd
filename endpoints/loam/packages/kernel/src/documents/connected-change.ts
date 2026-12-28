@@ -7,6 +7,12 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ConfirmationAskedV1, DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { NamedRegistryV1 } from '../app-call-registry.js';
+import {
+	type ChangeV1,
+	type ListCommandV1,
+	titleOf,
+	writeCommandOf,
+} from '../apps/connected-offer.js';
 import type { KernelCallFields, KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
@@ -16,9 +22,7 @@ import { changeAskedOf } from '../trust-records.js';
 import { isId, LIST_LIMITS, type ShownWords, shownText } from './connected-answer.js';
 import {
 	type AskV1,
-	type ChangeV1,
 	type Connected,
-	type ListCommandV1,
 	mayAsk,
 	mayRead,
 	type Refused,
@@ -26,9 +30,7 @@ import {
 	standingOf,
 	stillAsks,
 	turnedOff,
-	writeCommandOf,
 } from './connected-asked.js';
-import { titleOf } from './connected-open.js';
 import { LISTING } from './connected-sync.js';
 import type { DocumentCommandDeps } from './documents.js';
 

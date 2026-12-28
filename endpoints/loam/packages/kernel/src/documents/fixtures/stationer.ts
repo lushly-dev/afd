@@ -45,7 +45,11 @@ export const typeWith = (commands: Commands = {}, kinds = true) => ({
 export const WRITES = ['card-make', 'card-rename', 'card-bin', 'card-unbin'];
 
 /** `listed`: the tools that the manifest names, which is all of them unless a test says otherwise. */
-export const manifest = (type: object, listed = ['card-list', ...WRITES]): ManifestV1 =>
+export const manifest = (
+	type: object,
+	listed = ['card-list', ...WRITES],
+	surfaces?: object
+): ManifestV1 =>
 	({
 		manifest_version: 5,
 		protocol: 1,
@@ -70,7 +74,7 @@ export const manifest = (type: object, listed = ['card-list', ...WRITES]): Manif
 			})),
 		},
 		app: { scope_levels: ['workspace', 'project'] },
-		ui: { documents: [type] },
+		ui: { documents: [type], ...(surfaces ? { surfaces } : {}) },
 	}) as unknown as ManifestV1;
 
 export interface Card {
@@ -102,6 +106,8 @@ export class Stationer {
 	listGate: Promise<void> | undefined;
 	/** What the server says of its commands, beside that they write. */
 	is: Record<string, Record<string, unknown>> = {};
+	/** The commands that its manifest names and the server has not. */
+	lacks: string[] = [];
 	/** Its list does not show what was made since. */
 	behind = false;
 	/** What asks it gives up before it is sent. */
@@ -139,7 +145,7 @@ export class Stationer {
 	open(): MountTransport {
 		if (!this.up) throw new Error('No server');
 		const body = (value: unknown): McpToolCallResult => ({ structuredContent: value });
-		const tools = ['card-list', ...WRITES];
+		const tools = ['card-list', ...WRITES].filter((tool) => !this.lacks.includes(tool));
 		return {
 			connect: async () => ({ protocolVersion: '2025-11-25' }),
 			listTools: () => Promise.reject(new Error('Discovery lists no tools')),
@@ -194,40 +200,42 @@ export interface Options {
 	type?: object;
 	/** The tools its manifest lists. */
 	listed?: string[];
+	/** The surfaces its manifest declares. */
+	surfaces?: object;
 	/** Keys over the app's entry in the deployment. */
 	entry?: Record<string, unknown>;
+	/** The app once more, as another instance with these keys over its entry. */
+	twin?: Record<string, unknown>;
 	store?: MemoryAdapter;
 	journal?: MemoryJournalSink;
 	clock?: { now(): number };
 	kernel?: Partial<KernelPartsOptions>;
 }
 
-export const deployment = (entry: object = {}) =>
+export const deployment = (...entries: object[]) =>
 	({
 		deployment_version: 2,
 		generation: 'test',
 		workspace: { id: 'personal', name: 'Personal' },
 		sandbox_origin: null,
-		apps: [
-			{
-				instance: 'work',
-				app: 'cards',
-				package: PACKAGE,
-				prefix: 'work',
-				audience: 'person',
-				transport: 'http',
-				route: 'mounts/work/mcp',
-				...entry,
-			},
-		],
+		apps: (entries.length > 0 ? entries : [{}]).map((entry) => ({
+			instance: 'work',
+			app: 'cards',
+			package: PACKAGE,
+			prefix: 'work',
+			audience: 'person',
+			transport: 'http',
+			route: 'mounts/work/mcp',
+			...entry,
+		})),
 	}) as unknown as ProjectionV3;
 
 export async function boot(app: Stationer, options: Options = {}) {
 	const { store = new MemoryAdapter(), journal = new MemoryJournalSink() } = options;
 	const packages = {
-		[PACKAGE]: { manifest: manifest(options.type ?? typeWith(), options.listed) },
+		[PACKAGE]: { manifest: manifest(options.type ?? typeWith(), options.listed, options.surfaces) },
 	};
-	const made = deployment(options.entry);
+	const made = deployment(options.entry ?? {}, ...(options.twin ? [options.twin] : []));
 	const { kernel } = await createKernelParts({
 		store,
 		storeKind: 'memory',

@@ -426,7 +426,8 @@ export class AppSurfaces implements ShellApps {
 		if (this.#stopped()) return;
 		const { active, apps } = this.#prepared;
 		// With the late commands missing, the shell's "Could not load" is main's heading (2.2).
-		if (apps.length > 0 && !this.#kernel.lateFailure) this.#shell.landing = 'Choose an app';
+		if (apps.length > 0 && !this.#kernel.lateFailure)
+			this.#shell.landing = this.#shell.rail.landing;
 		if (active !== null) this.#declared = await this.#readDeclared(active);
 	}
 

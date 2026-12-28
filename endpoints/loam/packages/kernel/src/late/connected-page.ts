@@ -14,16 +14,15 @@ import type { CommandContext, CommandError, CommandResult } from '@lushly-dev/af
 import type { ConnectedDocumentType } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
+import { type ListCommandV1, titleOf } from '../apps/connected-offer.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import {
 	isOn,
-	type ListCommandV1,
 	mayRead,
 	readCommandOf,
 	standingOf,
 	unreached,
 } from '../documents/connected-asked.js';
-import { titleOf } from '../documents/connected-open.js';
 import type { DocumentCheck } from '../documents/document-types.js';
 import { type AccessActorV1, personKey } from '../scope/access.js';
 import { archivedRefusal } from '../scope/main-state.js';

@@ -19,7 +19,7 @@ import type { LoamMain } from '../elements/main.js';
 import type { LoamProjectSwitcher } from '../elements/project-switcher.js';
 import type { LoamShell } from '../elements/shell.js';
 import type { MainStateV1 } from '../url-sync.js';
-import { bandFor, dimmedTip, railOrder } from './bands.js';
+import { bandFor, dimmedTip, landingFor, railOrder } from './bands.js';
 
 export interface AppListV2 {
 	active: string | null;
@@ -71,11 +71,8 @@ export class RailBands {
 	}
 	/** Set the active persona's emphasized apps; skip redundant renders when unchanged or when a refresh follows (#3844). */
 	setEmphasis(apps: readonly string[], render = true): void {
-		if (
-			apps.length === this.#emphasis.length &&
-			apps.every((app, index) => app === this.#emphasis[index])
-		)
-			return;
+		// Instance ids, so none has a comma.
+		if (apps.join() === this.#emphasis.join()) return;
 		this.#emphasis = apps;
 		if (render && this.#state) this.render(this.#list, this.#state);
 	}
@@ -106,13 +103,14 @@ export class RailBands {
 			event.mainChanged ||
 			// The person changed with no command (phase 3 specification, 4.4): every band reads again.
 			event.actorChanged ||
-			(event.success && event.mutation && /^(project-|workspace-app-set$)/.test(event.command)) ||
-			// What can install an app version for its person or take one away (phase 7's section 10): publishing, to self
-			// or the team, with its approval, an install, an uninstall, a revocation and a deletion. Publishing showed
-			// nothing in the rail until a reload (phase 8's Trial B).
+			// The last are what can install an app version for its person or take one away (phase 7's section 10):
+			// publishing, to self or the team, with its approval, an install, an uninstall, a revocation and a deletion.
+			// Publishing showed nothing in the rail until a reload (phase 8's Trial B).
 			(event.success &&
 				event.mutation &&
-				/^app-(publish|install|uninstall|revoke|artifact-delete)/.test(event.command))
+				/^(project-|workspace-app-set$|app-(publish|install|uninstall|revoke|artifact-delete))/.test(
+					event.command
+				))
 		) {
 			void this.refresh(event.scopeChanged);
 		}
@@ -160,6 +158,11 @@ export class RailBands {
 		return list;
 	}
 
+	/** Main's heading while nothing is open, for what the rail shows. */
+	get landing(): string {
+		return landingFor(this.#list?.apps, this.#state?.scope.project);
+	}
+
 	/** `ICONS_V1` has registered, with the app surfaces: entries show their icons now (2.4). */
 	showIcons(): void {
 		this.#icons = true;
@@ -168,9 +171,12 @@ export class RailBands {
 
 	/** Place every entry for `list` and the scope `state` names. */
 	render(list: AppListV2 | undefined, state: MainStateV1): void {
+		const shell = this.#shell;
+		// Main's heading follows what can be chosen, unless it says that something could not load.
+		const before = this.landing;
 		this.#list = list;
 		this.#state = state;
-		const shell = this.#shell;
+		if (shell.landing === before) shell.landing = this.landing;
 		// Publish only when committing a current read. A late response can outlive this connection.
 		if (list) {
 			shell.appList = list.apps;

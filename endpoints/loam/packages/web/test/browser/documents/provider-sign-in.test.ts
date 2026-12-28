@@ -89,7 +89,7 @@ describe('P3-E1: a sign-in on the page loads the apps a signed-out boot did not 
 		await opened.context.close();
 	}, 60_000);
 
-	it('P3-E1: a signed-out toast loads the surfaces with no app listed, and a later sign-in moves main’s landing from "No apps yet" to "Choose an app" (#3222)', async () => {
+	it('P3-E1: a signed-out toast loads the surfaces with no app listed, and a later sign-in moves main’s landing from "No apps yet" to what can be chosen (#3222)', async () => {
 		const opened = await openShell(browser, site.root, { agents: 'ask' });
 		const { page } = opened;
 		const shell = () =>
@@ -115,7 +115,7 @@ describe('P3-E1: a sign-in on the page loads the apps a signed-out boot did not 
 		await page.waitForFunction(() =>
 			Boolean((document.querySelector('loam-shell') as unknown as { apps: unknown }).apps)
 		);
-		// Wait for `AppSurfaces.start()` (`prepare()`) to finish while signed out, so only `#appsListed` can update `landing`.
+		// Wait for `AppSurfaces.start()` (`prepare()`) to finish while signed out, so only the rail's next read can update `landing`.
 		await page.evaluate(() =>
 			(
 				document.querySelector('loam-shell') as unknown as {
@@ -125,7 +125,7 @@ describe('P3-E1: a sign-in on the page loads the apps a signed-out boot did not 
 		);
 		await settle(page);
 		expect(await shell()).toEqual({ loaded: true, apps: 0, landing: 'No apps yet' });
-		// Once a sign-in lists an app, `#appsListed` moves main's landing from "No apps yet" to "Choose an app".
+		// Once a sign-in lists an app, the rail's read moves the landing. Its one app, of notes, has no icon to choose (D272).
 		const answer = (await kernelCall(page, 'auth-sign-in', {
 			method: 'credentials',
 			email: 'bea@example.com',
@@ -136,8 +136,8 @@ describe('P3-E1: a sign-in on the page loads the apps a signed-out boot did not 
 			() => (document.querySelector('loam-shell') as unknown as { appCount: number }).appCount > 0
 		);
 		await settle(page);
-		await expect.poll(heading).toBe('Choose an app');
-		expect((await shell()).landing).toBe('Choose an app');
+		await expect.poll(heading).toBe('Choose a project');
+		expect((await shell()).landing).toBe('Choose a project');
 		expect(opened.violations).toEqual([]);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();

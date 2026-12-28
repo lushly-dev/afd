@@ -314,7 +314,7 @@ describe("P4-E1: the palette's setting rows (3.10)", () => {
 		expect(commands.data?.items.every((item) => item.kind === undefined)).toBe(true);
 		const all = await kernel.call<Rows>('palette-search', { query: 'greeting' });
 		expect(all.data?.items.some((item) => item.kind === 'setting')).toBe(true);
-		const refused = await kernel.call('palette-search', { query: 'x', kind: 'app' });
+		const refused = await kernel.call('palette-search', { query: 'x', kind: 'page' });
 		expect(refused.error?.code).toBe('VALIDATION_ERROR');
 	});
 

@@ -11,20 +11,22 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type {
-	DeploymentV1,
-	DeploymentV2,
-	DeploymentV3,
-	DeploymentV4,
-	DeploymentV5,
-	DeploymentWorkspaceV2,
-	HostKindV1,
-	IdentityV1,
-	ProjectionAppV2,
-	ProjectionAppV4,
-	ProjectionBootV2,
-	ProjectionPackV5,
-	ProjectionV5,
+import {
+	type DeploymentV1,
+	type DeploymentV2,
+	type DeploymentV3,
+	type DeploymentV4,
+	type DeploymentV5,
+	type DeploymentWorkspaceV2,
+	type HostKindV1,
+	type IdentityV1,
+	inRail,
+	type ProjectionAppV2,
+	type ProjectionAppV4,
+	type ProjectionBootV2,
+	type ProjectionPackV5,
+	type ProjectionV5,
+	typeHolders,
 } from '@lushly-dev/loam-manifest';
 import {
 	callerIdentityOf,
@@ -135,19 +137,36 @@ function refusalFor(
 	return found ? { code: found.code, message: found.message, suggestion: found.suggestion } : null;
 }
 
+/** Where an app goes among the others, before a person's own order. */
+const orderOf = ({ entry, manifest }: InstanceEffect): number =>
+	entry.order ?? manifest?.ui?.surfaces?.rail?.order ?? DEFAULT_ORDER;
+
+/** Which instance has each document type, of those the kernel will not refuse: the first in the rail's order, as there. */
+const holdersOf = (
+	instances: readonly InstanceEffect[],
+	findings: readonly DeploymentFinding[]
+): Map<string, string> =>
+	typeHolders(
+		instances
+			.filter(({ id }) => refusalFor(id, findings) === null)
+			.sort((a, b) => orderOf(a) - orderOf(b) || (a.id < b.id ? -1 : 1))
+			.map(({ id, manifest }) => ({ instance: id, manifest }))
+	);
+
 /**
  * An entry's boot record (phase 2 specification, 2.2): what `app-list` will say of it, for the rail
- * and a layout's first shape before stage B reads its manifest. Display only.
+ * and a layout's first shape before stage B reads its manifest. Display only. `holders` says which instance has each
+ * document type ({@link holdersOf}).
  */
 export function bootRecordOf(
 	effect: InstanceEffect,
-	findings: readonly DeploymentFinding[]
+	findings: readonly DeploymentFinding[],
+	holders: ReadonlyMap<string, string>
 ): ProjectionBootV2 {
 	const { id, entry, manifest } = effect;
 	const surfaces = manifest?.ui?.surfaces ?? {};
 	const rail = surfaces.rail;
-	// `ui.documents` is manifest version 2's (8.3); a version 1 manifest never has it.
-	const documents = (manifest?.ui as { documents?: unknown } | undefined)?.documents !== undefined;
+	const refusal = refusalFor(id, findings);
 	const levels: ProjectionBootV2['scope_levels'] =
 		effect.mounted && entry.projects !== undefined
 			? ['project']
@@ -163,16 +182,14 @@ export function bootRecordOf(
 		title: entry.title ?? rail?.label ?? manifest?.plugin.title ?? id,
 		kind: manifest?.plugin.kind ?? unreadKind(effect),
 		icon: rail?.icon ?? DEFAULT_ICON,
-		order: entry.order ?? rail?.order ?? DEFAULT_ORDER,
+		order: orderOf(effect),
 		scope_levels: levels,
-		// As the kernel's `railOf`.
-		rail:
-			manifest?.plugin.kind === 'mounted' ||
-			!(documents && !rail && !surfaces.sidebar && !surfaces.main),
+		// Every command that a manifest names is taken to run, until the app has connected.
+		rail: inRail(manifest, refusal === null && ((type) => holders.get(type.id) === id)),
 		...(gated ? { gated: true } : {}),
 		parts: PARTS.filter((part) => surfaces[part] !== undefined),
 		layout: (manifest?.ui?.layout ?? {}) as ProjectionBootV2['layout'],
-		refusal: refusalFor(id, findings),
+		refusal,
 	};
 }
 
@@ -239,6 +256,7 @@ export function projectionOf(
 	kind: HostKindV1 = 'static',
 	packs: readonly ResolvedPackEffect[] = []
 ): ProjectionV5 {
+	const holders = holdersOf(instances, findings);
 	const apps: Array<
 		ProjectionAppV2 &
 			Pick<ProjectionAppV4, 'labels' | 'approvals' | 'views' | 'tasks' | 'caller_identity'> &
@@ -287,7 +305,7 @@ export function projectionOf(
 				: {}),
 			...(entry.expose !== undefined ? { expose: entry.expose } : {}),
 			...(entry.commands !== undefined ? { commands: entry.commands } : {}),
-			boot: bootRecordOf(effect, findings),
+			boot: bootRecordOf(effect, findings, holders),
 		};
 	});
 	const version =

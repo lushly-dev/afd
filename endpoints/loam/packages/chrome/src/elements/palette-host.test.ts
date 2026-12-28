@@ -298,6 +298,37 @@ describe('ShellPalette', () => {
 		expect(call).toHaveBeenCalledWith('document-open', { document: 'doc_2', preview: false });
 	});
 
+	it('opens the app of its row, though a command has the same name (D272)', async () => {
+		const call = vi.fn(async (_name: string, _input?: unknown) => ({
+			success: true,
+			data: {
+				items: [
+					{ kind: 'app', name: 'stationer', title: 'Open Stationer', description: 'Not connected' },
+					document('stationer', 'Stationer'),
+				],
+			},
+		}));
+		const host = await hosted(call);
+		const [app, named] = await host.search('stationer');
+		expect(app).toMatchObject({ title: 'Open Stationer', description: 'Not connected' });
+		expect(app?.disabled).toBe(false);
+		expect(app?.name).not.toBe(named?.name);
+		await host.run(app?.name ?? '');
+		expect(call).toHaveBeenCalledWith('app-open', { instance: 'stationer' });
+		await host.run(named?.name ?? '');
+		expect(call).toHaveBeenCalledWith('document-open', {
+			document: 'stationer',
+			preview: false,
+		});
+	});
+
+	it('dims the row of an app that does not open here, which says why (D272)', async () => {
+		const description = 'Choose a project to open Stationer';
+		const app = { kind: 'app', name: 'work', title: 'Open Stationer', description, disabled: true };
+		const host = await hosted(vi.fn(async () => ({ success: true, data: { items: [app] } })));
+		expect(await host.search('stationer')).toMatchObject([{ description, disabled: true }]);
+	});
+
 	it('gives what New makes the same row in every search', async () => {
 		const made = ['alpha', 'beta'].map((template) => ({
 			kind: 'document',
