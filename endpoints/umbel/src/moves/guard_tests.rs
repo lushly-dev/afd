@@ -705,6 +705,145 @@ ca_file = {ca_file}
     );
 }
 
+/// D240, #6275: a source frozen for a move that has not switched is copied by `workspace-backup`
+/// with its store, its index and `frozen.json`, and stays frozen.
+#[test]
+fn workspace_backup_copies_a_frozen_embedded_source() {
+    use umbel_store::FreezeMark;
+
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let pg = umbel_testkit_pg::PgCluster::start().expect("start pg");
+    let quoted = |path: &std::path::Path| serde_json::to_string(&path.display().to_string());
+    let toml = format!(
+        r#"config_version = 10
+[principal]
+local_id = "ada"
+[spaces.main]
+[keyring]
+kind = "files"
+[backends.pg1]
+kind = "postgres"
+host = "{}"
+port = {}
+database = "{}"
+user = "{}"
+password_file = {}
+admin_user = "{}"
+admin_password_file = {}
+ca_file = {}
+"#,
+        pg.host(),
+        pg.port(),
+        pg.database(),
+        pg.runtime().user(),
+        quoted(pg.runtime().password_file()).unwrap(),
+        pg.admin().user(),
+        quoted(pg.admin().password_file()).unwrap(),
+        quoted(pg.tls().ca_file()).unwrap(),
+    );
+    let (dir, ws, _attest, _naming) = setup_workspace(&toml);
+    // The target is reachable and holds nothing for this move, as when its copy has not begun.
+    let admin = umbel_store_postgres::PgAdminConnection::connect(
+        umbel_store_postgres::PgConnectConfig::admin(
+            umbel_store_postgres::PgEndpoint::Tcp {
+                host: pg.host().to_owned(),
+                port: pg.port(),
+            },
+            pg.database(),
+            umbel_store_postgres::PgRoleCredentials::with_password(
+                pg.admin().user(),
+                pg.admin().password(),
+            ),
+        )
+        .with_ca_file(pg.tls().ca_file()),
+    )
+    .expect("admin conn");
+    umbel_store_postgres::migrate_meta(&admin, pg.runtime().user()).expect("migrate meta");
+    let stores = Stores::new(Arc::clone(&ws));
+    let opened = stores.space("main").expect("open main");
+    opened
+        .documents
+        .put_document(
+            samples::document("notes/a", &["space"], "kept text", "tr-1"),
+            umbel_store::Expect::Any,
+        )
+        .expect("put document");
+    let mut writer = opened.index.writer().expect("index writer");
+    writer
+        .replace(
+            &"notes/a".to_owned(),
+            vec![samples::chunk(
+                "notes/a",
+                0,
+                "Title",
+                "kept text",
+                &["space"],
+            )],
+        )
+        .expect("index document");
+    writer.commit(1).expect("commit index");
+    drop(writer);
+    let frozen_at = crate::moves::record::format_utc_millis(crate::moves::record::now_ms());
+    opened
+        .admin
+        .freeze(FreezeMark {
+            move_id: "mv-frozen-backup".to_owned(),
+            target_backend: "pg1".to_owned(),
+            frozen_at,
+        })
+        .expect("freeze main");
+
+    let host = HostBuilder::open(dir.path())
+        .expect("open host")
+        .seal()
+        .expect("seal host");
+    let res = rt.block_on(host.registry().execute(
+        "workspace-backup",
+        json!({ "path": "backups/frozen" }),
+        Some(cli_operator_context()),
+    ));
+    assert!(res.success, "{:?}", res.error);
+
+    let backup = dir.path().join("backups/frozen");
+    let frozen = |root: &std::path::Path| fs::read(root.join("state/spaces/main/frozen.json"));
+    assert_eq!(
+        frozen(&backup).expect("frozen.json in the backup"),
+        frozen(dir.path()).expect("the space is still frozen")
+    );
+    let copied: i64 = rusqlite::Connection::open(backup.join("spaces/main/store.sqlite3"))
+        .and_then(|conn| conn.query_row("SELECT count(*) FROM documents", [], |row| row.get(0)))
+        .expect("read the copied store");
+    assert_eq!(copied, 1);
+    // The copied index is whole: it opens in a space of its own and finds the document.
+    let probe = tempfile::tempdir().expect("tempdir");
+    let index_dir = TantivyIndex::lexical_dir(probe.path());
+    fs::create_dir_all(&index_dir).expect("mkdir index");
+    for entry in fs::read_dir(TantivyIndex::lexical_dir(&backup.join("spaces/main"))).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), index_dir.join(entry.file_name())).expect("copy index file");
+    }
+    let index = TantivyIndex::open(
+        probe.path(),
+        "main",
+        StoreOptions {
+            lock_timeout_ms: 1_000,
+        },
+    )
+    .expect("open the copied index");
+    let hits = umbel_store::SearchIndex::search(
+        &index,
+        &umbel_store::IndexQuery {
+            text: "kept".to_owned(),
+            filters: umbel_store::IndexFilters::default(),
+            limit: 10,
+        },
+        &umbel_store::ReaderFilter::tokens(["space"]).expect("a valid token"),
+    )
+    .expect("search the copied index");
+    assert!(hits.iter().any(|hit| hit.doc == "notes/a"), "{hits:?}");
+    assert!(matches!(opened.index.writer(), Err(StoreError::Frozen)));
+}
+
 /// Blocker #7: Embedded identity probes (`EmbeddedStores::space`, `read_embedded_fast_probe_with_limit`,
 /// and `inspect_embedded_move_state_with_limit`) MUST obey `store.max_connections` (D204) and return
 /// `Busy` when the host connection cap is already occupied on another thread.

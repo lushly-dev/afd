@@ -414,8 +414,9 @@ fn link_into_pinned_state(state: &Path, target: &Path, staged: &Path) -> std::io
     fs::hard_link(staged, &dest)
 }
 
-/// Remove what a restore put in place, and the write-ahead log and shared memory SQLite made
-/// beside a restored database when it was opened, so the restore can be retried.
+/// Remove what a restore put in place, and what opening it made beside it, so the restore can be
+/// retried: SQLite's write-ahead log and shared memory beside a database, and the lock files of a
+/// restored store's index, whose directory held nothing before (`store_restore::occupied`).
 #[cfg(feature = "store-embedded")]
 pub(super) fn undo(planned: &[Planned]) {
     // A check that opened a restored space keeps idle connections to its databases, which on
@@ -441,6 +442,15 @@ pub(super) fn undo(planned: &[Planned]) {
                 name.push(suffix);
                 let _ = fs::remove_file(PathBuf::from(name));
             }
+        }
+        // A space's own store, whose index directory the restore found empty. A workspace backup's
+        // `state/` files are copied as they are named, and nothing beside them is the restore's.
+        if file.to.ends_with("store/store.sqlite3")
+            && !file.name.starts_with("state/")
+            && let Some(space) = file.to.ancestors().nth(2)
+        {
+            let index = space.join("index");
+            let _ = fs::remove_dir_all(index.join(umbel_store_embedded::INDEX_SCHEMA_DIR));
         }
     }
 }
@@ -505,6 +515,7 @@ mod tests {
 
     /// #4520: a restored space the restore's checks opened keeps an idle connection to its
     /// database, which on Windows keeps the file; undo closes it, so a retry finds nothing there.
+    /// A state file that only looks like a space's store takes nothing beside it along (#6275).
     #[test]
     fn undo_removes_a_restored_database_the_checks_left_open() {
         use umbel_store::Backend as _;
@@ -517,15 +528,38 @@ mod tests {
         let space = backend.open_space("main").unwrap();
         let database = backend.space_dir("main").join("store/store.sqlite3");
         assert!(database.is_file());
-        let planned = [Planned {
-            name: "store.sqlite3".to_owned(),
-            from: dir.path().join("backup/store.sqlite3"),
-            to: database.clone(),
+        let plan = |name: &str, to: &Path| Planned {
+            name: name.to_owned(),
+            from: dir.path().join("backup").join(name),
+            to: to.to_path_buf(),
             bytes: 0,
             sha256: String::new(),
-        }];
-        undo(&planned);
+        };
+        let shared = dir.path().join("state/shared");
+        let unrelated = shared
+            .join("index")
+            .join(umbel_store_embedded::INDEX_SCHEMA_DIR)
+            .join("kept");
+        fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
+        fs::write(&unrelated, b"kept").unwrap();
+        // A physical `store-backup` names its store bare; its index held nothing before the restore.
+        let other = backend.space_dir("other");
+        let opened_index = other
+            .join("index")
+            .join(umbel_store_embedded::INDEX_SCHEMA_DIR);
+        fs::create_dir_all(&opened_index).unwrap();
+        fs::write(opened_index.join(".tantivy-meta.lock"), b"").unwrap();
+        undo(&[
+            plan("spaces/main/store.sqlite3", &database),
+            plan("store.sqlite3", &other.join("store/store.sqlite3")),
+            plan(
+                "state/shared/store/store.sqlite3",
+                &shared.join("store/store.sqlite3"),
+            ),
+        ]);
         assert!(!database.exists(), "undo left {}", database.display());
+        assert!(!opened_index.exists(), "a retry would find it occupied");
+        assert!(unrelated.is_file(), "undo removed what it did not place");
         drop(space);
     }
 }

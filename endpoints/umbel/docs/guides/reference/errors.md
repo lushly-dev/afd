@@ -85,7 +85,7 @@ Code names are generated directly from the host binary's error-code constants (1
 | `STORE_BACKUP_EXISTS` | no | The target backup directory already exists. | Pass a new, empty directory path to `store backup` or `workspace backup`. |
 | `STORE_BACKUP_DAMAGED` | no | A backup's manifest or SHA-256 file digests do not match. | Use an undamaged backup copy; do not restore from a tampered archive. |
 | `STORE_BACKUP_UNSUPPORTED` | no | The backup format or backend kind cannot be backed up or restored by this command. | Check the backup version and backend documentation in `deploy.md`. |
-| `STORE_RESTORE_NOT_EMPTY` | no | The target space or workspace already holds store data or leftover `-wal`/`-journal` files. | Stop servers, move existing store files aside, and restore into a clean target. |
+| `STORE_RESTORE_NOT_EMPTY` | no | The target space or workspace already holds store data or leftover `-wal`/`-journal` files, or, for a workspace restore, any folder under `state/spaces/` holds an `events.jsonl`. | Stop servers, move existing store files aside, and restore into a clean target. |
 | `STORE_RESTORE_SPACE_MISMATCH` | no | The backup's space id does not match the target space. | Restore the backup into the space id recorded in its manifest. |
 | `STORE_RESTORE_CHECK` | no | Post-restore `store check` failed. | Inspect the check diagnostics and verify the backup source. |
 | `STORE_RESTORE_INDEX_RETIRED` | no | The backup's lexical index format is retired. | Restore documents and rebuild the search index. |

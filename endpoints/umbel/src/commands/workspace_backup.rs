@@ -36,8 +36,8 @@ use super::backup_live::{
 };
 use super::store_backup::{SpaceCopy, copy_space, destination};
 use super::store_restore::{
-    has_store_files, memory_keys, occupied, plan_space, read_manifest, refuse_memory_without_keys,
-    restore_warnings,
+    has_store_files, memory_keys, migration_required, occupied, plan_space, read_manifest,
+    refuse_memory_without_keys, restore_warnings,
 };
 use super::{Builtin, blocking, returns_object};
 use crate::doctor::CheckStatus;
@@ -875,6 +875,39 @@ fn write_journal(journal: &Path, bytes: &[u8]) -> Result<(), CommandError> {
     written.map_err(|e| io_error(journal, e))
 }
 
+/// The refusal of a workspace that already holds `present`.
+fn not_empty(present: &Path) -> CommandError {
+    refusal(
+        codes::STORE_RESTORE_NOT_EMPTY,
+        format!("{} already exists", present.display()),
+        "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
+    )
+}
+
+/// An event stream under `state/spaces/`, of a declared space or of a folder left there: its
+/// events name entries of the journal a restore renumbers, so the next catch-up would write them
+/// again under the new numbers (#6275). A folder that cannot be read is an error, not an absence.
+fn any_events(spaces: &Path) -> Result<Option<PathBuf>, CommandError> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let entries = match fs::read_dir(spaces) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == NotFound => return Ok(None),
+        Err(error) => return Err(io_error(spaces, error)),
+    };
+    for entry in entries {
+        let events = entry
+            .map_err(|e| io_error(spaces, e))?
+            .path()
+            .join("events.jsonl");
+        match fs::symlink_metadata(&events) {
+            Ok(_) => return Ok(Some(events)),
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {}
+            Err(error) => return Err(io_error(&events, error)),
+        }
+    }
+    Ok(None)
+}
+
 fn restore(
     workspace: &Workspace,
     stores: &Hub,
@@ -1016,11 +1049,7 @@ fn restore(
         let id = SpaceId::parse(space).map_err(|e| damaged(space, &e.to_string()))?;
         let dir = layout.space_state_dir(&id);
         if let Some(present) = occupied(&dir) {
-            return Err(refusal(
-                codes::STORE_RESTORE_NOT_EMPTY,
-                format!("{} already exists", present.display()),
-                "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
-            ));
+            return Err(not_empty(&present));
         }
         marker_only_ids.push(id);
     }
@@ -1039,11 +1068,7 @@ fn restore(
         let id = SpaceId::parse(space).map_err(|e| damaged(space, &e.to_string()))?;
         let dir = layout.space_state_dir(&id);
         if let Some(present) = occupied(&dir) {
-            return Err(refusal(
-                codes::STORE_RESTORE_NOT_EMPTY,
-                format!("{} already exists", present.display()),
-                "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
-            ));
+            return Err(not_empty(&present));
         }
         if !manifest_has_stores(files, space) {
             ids.push((id, 0));
@@ -1088,12 +1113,11 @@ fn restore(
     for id in ids.iter().map(|(id, _)| id).chain(marker_only_ids.iter()) {
         let dir = layout.space_state_dir(id);
         if let Some(present) = occupied(&dir) {
-            return Err(refusal(
-                codes::STORE_RESTORE_NOT_EMPTY,
-                format!("{} already exists", present.display()),
-                "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
-            ));
+            return Err(not_empty(&present));
         }
+    }
+    if let Some(present) = any_events(&layout.space_states_dir())? {
+        return Err(not_empty(&present));
     }
     // A key file removed since the pre-flight check would leave memory unreadable.
     for (dir, space) in &with_memory {
@@ -1104,11 +1128,7 @@ fn restore(
         .map_err(|e| io_error(&layout.journal_segments_dir(), e))?
         .first()
     {
-        return Err(refusal(
-            codes::STORE_RESTORE_NOT_EMPTY,
-            format!("{} already exists", present.path.display()),
-            "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
-        ));
+        return Err(not_empty(&present.path));
     }
     // Remove any stale derived event indexes left beside restored spaces before placing the
     // restored files, under the held space projection locks (#3298).
@@ -1158,12 +1178,7 @@ fn restore(
                 std::time::Duration::from_millis(workspace.config().store.lock_timeout_ms),
             )
         {
-            warnings.push(Warning::new(
-                crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED,
-                format!(
-                    "space `{id}`: {what}, which this umbel no longer reads; its stores were restored without their check. Run `umbel workspace migrate backup=<dir>` to move the workspace to the versions this umbel reads"
-                ),
-            ));
+            warnings.push(migration_required(id.as_str(), &what));
             checked.push(json!({
                 "space": id.as_str(),
                 "indexRetired": index_retired,
@@ -1179,6 +1194,11 @@ fn restore(
         {
             Ok(checks) => checks,
             Err(error) => {
+                // Close what the checks opened first: a handle kept past its files would serve
+                // the removed ones to this process after a later restore.
+                for (id, _) in &ids {
+                    stores.evict_space(id.as_str());
+                }
                 undo(&planned);
                 if let Some(previous) = previous {
                     unmerge_journal_locked(workspace, previous);

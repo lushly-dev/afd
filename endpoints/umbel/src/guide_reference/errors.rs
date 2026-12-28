@@ -435,7 +435,7 @@ const SECTIONS: &[ErrorSection] = &[
             ErrorRow {
                 code: store_codes::STORE_RESTORE_NOT_EMPTY,
                 retryable: false,
-                when: "The target space or workspace already holds store data or leftover `-wal`/`-journal` files.",
+                when: "The target space or workspace already holds store data or leftover `-wal`/`-journal` files, or, for a workspace restore, any folder under `state/spaces/` holds an `events.jsonl`.",
                 suggestion: "Stop servers, move existing store files aside, and restore into a clean target.",
             },
             ErrorRow {

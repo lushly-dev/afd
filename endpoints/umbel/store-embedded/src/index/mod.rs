@@ -229,6 +229,20 @@ impl crate::move_state::CloseHandle for WriterSlot {
     }
 }
 
+/// The index's writer lock held for a physical backup ([`TantivyIndex::writer_for_backup`]): while
+/// it stands no indexer commits or merges, and it cannot change the index itself. It never outlives
+/// the guard it was given under.
+pub struct IndexBackupLock<'guard> {
+    slot: Arc<WriterSlot>,
+    _guard: &'guard crate::move_state::SpaceBackupGuard,
+}
+
+impl Drop for IndexBackupLock<'_> {
+    fn drop(&mut self) {
+        self.slot.close();
+    }
+}
+
 /// A writer session that checks the space's freeze and retire marks before each change, registers
 /// with `move_state` so same-process retirement releases its Tantivy writer and lock files before
 /// unlinking `index/`, and holds `handle.lock` shared so cross-process retirement answers `Busy`
@@ -540,6 +554,50 @@ impl TantivyIndex {
             binding,
             limit,
             move_record_verifier: verifier,
+        })
+    }
+
+    /// Open the index's writer and register it, holding `handle.lock` shared. The caller holds
+    /// `move.lock` and has crossed the move gate for what it will do with it.
+    fn open_writer_slot(&self) -> Result<Arc<WriterSlot>, StoreError> {
+        let handle_lock =
+            crate::move_state::lock_handle_shared(&self.space_dir, self.lock_timeout)?;
+        let session = self.slot.with_open_locked(LexicalIndex::writer)?;
+        let slot = Arc::new(WriterSlot {
+            state: Mutex::new(Some(WriterState {
+                session,
+                _handle_lock: handle_lock,
+            })),
+        });
+        let weak: Weak<dyn crate::move_state::CloseHandle> =
+            Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
+        crate::move_state::register_space_writer_handle(&self.space_dir, weak);
+        Ok(slot)
+    }
+
+    /// Hold the index's writer lock while a physical `workspace-backup` copies its files. Unlike
+    /// [`SearchIndex::writer`] it is given for a space frozen for a move, whose store, index and
+    /// `frozen.json` a backup copies (D240): the holder can write nothing, and the guard already
+    /// holds `move.lock`, which is not taken again.
+    ///
+    /// # Errors
+    /// `Invalid` when `guard` is another space's; `Busy` when the lock wait ran past the timeout,
+    /// an import is in progress or the space is a move's target that has not switched; `Retired`
+    /// when moved; `Io` otherwise.
+    pub fn writer_for_backup<'guard>(
+        &self,
+        guard: &'guard crate::move_state::SpaceBackupGuard,
+    ) -> Result<IndexBackupLock<'guard>, StoreError> {
+        umbel_store::blocking::check()?;
+        if !guard.covers(&self.space_dir) {
+            return Err(StoreError::invalid(
+                "the backup guard holds another space's move.lock",
+            ));
+        }
+        self.check_readable()?;
+        Ok(IndexBackupLock {
+            slot: self.open_writer_slot()?,
+            _guard: guard,
         })
     }
 
@@ -895,18 +953,7 @@ impl TantivyIndex {
         } else {
             return Err(StoreError::Busy);
         }
-        let handle_lock =
-            crate::move_state::lock_handle_shared(&self.space_dir, self.lock_timeout)?;
-        let session = self.slot.with_open_locked(LexicalIndex::writer)?;
-        let slot = Arc::new(WriterSlot {
-            state: Mutex::new(Some(WriterState {
-                session,
-                _handle_lock: handle_lock,
-            })),
-        });
-        let weak: Weak<dyn crate::move_state::CloseHandle> =
-            Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
-        crate::move_state::register_space_writer_handle(&self.space_dir, weak);
+        let slot = self.open_writer_slot()?;
         Ok(Box::new(CheckedWriterSession {
             space_dir: self.space_dir.clone(),
             space: self.space.clone(),
@@ -941,18 +988,7 @@ impl SearchIndex for TantivyIndex {
                 },
             )?;
         }
-        let handle_lock =
-            crate::move_state::lock_handle_shared(&self.space_dir, self.lock_timeout)?;
-        let session = self.slot.with_open_locked(LexicalIndex::writer)?;
-        let slot = Arc::new(WriterSlot {
-            state: Mutex::new(Some(WriterState {
-                session,
-                _handle_lock: handle_lock,
-            })),
-        });
-        let weak: Weak<dyn crate::move_state::CloseHandle> =
-            Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
-        crate::move_state::register_space_writer_handle(&self.space_dir, weak);
+        let slot = self.open_writer_slot()?;
         Ok(Box::new(CheckedWriterSession {
             space_dir: self.space_dir.clone(),
             space: self.space.clone(),

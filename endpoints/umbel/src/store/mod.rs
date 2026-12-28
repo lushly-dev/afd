@@ -362,9 +362,11 @@ impl Stores {
         )
     }
 
-    /// Evict cached handles for `space` after a move or abort mutates its durable marks.
-    #[cfg(feature = "store-postgres")]
+    /// Evict cached handles for `space` after a move or abort mutates its durable marks, or before
+    /// a failed restore removes its files.
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     pub(crate) fn evict_space(&self, space: &str) {
+        #[cfg(feature = "store-postgres")]
         self.clean_moves.evict(space);
         #[cfg(feature = "store-embedded")]
         self.embedded.evict(space);
