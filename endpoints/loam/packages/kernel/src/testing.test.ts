@@ -472,6 +472,20 @@ describe('diffJournals (A3)', () => {
 			true
 		);
 	});
+
+	it('deletes nothing from Object.prototype for an ignored path through __proto__ (#6340)', async () => {
+		const { entries } = await recordSession(SESSION_50.slice(0, 1));
+		const own = Object.getOwnPropertyDescriptor(Object.prototype, 'toString') as PropertyDescriptor;
+		let kept: boolean;
+		try {
+			diffJournals(entries, entries, { ignore: ['__proto__.toString'] });
+			kept = Object.hasOwn(Object.prototype, 'toString');
+		} finally {
+			// Put back before asserting: every other test in this process shares the object.
+			Object.defineProperty(Object.prototype, 'toString', own);
+		}
+		expect(kept).toBe(true);
+	});
 });
 
 // These build a reference workspace of up to 5,000 commands and record and replay 400 calls; a loaded machine running

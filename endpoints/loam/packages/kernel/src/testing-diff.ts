@@ -48,23 +48,24 @@ function canonicalJson(value: unknown): string {
 	return JSON.stringify(sort(value)) ?? 'null';
 }
 
-/** A copy of `value` as JSON, without what `ignore` names. */
+/**
+ * A copy of `value` as JSON, without what `ignore` names. Follows and deletes own keys only, so a path through
+ * `__proto__` cannot leave the copy for `Object.prototype`.
+ */
 export function stripPaths(value: unknown, ignore: readonly string[]): unknown {
 	const copy = JSON.parse(JSON.stringify(value ?? null)) as unknown;
 	for (const path of ignore) {
 		const keys = path.split('.');
+		const last = keys.pop() as string;
 		let target: unknown = copy;
-		for (const key of keys.slice(0, -1)) {
-			target =
-				typeof target === 'object' && target !== null
-					? (target as Record<string, unknown>)[key]
-					: undefined;
-		}
-		if (typeof target === 'object' && target !== null) {
-			delete (target as Record<string, unknown>)[keys[keys.length - 1] as string];
-		}
+		for (const key of keys) target = hasOwnKey(target, key) ? target[key] : undefined;
+		if (hasOwnKey(target, last)) delete target[last];
 	}
 	return copy;
+}
+
+function hasOwnKey(value: unknown, key: string): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && Object.hasOwn(value, key);
 }
 
 /** The first differing top-level-first path between two JSON values, or undefined. */
