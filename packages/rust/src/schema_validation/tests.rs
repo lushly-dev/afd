@@ -27,6 +27,16 @@ fn paths(errors: Vec<Value>) -> Vec<Value> {
 }
 
 #[test]
+fn empty_keys_only_add_a_separator_after_a_nonempty_prefix() {
+    let schema = json!({"properties": {"": {"items": {"properties": {"": false}}}}});
+    let compiled = CompiledSchema::compile(&schema).unwrap();
+    let errors = compiled
+        .validate_value(&json!({"": [{"": 1}]}))
+        .unwrap_err();
+    assert_eq!(paths(errors), vec![json!("0.")]);
+}
+
+#[test]
 fn a_ref_resolves_against_the_nearest_schema_resource() {
     let compiled = CompiledSchema::compile(&two_resources()).unwrap();
     let valid = json!({"outer": 1, "inner": {"x": "a"}});

@@ -594,7 +594,8 @@ impl CompiledSchema {
     /// `{"path", "message"}` with an empty path for the value itself.
     pub(crate) fn validate_value(&self, value: &Value) -> Result<Value, Vec<Value>> {
         let mut errors = Vec::new();
-        let parsed = self.validate_node(Some(value.clone()), self.root, "", &mut errors, 0);
+        let parsed =
+            self.validate_node(Some(value.clone()), self.root, &Path::Root, &mut errors, 0);
         if errors.is_empty() {
             return Ok(parsed.unwrap_or_else(|| value.clone()));
         }
@@ -779,15 +780,19 @@ impl CompiledSchema {
                     let mut present_declared: Vec<&str> = Vec::new();
                     if let Some(properties) = &schema.properties {
                         for prop in properties {
-                            let present = object.remove(&prop.name);
+                            let (key, present) = object.remove_entry(&prop.name).unzip();
                             if present.is_some() {
                                 present_declared.push(&prop.name);
                             }
                             if present.is_some() || prop.has_default || prop.required {
-                                if let Some(parsed) =
-                                    self.validate_node(present, prop.node, &prop.name, errors, 1)
-                                {
-                                    output.insert(prop.name.clone(), parsed);
+                                if let Some(parsed) = self.validate_node(
+                                    present,
+                                    prop.node,
+                                    &Path::Key(&Path::Root, &prop.name),
+                                    errors,
+                                    1,
+                                ) {
+                                    output.insert(key.unwrap_or_else(|| prop.name.clone()), parsed);
                                 }
                             }
                         }
@@ -796,7 +801,7 @@ impl CompiledSchema {
                         if !object.contains_key(key) {
                             issue(
                                 errors,
-                                key,
+                                &Path::Key(&Path::Root, key),
                                 "invalid_type",
                                 "Invalid input: expected nonoptional, received undefined".into(),
                                 Some("nonoptional"),
@@ -811,9 +816,13 @@ impl CompiledSchema {
                                 unknown.push(key);
                             }
                             AdditionalProperties::Schema(ap_node) => {
-                                if let Some(parsed) =
-                                    self.validate_node(Some(value), *ap_node, &key, errors, 1)
-                                {
+                                if let Some(parsed) = self.validate_node(
+                                    Some(value),
+                                    *ap_node,
+                                    &Path::Key(&Path::Root, &key),
+                                    errors,
+                                    1,
+                                ) {
                                     if !errors.is_empty() {
                                         additional_keys.push(key.clone());
                                     }
@@ -842,7 +851,7 @@ impl CompiledSchema {
                     if !unknown.is_empty() {
                         issue(
                             errors,
-                            "",
+                            &Path::Root,
                             "unrecognized_keys",
                             format!(
                                 "Unrecognized key{}: {}",
@@ -878,20 +887,20 @@ impl CompiledSchema {
                 .as_object()
                 .map(|m| m.keys().cloned().collect())
                 .unwrap_or_default();
-            let parsed = self.validate_node(Some(input), self.root, "", errors, 0);
+            let parsed = self.validate_node(Some(input), self.root, &Path::Root, errors, 0);
             if !errors.is_empty() {
                 *root_keys = Some(keys);
             }
             return parsed;
         }
-        self.validate_node(Some(input), self.root, "", errors, 0)
+        self.validate_node(Some(input), self.root, &Path::Root, errors, 0)
     }
 
     fn validate_node(
         &self,
         value: Option<Value>,
         node_id: NodeId,
-        path: &str,
+        path: &Path<'_>,
         errors: &mut Vec<Value>,
         depth: usize,
     ) -> Option<Value> {
@@ -1028,13 +1037,13 @@ impl CompiledSchema {
                 let mut output = Map::new();
                 if let Some(properties) = &schema.properties {
                     for prop in properties {
-                        let present = object.remove(&prop.name);
+                        let (key, present) = object.remove_entry(&prop.name).unzip();
                         if present.is_some() || prop.has_default || prop.required {
-                            let child = child_path(path, &prop.name);
+                            let child = Path::Key(path, &prop.name);
                             if let Some(parsed) =
                                 self.validate_node(present, prop.node, &child, errors, depth + 1)
                             {
-                                output.insert(prop.name.clone(), parsed);
+                                output.insert(key.unwrap_or_else(|| prop.name.clone()), parsed);
                             }
                         }
                     }
@@ -1043,7 +1052,7 @@ impl CompiledSchema {
                     if !object.contains_key(key) {
                         issue(
                             errors,
-                            &child_path(path, key),
+                            &Path::Key(path, key),
                             "invalid_type",
                             "Invalid input: expected nonoptional, received undefined".into(),
                             Some("nonoptional"),
@@ -1055,7 +1064,7 @@ impl CompiledSchema {
                     match &schema.additional_properties {
                         AdditionalProperties::Deny => unknown.push(key),
                         AdditionalProperties::Schema(ap_node) => {
-                            let child = child_path(path, &key);
+                            let child = Path::Key(path, &key);
                             if let Some(parsed) =
                                 self.validate_node(Some(val), *ap_node, &child, errors, depth + 1)
                             {
@@ -1097,7 +1106,7 @@ impl CompiledSchema {
                         .into_iter()
                         .enumerate()
                         .map(|(index, item)| {
-                            let child = child_path_index(path, index);
+                            let child = Path::Index(path, index);
                             self.validate_node(Some(item), item_node, &child, errors, depth + 1)
                                 .unwrap_or(Value::Null)
                         })
@@ -1387,9 +1396,17 @@ fn equal(left: &Value, right: &Value) -> bool {
     }
 }
 
-fn issue(errors: &mut Vec<Value>, path: &str, code: &str, message: String, expected: Option<&str>) {
+fn issue(
+    errors: &mut Vec<Value>,
+    path: &Path<'_>,
+    code: &str,
+    message: String,
+    expected: Option<&str>,
+) {
+    let mut rendered = String::new();
+    path.append_to(&mut rendered);
     let mut error = json!({
-        "path": if path.is_empty() { "(root)" } else { path },
+        "path": if rendered.is_empty() { "(root)" } else { &rendered },
         "code": code,
         "message": message,
     });
@@ -1399,19 +1416,34 @@ fn issue(errors: &mut Vec<Value>, path: &str, code: &str, message: String, expec
     errors.push(error);
 }
 
-fn child_path(path: &str, key: &str) -> String {
-    if path.is_empty() {
-        key.to_string()
-    } else {
-        format!("{path}.{key}")
-    }
+// Each validation frame borrows its parent. Only an issue needs the dotted string.
+enum Path<'a> {
+    Root,
+    Key(&'a Path<'a>, &'a str),
+    Index(&'a Path<'a>, usize),
 }
 
-fn child_path_index(path: &str, index: usize) -> String {
-    if path.is_empty() {
-        index.to_string()
-    } else {
-        format!("{path}.{index}")
+impl Path<'_> {
+    fn append_to(&self, out: &mut String) {
+        use std::fmt::Write;
+        let prefix = |parent: &Path<'_>, out: &mut String| {
+            parent.append_to(out);
+            // A leading empty property name leaves the prefix empty.
+            if !out.is_empty() {
+                out.push('.');
+            }
+        };
+        match self {
+            Self::Root => {}
+            Self::Key(parent, key) => {
+                prefix(parent, out);
+                out.push_str(key);
+            }
+            Self::Index(parent, index) => {
+                prefix(parent, out);
+                write!(out, "{index}").unwrap();
+            }
+        }
     }
 }
 
@@ -1419,7 +1451,7 @@ fn check_size_bounds(
     length: f64,
     minimum: Option<&CompiledBound>,
     maximum: Option<&CompiledBound>,
-    path: &str,
+    path: &Path<'_>,
     errors: &mut Vec<Value>,
     kind: &str,
     unit: &str,
