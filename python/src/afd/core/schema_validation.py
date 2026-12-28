@@ -74,11 +74,19 @@ def _kind(value: Any) -> str:
     return "object"
 
 
+def _is_finite(value: int | float) -> bool:
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # An int past the float range. The same number written `1e320` arrives as infinity.
+        return False
+
+
 def _matches_type(value: Any, kind: str) -> bool:
     actual = _kind(value)
     if kind == "integer":
-        return actual == "number" and math.isfinite(value) and int(value) == value
-    return actual == kind and (kind != "number" or math.isfinite(value))
+        return actual == "number" and _is_finite(value) and int(value) == value
+    return actual == kind and (kind != "number" or _is_finite(value))
 
 
 def _equal(left: Any, right: Any) -> bool:
@@ -323,7 +331,8 @@ def validate_schema(
                 else:
                     expected = nonnull[0] if nonnull else "null"
                     if expected == "integer":
-                        expected = "int" if _kind(current) == "number" else "number"
+                        fractional = _kind(current) == "number" and _is_finite(current)
+                        expected = "int" if fractional else "number"
                     invalid_type(errors, path, expected, current)
                 return current
         if isinstance(current, dict):
@@ -446,8 +455,10 @@ def validate_schema(
                     )
             if "multipleOf" in node:
                 factor = node["multipleOf"]
-                quotient = current / factor
-                if not math.isclose(quotient, round(quotient), rel_tol=0, abs_tol=1e-10):
+                quotient = current / factor if _is_finite(current) else math.inf
+                if not math.isfinite(quotient) or not math.isclose(
+                    quotient, round(quotient), rel_tol=0, abs_tol=1e-10
+                ):
                     issue(
                         errors,
                         path,
