@@ -64,6 +64,13 @@ function markToggles(shell: LoamShell, on: boolean, inspector = false): void {
 
 const queues = new WeakMap<LoamShell, Promise<void>>();
 
+/**
+ * Sidebar parts whose documents sidebar lost focus to nothing as the layout hid it: WebKit takes focus from a
+ * hidden element at once, before `sync` looks for it (5.8; #6128). Focus that lands anywhere after, as on the toggle
+ * when the person closes the sidebar, ends the mark.
+ */
+const dropped = new WeakSet<HTMLElement>();
+
 /** Follow the state: show, update or remove the section's parts. One at a time per shell, so a later state wins. */
 export function syncDocuments(shell: LoamShell): Promise<void> {
 	const next = (queues.get(shell) ?? Promise.resolve()).then(() => sync(shell)).catch(reportError);
@@ -91,7 +98,9 @@ async function sync(shell: LoamShell): Promise<void> {
 		!(state.section === 'projects' && state.path);
 	if (state.active !== null || !(documents || inProject)) {
 		if (!side && !held) return;
-		const hadFocus = held?.matches(':focus-within') || side?.matches(':focus-within');
+		// Focus is in the sidebar, or left it for nothing as the layout hid it (WebKit, #6128). Only here takes that mark.
+		const hadFocus =
+			dropped.delete(part) || held?.matches(':focus-within') || side?.matches(':focus-within');
 		held?.remove();
 		side?.remove();
 		if (state.active === null) part.setAttribute('heading', 'Projects');
@@ -112,6 +121,11 @@ async function sync(shell: LoamShell): Promise<void> {
 		sidebar = shell.ownerDocument.createElement(SIDEBAR) as LoamDocumentsSidebar;
 		sidebar.kernel = kernel;
 		sidebar.host = shell;
+		sidebar.addEventListener('focusout', (event) => {
+			if (!part.hidden || event.relatedTarget) return;
+			dropped.add(part);
+			root?.addEventListener('focusin', () => dropped.delete(part), { capture: true, once: true });
+		});
 		part.prepend(sidebar);
 	}
 	part.setAttribute('heading', state.project?.name ?? 'Documents');
