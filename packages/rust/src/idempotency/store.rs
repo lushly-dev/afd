@@ -1,7 +1,7 @@
 //! The idempotency step's store (`spec/idempotency.md`, S12): the interface a host may supply,
 //! and the default, which keeps everything in memory for this process only.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -184,26 +184,34 @@ pub(crate) fn next_reservation() -> String {
 /// The text of the refusal of a full [`InMemoryIdempotencyStore`] (S12).
 pub const IDEMPOTENCY_STORE_FULL: &str = "the idempotency store is full";
 
-/// The records of [`InMemoryIdempotencyStore`], with the size of its next sweep.
 struct Records {
     by_scope: HashMap<String, IdempotencyRecord>,
-    next_sweep_at: usize,
-    /// No record held expires before this time (S8: a record has expired once `now` is past its
-    /// `expires_at`): while `now` is not past it, a sweep would remove nothing, so a full store
-    /// refuses without scanning its records.
-    earliest_expiry: i64,
+    expiries: BTreeSet<(i64, String)>,
 }
 
 impl Records {
-    /// Remove every record that has expired at `now`.
-    fn sweep(&mut self, now: i64) {
-        self.by_scope.retain(|_, record| now <= record.expires_at);
-        self.earliest_expiry = self
-            .by_scope
-            .values()
-            .map(|record| record.expires_at)
-            .min()
-            .unwrap_or(i64::MAX);
+    fn remove(&mut self, scope: &str) {
+        if let Some((key, record)) = self.by_scope.remove_entry(scope) {
+            self.expiries.remove(&(record.expires_at, key));
+        }
+    }
+
+    fn sweep(&mut self, now: i64, sweep_at: usize) {
+        // Each insert pays for at most one removal. Even staggered expiries
+        // never require a scan of the live records.
+        while let Some((at, _)) = self.expiries.first() {
+            if now <= *at {
+                break;
+            }
+            let (_, scope) = self.expiries.pop_first().unwrap();
+            self.by_scope.remove(&scope);
+        }
+        // Return spare buckets after a peak, with room to grow before reallocating.
+        let capacity = self.by_scope.capacity();
+        if capacity / 2 > sweep_at && self.by_scope.len() < capacity / 4 {
+            self.by_scope
+                .shrink_to(sweep_at.max(2 * self.by_scope.len()));
+        }
     }
 }
 
@@ -211,8 +219,7 @@ impl Records {
 /// repeat that reaches another process finds nothing there (S13). Each method holds one
 /// `std::sync::Mutex` for its whole decision and never across an `.await`.
 ///
-/// Expired records are swept on a reservation once the store holds `sweep_at` scopes (default
-/// 10,000), and then when it holds twice as many as the last sweep left. It sets no cap on live
+/// A new reservation removes records past their expiry. The store sets no cap on live
 /// records unless given one with [`Self::with_max_entries`].
 pub struct InMemoryIdempotencyStore {
     records: Mutex<Records>,
@@ -235,19 +242,18 @@ impl std::fmt::Debug for InMemoryIdempotencyStore {
 }
 
 impl InMemoryIdempotencyStore {
-    /// An empty store that sweeps at 10,000 scopes.
+    /// An empty store that reclaims spare capacity above 10,000 scopes.
     pub fn new() -> Self {
         Self::with_sweep_at(10_000)
     }
 
-    /// An empty store that sweeps expired records once it holds `sweep_at` scopes (at least 1).
+    /// An empty store that reclaims spare capacity above `sweep_at` scopes (at least 1).
     pub fn with_sweep_at(sweep_at: usize) -> Self {
         let sweep_at = sweep_at.max(1);
         Self {
             records: Mutex::new(Records {
                 by_scope: HashMap::new(),
-                next_sweep_at: sweep_at,
-                earliest_expiry: i64::MIN,
+                expiries: BTreeSet::new(),
             }),
             sweep_at,
             max_entries: None,
@@ -286,7 +292,7 @@ impl InMemoryIdempotencyStore {
             .get(scope)
             .is_some_and(|record| now > record.expires_at)
         {
-            records.by_scope.remove(scope);
+            records.remove(scope);
         }
         records.by_scope.get(scope)
     }
@@ -304,23 +310,17 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         if let Some(held) = Self::live(&mut records, scope, now) {
             return Ok(IdempotencyReserveOutcome::Held(Box::new(held.clone())));
         }
-        if let Some(max_entries) = self.max_entries {
-            if records.by_scope.len() >= max_entries {
-                if now > records.earliest_expiry {
-                    records.sweep(now);
-                }
-                if records.by_scope.len() >= max_entries {
-                    return Err(IdempotencyStoreError::other(IDEMPOTENCY_STORE_FULL));
-                }
-            }
-        }
-        if records.by_scope.len() >= records.next_sweep_at {
-            records.sweep(now);
-            // Amortized: a store full of live keys does not scan them on every reservation.
-            records.next_sweep_at = self.sweep_at.max(2 * records.by_scope.len());
+        records.sweep(now, self.sweep_at);
+        if self
+            .max_entries
+            .is_some_and(|max| records.by_scope.len() >= max)
+        {
+            return Err(IdempotencyStoreError::other(IDEMPOTENCY_STORE_FULL));
         }
         let reservation = next_reservation();
-        records.earliest_expiry = records.earliest_expiry.min(request.expires_at);
+        records
+            .expiries
+            .insert((request.expires_at, scope.to_owned()));
         records
             .by_scope
             .insert(scope.to_owned(), request.into_record(reservation.clone()));
@@ -357,7 +357,7 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
             .get(scope)
             .is_some_and(|record| record.reservation == reservation)
         {
-            records.by_scope.remove(scope);
+            records.remove(scope);
         }
         Ok(())
     }
@@ -382,6 +382,23 @@ mod tests {
             reserved_at,
             expires_at,
             lease_ends_at: reserved_at + 10,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_insert_after_a_peak_sweeps_only_expired_keys() {
+        let store = InMemoryIdempotencyStore::with_sweep_at(4);
+        for n in 0..10 {
+            store
+                .reserve(&n.to_string(), request(0, 100), 0)
+                .await
+                .unwrap();
+        }
+        store.reserve("live", request(0, 200), 0).await.unwrap();
+        store.reserve("new", request(200, 500), 200).await.unwrap();
+        assert_eq!(store.len(), 2);
+        for key in ["live", "new"] {
+            assert!(store.get(key, 200).await.unwrap().is_some());
         }
     }
 

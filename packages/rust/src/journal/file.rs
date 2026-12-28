@@ -1,8 +1,8 @@
 //! A journal sink that appends JSON Lines to a file (the `journal-file` feature).
 
 use async_trait::async_trait;
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -20,10 +20,10 @@ use super::{
 /// A last line without a newline is a write that did not finish (a crash mid-append). Reads
 /// skip it when it is not a complete entry, and the first append removes it before writing; a
 /// complete entry that only lacks its newline is kept and the newline is added. The first
-/// append reads the whole existing file once, to find the last `seq`.
+/// append and a `last(1)` read without an upper bound scan backward to the last complete entry.
 ///
 /// The sink uses blocking `std::fs` calls on the calling thread, holding a lock: each append is
-/// one small write, but a read loads the whole file. On an async server use
+/// one small write, but other reads load the whole file. On an async server use
 /// `AsyncFileJournalSink` (the `native` feature), which runs them on Tokio's blocking pool. It
 /// needs the `journal-file` feature (on by default) and a platform with a file system.
 ///
@@ -58,14 +58,14 @@ pub struct FileJournalSink {
     pub(super) sync_data: bool,
 }
 
-/// What [`FileJournalSink`] found in its file.
-struct FileContents {
-    /// The entries, in `seq` order.
-    entries: Vec<JournalEntry>,
-    /// Whether the file does not end in a newline.
-    unterminated: bool,
-    /// A byte offset, when that last line is also not a complete entry.
-    torn_at: Option<u64>,
+/// How many bytes each step of the backward scan reads.
+const CHUNK: u64 = 8192;
+
+#[derive(Default)]
+pub(super) struct Tail {
+    pub(super) last: Option<JournalEntry>,
+    pub(super) truncate_to: Option<u64>,
+    pub(super) needs_newline: bool,
 }
 
 impl FileJournalSink {
@@ -100,16 +100,18 @@ impl FileJournalSink {
         format!("Journal file {}: {error}", self.path.display())
     }
 
-    fn read_file(&self) -> Result<FileContents, JournalError> {
+    fn read_range(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
+        if range.last == Some(1) && range.to.is_none() {
+            return Ok(self
+                .open_tail()?
+                .last
+                .into_iter()
+                .filter(|entry| range.from.is_none_or(|from| entry.seq >= from))
+                .collect());
+        }
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(FileContents {
-                    entries: Vec::new(),
-                    unterminated: false,
-                    torn_at: None,
-                })
-            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(JournalError::Io(self.describe(error))),
         };
         let cut = bytes
@@ -126,23 +128,133 @@ impl FileJournalSink {
             },
             other => JournalError::Io(self.describe(other)),
         })?;
-        let mut torn_at = None;
-        // A write cut inside a multi-byte character leaves a tail that is not UTF-8: torn too.
-        match std::str::from_utf8(tail) {
-            Ok(tail) if tail.trim().is_empty() => {}
-            Ok(tail) => match parse_journal(tail) {
-                Ok(last) => entries.extend(last),
-                Err(_) => torn_at = Some(cut as u64),
-            },
-            Err(_) => torn_at = Some(cut as u64),
+        // Ignore a torn final line, including a write cut inside a UTF-8 character.
+        if let Ok(text) = std::str::from_utf8(tail) {
+            if let Ok(last) = parse_journal(text) {
+                entries.extend(last);
+            }
         }
         entries.sort_by_key(|entry| entry.seq);
-        Ok(FileContents {
-            entries,
-            unterminated: !tail.is_empty(),
-            torn_at,
-        })
+        Ok(range.select(&entries))
     }
+
+    fn open_tail(&self) -> Result<Tail, JournalError> {
+        match File::open(&self.path) {
+            Ok(mut file) => {
+                let result = self.read_tail(&mut file);
+                // Shared readers take no lock. A writer repairing a torn line can
+                // shorten the file after we measured it. Retry once at the new length.
+                #[cfg(feature = "journal-file-shared")]
+                if self.shared.is_some() && matches!(result, Err(JournalError::Io(_))) {
+                    return self.read_tail(&mut file);
+                }
+                result
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Tail::default()),
+            Err(error) => Err(JournalError::Io(self.describe(error))),
+        }
+    }
+
+    /// Find the last complete entry by reading backward from the end of the file.
+    pub(super) fn read_tail(&self, file: &mut File) -> Result<Tail, JournalError> {
+        let io = |error: std::io::Error| JournalError::Io(self.describe(error));
+        let length = file.metadata().map_err(io)?.len();
+        let mut tail = Tail::default();
+        let mut end = length;
+        if end > 0 && byte_at(file, end - 1).map_err(io)? != b'\n' {
+            // The file stops inside a line: a complete entry that lacks its newline, or a write
+            // that did not finish (also when it was cut inside a multi-byte character).
+            let (start, bytes) = line_before(file, end).map_err(io)?;
+            match std::str::from_utf8(&bytes) {
+                Ok(text) if text.trim().is_empty() => tail.needs_newline = true,
+                Ok(text) => match parse_journal(text) {
+                    Ok(entries) => {
+                        tail.needs_newline = true;
+                        tail.last = entries.into_iter().next_back();
+                        return Ok(tail);
+                    }
+                    Err(_) => tail.truncate_to = Some(start),
+                },
+                Err(_) => tail.truncate_to = Some(start),
+            }
+            end = start;
+        }
+        // `end` is now just past a newline, or 0: the last complete line is the one before it.
+        while end > 0 {
+            let (start, bytes) = line_before(file, end - 1).map_err(io)?;
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|error| JournalError::Io(self.describe(error)))?;
+            if !text.trim().is_empty() {
+                let entries = parse_journal(text).map_err(|error| match error {
+                    JournalError::Parse { message, .. } => {
+                        let actual_line = line_number_at(file, start).unwrap_or(1);
+                        let fixed = message
+                            .strip_prefix("Journal line 1")
+                            .map_or(message.clone(), |rest| {
+                                format!("Journal line {actual_line}{rest}")
+                            });
+                        JournalError::Parse {
+                            line: actual_line,
+                            message: self.describe(fixed),
+                        }
+                    }
+                    other => JournalError::Io(self.describe(other)),
+                })?;
+                tail.last = entries.into_iter().next_back();
+                break;
+            }
+            end = start;
+        }
+        Ok(tail)
+    }
+}
+
+fn byte_at(file: &mut File, offset: u64) -> std::io::Result<u8> {
+    let mut byte = [0u8; 1];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut byte)?;
+    Ok(byte[0])
+}
+
+/// 1-based line number of the line starting at byte `offset`, computed only on parse-error paths.
+fn line_number_at(file: &mut File, offset: u64) -> std::io::Result<usize> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut remaining = offset;
+    let mut newlines: usize = 0;
+    let mut buf = [0u8; CHUNK as usize];
+    while remaining > 0 {
+        let take = usize::try_from(remaining.min(CHUNK)).unwrap_or(CHUNK as usize);
+        file.read_exact(&mut buf[..take])?;
+        newlines = newlines.saturating_add(buf[..take].iter().filter(|&&b| b == b'\n').count());
+        remaining -= take as u64;
+    }
+    Ok(newlines.saturating_add(1))
+}
+
+/// The line that ends at byte `end` (exclusive, and not counting a newline): where it starts, and
+/// its bytes. Reads backward in chunks until a newline, or the start of the file.
+fn line_before(file: &mut File, end: u64) -> std::io::Result<(u64, Vec<u8>)> {
+    let mut chunks = Vec::new();
+    let mut position = end;
+    while position > 0 {
+        let from = position.saturating_sub(CHUNK);
+        let mut chunk = vec![0u8; usize::try_from(position - from).unwrap_or(CHUNK as usize)];
+        file.seek(SeekFrom::Start(from))?;
+        file.read_exact(&mut chunk)?;
+        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            chunk.drain(..=index);
+            position = from + index as u64 + 1;
+            if chunks.is_empty() {
+                return Ok((position, chunk));
+            }
+            chunks.push(chunk);
+            break;
+        }
+        chunks.push(chunk);
+        position = from;
+    }
+    chunks.reverse();
+    Ok((position, chunks.concat()))
 }
 
 impl FileJournalSink {
@@ -163,15 +275,15 @@ impl FileJournalSink {
         let last = match *last_seq {
             Some(last) => last,
             None => {
-                let existing = self.read_file()?;
-                if let Some(torn_at) = existing.torn_at {
+                let existing = self.open_tail()?;
+                if let Some(torn_at) = existing.truncate_to {
                     let file = OpenOptions::new()
                         .write(true)
                         .open(&self.path)
                         .map_err(|error| JournalError::Io(self.describe(error)))?;
                     file.set_len(torn_at)
                         .map_err(|error| JournalError::Io(self.describe(error)))?;
-                } else if existing.unterminated {
+                } else if existing.needs_newline {
                     prefix = "\n";
                 }
                 if let Some(parent) = self
@@ -182,7 +294,7 @@ impl FileJournalSink {
                     fs::create_dir_all(parent)
                         .map_err(|error| JournalError::Io(self.describe(error)))?;
                 }
-                existing.entries.last().map_or(0, |entry| entry.seq)
+                existing.last.map_or(0, |entry| entry.seq)
             }
         };
         let entry = record.into_entry(last + 1);
@@ -224,11 +336,11 @@ impl FileJournalSink {
         // A shared sink reads without a lock: a torn last line is skipped.
         #[cfg(feature = "journal-file-shared")]
         if self.shared.is_some() {
-            return Ok(range.select(&self.read_file()?.entries));
+            return self.read_range(range);
         }
         // Wait for a pending append, so a read sees every entry appended before it.
         let _appending = self.last_seq.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(range.select(&self.read_file()?.entries))
+        self.read_range(range)
     }
 }
 
