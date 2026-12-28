@@ -14,7 +14,7 @@ use umbel_store_postgres::{
     PgStateContext, PgStateStores, PostgresKeyring, STATE_SPACE_NAME, SchemaName, StateClockMode,
     TestKeyService, fill_random, migrate_keyring, migrate_meta, migrate_space, migrate_state,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::open_runtime_and_admin;
 
@@ -29,8 +29,21 @@ pub(crate) struct PgTestEnv {
 
 impl PgTestEnv {
     pub(crate) fn start() -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        Self::start_inner(false)
+    }
+
+    /// Like [`Self::start`], exempt from the concurrent cluster limit for tests that already hold
+    /// another cluster pair (such as [`PgStateEnv`]).
+    pub(crate) fn start_exempt() -> Self {
+        Self::start_inner(true)
+    }
+
+    fn start_inner(exempt: bool) -> Self {
+        let [content_cluster, keyring_cluster] = PgCluster::start_many_with([
+            PgClusterOptions::new().with_concurrency_exempt(exempt),
+            PgClusterOptions::new().with_concurrency_exempt(exempt),
+        ])
+        .expect("content and keyring clusters");
         let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
         let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -100,8 +113,8 @@ pub(crate) struct PgStateEnv {
 
 impl PgStateEnv {
     pub(crate) fn start(clock_mode: StateClockMode) -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        let [content_cluster, keyring_cluster] =
+            PgCluster::start_many().expect("content and keyring clusters");
         let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
         let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 

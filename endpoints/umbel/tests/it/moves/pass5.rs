@@ -16,7 +16,7 @@ use umbel_store::lane::RecordDecl;
 use umbel_store::memory::{EraseDryRun, EraseRequest, MemoryClass, erase_plan};
 use umbel_store::{Expect, ReaderFilter, StoreError};
 use umbel_store_postgres::{FilesKeyring, KeyringBackend, NAMING_KEY, SchemaName};
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use super::*;
 use crate::backends_pg::{assert_no_secrets_leaked, collect_secrets, write_workspace};
@@ -513,7 +513,8 @@ fn switch_verifies_aux_state_and_target_open_aborts_expired_copying_and_unprepar
     //     `pg2`, and open `main` past `max_freeze_minutes`: target open MUST commit an `aborted`
     //     tombstone on `pg2` (without plaintext space id!), thaw `embedded`, and return
     //     `SPACE_BACKEND_UNSYNCED`!
-    let pg2 = PgCluster::start().expect("start pg2");
+    let pg2 = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+        .expect("start pg2");
     let mut secrets2 = secrets;
     secrets2.push(pg2.runtime().password());
     secrets2.push(pg2.admin().password());

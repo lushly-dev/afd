@@ -319,8 +319,8 @@ fn run_pg_dump(cluster: &PgCluster) -> Vec<u8> {
 
 #[test]
 fn canary_absent_from_pgdata_wal_and_pg_dump() {
-    let mut content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [mut content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 

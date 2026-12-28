@@ -33,11 +33,11 @@ use crate::support::{open_runtime_and_admin, test_schema};
 
 #[test]
 fn round9_legacy_kr_preceding_meta_retired_at_retains_in_window_then_destroys() {
-    let content = Arc::new(PgCluster::start().expect("content cluster"));
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
+    let content = Arc::new(content);
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 
@@ -116,10 +116,10 @@ fn start_pg_keyring_and_content(
     Arc<TestClock>,
     Arc<PostgresKeyring>,
 ) {
-    let content = Arc::new(PgCluster::start().expect("content cluster"));
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
+    let content = Arc::new(content);
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
     let clock = Arc::new(TestClock::new(t0));
@@ -1095,11 +1095,11 @@ fn round12_aborted_commit_delayed_destroying_not_reported_as_cleanup_failed() {
 
 #[test]
 fn round12_rekey_on_demand_final_batch_committed_with_dead_lease_reports_updated_live_epochs() {
-    let content = Arc::new(PgCluster::start().expect("content cluster"));
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
+    let content = Arc::new(content);
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 

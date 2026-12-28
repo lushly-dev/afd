@@ -16,7 +16,7 @@ use umbel_store_postgres::{
     KeyringBackend, MigrationStatus, NAMING_KEY, PostgresKeyring, TestKeyService, TxMode,
     advisory_lock_key, begin_write_tx, migrate_keyring, migrate_meta, verify_pg_keyring_pool,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::{open_runtime_and_admin, test_schema};
 
@@ -97,8 +97,7 @@ fn exec_runtime_sql_err_code(
 
 #[test]
 fn keyring_v4_revokes_all_direct_runtime_writes_and_upgrades_from_v3() {
-    let content = PgCluster::start().expect("content cluster");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
 
@@ -167,7 +166,8 @@ fn keyring_v4_revokes_all_direct_runtime_writes_and_upgrades_from_v3() {
         .expect("bootstrap root and core keys");
     let naming = pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
     {
-        let v3_copy = PgCluster::start().expect("v3 backup cluster");
+        let v3_copy = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+            .expect("v3 backup cluster");
         let (v3_pool, v3_admin) = open_runtime_and_admin(&v3_copy);
         migrate_keyring(&v3_admin, v3_copy.runtime().user()).expect("migrate v3 copy");
         let dump_out =
@@ -290,8 +290,7 @@ struct V4KeyringFixture {
 }
 
 fn setup_v4_keyring() -> V4KeyringFixture {
-    let content = PgCluster::start().expect("content cluster");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
@@ -857,7 +856,8 @@ fn epoch_copy_batch_preserves_retired_at_for_backup_verify() {
         .pg_kr
         .get_or_create_long_lived(NAMING_KEY)
         .expect("naming");
-    let copy_cluster = PgCluster::start().expect("retired-copy verify cluster");
+    let copy_cluster = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+        .expect("retired-copy verify cluster");
     let (copy_pool, copy_admin) = open_runtime_and_admin(&copy_cluster);
     migrate_keyring(&copy_admin, copy_cluster.runtime().user()).expect("migrate copy cluster");
     let dump_out = std::process::Command::new(fx.kr_cluster.binaries().pg_dump().expect("pg_dump"))

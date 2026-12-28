@@ -69,11 +69,10 @@ impl KeyService for WrongHandleKeyService {
 
 #[test]
 fn content_retired_at_backdating_cannot_destroy_inside_recovery_window() {
-    let content = PgCluster::start().expect("content cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 
@@ -372,11 +371,10 @@ fn files_host_rotation_sweeps_stale_tmp_links_and_exact_16mib_destroy_succeeds()
 
 #[test]
 fn round6_pre_retirement_backdated_meta_retired_at_is_overwritten_at_retirement() {
-    let content = PgCluster::start().expect("content cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 
@@ -535,11 +533,10 @@ fn round6_pre_retirement_backdated_meta_retired_at_is_overwritten_at_retirement(
 
 #[test]
 fn round6_future_meta_switched_at_cannot_postpone_forced_epoch_maintenance() {
-    let content = PgCluster::start().expect("content cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 
@@ -1054,11 +1051,10 @@ fn round7_root_alloc_intent_invisible_to_base_null_query_and_recovered_on_crash(
 
 #[test]
 fn round7_retirement_timestamps_sampled_after_head_lock_and_commit() {
-    let content = PgCluster::start().expect("content cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 
@@ -1386,11 +1382,10 @@ fn round7_concurrent_active_period_and_fresh_next_same_epoch_succeeds() {
 
 #[test]
 fn round8_clock_skew_replay_refuses_before_persisting_and_recovers_once_clock_catches_up() {
-    let content = PgCluster::start().expect("content cluster");
+    let [content, kr_cluster] = PgCluster::start_many().expect("content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content);
     migrate_meta(&content_admin, content.runtime().user()).expect("migrate meta");
 
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);
     migrate_keyring(&kr_admin, kr_cluster.runtime().user()).expect("migrate keyring");
 

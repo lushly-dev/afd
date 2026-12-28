@@ -216,8 +216,7 @@ fn shared_deployment_multi_instance_startup_guards_and_doctor() {
     run_with_isolated_softhsm(
         "deployment::shared_deployment_multi_instance_startup_guards_and_doctor",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let secrets = collect_secrets(&content, Some(&keyring), Some(&hsm));
 
             let shared_toml = render_shared_toml(&content, &keyring, &hsm, "shared", 24, true);
@@ -781,8 +780,7 @@ fn deployment_guards_http_server_lease_and_shared_edge_cases() {
     run_with_isolated_softhsm(
         "deployment::deployment_guards_http_server_lease_and_shared_edge_cases",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             // 1. Missing `@state` schema before `store-init` returns `STORE_SCHEMA_OUTDATED`
             //    (never `STORE_IO`) with a suggestion naming `store-init`.
@@ -1698,8 +1696,7 @@ fn shared_http_lifecycle_and_peer_digest_identity_guards() {
     run_with_isolated_softhsm(
         "deployment::shared_http_lifecycle_and_peer_digest_identity_guards",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let keyring = PgCluster::start().expect("start keyring cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             // Create a second database inside the same content cluster to prove Blocker 5 catches
             // same-alias peers pointing at different databases even on the same system_identifier.
@@ -3051,8 +3048,7 @@ fn shared_deployment_keeps_task_input_and_advertises_tasks_1_1() {
     run_with_isolated_softhsm(
         "deployment::shared_deployment_keeps_task_input_and_advertises_tasks_1_1",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -3263,8 +3259,7 @@ fn store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_share
     run_with_isolated_softhsm(
         "deployment::store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_shared",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             let single_cli_toml = render_shared_toml(&content, &keyring, &hsm, "single", 24, false);
             let single_probe_toml =
@@ -3682,8 +3677,7 @@ fn store_move_state_preserves_marker_on_authority_failure_and_aborts_cleanly() {
     run_with_isolated_softhsm(
         "deployment::store_move_state_preserves_marker_on_authority_failure_and_aborts_cleanly",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             let single_cli_toml = render_shared_toml(&content, &keyring, &hsm, "single", 24, false);
             let ws = write_workspace(&single_cli_toml);

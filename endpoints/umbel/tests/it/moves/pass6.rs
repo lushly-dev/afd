@@ -26,7 +26,7 @@ use umbel_store::memory::{
 };
 use umbel_store::{Expect, ReaderFilter, SearchIndex as _, StoreError};
 use umbel_store_postgres::{FilesKeyring, Keyring, KeyringBackend, NAMING_KEY, SchemaName};
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use super::*;
 use crate::backends_pg::{assert_no_secrets_leaked, collect_secrets, write_workspace};
@@ -117,8 +117,7 @@ fn embedded_prepare_atomic_emptiness_populated_index_target_and_switch_index_dig
 
     // --- Part B: `#131` populated rev-0 lexical index refused on both PG and embedded targets,
     //     `#132` switch rejects deleted target lexical index, `#126` refused move leaves pg2 clean ---
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let secrets = collect_secrets(&pg1, Some(&pg2), None);
     let ws = write_workspace("");
     let opts_cli = |main_backend: &'static str, with_pg2: bool| MoveTomlOpts {
@@ -693,7 +692,8 @@ fn erasure_outbox_progress_and_aux_only_embedded_move_preserved() {
 
     // --- Part B: `#136` aux-only memory state (0 live/tombstoned records) moves `pg1 -> embedded` ---
     let ws2 = write_workspace("");
-    let pg_aux = PgCluster::start().expect("start pg_aux");
+    let pg_aux = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+        .expect("start pg_aux");
     let secrets2 = collect_secrets(&pg_aux, None, None);
     let opts2 = |main_backend: &'static str| MoveTomlOpts {
         main_backend,

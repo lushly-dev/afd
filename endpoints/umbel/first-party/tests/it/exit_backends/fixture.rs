@@ -37,7 +37,7 @@ use umbel_store_postgres::{
     StoredCertification, record_certification,
 };
 use umbel_testkit_idp::{Endpoint, Issuer, Pkce, ScriptedLogin, TestIdp};
-use umbel_testkit_pg::{PgCluster, SoftHsmToken};
+use umbel_testkit_pg::{PgCluster, PgClusterOptions, SoftHsmToken};
 use zeroize::Zeroizing;
 
 use crate::support::balancer::Balancer;
@@ -633,8 +633,60 @@ impl SharedPgDeployment {
         initial_files: &[(&str, String)],
         pool_size: Option<u32>,
     ) -> Self {
-        let content = PgCluster::start().expect("start content PgCluster");
-        let keyring = PgCluster::start().expect("start keyring PgCluster");
+        Self::start_inner(
+            hsm,
+            plugins,
+            extra_plugins,
+            extra_root,
+            edits,
+            initial_files,
+            pool_size,
+            false,
+        )
+        .await
+    }
+
+    /// Like [`Self::start`], keeping PostgreSQL's default durability settings (`fsync = on`,
+    /// `synchronous_commit = on`, `full_page_writes = on`, normal disk folder) for throughput
+    /// benchmarks.
+    pub async fn start_durable(
+        hsm: SoftHsmEnv,
+        plugins: &[&str],
+        extra_plugins: &str,
+        extra_root: &str,
+        edits: &[(&str, &str)],
+        initial_files: &[(&str, String)],
+        pool_size: Option<u32>,
+    ) -> Self {
+        Self::start_inner(
+            hsm,
+            plugins,
+            extra_plugins,
+            extra_root,
+            edits,
+            initial_files,
+            pool_size,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_inner(
+        hsm: SoftHsmEnv,
+        plugins: &[&str],
+        extra_plugins: &str,
+        extra_root: &str,
+        edits: &[(&str, &str)],
+        initial_files: &[(&str, String)],
+        pool_size: Option<u32>,
+        durable: bool,
+    ) -> Self {
+        let [content, keyring] = PgCluster::start_many_with([
+            PgClusterOptions::new().with_durable(durable),
+            PgClusterOptions::new().with_durable(durable),
+        ])
+        .expect("start content and keyring PgClusters");
         let kit = TestIdp::start().await.expect("start TestIdp");
         hosted::register(&kit);
 

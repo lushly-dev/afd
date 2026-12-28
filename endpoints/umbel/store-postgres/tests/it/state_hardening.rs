@@ -29,7 +29,7 @@ use umbel_store_postgres::{
     ensure_certify_scratch_table, list_certify_scratch, migrate_keyring, migrate_meta,
     migrate_state, record_certify_scratch,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::state_hardening_expiry::expiry_overlap_never_admits;
 use crate::support::open_runtime_and_admin;
@@ -43,7 +43,22 @@ pub(crate) fn setup_hardening_env() -> (
     PgStateContext,
     PgStateStores,
 ) {
-    setup_hardening_env_with_reload(DEFAULT_GENERATION_CHECK_INTERVAL)
+    setup_hardening_env_inner(DEFAULT_GENERATION_CHECK_INTERVAL, false)
+}
+
+/// [`setup_hardening_env`] with durable PostgreSQL defaults (`fsync = on`,
+/// `synchronous_commit = on`, `full_page_writes = on`), for tests that assert server durability
+/// settings.
+pub(crate) fn setup_hardening_env_durable() -> (
+    PgCluster,
+    PgCluster,
+    PgAdminConnection,
+    PgAdminConnection,
+    Arc<PostgresKeyring>,
+    PgStateContext,
+    PgStateStores,
+) {
+    setup_hardening_env_inner(DEFAULT_GENERATION_CHECK_INTERVAL, true)
 }
 
 /// [`setup_hardening_env`] with an explicit keyring cache `reload_interval`, for tests that
@@ -59,8 +74,26 @@ pub(crate) fn setup_hardening_env_with_reload(
     PgStateContext,
     PgStateStores,
 ) {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    setup_hardening_env_inner(reload_interval, false)
+}
+
+fn setup_hardening_env_inner(
+    reload_interval: Duration,
+    durable: bool,
+) -> (
+    PgCluster,
+    PgCluster,
+    PgAdminConnection,
+    PgAdminConnection,
+    Arc<PostgresKeyring>,
+    PgStateContext,
+    PgStateStores,
+) {
+    let [content_cluster, keyring_cluster] = PgCluster::start_many_with([
+        PgClusterOptions::new().with_durable(durable),
+        PgClusterOptions::new().with_durable(durable),
+    ])
+    .expect("content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -463,7 +496,8 @@ fn certify_keyring_fingerprint_distinguishes_copied_pg_keyrings() {
     // Start a second PG keyring cluster with the EXACT SAME `naming` key bytes (simulating a
     // logical copy/dump+restore of the keyring onto another cluster): their certify fingerprints
     // MUST differ so the copy cannot clear the original keyring's `certify_scratch` rows.
-    let kr2_cluster = PgCluster::start().expect("second keyring cluster");
+    let kr2_cluster = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+        .expect("second keyring cluster");
     let (kr2_pool, kr2_admin) = open_runtime_and_admin(&kr2_cluster);
     migrate_keyring(&kr2_admin, kr2_cluster.runtime().user()).expect("migrate second keyring");
     let ks2 = Arc::new(TestKeyService::new());

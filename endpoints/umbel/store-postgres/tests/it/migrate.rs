@@ -601,8 +601,8 @@ fn upgrade_schema_v1_space_to_v2_preserves_data_enforces_rls_and_serves_record_l
         PgSpaceContext, PostgresKeyring, TestKeyService, migrate_keyring,
     };
 
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -936,8 +936,8 @@ fn upgrade_v1_preserves_legacy_sealed_meta_standing_across_reindex_and_export() 
         PgSpaceContext, PostgresKeyring, TestKeyService, migrate_keyring,
     };
 
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
     migrate_meta(&content_admin, content_cluster.runtime().user()).expect("meta");

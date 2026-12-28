@@ -1596,8 +1596,7 @@ fn test_9_shared_deployment_workspace_refused_and_store_backup_not_applicable() 
     run_with_isolated_softhsm(
         "backup::test_9_shared_deployment_workspace_refused_and_store_backup_not_applicable",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             let mut cfg = String::new();
             let _ = writeln!(cfg, "config_version = 10");

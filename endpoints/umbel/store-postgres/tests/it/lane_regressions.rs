@@ -53,8 +53,8 @@ struct RegHarness {
 
 impl RegHarness {
     fn new(space_id: &str) -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        let [content_cluster, keyring_cluster] =
+            PgCluster::start_many().expect("start PostgreSQL clusters");
         let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
         let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 

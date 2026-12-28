@@ -131,9 +131,7 @@ fn post_switch_abort_concurrent_movers_and_unfrozen_abort_rejected() {
     run_with_isolated_softhsm(
         "moves::pass4::post_switch_abort_concurrent_movers_and_unfrozen_abort_rejected",
         |hsm| {
-            let pg1 = PgCluster::start().expect("start pg1");
-            let pg2 = PgCluster::start().expect("start pg2");
-            let kr = PgCluster::start().expect("start kr");
+            let [pg1, pg2, kr] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let mut secrets = collect_secrets(&pg1, Some(&kr), Some(&hsm));
             secrets.push(pg2.runtime().password());
             secrets.push(pg2.admin().password());
@@ -345,8 +343,7 @@ fn post_switch_abort_concurrent_movers_and_unfrozen_abort_rejected() {
 ///    switching (`#89`/`#101`).
 #[test]
 fn switched_missing_target_guard_expiry_tombstone_orphan_verified_and_target_expiry() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());
@@ -986,8 +983,7 @@ fn embedded_retained_index_at_db_mark_memory_only_checked_retire_and_empty_targe
 ///   `embedded -> pg1 -> pg2 -> embedded`!
 #[test]
 fn move_preserves_empty_kinds_active_erase_requests_and_large_roundtrip_parity() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());

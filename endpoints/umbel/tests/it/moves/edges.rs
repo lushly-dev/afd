@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use umbel_testkit_idp::{Client as KitClient, TestIdp};
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use super::*;
 use crate::backends_pg::{assert_no_secrets_leaked, collect_secrets, write_workspace};
@@ -550,8 +550,7 @@ fn concurrent_reads_and_writes_during_active_copy_and_verify_failure_auto_abort(
 /// 5. Switch refusing a modified source whose recomputed digest disagrees with signed `rec.digest` (`STORE_CORRUPT`).
 #[test]
 fn reverted_config_indeterminate_empty_target_unfinished_source_and_redaction() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());
@@ -874,8 +873,7 @@ source = "compiled:sp"
 ///    the same backend and rewrapped on another, and a PG->PG move reseals them at AD v2.
 #[test]
 fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());
@@ -1153,8 +1151,11 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
     let emb_keys_path = ws.path().join("state/spaces/main/store/memory.keys");
     assert!(emb_keys_path.is_file(), "embedded memory.keys missing");
 
-    let pg3 = PgCluster::start().expect("start pg3 for ad v1 source");
-    let pg4 = PgCluster::start().expect("start pg4 for ad v2 target");
+    let [pg3, pg4] = PgCluster::start_many_with([
+        PgClusterOptions::new().with_concurrency_exempt(true),
+        PgClusterOptions::new().with_concurrency_exempt(true),
+    ])
+    .expect("start pg3 and pg4");
     let mut secrets2 = collect_secrets(&pg3, None, None);
     secrets2.push(pg4.runtime().password());
     secrets2.push(pg4.admin().password());

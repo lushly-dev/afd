@@ -24,5 +24,8 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 tempfile = "3"
 time = { version = "0.3", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
 [lints]
 workspace = true

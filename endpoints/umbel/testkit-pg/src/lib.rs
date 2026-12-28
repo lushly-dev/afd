@@ -16,6 +16,7 @@
 
 mod ca;
 mod pg;
+mod resources;
 mod softhsm;
 
 use std::fmt;
@@ -27,6 +28,7 @@ pub use ca::{IssuedCertificate, TestCa, WRONG_HOST_NAME};
 pub use pg::{
     PgBinaries, PgCluster, PgClusterOptions, PgRole, PgTls, ServerCertMode, TcpAuthMethod,
 };
+pub use resources::DEFAULT_MAX_CLUSTERS;
 pub use softhsm::{SoftHsmBinaries, SoftHsmToken};
 
 /// Why a test cluster or SoftHSM token could not be started or configured.

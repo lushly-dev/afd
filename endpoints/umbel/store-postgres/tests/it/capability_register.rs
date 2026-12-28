@@ -121,7 +121,7 @@ fn each_backend_answers_as_the_capability_register_says() {
     );
 
     let pg_state = PgStateEnv::start(StateClockMode::Caller);
-    let pg = PgTestEnv::start();
+    let pg = PgTestEnv::start_exempt();
     let cache = tempfile::tempdir().unwrap();
     let ctx = pg.provision_space("main", cache.path());
     let memory = PgMemoryStore::new(ctx.clone());

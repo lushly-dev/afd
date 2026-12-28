@@ -27,7 +27,7 @@ use umbel_store_postgres::{
     PostgresKeyring, SchemaName, TestKeyService, TxAccess, begin_read_tx, derive_space_lookup_key,
     lookup_value, migrate_keyring, migrate_meta, migrate_space, seal_memory_part, wrap_data_key,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::open_runtime_and_admin;
 
@@ -58,15 +58,17 @@ fn setup_memory_space_with_ks(
     Arc<TestKeyService>,
     Arc<PostgresKeyring>,
 ) {
-    setup_memory_space_inner(space_name, [salt; 32], false)
+    setup_memory_space_inner(space_name, [salt; 32], false, false)
 }
 
 /// `statement_logging` turns `log_statement = 'all'` on for the content cluster before any
-/// connection to it is opened.
+/// connection to it is opened. `durable` keeps PostgreSQL's default durability settings and normal
+/// disk temp folder for benchmarks.
 fn setup_memory_space_inner(
     space_name: &str,
     salt: [u8; 32],
     statement_logging: bool,
+    durable: bool,
 ) -> (
     PgCluster,
     PgCluster,
@@ -76,8 +78,11 @@ fn setup_memory_space_inner(
     Arc<TestKeyService>,
     Arc<PostgresKeyring>,
 ) {
-    let content_cluster = PgCluster::start().expect("content cluster");
-    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let [content_cluster, keyring_cluster] = PgCluster::start_many_with([
+        PgClusterOptions::new().with_durable(durable),
+        PgClusterOptions::new().with_durable(durable),
+    ])
+    .expect("content and keyring clusters");
     if statement_logging {
         enable_statement_logging(&content_cluster);
     }
@@ -141,6 +146,21 @@ fn setup_memory_space(
     (c, k, s, ctx, mem)
 }
 
+fn setup_memory_space_durable(
+    space_name: &str,
+) -> (
+    PgCluster,
+    PgCluster,
+    SchemaName,
+    PgSpaceContext,
+    PgMemoryStore,
+) {
+    let mut salt = [0; 32];
+    getrandom::fill(&mut salt).expect("test schema salt");
+    let (c, k, s, ctx, mem, _ks, _pg_kr) = setup_memory_space_inner(space_name, salt, false, true);
+    (c, k, s, ctx, mem)
+}
+
 /// A memory space whose content cluster logs every statement from its first pooled connection.
 ///
 /// `pg_reload_conf()` only signals the postmaster and returns. A test that turned logging on
@@ -159,7 +179,7 @@ fn setup_logged_memory_space(
 ) {
     let mut salt = [0; 32];
     getrandom::fill(&mut salt).expect("test schema salt");
-    let (c, k, s, ctx, mem, _ks, _pg_kr) = setup_memory_space_inner(space_name, salt, true);
+    let (c, k, s, ctx, mem, _ks, _pg_kr) = setup_memory_space_inner(space_name, salt, true, false);
     (c, k, s, ctx, mem)
 }
 
@@ -721,7 +741,7 @@ fn recall_across_more_than_512_partitions_chunks_cleanly() {
 #[ignore = "exit-scale recall latency measurement for spec.md Amendments from step 4e"]
 fn measure_exit_scale_memory_recall_latency() {
     let (_content_cluster, _keyring_cluster, _schema, _ctx, memory) =
-        setup_memory_space("mem-bench", 0x66);
+        setup_memory_space_durable("mem-bench");
 
     let total_records = 5_000usize;
     let partitions = 16usize;
@@ -3714,6 +3734,7 @@ fn review_blind_erase_fails_closed_on_missing_or_stale_erase_target_marker() {
         matches!(stale_plan_res, Err(StoreError::Corrupt(_))),
         "erase_targets must fail closed on stale erase_target marker version, got {stale_plan_res:?}"
     );
+    drop((memory, _ctx, cc, _kc));
 
     // Case B: fresh space with 2 live records; plan while markers are intact, then delete 1
     // marker -> both `erase_targets` and `erase` must fail closed and delete ZERO records.
@@ -5306,6 +5327,7 @@ fn review_live_rotation_rejects_damaged_keyed_v1_record_and_version_envelopes() 
         matches!(rot_ver_res, Err(StoreError::SealInvalid { .. })),
         "live rotation must reject damaged keyed AD v1 version envelope, got {rot_ver_res:?}"
     );
+    drop((ka, admin, _memory, ctx, cc, _kc));
 
     // Case B: damaged `UV1K` magic prefix on unindexed `memory_records.sealed_record`.
     let (cc2, _kc2, schema2, ctx2, _memory2) = setup_memory_space("mem-embedded-v1", 0xc4);
@@ -5985,6 +6007,7 @@ fn review_import_rejects_empty_sealed_body_for_v1_and_v2_and_leaves_space_empty(
         cnt1.lines().any(|l| l.trim() == "0|0"),
         "rejected AD v1 empty-body import must leave destination empty, got:\n{cnt1}"
     );
+    drop((admin1, _mem1, cc1, _kc1));
 
     // Case B: pending AD v2 with empty `sealed.body`.
     let (cc2, _kc2, schema2, ctx2, mem2) = setup_memory_space("rev-empty-body-v2", 0xcf);

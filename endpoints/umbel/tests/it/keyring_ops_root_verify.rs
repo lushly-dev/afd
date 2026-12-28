@@ -304,8 +304,7 @@ fn store_root_rotate_and_keyring_verify_with_postgres_softhsm() {
     run_with_isolated_softhsm(
         "keyring_ops_root_verify::store_root_rotate_and_keyring_verify_with_postgres_softhsm",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let base_secrets = collect_secrets(&content, Some(&keyring), Some(&hsm));
 
             let toml = render_pg_toml(&PgTomlOptions {
@@ -509,8 +508,7 @@ fn store_root_rotate_rotates_and_retires_state_lookup_key_under_new_root() {
     run_with_isolated_softhsm(
         "keyring_ops_root_verify::store_root_rotate_rotates_and_retires_state_lookup_key_under_new_root",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let kr_cluster = PgCluster::start().expect("start keyring cluster");
+            let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let secrets = collect_secrets(&content, Some(&kr_cluster), Some(&hsm));
 
             let toml = render_pg_toml(&PgTomlOptions {

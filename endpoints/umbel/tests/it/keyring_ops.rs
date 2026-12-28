@@ -519,8 +519,7 @@ fn store_rekey_state_and_shared_host_keys_with_postgres_softhsm() {
     run_with_isolated_softhsm(
         "keyring_ops::store_rekey_state_and_shared_host_keys_with_postgres_softhsm",
         |hsm| {
-            let content = PgCluster::start().expect("start content cluster");
-            let kr_cluster = PgCluster::start().expect("start keyring cluster");
+            let [content, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
             const SHARED_AUTH_TOML: &str = r#"
 [principal]
 local_id = "corp/ops"

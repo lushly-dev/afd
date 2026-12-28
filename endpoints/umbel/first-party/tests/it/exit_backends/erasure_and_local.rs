@@ -45,7 +45,7 @@ use umbel_store_postgres::{
     migrate_keyring, migrate_meta, migrate_space, migrate_state,
 };
 use umbel_testkit_idp::ScriptedLogin;
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use super::fixture::{copy_dir_all, runtime_pool};
 use crate::support::hosted::{
@@ -443,8 +443,8 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
     ));
     let ks_dyn: Arc<dyn umbel_store_postgres::KeyService> = ks.clone();
 
-    let mut content_live = PgCluster::start().expect("start live content cluster");
-    let mut keyring_live = PgCluster::start().expect("start live keyring cluster");
+    let [mut content_live, mut keyring_live] =
+        PgCluster::start_many().expect("start live content and keyring clusters");
 
     // 1. Migrate keyring, meta, space `alpha`, and `@state`.
     let kr_admin = admin_connect(&keyring_live);
@@ -733,8 +733,11 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
 
     // 5. BEFORE the window: old dumps + old keyring copy STILL open all three!
     {
-        let c_before = PgCluster::start().expect("start restore-before content");
-        let kr_before = PgCluster::start().expect("start restore-before keyring");
+        let [c_before, kr_before] = PgCluster::start_many_with([
+            PgClusterOptions::new().with_concurrency_exempt(true),
+            PgClusterOptions::new().with_concurrency_exempt(true),
+        ])
+        .expect("start restore-before content and keyring");
         restore_pg_dump(
             &c_before,
             &content_dump,
@@ -840,8 +843,11 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
     //    - old dumps with CURRENT keyring open NONE of them (`EpochMissing`)
     //    - old dumps with OLD keyring copy open NONE of them either (`EpochMissing`)
     {
-        let c_after = PgCluster::start().expect("start restore-after content");
-        let kr_after = PgCluster::start().expect("start restore-after keyring");
+        let [c_after, kr_after] = PgCluster::start_many_with([
+            PgClusterOptions::new().with_concurrency_exempt(true),
+            PgClusterOptions::new().with_concurrency_exempt(true),
+        ])
+        .expect("start restore-after content and keyring");
         restore_pg_dump(
             &c_after,
             &content_dump,
@@ -985,7 +991,9 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
     {
         let f_clock = Arc::new(TestClock::new(T0_MS));
         let f_clock_dyn: Arc<dyn PgClock> = f_clock.clone();
-        let f_cluster = PgCluster::start().expect("start files-keyring PG cluster");
+        let f_cluster =
+            PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+                .expect("start files-keyring PG cluster");
         let kr_dir = tempfile::tempdir().unwrap();
         let kr_copy = tempfile::tempdir().unwrap();
 
@@ -1077,7 +1085,9 @@ fn point6_erasure_horizon_across_dumps_keyrings_canaries_and_files_contrast() {
         f_clock.advance_ms(i64::try_from(RECOVERY_DAYS + 1).unwrap() * DAY_MS);
         f_ka.destroy_epoch(1).unwrap();
 
-        let f_restore = PgCluster::start().expect("start files restore cluster");
+        let f_restore =
+            PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+                .expect("start files restore cluster");
         restore_pg_dump(
             &f_restore,
             &f_dump,

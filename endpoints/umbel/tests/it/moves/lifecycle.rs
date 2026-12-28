@@ -17,9 +17,7 @@ fn embedded_to_pg_pg_to_pg_back_to_embedded_revert_and_tamper() {
     run_with_isolated_softhsm(
         "moves::lifecycle::embedded_to_pg_pg_to_pg_back_to_embedded_revert_and_tamper",
         |hsm| {
-            let pg1 = PgCluster::start().expect("start pg1");
-            let pg2 = PgCluster::start().expect("start pg2");
-            let kr = PgCluster::start().expect("start keyring cluster");
+            let [pg1, pg2, kr] = PgCluster::start_many().expect("start PostgreSQL clusters");
             let mut secrets = collect_secrets(&pg1, Some(&kr), Some(&hsm));
             secrets.push(pg2.runtime().password());
             secrets.push(pg2.admin().password());

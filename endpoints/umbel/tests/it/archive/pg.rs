@@ -167,8 +167,8 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
     run_with_isolated_softhsm(
         "archive::pg::cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hygiene",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring_cluster = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring_cluster] =
+                PgCluster::start_many().expect("start PostgreSQL clusters");
             let base_secrets = collect_secrets(&content, Some(&keyring_cluster), Some(&hsm));
 
             let pg_cli_toml = render_pg_toml(&PgTomlOptions {

@@ -50,9 +50,7 @@ fn setup_two_content_clusters() -> (
     PgStateContext,
     PgStateContext,
 ) {
-    let c1 = PgCluster::start().expect("content cluster 1");
-    let c2 = PgCluster::start().expect("content cluster 2");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
+    let [c1, c2, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
     let (p1, a1) = open_runtime_and_admin(&c1);
     let (p2, a2) = open_runtime_and_admin(&c2);
@@ -641,8 +639,7 @@ fn setup_single_content_cluster() -> (
     Arc<PostgresKeyring>,
     PgStateContext,
 ) {
-    let c1 = PgCluster::start().expect("content cluster");
-    let kr_cluster = PgCluster::start().expect("keyring cluster");
+    let [c1, kr_cluster] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
     let (p1, a1) = open_runtime_and_admin(&c1);
     let (kr_pool, kr_admin) = open_runtime_and_admin(&kr_cluster);

@@ -41,7 +41,7 @@ use umbel_store_postgres::{
     SchemaName, TestClock, TestKeyService, encode_hex, migrate_keyring, migrate_meta,
     migrate_space, verify_files_keyring_copy, verify_pg_keyring_dump, verify_pg_keyring_pool,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::{KEYRING_RELOAD, open_runtime_and_admin};
 
@@ -202,8 +202,8 @@ fn root_rotate_hardening_rekey_preview_binding_and_pg_dump_insert_formats() {
     ));
     let ks_dyn: Arc<dyn KeyService> = Arc::clone(&ks) as Arc<dyn KeyService>;
 
-    let content_cluster = PgCluster::start().expect("start content cluster");
-    let keyring_cluster = PgCluster::start().expect("start keyring cluster");
+    let [content_cluster, keyring_cluster] =
+        PgCluster::start_many().expect("start PostgreSQL clusters");
 
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
@@ -542,8 +542,8 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     let ks_dyn: Arc<dyn KeyService> = Arc::clone(&test_ks) as Arc<dyn KeyService>;
 
     // --- 1. Start live content & keyring clusters (postgres keyring) ---
-    let mut content_cluster = PgCluster::start().expect("start content cluster");
-    let mut keyring_cluster = PgCluster::start().expect("start keyring cluster");
+    let [mut content_cluster, mut keyring_cluster] =
+        PgCluster::start_many().expect("start content and keyring clusters");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -725,8 +725,11 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     );
 
     // --- 3. Restore T0 dumps into fresh clusters: BEFORE recovery_days, BOTH keyrings open ---
-    let restored_content_cluster = PgCluster::start().expect("start restored content cluster");
-    let restored_keyring_cluster = PgCluster::start().expect("start restored keyring cluster");
+    let [restored_content_cluster, restored_keyring_cluster] = PgCluster::start_many_with([
+        PgClusterOptions::new().with_concurrency_exempt(true),
+        PgClusterOptions::new().with_concurrency_exempt(true),
+    ])
+    .expect("start restored content and keyring clusters");
     let content_grants = format!(
         "GRANT USAGE ON SCHEMA umbel_meta TO \"{u}\"; \
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA umbel_meta TO \"{u}\"; \
@@ -1101,7 +1104,9 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
     {
         let files_clock = Arc::new(TestClock::new(T0_MS));
         let files_clock_dyn: Arc<dyn PgClock> = Arc::clone(&files_clock) as Arc<dyn PgClock>;
-        let files_content = PgCluster::start().expect("start files-keyring content cluster");
+        let files_content =
+            PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+                .expect("start files-keyring content cluster");
         let (fc_pool, fc_admin) = open_runtime_and_admin(&files_content);
         migrate_meta(&fc_admin, files_content.runtime().user()).expect("migrate files meta");
 
@@ -1223,7 +1228,9 @@ fn erasure_horizon_postgres_vs_files_keyring_and_epoch_in_use() {
         drop(fc_pool);
         drop(files_content);
 
-        let files_restored = PgCluster::start().expect("start files restored cluster");
+        let files_restored =
+            PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+                .expect("start files restored cluster");
         let f_grants = format!(
             "GRANT USAGE ON SCHEMA umbel_meta TO \"{u}\"; \
              GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA umbel_meta TO \"{u}\"; \

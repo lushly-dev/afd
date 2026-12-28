@@ -16,6 +16,17 @@ route, and ships no binary.
   (`umbel_admin`), both non-superuser and `NOBYPASSRLS`.
 - Stops its `postgres` process and removes its temporary data, socket, TLS and token directories on
   drop.
+- On Linux, keeps throwaway cluster folders in `/dev/shm` when available, writable, and with at
+  least 4 GiB free (otherwise falls back to the normal temporary directory; `UMBEL_PG_TMPDIR`
+  overrides both). Runs `initdb --no-sync` and sets `fsync = off`, `synchronous_commit = off`, and
+  `full_page_writes = off` by default; pass `PgClusterOptions::new().with_durable(true)` for
+  throughput/latency or durability-settings tests.
+- Caps concurrent clusters per test process at 8 (`DEFAULT_MAX_CLUSTERS`, overridable via
+  `UMBEL_PG_MAX_CLUSTERS`). Tests that need several clusters at once acquire them together with
+  `PgCluster::start_many` / `PgCluster::start_many_with` (or opt out with
+  `with_concurrency_exempt(true)` when starting an extra cluster mid-test). Because the cap is
+  per test process, helpers such as `run_with_isolated_softhsm` that re-exec the test binary get
+  their own process gate of 8.
 
 ```rust
 let cluster = umbel_testkit_pg::PgCluster::start()?;
@@ -29,6 +40,8 @@ let token = umbel_testkit_pg::SoftHsmToken::new()?;
 | Variable | Purpose |
 | --- | --- |
 | `UMBEL_PG_BIN_DIR` | Directory containing `initdb`, `postgres`, `psql` (and `pg_ctl` / `pg_dump`); overrides `PATH` |
+| `UMBEL_PG_TMPDIR` | Parent directory for throwaway PostgreSQL cluster folders; overrides `/dev/shm` and the system temporary directory |
+| `UMBEL_PG_MAX_CLUSTERS` | Maximum concurrent PostgreSQL clusters per test process (positive integer; default `8`) |
 | `UMBEL_SOFTHSM2_UTIL` | Path to `softhsm2-util`; overrides `PATH` |
 | `UMBEL_SOFTHSM2_MODULE` | Path to `libsofthsm2.so` / `libsofthsm2.dylib`; overrides standard search paths |
 

@@ -3,8 +3,13 @@
 //! cluster identity separation, fail-closed binary discovery, and drop cleanup.
 
 use std::fs;
+#[cfg(not(unix))]
+use std::process::Command;
 #[cfg(unix)]
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use umbel_testkit_pg::{
     PgBinaries, PgCluster, PgClusterOptions, ServerCertMode, TcpAuthMethod, WRONG_HOST_NAME,
@@ -185,8 +190,7 @@ fn wrong_host_certificate_fixture_fails_verify_full_even_with_trusted_ca() {
 
 #[test]
 fn two_clusters_have_distinct_system_identifiers_and_clean_up_on_drop() {
-    let content = PgCluster::start().expect("start content cluster");
-    let keyring = PgCluster::start().expect("start keyring cluster");
+    let [content, keyring] = PgCluster::start_many().expect("start content and keyring clusters");
 
     let content_id = content
         .system_identifier(content.runtime())
@@ -343,5 +347,248 @@ fn tcp_auth_method_overrides_negotiate_expected_methods_and_keep_superuser_on_sc
     assert!(
         !trust_super.status.success(),
         "trust fixture must NEVER allow passwordless superuser login"
+    );
+}
+
+#[test]
+fn show_fsync_is_off_by_default_and_on_with_durable_option() {
+    let fast = PgCluster::start().expect("start default non-durable cluster");
+    assert_eq!(
+        fast.run_sql_tcp(fast.runtime(), "SHOW fsync;")
+            .expect("SHOW fsync"),
+        "off"
+    );
+    assert_eq!(
+        fast.run_sql_tcp(fast.runtime(), "SHOW synchronous_commit;")
+            .expect("SHOW synchronous_commit"),
+        "off"
+    );
+    assert_eq!(
+        fast.run_sql_tcp(fast.runtime(), "SHOW full_page_writes;")
+            .expect("SHOW full_page_writes"),
+        "off"
+    );
+    drop(fast);
+
+    let durable = PgCluster::start_with(PgClusterOptions::new().with_durable(true))
+        .expect("start durable cluster");
+    assert_eq!(
+        durable
+            .run_sql_tcp(durable.runtime(), "SHOW fsync;")
+            .expect("SHOW fsync"),
+        "on"
+    );
+    assert_eq!(
+        durable
+            .run_sql_tcp(durable.runtime(), "SHOW synchronous_commit;")
+            .expect("SHOW synchronous_commit"),
+        "on"
+    );
+    assert_eq!(
+        durable
+            .run_sql_tcp(durable.runtime(), "SHOW full_page_writes;")
+            .expect("SHOW full_page_writes"),
+        "on"
+    );
+}
+
+#[test]
+fn data_dir_uses_shm_on_linux_and_honors_umbel_pg_tmpdir() {
+    const CHILD_MODE: &str = "UMBEL_TESTKIT_PG_TMPDIR_CHILD";
+    if let Ok(mode) = std::env::var(CHILD_MODE) {
+        match mode.as_str() {
+            "override" => {
+                let expected = std::env::var_os("UMBEL_PG_TMPDIR").expect("UMBEL_PG_TMPDIR set");
+                let cluster = PgCluster::start().expect("start cluster under UMBEL_PG_TMPDIR");
+                assert!(
+                    cluster.data_dir().starts_with(&expected),
+                    "expected data_dir under {:?}, got {}",
+                    expected,
+                    cluster.data_dir().display()
+                );
+            }
+            "default" => {
+                let cluster = PgCluster::start().expect("start default cluster");
+                #[cfg(target_os = "linux")]
+                {
+                    let shm = std::path::Path::new("/dev/shm");
+                    let shm_ready = shm.is_dir()
+                        && rustix::fs::access(
+                            shm,
+                            rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+                        )
+                        .is_ok()
+                        && rustix::fs::statvfs(shm).is_ok_and(|st| {
+                            let block = if st.f_frsize > 0 {
+                                st.f_frsize
+                            } else {
+                                st.f_bsize
+                            };
+                            st.f_bavail.saturating_mul(block) >= 4 * 1024 * 1024 * 1024
+                        });
+                    if shm_ready {
+                        assert!(
+                            cluster.data_dir().starts_with(shm),
+                            "expected default Linux data_dir under /dev/shm, got {}",
+                            cluster.data_dir().display()
+                        );
+                    } else {
+                        let normal = std::env::temp_dir();
+                        assert!(
+                            cluster.data_dir().starts_with(&normal),
+                            "expected fallback Linux data_dir under {}, got {}",
+                            normal.display(),
+                            cluster.data_dir().display()
+                        );
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let normal = std::env::temp_dir();
+                    assert!(
+                        cluster.data_dir().starts_with(&normal),
+                        "expected default non-Linux data_dir under {}, got {}",
+                        normal.display(),
+                        cluster.data_dir().display()
+                    );
+                }
+                drop(cluster);
+
+                let durable = PgCluster::start_with(PgClusterOptions::new().with_durable(true))
+                    .expect("start durable cluster");
+                let normal = std::env::temp_dir();
+                assert!(
+                    durable.data_dir().starts_with(&normal),
+                    "expected durable data_dir under {}, got {}",
+                    normal.display(),
+                    durable.data_dir().display()
+                );
+            }
+            other => panic!("unexpected child mode: {other}"),
+        }
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current_exe");
+
+    // 1. Default placement (UMBEL_PG_TMPDIR unset): `/dev/shm` on Linux, normal temp dir on
+    //    macOS/Windows, and normal temp dir for durable clusters.
+    let default_out = Command::new(&exe)
+        .args([
+            "--exact",
+            "cluster::data_dir_uses_shm_on_linux_and_honors_umbel_pg_tmpdir",
+            "--nocapture",
+        ])
+        .env(CHILD_MODE, "default")
+        .env_remove("UMBEL_PG_TMPDIR")
+        .output()
+        .expect("spawn default tmpdir child");
+    assert!(
+        default_out.status.success(),
+        "default tmpdir child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        default_out.status,
+        String::from_utf8_lossy(&default_out.stdout),
+        String::from_utf8_lossy(&default_out.stderr),
+    );
+
+    // 2. UMBEL_PG_TMPDIR override wins over both `/dev/shm` and the normal temporary folder.
+    let custom_dir = tempfile::tempdir().expect("custom tmpdir");
+    let override_out = Command::new(&exe)
+        .args([
+            "--exact",
+            "cluster::data_dir_uses_shm_on_linux_and_honors_umbel_pg_tmpdir",
+            "--nocapture",
+        ])
+        .env(CHILD_MODE, "override")
+        .env("UMBEL_PG_TMPDIR", custom_dir.path())
+        .output()
+        .expect("spawn override tmpdir child");
+    assert!(
+        override_out.status.success(),
+        "override tmpdir child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        override_out.status,
+        String::from_utf8_lossy(&override_out.stdout),
+        String::from_utf8_lossy(&override_out.stderr),
+    );
+}
+
+#[test]
+fn concurrency_limit_of_two_blocks_third_start_until_one_is_dropped() {
+    const CHILD_FLAG: &str = "UMBEL_TESTKIT_PG_LIMIT_CHILD";
+    if std::env::var_os(CHILD_FLAG).is_some() {
+        let tmp_root =
+            std::path::PathBuf::from(std::env::var_os("UMBEL_PG_TMPDIR").expect("UMBEL_PG_TMPDIR"));
+        let count_upg_dirs = || -> usize {
+            fs::read_dir(&tmp_root)
+                .expect("read UMBEL_PG_TMPDIR")
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with("upg-"))
+                })
+                .count()
+        };
+
+        let [c1, c2] = PgCluster::start_many().expect("start first two clusters");
+        assert_eq!(count_upg_dirs(), 2, "expected two active cluster dirs");
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
+        let third = thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let c3 = PgCluster::start().expect("start third cluster after drop");
+            let one = c3
+                .run_sql_tcp(c3.runtime(), "SELECT 1;")
+                .expect("query third cluster");
+            assert_eq!(one, "1");
+            let _ = started_tx.send(());
+            drop(c3);
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("third thread entered");
+        // Without a working gate, `create_cluster_dir` runs immediately before `initdb` and creates
+        // a 3rd `upg-*` folder within milliseconds even on loaded machines.
+        assert!(
+            started_rx.recv_timeout(Duration::from_millis(600)).is_err(),
+            "third PgCluster::start must wait while two clusters are alive under limit=2"
+        );
+        assert_eq!(
+            count_upg_dirs(),
+            2,
+            "third PgCluster::start must not even create its cluster folder before one of the first two drops"
+        );
+
+        drop(c1);
+        started_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("third PgCluster::start must proceed once one cluster is dropped");
+        third.join().expect("join third cluster thread");
+        drop(c2);
+        return;
+    }
+
+    let tmp_root = tempfile::tempdir().expect("isolated UMBEL_PG_TMPDIR for limit=2 test");
+    let exe = std::env::current_exe().expect("current_exe");
+    let out = Command::new(exe)
+        .args([
+            "--exact",
+            "cluster::concurrency_limit_of_two_blocks_third_start_until_one_is_dropped",
+            "--nocapture",
+        ])
+        .env(CHILD_FLAG, "1")
+        .env("UMBEL_PG_MAX_CLUSTERS", "2")
+        .env("UMBEL_PG_TMPDIR", tmp_root.path())
+        .output()
+        .expect("spawn limit=2 child");
+    assert!(
+        out.status.success(),
+        "limit=2 child failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
     );
 }

@@ -27,7 +27,7 @@ use umbel_store_postgres::{
     PgGraphStore, PgMemoryStore, PgPool, PgSpaceAdmin, PgSpaceContext, PostgresKeyring, SchemaName,
     TestKeyService, migrate_keyring, migrate_meta, migrate_space,
 };
-use umbel_testkit_pg::PgCluster;
+use umbel_testkit_pg::{PgCluster, PgClusterOptions};
 
 use crate::support::{open_runtime_and_admin, test_schema};
 
@@ -47,8 +47,8 @@ struct StreamingHarness {
 
 impl StreamingHarness {
     fn new(space_id: &str) -> Self {
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        let [content_cluster, keyring_cluster] =
+            PgCluster::start_many().expect("content and keyring clusters");
         let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
         let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
@@ -135,7 +135,8 @@ impl StreamingHarness {
         space_id: &str,
         store_tag: &str,
     ) -> (PgCluster, PgSpaceContext, PgSpaceAdmin) {
-        let cluster = PgCluster::start().expect("target cluster");
+        let cluster = PgCluster::start_with(PgClusterOptions::new().with_concurrency_exempt(true))
+            .expect("target cluster");
         let (pool, admin_conn) = open_runtime_and_admin(&cluster);
         migrate_meta(&admin_conn, cluster.runtime().user()).expect("migrate target meta");
         let schema = test_schema(space_id);

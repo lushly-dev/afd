@@ -468,8 +468,7 @@ fn streaming_export_import_handles_70_memory_versions_70_graph_rows_and_legacy_k
         prepare_pg_move_target, stream_pg_frozen_export,
     };
 
-    let pg1 = umbel_testkit_pg::PgCluster::start().expect("start pg1");
-    let pg2 = umbel_testkit_pg::PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = umbel_testkit_pg::PgCluster::start_many().expect("start PostgreSQL clusters");
     let (pool1, admin1) = crate::support::open_runtime_and_admin(&pg1);
     let (pool2, admin2) = crate::support::open_runtime_and_admin(&pg2);
     umbel_store_postgres::migrate_meta(&admin1, pg1.runtime().user()).expect("migrate meta 1");
@@ -925,8 +924,7 @@ fn pass4_retained_handle_thaw_registry_paged_lanes_and_streaming_check() {
         stream_pg_frozen_export, thaw_pg_space_checked,
     };
 
-    let pg1 = umbel_testkit_pg::PgCluster::start().expect("start pg1");
-    let pg2 = umbel_testkit_pg::PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = umbel_testkit_pg::PgCluster::start_many().expect("start PostgreSQL clusters");
     let (pool1, admin1) = crate::support::open_runtime_and_admin(&pg1);
     let (pool2, admin2) = crate::support::open_runtime_and_admin(&pg2);
     umbel_store_postgres::migrate_meta(&admin1, pg1.runtime().user()).expect("migrate meta 1");

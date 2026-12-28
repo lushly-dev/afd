@@ -22,8 +22,7 @@ use crate::backends_pg::{assert_no_secrets_leaked, collect_secrets, write_worksp
 /// Phase C aborts/retires an orphaned target if the source is no longer frozen for that move id.
 #[test]
 fn guarded_thaw_protects_newer_move_and_phase_c_aborts_orphan() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());

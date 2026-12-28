@@ -65,8 +65,7 @@ pub(super) fn copy_files_keyring(src_ws: &Path, dst_ws: &Path) {
 /// without leaving a `copying` or `verified` target on `pg2` while `pg1` remains writable!
 #[test]
 fn shared_host_abort_tombstone_blocks_concurrent_prepare() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());
@@ -427,8 +426,7 @@ fn embedded_graph_and_index_writers_reject_aborted_target_before_retire_mark() {
 ///    `SPACE_BACKEND_UNSYNCED` AND fails `spaces.moves` in `workspace-doctor`.
 #[test]
 fn warm_pg_host_detects_space_lookup_tamper_and_third_empty_backend_refused() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());
@@ -568,8 +566,7 @@ fn warm_pg_host_detects_space_lookup_tamper_and_third_empty_backend_refused() {
 /// 3. `store-move-abort` recovers an orphaned `copying` target whose source freeze is already gone.
 #[test]
 fn embedded_abort_crash_after_db_mark_doctor_target_expiry_and_orphan_recovery() {
-    let pg1 = PgCluster::start().expect("start pg1");
-    let pg2 = PgCluster::start().expect("start pg2");
+    let [pg1, pg2] = PgCluster::start_many().expect("start PostgreSQL clusters");
     let mut secrets = collect_secrets(&pg1, None, None);
     secrets.push(pg2.runtime().password());
     secrets.push(pg2.admin().password());

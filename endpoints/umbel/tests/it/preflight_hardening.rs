@@ -78,8 +78,7 @@ fn separation_failure_precedes_uncertified_backend_for_operator_and_non_operator
     run_with_isolated_softhsm(
         "preflight_hardening::separation_failure_precedes_uncertified_backend_for_operator_and_non_operator",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             // Initialize `pg` + `keyring` cleanly first (leaving `pg` uncertified).
             let init_toml = render_pg_toml(&PgTomlOptions {
@@ -208,8 +207,7 @@ fn cert_memo_invalidates_on_attest_rotation_and_malformed_json_precedes_key_erro
     run_with_isolated_softhsm(
         "preflight_hardening::cert_memo_invalidates_on_attest_rotation_and_malformed_json_precedes_key_error",
         |hsm| {
-            let content = PgCluster::start().expect("start content PG cluster");
-            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let [content, keyring] = PgCluster::start_many().expect("start PostgreSQL clusters");
 
             let toml = render_pg_toml(&PgTomlOptions {
                 content: &content,

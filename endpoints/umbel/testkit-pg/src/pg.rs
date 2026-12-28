@@ -7,11 +7,13 @@ use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+use crate::resources::{ClusterGate, SlotPermit, create_cluster_dir, global_cluster_gate};
 use crate::{
     Error, TestCa, executable_name, find_on_path, random_hex, set_owner_only_dir, write_file,
 };
@@ -267,7 +269,7 @@ impl TcpAuthMethod {
     }
 }
 
-/// Configuration options for [`PgCluster::start_with`].
+/// Configuration options for [`PgCluster::start_with`] and [`PgCluster::start_many_with`].
 #[derive(Debug, Clone)]
 pub struct PgClusterOptions {
     binaries: Option<PgBinaries>,
@@ -277,6 +279,8 @@ pub struct PgClusterOptions {
     server_cert_mode: ServerCertMode,
     tcp_auth: TcpAuthMethod,
     allow_plaintext_tcp: bool,
+    durable: bool,
+    concurrency_exempt: bool,
 }
 
 impl Default for PgClusterOptions {
@@ -289,6 +293,8 @@ impl Default for PgClusterOptions {
             server_cert_mode: ServerCertMode::Valid,
             tcp_auth: TcpAuthMethod::ScramSha256,
             allow_plaintext_tcp: false,
+            durable: false,
+            concurrency_exempt: false,
         }
     }
 }
@@ -296,7 +302,9 @@ impl Default for PgClusterOptions {
 impl PgClusterOptions {
     /// Default options: `umbel` database, `umbel_admin` and `umbel_runtime` roles, valid TLS
     /// certificate for `127.0.0.1`/`localhost`, `hostssl` with `scram-sha-256`, `hostnossl`
-    /// rejected.
+    /// rejected, non-durable throwaway settings (`initdb --no-sync`, `fsync = off`,
+    /// `synchronous_commit = off`, `full_page_writes = off`, `/dev/shm` on Linux when available),
+    /// and subject to the per-process concurrent cluster limit.
     pub fn new() -> Self {
         Self::default()
     }
@@ -340,6 +348,28 @@ impl PgClusterOptions {
     /// Allow non-TLS TCP connections (`hostnossl`) instead of rejecting them (default `false`).
     pub fn with_allow_plaintext_tcp(mut self, allow: bool) -> Self {
         self.allow_plaintext_tcp = allow;
+        self
+    }
+
+    /// Keep PostgreSQL's default durability settings (`fsync = on`, `synchronous_commit = on`,
+    /// `full_page_writes = on`), run `initdb` without `--no-sync`, and keep the cluster folder in
+    /// the normal temporary directory rather than `/dev/shm` (unless `UMBEL_PG_TMPDIR` is set).
+    ///
+    /// Use this for tests that measure throughput/latency or assert PostgreSQL durability
+    /// defaults.
+    pub fn with_durable(mut self, durable: bool) -> Self {
+        self.durable = durable;
+        self
+    }
+
+    /// Skip waiting on the per-process concurrent cluster limit while still counting toward active
+    /// clusters until dropped.
+    ///
+    /// Prefer [`PgCluster::start_many`] or [`PgCluster::start_many_with`] when a test starts
+    /// several clusters together; use this only when a test already holds clusters and must start
+    /// an extra cluster later so two tests cannot deadlock waiting on each other.
+    pub fn with_concurrency_exempt(mut self, exempt: bool) -> Self {
+        self.concurrency_exempt = exempt;
         self
     }
 }
@@ -424,7 +454,7 @@ impl PgTls {
 }
 
 /// A running throwaway local PostgreSQL cluster. Dropping it stops and reaps the `postgres`
-/// process and removes its temporary directory.
+/// process, removes its temporary directory, and releases its concurrency slot.
 pub struct PgCluster {
     binaries: PgBinaries,
     port: u16,
@@ -437,8 +467,12 @@ pub struct PgCluster {
     socket_dir: PathBuf,
     log_file: PathBuf,
     child: Option<Child>,
-    // Kept last so Rust drops it only after `Drop::drop` stops and reaps `child`.
+    // Field drop order runs after `Drop::drop` stops and reaps `child`:
+    // 1. `_dir` removes the temporary directory (freeing disk / `/dev/shm`),
+    // 2. `_slot` releases the per-process concurrency permit so the next waiter starts only after
+    //    both the postmaster and its data directory are gone.
     _dir: TempDir,
+    _slot: SlotPermit,
 }
 
 impl fmt::Debug for PgCluster {
@@ -467,30 +501,77 @@ impl PgCluster {
     /// Fails closed if identifiers are invalid, binaries are missing, or cluster initialisation or
     /// startup fails.
     pub fn start_with(options: PgClusterOptions) -> Result<Self, Error> {
-        validate_identifier(&options.database, "database")?;
-        validate_identifier(&options.admin_user, "admin_user")?;
-        validate_identifier(&options.runtime_user, "runtime_user")?;
-        if options.admin_user == options.runtime_user {
-            return Err(Error::new("admin_user and runtime_user must be distinct"));
-        }
-        if options.admin_user == BOOTSTRAP_SUPERUSER || options.runtime_user == BOOTSTRAP_SUPERUSER
-        {
-            return Err(Error::new(format!(
-                "admin_user and runtime_user must differ from `{BOOTSTRAP_SUPERUSER}`"
-            )));
+        let [cluster] = Self::start_many_with([options])?;
+        Ok(cluster)
+    }
+
+    /// Start `N` throwaway clusters with [`PgClusterOptions::default`], acquiring all `N`
+    /// concurrency slots in one call so concurrent multi-cluster tests cannot deadlock waiting on
+    /// one another.
+    ///
+    /// # Errors
+    /// Fails closed if required PostgreSQL binaries are missing or any cluster fails to start.
+    /// Already-started clusters and all acquired slots are cleaned up on error.
+    pub fn start_many<const N: usize>() -> Result<[Self; N], Error> {
+        Self::start_many_with(std::array::from_fn(|_| PgClusterOptions::default()))
+    }
+
+    /// Start `N` throwaway clusters with explicit `options`, acquiring all non-exempt concurrency
+    /// slots in one call so concurrent multi-cluster tests cannot deadlock waiting on one another.
+    ///
+    /// # Errors
+    /// Fails closed if any option is invalid, binaries are missing, or any cluster fails to start.
+    /// Already-started clusters and all acquired slots are cleaned up on error.
+    pub fn start_many_with<const N: usize>(
+        options: [PgClusterOptions; N],
+    ) -> Result<[Self; N], Error> {
+        let gate = global_cluster_gate()?;
+        Self::start_many_with_gate(options, gate, create_cluster_dir)
+    }
+
+    fn start_many_with_gate<const N: usize>(
+        options: [PgClusterOptions; N],
+        gate: &Arc<ClusterGate>,
+        make_dir: impl Fn(bool) -> Result<TempDir, Error>,
+    ) -> Result<[Self; N], Error> {
+        for opt in &options {
+            validate_options(opt)?;
         }
 
+        let non_exempt = options.iter().filter(|o| !o.concurrency_exempt).count();
+        let exempt = N - non_exempt;
+        let mut non_exempt_permits = ClusterGate::acquire(gate, non_exempt);
+        let mut exempt_permits = ClusterGate::acquire_exempt(gate, exempt);
+
+        let mut clusters = Vec::with_capacity(N);
+        for opt in options {
+            let permit = if opt.concurrency_exempt {
+                exempt_permits.pop()
+            } else {
+                non_exempt_permits.pop()
+            }
+            .ok_or_else(|| Error::new("internal concurrency permit count mismatch"))?;
+            let dir = make_dir(opt.durable)?;
+            clusters.push(Self::start_with_prepared(opt, permit, dir)?);
+        }
+
+        clusters
+            .try_into()
+            .map_err(|_| Error::new("internal cluster count mismatch"))
+    }
+
+    // `slot` is declared before `dir` so early `?` returns drop `dir` first and release `slot`
+    // only after the temporary directory is removed, matching `PgCluster`'s field drop order.
+    fn start_with_prepared(
+        options: PgClusterOptions,
+        slot: SlotPermit,
+        dir: TempDir,
+    ) -> Result<Self, Error> {
         let binaries = match options.binaries {
             Some(bins) => bins,
             None => PgBinaries::discover()?,
         };
 
-        // Keep the temp dir name short so `<dir>/s/.s.PGSQL.<port>` stays well under macOS's
-        // 104-byte Unix domain socket path limit.
-        let dir = tempfile::Builder::new()
-            .prefix("upg-")
-            .tempdir()
-            .map_err(|error| Error::new(format!("cannot create temp dir: {error}")))?;
         set_owner_only_dir(dir.path())?;
 
         let data_dir = dir.path().join("d");
@@ -547,7 +628,7 @@ impl PgCluster {
         let admin = make_role(&options.admin_user, &secrets_dir.join("admin.pass"))?;
         let runtime = make_role(&options.runtime_user, &secrets_dir.join("runtime.pass"))?;
 
-        run_initdb(&binaries, &data_dir, &superuser)?;
+        run_initdb(&binaries, &data_dir, &superuser, options.durable)?;
         write_pg_hba(
             &data_dir,
             &options.database,
@@ -572,6 +653,7 @@ impl PgCluster {
                 active_cert,
                 active_key,
                 &tls.ca_file,
+                options.durable,
             )?;
             match spawn_and_wait(
                 &binaries,
@@ -595,6 +677,7 @@ impl PgCluster {
                         log_file,
                         child: Some(child),
                         _dir: dir,
+                        _slot: slot,
                     };
                     cluster.provision_roles_and_database(options.tcp_auth)?;
                     return Ok(cluster);
@@ -857,6 +940,21 @@ impl Drop for PgCluster {
     }
 }
 
+fn validate_options(options: &PgClusterOptions) -> Result<(), Error> {
+    validate_identifier(&options.database, "database")?;
+    validate_identifier(&options.admin_user, "admin_user")?;
+    validate_identifier(&options.runtime_user, "runtime_user")?;
+    if options.admin_user == options.runtime_user {
+        return Err(Error::new("admin_user and runtime_user must be distinct"));
+    }
+    if options.admin_user == BOOTSTRAP_SUPERUSER || options.runtime_user == BOOTSTRAP_SUPERUSER {
+        return Err(Error::new(format!(
+            "admin_user and runtime_user must differ from `{BOOTSTRAP_SUPERUSER}`"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_identifier(name: &str, kind: &str) -> Result<(), Error> {
     if name.is_empty() || name.len() > 63 {
         return Err(Error::new(format!("{kind} must be 1 to 63 bytes")));
@@ -883,14 +981,23 @@ fn make_role(user: &str, password_file: &Path) -> Result<PgRole, Error> {
     })
 }
 
-fn run_initdb(binaries: &PgBinaries, data_dir: &Path, superuser: &PgRole) -> Result<(), Error> {
-    let output = Command::new(binaries.initdb())
-        .arg("-D")
+fn run_initdb(
+    binaries: &PgBinaries,
+    data_dir: &Path,
+    superuser: &PgRole,
+    durable: bool,
+) -> Result<(), Error> {
+    let mut cmd = Command::new(binaries.initdb());
+    cmd.arg("-D")
         .arg(data_dir)
         .args(["-U", superuser.user(), "--auth=scram-sha-256"])
         .arg("--pwfile")
         .arg(superuser.password_file())
-        .args(["--encoding=UTF8", "--locale=C"])
+        .args(["--encoding=UTF8", "--locale=C"]);
+    if !durable {
+        cmd.arg("--no-sync");
+    }
+    let output = cmd
         .output()
         .map_err(|error| Error::new(format!("cannot run initdb: {error}")))?;
     if !output.status.success() {
@@ -965,7 +1072,15 @@ fn write_pg_conf(
     cert_file: &Path,
     key_file: &Path,
     ca_file: &Path,
+    durable: bool,
 ) -> Result<(), Error> {
+    let durability = if durable {
+        ""
+    } else {
+        "fsync = off\n\
+         synchronous_commit = off\n\
+         full_page_writes = off\n"
+    };
     let conf = format!(
         "# Generated by umbel-testkit-pg\n\
          listen_addresses = '127.0.0.1'\n\
@@ -979,7 +1094,8 @@ fn write_pg_conf(
          ssl_ca_file = '{ca}'\n\
          ssl_min_protocol_version = 'TLSv1.2'\n\
          password_encryption = 'scram-sha-256'\n\
-         logging_collector = off\n",
+         logging_collector = off\n\
+         {durability}",
         sock = pg_conf_quote(socket_dir)?,
         cert = pg_conf_quote(cert_file)?,
         key = pg_conf_quote(key_file)?,
@@ -1183,5 +1299,125 @@ mod tests {
         assert!(removed.contains(&"PGHOST"));
         assert!(removed.contains(&"PGSERVICE"));
         assert!(removed.contains(&"PGSSLMODE"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_with_missing_or_full_shm_falls_back_to_normal_temp_dir() {
+        use crate::resources::{
+            LINUX_SHM_DIR, MIN_SHM_FREE_BYTES, materialize_temp_dir, plan_temp_dir, probe_shm,
+        };
+
+        let gate = ClusterGate::new(2);
+        let normal = std::env::temp_dir();
+
+        // Missing `/dev/shm` path -> falls back to normal temporary folder.
+        let missing_shm = normal.join("umbel-nonexistent-shm-dir");
+        let [missing_cluster] =
+            PgCluster::start_many_with_gate([PgClusterOptions::new()], &gate, |durable| {
+                let (writable, avail) = probe_shm(&missing_shm);
+                let plan = plan_temp_dir(
+                    None,
+                    durable,
+                    Some(&missing_shm),
+                    writable,
+                    avail,
+                    MIN_SHM_FREE_BYTES,
+                    normal.clone(),
+                );
+                materialize_temp_dir(plan)
+            })
+            .expect("start cluster with missing shm fallback");
+        assert!(
+            missing_cluster.data_dir().starts_with(&normal),
+            "expected fallback under {}, got {}",
+            normal.display(),
+            missing_cluster.data_dir().display()
+        );
+        drop(missing_cluster);
+
+        // `/dev/shm` too full (`min_shm_free_bytes = u64::MAX`) -> falls back to normal temp dir.
+        let shm = Path::new(LINUX_SHM_DIR);
+        let [full_cluster] =
+            PgCluster::start_many_with_gate([PgClusterOptions::new()], &gate, |durable| {
+                let (writable, avail) = probe_shm(shm);
+                let plan = plan_temp_dir(
+                    None,
+                    durable,
+                    Some(shm),
+                    writable,
+                    avail,
+                    u64::MAX,
+                    normal.clone(),
+                );
+                materialize_temp_dir(plan)
+            })
+            .expect("start cluster with full shm fallback");
+        assert!(
+            full_cluster.data_dir().starts_with(&normal),
+            "expected fallback under {} when shm is too full, got {}",
+            normal.display(),
+            full_cluster.data_dir().display()
+        );
+    }
+
+    // Windows CI runs `cargo test -p umbel-testkit-pg --lib` without PostgreSQL installed
+    // (`.github/workflows/umbel.yml`), so live-server unit tests stay off Windows.
+    #[cfg(not(windows))]
+    #[test]
+    fn start_many_with_gate_blocks_third_start_before_creating_dir_until_one_drops() {
+        use std::sync::mpsc;
+
+        let gate = ClusterGate::new(2);
+        let [c1, c2] = PgCluster::start_many_with_gate(
+            [PgClusterOptions::new(), PgClusterOptions::new()],
+            &gate,
+            create_cluster_dir,
+        )
+        .expect("start first two clusters");
+
+        let (dir_created_tx, dir_created_rx) = mpsc::channel();
+        let (started_tx, started_rx) = mpsc::channel();
+        let gate_third = Arc::clone(&gate);
+        let third = thread::spawn(move || {
+            let [c3] = PgCluster::start_many_with_gate(
+                [PgClusterOptions::new()],
+                &gate_third,
+                |durable| {
+                    let _ = dir_created_tx.send(());
+                    create_cluster_dir(durable)
+                },
+            )
+            .expect("start third cluster after drop");
+            let _ = started_tx.send(c3.run_sql_tcp(c3.runtime(), "SELECT 1;").expect("SELECT 1"));
+            drop(c3);
+        });
+
+        // Wait until the third start is actually blocked in the gate's waiter queue.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while gate.waiter_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "third start did not block on limit-2 gate"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            dir_created_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "third start must not create its temp dir while blocked on the gate"
+        );
+
+        drop(c1);
+        dir_created_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("third start must proceed to temp dir creation once one cluster drops");
+        let answer = started_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("third cluster must finish starting");
+        assert_eq!(answer, "1");
+        third.join().expect("join third cluster thread");
+        drop(c2);
     }
 }
