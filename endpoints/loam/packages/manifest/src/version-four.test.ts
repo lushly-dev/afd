@@ -689,6 +689,48 @@ describe('manifest profile version 4: ui.route_reader (#3586)', () => {
 		}
 	});
 
+	it('reads what a route reader needs in allOf, anyOf and oneOf branches (#6281)', () => {
+		const properties = { route: { type: 'string' }, id: { type: 'string' } };
+		const needs = (...required: string[]) => ({ type: 'object', properties, required });
+		const refusals = (branches: Record<string, unknown>) => {
+			const read = readManifest(
+				nativeManifest(4, {
+					commands: [
+						routeCommand({
+							input_schema: {
+								type: 'object',
+								properties: { ...properties, route: { type: 'string', pattern: '^/tally/' } },
+								required: ['route'],
+								...branches,
+							},
+						}),
+					],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				})
+			);
+			return read.ok ? [] : read.refusals.map(({ code }) => code);
+		};
+		const two = { type: 'object', minProperties: 2 };
+		for (const branches of [
+			{ allOf: [needs('route'), needs('id')] },
+			{ allOf: [two] },
+			{ anyOf: [needs('id'), two] },
+			{ oneOf: [needs('id'), needs('route', 'id')] },
+			{ allOf: [{ type: 'object', anyOf: [needs('id')] }] },
+		]) {
+			expect(refusals(branches), JSON.stringify(branches)).toEqual([
+				'MANIFEST_ROUTE_READER_INVALID',
+			]);
+		}
+		for (const branches of [
+			{ allOf: [needs('route'), { type: 'object', minProperties: 1 }] },
+			{ anyOf: [needs('route'), needs('id')] },
+			{ oneOf: [needs('id'), needs('route')] },
+		]) {
+			expect(refusals(branches), JSON.stringify(branches)).toEqual([]);
+		}
+	});
+
 	it('refuses ui.route_reader when input_schema declares minProperties > 1 (#3586)', () => {
 		const read = readManifest(
 			nativeManifest(4, {

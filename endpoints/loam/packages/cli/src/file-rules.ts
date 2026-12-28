@@ -82,6 +82,9 @@ function resolve(path: string, symlinks: AppTree['symlinks']): Resolved | undefi
 	return { path: done.join('/'), linked };
 }
 
+/** A manifest's path as a package names it: no `./`, doubled or trailing `/`. Links on the way keep their names. */
+export const packedPath = (path: string): string => (resolve(path, {}) as Resolved).path;
+
 function exists(tree: AppTree, path: string): boolean {
 	if (path === '') return true;
 	if (tree.files[path] !== undefined) return true;

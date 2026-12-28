@@ -10,6 +10,8 @@ export type FrontmatterResult =
 	| { ok: false; message: string };
 
 const MAX_FRONTMATTER_DEPTH = 16;
+/** The header of a block of text: `|` or `>`, and `-` for no line break at its end. */
+const TEXT_BLOCK = /^[|>]-?$/;
 const FORBIDDEN_KEYS = new Set(['<<', '__proto__', 'constructor', 'prototype']);
 
 /** Recursively validate a JSON-parsed value for forbidden keys and maximum nesting depth. */
@@ -261,12 +263,19 @@ function parseBlock(
 					if (!nested.ok) return nested;
 					obj[key] = nested.value;
 					idx = nested.next;
+				} else if (TEXT_BLOCK.test(rest)) {
+					// The key's own column, past the `-` and its spaces, as the next property's would be.
+					const keyIndent = seqIndent + line.text.length - after.length;
+					const block = readTextBlock(lines, idx, rest, keyIndent);
+					obj[key] = block.text;
+					idx = block.next;
 				} else {
 					const scalar = parseScalar(rest, depth + 1);
 					if (!scalar.ok) return scalar;
 					obj[key] = scalar.value;
 				}
 				// Read remaining properties of this list item's map at indent > seqIndent
+				while (idx < lines.length && (lines[idx] as Line).text === '') idx++;
 				if (idx < lines.length && (lines[idx] as Line).indent > seqIndent) {
 					const mapIndent = (lines[idx] as Line).indent;
 					const more = parseMap(lines, idx, mapIndent, obj, depth + 1);
@@ -300,6 +309,36 @@ function findKeyColon(text: string): number {
 	if (after !== undefined && after !== ' ' && after !== '\t') return -1;
 	const key = text.slice(0, idx).trim();
 	return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) ? idx : -1;
+}
+
+/** Read the text of a `|` or `>` block whose key is at `keyIndent`: every line indented deeper. */
+function readTextBlock(
+	lines: readonly Line[],
+	start: number,
+	style: string,
+	keyIndent: number
+): { text: string; next: number } {
+	const blockLines: string[] = [];
+	let blockIndent = -1;
+	let idx = start;
+	while (idx < lines.length) {
+		let sub = lines[idx] as Line;
+		if (sub.comment) {
+			// Indented like the block's text, it is text; indented less, it ends the block.
+			if (sub.comment.indent < Math.max(blockIndent, keyIndent + 1)) break;
+			sub = { ...sub, ...sub.comment };
+		}
+		if (sub.text === '') {
+			blockLines.push('');
+			idx++;
+			continue;
+		}
+		if (sub.indent <= keyIndent) break;
+		if (blockIndent < 0) blockIndent = sub.indent;
+		blockLines.push(' '.repeat(Math.max(0, sub.indent - blockIndent)) + sub.text);
+		idx++;
+	}
+	return { text: blockLines.join(style.startsWith('>') ? ' ' : '\n').trim(), next: idx };
 }
 
 function parseMap(
@@ -341,30 +380,10 @@ function parseMap(
 		if (!value.ok) return value;
 		const rest = value.text;
 		idx++;
-		if (/^[|>]-?$/.test(rest)) {
-			const blockLines: string[] = [];
-			let blockIndent = -1;
-			while (idx < lines.length) {
-				let sub = lines[idx] as Line;
-				if (sub.comment) {
-					// Indented like the block's text, it is text; indented less, it ends the block.
-					if (sub.comment.indent < Math.max(blockIndent, mapIndent + 1)) break;
-					sub = { ...sub, ...sub.comment };
-				}
-				if (sub.text === '') {
-					blockLines.push('');
-					idx++;
-					continue;
-				}
-				if (sub.indent <= mapIndent) break;
-				if (blockIndent < 0) blockIndent = sub.indent;
-				blockLines.push(' '.repeat(Math.max(0, sub.indent - blockIndent)) + sub.text);
-				idx++;
-			}
-			const joined = rest.startsWith('>')
-				? blockLines.join(' ').trim()
-				: blockLines.join('\n').trim();
-			target[key] = joined;
+		if (TEXT_BLOCK.test(rest)) {
+			const block = readTextBlock(lines, idx, rest, mapIndent);
+			target[key] = block.text;
+			idx = block.next;
 			continue;
 		}
 		if (rest === '') {

@@ -69,6 +69,43 @@ describe('a comment in pack frontmatter', () => {
 	});
 });
 
+describe('the first property of a list item', () => {
+	it.each([
+		['a comment', '    # what to look for\n'],
+		['a comment at the margin', '# what to look for\n'],
+		['a blank line', '\n'],
+		['a comment and a blank line', '    # what to look for\n\n'],
+	])('may be followed by %s', (_name, between) => {
+		expect(read(`args:\n  - name: query\n${between}    type: string\n  - name: next`).args).toEqual(
+			[{ name: 'query', type: 'string' }, { name: 'next' }]
+		);
+	});
+
+	it.each([
+		['|', 'one\n#2\n  three'],
+		['>-', 'one #2   three'],
+	])('may be a %s block', (style, description) => {
+		const item = `  - description: ${style} # x\n      one\n      #2\n        three\n    # y\n    name: a`;
+		expect(read(`args:\n${item}\n  - name: b\nc: d`)).toEqual({
+			args: [{ description, name: 'a' }, { name: 'b' }],
+			c: 'd',
+		});
+	});
+
+	it('may be a block that ends the list item', () => {
+		expect(read('args:\n  - a: |\n      one\n\n  - b: |\n      two').args).toEqual([
+			{ a: 'one' },
+			{ b: 'two' },
+		]);
+	});
+
+	it('still refuses a later property at another indentation', () => {
+		expect(() => read('args:\n  - a: b\n\n    c: d\n      e: f')).toThrow(
+			'Unexpected indentation at frontmatter line 6'
+		);
+	});
+});
+
 describe('pack frontmatter values', () => {
 	it.each([
 		['>-', 'Drafts notes.'],

@@ -866,10 +866,28 @@ function summaryRules(manifest: ManifestV6, found: Findings): void {
 	}
 }
 
+/** True when `route` alone cannot meet the schema's shape, its branches read as `needsInputShape` reads them. */
+const needsBeyondRoute = (schema: unknown): boolean => {
+	const { required, minProperties, allOf, anyOf, oneOf } = (schema ?? {}) as Record<
+		string,
+		unknown
+	>;
+	return (
+		(Array.isArray(required) && required.some((name) => name !== 'route')) ||
+		Number(minProperties) > 1 ||
+		(Array.isArray(allOf) && allOf.some(needsBeyondRoute)) ||
+		[anyOf, oneOf].some(
+			(branches) =>
+				Array.isArray(branches) && branches.length > 0 && branches.every(needsBeyondRoute)
+		)
+	);
+};
+
 /**
  * `ui.route_reader` (#3586): a declared command of a native or view app with `effects = ["inspect"]`,
  * no `confirm_prompt`, no view resource, not hidden from `palette`, whose packed input schema requires a
- * string `route` and no other required property. A mounted app's commands are unknown until discovery.
+ * string `route` and, at its root and in its branches, no other property. A mounted app's commands are
+ * unknown until discovery.
  */
 function routeReaderRules(manifest: ManifestV6, found: Findings): void {
 	const command = manifest.ui?.route_reader?.command;
@@ -879,18 +897,16 @@ function routeReaderRules(manifest: ManifestV6, found: Findings): void {
 		typeof declared?.input_schema === 'object' && declared.input_schema !== null
 			? (declared.input_schema as {
 					properties?: Record<string, { type?: unknown }>;
-					required?: unknown[];
-					minProperties?: unknown;
+					required?: unknown;
 				})
 			: undefined;
-	const required = Array.isArray(schema?.required) ? schema.required : [];
 	// Un-inlined schema path strings are refused by `packedRules` (and inlined first by `checkApp`).
 	const acceptsRoute =
 		schema === undefined ||
 		(schema.properties?.route?.type === 'string' &&
-			required.includes('route') &&
-			required.every((name) => name === 'route') &&
-			!(typeof schema.minProperties === 'number' && schema.minProperties > 1));
+			Array.isArray(schema.required) &&
+			schema.required.includes('route') &&
+			!needsBeyondRoute(schema));
 	const why =
 		manifest.plugin.kind === 'mounted'
 			? 'A mounted app has no route reader'
