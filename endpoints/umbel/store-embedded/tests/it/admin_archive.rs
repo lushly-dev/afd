@@ -167,6 +167,33 @@ fn freeze_blocks_writes_allows_reads_persists_across_reopen_and_thaws() {
         Err(StoreError::Frozen)
     ));
     assert!(matches!(space.index.writer(), Err(StoreError::Frozen)));
+    // Only this space's backup guard takes its index's writer lock, which keeps out every other
+    // holder.
+    {
+        let concrete = backend.open_space_concrete("main").unwrap();
+        let guard = umbel_store_embedded::lock_space_for_backup(
+            &dir.path().join("main"),
+            std::time::Duration::from_millis(opts().lock_timeout_ms),
+        )
+        .unwrap();
+        let held = concrete.tantivy.writer_for_backup(&guard).unwrap();
+        assert!(matches!(
+            concrete.tantivy.writer_for_backup(&guard),
+            Err(StoreError::Busy)
+        ));
+        drop(held);
+        drop(concrete.tantivy.writer_for_backup(&guard).unwrap());
+        drop(backend.open_space("other").unwrap());
+        let foreign = umbel_store_embedded::lock_space_for_backup(
+            &dir.path().join("other"),
+            std::time::Duration::from_millis(opts().lock_timeout_ms),
+        )
+        .unwrap();
+        assert!(matches!(
+            concrete.tantivy.writer_for_backup(&foreign),
+            Err(StoreError::Invalid(_))
+        ));
+    }
     let entry2 = samples::memory_entry(2, "human:ada", &["space"], "fact", "nope");
     assert!(matches!(
         space

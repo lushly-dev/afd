@@ -305,8 +305,8 @@ impl EmbeddedStores {
         }))
     }
 
-    /// Drop any cached handles for `space` after a move or abort changes its state.
-    #[cfg(feature = "store-postgres")]
+    /// Drop any cached handles for `space` after a move or abort changes its state, or before a
+    /// failed restore removes its files.
     pub(crate) fn evict(&self, space: &str) {
         if let Ok(mut caches) = self.caches.lock() {
             caches.opened.remove(space);

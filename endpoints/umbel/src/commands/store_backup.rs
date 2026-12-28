@@ -49,9 +49,9 @@ pub(super) struct SpaceCopy {
 
 /// Copy an embedded `space`'s physical stores into `target`, a new directory: `store.sqlite3`
 /// with `VACUUM INTO`, memory's stripped copy, and the index's live files, all while holding the
-/// index writer so no indexer commits or merges meanwhile. Caller must have reconciled `space`
-/// before acquiring `lock_space_for_backup` so this path never triggers exclusive move transitions
-/// while holding shared `move.lock` (D214 / D240).
+/// index's writer lock so no indexer commits or merges meanwhile, in a frozen space too. Caller
+/// must have reconciled `space` before acquiring `lock_space_for_backup` so this path never
+/// triggers exclusive move transitions while holding shared `move.lock` (D214 / D240).
 #[cfg(feature = "store-embedded")]
 pub(super) fn copy_space(
     stores: &Hub,
@@ -71,13 +71,14 @@ pub(super) fn copy_space(
             "workspace-backup copies embedded SQLite/Tantivy spaces only; use store-backup for PostgreSQL space archives".to_owned(),
         )));
     };
-    let mut writer = opened.index.writer().map_err(|e| command_error(&e))?;
+    let writer = tantivy
+        .writer_for_backup(backup_guard)
+        .map_err(|e| command_error(&e))?;
     let created = target
         .parent()
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| crate::archive::create_dir_0700(target));
     if let Err(e) = created {
-        writer.abort();
         return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
             refusal(
                 codes::STORE_BACKUP_EXISTS,
@@ -130,7 +131,6 @@ pub(super) fn copy_space(
         }
         Ok(SpaceCopy { files, memory })
     })();
-    writer.abort();
     drop(writer);
     if outcome.is_err() {
         let _ = fs::remove_dir_all(target);

@@ -88,7 +88,7 @@ pub use backend::{EmbeddedBackend, EmbeddedSpace, MoveRecordVerifier};
 #[cfg(feature = "store")]
 pub use connection::StoreOptions;
 #[cfg(feature = "store")]
-pub use index::{INDEX_SCHEMA_DIR, IndexCheck, IndexInfo, TantivyIndex};
+pub use index::{INDEX_SCHEMA_DIR, IndexBackupLock, IndexCheck, IndexInfo, TantivyIndex};
 #[cfg(feature = "store")]
 pub use inspect::{StoreCounts, read_change_traces_above_readonly, read_changes_head_readonly};
 #[cfg(feature = "store")]

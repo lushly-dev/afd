@@ -1159,6 +1159,14 @@ Two stores with equal content digests answer every read identically.
   `workspace-backup` and `workspace-restore` and a copy of each SQLite store before it is migrated. Step 6 adds the
   archive half to the same command: it tells the two formats apart by the manifest (an archive's `source` and
   `digest`).
+  **Amended 2026-12-27 ([#6275](https://github.com/lushly-dev/afd/issues/6275)):** `workspace-restore` also refuses
+  (`STORE_RESTORE_NOT_EMPTY`) while any folder under `state/spaces/`, declared or not, holds an `events.jsonl`: its
+  events name journal entries the restore would renumber. A physical `store-restore` checks the version its stores
+  record before it opens them. Stores from before the collapse (D259) stay for `umbel workspace migrate`, with a
+  `WORKSPACE_MIGRATION_REQUIRED` warning and no `healthy`; any other version is an error and nothing stays.
+  `workspace-backup` copies a space frozen for a move, through an index lock that cannot write, once it has asked
+  the move's target whether the source still serves: with no `[backends]`, in a build without PostgreSQL, with the
+  target out of reach or once the freeze has passed `max_freeze_minutes` it is still refused.
 
 ### 6.3 `store-move`
 

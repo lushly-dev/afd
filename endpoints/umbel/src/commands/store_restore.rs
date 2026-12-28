@@ -282,7 +282,7 @@ fn run_physical(
     manifest: &Value,
     now_ms: i64,
     loaded: Option<&LoadedPlugins>,
-) -> Result<Value, CommandError> {
+) -> Result<(Value, Option<Warning>), CommandError> {
     if workspace.config().backends.backend_of(space) != crate::workspace::EMBEDDED_BACKEND {
         return Err(crate::archive::restore_invalid(
             "physical store-backup.v1 directories restore into embedded spaces only; take a space archive with store-backup to restore into PostgreSQL",
@@ -362,9 +362,19 @@ fn run_physical(
                 &workspace.layout().state_dir(),
                 &space_dir.join(".restore-staging"),
             )?;
-            let opened = match stores
-                .embedded_space_under_physical_restore(space.as_str(), &_restore_guard)
-            {
+            // Held to the version its stores record before anything opens them, as a workspace
+            // restore is: one from before the collapse (D259) stays, unopened, for the migrator.
+            let checked = umbel_store_embedded::collapse::check_collapsed(&space_dir, lock_timeout);
+            let opened = match checked {
+                Err(umbel_store::StoreError::MigrationRequired(what)) => Ok(Err(what)),
+                checked => checked
+                    .and_then(|()| {
+                        stores
+                            .embedded_space_under_physical_restore(space.as_str(), &_restore_guard)
+                    })
+                    .map(Ok),
+            };
+            let opened = match opened {
                 Ok(opened) => opened,
                 Err(error) => {
                     undo(&planned);
@@ -373,10 +383,8 @@ fn run_physical(
             };
             (bytes, opened)
         };
-        let checks =
-            super::store_check::run_opened(workspace, &opened, space.as_str(), now_ms, loaded)?;
         let keys = space_dir.join("store").join(KEYS_FILE);
-        Ok(json!({
+        let mut data = json!({
             "space": space.as_str(),
             "path": path,
             "format": "store-backup.v1",
@@ -385,9 +393,27 @@ fn run_physical(
             "memory": memory,
             "memoryKeys": memory_keys(memory, &keys),
             "indexRetired": index_retired,
-            "healthy": checks.iter().all(|check| check.status != CheckStatus::Fail),
-            "checks": checks,
-        }))
+        });
+        let notice = match opened {
+            Ok(opened) => {
+                let checks = super::store_check::run_opened(
+                    workspace,
+                    &opened,
+                    space.as_str(),
+                    now_ms,
+                    loaded,
+                )?;
+                data["healthy"] = json!(checks.iter().all(|c| c.status != CheckStatus::Fail));
+                data["checks"] = json!(checks);
+                None
+            }
+            Err(what) => {
+                data["migrationRequired"] = json!(true);
+                data["checks"] = json!([]);
+                Some(migration_required(space.as_str(), &what))
+            }
+        };
+        Ok((data, notice))
     }
     #[cfg(not(feature = "store-embedded"))]
     {
@@ -398,6 +424,18 @@ fn run_physical(
             "Rebuild umbel with `store-embedded` or restore a space-archive.v1 backup.",
         ))
     }
+}
+
+/// The warning for stores from before the collapse to one version (D259), restored as they were
+/// taken: they open again only after `umbel workspace migrate`.
+#[cfg(feature = "store-embedded")]
+pub(super) fn migration_required(space: &str, what: &str) -> Warning {
+    Warning::new(
+        crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED,
+        format!(
+            "space `{space}`: {what}, which this umbel no longer reads; its stores were restored without their check. Run `umbel workspace migrate backup=<dir>` to move the workspace to the versions this umbel reads"
+        ),
+    )
 }
 
 /// Where the space's memory key file stands after a restore: `none` (no memory, no key file),
@@ -528,6 +566,7 @@ impl CommandHandler for Handler {
                 context,
             )
             .await
+            .map(|data| (data, None))
         } else {
             if keys_arg.is_some() {
                 return failure(refusal(
@@ -556,8 +595,9 @@ impl CommandHandler for Handler {
         };
 
         match outcome {
-            Ok(data) => {
-                let warnings = restore_warnings(&data, &name);
+            Ok((data, notice)) => {
+                let mut warnings = restore_warnings(&data, &name);
+                warnings.extend(notice);
                 let options = ResultOptions {
                     warnings: (!warnings.is_empty()).then_some(warnings),
                     ..ResultOptions::default()
@@ -589,7 +629,7 @@ pub(crate) fn store_restore(
     )
     .with_category("store")
     .with_returns(returns_object(
-        "space, path, format, sourceKind, targetKind, files, items, bytes, heads, archiveDigest, contentDigest, memory, memoryKeys, indexRebuilt, indexRebuildError, healthy and checks",
+        "space, path, format, sourceKind, targetKind, files, items, bytes, heads, archiveDigest, contentDigest, memory, memoryKeys, indexRebuilt, indexRebuildError, healthy, migrationRequired and checks",
     ))
     .as_mutation()
     .with_expose(

@@ -683,6 +683,274 @@ async fn store_backup_produces_consistent_snapshot_during_concurrent_writes() {
     }
 }
 
+// ── Restores that must not lose or misreport what is there (#6275) ────────────────────────────
+
+/// Copy the directory `from` to `to`, a new one.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Record `version` as the store traits version of the database `name` in `backup`, and its new
+/// size and digest in the manifest.
+fn mark_traits(backup: &Path, name: &str, version: u32) {
+    let file = backup.join(name);
+    let changed = rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'store_traits_version'",
+            [version.to_string()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "{name} records its store traits version");
+    let bytes = std::fs::read(&file).unwrap();
+    let path = backup.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let entry = manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["path"] == name)
+        .unwrap();
+    entry["bytes"] = json!(bytes.len());
+    entry["sha256"] = json!(umbel_store::ContentHash::of(&bytes).to_string());
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+/// A document `id` in `beta`, indexed at `applied` with `text`.
+async fn put_in_beta(host: &Host, id: &str, text: &str, applied: u64) {
+    for (op, args) in [
+        (
+            "doc-put",
+            json!({"id": id, "text": text, "access": ["space"]}),
+        ),
+        (
+            "index-replace",
+            json!({"id": id, "text": text, "applied": applied}),
+        ),
+    ] {
+        let outcome = call(
+            host,
+            agent("writer"),
+            "sp-write",
+            json!({"space": "beta", "op": op, "args": args}),
+        )
+        .await;
+        assert!(outcome.success, "{op}: {outcome:?}");
+    }
+}
+
+/// A restore renumbers the workspace's journal, so events any space already projected from it
+/// would name other entries, and the next catch-up would write them again: it is refused, whether
+/// the space is declared or only a folder is left, and no line of either file changes.
+#[tokio::test]
+async fn workspace_restore_refuses_while_a_space_outside_the_backup_has_events() {
+    let source = workspace();
+    drop(seeded(source.path(), T0).await);
+    let run = cli_store(source.path(), &["workspace", "backup", "path=backups/w"]).await;
+    assert_eq!(run.code, 0, "{}", run.stdout);
+
+    for declared in [true, false] {
+        let target = workspace();
+        copy_dir(
+            &source.path().join("backups/w"),
+            &target.path().join("backups/w"),
+        );
+        let host = host_at(target.path(), T0, StoreProbe::new());
+        put_in_beta(&host, "notes/kept", "kept", 1).await;
+        drop(host);
+        let holder = if declared {
+            "beta"
+        } else {
+            std::fs::rename(
+                target.path().join("state/spaces/beta"),
+                target.path().join("state/spaces/gone"),
+            )
+            .unwrap();
+            "gone"
+        };
+        let events = support::stream_bytes(target.path(), holder);
+        assert!(!events.is_empty(), "{holder} has events");
+        let journal = std::fs::read(target.path().join("state/journal.jsonl")).unwrap();
+
+        let refused = cli_store(target.path(), &["workspace", "restore", "path=backups/w"]).await;
+        let value = refused.json();
+        assert_eq!(value["error"]["code"], "STORE_RESTORE_NOT_EMPTY", "{value}");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(holder)
+                    && message.contains("events.jsonl")),
+            "the refusal names the file: {value}"
+        );
+        assert_eq!(
+            support::stream_bytes(target.path(), holder),
+            events,
+            "{holder}'s events are as they were"
+        );
+        // The refused call's own entry follows the lines that were there.
+        let after = std::fs::read(target.path().join("state/journal.jsonl")).unwrap();
+        assert!(after.starts_with(&journal), "no journal line is renumbered");
+        assert!(
+            !target.path().join("state/spaces/main/store").exists(),
+            "nothing of the backup is placed"
+        );
+    }
+}
+
+/// A physical `store-backup.v1` is held to the version its stores record, as a workspace restore
+/// is: a newer one is refused and leaves nothing behind, and an older one is put back for
+/// `umbel workspace migrate`, which the result names instead of calling the space healthy.
+#[tokio::test]
+async fn a_physical_store_restore_checks_the_version_its_stores_record() {
+    let dir = workspace();
+    drop(seeded(dir.path(), T0).await);
+    let space = dir.path().join("state/spaces/main");
+    let backup = dir.path().join("backups/phys");
+    std::fs::create_dir_all(&backup).unwrap();
+    let copy = backup.join("store.sqlite3");
+    rusqlite::Connection::open(space.join("store/store.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    std::fs::write(
+        backup.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "space": "main",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "storeVersion": 4,
+            "schemaVersion": umbel_store_embedded::SCHEMA_VERSION,
+            "files": [{"path": "store.sqlite3", "bytes": 0, "sha256": ""}],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(space.join("store")).unwrap();
+    std::fs::remove_dir_all(space.join("index")).unwrap();
+
+    mark_traits(&backup, "store.sqlite3", 6);
+    let run = cli_store(dir.path(), &["store", "restore", "path=backups/phys"]).await;
+    let value = run.json();
+    assert_eq!(
+        value["error"]["code"], "STORE_VERSION_UNSUPPORTED",
+        "{value}"
+    );
+    let left: Vec<_> = std::fs::read_dir(space.join("store"))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "a refused restore leaves nothing: {left:?}"
+    );
+
+    mark_traits(&backup, "store.sqlite3", 4);
+    let run = cli_store(dir.path(), &["store", "restore", "path=backups/phys"]).await;
+    let value = run.json();
+    assert_eq!(run.code, 0, "{value}");
+    assert_eq!(value["data"]["migrationRequired"], true, "{value}");
+    assert!(value["data"].get("healthy").is_none(), "{value}");
+    let notice = value["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|warning| warning["code"] == "WORKSPACE_MIGRATION_REQUIRED")
+        .unwrap_or_else(|| panic!("no migration notice: {value}"));
+    assert!(
+        notice["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("umbel workspace migrate backup=")),
+        "{notice}"
+    );
+    assert!(
+        space.join("store/store.sqlite3").is_file(),
+        "the store is there for the migrator"
+    );
+}
+
+/// A restore that fails part-way closes what it opened before it removes the files, so a later
+/// one in the same process is read from its own files and not from the removed ones.
+#[tokio::test]
+async fn a_restore_after_a_failed_one_in_the_same_process_reads_the_new_files() {
+    let source = workspace();
+    let host = seeded(source.path(), T0).await;
+    put_in_beta(&host, "notes/old", "oldword", 1).await;
+    let backup = |name: &str| {
+        let path = format!("path=backups/{name}");
+        let dir = source.path().to_path_buf();
+        async move {
+            let run = cli_store(&dir, &["workspace", "backup", &path]).await;
+            assert_eq!(run.code, 0, "{}", run.stdout);
+        }
+    };
+    backup("first").await;
+    put_in_beta(&host, "notes/new", "newword", 2).await;
+    backup("second").await;
+    drop(host);
+    // `beta` is restored and opened before `main`, whose store the first backup spoils.
+    mark_traits(
+        &source.path().join("backups/first"),
+        "spaces/main/store.sqlite3",
+        6,
+    );
+
+    let target = workspace();
+    copy_dir(
+        &source.path().join("backups"),
+        &target.path().join("backups"),
+    );
+    let host = host_at(target.path(), T0, StoreProbe::new());
+    let failed = call(
+        &host,
+        human(),
+        "workspace-restore",
+        json!({"path": "backups/first"}),
+    )
+    .await;
+    assert_eq!(
+        failed.error.as_ref().map(|error| error.code.as_str()),
+        Some("STORE_VERSION_UNSUPPORTED"),
+        "{failed:?}"
+    );
+    let restored = call(
+        &host,
+        human(),
+        "workspace-restore",
+        json!({"path": "backups/second"}),
+    )
+    .await;
+    assert!(restored.success, "{restored:?}");
+    for (op, args, expected) in [
+        ("index-applied", json!({}), json!(2)),
+        (
+            "index-search",
+            json!({"text": "newword"}),
+            json!(["notes/new"]),
+        ),
+        ("doc-list", json!({}), json!(["notes/new", "notes/old"])),
+    ] {
+        let read = call(
+            &host,
+            agent("reader"),
+            "sp-read",
+            json!({"space": "beta", "op": op, "args": args}),
+        )
+        .await;
+        assert!(read.success, "{op}: {read:?}");
+        assert_eq!(read.data.unwrap()["result"], expected, "{op}");
+    }
+}
+
 // ── The memory store (phase 3 sections 5.3 and 5.4) ───────────────────────────────────────────
 
 mod memory {
@@ -968,7 +1236,12 @@ mod memory {
         let first = remember(&host, 1).await;
         let before = show(&host, first.clone()).await;
         drop(host);
-        // A physical backup as phase 2 wrote it: each database copied whole, listed by digest.
+        // A physical backup as phase 2 wrote it: the space's stores opened, which makes the
+        // document store a memory write alone does not, then each database copied whole and
+        // listed by digest.
+        let checked = store_cli(dir.path(), &["store", "check"]).await;
+        assert_eq!(checked.code, 0, "{}", checked.stdout);
+        assert!(store_dir(dir.path()).join("store.sqlite3").is_file());
         let backup = dir.path().join("backups/phys");
         std::fs::create_dir_all(&backup).unwrap();
         let mut files = Vec::new();

@@ -760,6 +760,14 @@ impl Drop for SpaceHandleLock {
 /// `frozen.json` come from one consistent non-transitioning state.
 pub struct SpaceBackupGuard {
     _lock: SpaceMoveLock,
+    space_key: PathBuf,
+}
+
+impl SpaceBackupGuard {
+    /// Whether this guard holds the `move.lock` of `space_dir`.
+    pub(crate) fn covers(&self, space_dir: &Path) -> bool {
+        self.space_key == space_handle_key(space_dir)
+    }
 }
 
 /// Acquire a shared `move.lock` on `space_dir` for a physical `workspace-backup` cut and verify
@@ -781,7 +789,10 @@ pub fn lock_space_for_backup(
     {
         return Err(StoreError::Busy);
     }
-    Ok(SpaceBackupGuard { _lock: lock })
+    Ok(SpaceBackupGuard {
+        _lock: lock,
+        space_key: space_handle_key(space_dir),
+    })
 }
 
 /// Exclusive `move.lock` guard held across D214 physical `store-restore` occupancy verification and
