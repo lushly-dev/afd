@@ -245,6 +245,12 @@ export interface LateParts {
 	experimentOpen(experiment: string): boolean;
 	/** Whether an instance's app gate holds it out (5.3, R14). */
 	appGated(instance: string): boolean;
+	/** Replay-only: read an app's experiment gate and hold it open for an overlapping in-flight call (#6164). */
+	replayExperimentGate?: {
+		experimentOf(instance: string): string | undefined;
+		hold(instance: string, keepReadOnly?: boolean): (() => void) | undefined;
+		readOnly(instance: string): boolean;
+	};
 	/** Migrate legacy `loam.appearance` into `loam.settings` via `setting-set` (3.6; skipped in replay). */
 	migrate(run: (name: string, input: unknown) => Promise<CommandResult>): Promise<void>;
 	/** Blind-write staging store for dirty editors on `pagehide`, drained on boot (#3399). */

@@ -592,7 +592,10 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			let to: ScopeV1 = { workspace: workspaceId };
 			if (input.project !== null) {
 				const project = named(input.project, context);
-				if (!project) return projectNotFound();
+				if (!project) {
+					lateScope.refusedAccess?.(context.traceId, context.actor);
+					return projectNotFound();
+				}
 				to = { workspace: workspaceId, project: project.id };
 			}
 			// The persisted record's, not memory's: stage A may already hold the URL's project (6.3).
@@ -603,7 +606,16 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				typeof input.app === 'string'
 					? canOpen(deps.apps(), scope, input.app, to.project)
 					: undefined;
-			if (cannot) return cannot;
+			if (cannot) {
+				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read(true);
+				deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+				return cannot;
+			}
+			if (typeof input.app === 'string') {
+				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.checked?.();
+				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
+			}
 			// A change of scope checks a shell modal first; with none, closing the app below refuses it.
 			const refused = lateScope.applyScopeChange(to, 'scope-set', context);
 			if (refused) return refused;
@@ -773,7 +785,8 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		category: 'workspace',
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
-		async handler() {
+		async handler(_input, context) {
+			deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read();
 			// Copies: what decides trust is never handed to a caller in this page (#5633).
 			return success({
 				apps: structuredClone(scope.workspaceApps.all()).sort((a, b) => (a.id < b.id ? -1 : 1)),
@@ -804,6 +817,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		async handler(input, context) {
 			// An owner command (7.4, D73's consequence), on the membership read again before it (7.6).
 			if (!ownerOf(context)) {
+				deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
 				return kernelFailure(
 					'OWNER_REQUIRED',
 					"Only an owner can change the workspace's apps",
@@ -840,7 +854,9 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				updatedAt: now(context),
 				updatedBy: personOf(context),
 			};
-			await stores.putWorkspaceApp(next);
+			await stores.putWorkspaceApp(next, () =>
+				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.wrote()
+			);
 			// Trusted or not from now on: its commands open or close to agents before this answers (#5633).
 			deps.apps().followTrust?.();
 			// Enabled again: a mounted instance left undiscovered while disabled is discovered now (4.1). The

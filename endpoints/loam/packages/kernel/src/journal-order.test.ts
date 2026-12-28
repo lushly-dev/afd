@@ -326,7 +326,11 @@ describe('journal-order (#1936)', () => {
 		for (const replaying of [false, true]) {
 			const { order } = harness(replaying);
 			order.begin('x', false, {}, false);
-			const context = { traceId: 'x', autonomy: 'act' } as unknown as CommandContext;
+			const context = {
+				traceId: 'x',
+				interface: 'agent',
+				autonomy: 'act',
+			} as unknown as CommandContext;
 			let seen: unknown;
 			await order.turn('book-list', {}, context, async () => {
 				seen = {
@@ -336,6 +340,24 @@ describe('journal-order (#1936)', () => {
 				return ok;
 			});
 			expect(seen).toEqual({ field: undefined, symbol: replaying ? 'act' : undefined });
+		}
+	});
+
+	it('drops forged autonomy on palette, apps, or missing interface during replay (#6164)', async () => {
+		for (const iface of ['palette', 'apps', undefined] as const) {
+			const { order } = harness(true);
+			order.begin('x', false, {}, false);
+			const context = {
+				traceId: 'x',
+				...(iface !== undefined ? { interface: iface } : {}),
+				autonomy: 'act',
+			} as unknown as CommandContext;
+			let symbol: unknown;
+			await order.turn('book-list', {}, context, async () => {
+				symbol = (context as Record<symbol, unknown>)[RECORDED_AUTONOMY];
+				return ok;
+			});
+			expect(symbol).toBeUndefined();
 		}
 	});
 
@@ -891,5 +913,161 @@ describe('journal-order (#2117)', () => {
 		releaseWriteAppend();
 		await Promise.all([readPromise, writePromise]);
 		expect(log).toEqual(['w', 'r']);
+	});
+
+	it('checked() orders top-level mutations and queries against writes via WAR/RAW, ignores nested/internal/recorded, and releases on throw (#6164)', async () => {
+		// 1. WAR: a top-level mutation calling checked() holds a later write until the mutation journals.
+		const { order, log } = harness();
+		const holdMut = deferred();
+		const mutChecked = deferred();
+		order.begin('m', true, {}, false, 'lab-write');
+		const mut = (async () => {
+			try {
+				await order.turn('lab-write', {}, { traceId: 'm' } as CommandContext, async () => {
+					order.store('m', 'record:experiment-gate').checked?.();
+					mutChecked.resolve();
+					await holdMut.promise;
+					return ok;
+				});
+				log.push('m');
+				order.appended('m');
+			} finally {
+				order.end('m');
+			}
+		})();
+		await mutChecked.promise;
+		order.begin('w', true, {}, false, 'experiment-disable');
+		const write = (async () => {
+			try {
+				await order.turn('experiment-disable', {}, { traceId: 'w' } as CommandContext, async () => {
+					order.store('w', 'record:experiment-gate').wrote();
+					return ok;
+				});
+				log.push('w');
+				order.appended('w');
+			} finally {
+				order.end('w');
+			}
+		})();
+		await tick();
+		expect(log).toEqual([]);
+		holdMut.resolve();
+		await Promise.all([mut, write]);
+		expect(log).toEqual(['m', 'w']);
+
+		// 2. RAW: a top-level call calling checked() after a write was issued waits for that write.
+		const h2 = harness();
+		const holdW = deferred();
+		const wIssued = deferred();
+		h2.order.begin('w1', true, {}, false, 'experiment-enable');
+		const w1 = (async () => {
+			try {
+				await h2.order.turn(
+					'experiment-enable',
+					{},
+					{ traceId: 'w1' } as CommandContext,
+					async () => {
+						h2.order.store('w1', 'record:experiment-gate').wrote();
+						wIssued.resolve();
+						await holdW.promise;
+						return ok;
+					}
+				);
+				h2.log.push('w1');
+				h2.order.appended('w1');
+			} finally {
+				h2.order.end('w1');
+			}
+		})();
+		await wIssued.promise;
+		h2.order.begin('c1', true, {}, false, 'lab-write');
+		const c1 = (async () => {
+			try {
+				await h2.order.turn('lab-write', {}, { traceId: 'c1' } as CommandContext, async () => {
+					h2.order.store('c1', 'record:experiment-gate').checked?.();
+					return ok;
+				});
+				h2.log.push('c1');
+				h2.order.appended('c1');
+			} finally {
+				h2.order.end('c1');
+			}
+		})();
+		await tick();
+		expect(h2.log).toEqual([]);
+		holdW.resolve();
+		await Promise.all([w1, c1]);
+		expect(h2.log).toEqual(['w1', 'c1']);
+
+		// 3. Nested, internal, and recorded calls are ignored by checked(), and a throwing caller releases waiters.
+		const h3 = createJournalOrder(
+			() => true,
+			() => false,
+			() => true,
+			(cmd) => cmd === 'recorded-cmd'
+		);
+		h3.begin('outer', true, {}, false, 'outer-cmd');
+		h3.begin('nested', false, { parent: 'outer' }, false, 'nested-cmd');
+		h3.begin('internal', false, {}, true, 'internal-cmd');
+		h3.begin('rec', false, {}, false, 'recorded-cmd');
+		h3.store('nested', 'res').checked?.();
+		h3.store('internal', 'res').checked?.();
+		h3.store('rec', 'res').checked?.();
+		// A write to `res` must not wait on any of those three.
+		h3.begin('w3', true, {}, false, 'writer');
+		await h3.turn('writer', {}, { traceId: 'w3' } as CommandContext, async () => {
+			h3.store('w3', 'res').wrote();
+			return ok;
+		});
+		h3.appended('w3');
+		h3.end('w3');
+		h3.end('rec');
+		h3.end('internal');
+		h3.end('nested');
+		h3.end('outer');
+
+		// Liveness on throw: waiter is unblocked by end() when the checked call rejects.
+		const h4 = harness();
+		const holdThrow = deferred();
+		const throwChecked = deferred();
+		h4.order.begin('t', true, {}, false, 'lab-write');
+		const throwing = (async () => {
+			try {
+				await h4.order.turn('lab-write', {}, { traceId: 't' } as CommandContext, async () => {
+					h4.order.store('t', 'res').checked?.();
+					throwChecked.resolve();
+					await holdThrow.promise;
+					throw new Error('boom');
+				});
+			} catch {
+				// expected
+			} finally {
+				h4.order.end('t');
+			}
+		})();
+		await throwChecked.promise;
+		h4.order.begin('w4', true, {}, false, 'experiment-disable');
+		const w4 = (async () => {
+			try {
+				await h4.order.turn(
+					'experiment-disable',
+					{},
+					{ traceId: 'w4' } as CommandContext,
+					async () => {
+						h4.order.store('w4', 'res').wrote();
+						return ok;
+					}
+				);
+				h4.log.push('w4');
+				h4.order.appended('w4');
+			} finally {
+				h4.order.end('w4');
+			}
+		})();
+		await tick();
+		expect(h4.log).toEqual([]);
+		holdThrow.resolve();
+		await Promise.all([throwing, w4]);
+		expect(h4.log).toEqual(['w4']);
 	});
 });

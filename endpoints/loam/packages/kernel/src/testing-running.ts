@@ -48,6 +48,8 @@ export function createReplayScope(
 	if (options.gate !== 'principal' || !options.admitPrincipal) return raw;
 	return {
 		workspaceApps: raw.workspaceApps,
+		...(raw.isAppCommand ? { isAppCommand: raw.isAppCommand } : {}),
+		...(raw.experimentGate ? { experimentGate: raw.experimentGate } : {}),
 		allows: (actor: AccessActorV1, at) => {
 			let principal: KernelPrincipalV1 | undefined;
 			if (actor?.kind === 'human' && actor.id) {
@@ -109,6 +111,46 @@ export interface RunningConfirmsDeps {
 	onAfterList?(hook: ((table: string) => Promise<void>) | undefined): void;
 	/** Live scope cache and access check, set once stage B loads (#6038). */
 	replayScope?(): KernelPartsInternals['replayScope'];
+	/** Whether `command` is a registered mutation (for queued document-chain detection, #6164). */
+	isMutation?(command: string): boolean;
+}
+
+const PRE_CHAIN_REFUSALS = new Set([
+	'PROJECT_NOT_FOUND',
+	'APP_DISABLED',
+	'WORKSPACE_NOT_MEMBER',
+	'SCOPE_PROJECT_REQUIRED',
+	'SCOPE_WORKSPACE_UNKNOWN',
+	'VALIDATION_ERROR',
+]);
+
+const SHELL_DOC_CHAIN = new Set([
+	'document-rename',
+	'document-update',
+	'document-move',
+	'document-trash',
+	'document-restore',
+]);
+
+function canHoldDocumentChain(
+	other: JournalEntry,
+	isMutation: (command: string) => boolean,
+	isAppCommand: (command: string) => boolean
+): boolean {
+	if (!isMutation(other.command)) return false;
+	if (
+		typeof other.context?.instance !== 'string' &&
+		!isAppCommand(other.command) &&
+		!SHELL_DOC_CHAIN.has(other.command)
+	)
+		return false;
+	if (
+		other.result.success === false &&
+		typeof other.result.error?.code === 'string' &&
+		PRE_CHAIN_REFUSALS.has(other.result.error.code)
+	)
+		return false;
+	return true;
 }
 
 export interface RunningConfirms {
@@ -892,6 +934,84 @@ export function createRunningConfirms(deps: RunningConfirmsDeps): RunningConfirm
 		};
 	};
 
+	/**
+	 * Temporarily opens an experiment-gated app's gate during replay for a single call that started before an
+	 * overlapping `experiment-disable` on the same page (#6164 case 1c). Never delays live `experiment-disable`,
+	 * and refuses non-overlapping, post-disable, or never-enabled entries.
+	 */
+	const holdExperimentGate = (entry: JournalEntry): (() => Promise<void>) | undefined => {
+		if (
+			entry.context?.replay === 'recorded' ||
+			entry.result.error?.code === 'APP_NOT_READY' ||
+			entry.result.error?.code === 'COMMAND_NOT_FOUND' ||
+			typeof entry.context?.instance !== 'string'
+		)
+			return undefined;
+		const gate = deps.replayScope?.()?.experimentGate;
+		const instance = entry.context.instance;
+		const expId = gate?.experimentOf(instance);
+		if (!gate || !expId) return undefined;
+		// Find the most recent `experiment-disable` on this page that actually turned `expId` off.
+		let disable: JournalEntry | undefined;
+		let disableIdx = -1;
+		for (let i = deps.entries.length - 1; i >= 0; i--) {
+			const candidate = deps.entries[i] as JournalEntry;
+			if (candidate.seq >= entry.seq || page(candidate) !== page(entry)) continue;
+			if (candidate.result.success !== true) continue;
+			if (
+				(candidate.command === 'experiment-enable' || candidate.command === 'experiment-disable') &&
+				(candidate.input as { experiment?: unknown } | undefined)?.experiment === expId
+			) {
+				const on = (candidate.result.data as { on?: unknown } | undefined)?.on;
+				if (candidate.command === 'experiment-disable' && on === false) {
+					disable = candidate;
+					disableIdx = i;
+				}
+				break;
+			}
+		}
+		if (!disable) return undefined;
+		// Verify `expId` was actually enabled before `disable` (so a never-enabled app cannot be forged open).
+		let wasOn = false;
+		for (let i = disableIdx - 1; i >= 0; i--) {
+			const prior = deps.entries[i] as JournalEntry;
+			if (prior.result.success !== true) continue;
+			if (
+				(prior.command === 'experiment-enable' || prior.command === 'experiment-disable') &&
+				(prior.input as { experiment?: unknown } | undefined)?.experiment === expId
+			) {
+				wasOn = (prior.result.data as { on?: unknown } | undefined)?.on === true;
+				break;
+			}
+		}
+		if (!wasOn) return undefined;
+		if (
+			order(entry) >= order(disable) ||
+			begun(entry) > finished(disable) ||
+			finished(entry) < begun(disable)
+		)
+			return undefined;
+		const docId = (entry.input as { document?: unknown } | undefined)?.document;
+		const isMut = deps.isMutation ?? (() => false);
+		const isApp = (cmd: string) => deps.replayScope?.()?.isAppCommand?.(cmd) === true;
+		const queuedAcrossDisable =
+			typeof docId === 'string' &&
+			isMut(entry.command) &&
+			deps.entries.some(
+				(other) =>
+					other.traceId !== entry.traceId &&
+					other.context?.parent === undefined &&
+					page(other) === page(entry) &&
+					(other.input as { document?: unknown } | undefined)?.document === docId &&
+					canHoldDocumentChain(other, isMut, isApp) &&
+					order(other) < order(entry) &&
+					finished(other) > finished(disable)
+			);
+		const keepReadOnly = queuedAcrossDisable || entry.result.error?.code === 'STORE_WRITE_IN_QUERY';
+		const release = gate.hold(instance, keepReadOnly);
+		return release ? async () => release() : undefined;
+	};
+
 	return {
 		async during(entry, replay) {
 			// A nested call is answered from its record.
@@ -899,6 +1019,8 @@ export function createRunningConfirms(deps: RunningConfirmsDeps): RunningConfirm
 			const letGo: Array<() => Promise<void>> = [];
 			try {
 				letGo.push(...holdAppEnabled(entry));
+				const expRelease = holdExperimentGate(entry);
+				if (expRelease) letGo.push(expRelease);
 				// A refused action found no claim (or could not have marked notices read).
 				if (entry.result.success === true) {
 					if (entry.command === 'confirmation-list') {
@@ -1017,6 +1139,116 @@ export async function spendSuggestionAtSettle(
 	const command = (fill.input as { command: string }).command;
 	const now = fill.tape?.clock?.[0] ?? (Date.parse(fill.timestamp) || 0);
 	await record?.(prompt, now, fill.actor, command);
+}
+
+/**
+ * Whether a journaled chained document mutation was refused `DOCUMENT_NOT_FOUND` after passing Line 2 and waiting
+ * behind an earlier write on the same document while a concurrent `project-update` closed its project (#6164 case 4).
+ * Used only during replay to let Line 2 fall through to `resources()` (`find()`); never invokes the handler.
+ */
+export function shouldCheckDocumentRefusal(
+	entry: JournalEntry | undefined,
+	ordered: readonly JournalEntry[],
+	pageOf: (traceId: string | undefined) => string | undefined,
+	orderOf: (entry: JournalEntry) => number,
+	isMutation: (command: string) => boolean,
+	isAppCommand: (command: string) => boolean = () => false
+): boolean {
+	if (
+		entry?.result.success !== false ||
+		entry.result.error?.code !== 'DOCUMENT_NOT_FOUND' ||
+		entry.context?.parent !== undefined ||
+		(typeof entry.context?.instance !== 'string' && !isAppCommand(entry.command)) ||
+		!isMutation(entry.command)
+	)
+		return false;
+	const projectId = (entry.context?.scope as ScopeV1 | undefined)?.project;
+	const docId = (entry.input as { document?: unknown } | undefined)?.document;
+	if (typeof projectId !== 'string' || typeof docId !== 'string') return false;
+	const entryPage = pageOf(entry.traceId);
+	const entryOrder = orderOf(entry);
+	const entryBegun = begun(entry);
+	const entryFinished = finished(entry);
+	const person =
+		entry.actor?.kind === 'human'
+			? entry.actor.id
+			: entry.actor?.kind === 'agent'
+				? entry.actor.onBehalfOf
+				: undefined;
+	for (const update of ordered) {
+		if (
+			update.seq >= entry.seq ||
+			update.command !== 'project-update' ||
+			update.result.success !== true ||
+			pageOf(update.traceId) !== entryPage
+		)
+			continue;
+		const updatedId = (update.result.data as { id?: unknown } | undefined)?.id;
+		const askedAccess = (
+			update.input as { access?: { mode?: unknown; members?: unknown } } | undefined
+		)?.access;
+		if (updatedId !== projectId || askedAccess === undefined) continue;
+		if (orderOf(update) <= entryOrder) continue;
+		const updateBegun = begun(update);
+		const updateFinished = finished(update);
+		if (entryBegun > updateFinished || entryFinished < updateBegun) continue;
+		// Confirm `update` actually transitioned the project from open to closed for this actor's person (#6164).
+		const prevAccess = (
+			update.result.undoArgs as { access?: { mode?: unknown; members?: unknown } } | undefined
+		)?.access;
+		const wasOpen =
+			prevAccess?.mode === 'workspace' ||
+			(prevAccess?.mode === 'restricted' &&
+				typeof person === 'string' &&
+				Array.isArray(prevAccess.members) &&
+				prevAccess.members.includes(person));
+		const nowClosed =
+			askedAccess.mode === 'restricted' &&
+			(typeof person !== 'string' ||
+				!Array.isArray(askedAccess.members) ||
+				!askedAccess.members.includes(person));
+		if (!wasOpen || !nowClosed) continue;
+		// Require an earlier overlapping document-chained mutation that could actually hold `documents.serial(docId)`.
+		const heldChain = ordered.some((other) => {
+			if (
+				other.traceId === entry.traceId ||
+				other.context?.parent !== undefined ||
+				pageOf(other.traceId) !== entryPage ||
+				!canHoldDocumentChain(other, isMutation, isAppCommand)
+			)
+				return false;
+			const otherDoc = (other.input as { document?: unknown } | undefined)?.document;
+			if (otherDoc !== docId) return false;
+			if (orderOf(other) >= entryOrder) return false;
+			return begun(other) <= entryFinished && finished(other) >= updateBegun;
+		});
+		if (heldChain) return true;
+	}
+	return false;
+}
+
+/** Whether `command` is a mutation in any of the given command registries (#6164). */
+export function isMutationIn(
+	registries: readonly (
+		| { listCommands(): readonly { name: string; mutation?: boolean }[] }
+		| undefined
+	)[],
+	command: string
+): boolean {
+	return registries.some((reg) =>
+		reg?.listCommands().some((c) => c.name === command && c.mutation)
+	);
+}
+
+/** Whether `entry` is eligible to carry a recorded enforcement-gate autonomy decision on replay (#6164). */
+export function hasGatedAutonomy(entry: JournalEntry, gate: string | undefined): boolean {
+	return (
+		entry.context?.autonomy !== undefined &&
+		(entry.contextDigest.interface === 'agent' ||
+			(entry.contextDigest.interface === 'mcp' && gate === 'principal')) &&
+		entry.context?.caller === undefined &&
+		entry.context?.confirmation === undefined
+	);
 }
 
 /** Clear every replay-only callback from `internals` once `replayKernel` finishes, so a kept kernel goes live. */

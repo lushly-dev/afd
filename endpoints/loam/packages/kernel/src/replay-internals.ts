@@ -103,12 +103,17 @@ export interface KernelPartsInternals {
 		context: CommandContext,
 		result: CommandResult
 	): Promise<void>;
-	/** Set by the kernel for replay: live scope reads and temporary `enabled` restore for an in-flight confirmed run (#6038). */
+	/** Set by the kernel for replay: live scope reads and temporary `enabled` / experiment-gate restore (#6038, #6164). */
 	replayScope?: {
 		workspaceApps: {
 			get(id: string): WorkspaceAppV1 | undefined;
 			put(record: WorkspaceAppV1): void;
 		};
 		allows(actor: AccessActorV1, scope: ScopeV1): boolean;
+		isAppCommand?(command: string): boolean;
+		experimentGate?: {
+			experimentOf(instance: string): string | undefined;
+			hold(instance: string, keepReadOnly?: boolean): (() => void) | undefined;
+		};
 	};
 }

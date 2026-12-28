@@ -208,6 +208,11 @@ export interface SessionSettleDeps {
 	 * stage A has not chosen yet, as with no boot, where stage B runs first (the review of step 2's B1).
 	 */
 	stageA?: [AccessActorV1] | undefined;
+	/** What `session-settle` membership changes tell the journal's order (#6164). */
+	recordOrder?(
+		traceId: string | undefined,
+		resource: string
+	): import('../journal-order.js').StoreOrderV1 | undefined;
 	/**
 	 * A replay's: `replaying`, and `drive`, which sets its Mock to the person an entry records, so the replay
 	 * decides as the original did with no provider (4.4, 11).
@@ -769,6 +774,7 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			// A replay's Mock and membership are driven to what the entry records; the original's already are.
 			if (replaying()) deps.internals?.drive?.(input.person);
 			if (provider && input.person !== null) {
+				deps.recordOrder?.(context.traceId, 'record:membership')?.wrote();
 				const members = new Map(deps.scope.membership.members);
 				if (input.role === null) members.delete(input.person);
 				else members.set(input.person, input.role);

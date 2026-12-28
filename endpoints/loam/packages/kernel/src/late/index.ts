@@ -300,6 +300,7 @@ export async function createLateParts(
 		replaying: () => deps.internals?.replaying === true,
 		// The shell's window for restoring what was removed, the workspace's `trashDays` (documents specification, 4.1).
 		undoWindowMs: async () => ((await stores.workspace())?.trashDays ?? 30) * 86_400_000,
+		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
 		kit: { ...DOCUMENT_KIT, decideAccess, isOwner, membershipUnavailable },
 	});
 	await agentMembers.cache.load(deps.store);
@@ -928,6 +929,7 @@ export async function createLateParts(
 		regate: () => deps.regate?.(),
 		onTabWrite: (person) => tabSync?.notify('experiments', person),
 		replaying: () => deps.internals?.replaying === true,
+		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
 		kit: { ...DOCUMENT_KIT, personKey },
 	});
 	if (deps.disposed?.()) experiments.stop();
@@ -1336,6 +1338,7 @@ export async function createLateParts(
 		inboundFacts: (apps) => inboundFacts(deps, apps, copilot.listed, connections),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
+		...(deps.internals?.replaying ? { replayExperimentGate: experiments.replayGate } : {}),
 		pagehideSaves,
 		async migrate(run) {
 			try {

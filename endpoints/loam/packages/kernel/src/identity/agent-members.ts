@@ -118,6 +118,11 @@ export interface AgentMembersDeps {
 	 * was removed (documents specification, 4.1). Default 30 days.
 	 */
 	undoWindowMs?(): Promise<number>;
+	/** What agent-member reads and writes tell the journal's order (#6164). */
+	recordOrder?(
+		traceId: string | undefined,
+		resource: string
+	): import('../journal-order.js').StoreOrderV1 | undefined;
 	kit: Pick<DocumentKit, 'define' | 'success' | 'z' | 'kernelFailure' | 'personOf' | 'callNow'> & {
 		decideAccess(input: AccessInputV2): AccessDecisionV2;
 		isOwner(membership: MembershipV1, person: string | undefined): boolean;
@@ -402,11 +407,12 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 			.map((agent) => rowFor(agent, context, people, owner));
 	}
 
-	/** `agt_` and 20 of `[a-z0-9]` from the command's random, so a replay reproduces it (3.2). */
-	const newId = (context: CommandContext): string => {
+	/** `agt_` or `agu_` and 20 of `[a-z0-9]` from the command's random, so a replay reproduces it (3.2). */
+	const randomId = (prefix: string, context: CommandContext): string => {
 		const draw = () => (context.random?.next() ?? Math.random()).toString(36).slice(2);
-		return `agt_${`${draw()}${draw()}${draw()}00000000000000000000`.slice(0, 20)}`;
+		return `${prefix}_${`${draw()}${draw()}${draw()}00000000000000000000`.slice(0, 20)}`;
 	};
+	const newId = (context: CommandContext): string => randomId('agt', context);
 
 	/** A name a person reads as one: no control or format character, and something visible (8.1, 14). */
 	const nameRefusal = (name: string | undefined) =>
@@ -511,18 +517,37 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		);
 	}
 
-	/** `OWNER_REQUIRED` unless the call's person is an owner, on the membership read again before it (7.1, 7.6). */
-	const ownerRefusal = (context: CommandContext) =>
-		ownerOf(context)
-			? undefined
-			: fail(
-					'OWNER_REQUIRED',
-					'Only an owner of the workspace can add, change or remove an agent member'
-				);
+	const MEMBERSHIP_RES = 'record:membership';
+	const ord = (context: CommandContext, resource = 'record:agent') =>
+		deps.recordOrder?.(context.traceId, resource);
 
-	const id = z.string().check(z.minLength(1), z.maxLength(256));
+	/** `OWNER_REQUIRED` unless the call's person is an owner, on the membership read again before it (7.1, 7.6). */
+	const ownerRefusal = (context: CommandContext) => {
+		if (ownerOf(context)) return undefined;
+		ord(context, MEMBERSHIP_RES)?.read(true);
+		return fail(
+			'OWNER_REQUIRED',
+			'Only an owner of the workspace can add, change or remove an agent member'
+		);
+	};
+
+	// Destructured so the minifier names each once (`documents/documents.ts`).
+	const {
+		array,
+		boolean,
+		enum: choice,
+		maxLength,
+		minLength,
+		nullable,
+		optional,
+		strictObject,
+		string,
+		union,
+		xor,
+	} = z;
+	const id = string().check(minLength(1), maxLength(256));
 	const ID_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 256 };
-	const name = z.string().check(z.minLength(1), z.maxLength(80));
+	const name = string().check(minLength(1), maxLength(80));
 	const NAME_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 80 };
 	const DESCRIPTION_JSON: JsonSchema = {
 		anyOf: [{ type: 'string', maxLength: 500 }, { type: 'null' }],
@@ -548,19 +573,17 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		required: ['workspace', 'projects'],
 		additionalProperties: false,
 	} as unknown as JsonSchema;
-	const access = z.optional(
-		z.strictObject({
-			workspace: z.boolean(),
-			projects: z.union([
-				z
-					.array(z.string().check(z.minLength(1), z.maxLength(256)))
-					.check(z.maxLength(AGENT_PROJECTS_MAX)),
-				z.enum(['sponsor']),
+	const access = optional(
+		strictObject({
+			workspace: boolean(),
+			projects: union([
+				array(string().check(minLength(1), maxLength(256))).check(maxLength(AGENT_PROJECTS_MAX)),
+				choice(['sponsor']),
 			]),
 		})
 	);
-	const description = z.optional(z.nullable(z.string().check(z.maxLength(500))));
-	const guidance = z.optional(z.nullable(z.string().check(z.maxLength(GUIDANCE_MAX_BYTES))));
+	const description = optional(nullable(string().check(maxLength(500))));
+	const guidance = optional(nullable(string().check(maxLength(GUIDANCE_MAX_BYTES))));
 
 	/** The status a write leaves (D111): the caller who is the sponsor confirms by doing it; anyone else, `pending`. */
 	const askedOf = (context: CommandContext, sponsor: string): AgentMemberV1['status'] =>
@@ -581,11 +604,16 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 	const defineWrite: typeof kit.define = (definition) =>
 		kit.define({
 			...definition,
-			handler: (input, context) => serial(() => definition.handler(input, context)),
+			handler: (input, context) =>
+				serial(async () => {
+					const result = await definition.handler(input, context);
+					if (!result.success) ord(context)?.read(true);
+					return result;
+				}),
 		});
 
 	/** Whole records, put as one atomic batch: a field cleared is gone, which a patch would keep (8.1, #3832). */
-	const write = async (...records: AgentMemberV1[]) => {
+	const write = async (context: CommandContext, ...records: AgentMemberV1[]) => {
 		if (records.length === 0) return;
 		// The store's `put` merges, so each row is deleted and put again in one atomic batch.
 		const { summary } = await runBatch(
@@ -604,13 +632,11 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 			throw new Error(
 				`The store could not write ${records.map((record) => `'${record.id}'`).join(', ')}`
 			);
+		ord(context)?.wrote();
 		for (const record of records) cache.put(record);
 	};
 	/** `agu_` and 20 of `[a-z0-9]` from the command's random, so a replay reproduces it. */
-	const undoId = (context: CommandContext): string => {
-		const draw = () => (context.random?.next() ?? Math.random()).toString(36).slice(2);
-		return `agu_${`${draw()}${draw()}${draw()}00000000000000000000`.slice(0, 20)}`;
-	};
+	const undoId = (context: CommandContext): string => randomId('agu', context);
 	/**
 	 * Drop the kept records past the undo window, and past the newest {@link UNDO_KEPT_MAX} per agent member, on each
 	 * read and write, on the call's clock, so a replay drops the same ones (step 6's final check).
@@ -669,13 +695,13 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 	const answer = (record: AgentMemberV1, context: CommandContext) =>
 		rowFor(record, context, undefined, ownerOf(context));
 
-	const undoString = z.string().check(z.minLength(1), z.maxLength(64));
-	const undoRef = z.optional(undoString);
+	const undoString = string().check(minLength(1), maxLength(64));
+	const undoRef = optional(undoString);
 	const UNDO_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 64 };
 	// Either an undo of `-remove`, naming the kept record alone, or a new agent member's fields: exactly one.
-	const addInput = z.xor([
-		z.strictObject({ undo: undoString }),
-		z.strictObject({ name, sponsor: id, access, description, guidance }),
+	const addInput = xor([
+		strictObject({ undo: undoString }),
+		strictObject({ name, sponsor: id, access, description, guidance }),
 	]);
 	const add = defineWrite<typeof addInput, AgentMemberRowV1>({
 		name: 'agent-member-add',
@@ -755,7 +781,7 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 				updatedAt: now,
 				updatedBy: person,
 			};
-			await write(record);
+			await write(context, record);
 			if (undo !== undefined) await store.remove(AGENT_MEMBER_UNDO_TABLE, undo);
 			return kit.success(answer(record, context), {
 				undoCommand: 'agent-member-remove',
@@ -764,13 +790,13 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		},
 	});
 
-	const updateInput = z.strictObject({
+	const updateInput = strictObject({
 		agent: id,
-		name: z.optional(name),
+		name: optional(name),
 		description,
 		access,
 		guidance,
-		sponsor: z.optional(id),
+		sponsor: optional(id),
 		undo: undoRef,
 	});
 	const update = defineWrite<typeof updateInput, AgentMemberRowV1>({
@@ -861,7 +887,7 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 				updatedAt: kit.callNow(context),
 				updatedBy: person,
 			};
-			await write(next);
+			await write(context, next);
 			if (asked.undo !== undefined) await store.remove(AGENT_MEMBER_UNDO_TABLE, asked.undo);
 			// Undo restores the record this replaced, by an id that names nothing (8.2; I3); the status it leaves is the
 			// rules' own, so an undo never confirms.
@@ -872,7 +898,7 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		},
 	});
 
-	const removeInput = z.strictObject({ agent: id, forget: z.optional(z.boolean()) });
+	const removeInput = strictObject({ agent: id, forget: optional(boolean()) });
 	const remove = kit.define<typeof removeInput, { removed: true }>({
 		name: 'agent-member-remove',
 		title: 'Remove an agent member',
@@ -902,7 +928,10 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 					const connected = removeAgent
 						? (await connectedOf(context)).some((agent) => agent.id === input.agent)
 						: false;
-					if (!connected || !removeAgent) return notFound();
+					if (!connected || !removeAgent) {
+						ord(context)?.read(true);
+						return notFound();
+					}
 					await removeAgent(input.agent, input.forget === true);
 				} catch (cause) {
 					return providerRefusal(cause);
@@ -912,9 +941,13 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 			// An installed one, read again in the write turn.
 			return serial(async () => {
 				const before = await recordOf(input.agent);
-				if (!before) return notFound();
+				if (!before) {
+					ord(context)?.read(true);
+					return notFound();
+				}
 				const undo = await keep(before, context);
 				await store.remove(AGENT_MEMBER_TABLE, before.id);
+				ord(context)?.wrote();
 				cache.drop(before.id);
 				// Undo adds the record again by the id it was kept under, naming nothing else (8.2; I3).
 				return kit.success(
@@ -925,8 +958,8 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		},
 	});
 
-	const listInput = z.strictObject({
-		status: z.optional(z.enum(['active', 'pending', 'suspended', 'all'])),
+	const listInput = strictObject({
+		status: optional(choice(['active', 'pending', 'suspended', 'all'])),
 	});
 	const list = kit.define<typeof listInput, { agents: AgentMemberRowV1[] }>({
 		name: 'agent-member-list',
@@ -952,7 +985,7 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		},
 	});
 
-	const agentInput = z.strictObject({ agent: id });
+	const agentInput = strictObject({ agent: id });
 	const AGENT_JSON: JsonSchema = {
 		type: 'object',
 		properties: { agent: ID_JSON },
@@ -1049,15 +1082,15 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 							};
 				next.updatedAt = kit.callNow(context);
 				next.updatedBy = personOf(context);
-				await write(next);
+				await write(context, next);
 				return kit.success(answer(next, context));
 			},
 		});
 
-	const settleInput = z.strictObject({
-		person: z.string().check(z.minLength(1), z.maxLength(256)),
-		role: z.nullable(z.enum(['owner', 'admin', 'member'])),
-		digest: z.nullable(z.string().check(z.maxLength(256))),
+	const settleInput = strictObject({
+		person: string().check(minLength(1), maxLength(256)),
+		role: nullable(choice(['owner', 'admin', 'member'])),
+		digest: nullable(string().check(maxLength(256))),
 	});
 	/**
 	 * `membership-settle` (4.4): a sponsor's membership, read before `agent-member-add` and `-update`, journaled so a
@@ -1083,8 +1116,9 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 			required: ['person', 'role', 'digest'],
 			additionalProperties: false,
 		},
-		async handler(input) {
+		async handler(input, context) {
 			if (provider) {
+				ord(context, MEMBERSHIP_RES)?.wrote();
 				const members = new Map(scope.membership.members);
 				if (input.role === null) members.delete(input.person);
 				else members.set(input.person, input.role);
@@ -1095,15 +1129,13 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		},
 	});
 
-	const agentSettleInput = z.strictObject({
-		agents: z
-			.array(
-				z.strictObject({
-					agent: id,
-					suspended: z.enum(['sponsor-left', 'sponsor-declined', 'disconnected', 'owner']),
-				})
-			)
-			.check(z.minLength(1), z.maxLength(1000)),
+	const agentSettleInput = strictObject({
+		agents: array(
+			strictObject({
+				agent: id,
+				suspended: choice(['sponsor-left', 'sponsor-declined', 'disconnected', 'owner']),
+			})
+		).check(minLength(1), maxLength(1000)),
 	});
 	/** `agent-member-settle` (8.3): suspensions a membership read found, persisted so the record says why. */
 	const agentSettle = defineWrite<typeof agentSettleInput, { suspended: string[] }>({
@@ -1154,7 +1186,7 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 					updatedAt: now,
 				});
 			}
-			await write(...updates);
+			await write(context, ...updates);
 			return kit.success({ suspended: updates.map((record) => record.id) });
 		},
 	});

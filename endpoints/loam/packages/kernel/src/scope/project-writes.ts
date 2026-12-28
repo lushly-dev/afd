@@ -202,6 +202,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			const agent = agentRefusal(context, listed || input.access !== undefined);
 			if (agent) return agent;
 			if (listed && !ownerOf(context)) {
+				deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
 				return kernelFailure('OWNER_REQUIRED', OWNER_LISTED, ASK_OWNER);
 			}
 			const refused = checkFields(input, context);
@@ -271,8 +272,10 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			const repeated = duplicateRefusal(input.access);
 			if (repeated) return repeated;
 			if (input.access !== undefined && !owner) {
-				if (listedSlug(project.slug))
+				if (listedSlug(project.slug)) {
+					deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
 					return kernelFailure('OWNER_REQUIRED', OWNER_LISTED, ASK_OWNER);
+				}
 				// D110: the project's creator; any other member may only remove themselves.
 				const person = personOf(context);
 				const held = project.access.mode === 'restricted' ? project.access.members : [];
@@ -288,6 +291,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 					wanted.size === kept.size &&
 					[...wanted].every((member) => kept.has(member));
 				if (project.createdBy !== person && !leavesOnly) {
+					deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
 					return kernelFailure('OWNER_REQUIRED', OWNER_MEMBERS, ASK_OWNER);
 				}
 				selfExempt = leavesOnly;

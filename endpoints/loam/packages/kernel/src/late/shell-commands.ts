@@ -110,6 +110,11 @@ export interface ShellCommandDeps {
 	commandSet(): number;
 	scope: ScopeRuntime;
 	apps(): AppsRuntime;
+	/** What layout reads/refusals tell the journal's order (#6164). */
+	recordOrder?(
+		traceId: string | undefined,
+		resource: string
+	): import('../journal-order.js').StoreOrderV1 | undefined;
 	/** The editor owner, whose commands the palette shows as an active app's (documents specification, 5.4). */
 	editorOwner?(): Promise<string | null>;
 	/** The instance commands of the types `instance` declares, which the palette lists first for it (5.4). */
@@ -352,7 +357,11 @@ function guardViewStateSet(
 						: validateLayoutPatch(previous, state);
 					if (!checked.valid) return failure(checked.error);
 					const undeclared = undeclaredOpening(state, deps.state.declaredParts(recordId));
-					if (undeclared) return partUndeclared(undeclared);
+					if (undeclared) {
+						deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+						return partUndeclared(undeclared);
+					}
+					deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
 					const answer = () => ({ id, state: deps.state.layoutOf(recordId), previous });
 					if (replace || !state.agents) {
 						const result = await original({ ...(input as object), id: recordId }, context);
@@ -511,7 +520,11 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 			const checked = validateLayoutPatch(previous, patch);
 			if (!checked.valid) return failure(checked.error);
 			const undeclared = undeclaredOpening(patch, state.declaredParts(id));
-			if (undeclared) return partUndeclared(undeclared);
+			if (undeclared) {
+				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+				return partUndeclared(undeclared);
+			}
+			deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
 			writeLayout(deps, id, patch);
 			return success(state.layoutOf(id) as LayoutStateV0, {
 				undoCommand: 'layout-set',
