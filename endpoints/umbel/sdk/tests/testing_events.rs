@@ -48,3 +48,29 @@ fn events_scopes_omitted_space_to_active_space_and_returns_host_shape() {
         .collect();
     assert_eq!(second_ids, vec!["b3"]);
 }
+
+#[test]
+fn events_are_filtered_by_the_access_in_their_provenance() {
+    let cx = TestCx::builder()
+        .space("main")
+        .actor("human", Some("bob"))
+        .events(
+            "main",
+            [
+                json!({ "id": "alice", "provenance": { "access": ["principal:human:alice"] } }),
+                json!({ "id": "bob", "provenance": { "access": ["principal:human:bob"] } }),
+                json!({ "id": "all", "provenance": { "access": ["space"] } }),
+                json!({ "id": "nobody", "provenance": { "access": [] } }),
+                json!({ "id": "unnamed", "provenance": {} }),
+            ],
+        )
+        .build();
+    let page = cx.events(None, None, 10).unwrap();
+    let ids: Vec<&str> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["bob", "all"]);
+}

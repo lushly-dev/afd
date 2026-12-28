@@ -6,12 +6,13 @@ use serde_json::Value;
 use umbel_store::lane::{
     Affirmation, AffirmationSeen, Decision, Evidence, FindOrder, FindPage, KeyFilter, LabelSource,
     LaneRecord, MAX_FIND_LIMIT, MatchHit, MatchPage, MatchResult, MeaningState, OwnBasis, OwnInfo,
-    RecordFind, RecordMatch, SourceSeen, Standing, StandingLabel, normalise,
+    RecordFind, RecordMatch, RecordRef, SourceSeen, Standing, StandingLabel, check_access_refs,
+    normalise,
 };
 use umbel_store::{
     AccessSet, Change, ChangeKind, ContentHash, DocMeta, Document, DocumentWrite, Envelope, Expect,
     ListQuery, MAX_CHANGES_LIMIT, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_META_LOOKUP, MAX_LIST_LIMIT, Page,
-    ReaderFilter, Record, RecordMeta, Rev, canonical_json, record_target,
+    ReaderFilter, Record, RecordMeta, Rev, canonical_json, meet_access, record_target,
 };
 
 use super::{
@@ -80,6 +81,63 @@ fn record_readable(record: &Record, reader: &ReaderFilter) -> bool {
     }
     AccessSet::new(record.envelope.access.iter().cloned())
         .is_ok_and(|access| reader.admits(&access))
+}
+
+/// The envelope's access set; `None` when it names none.
+fn access_of(envelope: &Envelope) -> Result<Option<AccessSet>, HostError> {
+    if envelope.access.is_empty() {
+        return Ok(None);
+    }
+    AccessSet::new(envelope.access.iter().cloned())
+        .map(Some)
+        .map_err(store_error_to_host)
+}
+
+fn access_target_invalid(why: impl std::fmt::Display) -> HostError {
+    HostError::Invalid(format!("RECORD_ACCESS_TARGET_INVALID: {why}"))
+}
+
+/// The access set a new record inherits from `targets`: the meet of theirs, or the writer's own
+/// when that is empty or the writer cannot read it. The embedded store's
+/// `resolve_inherited_access`.
+fn inherited_access(
+    space_state: &SpaceState,
+    targets: &[RecordRef],
+    reader: &ReaderFilter,
+    principal: Option<&str>,
+) -> Result<Vec<String>, HostError> {
+    let mut combined: Option<Vec<String>> = None;
+    for target in targets {
+        let stored = space_state
+            .records
+            .get(&(target.kind.clone(), target.id.clone()))
+            .filter(|stored| record_readable(&stored.record, reader))
+            .ok_or_else(|| {
+                access_target_invalid(format!(
+                    "target `{}/{}` does not exist",
+                    target.kind, target.id
+                ))
+            })?;
+        // A record put here with no access set is readable by everyone.
+        let mut tokens = stored.record.envelope.access.clone();
+        if tokens.is_empty() {
+            tokens.push("space".to_owned());
+        }
+        combined = Some(match combined {
+            None => tokens,
+            Some(current) => meet_access(&current, &tokens),
+        });
+    }
+    if let Ok(set) = AccessSet::new(combined.unwrap_or_default())
+        && set.readable_by(reader)
+    {
+        return Ok(set.tokens().to_vec());
+    }
+    let principal = principal.ok_or_else(|| {
+        access_target_invalid("targets have no common access set readable by the writer")
+    })?;
+    let own = AccessSet::new([format!("principal:{principal}")]).map_err(access_target_invalid)?;
+    Ok(own.tokens().to_vec())
 }
 
 fn compute_label(
@@ -839,6 +897,122 @@ impl RecordServices for TestServices {
     }
 }
 
+impl TestServices {
+    /// A put of a record; `declared` for the calls that only a declared kind takes.
+    #[allow(clippy::too_many_arguments)]
+    fn put_record(
+        &self,
+        space: &str,
+        kind: &str,
+        id: &str,
+        body: Value,
+        mut envelope: Envelope,
+        expect: Expect,
+        options: RecordPutOptions,
+        declared: bool,
+    ) -> Result<RecordMeta, HostError> {
+        self.check_space_access(space)?;
+        let mut state = lock_state(&self.state);
+        state.check_grant("records_write")?;
+        let mut targets: Vec<RecordRef> = Vec::with_capacity(options.inherit_access_from.len());
+        for target in options.inherit_access_from {
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        check_access_refs(&targets).map_err(access_target_invalid)?;
+        let ns = state.namespace.clone();
+        let now = state.now_instant();
+        let at = if envelope.observed_at.is_empty() {
+            now
+        } else {
+            envelope.observed_at.clone()
+        };
+        let trace_id = envelope.trace_id.clone().or_else(|| self.trace_id.clone());
+        let space_state = state.space_mut(space)?;
+        let reader = self.reader_filter(space_state);
+        let key = (kind.to_owned(), id.to_owned());
+        if let Some(existing_stored) = space_state.records.get(&key)
+            && !record_readable(&existing_stored.record, &reader)
+        {
+            return Err(HostError::Conflict { current: None });
+        }
+        let existing = space_state
+            .records
+            .get(&key)
+            .map(|stored| (&stored.record.content_hash, stored.record.rev));
+        check_expect(existing, expect)?;
+        let inherited = if targets.is_empty() {
+            None
+        } else {
+            let principal = self.principal.as_deref();
+            Some(inherited_access(space_state, &targets, &reader, principal)?)
+        };
+        // The set the plugin sent is checked even when another takes its place.
+        let sent = access_of(&envelope)?;
+        let previous = space_state.records.get(&key);
+        let declared = declared || previous.is_some_and(|p| p.declared);
+        let access = match (previous, inherited) {
+            // A record of a declared kind that exists keeps its access set.
+            (Some(previous), _) if declared => {
+                envelope.access.clone_from(&previous.record.envelope.access);
+                access_of(&envelope)?
+            }
+            (None, Some(inherited)) => {
+                envelope.access = inherited;
+                access_of(&envelope)?
+            }
+            _ => sent,
+        };
+        let canonical = canonical_json(&body);
+        let content_hash = ContentHash::of(canonical.as_bytes());
+        space_state.rev = space_state.rev.saturating_add(1);
+        let rev = space_state.rev;
+        let created_at = previous.map_or_else(|| at.clone(), |p| p.created_at.clone());
+        let evidence = options
+            .evidence
+            .or_else(|| previous.and_then(|p| p.evidence.clone()));
+        let affirmed = previous.and_then(|p| p.affirmed.clone());
+        space_state.records.insert(
+            key,
+            StoredRecord {
+                record: Record {
+                    ns: ns.clone(),
+                    kind: kind.to_owned(),
+                    id: id.to_owned(),
+                    rev,
+                    content_hash: content_hash.clone(),
+                    body,
+                    envelope,
+                },
+                created_at,
+                evidence,
+                affirmed,
+                declared,
+            },
+        );
+        space_state.changes.push(StoredChange {
+            change: Change {
+                rev,
+                kind: ChangeKind::Record,
+                target: record_target(&ns, kind, id),
+                content_hash: Some(content_hash.as_str().to_owned()),
+                trace_id,
+                principal: self.principal.clone(),
+                at,
+            },
+            access,
+        });
+        Ok(RecordMeta {
+            ns,
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            rev,
+            content_hash,
+        })
+    }
+}
+
 impl RecordWriteServices for TestServices {
     fn record_put(
         &self,
@@ -849,7 +1023,7 @@ impl RecordWriteServices for TestServices {
         envelope: Envelope,
         expect: Expect,
     ) -> Result<RecordMeta, HostError> {
-        self.record_put_with(
+        self.put_record(
             space,
             kind,
             id,
@@ -857,6 +1031,7 @@ impl RecordWriteServices for TestServices {
             envelope,
             expect,
             RecordPutOptions::default(),
+            false,
         )
     }
 
@@ -891,93 +1066,7 @@ impl RecordWriteServices for TestServices {
         expect: Expect,
         options: RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
-        self.check_space_access(space)?;
-        let mut state = lock_state(&self.state);
-        state.check_grant("records_write")?;
-        let ns = state.namespace.clone();
-        let now = state.now_instant();
-        let at = if envelope.observed_at.is_empty() {
-            now
-        } else {
-            envelope.observed_at.clone()
-        };
-        let trace_id = envelope.trace_id.clone().or_else(|| self.trace_id.clone());
-        let space_state = state.space_mut(space)?;
-        let reader = self.reader_filter(space_state);
-        let key = (kind.to_owned(), id.to_owned());
-        if let Some(existing_stored) = space_state.records.get(&key)
-            && !record_readable(&existing_stored.record, &reader)
-        {
-            return Err(HostError::Conflict { current: None });
-        }
-        let existing = space_state
-            .records
-            .get(&key)
-            .map(|stored| (&stored.record.content_hash, stored.record.rev));
-        check_expect(existing, expect)?;
-        for target in &options.inherit_access_from {
-            let target_stored = space_state
-                .records
-                .get(&(target.kind.clone(), target.id.clone()))
-                .filter(|s| record_readable(&s.record, &reader));
-            if target_stored.is_none() {
-                return Err(HostError::Invalid(format!(
-                    "RECORD_ACCESS_TARGET_INVALID: target `{}/{}` does not exist",
-                    target.kind, target.id
-                )));
-            }
-        }
-        let access = if envelope.access.is_empty() {
-            None
-        } else {
-            Some(AccessSet::new(envelope.access.iter().cloned()).map_err(store_error_to_host)?)
-        };
-        let canonical = canonical_json(&body);
-        let content_hash = ContentHash::of(canonical.as_bytes());
-        space_state.rev = space_state.rev.saturating_add(1);
-        let rev = space_state.rev;
-        let previous = space_state.records.get(&key);
-        let created_at = previous.map_or_else(|| at.clone(), |p| p.created_at.clone());
-        let evidence = options
-            .evidence
-            .or_else(|| previous.and_then(|p| p.evidence.clone()));
-        let affirmed = previous.and_then(|p| p.affirmed.clone());
-        space_state.records.insert(
-            key,
-            StoredRecord {
-                record: Record {
-                    ns: ns.clone(),
-                    kind: kind.to_owned(),
-                    id: id.to_owned(),
-                    rev,
-                    content_hash: content_hash.clone(),
-                    body,
-                    envelope,
-                },
-                created_at,
-                evidence,
-                affirmed,
-            },
-        );
-        space_state.changes.push(StoredChange {
-            change: Change {
-                rev,
-                kind: ChangeKind::Record,
-                target: record_target(&ns, kind, id),
-                content_hash: Some(content_hash.as_str().to_owned()),
-                trace_id,
-                principal: self.principal.clone(),
-                at,
-            },
-            access,
-        });
-        Ok(RecordMeta {
-            ns,
-            kind: kind.to_owned(),
-            id: id.to_owned(),
-            rev,
-            content_hash,
-        })
+        self.put_record(space, kind, id, body, envelope, expect, options, true)
     }
 
     fn record_put_many(

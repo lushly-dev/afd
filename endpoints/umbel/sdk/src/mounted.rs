@@ -12,6 +12,7 @@
 //! with no resolution.
 
 use std::io;
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use afd::server::{McpServer, ToolStrategy};
@@ -114,10 +115,40 @@ fn identity(manifest: &toml::Table) -> (String, String) {
     (text("id", "umbel-plugin"), text("version", "0.0.0"))
 }
 
+/// Why `path` is not a path that stays inside the plugin: the host's rule (`lexical_problem` in
+/// its `plugins/files.rs`), which this crate cannot depend on.
+fn path_problem(path: &str) -> Option<&'static str> {
+    if path.is_empty() {
+        return Some("is empty");
+    }
+    if path.contains(['\\', '\0']) {
+        return Some("must use / separators and no NUL");
+    }
+    if path.starts_with('/') {
+        return Some("must be relative, not absolute");
+    }
+    Path::new(path)
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        .then_some("must not contain `..` or a drive")
+}
+
+/// `path` without `.` segments, repeated separators and a trailing `/`, as the host reads it.
+fn normalize(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn asset<'a>(assets: &'a [Asset], path: &str) -> Result<&'a [u8], String> {
+    if let Some(problem) = path_problem(path) {
+        return Err(format!("the manifest names `{path}`, which {problem}"));
+    }
+    let wanted = normalize(path);
     assets
         .iter()
-        .find(|asset| asset.path == path)
+        .find(|asset| asset.path == wanted)
         .map(|asset| asset.bytes)
         .ok_or_else(|| format!("the manifest names `{path}`, which the plugin does not embed"))
 }
@@ -170,7 +201,7 @@ fn commands(manifest: &toml::Table, assets: &[Asset]) -> Result<Vec<Spec>, Strin
         .collect()
 }
 
-/// The configuration schema's defaults: each top-level property's `default`.
+/// The configuration schema's defaults, for a configuration that sets nothing.
 fn config_defaults(manifest: &toml::Table, assets: &[Asset]) -> Result<Value, String> {
     let Some(path) = manifest
         .get("config")
@@ -180,21 +211,29 @@ fn config_defaults(manifest: &toml::Table, assets: &[Asset]) -> Result<Value, St
         return Ok(Value::Object(Map::new()));
     };
     let schema = schema(path, assets)?;
-    let defaults: Map<String, Value> = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .map(|properties| {
-            properties
-                .iter()
-                .filter_map(|(name, property)| {
-                    property
-                        .get("default")
-                        .map(|default| (name.clone(), default.clone()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(Value::Object(defaults))
+    let mut config = Value::Object(Map::new());
+    apply_defaults(&schema, &mut config);
+    Ok(config)
+}
+
+/// Insert each property's `default` where the value has none, down through nested objects, as the
+/// host does (`apply_defaults` in its `plugins/config.rs`).
+fn apply_defaults(schema: &Value, value: &mut Value) {
+    let (Some(properties), Value::Object(map)) =
+        (schema.get("properties").and_then(Value::as_object), value)
+    else {
+        return;
+    };
+    for (key, sub) in properties {
+        if !map.contains_key(key)
+            && let Some(default) = sub.get("default")
+        {
+            map.insert(key.clone(), default.clone());
+        }
+        if let Some(inner) = map.get_mut(key) {
+            apply_defaults(sub, inner);
+        }
+    }
 }
 
 fn packs(manifest: &toml::Table) -> Vec<(String, String)> {
@@ -207,11 +246,7 @@ fn packs(manifest: &toml::Table) -> Vec<(String, String)> {
             let table = entry.as_table()?;
             Some((
                 table.get("id")?.as_str()?.to_owned(),
-                table
-                    .get("path")?
-                    .as_str()?
-                    .trim_end_matches('/')
-                    .to_owned(),
+                normalize(table.get("path")?.as_str()?),
             ))
         })
         .collect()
@@ -263,12 +298,13 @@ impl PackServices for Services {
     }
 
     fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
-        if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..") {
+        let directory = self.pack_directory(pack)?;
+        if let Some(problem) = path_problem(path) {
             return Err(HostError::Invalid(format!(
-                "`{path}` is not a path inside the pack"
+                "the path `{path}` {problem}: it must stay inside the pack"
             )));
         }
-        let full = format!("{}/{path}", self.pack_directory(pack)?);
+        let full = format!("{directory}/{path}");
         asset(self.shared.assets, &full)
             .map(<[u8]>::to_vec)
             .map_err(|_| HostError::NotFound(format!("the pack `{pack}` has no file `{path}`")))
@@ -386,5 +422,96 @@ impl<P: Plugin> CommandHandler for Handler<P> {
                 .with_retryable(true),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ASSETS: &[Asset] = &[
+        Asset {
+            path: "schemas/config.json",
+            bytes: br#"{
+                "properties": {
+                    "greeting": { "default": "Hello" },
+                    "limits": {
+                        "default": { "tags": 9 },
+                        "properties": {
+                            "tags": { "default": 3 },
+                            "notes": { "default": 5 }
+                        }
+                    },
+                    "absent": { "properties": { "inner": { "default": 1 } } }
+                }
+            }"#,
+        },
+        Asset {
+            path: "packs/starter/data/file.txt",
+            bytes: b"hi",
+        },
+    ];
+
+    fn services() -> Services {
+        let manifest: toml::Table = r#"
+            config = { schema = "./schemas/config.json" }
+            packs = [{ id = "starter", path = "./packs/starter/" }]
+        "#
+        .parse()
+        .unwrap();
+        Services {
+            shared: Arc::new(Shared {
+                config: config_defaults(&manifest, ASSETS).unwrap(),
+                packs: packs(&manifest),
+                assets: ASSETS,
+            }),
+            context: CommandContext::default(),
+        }
+    }
+
+    #[test]
+    fn config_defaults_fill_nested_objects_as_the_host_does() {
+        assert_eq!(
+            services().config().unwrap(),
+            json!({ "greeting": "Hello", "limits": { "tags": 9, "notes": 5 } })
+        );
+    }
+
+    #[test]
+    fn pack_paths_are_normalised_and_refused_as_the_host_does() {
+        let services = services();
+        assert_eq!(services.pack_list("starter").unwrap(), ["data/file.txt"]);
+        for path in ["data/file.txt", "./data/file.txt", "data/.//file.txt"] {
+            assert_eq!(
+                services.pack_read("starter", path).unwrap(),
+                b"hi",
+                "{path}"
+            );
+        }
+        for path in [
+            "",
+            "/data/file.txt",
+            "../file.txt",
+            "data\\file.txt",
+            "data\0",
+        ] {
+            assert!(
+                matches!(
+                    services.pack_read("starter", path),
+                    Err(HostError::Invalid(_))
+                ),
+                "{path:?}"
+            );
+        }
+        assert!(matches!(
+            services.pack_read("starter", "data/none.txt"),
+            Err(HostError::NotFound(_))
+        ));
+        assert!(matches!(
+            services.pack_read("none", "a\\b"),
+            Err(HostError::NotFound(_))
+        ));
     }
 }
