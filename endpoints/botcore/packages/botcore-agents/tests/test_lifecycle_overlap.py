@@ -320,3 +320,71 @@ async def test_a_cancelled_role_task_leaves_its_agent_to_a_caller_that_stops_it(
     assert kept == {"coder", "coder-1"}
     assert_success(await orch.delete_agent("coder-1"))
     assert sessions.open == set()
+
+
+async def test_two_tasks_for_a_role_run_on_two_agents(orch, sessions, backend, mock_llm_chat):
+    orch.config.state.autosave = True
+    reply = mock_llm_chat.return_value
+
+    async def chat(**_kwargs):
+        await sessions.passes("chat")
+        return reply
+
+    mock_llm_chat.side_effect = chat
+    saving, finish_saving = backend.hold("save")
+    first = asyncio.create_task(orch.assign_task("Work", role="coder"))
+    await saving.wait()
+    chatting, finish_chat = sessions.hold("chat")
+    second = asyncio.create_task(orch.assign_task("More work", role="coder"))
+    await chatting.wait()
+    finish_saving.set()
+    first_result = await first
+    finish_chat.set()
+
+    assert assert_success(await second)["agent"] == "coder-1"
+    assert assert_success(first_result)["agent"] == "coder-2"
+
+
+@pytest.mark.parametrize(("delete", "agent"), [(False, "coder-2"), (True, "coder-1")])
+async def test_a_role_task_replaces_an_agent_stopped_before_it_began(
+    orch, sessions, backend, mock_llm_chat, delete, agent
+):
+    orch.config.state.autosave = True
+    saving, finish_saving = backend.hold("save")
+    assigning = asyncio.create_task(orch.assign_task("Work", role="coder"))
+    await saving.wait()
+    assert_success(await orch.stop_agent("coder-1"))
+    if delete:
+        assert_success(await orch.delete_agent("coder-1"))
+    finish_saving.set()
+
+    assert assert_success(await assigning)["agent"] == agent
+
+
+async def test_a_role_task_stops_looking_when_every_agent_is_taken_away(orch, sessions):
+    orch.config.max_agents = 2
+    start_agent = orch.start_agent
+
+    async def start_then_lose(name):
+        started = await start_agent(name)
+        assert_success(await orch.stop_agent(name))
+        assert_success(await orch.delete_agent(name))
+        return started
+
+    with patch.object(orch, "start_agent", start_then_lose):
+        result = await orch.assign_task("Work", role="coder")
+
+    assert_error(result, "AGENT_NOT_FOUND")
+    assert sessions.created == 3
+    assert sessions.open == set()
+
+
+async def test_a_role_task_whose_session_raises_leaves_no_agent(orch, sessions):
+    assert_success(await orch.delete_agent("coder"))
+    failing = patch(
+        "botcore_agents.orchestrator.llm_session_create", side_effect=RuntimeError("boom")
+    )
+    with failing, pytest.raises(RuntimeError, match="boom"):
+        await orch.assign_task("Work", role="coder")
+
+    assert orch.agents == {}

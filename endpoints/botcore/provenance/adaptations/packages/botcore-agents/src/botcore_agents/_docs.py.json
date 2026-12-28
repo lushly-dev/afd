@@ -2,9 +2,9 @@
   "path": "packages/botcore-agents/src/botcore_agents/_docs.py",
   "upstream_sha256": "ca87cca087f3f4eb72dd8bcddf64ee0e395ce224c9211b0c4ceb7cd9f534ad8d",
   "staged_sha256": "ca87cca087f3f4eb72dd8bcddf64ee0e395ce224c9211b0c4ceb7cd9f534ad8d",
-  "current_import_sha256": "f5c0c6e123474f6cb1fd906728de5853c71f8baea3a5249acc00c33df4ed966b",
+  "current_import_sha256": "86a00941c5dd14ce33b7fdd4323d20e053fdc3b719cfbe78c8f6f55c9b6e74d0",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Bound session destroy and carry the running-turn warning into the task (#5832); Refuse overlapping agent stop, start, delete and state load (#5831); Bound agent_start and report an unconfirmed task_cancel (#5881)"
+  "import_reason": "Imported exact frozen staged-input bytes; Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Bound session destroy and carry the running-turn warning into the task (#5832); Refuse overlapping agent stop, start, delete and state load (#5831); Bound agent_start and report an unconfirmed task_cancel (#5881); Check the task priority first, look for a role agent again when it was taken, and give four errors a suggestion (#6289)"
 }

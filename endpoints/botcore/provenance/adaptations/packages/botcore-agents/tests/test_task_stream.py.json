@@ -2,9 +2,9 @@
   "path": "packages/botcore-agents/tests/test_task_stream.py",
   "upstream_sha256": "60892b14b5e7cac016aceee9d8f02ca20fbb789fe5eb8ba131e0644df710c6d6",
   "staged_sha256": "60892b14b5e7cac016aceee9d8f02ca20fbb789fe5eb8ba131e0644df710c6d6",
-  "current_import_sha256": "923cd71fdbe3abbba319d3b5da92dca674cbf56e1ffbf4103ed3e991cc7a97f7",
+  "current_import_sha256": "d7092051102c40fd5a78faf1ba54858c501d2ce5cb05d0eaab9a1e06448a3ed5",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Suggestions on not-found and state errors (lushly-dev/afd#5863)"
+  "import_reason": "Imported exact frozen staged-input bytes; Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); Suggestions on not-found and state errors (lushly-dev/afd#5863); Check the task priority first, look for a role agent again when it was taken, and give four errors a suggestion (#6289)"
 }

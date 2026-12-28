@@ -34,6 +34,7 @@ from afd.core.streaming import (
 )
 from botcore_llm.chat_stream import llm_chat_stream
 from botcore_llm.session import turn_may_be_running
+from pydantic import ValidationError
 
 from .errors import restart_advice, task_not_found
 from .models import AgentState, Task
@@ -262,12 +263,27 @@ async def stream_assign(
     or an error chunk. Closing the stream early aborts the chat turn and marks
     the task cancelled.
     """
+    # Before the target: resolving a role can start an agent.
+    try:
+        task = Task(description=description, priority=priority)
+    except ValidationError as exc:
+        if not any(problem["loc"] == ("priority",) for problem in exc.errors()):
+            raise
+        yield _error_chunk(
+            error(
+                "INVALID_PRIORITY",
+                f"Priority {priority!r} is not a whole number from 1 to 10",
+                suggestion="Repeat this call with a priority from 1 to 10",
+                retryable=False,
+            )
+        )
+        return
+
     target = _resolved_agent_name(await orch._resolve_execution_target(agent=agent, role=role))
     if not isinstance(target, str):
         yield target
         return
 
-    task = Task(description=description, priority=priority)
     orch._tasks[task.id] = task
     async with contextlib.aclosing(_run(orch, task, target)) as run:
         async for chunk in run:

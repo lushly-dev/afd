@@ -88,7 +88,7 @@ class TargetResolutionMixin:
 
         try:
             start_result = await self.start_agent(instance_name)
-        except asyncio.CancelledError:
+        except (Exception, asyncio.CancelledError):
             await asyncio.shield(self._discard_instance(instance_name, state))
             raise
         if not start_result.success:
@@ -112,7 +112,7 @@ class TargetResolutionMixin:
         )
 
     async def _discard_instance(self, name: str, state: AgentState) -> None:
-        """Remove an instance whose assignment was cancelled before it got the task."""
+        """Remove an instance whose assignment was cancelled or failed before it got the task."""
         # The cancel can come after the session opened, when another task may have taken it.
         if self._agents.get(name) is not state or state.active_tasks:
             return
@@ -153,7 +153,12 @@ class TargetResolutionMixin:
                 suggestion="Pass agent='name' or role='pm'",
             )
 
-        if role and not agent:
+        if agent:
+            return self._check_takes_task(agent)
+
+        # Starting an agent awaits, so it can be taken, stopped or deleted before this call
+        # gets it. Then look for one again.
+        for _ in range(self._config.max_agents + 1):
             resolved = await self._resolve_agent_for_role(role)
             if not resolved.success:
                 return resolved
@@ -163,8 +168,13 @@ class TargetResolutionMixin:
                     f"Resolved role {role!r} without an agent name",
                     suggestion="Check agent role configuration and retry",
                 )
-            agent = resolved.data["name"]
+            checked = self._check_takes_task(resolved.data["name"])
+            if checked.success:
+                break
+        return checked
 
+    def _check_takes_task(self, agent: str) -> CommandResult[dict]:
+        """Return *agent*'s name if it can take a task now, or the error that says why not."""
         if agent not in self._agents:
             return agent_not_found(agent)
 
@@ -187,6 +197,8 @@ class TargetResolutionMixin:
                 "AGENT_AT_CAPACITY",
                 f"Agent {agent!r} is at capacity "
                 f"({state.config.max_concurrent_tasks} concurrent tasks)",
+                suggestion="Wait for its task to finish (agent_status shows current_task) or "
+                "cancel it with task_cancel, then repeat this call",
             )
 
         return success(

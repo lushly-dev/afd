@@ -77,7 +77,7 @@ class TestStartAgent:
         await orchestrator.create_agent("researcher")
         await orchestrator.start_agent("researcher")
         result = await orchestrator.start_agent("researcher")
-        assert_error(result, "AGENT_ALREADY_STARTED")
+        assert "agent_stop" in assert_error(result, "AGENT_ALREADY_STARTED").suggestion
 
     async def test_start_uses_config_model(self, orchestrator: AgentOrchestrator, mock_llm):
         from botcore_agents.config import AgentPermissionsConfig
@@ -198,7 +198,7 @@ class TestStopAgent:
     async def test_stop_already_stopped(self, orchestrator: AgentOrchestrator, mock_llm):
         await orchestrator.create_agent("researcher")
         result = await orchestrator.stop_agent("researcher")
-        assert_error(result, "AGENT_NOT_STARTED")
+        assert "agent_start" in assert_error(result, "AGENT_NOT_STARTED").suggestion
 
 
 class TestAssignTask:
@@ -230,7 +230,7 @@ class TestAssignTask:
         state.active_tasks.append("fake-task-id")
 
         result = await orchestrator.assign_task("More work", agent="coder")
-        assert_error(result, "AGENT_AT_CAPACITY")
+        assert "task_cancel" in assert_error(result, "AGENT_AT_CAPACITY").suggestion
 
     async def test_assign_respects_priority(self, orchestrator: AgentOrchestrator, mock_llm):
         await orchestrator.create_agent("researcher")
@@ -340,7 +340,7 @@ class TestHeartbeat:
     async def test_heartbeat_stopped_agent(self, orchestrator: AgentOrchestrator):
         await orchestrator.create_agent("researcher")
         result = orchestrator.heartbeat("researcher")
-        assert_error(result, "AGENT_NOT_STARTED")
+        assert "agent_start" in assert_error(result, "AGENT_NOT_STARTED").suggestion
 
     def test_heartbeat_nonexistent(self, orchestrator: AgentOrchestrator):
         result = orchestrator.heartbeat("ghost")

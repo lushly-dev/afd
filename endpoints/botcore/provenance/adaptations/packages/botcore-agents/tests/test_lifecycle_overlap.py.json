@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "24ca253a14b2f7024bf1a0a85e6ec4a35a3695c69e89f8eb14247d05dcc5418d",
+  "current_import_sha256": "2b15bb663a07b12e89f7df2fd28976ebb03489365cc104e63cf9281eccb0ce17",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Refuse overlapping agent stop, start, delete and state load (#5831); Bound agent_start and report an unconfirmed task_cancel (#5881)"
+  "import_reason": "Refuse overlapping agent stop, start, delete and state load (#5831); Bound agent_start and report an unconfirmed task_cancel (#5881); Check the task priority first, look for a role agent again when it was taken, and give four errors a suggestion (#6289)"
 }

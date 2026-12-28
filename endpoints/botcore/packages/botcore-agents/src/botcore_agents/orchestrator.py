@@ -182,6 +182,8 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             return error(
                 "AGENT_ALREADY_STARTED",
                 f"Agent {name!r} is already {state.health.status}",
+                suggestion="Use the agent as it is (agent_status shows its state), or use "
+                "agent_stop, which cancels its tasks, then agent_start to give it a new session",
             )
 
         model = state.config.model.strip() or self._config.default_model.strip()
@@ -271,6 +273,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             return error(
                 "AGENT_NOT_STARTED",
                 f"Agent {name!r} is not started",
+                suggestion="There is nothing to stop. Use agent_start to start the agent",
             )
 
         with self._lifecycle.change(name, "stopping"):
@@ -400,6 +403,7 @@ class AgentOrchestrator(TargetResolutionMixin, TaskOperationsMixin, Orchestrator
             return error(
                 "AGENT_NOT_STARTED",
                 f"Agent {name!r} is not started",
+                suggestion="Use agent_start, then repeat this call",
             )
 
         now = datetime.now(UTC)

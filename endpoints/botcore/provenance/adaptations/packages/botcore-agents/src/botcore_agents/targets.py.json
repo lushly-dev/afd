@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "73e033cef5a1b15ae9031c66e5f2a43971c70da3d9bba1215f3c64deca7ab7cf",
+  "current_import_sha256": "9f891c7419f9e8cea0a045e3ecc0c5422e18f9020a82bcc49afe3cf2670c3f93",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Refuse overlapping agent stop, start, delete and state load (#5831); Suggestions on not-found and state errors (lushly-dev/afd#5863); Bound agent_start and report an unconfirmed task_cancel (#5881); Type-check botcore-agents, botcore-llm, botcore-memory and botcore-teams (lushly-dev/afd#6031)"
+  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Refuse overlapping agent stop, start, delete and state load (#5831); Suggestions on not-found and state errors (lushly-dev/afd#5863); Bound agent_start and report an unconfirmed task_cancel (#5881); Type-check botcore-agents, botcore-llm, botcore-memory and botcore-teams (lushly-dev/afd#6031); Check the task priority first, look for a role agent again when it was taken, and give four errors a suggestion (#6289)"
 }
