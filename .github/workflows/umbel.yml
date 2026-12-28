@@ -338,8 +338,10 @@ jobs:
   # manual runs; phase 7 step 4, D265, #4918): clippy, the component and mounted fixtures, the full
   # workspace test suite minus the PostgreSQL server tests, and the server-free library unit tests
   # in `umbel-testkit-pg` and `umbel-store-postgres` plus the host's moves tests (`#4588`, `#4612`,
-  # `#4828`). Split into two parallel slices (`host` and `plugins`) so the Windows leg finishes
-  # inside the pull request and merge queue window without adding a third Windows cache entry.
+  # `#4828`). Split into three parallel slices so the Windows leg finishes inside the pull request
+  # and merge queue window: `stores` and `plugins` were one slice, which took 38 to 58 minutes of
+  # its 60 on 2026-12-28 (#6356). scripts/repository-contract.test.mjs checks that each step belongs
+  # to one slice.
   windows:
     name: Umbel (Windows, ${{ matrix.slice }})
     needs: scope
@@ -347,9 +349,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [host, plugins]
+        slice: [host, stores, plugins]
     runs-on: windows-latest
-    # Two parallel slices; 60 leaves room for a cold cache inside ci-ok's 120-minute cap.
+    # Per slice; 60 leaves room for a cold cache inside ci-ok's 120-minute cap.
     timeout-minutes: 60
     defaults:
       run:
@@ -370,7 +372,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/umbel
-          key: windows-${{ matrix.slice }}
+          # `stores` and `plugins` share an entry, since the repository's caches are at their 10 GB
+          # limit. The first to finish on main saves it. One saved by `plugins` serves both; one
+          # saved by `stores` lacks wasmtime, among others, which `plugins` then builds on each run.
+          key: windows-${{ matrix.slice == 'stores' && 'plugins' || matrix.slice }}
       - name: Clippy
         if: matrix.slice == 'host'
         run: cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings
@@ -412,7 +417,7 @@ jobs:
           cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib moves:: -- --skip moves::guard_tests --color never 2>&1 | tee "$RUNNER_TEMP/moves.log"
           grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/moves.log" || { echo "::error::no moves test ran"; exit 1; }
       - name: Test (stores and knowledge)
-        if: matrix.slice == 'plugins'
+        if: matrix.slice == 'stores'
         run: cargo test --locked --no-fail-fast -p umbel-windows -p umbel-store -p umbel-store-embedded -p umbel-okf -p umbel-scan -p umbel-plugin-sources-filesystem -p umbel-plugin-knowledge
       - name: Test (knowledge without code)
         if: matrix.slice == 'plugins'
