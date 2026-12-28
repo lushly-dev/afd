@@ -396,9 +396,12 @@ describe('D263: what a connected app holds is listed in its project', () => {
 		expect(asked.success).toBe(false);
 		expect(asked.error?.suggestion).toBeTruthy();
 		expect(await list(kernel, first.atlas)).toEqual(before);
-		// Choosing one opens the app, whose own page says why it cannot be reached.
+		// Choosing one opens its tab, which says that the app cannot be reached (D270).
 		const opened = await kernel.call('document-open', { document: before[0]?.id });
-		expect(opened.data).toMatchObject({ app: 'work', scope: { to: { project: first.atlas } } });
+		expect(opened.data).toMatchObject({
+			tab: expect.any(String),
+			scope: { to: { project: first.atlas } },
+		});
 		await kernel.dispose();
 	});
 
@@ -425,9 +428,7 @@ describe('D263: what a connected app holds is listed in its project', () => {
 		// The same record under its new name, so a link to it still holds.
 		expect(rows[2]?.id).toBe(known.find(({ title }) => title === 'Closing')?.id);
 		const gone = rows[1] as DocumentRecordV1;
-		expect((await kernel.call('document-open', { document: gone.id })).error?.code).toBe(
-			'DOCUMENT_GONE'
-		);
+		expect((await kernel.call('document-open', { document: gone.id })).success).toBe(true);
 		// Only one that is gone may go to the trash, and it comes back out when the app has it again.
 		expect((await kernel.call('document-trash', { document: rows[0]?.id })).error?.code).toBe(
 			'DOCUMENT_HELD_BY_APP'
@@ -2431,7 +2432,7 @@ describe('D263, #6170: a project another window closed or archived', () => {
 		} else {
 			// An archived project's documents may be read, and so opened.
 			expect(kept).toBe(true);
-			expect(opened.data).toMatchObject({ app: 'work' });
+			expect(opened.data).toMatchObject({ tab: expect.any(String) });
 		}
 		await made.end();
 		expect(await differs(journal, packages)).toEqual([]);
@@ -3100,51 +3101,6 @@ describe('D263: a document its app no longer has', () => {
 		});
 		await kernel.dispose();
 		expect(await differs(journal, packages)).toEqual([]);
-	});
-
-	it('says that one is still listed where it does not open: gone, with its app off, or removed', async () => {
-		const first = await started();
-		const { kernel, app, atlas, store } = first;
-		app.of(atlas).push({ id: 'a', title: 'Opening' }, { id: 'b', title: 'Closing' });
-		await sync(kernel, atlas);
-		app.of(atlas).pop();
-		await sync(kernel, atlas);
-		const [closing, opening] = await list(kernel, atlas);
-		const open = async (on: LoamKernel, record: DocumentRecordV1 | undefined) => {
-			const { error } = await on.call('document-open', { document: record?.id });
-			expect(error?.suggestion).toBeTruthy();
-			return [error?.code, error?.details?.kept];
-		};
-		expect(await open(kernel, closing)).toEqual(['DOCUMENT_GONE', true]);
-		await kernel.call('workspace-app-set', { instance: 'work', enabled: false });
-		expect(await open(kernel, opening)).toEqual(['APP_DISABLED', true]);
-		await kernel.call('workspace-app-set', { instance: 'work', enabled: true });
-		await kernel.dispose();
-		const without = await boot(app, { store, removed: true });
-		await without.kernel.startInstances();
-		expect(await open(without.kernel, opening)).toEqual(['APP_NOT_FOUND', true]);
-		// One that nobody has is not found, and nothing more.
-		expect(await open(without.kernel, undefined)).not.toContain(true);
-		await without.kernel.dispose();
-	});
-
-	it('leaves the screen where it is for one that would open with stay', async () => {
-		const { kernel, app, atlas } = await started();
-		app.of(atlas).push({ id: 'a', title: 'Opening' });
-		await sync(kernel, atlas);
-		const [record] = await list(kernel, atlas);
-		await kernel.call('scope-set', { project: null });
-		const at = async () => [
-			(await kernel.call('scope-get')).data,
-			(await kernel.call<{ active: string | null }>('app-list')).data?.active,
-		];
-		const before = await at();
-		for (const stay of ['active', 'background']) {
-			const opened = await kernel.call('document-open', { document: record?.id, stay });
-			expect(opened.error?.code, `${stay}`).toBe('DOCUMENT_OPEN_STAY_REFUSED');
-		}
-		expect(await at()).toEqual(before);
-		await kernel.dispose();
 	});
 });
 

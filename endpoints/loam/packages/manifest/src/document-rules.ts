@@ -188,7 +188,16 @@ export type KitDocumentType = DocumentType & { editor: { kit: 'text' | 'table' }
 export type ConnectedDocumentType = DocumentType & Required<Pick<DocumentType, 'list'>>;
 
 /** The commands a connected app's type names (D263). */
-export const CONNECTED_COMMANDS = Object.freeze(['list', 'create', 'rename', 'remove'] as const);
+export const CONNECTED_COMMANDS = Object.freeze([
+	'list',
+	'open',
+	'create',
+	'rename',
+	'remove',
+] as const);
+
+/** Of those, the ones Loam runs by itself, so each only reads: to list what the app holds, and to show one (D270). */
+const READ_BY_LOAM = Object.freeze({ list: 'lists documents', open: 'shows a document' } as const);
 
 /** The keys a connected app's type may hold (D263). */
 const CONNECTED_KEYS: ReadonlySet<string> = new Set(['id', 'title', 'icon', ...CONNECTED_COMMANDS]);
@@ -221,18 +230,20 @@ function connectedRules(
 	// Where the manifest names no tool, connecting finds out what the server has.
 	const named = only ?? (tools?.length ? tools.map(({ tool }) => tool) : undefined);
 	// Each entry that comes to the same command, however it spells the tool: what any says against it holds (#6172).
-	const asked = type.list?.command;
-	const why = (asked === undefined ? [] : (tools ?? []))
-		.filter(({ tool }) => mountToolKey(manifest, tool) === mountToolKey(manifest, asked as string))
-		.map(({ effects, sends }) =>
-			notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
-		)
-		.find((each) => each !== undefined);
-	if (why !== undefined) {
+	for (const part of ['list', 'open'] as const) {
+		const asked = type[part]?.command;
+		if (asked === undefined) continue;
+		const why = (tools ?? [])
+			.filter(({ tool }) => mountToolKey(manifest, tool) === mountToolKey(manifest, asked))
+			.map(({ effects, sends }) =>
+				notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
+			)
+			.find((each) => each !== undefined);
+		if (why === undefined) continue;
 		refuse(
 			'DOCUMENT_COMMAND_INVALID',
-			`${at}/list/command`,
-			`\`${asked}\` ${why}, and Loam lists documents by itself, so it runs only a command that reads.`,
+			`${at}/${part}/command`,
+			`\`${asked}\` ${why}, and Loam ${READ_BY_LOAM[part]} by itself, so it runs only a command that reads.`,
 			'Name a command that only reads, with `effects = ["inspect"]` and no `sends`.'
 		);
 	}

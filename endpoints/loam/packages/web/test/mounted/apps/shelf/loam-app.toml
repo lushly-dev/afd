@@ -19,6 +19,22 @@ transport = "http"
 tool = "clip-list"
 effects = ["inspect"]
 
+[[mount.tools]]
+tool = "clip-get"
+effects = ["inspect"]
+
+[[mount.tools]]
+tool = "clip-note"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "clip-share"
+effects = ["external"]
+
+[[mount.tools]]
+tool = "reel-list"
+effects = ["inspect"]
+
 [[ui.documents]]
 id = "shelf"
 title = "Clip"
@@ -26,6 +42,20 @@ title = "Clip"
 [ui.documents.list]
 command = "clip-list"
 items = "clips"
+
+[ui.documents.open]
+command = "clip-get"
+id = "clip"
+summary = "about"
+
+# It has no page and no words of its own, so its tab is what Loam knows.
+[[ui.documents]]
+id = "shelf-reel"
+title = "Reel"
+
+[ui.documents.list]
+command = "reel-list"
+items = "reels"
 
 [app]
 scope_levels = ["workspace", "project"]

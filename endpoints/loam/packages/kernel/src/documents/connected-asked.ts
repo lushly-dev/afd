@@ -49,6 +49,12 @@ export const connectedIn = (
 export const stateOf = (apps: AppsRuntime, instance: string) =>
 	apps.summaries().find((each) => each.instance === instance)?.state;
 
+/** Whether Loam could not reach an app. An answer that the app itself gave is marked so, whatever code it names. */
+export const unreached = (result: unknown): boolean => {
+	const { error, metadata } = (result ?? {}) as Partial<CommandResult>;
+	return error?.code === 'MOUNT_UNREACHABLE' && metadata?.['dev.loam/trust'] === undefined;
+};
+
 /** A list command by its name here. Each connection, and each reading of what an app has, registers an `owner` anew. */
 export interface ListCommandV1 {
 	name: string;
@@ -82,11 +88,18 @@ export function commandOf(
 }
 
 /** The command that lists `type`, or why Loam does not run it: known before anybody is asked. */
-export function listCommandOf(
+export const listCommandOf = (
 	apps: AppsRuntime,
 	{ instance, connected }: Connected
+): ListCommandV1 | Problem => readCommandOf(apps, instance, connected.list.command, 'list');
+
+/** A command that Loam runs by itself, to list what an app holds or to show one (D270), or why it does not. */
+export function readCommandOf(
+	apps: AppsRuntime,
+	instance: string,
+	command: string,
+	to: 'list' | 'show'
 ): ListCommandV1 | Problem {
-	const { command } = connected.list;
 	const app = titleOf(apps, instance);
 	const reconnect = `Check that ${app} runs, then connect it again with app-instance-refresh`;
 	// It keeps the commands it had, and answers none of them.
@@ -112,8 +125,8 @@ export function listCommandOf(
 			? list
 			: {
 					code: 'DOCUMENT_LIST_UNAVAILABLE',
-					message: `${app} says that \`${command}\` ${why}, so Loam does not run it to list documents`,
-					suggestion: `Ask who makes ${app} to list its documents with a command that only reads`,
+					message: `${app} says that \`${command}\` ${why}, so Loam does not run it to ${to} documents`,
+					suggestion: `Ask who makes ${app} to ${to} its documents with a command that only reads`,
 				};
 	}
 	return {
@@ -142,7 +155,7 @@ type Stored<T> = T | null | undefined;
  * Whether `app`, as the store has it, is on and open in the project `slug`, and still the app and the server this window
  * runs (`here`). One the store has not, or whose deployment no longer lists it, is off, whatever this window's copy says.
  */
-const isOn = (
+export const isOn = (
 	app: Stored<WorkspaceAppV1>,
 	here: WorkspaceAppV1 | undefined,
 	slug: string | undefined

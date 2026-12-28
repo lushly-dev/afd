@@ -81,6 +81,11 @@ export interface ArtifactInstallSpecV1 {
 	describe?(schema: unknown): unknown;
 }
 
+/** What the kernel's own call beside a view's differs in: how long it waits, and that it needs no view (D270). */
+export interface OwnCallV1 {
+	signal: AbortSignal;
+}
+
 /** Who owns a command, for the context fields. */
 export interface CommandOwner {
 	app: string;
@@ -99,6 +104,8 @@ export interface CommandOwner {
 	named?: true;
 	/** A mounted command the entry lets other apps call, `expose.apps` (phase 5 specification, 7.5). */
 	apps?: true;
+	/** The page a mounted command's server names for it, which a document's tab shows (D270). */
+	page?: string;
 	/** A mounted command its server holds for a person's approval (`approval: 'required'`), for 6.1's bound. */
 	approval?: 'required';
 	/** What an agent's call of a mounted command does, while its app is trusted and its manifest lists it (#5633). */
@@ -260,7 +267,13 @@ export interface AppsRuntime {
 	 * A `tools/call` from that instance's open view to the instance itself (9.3's amendment for #4860): the same instance
 	 * checks, then the person's own call of its command. A call the view may not make rejects; absent, none is served.
 	 */
-	mountedCall?(instance: string, params: unknown, scope: ScopeV1): Promise<McpToolCallResult>;
+	mountedCall?(
+		instance: string,
+		params: unknown,
+		scope: ScopeV1,
+		/** The kernel's own, for the page it opens. */
+		own?: OwnCallV1
+	): Promise<McpToolCallResult>;
 	/**
 	 * Slot-scoped resource subscriptions for an open `mounted-ui` view (9.3's amendment for #4861): binds upstream
 	 * watches to `(instance, scope)` via `_meta["dev.loam/scope"]`, coalesces external notifications into `onNotify`,

@@ -36,6 +36,7 @@ import {
 import {
 	activeTab,
 	askClose,
+	connected,
 	defineEditorElements,
 	type EditorReadV1,
 	focusMain,
@@ -650,11 +651,12 @@ export class EditorController implements FrameListener {
 		const life = this.#lives.get(frame) as Life;
 		frame.show(!life.moving && !life.refused); // Not a view held in another group (`#stays`).
 		life.kept = undefined;
-		// This group's tabs only: a tab moved away is the other group's to park.
-		const order = (this.#shown.get(groupId) ?? []).filter(
-			(id) => id !== tab.id && this.#frames.has(id) && ids.has(id)
-		);
-		order.push(tab.id);
+		// This group's tabs only: a tab moved away is the other group's to park. A connected app's page is never dropped for
+		// others, since what was typed in it is lost with it, so it does not count (D270).
+		const order = [
+			...(this.#shown.get(groupId) ?? []).filter((id) => id !== tab.id),
+			tab.id,
+		].filter((id) => this.#frames.has(id) && ids.has(id) && !connected(this.#frames.get(id)));
 		while (order.length > PARKED_PER_GROUP) {
 			const oldest = order.shift() as string;
 			const parked = this.#frames.get(oldest);

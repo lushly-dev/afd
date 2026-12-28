@@ -79,7 +79,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   ```
 
   The page then gets `dev.loam/activity` in its host context, for each call of the app's commands: `{ call, state, command, agent, item }`, where `state` goes from `started` to `done` or `failed`, with `working` for a task and `stopped` for one that was ended. A call that turns out to need the person is `stopped` too, and starts again when they agree. Draw the pointer at `item` and take it away on `done`, `failed` or `stopped`. It never says what the call was given or answered; read the thing again for that. A native app names the same input in `app.resource_keys`, and its surface gets `activityChanged(activity)`.
-- **Documents (D263):** let what your app makes show in the project it was made in, beside everything else there. Declare a document type and name the command that lists what your app holds in a project:
+- **Documents (D263, D270):** let what your app makes show in the project it was made in, beside everything else there. Declare a document type and name the command that lists what your app holds in a project:
 
   ```toml
   [[ui.documents]]
@@ -109,6 +109,23 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   - Loam asks when your app connects, when a person opens the project or comes back to Loam's window, and after your app's own commands changed something there. While the window stays in front Loam does not ask by itself, so work done elsewhere shows at the next of these.
   - Loam reads the id, the title and the time, and keeps nothing else you send, in its journal either.
   - Your app keeps its place in the rail. You need not declare one.
+
+  Name the command that shows one document, and it opens in a tab with your app's page for it, beside notes and everything else:
+
+  ```toml
+  [ui.documents.open]
+  command = "clip-get"
+  id = "clip"              # the input that takes the id; "id" when left out
+  summary = "about"        # optional: the key of its answer with plain text about the document
+  ```
+
+  - **The page** is the one your server names on that tool, in `_meta.ui.resourceUri`, as MCP Apps has it. It needs `views = true` in the deployment and a sandbox origin, as any `ui://` view does.
+  - **It gets** `ui/notifications/tool-input` with `{ "clip": "My Film/opening" }`, then `ui/notifications/tool-result` with your command's answer. Show the document the input names.
+  - **The command** must be a plain read, as the list's. Loam runs it when a person first looks at the tab and when they try again, and waits 15 seconds.
+  - **What your page calls** runs in the document's project, by the same rules as on your app's own page.
+  - **Save as the person works.** Your page is kept while its tab is open, hidden or not, but it goes when the person opens another project or reloads, and it starts again when they come back. In a browser without `moveBefore` it also starts again when its tab moves to another group. It goes too when your app is turned off or no longer lists the document. Loam does not ask your page whether something is unsaved.
+  - **When its tab closes or the person opens another project,** your page gets `ui/resource-teardown`. It has 500 ms to save what is left, and is gone once it answers. Do not count on it: a reload and an app that is turned off give no time.
+  - **With no `open`, no page, or pages turned off,** the tab shows the title, the type, when it changed, the summary and `Open <your app>`. The summary is plain text and is cut at 500 characters. Your command's answer is not journaled.
 
   Your app keeps the documents: Loam holds the name, the id and the time. Name the commands that make, rename and remove one in `[ui.documents.create]`, `[ui.documents.rename]` and `[ui.documents.remove]`. Loam checks them now and will use them once documents can be made and renamed from the project ([every key](../phases/2-documents/spec.md#23-documents-a-connected-app-keeps)).
 - **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).

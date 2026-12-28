@@ -50,7 +50,7 @@ Every manifest-owned object in a Loam app manifest is closed (`additionalPropert
 | `/ui/resources/*/permissions` | `camera`, `microphone`, `geolocation`, `clipboardWrite` |
 | `/ui/project_summary` | `command` |
 | `/ui/route_reader` | `command` |
-| `/ui/documents/*` | `id`, `title`, `icon`, `content_schema`, `content_version`, `autosave_ms`, `instance_commands`, `export_command`, `import_command`, `scope_levels`, `editor`, `embed`, `inspector`, `binding`, `templates`, `expose`, `row_schema`, `list`, `create`, `rename`, `remove` |
+| `/ui/documents/*` | `id`, `title`, `icon`, `content_schema`, `content_version`, `autosave_ms`, `instance_commands`, `export_command`, `import_command`, `scope_levels`, `editor`, `embed`, `inspector`, `binding`, `templates`, `expose`, `row_schema`, `list`, `open`, `create`, `rename`, `remove` |
 | `/ui/documents/*/editor` | `element`, `resource`, `kit` |
 | `/ui/documents/*/embed` | `element`, `resource` |
 | `/ui/documents/*/inspector` | `element` |
@@ -58,6 +58,7 @@ Every manifest-owned object in a Loam app manifest is closed (`additionalPropert
 | `/ui/documents/*/templates/*` | `id`, `title`, `content` |
 | `/ui/documents/*/expose` | `apps` |
 | `/ui/documents/*/list` | `command`, `items`, `id`, `title`, `updated` |
+| `/ui/documents/*/open` | `command`, `id`, `summary` |
 | `/ui/documents/*/create` | `command`, `title`, `id` |
 | `/ui/documents/*/rename` | `command`, `id`, `title` |
 | `/ui/documents/*/remove` | `command`, `id` |

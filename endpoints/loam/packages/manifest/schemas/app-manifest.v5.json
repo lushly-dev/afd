@@ -851,6 +851,9 @@
 				"list": {
 					"$ref": "#/$defs/documentList"
 				},
+				"open": {
+					"$ref": "#/$defs/documentOpen"
+				},
 				"create": {
 					"$ref": "#/$defs/documentCreate"
 				},
@@ -944,6 +947,25 @@
 				}
 			},
 			"required": ["command", "items"],
+			"unevaluatedProperties": false
+		},
+		"documentOpen": {
+			"description": "A connected app's command that shows one document of this type, whose page Loam shows in the document's tab (D270). It only reads. `id` is the input that takes the document's id, `id` where it is left out, and `summary` the key of its data that holds plain text about it, for a tab with no page.",
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 128
+				},
+				"id": {
+					"$ref": "#/$defs/documentField"
+				},
+				"summary": {
+					"$ref": "#/$defs/documentField"
+				}
+			},
+			"required": ["command"],
 			"unevaluatedProperties": false
 		},
 		"documentCreate": {

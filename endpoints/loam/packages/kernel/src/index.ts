@@ -186,6 +186,7 @@ export {
 	type CallOptions,
 	type CommandSummary,
 	type ContextField,
+	type DocumentPageV1,
 	type EventHintV1,
 	type EventKindV1,
 	type EventV1,

@@ -136,11 +136,11 @@ export class PanelMenu {
 							'links',
 							'trash',
 						];
-			// Its app has the title and the document, and it opens there alone (D263): only one the app has no longer may go.
+			// Its app has the title and the document (D263): only one the app has no longer may go.
 			if (source && status !== 'trashed')
 				actions = actions.filter(
 					(action) =>
-						action === 'put' || action === 'links' || (action === 'trash' && source.goneAt !== null)
+						/^(beside|put|links)$/.test(action) || (action === 'trash' && source.goneAt !== null)
 				);
 		}
 		return actions.filter((action) => !archived || action === 'beside' || action === 'links');

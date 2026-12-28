@@ -455,6 +455,11 @@ id = "id"                    # optional: each entry's own id
 title = "title"              # optional: each entry's title
 updated = "changed"          # optional: when it last changed. By default `updatedAt`, then `updated_at`
 
+[ui.documents.open]          # optional: a read that shows one document
+command = "clip-get"
+id = "clip"                  # optional: the input that takes the id. By default `id`
+summary = "about"            # optional: the key of its answer with plain text about the document
+
 [ui.documents.create]        # optional: makes an empty document
 command = "clip-new"
 title = "title"              # optional: the input that takes the title
@@ -474,7 +479,7 @@ id = "id"                    # optional: the input that takes the id
 | --- | --- | --- |
 | `list` | Required. Such a type has none of 2.1's other keys: no `editor`, `content_schema`, `templates` or `binding` | `MANIFEST_SURFACE_KIND` |
 | Each `command` | A tool that `mount.only` or, with no `only`, `[[mount.tools]]` names. Where the manifest names no tool, connecting finds out | `DOCUMENT_COMMAND_INVALID` |
-| `list.command` | Only reads: no entry in `[[mount.tools]]` that comes to the same command has `sends`, or an effect but `inspect`. `clip-list`, `Clip_List` and `<prefix>-clip-list` come to one command | `DOCUMENT_COMMAND_INVALID` |
+| `list.command`, `open.command` | Only reads: no entry in `[[mount.tools]]` that comes to the same command has `sends`, or an effect but `inspect`. `clip-list`, `Clip_List` and `<prefix>-clip-list` come to one command | `DOCUMENT_COMMAND_INVALID` |
 | Each field name | A letter, then up to 63 letters, digits, `_` or `-` | `MANIFEST_INVALID` |
 | `app.scope_levels` | Has `project` | `DOCUMENT_SCOPE_INVALID` |
 
@@ -514,12 +519,36 @@ Anyone else asks with the command. An outside agent's ask waits for a person's y
 
 **What changes on such a document.**
 
-- **It opens in its app.** Until connected documents open in tabs, `document-open` goes to the document's project and opens the app there, with `{ app }` in place of a tab. The app's page says why when it cannot be reached. With `stay` it is refused and the screen stays where it is, `DOCUMENT_OPEN_STAY_REFUSED`. Its app always has a place in the rail, whether or not it declares one.
-- **Gone** is a mark, `source.goneAt`, never a deletion. The row stays in the lists of documents, saying `No longer in <app>`, and opening it is `DOCUMENT_GONE`. A link to it shows the project's documents and says what happened. It is no longer counted among a project's work or on its `Documents` card, nor shown as the latest. A person may then move it to the trash. It comes back by itself, from the trash too, when the app lists it again. So what an app holds never stays in the trash: one that another window put there as the app listed it again comes out at the next ask.
-- **With the app not connected** the row stays and says `<app> is not connected`, or `<app> is turned off`. It says so as soon as an ask could not reach the app, with nobody connecting it again, and `app-get` has `MOUNT_UNREACHABLE` in its `notices` until an ask does or the app connects. That is said of one connection: only its own answer takes it away, and nothing it answers late counts for the next. The app's page reads its notices again as soon as an ask changes them. It keeps its own menu, with none of the actions Loam would refuse. With the app off or removed, a link to it shows the project's documents and says why.
+- **It opens in a tab**, as any other does (below). Its app always has a place in the rail, whether or not it declares one.
+- **Gone** is a mark, `source.goneAt`, never a deletion. The row stays in the lists of documents, saying `No longer in <app>`, and so does its tab. It is no longer counted among a project's work or on its `Documents` card, nor shown as the latest. A person may then move it to the trash. It comes back by itself, from the trash too, when the app lists it again. So what an app holds never stays in the trash: one that another window put there as the app listed it again comes out at the next ask.
+- **With the app not connected** the row stays and says `<app> is not connected`, or `<app> is turned off`. It says so as soon as an ask could not reach the app, with nobody connecting it again, and `app-get` has `MOUNT_UNREACHABLE` in its `notices` until an ask does or the app connects. That is said of one connection: only its own answer takes it away, and nothing it answers late counts for the next. The app's page reads its notices again as soon as an ask changes them. It keeps its own menu, with none of the actions Loam would refuse.
 - **The app has the one title, and the document.** Loam refuses to rename, move or trash one the app still holds, or to make one: `DOCUMENT_HELD_BY_APP`, naming the app. A project closed to the caller, by this window or by the store, is `PROJECT_NOT_FOUND` before that, and before anything of the type or its app, to an agent as to a person. A sync refused for its project alone names no app either. Its tags, its folder and its links are Loam's own, and change as for any document: putting it in a folder tells the app nothing, and an ask leaves the folder as it is.
 - **Its owner and writer are the app**, `app:<instance>`, shown by the app's title. The app is never counted among a project's people.
 - **An app's own calls** get the record without `source`, so one app never reads another's ids.
+
+**What its tab shows** ([#6078](https://github.com/lushly-dev/afd/issues/6078), D270, 2026-12-27). `document-open` reads Loam's record and never the app, so the tab always opens and a replay needs no app. A journal written between step 1 and step 2, where `document-open` answered with `{ app }` or `DOCUMENT_GONE`, does not replay, and need not: no release has step 1 without step 2. The tab says what the document is and how its app stands:
+
+| State | What the tab says | Button |
+| --- | --- | --- |
+| The app has a page for it | Nothing: the page shows | |
+| The type has no `open`, the server names no page on that command, or this deployment shows no pages (D169) | Its title, `<type> in <app>`, when it changed, and the summary | `Open <app>` |
+| Not connected | `<app> is not connected. Start it, then connect again.` | `Connect again` |
+| Turned off, or not opening in this project | `<app> is turned off. Ask the owner of this workspace to turn it on.` | |
+| App removed | `The app that keeps this document is not here any more. Loam still lists it.` | |
+| Gone | `No longer in <app>. Bring it back there, or move it to the trash.` | `Move to trash` |
+| Failed | `<app> could not open this document.`, then why, and what to do | `Try again`, `Open <app>` |
+| The person may not read the project any more, or a part of Loam did not load or read | `Loam could not open this document.`, then why. One the person may not read has no title there | `Try again` |
+
+- **The page** is the one the app's server names on the `open` command, `_meta.ui.resourceUri`, as MCP Apps has it; the manifest does not say it. Loam runs the command with the app's id for the document, in the document's project, within 15 seconds, and gives the page what a host gives any view: the input, then the answer. One that did not start in 15 seconds is `Failed`.
+- **It is asked because a person looks.** The page and the command run once a person's window shows the tab, as that person. An agent's `document-open` makes the tab and no more. A tab opened in the background, or restored by a reload, asks nothing until it is first shown, so ten restored tabs do not start ten pages. A hosted server runs neither. As for `list`, the command must be a plain read by the manifest and by what its server says, and Loam looks at that again each time.
+- **A tab gives the page nothing more.** It has the sandbox, the limits, the approvals and the trust of the app's page in the rail, and one connection to its app of its own. That is fixed to the document's project and to the person, whatever project they go to next, and ends with the tab.
+- **Loam checks before it asks, and again before it uses the answer.** The app may take 15 seconds, and another window may meanwhile close the project to the person, turn the app off or send it to another address, or find the document gone or in another project. So one check reads the document, the project and the app's setting from the store, both times, access first. It is made again before each call, read and watch of an open page, and before the app is asked for a page that starts again. A page that may ask no more is told so (`VIEW_RESOURCE_UNAVAILABLE`) and its watches end. Who the project is closed to is told nothing of the document or its app. In a project that another window archived the page and its watches go on, and only a call of a command that changes something is refused, with the words of `PROJECT_ARCHIVED`. The one who looks is whoever was signed in when the tab asked, also where another person signs in while Loam still loads what answers. No event of another window's change comes, so the page itself stays in sight until something makes the tab look.
+- **A tab keeps its page, hidden or not, among any number of others.** It does not count toward the ten editors a group keeps ([5.6](#56-the-editor-contract)), so a person's place and typing are there when they come back. Moving the tab to another group keeps it too, in a browser with `moveBefore`; another browser loads it again.
+- **A page can go though its tab stays:** when the person opens another project, whose tabs take the place of this one's; when the window reloads; when the app is turned off or removed, or no longer has the document; when another person signs in; and when Loam cannot read how the document stands. When its tab closes or the person goes to another project, the page is told with `ui/resource-teardown`, may still call its app, and goes once it has answered, after 500 ms at the latest. In the other cases it can save nothing more. What was typed and not saved is then lost, so **an app saves as the person works**.
+- **It follows its app.** With the app not connected, a page that shows stays, under a line that says so, and with no page the tab says it alone. It comes back by itself once Loam has connected again. Nothing polls: the tab looks again when a command of Loam's changed one of these, so an app that stopped is noticed as [the row](#81-the-sidebar) notices it.
+- **What the app says is text.** The summary is cut at 500 characters. Why it failed is Loam's words, then the app's own, cut. The journal keeps that the command ran and how it ended, with its code, and none of the answer, nor the app's words. The tab's name and icon are the record's, never the page's.
+- **The app's commands stay reachable whether or not one of its documents is open:** the tab in front changes only the order of the palette and which app may act on the screen, and the app's specialist is offered as before.
+- **A page is never asked whether it has unsaved work,** and what it says of that, of a selection or of a save is ignored. A page is also not told when somebody else has changed its document.
 
 ## 3. The document record
 
@@ -648,8 +677,7 @@ Every code has a suggestion and joins `LoamKernelErrorCode` or the manifest's re
 | `DOCUMENT_TRASHED` | A mutation of a trashed document | A failure, journaled | `document-restore` |
 | `DOCUMENT_TYPE_MISMATCH` | An instance command of another type | A failure, journaled | `document-get`'s `type` |
 | `DOCUMENT_TYPE_UNAVAILABLE` | The owning plugin is refused, failed, disabled or gone | A failure, and shown in the tab; the record stays | `app-list`, or redeploy it |
-| `DOCUMENT_HELD_BY_APP` | [2.3](#23-documents-a-connected-app-keeps): a change to a document that is its app's to make, or a tab for one | A failure, journaled | Use the app's own commands |
-| `DOCUMENT_GONE` | `document-open` of one its app no longer has | A failure, journaled; the record stays | Bring it back in the app, or `document-trash` |
+| `DOCUMENT_HELD_BY_APP` | [2.3](#23-documents-a-connected-app-keeps): a change to a document that is its app's to make | A failure, journaled | Use the app's own commands |
 | `DOCUMENT_LIST_UNAVAILABLE`, `DOCUMENT_LIST_INVALID`, `DOCUMENT_LIST_TOO_LARGE` | `document-sync`: the app has no such command or could not be asked, or its answer is wrong or too large | A failure when no app answered, else a warning; a notice on the app; its documents stay as they were | Connect the app, or report it to who makes it |
 | `DOCUMENT_LIST_UNSAVED` | `document-sync`: Loam's own store could not write what the app holds, or could not be read before anybody was asked | A failure when no app's was written, else a warning; no notice, since the app did nothing wrong; its documents stay as they were | Ask again |
 | `DOCUMENT_TYPE_CONFLICT` | [2.2](#22-the-registry) | A notice on the later app; that type is unregistered | Rename the type |
@@ -828,6 +856,7 @@ Each under the checklist, with a `design.md` line and a Specimen fixture.
 - After `appsReady`, the `editor` chunk loads, and each group's active tab mounts. Inactive tabs show their titles, from `document-get`, and mount on activation. So a reload reads as many editors as there are groups.
 - No `document-open` entry is journaled for a restored tab, since the state did not change, as phase 1's reopen has it. A `document-get` read at boot is journaled, and re-executes in a replay against the same record.
 - A document gone meanwhile shows the frame's notice, with Close, and the rest restore.
+- **A connected app's document** restores as a tab at once, by Loam's record. Its app is asked for the page once the tab is first shown ([2.3](#23-documents-a-connected-app-keeps)).
 
 ## 7. New
 
@@ -883,7 +912,7 @@ Trash                       (`document-list status: 'trashed'`)
   - The move is said in a toast with `Open`, which opens the document in its new project, and `Undo` where the command gives one. An undo is said the same way. Its refusal says why, and what to do. It puts nothing back once the document has been moved again. A document somebody else had already moved there is said to have been there.
   - Focus goes back to the row or the tab. Once that has gone with the document, it goes to the row the list gives focus to when one leaves, as above, or to the tab that shows now, or to main.
   - The dialog closes when the project or the person it was asked in changes, or does not open. Asked for another document before it shows, it opens for that one. Its toasts are for that person alone, and their Undo goes with them. A menu asks for it with the event `loam-move-document`, whose detail is `{ document }`, and from the panel `goesOn` too, which says whether the person has gone on to something else, and then it does not open.
-- **A connected app's document** ([2.3](#23-documents-a-connected-app-keeps)) is one row among the others, by its name or date, with its type's icon. The row says when the app no longer has it or is not connected. It goes in a folder as any other does, by its menu or by dragging, and Loam alone keeps that. Its menu has Put in a folder, Links, and Trash once it is gone: Loam does not open it beside, rename it or move it to a project.
+- **A connected app's document** ([2.3](#23-documents-a-connected-app-keeps)) is one row among the others, by its name or date, with its type's icon. The row says when the app no longer has it or is not connected. It goes in a folder as any other does, by its menu or by dragging, and Loam alone keeps that. A press opens its tab, as any other's. Its menu has Open beside, Put in a folder, Links, and Trash once it is gone: Loam does not rename it or move it to a project.
 - **`tree`'s reader** is the same as an app's ([7.4](../2-scope-projects/spec.md#74-sidebar-header-and-status-bar)), for the part's rules only: this tree is the shell's, and reads commands.
 
 ### 8.2 The list
@@ -1015,8 +1044,13 @@ Rows the [budget table](../2-scope-projects/spec.md#24-the-budget-and-the-rule) 
 | `lateMinified` | Shared with the other specification, whose [2.4](../2-scope-projects/spec.md#24-the-budget-and-the-rule) holds its ceiling and ledger: the registry, the check and the index | Stage B | 75,000, as 2.4 has it |
 | `lateDocumentsMinified` | `late-documents`: the `document-*` commands' definitions, what they import that `late` has not loaded. `budget.mjs`'s `late` closure leaves this chunk out, so it is counted once | Stage B, with `late` | Its measurement plus 10%, set by step 9 |
 | `lateEditorMinified` | `late-editor`: `document-open`, the `editor-*` definitions and the editor's state, validator and operations, what they import that `late` and `late-documents` have not loaded. `budget.mjs`'s `late` closure leaves this chunk out too | Stage B, with `late` | 15,305, raised by 255 by step 10's third narrow re-check, 406 by its narrow re-check and 221 by its re-check, each approved by the coordinator, 2026-11-07 (2.4 has the parts); 14,423 before: first measured by step 10 at 13,111, plus 10% (amended 2026-11-07); 14,389 after step 10's reviews; 14,610 after its re-check; 15,016 after its narrow re-check; 14,957 after its second; 15,212 after its third; 15,292 after its fourth |
+| `connectedDocumentMinified` | `connected-document`: the tab of a document that a connected app keeps, with what it imports that nothing earlier has | The first such document opens or restores | 10,580 ([12.1](#121-amended-2026-12-27-the-tab-of-a-connected-apps-document)) |
 
 Recorded, not limited: `notes` and `checklist`, as `hello` is. First paint's only addition here is the New button ([the ledger](../2-scope-projects/spec.md#24-the-budget-and-the-rule)).
+
+### 12.1 Amended 2026-12-27: the tab of a connected app's document
+
+[#6078](https://github.com/lushly-dev/afd/issues/6078)'s step 2 adds one chunk and one row, `connectedDocumentMinified`, at **10,580**: 10,078 measured, plus 5% (approved by the coordinator, [D270](../../decisions.md)). It is the tab's words, its buttons and what it listens to, loaded when the first such document opens. Of its 10,078 bytes, 1,127 are two small parts it shares with the app's page in the rail and with the lists. The frames that show the page are the `view` chunk's, and what the kernel does is in the `connected-parts` chunk that [2.3](#23-documents-a-connected-app-keeps)'s lists load. No other row changes.
 
 ## 13. Collaboration: the seam, and nothing more
 

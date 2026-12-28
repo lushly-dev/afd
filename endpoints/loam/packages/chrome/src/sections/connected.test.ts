@@ -100,10 +100,10 @@ describe('a document a connected app keeps', () => {
 			};
 			return { kernel: { call: others, personCall: () => call } as unknown as LoamKernel, calls };
 		};
-		const gone = {
-			code: 'DOCUMENT_GONE',
-			message: 'Shelf no longer has this document',
-			suggestion: 'Put it in the trash, or bring it back in Shelf',
+		const full = {
+			code: 'EDITOR_TAB_LIMIT',
+			message: 'This project has as many tabs as it can hold',
+			suggestion: 'Close one first',
 		};
 
 		it('says nothing where it opens', async () => {
@@ -115,22 +115,22 @@ describe('a document a connected app keeps', () => {
 
 		it('says why it did not, to the person who pressed, in a toast no longer than one holds', async () => {
 			const { kernel, calls } = refusing({
-				...gone,
-				suggestion: `Bring it back ${'x'.repeat(300)}`,
+				...full,
+				suggestion: `Close one ${'x'.repeat(300)}`,
 			});
 			await openRow(kernel, record(), false);
 			expect(calls.map(([name]) => name)).toEqual(['document-open', 'toast-show']);
 			expect(calls[1]?.[1].message).toMatch(
-				/^Opening: Shelf no longer has this document\. Bring it back x+$/
+				/^Opening: This project has as many tabs as it can hold\. Close one x+$/
 			);
 			expect(calls[1]?.[1].message).toHaveLength(200);
 		});
 
 		it('cuts a long title before why it did not open and what to do', async () => {
-			const why = `: ${gone.message}. ${gone.suggestion}`;
+			const why = `: ${full.message}. ${full.suggestion}`;
 			// Not between the two halves of a letter either.
 			for (const title of ['T'.repeat(200), '🎞'.repeat(100)]) {
-				const { kernel, calls } = refusing(gone);
+				const { kernel, calls } = refusing(full);
 				await openRow(kernel, record({ title }), false);
 				const message = calls[1]?.[1].message as string;
 				expect(message.length).toBeLessThanOrEqual(200);

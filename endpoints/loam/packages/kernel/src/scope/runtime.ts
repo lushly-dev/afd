@@ -159,7 +159,8 @@ export interface ScopeRuntime {
 	/**
 	 * What `apps.redact` keeps of a connected app's answer to its list command (D263), by the outer call's trace ID and
 	 * the command, joined by a space: set by `document-sync` for as long as it waits, so the journal holds what Loam read
-	 * of the answer and none of the rest. Absent until the first.
+	 * of the answer and none of the rest. A document's tab (D270) sets it by `view` and the command, for a call that has
+	 * no outer one. Absent until the first.
 	 */
 	kept?: Map<string, (result: CommandResult) => CommandResult>;
 	/**

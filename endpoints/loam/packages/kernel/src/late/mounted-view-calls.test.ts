@@ -27,7 +27,7 @@ import type {
 	MountedUiSlotV1,
 	MountResourceSubscribeOptions,
 } from '../types.js';
-import { SLOT_SUBSCRIPTIONS } from './shell-open.js';
+import { SLOT_SUBSCRIPTIONS } from './mounted-slot.js';
 
 const WS = { workspace: 'personal' };
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
@@ -500,7 +500,7 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 			code: 'INPUT_TOO_LARGE',
 			details: { limit: 12 * 1024 * 1024 },
 		});
-		const { SLOT_LARGE_CALLS } = await import('./shell-open.js');
+		const { SLOT_LARGE_CALLS } = await import('./mounted-slot.js');
 		for (let index = 0; index < SLOT_LARGE_CALLS; index++)
 			expect(slot.view.admit?.(message('tools/call', 2_000_000))).toBeUndefined();
 		expect(slot.view.admit?.(message('tools/call', 2_000_000))).toMatchObject({
@@ -559,7 +559,7 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 
 	it('P5-B3: makes eight calls at once, and tells a closed view nothing of one still running', async () => {
 		const { app, made, call, ran } = await opened();
-		const { SLOT_CALLS_IN_FLIGHT } = await import('./shell-open.js');
+		const { SLOT_CALLS_IN_FLIGHT } = await import('./mounted-slot.js');
 		const running = Array.from({ length: SLOT_CALLS_IN_FLIGHT }, () =>
 			call('mailfix-picture-wait', {}).catch((cause) => cause)
 		);

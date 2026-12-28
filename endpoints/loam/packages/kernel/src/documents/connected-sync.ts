@@ -45,12 +45,12 @@ import type { RegisteredTypeV1 } from './document-types.js';
 import type { DocumentCommandDeps } from './documents.js';
 
 export { syncAsked } from './connected-asked.js';
-export { heldRefusal, openHeld } from './connected-open.js';
+export { heldRefusal } from './connected-open.js';
 
 /** What the commands do with a document that a connected app keeps, handed to them by `DocumentKit.connected`. */
 export type ConnectedCommands = { connectedSync: typeof connectedSync } & Pick<
 	typeof import('./connected-open.js'),
-	'heldRefusal' | 'openHeld'
+	'heldRefusal'
 >;
 
 /** How long an app may take to list what it holds. */
