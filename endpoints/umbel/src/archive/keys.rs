@@ -162,7 +162,11 @@ pub(crate) fn prepare_restore_keys(
                         .map_err(|e| map_keyfile_error(&e))?;
                         ((!adopt_in_place).then_some(exported), "present")
                     } else {
-                        (None, "missing")
+                        let export = umbel_store_embedded::KeyfileExport {
+                            store_id: store_id.clone(),
+                            entries: HashMap::new(),
+                        };
+                        (Some(export), "present")
                     };
                     return Ok(PreparedRestoreKeys {
                         target_kind,
@@ -861,13 +865,20 @@ fn resolve_embedded_keyfile_source(
             }
             Ok((Some(kp.to_path_buf()), same))
         }
-        None => {
-            if local_keys.is_file() {
-                Ok((Some(local_keys.to_path_buf()), true))
-            } else {
-                Ok((None, false))
-            }
-        }
+        None => match fs::symlink_metadata(local_keys) {
+            Ok(meta) if meta.file_type().is_file() => Ok((Some(local_keys.to_path_buf()), true)),
+            Ok(_) => Err(restore_invalid(
+                "target space memory.keys must be a regular file, not a symlink or directory",
+                None,
+                "Mount or replace the existing memory.keys entry with a regular file, or move it aside and retry.",
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, false)),
+            Err(e) => Err(restore_invalid(
+                format!("cannot inspect target space memory.keys: {e}"),
+                None,
+                "Check permissions on the target space store directory and retry.",
+            )),
+        },
     }
 }
 

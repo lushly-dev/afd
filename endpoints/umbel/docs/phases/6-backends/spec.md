@@ -1152,6 +1152,10 @@ Two stores with equal content digests answer every read identically.
   **Amended 2026-12-08 ([D251](../../decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539) row 26):**
   such a record used to stay unreadable, reported by `memory-reindex` (D89), and its key could be bound afterwards;
   both stores now refuse it, through one rule in `umbel-store` (D245). See the amendments from #4539 row 26.
+  **Amended 2026-12-28 ([#6259](https://github.com/lushly-dev/afd/issues/6259)):** when an embedded archive holds
+  memory history but no live memory records, and neither `keys=` nor a local `memory.keys` file is present,
+  `store-restore` creates an empty `memory.keys` carrying the archive's `storeId` so the restored space is healthy
+  and accepts new memory writes; any archive with a live memory record still refuses with `MEMORY_KEYS_MISSING`.
 - `store-restore` also reads the embedded backend's physical backup directories of phases 2 and 3, into an embedded
   space only. This closes phase 2's restore follow-up.
   **Amended 2026-11-26 (D214, [#1772](https://github.com/lushly-dev/afd/issues/1772)):** this half landed before

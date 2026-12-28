@@ -116,6 +116,241 @@ async fn history_only_embedded_memory_archive_preserves_store_id_and_accepts_new
 }
 
 #[tokio::test]
+async fn history_only_embedded_memory_archive_restores_without_keys_flag_and_accepts_new_writes() {
+    let ws_a = support::workspace(&combined_embedded_toml());
+    {
+        let host_a = seal_combined(ws_a.path(), None);
+        let m = call(
+            &host_a,
+            human("ada"),
+            "mem-remember",
+            json!({
+                "space": "main",
+                "args": {
+                    "n": 1,
+                    "subject": "ephemeral-history-no-keys",
+                    "text": "Written then forgotten before backup.",
+                    "tags": ["ephemeral"]
+                }
+            }),
+        )
+        .await;
+        assert!(m.success, "{m:?}");
+        let id = m.data.unwrap()["ids"][0].as_str().unwrap().to_owned();
+        let fg = call(
+            &host_a,
+            human("ada"),
+            "mem-change",
+            json!({ "space": "main", "args": { "op": "forget", "ids": [id] } }),
+        )
+        .await;
+        assert!(fg.success, "{fg:?}");
+    }
+
+    let src_mem_store_id: String = {
+        let conn =
+            rusqlite::Connection::open(ws_a.path().join("state/spaces/main/store/memory.sqlite3"))
+                .unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+
+    let bak = cli_combined(ws_a.path(), &["call", "store-backup", "path=backups/hist"]).await;
+    assert_eq!(bak.code, 0, "{}", bak.stdout);
+
+    // Restore into an empty workspace WITHOUT passing `keys=`.
+    let ws_b = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(
+        &ws_a.path().join("backups/hist"),
+        &ws_b.path().join("backups/hist"),
+    );
+    let res = cli_combined(ws_b.path(), &["call", "store-restore", "path=backups/hist"]).await;
+    assert_eq!(res.code, 0, "{}", res.stdout);
+    let data = &res.json()["data"];
+    assert_eq!(data["memory"], json!(true));
+    assert_eq!(data["memoryKeys"], json!("present"));
+    assert_eq!(data["healthy"], json!(true), "{data}");
+
+    let keys_path = ws_b.path().join("state/spaces/main/store/memory.keys");
+    assert!(
+        keys_path.is_file(),
+        "history-only restore without keys= must create memory.keys"
+    );
+    let (keys_store_id, key_count): (String, i64) = {
+        let conn = rusqlite::Connection::open(&keys_path).unwrap();
+        let sid: String = conn
+            .query_row("SELECT store_id FROM meta", [], |r| r.get(0))
+            .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM record_keys", [], |r| r.get(0))
+            .unwrap();
+        (sid, count)
+    };
+    assert_eq!(
+        keys_store_id, src_mem_store_id,
+        "created memory.keys must carry the archive's store_id"
+    );
+    assert_eq!(
+        key_count, 0,
+        "created memory.keys for history-only archive must be empty"
+    );
+
+    // Restored space must accept a brand-new `mem-remember` write cleanly.
+    let host_b = seal_combined(ws_b.path(), None);
+    let next = call(
+        &host_b,
+        human("ada"),
+        "mem-remember",
+        json!({
+            "space": "main",
+            "args": {
+                "n": 2,
+                "subject": "after-keyless-history-restore",
+                "text": "Fresh memory after keyless restore of history-only archive.",
+                "tags": ["post"]
+            }
+        }),
+    )
+    .await;
+    assert!(
+        next.success,
+        "mem-remember must succeed after keyless history-only restore: {next:?}"
+    );
+
+    // Control: an archive with one live memory restored without `keys=` still refuses with
+    // `MEMORY_KEYS_MISSING` and writes nothing.
+    let ws_live = support::workspace(&combined_embedded_toml());
+    {
+        let host_live = seal_combined(ws_live.path(), None);
+        let m = call(
+            &host_live,
+            human("ada"),
+            "mem-remember",
+            json!({
+                "space": "main",
+                "args": {
+                    "n": 1,
+                    "subject": "single-live-memory",
+                    "text": "Still live at backup time.",
+                    "tags": ["live"]
+                }
+            }),
+        )
+        .await;
+        assert!(m.success, "{m:?}");
+    }
+    let live_bak = cli_combined(
+        ws_live.path(),
+        &["call", "store-backup", "path=backups/live"],
+    )
+    .await;
+    assert_eq!(live_bak.code, 0, "{}", live_bak.stdout);
+
+    let ws_live_dst = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(
+        &ws_live.path().join("backups/live"),
+        &ws_live_dst.path().join("backups/live"),
+    );
+    let live_res = cli_combined(
+        ws_live_dst.path(),
+        &["call", "store-restore", "path=backups/live"],
+    )
+    .await;
+    assert_ne!(
+        live_res.code, 0,
+        "restore of an archive with a live memory without keys= must fail: {}",
+        live_res.stdout
+    );
+    let err = &live_res.json()["error"];
+    assert_eq!(err["code"], json!("MEMORY_KEYS_MISSING"), "{err}");
+    let live_store = ws_live_dst.path().join("state/spaces/main/store");
+    assert!(
+        !live_store.join("store.sqlite3").exists()
+            && !live_store.join("memory.sqlite3").exists()
+            && !live_store.join("memory.keys").exists(),
+        "refused live-memory restore must write no store or memory files"
+    );
+}
+
+#[tokio::test]
+async fn history_only_embedded_restore_refuses_non_regular_local_keyfile_entry() {
+    let ws_a = support::workspace(&combined_embedded_toml());
+    {
+        let host_a = seal_combined(ws_a.path(), None);
+        let m = call(
+            &host_a,
+            human("ada"),
+            "mem-remember",
+            json!({ "space": "main", "args": { "n": 1, "subject": "hist-nonreg", "text": "gone" } }),
+        )
+        .await;
+        assert!(m.success, "{m:?}");
+        let id = m.data.unwrap()["ids"][0].as_str().unwrap().to_owned();
+        let fg = call(
+            &host_a,
+            human("ada"),
+            "mem-change",
+            json!({ "space": "main", "args": { "op": "forget", "ids": [id] } }),
+        )
+        .await;
+        assert!(fg.success, "{fg:?}");
+    }
+    let bak = cli_combined(ws_a.path(), &["call", "store-backup", "path=backups/hist"]).await;
+    assert_eq!(bak.code, 0, "{}", bak.stdout);
+
+    // 1. Directory at `memory.keys`: refused before writing `store.sqlite3`.
+    let ws_dir = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(
+        &ws_a.path().join("backups/hist"),
+        &ws_dir.path().join("backups/hist"),
+    );
+    let dir_store = ws_dir.path().join("state/spaces/main/store");
+    std::fs::create_dir_all(dir_store.join("memory.keys")).unwrap();
+    let res = cli_combined(
+        ws_dir.path(),
+        &["call", "store-restore", "path=backups/hist"],
+    )
+    .await;
+    assert_ne!(res.code, 0, "{}", res.stdout);
+    assert_eq!(res.json()["error"]["code"], json!("STORE_RESTORE_INVALID"));
+    assert!(
+        !dir_store.join("store.sqlite3").exists() && dir_store.join("memory.keys").is_dir(),
+        "refusal must not write store.sqlite3 or remove the existing directory"
+    );
+
+    // 2. Dangling symlink at `memory.keys` (Unix): refused instead of silently replaced.
+    #[cfg(unix)]
+    {
+        let ws_sym = support::workspace(&combined_embedded_toml());
+        copy_dir_recursive(
+            &ws_a.path().join("backups/hist"),
+            &ws_sym.path().join("backups/hist"),
+        );
+        let sym_store = ws_sym.path().join("state/spaces/main/store");
+        std::fs::create_dir_all(&sym_store).unwrap();
+        let sym_keys = sym_store.join("memory.keys");
+        std::os::unix::fs::symlink(ws_sym.path().join("unmounted/memory.keys"), &sym_keys).unwrap();
+        let res = cli_combined(
+            ws_sym.path(),
+            &["call", "store-restore", "path=backups/hist"],
+        )
+        .await;
+        assert_ne!(res.code, 0, "{}", res.stdout);
+        assert_eq!(res.json()["error"]["code"], json!("STORE_RESTORE_INVALID"));
+        assert!(
+            !sym_store.join("store.sqlite3").exists()
+                && std::fs::symlink_metadata(&sym_keys)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+            "refusal must not write store.sqlite3 or replace the dangling symlink"
+        );
+    }
+}
+
+#[tokio::test]
 async fn archive_cross_item_invariants_refuse_rev_gaps_and_key_mismatches() {
     let ws_a = support::workspace(&combined_embedded_toml());
     {
