@@ -154,6 +154,7 @@ pub(super) fn analyse(
     if spans.is_empty() {
         spans.push((0..0, (1, 1)));
     }
+    let limited = spans.len() > chunk::MAX_CHUNKS;
     spans.truncate(chunk::MAX_CHUNKS);
 
     // Each symbol belongs to the chunk its name is in.
@@ -167,8 +168,10 @@ pub(super) fn analyse(
         }
     }
     let code = words.iter().map(|names| code_field(names)).collect();
+    let mut chunked = chunk::from_spans(text, spans);
+    chunked.limited = limited;
     Analysis {
-        chunked: chunk::from_spans(text, spans),
+        chunked,
         code,
         symbols: found,
         mode: Mode::Symbols,

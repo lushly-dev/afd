@@ -618,3 +618,118 @@ fn knowledge_search_enforces_reader_rules_and_stale_fallback_in_batched_lookups(
     assert_eq!(counts.doc_list_calls.load(Ordering::Relaxed), 0);
     assert_eq!(counts.doc_metas_calls.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn knowledge_search_pages_past_1000_record_changes_for_index_stale() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(
+        SqliteStore::open(dir.path(), "main", StoreOptions::default()).expect("open sqlite"),
+    );
+    let index = Arc::new(
+        TantivyIndex::open(&dir.path().join("index"), "main", StoreOptions::default())
+            .expect("open index"),
+    );
+
+    // Seed 1,000 non-document record changes (revs 1..=1000) so page 1 of `doc_changes(0, 1000)`
+    // is completely full with no document changes.
+    for i in 0..1000usize {
+        let env = samples::envelope(&["space"], "record-seed", "2026-01-01T00:00:00Z");
+        store
+            .put_record(
+                "sources",
+                "sync",
+                &format!("r-{i:04}"),
+                json!({ "i": i }),
+                env,
+                Expect::Any,
+            )
+            .expect("put record");
+    }
+    assert_eq!(store.head().expect("head"), 1000);
+
+    let counts = Arc::new(Counts::default());
+    let outsider_host = CountingHost {
+        store: Arc::clone(&store),
+        index: Arc::clone(&index),
+        reader: ReaderFilter::tokens(["space"]).expect("outsider"),
+        tokens: vec!["space".to_owned()],
+        counts: Arc::clone(&counts),
+    };
+
+    // No document change yet: not stale, head is 1000.
+    let before_doc = run_search(outsider_host.clone(), json!({ "query": "canary" }));
+    assert_eq!(before_doc["success"], json!(true), "{before_doc}");
+    assert!(
+        before_doc["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|w| w["code"] != "INDEX_STALE"),
+        "{before_doc}"
+    );
+    assert_eq!(
+        before_doc["metadata"]["dev.umbel/index"]["main"]["head"],
+        json!(1000)
+    );
+
+    // Put one readable document change at rev 1001 (page 2 of `doc_changes`).
+    let mut late = samples::document(
+        "handbook/late",
+        &["space"],
+        "# Late\n\ncanary update on page two\n",
+        "doc-late",
+    );
+    late.title = "Late".to_owned();
+    store.put_document(late, Expect::Any).expect("put late doc");
+    assert_eq!(store.head().expect("head"), 1001);
+
+    let after_doc = run_search(outsider_host.clone(), json!({ "query": "canary" }));
+    assert_eq!(after_doc["success"], json!(true), "{after_doc}");
+    let stale = after_doc["warnings"]
+        .as_array()
+        .and_then(|warnings| warnings.iter().find(|w| w["code"] == "INDEX_STALE"))
+        .unwrap_or_else(|| panic!("expected INDEX_STALE warning: {after_doc}"));
+    assert_eq!(stale["details"]["applied"], json!(0), "{after_doc}");
+    assert_eq!(stale["details"]["head"], json!(1001), "{after_doc}");
+    assert_eq!(
+        after_doc["metadata"]["dev.umbel/index"]["main"]["head"],
+        json!(1001)
+    );
+
+    // A restricted change at rev 1002 does not advance the outsider's head, while a member sees
+    // rev 1002.
+    let mut restricted = samples::document(
+        "handbook/restricted",
+        &["group:restricted"],
+        "# Restricted\n\nprivate canary\n",
+        "doc-restricted",
+    );
+    restricted.title = "Restricted".to_owned();
+    store
+        .put_document(restricted, Expect::Any)
+        .expect("put restricted doc");
+    assert_eq!(store.head().expect("head"), 1002);
+
+    let outsider_after_restricted = run_search(outsider_host, json!({ "query": "canary" }));
+    assert_eq!(
+        outsider_after_restricted["metadata"]["dev.umbel/index"]["main"]["head"],
+        json!(1001)
+    );
+    let member_host = CountingHost {
+        store: Arc::clone(&store),
+        index: Arc::clone(&index),
+        reader: ReaderFilter::tokens(["space", "group:restricted"]).expect("member"),
+        tokens: vec!["space".to_owned(), "group:restricted".to_owned()],
+        counts,
+    };
+    let member_after_restricted = run_search(member_host, json!({ "query": "canary" }));
+    let member_stale = member_after_restricted["warnings"]
+        .as_array()
+        .and_then(|warnings| warnings.iter().find(|w| w["code"] == "INDEX_STALE"))
+        .expect("expected INDEX_STALE warning for member");
+    assert_eq!(member_stale["details"]["head"], json!(1002));
+    assert_eq!(
+        member_after_restricted["metadata"]["dev.umbel/index"]["main"]["head"],
+        json!(1002)
+    );
+}

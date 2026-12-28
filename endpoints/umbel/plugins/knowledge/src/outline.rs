@@ -192,6 +192,17 @@ fn directory(
                 described.insert(dir, (document.title.clone(), document.description.clone()));
             }
         }
+        // When `prefix`, `after`, or page/description caps omit `<collection>/index` from `metas`,
+        // read it directly under the same reader filter so the root still carries its description.
+        if !described.contains_key(collection)
+            && let Some(document) = cx.doc_get(space, &format!("{collection}/index"))?
+            && document.doc_type == INDEX_TYPE
+        {
+            described.insert(
+                collection.to_owned(),
+                (document.title.clone(), document.description.clone()),
+            );
+        }
         let entries: Vec<&DocMeta> = metas
             .iter()
             .filter(|meta| meta.doc_type != INDEX_TYPE && meta.doc_type != LOG_TYPE)
@@ -208,6 +219,10 @@ fn directory(
         let first = after.is_none();
         let (_, outcome) = fit_page(total, cx.call().output_budget, first, |kept| {
             let mut root = Dir::default();
+            if let Some((title, description)) = described.get(collection) {
+                root.title = Some(title.clone());
+                root.description = description.clone();
+            }
             for meta in &entries[..kept] {
                 let mut node = &mut root;
                 // The collection is the root; the directories below it nest from there.
