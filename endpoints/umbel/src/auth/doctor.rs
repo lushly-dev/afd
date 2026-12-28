@@ -9,11 +9,12 @@
 //! caller's token ever leaves the host, and Umbel's client secret goes only in the header the
 //! verifier would send.
 //!
-//! **The network.** Each issuer is asked as the verifier would ask it ([`super::keys`]: the
-//! three metadata locations in order, only a 404 moving on, HTTPS only, no redirect, 1 MiB and
-//! the time limit), through the same client: its own over its `ca_file`'s roots, or the
-//! platform's. The issuers are asked at once, on a thread and runtime of the doctor's own, so
-//! the checks run the same from the CLI, a sealed host or a host that does not seal.
+//! **The network.** Each issuer is asked as the server would ask it ([`super::keys`]: the three
+//! metadata locations in order, or for a sign-in-only provider the two of OpenID Connect; only a
+//! 404 moving on, HTTPS only, no redirect, 1 MiB and the time limit), through the same client: its
+//! own over its `ca_file`'s roots, or the platform's. The issuers are asked at once, on a thread
+//! and runtime of the doctor's own, so the checks run the same from the CLI, a sealed host or a
+//! host that does not seal.
 
 use std::path::Path;
 
@@ -22,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::fetch::{AuthEnvironment, FetchError, Fetcher, for_issuer};
 use super::files::{self, Secrecy, Validity};
-use super::keys::{DiscoveryError, discover, key_set, metadata_url};
+use super::keys::{DiscoveryError, discover, discover_openid, key_set, metadata_url};
 use super::split_namespaced;
 use crate::doctor::Check;
 use crate::workspace::{
@@ -30,7 +31,12 @@ use crate::workspace::{
     check_public_url,
 };
 
+mod introspection;
 mod profiles;
+
+/// What a sign-in provider without an OpenID Connect discovery document lacks.
+const NO_OPENID: &str =
+    "it publishes no OpenID Connect discovery document, which the person page reads";
 
 /// How many entries a check names before it counts the rest.
 const MAX_LISTED: usize = 20;
@@ -503,7 +509,7 @@ fn probe_all(inputs: &Inputs<'_>) -> Vec<Probe> {
     }
 }
 
-/// Ask `issuer` as the verifier would: its metadata, then its key set (`jwt`) or its
+/// Ask `issuer` as the server would: its metadata, then its key set (`jwt`) or its
 /// introspection endpoint with Umbel's credentials and a made-up token (`introspection`).
 async fn probe(
     issuer: IssuerConfig,
@@ -528,12 +534,23 @@ async fn probe(
     // One time limit for the metadata and the key set together, as the verifier's fetch has
     // (`IssuerKeys::fetch`); the introspection endpoint's discovery, likewise, has one of its own.
     let deadline = tokio::time::Instant::now() + timeout;
-    let metadata = tokio::time::timeout_at(deadline, discover(&fetcher, &issuer.issuer))
-        .await
-        .map_err(|_| DiscoveryError::Timeout)
-        .and_then(|found| found);
+    let metadata = tokio::time::timeout_at(deadline, async {
+        if issuer.access_tokens {
+            discover(&fetcher, &issuer.issuer).await
+        } else {
+            // Sign-in only: the person page reads this document alone, keys included.
+            discover_openid(&fetcher, &issuer.issuer).await
+        }
+    })
+    .await
+    .map_err(|_| DiscoveryError::Timeout)
+    .and_then(|found| found);
     let metadata = match metadata {
         Ok(metadata) => metadata,
+        Err(DiscoveryError::NotFound) if !issuer.access_tokens => {
+            probe.metadata = Err(NO_OPENID.to_owned());
+            return probe;
+        }
         Err(error) => {
             probe.metadata = Err(format!("its metadata {}", describe(error)));
             return probe;
@@ -559,7 +576,7 @@ async fn probe(
                 .unwrap_or_default();
             let asked = tokio::time::timeout(
                 timeout,
-                introspect(&fetcher, &metadata, &client_id, secret.as_deref()),
+                introspection::introspect(&fetcher, &metadata, &client_id, secret.as_deref()),
             )
             .await
             .unwrap_or_else(|_| {
@@ -571,37 +588,25 @@ async fn probe(
             probe.introspection = Some(asked);
         }
     }
-    let oidc = tokio::time::timeout(timeout, oidc_document(&fetcher, &issuer.issuer))
+    if !issuer.access_tokens {
+        probe.oidc = Some(Ok(Some(metadata.document.clone())));
+        probe.metadata = Ok(metadata.document);
+        return probe;
+    }
+    let oidc = tokio::time::timeout(timeout, discover_openid(&fetcher, &issuer.issuer))
         .await
         .map_err(|_| DiscoveryError::Timeout)
         .and_then(|found| found);
-    probe.oidc = Some(
-        oidc.map_err(|error| format!("its OpenID Connect discovery document {}", describe(error))),
-    );
+    probe.oidc = Some(match oidc {
+        Ok(found) => Ok(Some(found.document)),
+        Err(DiscoveryError::NotFound) => Ok(None),
+        Err(error) => Err(format!(
+            "its OpenID Connect discovery document {}",
+            describe(error)
+        )),
+    });
     probe.metadata = Ok(metadata.document);
     probe
-}
-
-/// The OpenID Connect discovery document of `issuer`: with the path inserted, then appended
-/// (RFC 8414 5, OIDC Discovery 4), only a 404 moving on, its `issuer` this one. `None` when
-/// neither location has one.
-async fn oidc_document(
-    fetcher: &Fetcher,
-    issuer: &str,
-) -> Result<Option<Map<String, Value>>, DiscoveryError> {
-    for url in super::keys::metadata_urls(issuer).into_iter().skip(1) {
-        match fetcher.get(&url).await {
-            Ok(fetched) => {
-                if fetched.document.get("issuer").and_then(Value::as_str) != Some(issuer) {
-                    return Err(DiscoveryError::IssuerMismatch);
-                }
-                return Ok(Some(fetched.document));
-            }
-            Err(FetchError::NotFound) => {}
-            Err(error) => return Err(DiscoveryError::Fetch(error)),
-        }
-    }
-    Ok(None)
 }
 
 /// The document an identity check reads for `probe`'s issuer: its OpenID Connect discovery
@@ -615,48 +620,6 @@ fn identity_document(probe: Option<&Probe>) -> Result<(&Map<String, Value>, bool
         Some(Ok(Some(document))) => Ok((document, true)),
         Some(Err(problem)) => Err(problem.clone()),
         Some(Ok(None)) | None => Ok((metadata, false)),
-    }
-}
-
-/// Call the introspection endpoint with Umbel's credentials and a token the doctor makes up,
-/// which an endpoint that authenticates the caller answers `{"active": false}`.
-async fn introspect(
-    fetcher: &Fetcher,
-    metadata: &super::fetch::Fetched,
-    client_id: &str,
-    secret: Option<&str>,
-) -> Result<(), String> {
-    let url = metadata_url(metadata, "introspection_endpoint")
-        .map_err(|_| "its metadata names no https introspection_endpoint".to_owned())?;
-    let Some(secret) = secret else {
-        return Err(
-            "its introspection endpoint was not called: Umbel's client secret is unset or empty (auth.secrets)"
-                .to_owned(),
-        );
-    };
-    let authorization = super::introspection::basic_authorization(client_id, secret)?;
-    let made_up = format!("umbel-doctor-{}", crate::host::new_trace_id());
-    let body = format!(
-        "token={}&token_type_hint=access_token",
-        super::introspection::form_encode(&made_up)
-    );
-    match fetcher.post_form(&url, &authorization, body).await {
-        Ok(answer) => match answer.document.get("active") {
-            Some(Value::Bool(false)) => Ok(()),
-            Some(Value::Bool(true)) => Err(
-                "its introspection endpoint called a token the doctor made up active: it cannot be trusted to introspect"
-                    .to_owned(),
-            ),
-            _ => Err("its introspection endpoint answered without \"active\": false".to_owned()),
-        },
-        Err(FetchError::Status | FetchError::NotFound) => Err(
-            "its introspection endpoint refused Umbel's client credentials or answered an error status (status)"
-                .to_owned(),
-        ),
-        Err(error) => Err(format!(
-            "its introspection endpoint {}",
-            describe(DiscoveryError::Fetch(error))
-        )),
     }
 }
 
@@ -1035,20 +998,19 @@ fn person(inputs: &Inputs<'_>, probes: &[Probe]) -> Check {
     }
     for namespace in &auth.namespaces {
         let ns = &namespace.id;
-        let has_callers = auth
-            .issuers
-            .iter()
-            .any(|issuer| &issuer.namespace == ns && issuer.access_tokens);
+        let issued = |issuer: &IssuerConfig| &issuer.namespace == ns && issuer.access_tokens;
+        let has_callers = auth.issuers.iter().any(issued)
+            || auth.gateway.as_ref().is_some_and(|g| &g.namespace == ns);
         let Some(login) = &namespace.person else {
             if has_callers && !gated.is_empty() {
                 found.warn(format!(
-                    "namespace {ns} has token callers and no person login, so {} (person.mcp) are not served to them",
+                    "namespace {ns} has callers and no person login, so {} (person.mcp) are not served to them",
                     listed(gated)
                 ));
             }
             if has_callers && !relayed.is_empty() {
                 found.warn(format!(
-                    "namespace {ns} has token callers and no person login, so they cannot approve or reject over MCP in the approve_over_mcp areas {}",
+                    "namespace {ns} has callers and no person login, so they cannot approve or reject over MCP in the approve_over_mcp areas {}",
                     listed(&relayed)
                 ));
             }
@@ -1064,10 +1026,7 @@ fn person(inputs: &Inputs<'_>, probes: &[Probe]) -> Check {
             Some(probe) => match (&probe.metadata, &probe.oidc) {
                 (Err(problem), _) => Err(problem.clone()),
                 (Ok(_), Some(Ok(Some(document)))) => Ok((document, true)),
-                (Ok(_), Some(Ok(None)) | None) => Err(
-                    "it publishes no OpenID Connect discovery document, which the person page reads"
-                        .to_owned(),
-                ),
+                (Ok(_), Some(Ok(None)) | None) => Err(NO_OPENID.to_owned()),
                 (Ok(_), Some(Err(problem))) => Err(problem.clone()),
             },
         };
@@ -1802,7 +1761,7 @@ members = ["human:corp/bo"]
         let config = config(OAUTH);
         let environment = AuthEnvironment::default();
         let gated = vec!["kb-approve".to_owned()];
-        // A sealed host that knows a person.mcp command: corp has token callers and no login.
+        // A sealed host that knows a person.mcp command: corp has callers and no login.
         let check = person(&inputs(&config, &environment, Some(&gated)), &[]);
         assert_eq!(check.status, CheckStatus::Warn, "{}", check.message);
         assert!(
@@ -1816,6 +1775,26 @@ members = ["human:corp/bo"]
         assert_eq!(check.status, CheckStatus::Pass, "{}", check.message);
         let check = person(&inputs(&config, &environment, None), &[]);
         assert_eq!(check.status, CheckStatus::Pass, "{}", check.message);
+        // Mode gateway: the gateway's namespace has its callers, one nothing names has none.
+        let config = self::config(&format!(
+            "{}[plugins]\nenabled = [\"knowledge\"]\n[plugins.knowledge.config.areas.a]\napprove_over_mcp = true\n",
+            OAUTH.replace("\"oauth\"", "\"gateway\"").replace(
+                "[auth.issuers.as]\nissuer = \"https://as.example.com\"\n",
+                "[auth.namespaces.ext]\n[auth.gateway]\nalias = \"edge\"\nissuer = \"https://g.example.com\"\nkeys = \"k.json\"\nmax_scopes = [\"umbel:read\"]\n",
+            )
+        ));
+        let check = person(&inputs(&config, &environment, Some(&gated)), &[]);
+        assert_eq!(check.status, CheckStatus::Warn, "{}", check.message);
+        let corp = "namespace corp has callers and no person login, so";
+        for rest in ["kb-approve (person.mcp)", "they cannot approve or reject"] {
+            let warning = format!("{corp} {rest}");
+            assert!(check.message.contains(&warning), "{}", check.message);
+        }
+        assert!(
+            !check.message.contains("namespace ext"),
+            "{}",
+            check.message
+        );
     }
 
     #[test]

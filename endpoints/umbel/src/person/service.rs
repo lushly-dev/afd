@@ -181,6 +181,8 @@ pub(crate) struct PersonCommand {
     pub(crate) mcp: Option<Assurance>,
     /// Whether its spaces come from its input (else the default space).
     pub(crate) spaced: bool,
+    /// The space members it does not take: a call naming one is refused before anyone is asked.
+    pub(crate) stray: &'static [&'static str],
 }
 
 impl PersonCommand {
@@ -592,6 +594,9 @@ impl PersonService {
         }
         // Readability before anyone is asked (5.4): a call the registry would refuse is never
         // put to a person, and the refusal is the one answer.
+        if let Some(error) = crate::middleware::stray_error(spec.stray, request.input) {
+            return Err(error);
+        }
         let config = self.workspace.config();
         let caller = Caller::of(config, request.context);
         let spaces = if spec.spaced {

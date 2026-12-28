@@ -199,6 +199,22 @@ fn is_cli_operator_only_store_command(name: &str) -> bool {
     )
 }
 
+/// The refusal of an `input` naming one of `members`, the space members its command does not take
+/// ([`crate::auth::scopes::stray_members`]).
+pub(crate) fn stray_error(members: &'static [&'static str], input: &Value) -> Option<CommandError> {
+    let member = crate::auth::scopes::stray_member(members, input)?;
+    Some(
+        CommandError::new(
+            error_codes::VALIDATION_ERROR,
+            format!("This command takes no `{member}` input"),
+        )
+        .with_suggestion(
+            "Leave the member out; pass only the space input the command's schema declares.",
+        )
+        .with_retryable(false),
+    )
+}
+
 /// The space check (D26): for a command whose input has a `space` or a `spaces` property,
 /// resolves them and refuses an undeclared one with `SPACE_NOT_FOUND` (and `space` together with
 /// `spaces`, an empty list or a repeat with `VALIDATION_ERROR`) before the handler runs; after
@@ -222,7 +238,7 @@ pub(crate) fn space_check(
     workspace: Arc<Workspace>,
     with_space: Arc<HashSet<String>>,
     with_spaces: Arc<HashSet<String>>,
-    stray: Arc<BTreeMap<String, Vec<&'static str>>>,
+    stray: Arc<BTreeMap<String, &'static [&'static str]>>,
     resolve: ResolveSpace,
     resolve_many: ResolveSpaces,
 ) -> CommandMiddleware {
@@ -258,19 +274,10 @@ pub(crate) fn space_check(
                     result
                 });
             }
-            if let Some(member) = stray.get(&name).and_then(|members| {
-                members
-                    .iter()
-                    .find(|member| input.get(**member).is_some_and(|value| !value.is_null()))
-            }) {
-                let error = CommandError::new(
-                    error_codes::VALIDATION_ERROR,
-                    format!("This command takes no `{member}` input"),
-                )
-                .with_suggestion(
-                    "Leave the member out; pass only the space input the command's schema declares.",
-                )
-                .with_retryable(false);
+            if let Some(error) = stray
+                .get(&name)
+                .and_then(|members| stray_error(members, &input))
+            {
                 return Box::pin(async move {
                     let mut result = failure(error);
                     remove(&mut result, SPACE_KEY);

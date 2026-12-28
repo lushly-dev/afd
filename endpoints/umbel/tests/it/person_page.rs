@@ -1207,6 +1207,31 @@ async fn no_person_is_asked_about_a_space_the_caller_cannot_read() {
     );
     assert_eq!(undeclared["error"], refused["error"]);
     assert!(!page.dir.path().join("state/shared/person.sqlite3").exists());
+    // Nor about a call the space check will refuse: a member an open schema admits and the
+    // command does not take.
+    let closed =
+        "required = [\"proposal\"], additionalProperties = false }\nconfirm_prompt = \"Apply";
+    let open = support::person::MANIFEST.replace(closed, &closed.replace("false", "true"));
+    assert_ne!(open, support::person::MANIFEST);
+    let seen = page.seen.clone();
+    let host = support::oauth::host_with(
+        page.dir.path(),
+        &page.kit,
+        Some(&page.clock),
+        None,
+        move |builder| {
+            builder
+                .with_compiled(support::person::plugin_with(&seen, open))
+                .with_auth_secret("UMBEL_TEST_PERSON_SECRET", support::person::SECRET)
+        },
+    );
+    host.check_person_logins().await;
+    let served = support::hosted::Served::start(&host).await;
+    let client = Client::plain(served.address);
+    let input = json!({ "proposal": "p-1", "spaces": ["main"] });
+    let stray = result(&call(&client, &ada, "gate-approve", input, json!({}), true).await);
+    assert_eq!(stray["error"]["code"], "VALIDATION_ERROR", "{stray}");
+    assert!(!page.dir.path().join("state/shared/person.sqlite3").exists());
 }
 
 #[tokio::test]

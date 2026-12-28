@@ -1019,8 +1019,9 @@ async fn the_person_login_must_be_user_verified_at_its_provider() {
     );
     idp.set_metadata_patch(None);
 
-    // The provider unreachable: the login cannot be confirmed, a failure.
-    idp.set_fault(Endpoint::OauthMetadata, Fault::Status(500));
+    // The provider unreachable where the person page reads it: the login cannot be confirmed, a
+    // failure.
+    idp.set_fault(Endpoint::OpenidMetadata, Fault::Status(500));
     let message = doctor(dir.path(), &kit).await.expect("auth.person", "fail");
     assert!(message.contains("cannot be confirmed"), "{message}");
 }
@@ -1223,6 +1224,49 @@ async fn a_provider_without_an_openid_connect_document_fails_the_person_login() 
     let message = doctor(dir.path(), &kit).await.expect("auth.person", "fail");
     assert!(
         message.contains("publishes no OpenID Connect discovery document"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_only_provider_is_asked_only_what_the_person_page_reads() {
+    let kit = kit().await;
+    let idp = kit.identity_provider();
+    let dir = workspace(&config(&kit, &Config::default()));
+    let checks = ["auth.issuers", "auth.subjects", "auth.person"];
+    // A provider that refuses RFC 8414 metadata: sign-in never asks for it.
+    idp.set_fault(Endpoint::OauthMetadata, Fault::Status(403));
+    let report = doctor(dir.path(), &kit).await;
+    for id in checks {
+        report.expect(id, "pass");
+    }
+    // One whose RFC 8414 metadata names a key set that is not there: the keys are those of the
+    // OpenID Connect document...
+    let good = idp.metadata();
+    let mut astray = good.clone();
+    astray["jwks_uri"] = json!(format!("{}/no-such-keys", idp.issuer()));
+    idp.set_fault(Endpoint::OauthMetadata, Fault::Body(astray.to_string()));
+    let report = doctor(dir.path(), &kit).await;
+    for id in checks {
+        report.expect(id, "pass");
+    }
+    // ...so that document's key set is the one that must answer.
+    idp.set_fault(Endpoint::OauthMetadata, Fault::Body(good.to_string()));
+    idp.set_fault(Endpoint::OpenidMetadata, Fault::Body(astray.to_string()));
+    let message = doctor(dir.path(), &kit)
+        .await
+        .expect("auth.issuers", "fail");
+    assert!(message.contains("idp: its key set"), "{message}");
+    idp.clear_fault(Endpoint::OauthMetadata);
+    idp.clear_fault(Endpoint::OpenidMetadata);
+    // An issuer of access tokens is still read as the verifier reads it: metadata first.
+    kit.authorization_server()
+        .set_fault(Endpoint::OauthMetadata, Fault::Status(403));
+    let message = doctor(dir.path(), &kit)
+        .await
+        .expect("auth.issuers", "fail");
+    assert!(
+        message.contains("as: its metadata answered an error status"),
         "{message}"
     );
 }

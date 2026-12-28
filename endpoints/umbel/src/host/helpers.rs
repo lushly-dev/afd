@@ -120,6 +120,11 @@ pub(super) fn person_commands(
                     cli: person.cli,
                     mcp: person.mcp,
                     spaced: entry.space_command || entry.spaces_command,
+                    stray: crate::auth::scopes::stray_members(
+                        Some(entry),
+                        entry.space_command,
+                        entry.spaces_command,
+                    ),
                 },
             ))
         })
