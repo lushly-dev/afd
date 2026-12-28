@@ -231,7 +231,7 @@ describe('the queue job repeats a checkout once, inside its budget', () => {
 describe('the step that allows the repeat', { skip: process.platform !== 'linux' }, () => {
 	/**
 	 * Runs the step's own script in the workspace, while the test's server goes on answering.
-	 * `reported` is called once it has printed something.
+	 * `reported` is called with all it has printed, each time it prints.
 	 */
 	async function run(step, { workspace, temp }, env = {}, reported = () => {}) {
 		const shell = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
@@ -252,7 +252,7 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		for (const stream of [shell.stdout, shell.stderr])
 			stream.on('data', (chunk) => {
 				output += chunk;
-				reported();
+				reported(output);
 			});
 		const [status] = await once(shell, 'close');
 		return { status, output };
@@ -336,7 +336,8 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	/**
 	 * Serves a repository whose pack stops after its first `sent` bytes until `release` is called.
 	 * Until then it answers with `keepalive`, five times a second, or—once `start` is called—with
-	 * `drip * 10` bytes a second paced by elapsed monotonic time.
+	 * `drip * 10` bytes a second paced by elapsed monotonic time, for five seconds' worth of bytes.
+	 * `dripped` resolves once it has sent them all.
 	 */
 	function halting({ base }, { sent = 100_000, keepalive, drip } = {}) {
 		const { path } = upstream(base);
@@ -356,6 +357,10 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		let startDrip;
 		const dripStarted = new Promise((resolve) => {
 			startDrip = resolve;
+		});
+		let markDripped;
+		const dripped = new Promise((resolve) => {
+			markDripped = resolve;
 		});
 		let markFinished;
 		const finished = new Promise((resolve) => {
@@ -391,17 +396,22 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 			} else if (drip) {
 				const rate = drip * 10;
 				const maxBurst = drip * 4;
+				const end = sent + rate * 5;
 				dripStarted.then(() => {
 					if (response.destroyed) return;
 					const startedAt = performance.now();
 					alive = setInterval(() => {
 						if (response.destroyed) return;
 						const target = sent + Math.floor(((performance.now() - startedAt) / 1000) * rate);
-						const n = Math.min(target - at, stdout.length - at, maxBurst);
+						const n = Math.min(target - at, end - at, maxBurst);
 						if (n > 0) {
-							response.write(stdout.subarray(at, at + n));
 							at += n;
+							const last = at === end;
+							response.write(stdout.subarray(at - n, at), (error) => {
+								if (last && !error) markDripped();
+							});
 						}
+						if (at === end) stopAlive();
 					}, 25);
 				});
 			}
@@ -410,10 +420,13 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 			if (response.destroyed) markFinished();
 			else response.end(stdout.subarray(at), markFinished);
 		});
-		return { server, release, halted, start: startDrip, finished };
+		return { server, release, halted, start: startDrip, dripped, finished };
 	}
 
-	/** Waits until `git-remote-http` in `cwd` satisfies `predicate({ links, unread })`. */
+	/**
+	 * Waits until `git-remote-http` in `cwd` satisfies `predicate({ links, unread, unsent })`, where
+	 * `unsent` counts the bytes this process's servers sent that the other side has not received.
+	 */
 	async function waitSocket(cwd, predicate) {
 		for (let tries = 0; tries < 1000; tries++) {
 			const { stdout: pids } = spawnSync('pgrep', ['-x', 'git-remote-http'], { encoding: 'utf8' });
@@ -429,12 +442,14 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 				const { stdout } = spawnSync('ss', ['-Htnp'], { encoding: 'utf8' });
 				let links = 0;
 				let unread = 0;
+				let unsent = 0;
 				for (const line of stdout.split('\n')) {
+					if (line.includes(`pid=${process.pid},`)) unsent += Number(line.trim().split(/\s+/)[2]);
 					if (!line.includes(`pid=${targetPid},`)) continue;
 					links++;
 					unread += Number(line.trim().split(/\s+/)[1]);
 				}
-				if (predicate({ links, unread })) return;
+				if (predicate({ links, unread, unsent })) return;
 			}
 			await sleep(25);
 		}
@@ -591,59 +606,67 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	/** The speed of the fetch that failed #6088's merge group: 501,533 bytes a second. */
 	const crawl = { drip: 50_153 };
 
-	it('stops a very slow fetch that has read all it received', async (t) => {
+	/**
+	 * Runs the step on a crawl whose bytes all arrive, and are all read, between its two looks. The
+	 * window takes at least the crawl's five seconds whatever `window` says, and stays open until
+	 * Git has read the last byte. So a busy machine can only lower the speed the step measures: it
+	 * cannot leave bytes unread at a look or use up the pack before one (#6363).
+	 */
+	async function stopsCrawl(t, window) {
 		const folders = scratch(t);
-		const { server, halted, start } = halting(folders, crawl);
-		const running = await orphan(t, folders.workspace, server, 'http', halted);
-		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
-		start();
-		// Long enough to receive more than the limit allows in one second.
-		const allowed = await run(allow, folders, { WINDOW_SECONDS: '5' });
+		const { workspace, base } = folders;
+		const { server, halted, start, dripped, finished } = halting(folders, crawl);
+		const running = await orphan(t, workspace, server, 'http', halted);
+		// All received, and then all read: one look at both could fall between the two.
+		const idle = async () => {
+			await waitSocket(workspace, ({ links, unsent }) => links > 0 && unsent === 0);
+			await waitSocket(workspace, ({ links, unread }) => links > 0 && unread === 0);
+		};
+		await idle();
+		const bin = join(base, 'bin');
+		mkdirSync(bin);
+		const read = join(base, 'crawl-read');
+		const opened = 'The window is open.';
+		const realSleep = execFileSync('bash', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
+		const shim = `#!/bin/bash
+			[ "$1" = ${window} ] || exec '${realSleep}' "$@"
+			echo '${opened}'
+			'${realSleep}' 5
+			while [ ! -e '${read}' ] && kill -0 ${process.pid}; do '${realSleep}' 0.02; done\n`;
+		writeFileSync(join(bin, 'sleep'), shim, { mode: 0o755 });
+		// Also once the fetch has ended, so that a step which ends it too early fails here, not hangs.
+		Promise.race([dripped.then(idle), finished])
+			.finally(() => writeFileSync(read, ''))
+			.catch(() => {});
+		// The window opens after the step's first look, so nothing arrives before then.
+		const allowed = await run(
+			allow,
+			folders,
+			{ WINDOW_SECONDS: `${window}`, PATH: `${bin}:${process.env.PATH}` },
+			(output) => output.includes(opened) && start()
+		);
 		assert.equal(allowed.status, 0, allowed.output);
 		assert.match(
 			allowed.output,
 			/::warning::The first fetch stalled or was very slow \(\d+ bytes a second/
 		);
 		assert.ok(!running());
-		assert.deepEqual(readdirSync(folders.workspace), []);
+		assert.deepEqual(readdirSync(workspace), []);
 		const [before, after] = received(allowed.output);
-		assert.ok(
-			after - before > Number(allow.env.SLOW_BYTES_PER_SECOND),
-			`${before} bytes, then ${after}`
-		);
+		return after - before;
+	}
+
+	it('stops a very slow fetch that has read all it received', async (t) => {
+		const bytes = await stopsCrawl(t, 5);
+		// More than the limit allows in one second.
+		assert.ok(bytes > Number(allow.env.SLOW_BYTES_PER_SECOND), `${bytes} bytes`);
 	});
 
 	it('measures a slow fetch by actual elapsed time when the window runs long', async (t) => {
-		const folders = scratch(t);
-		const { server, halted, start } = halting(folders, crawl);
-		const running = await orphan(t, folders.workspace, server, 'http', halted);
-		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
-		// Stretch the 2-second window to 5 seconds so ~2.5 MB arrives at 501 KB/s: dividing by the
-		// nominal 2 seconds would misreport ~1.25 MB/s and refuse, while actual elapsed time sees ~501 KB/s.
-		const bin = join(folders.base, 'bin');
-		mkdirSync(bin);
-		const realSleep = execFileSync('bash', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
-		const shim = `#!/bin/bash
-			[ "$1" = 2 ] && exec '${realSleep}' 5
-			exec '${realSleep}' "$@"\n`;
-		writeFileSync(join(bin, 'sleep'), shim, { mode: 0o755 });
-		start();
-		const allowed = await run(allow, folders, {
-			WINDOW_SECONDS: '2',
-			PATH: `${bin}:${process.env.PATH}`,
-		});
-		assert.equal(allowed.status, 0, allowed.output);
-		assert.match(
-			allowed.output,
-			/::warning::The first fetch stalled or was very slow \(\d+ bytes a second/
-		);
-		assert.ok(!running());
-		const [before, after] = received(allowed.output);
-		// More than WINDOW_SECONDS * SLOW_BYTES_PER_SECOND arrived, so nominal division would refuse.
-		assert.ok(
-			after - before > 2 * Number(allow.env.SLOW_BYTES_PER_SECOND),
-			`${before} bytes, then ${after}`
-		);
+		// A 2-second window that takes 5: dividing the ~2.5 MB that arrives by the nominal 2 seconds
+		// would misreport ~1.25 MB/s and refuse, while actual elapsed time sees at most 501 KB/s.
+		const bytes = await stopsCrawl(t, 2);
+		assert.ok(bytes > 2 * Number(allow.env.SLOW_BYTES_PER_SECOND), `${bytes} bytes`);
 	});
 
 	it('stops a fetch seen between data arriving and Git reading it', async (t) => {
