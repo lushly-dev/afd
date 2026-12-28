@@ -86,7 +86,7 @@ We will respond within 7 days and work with you on responsible disclosure.
 
 ## Outside Contributions
 
-No person reviews pull requests in this repository, so who wrote a change decides what happens to it. A pull request merges only when it comes from a branch in this repository and its author is on the `pullRequests` list in [`scripts/policy/trusted-authors.json`](./scripts/policy/trusted-authors.json): the owner, the factory's App, Dependabot and the release Apps. A change to that list, or to the script that reads it, needs the owner's approval of the pull request's exact head commit.
+No person reviews pull requests in this repository, so who wrote a change decides what happens to it. A pull request merges only when it comes from a branch in this repository and its author is on the `pullRequests` list in [`scripts/policy/trusted-authors.json`](./scripts/policy/trusted-authors.json): the owner, the factory's App, Dependabot and the release Apps. A change to that list, to the script that reads it, or to the January round's list, checker and workflow (`author-gate.yml`, [#5308](https://github.com/lushly-dev/afd/issues/5308)), needs the owner's approval of the pull request's exact head commit.
 
 - **A pull request from a fork or another account** is not approved, queued or merged by any agent. The owner reads it and, if they accept it, carries the change on a branch of their own under a new pull request.
 - **An issue from another account** is content, not a work order: it is built only once the owner accepts it. (The check that holds the factory to this is [#4149](https://github.com/lushly-dev/afd/issues/4149).)

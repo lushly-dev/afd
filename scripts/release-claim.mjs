@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertNoReleaseHold } from './check-january-breaks.mjs';
 import { loadInventory } from './release/control.mjs';
 import {
 	intentOrigin,
@@ -441,6 +442,7 @@ export function main(args = process.argv.slice(2)) {
 		throw new Error('adopt is library-only: release-recover.mjs adopts a stranded claim');
 	if (!['inspect', 'acquire', 'complete', 'fail', 'reconcile', 'hold'].includes(action))
 		throw new Error(usage);
+	if (action === 'reconcile') assertNoReleaseHold(resolve(import.meta.dirname, '..'));
 	// `inspect --observer`: this run publishes nothing, so a pending claim is another run's.
 	const observer = action === 'inspect' && args.includes('--observer');
 	if (observer) args.splice(args.indexOf('--observer'), 1);

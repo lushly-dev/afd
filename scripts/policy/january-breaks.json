@@ -1,0 +1,90 @@
+{
+	"schemaVersion": 1,
+	"merge": false,
+	"hold": false,
+	"expires": null,
+	"queueCutoffMinutes": 120,
+	"approved": [
+		{ "issue": 4265, "unit": "afd-npm" },
+		{ "issue": 5008, "unit": "afd-npm" },
+		{ "issue": 5011, "unit": "afd-npm" },
+		{ "issue": 5012, "unit": "afd-npm" },
+		{ "issue": 5013, "unit": "afd-npm" },
+		{ "issue": 5014, "unit": "afd-npm" },
+		{ "issue": 5015, "unit": "afd-npm" },
+		{ "issue": 5337, "unit": "afd-npm" },
+		{ "issue": 5386, "unit": "afd-npm" },
+		{ "issue": 4977, "unit": "violet-elements" },
+		{ "issue": 4979, "unit": "violet-elements" },
+		{ "issue": 4980, "unit": "violet-elements" },
+		{ "issue": 5312, "unit": "violet-elements" },
+		{ "issue": 5315, "unit": "violet-elements" },
+		{ "issue": 2450, "unit": "violet-elements" },
+		{ "issue": 5218, "unit": "specimen-afd" },
+		{ "issue": 5324, "unit": "violet-npm" },
+		{ "issue": 5325, "unit": "violet-npm" },
+		{ "issue": 5326, "unit": "fast-element" },
+		{ "issue": 5327, "unit": "afd-python-changes" },
+		{ "issue": 5328, "unit": "afd-python-changes" },
+		{ "issue": 5329, "unit": "afd-python-changes" },
+		{ "issue": 5330, "unit": "afd-rust-changes" },
+		{ "issue": 5331, "unit": "afd-rust-changes" },
+		{ "issue": 5332, "unit": "afd-rust-changes" },
+		{ "issue": 5333, "unit": "afd-rust-changes" },
+		{ "issue": 5334, "unit": "afd-rust-changes" },
+		{ "issue": 5335, "unit": "afd-rust-changes" },
+		{ "issue": 5336, "unit": "afd-cpp-changes" }
+	],
+	"existing": [
+		{
+			"unit": "afd-rust-changes",
+			"changeset": ".changeset/auth-introspection-agreement-rust.md",
+			"sha256": "b4767c621ae3e4294f157c7d45948d86d27389ccf2dcd1e9340c815386fb69ad"
+		},
+		{
+			"unit": "afd-rust-changes",
+			"changeset": ".changeset/confirmation-binding-canonical-rust.md",
+			"sha256": "0eac9792bf9fd0eab49570eda4c7a267ca23c851073989b878b2d6b724a3365d"
+		},
+		{
+			"unit": "afd-python-changes",
+			"changeset": ".changeset/default-tool-strategy-individual-python.md",
+			"sha256": "bec1a322fbf429ad8c8dcaf4ce6e87138df6d7aef430beaf73783f17a2b9554f"
+		},
+		{
+			"unit": "afd-rust-changes",
+			"changeset": ".changeset/journal-range-last-rust.md",
+			"sha256": "7d7ab47e00e34efa601526a11219380abac623dcb91f03c09bfce37f2304e759"
+		},
+		{
+			"unit": "afd-python-changes",
+			"changeset": ".changeset/journal-seams-python.md",
+			"sha256": "51e51b3b4a64f1643967d61df5bc130d303f39e8e039f20cdbda64d1e0fb1632"
+		},
+		{
+			"unit": "afd-python-changes",
+			"changeset": ".changeset/mcp-tristate-mutation-python.md",
+			"sha256": "9be20419e2fc8a5ddeff211399fc9cf1695a7dd56322548866598d21aaeecf85"
+		},
+		{
+			"unit": "afd-rust-changes",
+			"changeset": ".changeset/mcp-tristate-mutation-rust.md",
+			"sha256": "f95897a56cf0372a518b449ff8c9c00815d54aac2e7f5a4927c5781f2eb7877d"
+		},
+		{
+			"unit": "afd-python-changes",
+			"changeset": ".changeset/python-remove-lushx-ext.md",
+			"sha256": "74ea9567d642077a56b1f116ddc4db1689f72a7fd19d33c0d6f1603c182ae029"
+		},
+		{
+			"unit": "afd-python-changes",
+			"changeset": ".changeset/python-scenario-runner-parity.md",
+			"sha256": "19cbb3823a6bcf9cad4d8c4dcf62d177b74448177a18b6bf2045f55385287cc5"
+		},
+		{
+			"unit": "afd-rust-changes",
+			"changeset": ".changeset/rust-stable-surface-and-shared-journal-handle.md",
+			"sha256": "fce5d8ac2fa58390b3fe1f942d444ffb31984668088d1bcf40a66004a6177497"
+		}
+	]
+}
