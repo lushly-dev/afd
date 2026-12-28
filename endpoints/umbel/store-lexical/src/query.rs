@@ -15,6 +15,7 @@ use std::ops::Bound;
 use tantivy::DateTime;
 use tantivy::Index;
 use tantivy::Term;
+use tantivy::columnar::NumericalValue;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, EmptyQuery, EnableScoring, Occur,
     PhraseQuery, Query, RangeQuery, TermQuery, Weight,
@@ -675,8 +676,12 @@ impl Walker<'_> {
             term
         };
         let mut alternatives = vec![term(&|t| t.append_type_and_str(value))];
-        if let Ok(n) = value.parse::<i64>() {
-            alternatives.push(term(&|t| t.append_type_and_fast_value(n)));
+        if let Some(n) = number(value) {
+            alternatives.push(term(&|t| match n {
+                NumericalValue::I64(n) => t.append_type_and_fast_value(n),
+                NumericalValue::U64(n) => t.append_type_and_fast_value(n),
+                NumericalValue::F64(n) => t.append_type_and_fast_value(n),
+            }));
         }
         if let Ok(b) = value.parse::<bool>() {
             alternatives.push(term(&|t| t.append_type_and_fast_value(b)));
@@ -774,6 +779,20 @@ impl Literal {
             prefix,
         })
     }
+}
+
+/// The finite number `value` reads as, in the form the index holds it: tantivy keeps a number as
+/// an `i64` if it fits, then a `u64`, and a fraction or anything larger as an `f64` (`2.0` is held
+/// as `2`).
+fn number(value: &str) -> Option<NumericalValue> {
+    let number = if let Ok(n) = value.parse::<i64>() {
+        NumericalValue::I64(n)
+    } else if let Ok(n) = value.parse::<u64>() {
+        NumericalValue::U64(n)
+    } else {
+        NumericalValue::F64(value.parse::<f64>().ok().filter(|n| n.is_finite())?)
+    };
+    Some(number.normalize())
 }
 
 /// A raw, date or meta field takes the literal as one value: no slop, no prefix.

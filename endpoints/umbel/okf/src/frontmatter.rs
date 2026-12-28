@@ -258,7 +258,9 @@ fn string_list(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`: an absolute datetime with a UTC offset, as OKF requires.
+/// `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`: an absolute datetime with a UTC offset, as OKF requires,
+/// whose date, time and offset exist. A leap second (`:60`) is refused: the index holds none but
+/// a real one, and no document needs it.
 pub fn is_datetime_with_offset(text: &str) -> bool {
     let bytes = text.as_bytes();
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
@@ -289,7 +291,7 @@ pub fn is_datetime_with_offset(text: &str) -> bool {
             return false;
         }
     }
-    match bytes.get(index) {
+    let shaped = match bytes.get(index) {
         Some(b'Z' | b'z') => index + 1 == bytes.len(),
         Some(b'+' | b'-') => {
             digits(index + 1, 2)
@@ -298,7 +300,9 @@ pub fn is_datetime_with_offset(text: &str) -> bool {
                 && index + 6 == bytes.len()
         }
         _ => false,
-    }
+    };
+    // The parser alone is not enough: it also reads a space for the `T`, and `:60` in any minute.
+    shaped && !text[17..].starts_with("60") && DateTime::parse_from_rfc3339(text).is_ok()
 }
 
 /// Whether a document whose `stale_after` (RFC 3339) is `stale_after` is past it at `now_ms`, in

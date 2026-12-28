@@ -266,7 +266,7 @@ fn check_shape(change: &Change) -> Result<(), Outcome> {
         && !umbel_okf::frontmatter::is_datetime_with_offset(stale)
     {
         return Err(invalid(
-            "staleAfter is an absolute datetime with a UTC offset",
+            "staleAfter is a real date and time with a UTC offset, such as 2027-01-01T00:00:00Z",
         ));
     }
     if let Some(note) = change.verification.as_ref().and_then(|v| v.note.as_ref())
