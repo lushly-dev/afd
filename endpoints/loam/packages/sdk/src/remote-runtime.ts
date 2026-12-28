@@ -198,6 +198,15 @@ interface Mirror {
 	attributes: Map<string, string>;
 	value?: string;
 	checked?: boolean;
+	/**
+	 * Whether the frame said the element is open: its `open-change`, or a close it refused. An element attached open
+	 * may say nothing (a select does not), so `opens` counts the writes of `open` since the last close that the frame
+	 * has not refused. A refusal does not say which write it answers.
+	 */
+	shown?: boolean;
+	opens?: number;
+	/** Whether the view's last word was to close it, so an `open-change` from before that does not open it again. */
+	closed?: boolean;
 	events: Map<string, Set<(payload: WorkerEventPayloadV1) => void>>;
 	parent?: number;
 	children: number[];
@@ -445,6 +454,12 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			}
 		ops = [];
 		const tree = snapshot();
+		// The rebuilt element starts closed and is sent `open` once, so earlier writes no longer count.
+		for (const node of nodes.values()) {
+			node.shown = false;
+			node.closed = !node.attributes.has('open');
+			node.opens = node.closed ? 0 : 1;
+		}
 		const size = REMOTE_LIMITS.batchOperations;
 		const parts = Math.max(1, Math.ceil(tree.length / size));
 		outbox = Array.from({ length: parts }, (_, index) => ({
@@ -515,8 +530,15 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 				if (typeof payload.value === 'string') node.value = payload.value;
 				if (typeof payload.checked === 'boolean') node.checked = payload.checked;
 			}
-			// A dialog the person closed stays closed when a resync builds the tree again.
-			if (node && b === 'open-change' && payload.open === false) node.attributes.delete('open');
+			if (node && b === 'open-change' && typeof payload.open === 'boolean') {
+				node.shown = payload.open;
+				// A dialog the person closed stays closed when a resync builds the tree again, and one `show` opened stays open.
+				if (!payload.open) {
+					node.attributes.delete('open');
+					node.opens = 0;
+					node.closed = false;
+				} else if (!node.closed) node.attributes.set('open', '');
+			}
 			for (const listener of listeners ?? []) {
 				try {
 					listener(payload);
@@ -546,10 +568,18 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 				}
 			} else {
 				log('warn', `The renderer refused an operation (${String(a)}): ${textOf(b)}`);
-				// A close refused for focus (4.4) leaves the dialog open in the frame, so the copy a resync builds from keeps it.
-				if (a === 'focus' && Array.isArray(b) && b[0] === 'a' && b[2] === 'open' && b[3] === null) {
+				// Refused for focus (4.4), a close leaves the element open in the frame and an open leaves it as it was, so the
+				// copy a resync builds from says the same.
+				if (a === 'focus' && Array.isArray(b) && b[0] === 'a' && b[2] === 'open') {
 					const node = nodes.get(b[1] as number);
-					if (node?.tag !== undefined) node.attributes.set('open', '');
+					if (node?.tag === undefined) return;
+					if (b[3] === null) {
+						node.shown = true;
+						node.attributes.set('open', '');
+					} else {
+						node.opens = Math.max(0, (node.opens ?? 0) - 1);
+						if (!node.shown && node.opens === 0) node.attributes.delete('open');
+					}
 				}
 			}
 		}
@@ -602,6 +632,10 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			const node = this.#own();
 			node.attributes.set(name, text);
 			reflected(node, name);
+			if (name === 'open') {
+				node.opens = (node.opens ?? 0) + 1;
+				node.closed = false;
+			}
 			queue(['a', this.#id, name, text]);
 			return this;
 		}
@@ -609,6 +643,10 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			const node = this.#own();
 			node.attributes.delete(name);
 			reflected(node, name);
+			if (name === 'open') {
+				node.opens = 0;
+				node.closed = true;
+			}
 			queue(['a', this.#id, name, null]);
 			return this;
 		}
@@ -663,7 +701,8 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			};
 		}
 		call(method: string): Promise<boolean | null> {
-			this.#own();
+			const node = this.#own();
+			if (method === 'show') node.closed = false;
 			const callId = nextMethodCall++;
 			return new Promise((resolve) => {
 				methodCalls.set(callId, { resolve });
@@ -702,8 +741,9 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 		queue(['c', id, tag]);
 		const element = new Element(id, tag);
 		for (const [name, value] of Object.entries(attributes ?? {})) element.setAttribute(name, value);
-		// Every dialog is heard closing, so the copy a resync builds from drops `open` whether the view listens or not.
-		if (tag === 'violet-dialog') element.on('open-change', () => {});
+		// Every dialog and select is heard opening and closing, so the copy a resync builds from follows it whether the
+		// view listens or not.
+		if (tag === 'violet-dialog' || tag === 'violet-select') element.on('open-change', () => {});
 		return element.append(...children);
 	};
 

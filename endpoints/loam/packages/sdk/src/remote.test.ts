@@ -21,6 +21,7 @@ import {
 	REMOTE_LIMITS,
 	WORKER_HANDLERS_START,
 	WORKER_VIEW_START,
+	type WorkerElementV1,
 	type WorkerScopeV1,
 } from './remote-runtime.js';
 
@@ -356,6 +357,7 @@ describe('P7-A3: a worker view’s batches are ordered with no gap (4.1, D203)',
 				['c', 1, 'violet-select'],
 				['a', 1, 'open', ''],
 				['a', 1, 'placeholder', 'Groceries'],
+				['l', 1, 'open-change'],
 				['i', 0, 1, null],
 			],
 		});
@@ -571,6 +573,166 @@ describe('P7-A3: a worker view’s elements, events, methods and host context (4
 		const resync = t.batches().at(-1) as Batch;
 		expect(resync.ops).toContainEqual(['a', 1, 'open', '']);
 	});
+
+	it('P7-A3: an open refused for focus leaves the dialog closed in the copy a resync builds from (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		const dialog = t.remote.h('violet-dialog');
+		t.remote.connectWorkerView((root) => {
+			root.append(dialog);
+		});
+		await settle();
+		dialog.setAttribute('open', true);
+		await settle();
+		t.tree.deliver(['x', 'focus', ['a', 1, 'open', '']]);
+		t.tree.deliver(['x', 'rate', { seq: 2 }]);
+		await settle();
+		const resync = t.batches().at(-1) as Batch;
+		expect(resync.part).toBe(1);
+		expect(resync.ops).not.toContainEqual(['a', 1, 'open', '']);
+	});
+
+	it('P7-A3: a second open refused for focus keeps an open dialog open through a resync, and the resync’s own refused open closes it', async () => {
+		const t = harness();
+		t.startView();
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		t.remote.connectWorkerView((root) => {
+			root.append(dialog);
+		});
+		await settle();
+		dialog.setAttribute('open', true);
+		await settle();
+		t.tree.deliver(['x', 'focus', ['a', 1, 'open', '']]);
+		t.tree.deliver(['x', 'rate', { seq: 2 }]);
+		await settle();
+		const kept = t.batches().at(-1) as Batch;
+		expect(kept.part).toBe(1);
+		expect(kept.ops).toContainEqual(['a', 1, 'open', '']);
+		// The rebuilt dialog starts closed, so what was open before the resync no longer counts.
+		dialog.setAttribute('open', true);
+		await settle();
+		t.tree.deliver(['x', 'rate', { seq: 4 }]);
+		await settle();
+		t.tree.deliver(['x', 'focus', ['a', 1, 'open', '']]);
+		t.tree.deliver(['x', 'rate', { seq: 5 }]);
+		await settle();
+		const closed = t.batches().at(-1) as Batch;
+		expect(closed.part).toBe(1);
+		expect(closed.ops).not.toContainEqual(['a', 1, 'open', '']);
+	});
+
+	const said = (open: boolean) => ['e', 1, 'open-change', { open }];
+	const refused = (value: '' | null) => ['x', 'focus', ['a', 1, 'open', value]];
+	const opens = (element: WorkerElementV1) => void element.setAttribute('open', true);
+	const closes = (element: WorkerElementV1) => void element.removeAttribute('open');
+	// Each starts open; its steps are what the view does and what the frame answers.
+	it.each<{
+		name: string;
+		tag?: string;
+		steps: Array<unknown[] | ((element: WorkerElementV1) => void)>;
+		open: boolean;
+	}>([
+		{ name: 'closed, then refused', steps: [closes, opens, refused('')], open: false },
+		{
+			name: 'a select the person closed',
+			tag: 'violet-select',
+			steps: [said(false), opens, refused('')],
+			open: false,
+		},
+		{
+			name: 'its close refused too',
+			steps: [closes, refused(null), opens, refused('')],
+			open: true,
+		},
+		{
+			name: 'opened by show',
+			steps: [
+				closes,
+				said(false),
+				(element) => void element.call('show'),
+				said(true),
+				opens,
+				refused(''),
+			],
+			open: true,
+		},
+		{
+			name: 'closed and opened in one task',
+			steps: [
+				(element) => {
+					closes(element);
+					opens(element);
+				},
+				said(false),
+				said(true),
+				opens,
+				refused(''),
+			],
+			open: true,
+		},
+		{
+			name: 'three writes refused at once',
+			steps: [
+				(element) => {
+					opens(element);
+					closes(element);
+					opens(element);
+				},
+				refused(''),
+				refused(null),
+				refused(''),
+			],
+			open: true,
+		},
+		{
+			name: 'refused, then opened by show',
+			steps: [
+				closes,
+				said(false),
+				opens,
+				refused(''),
+				(element) => void element.call('show'),
+				said(true),
+			],
+			open: true,
+		},
+		{
+			name: 'a select closed and opened in one task',
+			tag: 'violet-select',
+			steps: [
+				(element) => {
+					closes(element);
+					opens(element);
+				},
+				said(false),
+				said(true),
+			],
+			open: true,
+		},
+		{ name: 'closed before its opening was heard', steps: [closes, said(true)], open: false },
+	])(
+		'P7-A3: a resync leaves an element as the frame has it (4.4): $name',
+		async ({ tag, steps, open }) => {
+			const t = harness();
+			t.startView();
+			const element = t.remote.h(tag ?? 'violet-dialog', { open: true });
+			t.remote.connectWorkerView((root) => {
+				root.append(element);
+			});
+			await settle();
+			for (const step of steps) {
+				if (typeof step === 'function') step(element);
+				else t.tree.deliver(step);
+				await settle();
+			}
+			t.tree.deliver(['x', 'rate', { seq: t.batches().at(-1)?.seq }]);
+			await settle();
+			const resync = t.batches().at(-1) as Batch;
+			expect(resync.part).toBe(1);
+			expect(resync.ops).toContainEqual(['l', 1, 'open-change']);
+			expect(resync.ops.some((op) => op[0] === 'a' && op[2] === 'open')).toBe(open);
+		}
+	);
 
 	it('P7-A3: a dialog is heard closing even when the view never listens, so a resync leaves it closed', async () => {
 		const t = harness();
