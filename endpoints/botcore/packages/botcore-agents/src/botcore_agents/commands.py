@@ -119,7 +119,8 @@ async def task_assign(
 
     Pass *agent* to target a specific instance, or *role* to let the
     orchestrator pick an idle agent of that role (spawning a new instance
-    if all are busy and pool capacity allows).
+    if all are busy and pool capacity allows). *priority* is a whole number
+    from 1 to 10.
     """
     return await _get_orch().assign_task(description, agent=agent, role=role, priority=priority)
 

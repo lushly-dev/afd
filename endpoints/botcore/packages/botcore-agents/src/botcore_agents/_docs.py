@@ -62,7 +62,9 @@ queued. While an agent starts, `agent_stop` returns `AGENT_STARTING`; while it s
 `agent_start` and `agent_stop` return `AGENT_STOPPING`. It takes no task during either. Wait for
 the first call to finish, then repeat yours. After cancelling an `agent_start`, check
 `agent_status`: the agent runs if its session had already opened. Cancelling a `task_assign`
-that is still creating an agent for its `role` removes that agent.
+that is still creating an agent for its `role` removes that agent, and so does a start that
+raises an exception. If the new agent is taken, stopped or deleted before the task begins, the
+call looks for an agent again, so it can start another one.
 
 `state_load` replaces every agent, so it returns `AGENTS_RUNNING`, naming them, unless every
 agent is stopped. Stop them with `agent_stop`, then load again.

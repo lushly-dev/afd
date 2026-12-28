@@ -2,9 +2,9 @@
   "path": "packages/botcore-agents/tests/test_orchestrator.py",
   "upstream_sha256": "c8fac98e9bad29aac6e56a80b0bd894123bcd4c2f61ede86491794306d0eede3",
   "staged_sha256": "c8fac98e9bad29aac6e56a80b0bd894123bcd4c2f61ede86491794306d0eede3",
-  "current_import_sha256": "c25bab7489039e05ec0227501ed3bc4c15665f81540431a9c16e8be8c183f773",
+  "current_import_sha256": "95cf5315ab72e7bf333fcf1d60f630cf7352119911cb745978cfe4ce9fe211dc",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Suggestions on not-found and state errors (lushly-dev/afd#5863); Type-check botcore-agents, botcore-llm, botcore-memory and botcore-teams (lushly-dev/afd#6031)"
+  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Suggestions on not-found and state errors (lushly-dev/afd#5863); Type-check botcore-agents, botcore-llm, botcore-memory and botcore-teams (lushly-dev/afd#6031); Check the task priority first, look for a role agent again when it was taken, and give four errors a suggestion (#6289)"
 }

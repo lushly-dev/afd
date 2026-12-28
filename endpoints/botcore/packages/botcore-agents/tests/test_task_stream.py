@@ -99,6 +99,16 @@ class TestAssignTaskStream:
         assert chunks[0].error.suggestion
         assert orchestrator.tasks == {}
 
+    @pytest.mark.parametrize("priority", [0, 11])
+    async def test_invalid_priority_starts_no_agent(self, orchestrator, mock_llm, priority):
+        result = await orchestrator.assign_task("Work", role="coder", priority=priority)
+
+        err = assert_error(result, "INVALID_PRIORITY")
+        assert "from 1 to 10" in err.suggestion
+        assert orchestrator.agents == {}
+        mock_llm["session_create"].assert_not_awaited()
+        assert orchestrator.tasks == {}
+
     async def test_chat_failure_fails_the_task(self, orchestrator, mock_llm):
         mock_llm["chat"].return_value = error("CHAT_ERROR", "LLM failed")
         await _started(orchestrator)
