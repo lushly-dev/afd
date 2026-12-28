@@ -50,7 +50,15 @@ export function assertAllowedOrigins(origins: readonly unknown[] | undefined): v
 	}
 }
 
-export function validateHttpRequest(req: IncomingMessage, options: HttpSecurityOptions): URL {
+/**
+ * Validate `req`'s `Host` against `allowedHosts` and return the request's base URL: HTTP 400 for
+ * a missing or malformed `Host` (userinfo, a non-numeric port) and HTTP 403 for a host
+ * not allowed. Origin checks are {@link validateHttpRequest}'s.
+ */
+export function validateRequestHost(
+	req: IncomingMessage,
+	options: Pick<HttpSecurityOptions, 'host' | 'allowedHosts'>
+): URL {
 	const host = req.headers.host;
 	if (!host || /[\s/@\\?#]/.test(host)) throw new HttpRequestError(400, 'Invalid Host header');
 	let base: URL;
@@ -63,6 +71,19 @@ export function validateHttpRequest(req: IncomingMessage, options: HttpSecurityO
 	if (!allowedHosts.some((allowed) => allowed.toLowerCase() === base.hostname.toLowerCase())) {
 		throw new HttpRequestError(403, 'Host is not allowed; configure allowedHosts for this host');
 	}
+	return base;
+}
+
+/** Refuse a request target that is not origin-form (`/path`), with HTTP 400. */
+export function validateRequestTarget(req: IncomingMessage): string {
+	const target = req.url ?? '/';
+	if (!target.startsWith('/') || target.startsWith('//'))
+		throw new HttpRequestError(400, 'Invalid request target');
+	return target;
+}
+
+export function validateHttpRequest(req: IncomingMessage, options: HttpSecurityOptions): URL {
+	const base = validateRequestHost(req, options);
 	// `devMode` relaxes none of these checks and sends no CORS header: a browser origin other
 	// than the server's own is refused unless it is listed in `allowedOrigins`, in either mode.
 	const origin = req.headers.origin;
@@ -77,10 +98,7 @@ export function validateHttpRequest(req: IncomingMessage, options: HttpSecurityO
 	if (!origin && fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
 		throw new HttpRequestError(403, 'Cross-origin browser requests require an allowed Origin');
 	}
-	const target = req.url ?? '/';
-	if (!target.startsWith('/') || target.startsWith('//'))
-		throw new HttpRequestError(400, 'Invalid request target');
-	return new URL(target, base);
+	return new URL(validateRequestTarget(req), base);
 }
 
 /** Bodies read before routing (by the authorization layer, or a host's own layer). */

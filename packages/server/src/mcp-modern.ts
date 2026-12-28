@@ -177,6 +177,8 @@ export interface ModernMcpDeps {
 	hasIdempotency?: boolean;
 	/** Whether a journal middleware is installed on this server (`journal` profile). */
 	hasJournal?: boolean;
+	/** Whether an MCP Server Card is configured (`server-card` profile, HTTP only; SC7). */
+	hasServerCard?: boolean;
 	devMode: boolean;
 	/** Receives unexpected errors from tool handlers and `createContext`. */
 	onError?: (error: Error) => void;
@@ -323,6 +325,7 @@ export function serverContractFor(
 		| 'hasConfirmations'
 		| 'hasIdempotency'
 		| 'hasJournal'
+		| 'hasServerCard'
 		| 'resources'
 		| 'resourceSubscriptions'
 		| 'tasks'
@@ -350,6 +353,7 @@ export function serverContractFor(
 	if (deps.hasIdempotency) add('idempotency');
 	if (deps.hasJournal) add('journal');
 	if (deps.resources) add('resources-and-skills');
+	if (isHttp && deps.hasServerCard) add('server-card');
 	if (deps.resourceSubscriptions && !(isHttp && era === 'legacy')) {
 		add('resource-subscriptions');
 	}

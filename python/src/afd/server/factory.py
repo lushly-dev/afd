@@ -234,6 +234,7 @@ from afd.server.resources import (
 )
 from afd.server.sdk_advertise import advertise_context_fields, advertise_fixed_tools_list
 from afd.server.sdk_server import CURRENT_REQUEST, create_sdk_server
+from afd.server.server_card import ServerCard
 from afd.server.session_context import SessionContextState
 from afd.server.skills import SkillCatalog
 from afd.server.tasks import (
@@ -1989,6 +1990,7 @@ def create_server(
     task_store: TaskStore | None = None,
     task_options: TaskOptions | None = None,
     auth: McpAuthOptions | None = None,
+    server_card: ServerCard | None = None,
     resources: ResourcesOption | None = None,
     skills: SkillCatalog | None = None,
     resource_subscriptions: ResourceSubscriptionConfig | Mapping[str, Any] | None = None,
@@ -2036,9 +2038,8 @@ def create_server(
         max_batch_size: Most commands one ``afd-batch`` request may hold
             (default 500). A larger batch returns ``INVALID_BATCH_REQUEST``
             without running anything.
-        max_batch_parallelism: Highest ``options.parallelism`` an ``afd-batch``
-            request may ask for (default 16). A higher value returns
-            ``INVALID_BATCH_REQUEST``.
+        max_batch_parallelism: Highest ``options.parallelism`` an ``afd-batch`` request may ask for
+            (default 16). A higher value returns ``INVALID_BATCH_REQUEST``.
         instructions: Agent guidance returned by MCP ``server/discover``. Defaults to
             a description of the tool strategy, the meta-tools and the contexts.
         tools_list_ttl_ms: ``ttlMs`` freshness hint of MCP 2026-07-28 ``tools/list``
@@ -2159,6 +2160,7 @@ def create_server(
         task_store=task_store,
         task_options=task_options,
         auth=auth,
+        server_card=server_card,
         resources=resources,
         skills=skills,
         resource_subscriptions=resource_subscriptions,
