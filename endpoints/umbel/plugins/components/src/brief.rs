@@ -11,9 +11,9 @@ use crate::brief_format::{
     attribute_without_rules, brief_form, event_without_detail, is_declared_only, qualified,
 };
 use crate::brief_patterns::{
-    ResolvedExplicit, find_pattern, note_pattern_omission, pattern_budget_omitted_entry,
-    resolve_copy_patterns, resolve_entry_patterns, resolve_explicit_patterns,
-    should_shed_pattern_customize,
+    ResolvedExplicit, collect_pattern_bindings, find_pattern, note_pattern_omission,
+    pattern_budget_omitted_entry, resolve_copy_patterns, resolve_entry_patterns,
+    resolve_explicit_patterns, should_shed_pattern_customize,
 };
 use crate::copies::{self, ResolvedCopy};
 use crate::entry::{self, Entry, SECTIONS, Section};
@@ -1246,14 +1246,7 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         rule_text,
         attribute_rules,
     } = chosen_sections(input);
-    let mut pattern_bindings: BTreeMap<String, String> = BTreeMap::new();
-    for lib in &libraries {
-        for (source, target) in &lib.catalog.pattern_bindings {
-            pattern_bindings
-                .entry(source.clone())
-                .or_insert_with(|| target.clone());
-        }
-    }
+    let mut pattern_bindings = collect_pattern_bindings(&libraries);
     if let Some(selected) = &selected {
         for (source, target) in &selected.pattern_bindings {
             pattern_bindings.insert(source.clone(), target.clone());

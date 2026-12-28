@@ -55,6 +55,19 @@ pub(crate) fn find_pattern<'a>(
     Some((index, record))
 }
 
+/// Collects catalog-level `patternBindings` across libraries in library order (first wins).
+pub(crate) fn collect_pattern_bindings(libraries: &[Library]) -> BTreeMap<String, String> {
+    let mut pattern_bindings = BTreeMap::new();
+    for lib in libraries {
+        for (source, target) in &lib.catalog.pattern_bindings {
+            pattern_bindings
+                .entry(source.clone())
+                .or_insert_with(|| target.clone());
+        }
+    }
+    pattern_bindings
+}
+
 /// Resolves `(library, pattern)` through active `patternBindings` while enforcing `approvalStatus`
 /// visibility, cycle detection, and the 8-hop traversal limit. When a bound local copy is still
 /// `proposed` (and `include_proposed` is false), falls back to the last visible target or the

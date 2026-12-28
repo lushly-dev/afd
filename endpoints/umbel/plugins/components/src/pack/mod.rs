@@ -921,12 +921,13 @@ fn check_library(
     library: &str,
     files: &Files,
     touched: &[String],
+    for_patterns: bool,
 ) -> Result<Result<Library, Vec<Problem>>, Outcome> {
     let mut bytes: HashMap<String, Vec<u8>> = HashMap::new();
     let mut read = |path: &str| -> Result<(), Outcome> {
         let content = cx
             .pack_read(PACK, path)
-            .map_err(|error| read_failure(&error, Some(library), touched))?;
+            .map_err(|error| read_failure(&error, Some(library), touched, for_patterns))?;
         bytes.insert(path.to_owned(), content);
         Ok(())
     };
@@ -1111,8 +1112,14 @@ fn bytes_of<'a>(bytes: &'a HashMap<String, Vec<u8>>, path: &str) -> &'a [u8] {
     bytes.get(path).map_or(&[], Vec::as_slice)
 }
 
-fn read_failure(error: &HostError, library: Option<&str>, touched: &[String]) -> Outcome {
+fn read_failure(
+    error: &HostError,
+    library: Option<&str>,
+    touched: &[String],
+    for_patterns: bool,
+) -> Outcome {
     match error {
+        HostError::TooLarge(_) if for_patterns => fail::pack_too_large_for_patterns(touched),
         HostError::TooLarge(_) => fail::pack_too_large(touched),
         HostError::NotGranted(_) => fail::not_granted(),
         HostError::Invalid(_) => fail::override_refused(),
@@ -1125,7 +1132,7 @@ fn read_failure(error: &HostError, library: Option<&str>, touched: &[String]) ->
 pub(crate) fn read(cx: &Cx, library: Option<&str>) -> Result<Vec<Library>, Outcome> {
     let paths = cx
         .pack_list(PACK)
-        .map_err(|error| read_failure(&error, None, &[]))?;
+        .map_err(|error| read_failure(&error, None, &[], false))?;
     let mut layout = place(paths);
     if !layout.pack_problems.is_empty() {
         return Err(fail::pack_refused(&layout.pack_problems));
@@ -1146,7 +1153,7 @@ pub(crate) fn read(cx: &Cx, library: Option<&str>) -> Result<Vec<Library>, Outco
         let Some(files) = layout.libraries.remove(id) else {
             continue;
         };
-        match check_library(cx, id, &files, &touched)? {
+        match check_library(cx, id, &files, &touched, false)? {
             Ok(checked) => served.push(checked),
             Err(mut problems) => {
                 // A path or pointer holding free text or an identifier the scan hit is cut.
@@ -1168,6 +1175,35 @@ pub(crate) fn read(cx: &Cx, library: Option<&str>) -> Result<Vec<Library>, Outco
         &servable,
         library.is_some(),
     ))
+}
+
+/// Reads every valid library in the pack other than `exclude`, skipping sibling libraries that
+/// fail validation so a `library`-scoped call (section 9.1) still succeeds when an unrelated
+/// library is invalid. Pack-level problems and host read failures still refuse.
+pub(crate) fn read_other_servable(cx: &Cx, exclude: &str) -> Result<Vec<Library>, Outcome> {
+    let paths = cx
+        .pack_list(PACK)
+        .map_err(|error| read_failure(&error, None, &[], true))?;
+    let mut layout = place(paths);
+    if !layout.pack_problems.is_empty() {
+        return Err(fail::pack_refused(&layout.pack_problems));
+    }
+    let touched: Vec<String> = layout.libraries.keys().cloned().collect();
+    let others: Vec<String> = touched
+        .iter()
+        .filter(|id| id.as_str() != exclude)
+        .cloned()
+        .collect();
+    let mut served = Vec::new();
+    for id in &others {
+        let Some(files) = layout.libraries.remove(id) else {
+            continue;
+        };
+        if let Ok(checked) = check_library(cx, id, &files, &touched, true)? {
+            served.push(checked);
+        }
+    }
+    Ok(served)
 }
 
 #[cfg(test)]
