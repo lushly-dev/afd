@@ -662,3 +662,65 @@ async def test_boolean_property_schemas_register_and_validate_through_the_server
     )
     result = await registry.execute("thing-get", {})
     assert result.error.details["missingFields"] == ["t"]
+
+
+@pytest.mark.parametrize("huge", [10**320, -(10**320), 1e320], ids=["int", "negative-int", "inf"])
+@pytest.mark.parametrize(
+    "schema,code,expected",
+    [
+        ({"type": "number"}, "invalid_type", "number"),
+        ({"type": "integer"}, "invalid_type", "number"),
+        ({"type": ["number", "null"]}, "invalid_type", "number"),
+        ({"multipleOf": 2}, "not_multiple_of", None),
+    ],
+    ids=["number", "integer", "nullable", "multiple-of"],
+)
+async def test_a_number_too_large_for_a_float_is_refused_with_its_path(
+    schema, code, expected, huge, caplog
+):
+    # A JSON whole number arrives as an int, and converting one this large to a float raises
+    # OverflowError, where `1e320` arrives as infinity (#6331).
+    errors = []
+    server = create_server("schemas", on_error=errors.append)
+
+    @server.command(
+        name="number-check",
+        description="Check a number",
+        input_schema={
+            "type": "object",
+            "properties": {"outer": {"type": "object", "properties": {"n": schema}}},
+        },
+    )
+    async def number_check(value, context=None):
+        raise AssertionError("the handler must not run")
+
+    result = await server.execute("number-check", {"outer": {"n": huge}})
+
+    assert result.error.code == "VALIDATION_ERROR"
+    [issue] = result.error.details["errors"]
+    assert (issue["path"], issue["code"], issue.get("expected")) == ("outer.n", code, expected)
+    assert errors == []
+    assert [record for record in caplog.records if record.exc_info] == []
+
+
+@pytest.mark.parametrize("value", [10**307, 1e307], ids=["int", "float"])
+def test_a_multiple_check_past_the_float_range_is_refused_with_its_path(value):
+    # The value fits a float; the value divided by 0.01 does not.
+    from afd.core.schema_validation import SchemaValidationError, validate_schema
+
+    schema = {"properties": {"n": {"type": "number", "multipleOf": 0.01}}}
+    with pytest.raises(SchemaValidationError) as raised:
+        validate_schema(schema, {"n": value})
+    [issue] = raised.value.issues
+    assert (issue["path"], issue["code"]) == ("n", "not_multiple_of")
+
+
+@pytest.mark.parametrize("schema", [{"type": "number"}, {"type": "integer"}, {"multipleOf": 2}])
+@pytest.mark.parametrize(
+    "value", [2**53 + 2, 10**300, -(10**308)], ids=["2^53+2", "1e300", "-1e308"]
+)
+def test_a_large_whole_number_that_fits_a_float_is_accepted_unchanged(schema, value):
+    from afd.core.schema_validation import validate_schema
+
+    parsed = validate_schema({"properties": {"n": schema}}, {"n": value})["n"]
+    assert parsed == value and isinstance(parsed, int)
