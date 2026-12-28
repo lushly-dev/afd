@@ -60,9 +60,17 @@ export function assertErrorCode<T>(
 }
 
 /**
+ * Whether a confidence is a number from 0 to 1. NaN fails both comparisons, and the
+ * type check catches the null that NaN becomes in JSON.
+ */
+function isConfidenceInRange(confidence: number): boolean {
+	return typeof confidence === 'number' && confidence >= 0 && confidence <= 1;
+}
+
+/**
  * Assert that a result has confidence above a threshold.
  *
- * @throws If the result doesn't have sufficient confidence
+ * @throws If the result doesn't have sufficient confidence, or it is not a number from 0 to 1
  */
 export function assertConfidence<T>(
 	result: CommandResult<T>,
@@ -71,6 +79,10 @@ export function assertConfidence<T>(
 ): void {
 	if (result.confidence === undefined) {
 		throw new Error(message ?? 'Expected confidence score but none was provided');
+	}
+
+	if (!isConfidenceInRange(result.confidence)) {
+		throw new Error(message ?? `Expected confidence between 0 and 1 but got ${result.confidence}`);
 	}
 
 	if (result.confidence < minConfidence) {
@@ -185,7 +197,7 @@ export function assertRetryable<T>(
  *
  * This is the recommended assertion for AI-powered commands.
  *
- * @throws If any UX-enabling field is missing
+ * @throws If any UX-enabling field is missing, or confidence is not a number from 0 to 1
  */
 export function assertAiResult<T>(
 	result: CommandResult<T>,
@@ -200,6 +212,10 @@ export function assertAiResult<T>(
 	// Confidence is required for AI results
 	if (result.confidence === undefined) {
 		throw new Error('AI result must include confidence score');
+	}
+
+	if (!isConfidenceInRange(result.confidence)) {
+		throw new Error(`AI result confidence must be between 0 and 1 but got ${result.confidence}`);
 	}
 
 	if (options?.minConfidence !== undefined && result.confidence < options.minConfidence) {

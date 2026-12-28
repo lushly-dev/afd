@@ -98,7 +98,8 @@ export function validateResult<T>(
 				message: 'confidence must be a number',
 				code: 'INVALID_CONFIDENCE_TYPE',
 			});
-		} else if (result.confidence < 0 || result.confidence > 1) {
+		} else if (!(result.confidence >= 0 && result.confidence <= 1)) {
+			// Written as a negated range because every comparison with NaN is false
 			errors.push({
 				path: 'confidence',
 				message: 'confidence must be between 0 and 1',

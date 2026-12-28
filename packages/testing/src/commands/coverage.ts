@@ -34,10 +34,10 @@ export interface ScenarioCoverageInput {
 	/** Filter by tags */
 	tags?: string[];
 
-	/** Known commands to measure coverage against */
+	/** Known commands to measure coverage against (repeats and blank entries are ignored) */
 	knownCommands?: string[];
 
-	/** Known error codes to measure coverage against */
+	/** Known error codes to measure coverage against (repeats and blank entries are ignored) */
 	knownErrors?: string[];
 
 	/** Output format */
@@ -173,16 +173,23 @@ function extractCommands(steps: Step[]): string[] {
 }
 
 /**
- * Extract expected error codes from steps.
+ * Extract the unique expected error codes from steps.
  */
-function extractExpectedErrors(steps: Step[]): string[] {
-	const errors: string[] = [];
+function extractExpectedErrors(steps: Step[]): Set<string> {
+	const errors = new Set<string>();
 	for (const step of steps) {
 		if (step.expect?.error?.code) {
-			errors.push(step.expect.error.code);
+			errors.add(step.expect.error.code);
 		}
 	}
 	return errors;
+}
+
+/**
+ * Trim known names and drop blanks and repeats, as `checkScenarioCoverage` does.
+ */
+function uniqueNames(names: string[] = []): string[] {
+	return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
 }
 
 /**
@@ -384,17 +391,19 @@ export async function scenarioCoverage(
 		};
 
 		// Calculate coverage against known values
-		if (input.knownCommands && input.knownCommands.length > 0) {
-			summary.commands.known = input.knownCommands.length;
-			summary.commands.untested = input.knownCommands.filter((cmd) => !testedCommands.has(cmd));
+		const knownCommands = uniqueNames(input.knownCommands);
+		if (knownCommands.length > 0) {
+			summary.commands.known = knownCommands.length;
+			summary.commands.untested = knownCommands.filter((cmd) => !testedCommands.has(cmd));
 			summary.commands.coverage =
 				((summary.commands.known - summary.commands.untested.length) / summary.commands.known) *
 				100;
 		}
 
-		if (input.knownErrors && input.knownErrors.length > 0) {
-			summary.errors.known = input.knownErrors.length;
-			summary.errors.untested = input.knownErrors.filter((err) => !testedErrors.has(err));
+		const knownErrors = uniqueNames(input.knownErrors);
+		if (knownErrors.length > 0) {
+			summary.errors.known = knownErrors.length;
+			summary.errors.untested = knownErrors.filter((err) => !testedErrors.has(err));
 			summary.errors.coverage =
 				((summary.errors.known - summary.errors.untested.length) / summary.errors.known) * 100;
 		}
