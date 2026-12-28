@@ -718,6 +718,10 @@ async fn related_documents_are_ranked_by_links_co_citation_tags_owners_and_direc
 async fn outline_gives_a_heading_tree_and_a_directory_tree_of_readable_documents() {
     let fx = Fx::new();
     fx.handbook(
+        "index.md",
+        "---\ntype: okf-index\ntitle: Handbook\ndescription: How the team works\n---\n# Handbook\n",
+    );
+    fx.handbook(
         "deploy/index.md",
         "---\ntype: okf-index\ntitle: Deploying\ndescription: Everything about shipping\n---\n# Deploying\n",
     );
@@ -727,7 +731,13 @@ async fn outline_gives_a_heading_tree_and_a_directory_tree_of_readable_documents
     );
     fx.handbook("flags.md", "# Flags\n");
     fx.handbook("deploy/secret.md", &restricted("Hidden steps", "x"));
+    fx.note(
+        "index.md",
+        "---\ntype: okf-index\ntitle: Private notes\ndescription: Restricted root overview\naccess: [group:platform]\n---\n# Private notes\n",
+    );
+    fx.note("open.md", "# Open note\n");
     fx.refresh("main").await;
+    fx.refresh("beta").await;
     let tree = fx
         .as_actor(
             outsider(),
@@ -751,6 +761,8 @@ async fn outline_gives_a_heading_tree_and_a_directory_tree_of_readable_documents
     never_mentions(&directory, &["Hidden steps", "deploy/secret"]);
     let root = &data(&directory)["tree"];
     assert_eq!(root["name"], "handbook");
+    assert_eq!(root["title"], "Handbook");
+    assert_eq!(root["description"], "How the team works");
     let entries = root["entries"].as_array().unwrap();
     let deploy = entries.iter().find(|e| e["name"] == "deploy").unwrap();
     assert_eq!(deploy["description"], "Everything about shipping");
@@ -764,6 +776,41 @@ async fn outline_gives_a_heading_tree_and_a_directory_tree_of_readable_documents
     assert_eq!(names, ["handbook/deploy/rollback"]);
     assert!(entries.iter().any(|e| e["id"] == "handbook/flags"));
     assert_eq!(data(&directory)["truncatedAt"], Value::Null);
+
+    let restricted_outsider = fx
+        .as_actor(
+            outsider(),
+            "knowledge-outline",
+            json!({ "space": "beta", "collection": "notes" }),
+        )
+        .await;
+    never_mentions(
+        &restricted_outsider,
+        &["Private notes", "Restricted root overview"],
+    );
+    let restricted_root = &data(&restricted_outsider)["tree"];
+    assert_eq!(restricted_root["name"], "notes");
+    assert_eq!(restricted_root["title"], Value::Null);
+    assert_eq!(restricted_root["description"], Value::Null);
+    assert!(
+        restricted_root["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "notes/open")
+    );
+
+    let restricted_member = fx
+        .as_actor(
+            member(),
+            "knowledge-outline",
+            json!({ "space": "beta", "collection": "notes" }),
+        )
+        .await;
+    let member_root = &data(&restricted_member)["tree"];
+    assert_eq!(member_root["title"], "Private notes");
+    assert_eq!(member_root["description"], "Restricted root overview");
+
     let member_tree = fx
         .as_actor(
             member(),
@@ -781,6 +828,79 @@ async fn outline_gives_a_heading_tree_and_a_directory_tree_of_readable_documents
         )
         .await;
     assert_eq!(code(&both), "GRAPH_ARGUMENTS_INVALID");
+}
+
+#[tokio::test]
+async fn outline_keeps_root_description_when_prefix_or_cursor_skips_root_index() {
+    let fx = Fx::new();
+    fx.handbook(
+        "index.md",
+        "---\ntype: okf-index\ntitle: Handbook\ndescription: How the team works\n---\n# Handbook\n",
+    );
+    fx.handbook("deploy/rollback.md", "# Rollback\n");
+    fx.handbook("z_last.md", "# Last\n");
+    fx.note(
+        "index.md",
+        "---\ntype: okf-index\ntitle: Private notes\ndescription: Restricted root overview\naccess: [group:platform]\n---\n# Private notes\n",
+    );
+    fx.note("open.md", "# Open note\n");
+    fx.refresh("main").await;
+    fx.refresh("beta").await;
+
+    // `prefix` excludes `handbook/index` from `doc_list`, yet the root keeps its own title and
+    // description when readable.
+    let prefixed = fx
+        .as_actor(
+            outsider(),
+            "knowledge-outline",
+            json!({ "collection": "handbook", "prefix": "handbook/deploy/" }),
+        )
+        .await;
+    assert_eq!(data(&prefixed)["tree"]["title"], "Handbook");
+    assert_eq!(data(&prefixed)["tree"]["description"], "How the team works");
+
+    // `after` past `handbook/index` also keeps the readable root's title and description.
+    let paged = fx
+        .as_actor(
+            outsider(),
+            "knowledge-outline",
+            json!({ "collection": "handbook", "after": "handbook/index" }),
+        )
+        .await;
+    assert_eq!(data(&paged)["tree"]["title"], "Handbook");
+    assert_eq!(data(&paged)["tree"]["description"], "How the team works");
+
+    // When the root `index.md` is restricted, `prefix` never leaks it to an outsider, while a
+    // member sees it.
+    let restricted_outsider = fx
+        .as_actor(
+            outsider(),
+            "knowledge-outline",
+            json!({ "space": "beta", "collection": "notes", "prefix": "notes/open" }),
+        )
+        .await;
+    never_mentions(
+        &restricted_outsider,
+        &["Private notes", "Restricted root overview"],
+    );
+    assert_eq!(data(&restricted_outsider)["tree"]["title"], Value::Null);
+    assert_eq!(
+        data(&restricted_outsider)["tree"]["description"],
+        Value::Null
+    );
+
+    let restricted_member = fx
+        .as_actor(
+            member(),
+            "knowledge-outline",
+            json!({ "space": "beta", "collection": "notes", "prefix": "notes/open" }),
+        )
+        .await;
+    assert_eq!(data(&restricted_member)["tree"]["title"], "Private notes");
+    assert_eq!(
+        data(&restricted_member)["tree"]["description"],
+        "Restricted root overview"
+    );
 }
 
 #[tokio::test]

@@ -507,12 +507,27 @@ fn expand_into<V: View + ?Sized>(
 /// Whether the caller can see a document change the index has not caught up with, and the
 /// highest revision of any change they can read after `applied`.
 fn pending<V: View + ?Sized>(cx: &V, space: &str, applied: u64) -> Result<(bool, u64), HostError> {
-    let changes = cx.doc_changes(space, applied, 1000)?;
-    let stale = changes
-        .iter()
-        .any(|change| matches!(change.kind, ChangeKind::Put | ChangeKind::Delete));
-    let head = changes.last().map_or(applied, |change| change.rev);
-    Ok((stale, head))
+    const PAGE: u32 = 1000;
+    let mut stale = false;
+    let mut head = applied;
+    loop {
+        let changes = cx.doc_changes(space, head, PAGE)?;
+        if !stale {
+            stale = changes
+                .iter()
+                .any(|change| matches!(change.kind, ChangeKind::Put | ChangeKind::Delete));
+        }
+        let Some(last) = changes.last() else {
+            return Ok((stale, head));
+        };
+        if last.rev <= head {
+            return Ok((stale, head));
+        }
+        head = last.rev;
+        if changes.len() < PAGE as usize {
+            return Ok((stale, head));
+        }
+    }
 }
 
 /// Reciprocal rank fusion across spaces (`1 / (k + rank)`, ranks from 1; ties by space, then

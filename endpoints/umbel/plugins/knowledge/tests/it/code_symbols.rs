@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::*;
-use umbel_plugin_knowledge::chunk::{MAX_CHUNK_BYTES, PLAIN_LINES};
+use umbel_plugin_knowledge::chunk::{MAX_CHUNK_BYTES, MAX_CHUNKS, PLAIN_LINES};
 use umbel_plugin_knowledge::code::{self, Analysis, Budget, Mode, Reason};
 
 const RUST: &str = include_str!("../fixtures/code/rust.txt");
@@ -1096,4 +1096,54 @@ async fn an_index_run_lists_only_readable_files_among_the_degraded_ones() {
         json!([{ "id": "code/open_noise.rs", "reason": "error-rate" }])
     );
     never_mentions(&run, &["secret/noise"]);
+}
+
+#[tokio::test]
+async fn code_over_2000_definitions_sets_chunked_limited_and_warns() {
+    let at_limit: String = (0..MAX_CHUNKS)
+        .map(|i| format!("fn f{i}() {{}}\n"))
+        .collect();
+    let over_limit: String = (0..=MAX_CHUNKS)
+        .map(|i| format!("fn f{i}() {{}}\n"))
+        .collect();
+
+    let exact = code::analyse("src/at_limit.rs", &at_limit, &patient());
+    assert_eq!(exact.mode, Mode::Symbols);
+    assert_eq!(exact.chunked.chunks.len(), MAX_CHUNKS);
+    assert!(!exact.chunked.limited);
+    invariants(&at_limit, &exact);
+
+    let cut = code::analyse("src/over_limit.rs", &over_limit, &patient());
+    assert_eq!(cut.mode, Mode::Symbols);
+    assert_eq!(cut.chunked.chunks.len(), MAX_CHUNKS);
+    assert!(cut.chunked.limited);
+    invariants(&over_limit, &cut);
+
+    let fx = Fx::new();
+    fx.code_file("at_limit.rs", &at_limit);
+    let sync = fx.cli("sources-sync", json!({})).await;
+    assert_eq!(sync["success"], true, "{sync}");
+    let run_exact = fx.cli("knowledge-index", json!({})).await;
+    let report_exact = data(&run_exact);
+    assert_eq!(report_exact["code"]["degraded"], 0, "{run_exact}");
+    assert_eq!(report_exact["chunks"], MAX_CHUNKS, "{run_exact}");
+    assert!(
+        warning(&run_exact, "CHUNKS_LIMITED").is_none(),
+        "{run_exact}"
+    );
+
+    fx.code_file("over_limit.rs", &over_limit);
+    let sync = fx.cli("sources-sync", json!({})).await;
+    assert_eq!(sync["success"], true, "{sync}");
+    let run_over = fx.cli("knowledge-index", json!({})).await;
+    let report_over = data(&run_over);
+    assert_eq!(report_over["code"]["degraded"], 0, "{run_over}");
+    assert_eq!(report_over["chunks"], MAX_CHUNKS, "{run_over}");
+    let limited = warning(&run_over, "CHUNKS_LIMITED").expect("CHUNKS_LIMITED warning");
+    assert_eq!(limited["details"]["count"], 1, "{run_over}");
+    assert_eq!(
+        limited["details"]["ids"],
+        json!(["code/over_limit.rs"]),
+        "{run_over}"
+    );
 }
