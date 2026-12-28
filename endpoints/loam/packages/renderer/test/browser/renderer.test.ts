@@ -1387,6 +1387,27 @@ describe(`P7-A2: limits, rate and resync in ${ENGINE} (4.5, D203, T9)`, () => {
 		expect((await refusals(view)).slice(before)).toEqual([]);
 	});
 
+	it('P7-A2: a resync whose part 2 is over the rate ends there: the next batch does not refuse part 1 (D203)', async () => {
+		await new Promise((done) => setTimeout(done, 1_100));
+		const before = (await refusals(view)).length;
+		const batches: unknown[] = Array.from({ length: 63 }, () => ({ seq: next(), ops: [] }));
+		for (const part of [1, 2]) batches.push({ seq: next(), ops: [], part, parts: 2 });
+		const refused = ['rate', { seq }];
+		await view.post(batches, true);
+		await expect.poll(async () => (await refusals(view)).slice(before)).toEqual([refused]);
+		await new Promise((done) => setTimeout(done, 1_100));
+		// The answer comes on the refusals' port, after any refusal of the same batch.
+		const ops = [
+			['c', 90_001, 'violet-select'],
+			['m', 90, 90_001, 'checkValidity'],
+		];
+		await view.post([{ seq: next(), ops }]);
+		await expect
+			.poll(async () => (await view.answers()).some((m) => m[0] === 'mr' && m[1] === 90))
+			.toBe(true);
+		expect((await refusals(view)).slice(before)).toEqual([refused]);
+	});
+
 	it('P7-A2: a resync that ends while the shell has focus attaches no open select, and says so (T13)', async () => {
 		await new Promise((done) => setTimeout(done, 1_100));
 		await view.frame.locator('body').click();

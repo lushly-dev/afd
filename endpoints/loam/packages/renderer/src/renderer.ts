@@ -456,7 +456,10 @@ export function startRenderer(
 			batchCount = 0;
 		}
 		batchCount += 1;
-		if (batchCount > RENDERER_LIMITS.batchesPerSecond) return refuseBatch('rate', batch.seq);
+		if (batchCount > RENDERER_LIMITS.batchesPerSecond) {
+			resync = undefined;
+			return refuseBatch('rate', batch.seq);
+		}
 		if (batch.ops.length > RENDERER_LIMITS.batchOperations) {
 			resync = undefined;
 			return refuseBatch('limit', batch.seq);
