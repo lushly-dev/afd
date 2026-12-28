@@ -28,7 +28,6 @@ import {
 	sessionChanged,
 } from '../identity/auth-gate.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
-import { personalWrites } from '../identity/personal-writes.js';
 import type { SessionSettle } from '../identity/session-settle.js';
 import { journalsCommand } from '../journal-redact.js';
 import { SHELL_KEY_ACTIONS } from '../keybindings.js';
@@ -73,6 +72,7 @@ import {
 	wireTrustRecords,
 	withHost,
 } from './trust-wiring.js';
+import { wireLeadViewState } from './view-state-lead.js';
 
 /** `DOCUMENTS_LAYOUT_ID` literal, avoiding an extra first-paint export (`literals.test.ts` holds equal). */
 export const DOCUMENTS_LAYOUT = 'loam.layout.~documents';
@@ -287,8 +287,7 @@ export async function createLateParts(
 		reportLate
 	);
 	// Keyed by the person the shell is for, once `session-settle` is built; the adapter's until then (4.4, B2).
-	const quiet =
-		deps.personal && personalWrites(deps.personal, deps.store, deps.viewState, shellPerson);
+	const quiet = wireLeadViewState(deps, shellPerson, () => sessions?.person() ?? undefined);
 	// Agent members (phase 3 specification, 8): the `agent-member` table, which line 4 of the access decision reads
 	// (3.3), and its commands. Boot's own `runBoot` journals the sponsor's read and the suspensions, top-level (4.4).
 	const agentMembers = createAgentMembers({

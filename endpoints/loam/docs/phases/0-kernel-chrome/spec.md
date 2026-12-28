@@ -800,10 +800,15 @@ export const LAYOUT_DEFAULTS_V0 = {
     `view-state-set { id: 'loam.layout' }` can bypass nothing.
 - **Persistence.** The state is the view-state handler `loam.layout` on the
   kernel's `ViewStateRegistry`, persisted through the registry's `adapter`
-  with the default 300 ms debounce. The chrome calls `flush()` on
-  `pagehide` and `visibilitychange` to hidden. `view-state-get { id:
-  'loam.layout' }` and `layout-get` return the same value. Keying by app and
-  scope arrives with apps (phase 1) and scope (phase 2).
+  with the default 300 ms debounce. As of 2026-12-27 (#6193), Stage B starts
+  writing immediately on the leading edge for the first change to an idle
+  record so single choices survive an immediate Safari/WebKit window close;
+  repeated writes to the same record within 300 ms remain on the trailing
+  300 ms debounce and can still be lost if the page closes before that timer
+  fires. The chrome calls `flush()` on `pagehide` and `visibilitychange` to
+  hidden. `view-state-get { id: 'loam.layout' }` and `layout-get` return the
+  same value. Keying by app and scope arrives with apps (phase 1) and scope
+  (phase 2).
 
 ### 5.3 Layout classes and responsive rules (D33)
 
