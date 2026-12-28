@@ -87,6 +87,17 @@ const COMPLEX_SCHEMA = {
 	additionalProperties: false,
 };
 
+const LISTS_SCHEMA = {
+	type: 'object',
+	properties: {
+		pair: { type: 'array', title: 'Pair', items: { type: 'string' }, maxItems: 2 },
+		closed: { type: 'array', title: 'Closed', items: { type: 'string' }, maxItems: 0 },
+		kind: { const: 'app' },
+	},
+	required: ['kind'],
+	additionalProperties: false,
+};
+
 const STUDIO_MANIFEST_EXTRA = `
 [[grants]]
 name = "store"
@@ -107,6 +118,14 @@ description = "Exercises nested objects, arrays, and oneOf."
 category = "studio"
 effects = ["inspect"]
 input_schema = "schemas/studio-complex.input.json"
+
+[[commands]]
+name = "studio-lists"
+title = "Bounded lists"
+description = "Exercises lists with an item limit and a field with one allowed value."
+category = "studio"
+effects = ["inspect"]
+input_schema = "schemas/studio-lists.input.json"
 
 [[commands]]
 name = "studio-mutate"
@@ -132,6 +151,7 @@ export default defineApp({
 	handlers: {
 		'studio-ping': async () => success({ pong: true }),
 		'studio-complex': async (input) => success({ echoed: input }),
+		'studio-lists': async (input) => success({ echoed: input }),
 		'studio-mutate': async (input) => success({ mutated: true, input }),
 	},
 });
@@ -183,6 +203,7 @@ beforeAll(async () => {
 		join(studioDir, 'schemas/studio-complex.input.json'),
 		JSON.stringify(COMPLEX_SCHEMA)
 	);
+	await writeFile(join(studioDir, 'schemas/studio-lists.input.json'), JSON.stringify(LISTS_SCHEMA));
 	await writeFile(join(studioDir, 'src/app.ts'), STUDIO_SOURCE);
 	await buildScaffold(studioDir);
 	const packed = await loam(['app', 'pack', studioDir, '--out', join(studioDir, 'package')], root);
@@ -632,6 +653,70 @@ describe('P5-B8: stock Violet through loam-console and Console complete', () => 
 		await page.locator('loam-console violet-button.open-view').first().click();
 		await page.locator('loam-main loam-view-frame[data-mounted-ui] iframe').waitFor();
 
+		await closeClean(opened);
+	}, 90_000);
+
+	/** The `studio-lists` form in a fresh shell, and one of its lists by title. */
+	const openLists = async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+			reducedMotion: 'reduce',
+		});
+		const { page } = opened;
+		await openApp(page, 'studio');
+		await page.locator('loam-console').waitFor();
+		await choose(page, 'studio-lists');
+		const list = (title: string) => {
+			const field = page.locator('loam-console fieldset.array-field').filter({ hasText: title });
+			return {
+				rows: field.locator('.array-row'),
+				add: field.locator('violet-button.array-add button'),
+			};
+		};
+		return { opened, page, list };
+	};
+
+	it('removes the rows of a full list and turns Add item back on when [] is loaded', async () => {
+		const { opened, page, list } = await openLists();
+		const { rows, add } = list('Pair');
+		await add.click();
+		await add.click();
+		await rows.nth(0).locator('input').fill('one');
+		await rows.nth(1).locator('input').fill('two');
+		expect(await rows.count()).toBe(2);
+		await expect.poll(() => add.isDisabled()).toBe(true);
+
+		// Load an empty list through the JSON input.
+		const toggle = page.locator('loam-console violet-button.json-toggle');
+		await toggle.click();
+		await page
+			.locator('loam-console violet-text-area.json-input textarea')
+			.fill(JSON.stringify({ kind: 'app', pair: [] }));
+		await toggle.click();
+		await expect.poll(() => rows.count()).toBe(0);
+		await expect.poll(() => add.isDisabled()).toBe(false);
+
+		await closeClean(opened);
+	}, 90_000);
+
+	it('refuses a loaded value a field does not allow, and does not swap in the one it does', async () => {
+		const { opened, page } = await openLists();
+		const toggle = page.locator('loam-console violet-button.json-toggle');
+		await toggle.click();
+		await page
+			.locator('loam-console violet-text-area.json-input textarea')
+			.fill(JSON.stringify({ kind: 'other' }));
+		await toggle.click();
+		await page.locator('loam-console violet-button.run').click();
+		await expect
+			.poll(() => page.locator('loam-console .result-status').textContent())
+			.toBe('studio-lists did not run: 1 field needs attention.');
+		await closeClean(opened);
+	}, 90_000);
+
+	it('starts a list that may hold no items with Add item off', async () => {
+		const { opened, list } = await openLists();
+		await expect.poll(() => list('Closed').add.isDisabled()).toBe(true);
 		await closeClean(opened);
 	}, 90_000);
 });

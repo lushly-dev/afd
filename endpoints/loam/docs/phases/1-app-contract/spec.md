@@ -1716,7 +1716,7 @@ dependency.
   | Schema | Control | Sent |
   | --- | --- | --- |
   | `string` | `violet-text-field`; `violet-text-area` when `maxLength` exceeds 200 | The string; an empty optional is omitted |
-  | `string` with `enum`, or `anyOf` of `const` strings | `violet-select` with `violet-option`s; an empty first option when optional | The value |
+  | `string` with `enum`, a non-empty string `const`, or `anyOf` of `const` strings | `violet-select` with `violet-option`s; an empty first option when optional | The value |
   | `boolean` | `violet-checkbox`; optional starts unset and is omitted unless changed | The boolean |
   | `number`, `integer` | `violet-text-field` with `inputmode`, not `type="number"` ([9.8](#98-decided-by-step-6)) | A number; `integer` refuses a fraction |
   | `array` of `string` | `violet-text-area`, one per line | An array; empty lines dropped |

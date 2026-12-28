@@ -131,6 +131,38 @@ function matchesBranchType(field: FormField, data: unknown): boolean {
 	}
 }
 
+/** A field that takes one value only, such as a variant's `kind`. */
+const isFixed = ({ control, required, options }: FormField): boolean =>
+	control === 'select' && required && options?.length === 1;
+
+/** Whether `data` holds each value a variant fixes. */
+const holdsFixed = ({ fields = [] }: FormField, data: unknown): boolean =>
+	fields.every(
+		(child) =>
+			!isFixed(child) ||
+			(isObject(data) &&
+				Object.hasOwn(data, child.name) &&
+				data[child.name] === child.options?.[0]?.value)
+	);
+
+/**
+ * What a loaded object's field shows when the object lacks it: its start, but with no fixed value filled in, which
+ * would turn input the command refuses into input it accepts.
+ */
+function lackingValueFor(field: FormField): FormValue {
+	if (field.required) {
+		if (isFixed(field)) return '';
+		if (field.control === 'object') {
+			return Object.fromEntries(
+				(field.fields ?? []).map((child) => [child.name, lackingValueFor(child)])
+			);
+		}
+		const first = field.control === 'union' ? field.branches?.[0] : undefined;
+		if (first) return { branch: 0, value: lackingValueFor(first.field) };
+	}
+	return defaultValueFor(field);
+}
+
 /** Convert an existing JSON value into the form value shape for `field` (for "Load into form"). */
 export function valueFromData(field: FormField, data: unknown): FormValue {
 	if (data === undefined) return defaultValueFor(field);
@@ -150,7 +182,7 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 					child.name,
 					Object.hasOwn(record, child.name)
 						? valueFromData(child, record[child.name])
-						: defaultValueFor(child),
+						: lackingValueFor(child),
 				])
 			);
 			return isObject(data) ? markLoaded(value) : value;
@@ -170,9 +202,16 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 					return { branch: i, value: candidate };
 				}
 			}
-			const fallbackBranch = branches[0];
+			// Input no variant accepts goes to the first whose fixed values it holds, to be finished there.
+			const index = Math.max(
+				branches.findIndex(
+					({ field }) => matchesBranchType(field, data) && holdsFixed(field, data)
+				),
+				0
+			);
+			const fallbackBranch = branches[index];
 			return fallbackBranch
-				? { branch: 0, value: valueFromData(fallbackBranch.field, data) }
+				? { branch: index, value: valueFromData(fallbackBranch.field, data) }
 				: { branch: -1, value: undefined };
 		}
 		case 'json':
