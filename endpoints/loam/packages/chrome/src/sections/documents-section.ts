@@ -503,7 +503,7 @@ export class LoamDocumentsSection extends FASTElement {
 						const button = el(
 							'button',
 							{ type: 'button', class: 'button' },
-							`New ${item.title}${item.into ? ` in ${item.into}` : ''}`
+							`New ${item.apart ?? item.title}${item.into ? ` in ${item.into}` : ''}`
 						);
 						button.dataset.key = JSON.stringify(
 							item.kind === 'creator'

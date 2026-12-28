@@ -177,7 +177,7 @@ export class ShellPalette {
 				this.#rows.set(name, { item });
 				return {
 					name,
-					title: `New: ${item.title}`,
+					title: `New: ${item.apart ?? item.title}`,
 					description:
 						item.kind === 'creator'
 							? `Runs ${item.command}`

@@ -354,6 +354,7 @@ describe('D271: New with long names, and with many', () => {
 		id: string;
 		title: string;
 		icon?: string;
+		editorKind?: 'mounted';
 		kinds: Array<{ title: string; icon?: string }>;
 		unavailable?: string;
 	}
@@ -470,6 +471,52 @@ describe('D271: New with long names, and with many', () => {
 		expect(await cut(page)).toEqual([]);
 		if (beside !== undefined)
 			expect(await entry(page, 'one/k0').isVisible(), 'the first list too').toBe(beside);
+		await context.close();
+	});
+
+	it('opens the list of a type whose only kind has another name, and not of one that has none', async () => {
+		const { page, context } = await begin('Osprey');
+		await offers(page, [
+			{ id: 'print', title: 'Print', editorKind: 'mounted', kinds: [{ title: 'Poster' }] },
+			{ id: 'clip', title: 'Clip', editorKind: 'mounted', kinds: [{ title: 'Clip' }] },
+		]);
+		await newButton(page).focus();
+		await page.keyboard.press('Enter');
+		await expect
+			.poll(() => page.locator('loam-new-menu violet-menu-item:visible').allTextContents())
+			.toEqual(['Clip', 'Print', 'Folder']);
+		expect(await control(page, 'clip/k0').getAttribute('aria-haspopup')).toBeNull();
+		await page.keyboard.press('ArrowDown');
+		await expect.poll(() => focused(page)).toBe('Print');
+		await page.keyboard.press('Enter');
+		await expect.poll(() => focused(page)).toBe('Poster');
+		expect(await kinds(page).allTextContents()).toEqual(['Poster']);
+		expect(await axe(page)).toEqual([]);
+		await page.keyboard.press('ArrowLeft');
+		await expect.poll(() => focused(page)).toBe('Print');
+		await context.close();
+	});
+
+	it('says whose a kind is where search and the Documents page have two of one name', async () => {
+		const { page, context } = await begin('Puffin');
+		const kinds = [{ title: 'Poster' }];
+		await offers(page, [
+			{ id: 'print', title: 'Print', editorKind: 'mounted', kinds },
+			{ id: 'signs', title: 'Signs', editorKind: 'mounted', kinds },
+			{ id: 'clip', title: 'Clip', editorKind: 'mounted', kinds: [{ title: 'Reel' }] },
+		]);
+		await call(page, 'section-open', { section: 'projects' });
+		await call(page, 'section-open', { section: 'documents' });
+		const buttons = page.locator('loam-documents-section').getByRole('button', { name: /^New / });
+		await expect
+			.poll(() => buttons.allTextContents())
+			.toEqual(['New Reel', 'New Poster (Print)', 'New Poster (Signs)']);
+		await page.keyboard.press('Control+k');
+		await page.locator('loam-palette input.field').fill('new poster');
+		const found = page.locator('loam-palette violet-option', { hasText: 'New: ' });
+		await expect.poll(() => found.count()).toBe(2);
+		expect(await found.nth(0).textContent()).toContain('New: Poster (Print)');
+		expect(await found.nth(1).textContent()).toContain('New: Poster (Signs)');
 		await context.close();
 	});
 

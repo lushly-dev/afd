@@ -16,7 +16,7 @@ const type = (id: string, title: string, instance: string, templates: string[], 
 });
 
 /** What New offers with `types`, a creator `Zine` and one `apple`, in a project unless `project` is empty. */
-async function offered(types: Array<ReturnType<typeof type>>, project = 'one') {
+async function offer(types: Array<ReturnType<typeof type>>, project = 'one') {
 	const items = [
 		// As `new-list` has them: what was made last first, then by the rail's order.
 		...types
@@ -48,8 +48,12 @@ async function offered(types: Array<ReturnType<typeof type>>, project = 'one') {
 	const call = async (name: string) =>
 		name in answers ? { success: true, data: answers[name] } : { success: false };
 	const read = await readNew({ call } as unknown as LoamKernel);
-	return read.map(({ title, of, into }) => [of, title, into].filter(Boolean).join(' / '));
+	return read;
 }
+const lines = (read: Awaited<ReturnType<typeof readNew>>) =>
+	read.map(({ title, of, into }) => [of, title, into].filter(Boolean).join(' / '));
+/** What New offers, each with what it is under. */
+const offered = async (...given: Parameters<typeof offer>) => lines(await offer(...given));
 
 describe('what New offers', () => {
 	it('is one list by name, a type with one template by its own name', async () => {
@@ -73,6 +77,36 @@ describe('what New offers', () => {
 			'Letter / Plain words',
 			'Letter / Formal words',
 			'Letter / Invoice words',
+			'Zine',
+		]);
+	});
+
+	it('has a list for the one kind of a connected app that has a name of its own (D273)', async () => {
+		const made = { editorKind: 'mounted' };
+		expect(
+			await offered([
+				// As Loam has a connected type that declares no kinds: its one template is called as it is.
+				type('clip', 'Clip words', 'desk', ['Clip'], made),
+				type('print', 'Print', 'desk', ['Poster'], made),
+			])
+		).toEqual(['apple', 'Clip words', 'Print / Poster words', 'Zine']);
+	});
+
+	it('says the type of a kind too, where search would show two of one name (D273)', async () => {
+		const made = { editorKind: 'mounted' };
+		const read = await offer([
+			type('print', 'Print', 'desk', ['Poster'], made),
+			type('press-print', 'Print', 'press', ['Poster'], made),
+			type('signs', 'Signs', 'desk', ['Poster', 'Banner'], made),
+			type('plain', 'Poster words', 'desk', ['Blank']),
+		]);
+		expect(read.map(({ title, apart }) => apart ?? title)).toEqual([
+			'apple',
+			'Poster words',
+			'Poster words (Print from Desk)',
+			'Poster words (Print from Press)',
+			'Poster words (Signs)',
+			'Banner words',
 			'Zine',
 		]);
 	});
