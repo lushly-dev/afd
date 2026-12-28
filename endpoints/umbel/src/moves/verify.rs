@@ -817,10 +817,13 @@ pub(crate) fn migrated_key_digests_from_marker(
 ) -> Result<BTreeMap<String, String>, StoreError> {
     let mut out = BTreeMap::new();
     for rel in verified_key_files {
-        // `state/keys/http.token` (created by the HTTP server in `auth.mode = "none"`) is verified
-        // in `verified_file_digests` and removed during cleanup, but is NOT migrated into
-        // `umbel_keyring`'s `host:*` symmetric keys (Opus B1).
-        if rel == "keys/http.token" {
+        // The local HTTP token (created in `auth.mode = "none"`), its rotation marker and their
+        // lock are verified in `verified_file_digests` and removed during cleanup, but are NOT
+        // migrated into `umbel_keyring`'s `host:*` symmetric keys (Opus B1).
+        if rel
+            .strip_prefix("keys/")
+            .is_some_and(|name| super::inventory::LOCAL_KEY_FILES.contains(&name))
+        {
             continue;
         }
         let Some(name) = rel
@@ -846,8 +849,9 @@ pub(crate) fn migrated_key_digests_from_marker(
 /// `limits`, `person`, `tasks`, `usage`) from the move receipt. On a resumed copy (where the
 /// matching reservation skips fresh target-emptiness checks), verify every one of those five
 /// hosted PostgreSQL tables (plus `usage`'s sequence high-water mark) is empty so stale hosted
-/// state left by an earlier interrupted `auth` move can never be certified.
-#[cfg(not(feature = "auth"))]
+/// state left by an earlier interrupted `auth` move can never be certified. An abort deletes the
+/// rows and leaves the sequence where it was, so past zero only an `auth` build can continue.
+#[cfg(any(not(feature = "auth"), all(test, feature = "store-embedded")))]
 pub(crate) fn verify_pg_sqlite_tables_empty_without_auth(
     pg: &umbel_store_postgres::PgStateStores,
 ) -> Result<(), StoreError> {
@@ -857,6 +861,7 @@ pub(crate) fn verify_pg_sqlite_tables_empty_without_auth(
     let tasks = pg.tasks.snapshot_all().map_err(map_state)?;
     let usage_records = pg.usage.snapshot_records().map_err(map_state)?;
     let usage_drops = pg.usage.snapshot_drop_buckets().map_err(map_state)?;
+    let usage_high_water = pg.usage.sequence_high_water().map_err(map_state)?;
     if !nonces.is_empty()
         || !hits.is_empty()
         || !bytes.is_empty()
@@ -865,10 +870,16 @@ pub(crate) fn verify_pg_sqlite_tables_empty_without_auth(
         || !tasks.is_empty()
         || !usage_records.is_empty()
         || !usage_drops.is_empty()
+        || usage_high_water > 0
     {
+        let next = if usage_high_water > 0 {
+            "resume with an `auth`-enabled build (`store-move-abort --state` does not reset the sequence)"
+        } else {
+            "resume with an `auth`-enabled build or run `store-move-abort --state`"
+        };
         return Err(StoreError::Conflict {
             current: Some(format!(
-                "target @state already contains hosted auth/usage rows (nonces={}, limits={}, person={}, tasks={}, usage={}, drops={}) that cannot be verified without the `auth` feature; resume with an `auth`-enabled build or run `store-move-abort --state`",
+                "target @state already contains hosted auth/usage state (nonces={}, limits={}, person={}, tasks={}, usage={}, drops={}, usage sequence high-water mark={usage_high_water}) that cannot be verified without the `auth` feature; {next}",
                 nonces.len(),
                 hits.len() + bytes.len(),
                 decisions.len() + logins.len(),

@@ -1239,7 +1239,10 @@ everything.
 
 `store-move --state --to <backend>` carries a single-machine deployment's journal, events, cursors, shared stores and
 usage into a state backend, sealed (5.3), and its host keys into a `postgres` keyring under the root key, with the
-workspace lock held throughout. It verifies counts and digests, then deletes the local copies, keys last, and any `moved.json` (each move's record is held by its target); after it,
+workspace lock held throughout. It verifies counts and digests, then deletes the local copies, keys last, and any `moved.json` (each move's record is held by its target). It also
+deletes what finished work leaves beside them: a space's `move.json` (only one that records a completed, non-aborted retirement; any other refuses the move),
+`move.lock` and `handle.lock` (D240), and `state/keys/`'s `http.token`, `http.token.generation` and `.rekey.lock`, none of which enters the keyring
+([#6273](https://github.com/lushly-dev/afd/issues/6273)). After it,
 the deployer sets `deployment.instances = "shared"`. It is the only way local state reaches a shared deployment.
 
 ## 7. Host services and commands

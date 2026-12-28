@@ -1519,3 +1519,210 @@ ca_file = {ca_str}
         );
     }
 }
+
+/// A `single` workspace with `@state` on one PostgreSQL cluster and the keyring on another.
+struct StateMoveEnv {
+    _dir: tempfile::TempDir,
+    ws: Arc<Workspace>,
+    toml: String,
+    ctx: umbel_store_postgres::PgStateContext,
+    content: umbel_testkit_pg::PgCluster,
+    keyring: umbel_testkit_pg::PgCluster,
+}
+
+impl StateMoveEnv {
+    fn start() -> Self {
+        let [content, keyring] =
+            umbel_testkit_pg::PgCluster::start_many().expect("start PostgreSQL clusters");
+        let quoted = |path: &std::path::Path| {
+            serde_json::to_string(&path.display().to_string()).expect("quote path")
+        };
+        let connection = |pg: &umbel_testkit_pg::PgCluster| {
+            format!(
+                "kind = \"postgres\"\nhost = \"{}\"\nport = {}\ndatabase = \"{}\"\nuser = \"{}\"\n\
+                 password_file = {}\nadmin_user = \"{}\"\nadmin_password_file = {}\nca_file = {}\n",
+                pg.host(),
+                pg.port(),
+                pg.database(),
+                pg.runtime().user(),
+                quoted(pg.runtime().password_file()),
+                pg.admin().user(),
+                quoted(pg.admin().password_file()),
+                quoted(pg.tls().ca_file()),
+            )
+        };
+        let toml = format!(
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n\
+             [deployment]\ninstances = \"single\"\nstate = \"pg\"\n\
+             [backends.pg]\n{}[keyring]\n{}\
+             [keyring.key_service]\nkind = \"test\"\ndeletion_delay_days = 7\n",
+            connection(&content),
+            connection(&keyring),
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("umbel.toml"), &toml).expect("write umbel.toml");
+        let host = HostBuilder::open(dir.path())
+            .expect("open host")
+            .seal()
+            .expect("seal host");
+        let init = tokio::runtime::Runtime::new()
+            .expect("tokio runtime")
+            .block_on(host.registry().execute(
+                "store-init",
+                json!({}),
+                Some(cli_operator_context()),
+            ));
+        assert!(init.success, "store-init failed: {:?}", init.error);
+        drop(host);
+
+        let ws = Arc::new(Workspace::open(dir.path()).expect("open workspace"));
+        let backend = crate::backends::postgres::find_backend(ws.config(), "pg").expect("backend");
+        let pool =
+            crate::backends::postgres::connect_backend_runtime(ws.config(), ws.root(), backend)
+                .expect("content pool");
+        let opened = crate::backends::postgres::open_keyring(ws.config(), ws.root(), false)
+            .expect("open keyring");
+        let naming = opened
+            .keyring
+            .load_long_lived_key(NAMING_KEY)
+            .expect("naming key");
+        let schema = umbel_store_postgres::SchemaName::for_space(
+            &naming,
+            umbel_store_postgres::STATE_SPACE_NAME,
+        );
+        let ctx = umbel_store_postgres::PgStateContext::new(
+            pool,
+            opened.keyring,
+            backend.id.clone(),
+            schema,
+            backend.rotate_hours,
+        );
+        Self {
+            _dir: dir,
+            ws,
+            toml,
+            ctx,
+            content,
+            keyring,
+        }
+    }
+}
+
+/// #6273: a move that seals its keyring reservation between the abort's preflight and its locks
+/// makes the abort answer the preflight's `Conflict`, not a request for a keyring administrator.
+#[test]
+fn state_move_abort_refuses_a_reservation_sealed_after_its_preflight() {
+    use super::state_abort::{
+        MovePhase, StateMoveMarker, abort_state_move_with_preflight_hook, write_move_marker,
+    };
+
+    const MOVE_ID: &str = "sealed-after-preflight";
+    let env = StateMoveEnv::start();
+    let keys = env.ctx.key_admin();
+    let (_, token) = keys.reserve_for_state_move(MOVE_ID).expect("reserve");
+    let pinned = keys.pin_authority_connection().expect("pin");
+    pinned
+        .state_stores(
+            MOVE_ID,
+            &token,
+            umbel_store::conformance::suite_projection(),
+        )
+        .keys
+        .import_key_for_move("approval", &[0x31; 32], MOVE_ID, &token)
+        .expect("import host key");
+    drop(pinned);
+
+    let (target_system_id, target_database) =
+        env.ctx.pool().probe_database_identity().expect("target id");
+    let state_dir = env.ws.layout().state_dir();
+    fs::create_dir_all(&state_dir).expect("mkdir state");
+    write_move_marker(
+        &state_dir,
+        &StateMoveMarker {
+            move_id: MOVE_ID.to_owned(),
+            target: "pg".to_owned(),
+            schema: env.ctx.schema().as_str().to_owned(),
+            target_system_id,
+            target_database,
+            keyring_system_id: env
+                .keyring
+                .system_identifier(env.keyring.admin())
+                .expect("keyring id"),
+            keyring_database: env.keyring.database().to_owned(),
+            phase: MovePhase::Copy,
+            receipt_digest: None,
+            verified_non_key_files: Vec::new(),
+            verified_key_files: Vec::new(),
+            verified_file_digests: std::collections::BTreeMap::new(),
+            verified_cleanup_inodes: std::collections::BTreeMap::new(),
+            counts: None,
+            digests: None,
+        },
+    )
+    .expect("write marker");
+
+    // The operator has no keyring administrator configured.
+    let (before, keyring_section) = env.toml.split_once("[keyring]\n").expect("keyring section");
+    let without_admin: String = keyring_section
+        .lines()
+        .filter(|line| !line.starts_with("admin_"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(
+        env.ws.root().join("umbel.toml"),
+        format!("{before}[keyring]\n{without_admin}"),
+    )
+    .expect("write umbel.toml");
+    let ws = Workspace::open(env.ws.root()).expect("reopen workspace");
+
+    let err = abort_state_move_with_preflight_hook(&ws, None, || {
+        env.keyring
+            .run_sql_socket(
+                env.keyring.admin(),
+                env.keyring.database(),
+                "SET LOCAL umbel.mode = 'admin'; \
+                 UPDATE umbel_keyring.move_reservations \
+                    SET move_id = 'sealed:' || substr(move_id, 6) WHERE move_id LIKE 'open:%';",
+            )
+            .expect("seal the reservation");
+    })
+    .expect_err("a sealed reservation cannot be aborted");
+    assert!(
+        matches!(err, StoreError::Conflict { current: Some(ref why) }
+            if why.contains("already sealed for cutover") && why.contains("complete cutover")),
+        "{err:?}"
+    );
+    assert!(state_dir.join("state-move.json").is_file());
+}
+
+/// #6273: rows that were deleted leave `usage_events.seq` advanced, so a build without `auth`
+/// refuses a sequence above zero as it refuses rows. The check compiles into every test build.
+#[test]
+fn a_build_without_auth_refuses_an_advanced_usage_sequence() {
+    use super::verify::verify_pg_sqlite_tables_empty_without_auth;
+
+    const MOVE_ID: &str = "usage-high-water";
+    let env = StateMoveEnv::start();
+    let keys = env.ctx.key_admin();
+    let (_, token) = keys.reserve_for_state_move(MOVE_ID).expect("reserve");
+    let pinned = keys.pin_authority_connection().expect("pin");
+    let stores = pinned.state_stores(
+        MOVE_ID,
+        &token,
+        umbel_store::conformance::suite_projection(),
+    );
+    verify_pg_sqlite_tables_empty_without_auth(&stores).expect("a fresh @state is empty");
+
+    stores
+        .usage
+        .sync_seq_after_import(Some(5))
+        .expect("advance");
+    let err = verify_pg_sqlite_tables_empty_without_auth(&stores)
+        .expect_err("an advanced sequence is not empty");
+    assert!(
+        matches!(err, StoreError::Conflict { current: Some(ref why) }
+            if why.contains("usage sequence high-water mark=5")),
+        "{err:?}"
+    );
+    drop(env.content);
+}

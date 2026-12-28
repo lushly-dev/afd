@@ -115,7 +115,17 @@ const KNOWN_SPACE_FILES: &[&str] = &[
     "projection.pending",
     "projection.lock",
     "moved.json",
+    // What a finished space move leaves (D240). `move.json` must also record that it finished
+    // ([`require_completed_retirement`]); the two locks are empty files.
+    "move.json",
+    "move.lock",
+    "handle.lock",
 ];
+
+/// Files under `state/keys/` that the host keeps beside its `<name>.key` files: the local HTTP
+/// token, its rotation marker and the lock both are written under. They are verified and removed
+/// with the keys and never enter the shared keyring.
+pub(super) const LOCAL_KEY_FILES: &[&str] = &["http.token", "http.token.generation", ".rekey.lock"];
 
 fn reject_symlink(path: &Path, rel: &str) -> Result<Option<fs::Metadata>, StoreError> {
     match fs::symlink_metadata(path) {
@@ -130,6 +140,48 @@ fn reject_symlink(path: &Path, rel: &str) -> Result<Option<fs::Metadata>, StoreE
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(StoreError::Io(format!("stat {rel}: {e}"))),
     }
+}
+
+/// Refuse a space's `move.json` unless it records a completed, non-aborted retirement (D240): any
+/// other record belongs to a move that is still running, was aborted, or left the space live here.
+fn require_completed_retirement(path: &Path, rel: &str) -> Result<(), StoreError> {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Record {
+        version: u32,
+        state: String,
+        move_id: Option<String>,
+        target_backend: Option<String>,
+        retired_at: Option<String>,
+        aborted: bool,
+    }
+    let bytes = fs::read(path).map_err(|e| StoreError::Io(format!("read state/{rel}: {e}")))?;
+    let record = serde_json::from_slice::<Record>(&bytes).unwrap_or_default();
+    let next_step = match (record.state.as_str(), record.aborted) {
+        ("retired", false)
+            if record.version == 1
+                && [&record.move_id, &record.target_backend, &record.retired_at]
+                    .iter()
+                    .all(|field| field.as_deref().is_some_and(|v| !v.trim().is_empty())) =>
+        {
+            return Ok(());
+        }
+        // The tombstone of an aborted move to `embedded`: only a new move replaces it.
+        ("aborted", _) | (_, true) => {
+            "the move to `embedded` was aborted, so move the space to `embedded` again and then away with `store-move`"
+        }
+        ("retiring", false) => {
+            "run a command that opens the space, which finishes removing its local store"
+        }
+        ("copying" | "verified", false) => {
+            "finish the move to `embedded`, then move the space away with `store-move`"
+        }
+        ("switched", false) => "the space is live here, so move it away with `store-move`",
+        _ => "check the space with `umbel call workspace-doctor`",
+    };
+    Err(StoreError::Invalid(format!(
+        "`state/{rel}` does not record a completed move away from this space; {next_step} before running `store-move --state`"
+    )))
 }
 
 fn is_valid_cursor_filename(name: &str) -> bool {
@@ -560,6 +612,9 @@ pub(crate) fn inventory_local_state(
                             "orphan SQLite sidecar `state/{child_rel}` exists without `state/spaces/{name}/{base}`; recover or remove it before running `store-move --state`"
                         )));
                     }
+                    if child == "move.json" {
+                        require_completed_retirement(&sp_entry.path(), &child_rel)?;
+                    }
                     non_key.insert(child_rel);
                 } else {
                     return Err(StoreError::Invalid(format!(
@@ -577,7 +632,7 @@ pub(crate) fn inventory_local_state(
         }
     }
 
-    // 6. `state/keys/` — allow-list ONLY the six host keys (`<name>.key`) plus `http.token`
+    // 6. `state/keys/` — allow-list ONLY the six host keys (`<name>.key`) plus `LOCAL_KEY_FILES`
     //    (refusing e.g. `state/keys/keyring/` files keyring or unknown keys).
     let keys_dir = layout.keys_dir();
     if let Some(meta) = reject_symlink(&keys_dir, "state/keys")? {
@@ -588,7 +643,7 @@ pub(crate) fn inventory_local_state(
         }
         let mut allowed_keys: BTreeSet<String> =
             HOST_KEY_NAMES.iter().map(|n| format!("{n}.key")).collect();
-        allowed_keys.insert("http.token".to_owned());
+        allowed_keys.extend(LOCAL_KEY_FILES.iter().map(|&name| name.to_owned()));
         for entry in
             fs::read_dir(&keys_dir).map_err(|e| StoreError::Io(format!("read state/keys: {e}")))?
         {
@@ -688,6 +743,22 @@ pub(crate) fn capture_auxiliary_file_identities(
     Ok((inodes, persisted))
 }
 
+/// The spaces whose directories cleanup visits: the declared ones, plus every space the receipt's
+/// own file list names, so one removed from `umbel.toml` before a resume leaves nothing behind.
+fn cleanup_spaces<'a>(
+    declared_spaces: &'a [String],
+    non_key_files: &'a [String],
+) -> BTreeSet<&'a str> {
+    let in_receipt = non_key_files
+        .iter()
+        .filter_map(|rel| Some(rel.strip_prefix("spaces/")?.split_once('/')?.0));
+    declared_spaces
+        .iter()
+        .map(String::as_str)
+        .chain(in_receipt)
+        .collect()
+}
+
 /// Recover any interrupted `.umbel-unlink-*` staging directories across the allow-listed state
 /// subdirectories after the move receipt has been verified against PostgreSQL.
 pub(crate) fn recover_staged_unlinks_for_receipt(
@@ -704,7 +775,7 @@ pub(crate) fn recover_staged_unlinks_for_receipt(
         "journal".to_owned(),
         "keys".to_owned(),
     ];
-    for space in declared_spaces {
+    for space in cleanup_spaces(declared_spaces, non_key_files) {
         parents.push(format!("spaces/{space}"));
         parents.push(format!("spaces/{space}/cursors"));
         parents.push(format!("spaces/{space}/pending"));
@@ -1173,7 +1244,7 @@ pub(crate) fn delete_verified_local_state_keys_last(
     safe_rmdir_if_empty_in_dir(&state_dir, "shared")?;
     safe_rmdir_if_empty_in_dir(&state_dir, "usage")?;
     safe_rmdir_if_empty_in_dir(&state_dir, "journal")?;
-    for space in declared_spaces {
+    for space in cleanup_spaces(declared_spaces, non_key_files) {
         safe_rmdir_if_empty_in_dir(&state_dir, &format!("spaces/{space}/pending"))?;
         safe_rmdir_if_empty_in_dir(&state_dir, &format!("spaces/{space}/cursors"))?;
         safe_rmdir_if_empty_in_dir(&state_dir, &format!("spaces/{space}"))?;
@@ -1237,264 +1308,6 @@ mod windows_tests {
     }
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::MetadataExt as _;
-
-    #[test]
-    fn delete_verified_local_state_preserves_unverified_replacement_sqlite_sidecars() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let layout = Layout::new(tmp.path());
-        let shared = layout.state_dir().join("shared");
-        fs::create_dir_all(&shared).expect("mkdir shared");
-
-        // Original database + sidecars captured before cleanup.
-        let db = shared.join("nonces.sqlite3");
-        let wal = shared.join("nonces.sqlite3-wal");
-        let shm = shared.join("nonces.sqlite3-shm");
-        fs::write(&db, b"orig-db").expect("write orig db");
-        let orig_db_meta = fs::symlink_metadata(&db).expect("stat orig db");
-        let orig_db_id = (
-            i128::from(orig_db_meta.dev()),
-            i128::from(orig_db_meta.ino()),
-        );
-
-        // Case 1: Suppose original `nonces.sqlite3` was removed and a replacement database created
-        // a brand-new `-wal` and `-shm` whose identities were NEVER verified.
-        fs::remove_file(&db).expect("remove orig db");
-        fs::write(&wal, b"replacement-wal-committed-rows").expect("write repl wal");
-        fs::write(&shm, b"replacement-shm").expect("write repl shm");
-        let mut verified = BTreeMap::new();
-        verified.insert("shared/nonces.sqlite3".to_owned(), orig_db_id);
-
-        delete_verified_local_state_keys_last(
-            &layout,
-            &[],
-            &[
-                "shared/nonces.sqlite3".to_owned(),
-                "shared/nonces.sqlite3-wal".to_owned(),
-                "shared/nonces.sqlite3-shm".to_owned(),
-            ],
-            &[],
-            &verified,
-        )
-        .expect("cleanup ignores unverified replacement sidecars");
-        assert_eq!(
-            fs::read(&wal).expect("replacement WAL must survive"),
-            b"replacement-wal-committed-rows"
-        );
-        assert_eq!(
-            fs::read(&shm).expect("replacement SHM must survive"),
-            b"replacement-shm"
-        );
-
-        // Case 2: If an old WAL identity WAS captured and then replaced by a new inode, cleanup
-        // MUST fail closed with Conflict and preserve the replacement WAL.
-        let repl_wal_meta = fs::symlink_metadata(&wal).expect("stat repl wal");
-        let fake_old_wal_id = (
-            i128::from(repl_wal_meta.dev()),
-            i128::from(repl_wal_meta.ino()).wrapping_add(1),
-        );
-        verified.insert("shared/nonces.sqlite3-wal".to_owned(), fake_old_wal_id);
-        let err = delete_verified_local_state_keys_last(
-            &layout,
-            &[],
-            &[
-                "shared/nonces.sqlite3".to_owned(),
-                "shared/nonces.sqlite3-wal".to_owned(),
-            ],
-            &[],
-            &verified,
-        )
-        .expect_err("replaced WAL inode must conflict");
-        assert!(matches!(err, StoreError::Conflict { .. }));
-        assert_eq!(
-            fs::read(&wal).expect("replacement WAL must still survive"),
-            b"replacement-wal-committed-rows"
-        );
-
-        // Case 3: When DB + sidecars (`-wal`, `-shm`, `-journal`) ARE captured via
-        // `capture_verified_sqlite_sidecar_identities`, all are deleted cleanly by verified
-        // identity, AND persisted sidecar identities allow crash recovery after the base DB was
-        // already unlinked while still rejecting replaced sidecar inodes.
-        let vis_dir = layout.state_dir().join("spaces/main");
-        fs::create_dir_all(&vis_dir).expect("mkdir spaces/main");
-        let vis_db = vis_dir.join("events.vis.sqlite3");
-        let vis_journal = vis_dir.join("events.vis.sqlite3-journal");
-        fs::write(&db, b"verified-db").expect("write verified db");
-        fs::write(&vis_db, b"verified-vis-db").expect("write vis db");
-        fs::write(&vis_journal, b"verified-vis-journal").expect("write vis journal");
-        let db_meta = fs::symlink_metadata(&db).expect("stat db");
-        let vis_meta = fs::symlink_metadata(&vis_db).expect("stat vis db");
-        let mut verified_all = BTreeMap::new();
-        verified_all.insert(
-            "shared/nonces.sqlite3".to_owned(),
-            (i128::from(db_meta.dev()), i128::from(db_meta.ino())),
-        );
-        verified_all.insert(
-            "spaces/main/events.vis.sqlite3".to_owned(),
-            (i128::from(vis_meta.dev()), i128::from(vis_meta.ino())),
-        );
-        let all_bases = verified_all.clone();
-        let mut frozen_only = BTreeMap::new();
-        frozen_only.insert(
-            "shared/nonces.sqlite3".to_owned(),
-            all_bases["shared/nonces.sqlite3"],
-        );
-        let persisted = capture_verified_sqlite_sidecar_identities(
-            &layout.state_dir(),
-            &all_bases,
-            &frozen_only,
-            &mut verified_all,
-        )
-        .expect("capture verified sidecars");
-        assert!(persisted["shared/nonces.sqlite3-wal"][2].starts_with("sha256:"));
-        assert!(persisted["shared/nonces.sqlite3-shm"][2].starts_with("meta:"));
-        assert!(persisted["spaces/main/events.vis.sqlite3-journal"][2].starts_with("sha256:"));
-
-        // Simulate crash AFTER base DBs were unlinked, leaving original `-wal`, `-shm`, and
-        // `-journal` on disk, plus a staged `-wal` whose path is ONLY in `persisted`:
-        // staged-unlink recovery and cleanup retry MUST finish without Conflict.
-        let non_keys = vec![
-            "shared/nonces.sqlite3".to_owned(),
-            "spaces/main/events.vis.sqlite3".to_owned(),
-            "spaces/main/events.vis.sqlite3-journal".to_owned(),
-        ];
-        let stage_dir = shared.join(".umbel-unlink-test-wal");
-        fs::create_dir_all(&stage_dir).expect("mkdir stage");
-        fs::rename(&wal, stage_dir.join("nonces.sqlite3-wal")).expect("stage wal");
-        let _ = recover_staged_unlinks_for_receipt(
-            &layout,
-            &["main".to_owned()],
-            &non_keys,
-            &[],
-            &persisted,
-        )
-        .expect("staged sidecar in verifiedCleanupInodes must recover cleanly");
-        assert!(
-            wal.exists(),
-            "staged WAL must restore before verified unlink"
-        );
-
-        fs::remove_file(&db).expect("simulate pre-crash unlink of nonces.sqlite3");
-        fs::remove_file(&vis_db).expect("simulate pre-crash unlink of events.vis.sqlite3");
-        let empty_frozen = BTreeMap::new();
-        let mut recovered = verify_surviving_cleanup_files(
-            &layout.state_dir(),
-            &persisted,
-            &non_keys,
-            &empty_frozen,
-        )
-        .expect("verify surviving persisted sidecars");
-        let _ = capture_verified_sqlite_sidecar_identities(
-            &layout.state_dir(),
-            &empty_frozen,
-            &empty_frozen,
-            &mut recovered,
-        )
-        .expect("capture on retry with no frozen bases");
-        delete_verified_local_state_keys_last(
-            &layout,
-            &["main".to_owned()],
-            &non_keys,
-            &[],
-            &recovered,
-        )
-        .expect("crash retry deletes leftover original -wal/-shm/-journal cleanly");
-        assert!(!db.exists());
-        assert!(!wal.exists());
-        assert!(!shm.exists());
-        assert!(!vis_db.exists());
-        assert!(!vis_journal.exists());
-
-        // Case 4: Replacement `events.vis.sqlite3` under BOTH different inode AND simulated exact
-        // Unix inode reuse (same `(dev, ino)` AND same mtime, different content!) MUST fail closed
-        // with Conflict and preserve BOTH the replacement DB and its WAL.
-        fs::create_dir_all(&vis_dir).expect("recreate spaces/main");
-        fs::write(&vis_db, b"orig-vis").expect("orig vis");
-        let vis_non_keys = vec!["spaces/main/events.vis.sqlite3".to_owned()];
-        let (_, orig_persisted) =
-            capture_auxiliary_file_identities(&layout.state_dir(), &vis_non_keys)
-                .expect("capture orig vis");
-        fs::remove_file(&vis_db).expect("remove orig vis");
-        let vis_wal = vis_dir.join("events.vis.sqlite3-wal");
-        fs::write(&vis_db, b"replacement-vis-db").expect("write repl vis db");
-        fs::write(&vis_wal, b"replacement-vis-wal").expect("write repl vis wal");
-        // (4a) Normal replacement (different inode or mtime/content):
-        let err = verify_surviving_cleanup_files(
-            &layout.state_dir(),
-            &orig_persisted,
-            &vis_non_keys,
-            &empty_frozen,
-        )
-        .expect_err("replacement events.vis.sqlite3 must conflict");
-        assert!(matches!(err, StoreError::Conflict { .. }));
-        // (4b) Exact Unix inode reuse + identical mtime (only content differs):
-        let repl_meta = fs::symlink_metadata(&vis_db).expect("stat repl vis");
-        let (repl_sec, repl_nsec) = format_mtime(&repl_meta);
-        let orig_sha = orig_persisted["spaces/main/events.vis.sqlite3"][2]
-            .split(':')
-            .nth(1)
-            .expect("orig sha256");
-        let mut reused_inode_persisted = BTreeMap::new();
-        reused_inode_persisted.insert(
-            "spaces/main/events.vis.sqlite3".to_owned(),
-            [
-                i128::from(repl_meta.dev()).to_string(),
-                i128::from(repl_meta.ino()).to_string(),
-                format!("sha256:{orig_sha}:{repl_sec}:{repl_nsec}"),
-            ],
-        );
-        let err = verify_surviving_cleanup_files(
-            &layout.state_dir(),
-            &reused_inode_persisted,
-            &vis_non_keys,
-            &empty_frozen,
-        )
-        .expect_err("exact inode reuse with different content must conflict");
-        assert!(matches!(err, StoreError::Conflict { .. }));
-        assert_eq!(
-            fs::read(&vis_db).expect("repl vis survives"),
-            b"replacement-vis-db"
-        );
-        assert_eq!(
-            fs::read(&vis_wal).expect("repl vis wal survives"),
-            b"replacement-vis-wal"
-        );
-
-        // Case 5: Legacy v3 receipt compatibility — empty `verifiedCleanupInodes` produces the
-        // exact legacy v3 digest without the `verifiedCleanupInodes` field.
-        let legacy_digest = super::super::state_abort::digest_json(&serde_json::json!({
-            "v": 3,
-            "moveId": "m-legacy",
-            "target": "pg",
-            "targetSystemId": "sys1",
-            "targetDatabase": "db1",
-            "keyringSystemId": "ksys1",
-            "keyringDatabase": "kdb1",
-            "schema": "us_abc",
-            "counts": {},
-            "digests": {},
-            "verifiedNonKeyFiles": [],
-            "verifiedKeyFiles": [],
-            "verifiedFileDigests": {},
-        }));
-        let computed = super::super::state_abort::compute_receipt_digest(
-            "m-legacy",
-            "pg",
-            "sys1",
-            "db1",
-            "ksys1",
-            "kdb1",
-            "us_abc",
-            &serde_json::json!({}),
-            &serde_json::json!({}),
-            &[],
-            &[],
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-        );
-        assert_eq!(computed, legacy_digest);
-    }
-}
+#[cfg(test)]
+#[path = "inventory_tests.rs"]
+mod tests;

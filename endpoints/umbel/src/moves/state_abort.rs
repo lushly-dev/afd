@@ -1030,22 +1030,7 @@ pub(crate) fn preflight_state_move_abort(
     let ownership = ctx
         .key_admin()
         .inspect_state_move_ownership(&marker.move_id)?;
-    if ownership.receipt_exists_for_us {
-        return Err(StoreError::Conflict {
-            current: Some(format!(
-                "@state already holds verified move-receipt for `{}`; cannot abort — re-run `umbel store move --state --to {}` to finish cleanup",
-                marker.move_id, marker.target
-            )),
-        });
-    }
-    if ownership.keyring_sealed_for_us {
-        return Err(StoreError::Conflict {
-            current: Some(format!(
-                "keyring reservation for `{}` is already sealed for cutover; cannot abort — re-run `umbel store move --state --to {}` to complete cutover",
-                marker.move_id, marker.target
-            )),
-        });
-    }
+    refuse_abort_after_cutover(&ownership, &marker)?;
     let move_id = marker.move_id;
     let check_move_id = move_id.clone();
     let lock_and_verify_no_receipt: Arc<dyn Fn() -> Result<Box<dyn Send>, String> + Send + Sync> =
@@ -1082,6 +1067,31 @@ pub(crate) fn preflight_state_move_abort(
     })
 }
 
+/// Refuse to abort a move whose receipt is committed or whose keyring reservation is sealed. The
+/// preflight asks before the locks and the abort asks again under them.
+fn refuse_abort_after_cutover(
+    ownership: &umbel_store_postgres::StateMoveOwnership,
+    marker: &StateMoveMarker,
+) -> Result<(), StoreError> {
+    if ownership.receipt_exists_for_us {
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "@state already holds verified move-receipt for `{}`; cannot abort — re-run `umbel store move --state --to {}` to finish cleanup",
+                marker.move_id, marker.target
+            )),
+        });
+    }
+    if ownership.keyring_sealed_for_us {
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "keyring reservation for `{}` is already sealed for cutover; cannot abort — re-run `umbel store move --state --to {}` to complete cutover",
+                marker.move_id, marker.target
+            )),
+        });
+    }
+    Ok(())
+}
+
 /// Abort an unverified `store-move --state` (`phase == "copy"`), clearing partial `@state` rows
 /// and releasing the `@state` and keyring reservations (using keyring admin credentials if partial
 /// `host:*` keys were already written) before removing `state/state-move.json` so `single`-mode
@@ -1094,6 +1104,16 @@ pub(crate) fn preflight_state_move_abort(
 pub(crate) fn abort_state_move_expected(
     workspace: &Workspace,
     expected_move_id: Option<&str>,
+) -> Result<Value, StoreError> {
+    abort_state_move_with_preflight_hook(workspace, expected_move_id, || {})
+}
+
+/// [`abort_state_move_expected`], calling `after_preflight` between the preflight and the locks so
+/// a test can stand for another process changing the move there.
+pub(super) fn abort_state_move_with_preflight_hook(
+    workspace: &Workspace,
+    expected_move_id: Option<&str>,
+    after_preflight: impl FnOnce(),
 ) -> Result<Value, StoreError> {
     // Run preflight FIRST so any guaranteed refusal (post-cutover, absent marker, cleanup phase,
     // committed PostgreSQL move-receipt, identity/schema mismatch) returns without creating
@@ -1108,6 +1128,7 @@ pub(crate) fn abort_state_move_expected(
             )),
         });
     }
+    after_preflight();
 
     let config = workspace.config();
     let root = workspace.root();
@@ -1222,14 +1243,7 @@ pub(crate) fn abort_state_move_expected(
     );
     let key_admin = ctx.key_admin();
     let ownership = key_admin.inspect_state_move_ownership(&marker.move_id)?;
-    if ownership.receipt_exists_for_us {
-        return Err(StoreError::Conflict {
-            current: Some(format!(
-                "@state already holds verified move-receipt for `{}`; cannot abort — re-run `umbel store move --state --to {}` to finish cleanup",
-                marker.move_id, marker.target
-            )),
-        });
-    }
+    refuse_abort_after_cutover(&ownership, &marker)?;
 
     let keyring_admin = if ownership.keyring_reserved_by_us && ownership.keyring_has_host_keys {
         match config.backends.keyring.as_ref() {
