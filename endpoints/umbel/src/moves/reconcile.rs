@@ -189,10 +189,14 @@ fn reconcile_embedded_without_backends(
         let opts = umbel_store_embedded::StoreOptions {
             lock_timeout_ms: workspace.config().store.lock_timeout_ms,
         };
-        let move_exists = path_exists_checked(&space_dir.join("move.json"))?;
-        let frozen_exists = path_exists_checked(&space_dir.join("frozen.json"))?;
-        let store_db_exists = path_exists_checked(&space_dir.join("store").join("store.sqlite3"))?;
-        if !move_exists && !frozen_exists && !store_db_exists {
+        let has_peers = !workspace.config().backends.backends.is_empty();
+        if !has_peers
+            && !path_exists_checked(&space_dir.join("move.json"))?
+            && !path_exists_checked(&space_dir.join("moved.json"))?
+            && !path_exists_checked(&space_dir.join("frozen.json"))?
+            && !path_exists_checked(&space_dir.join("store/store.sqlite3"))?
+            && !path_exists_checked(&space_dir.join("store/memory.sqlite3"))?
+        {
             return Ok(None);
         }
         let st = umbel_store_embedded::inspect_embedded_move_state_with_limit(
@@ -250,6 +254,13 @@ fn reconcile_embedded_without_backends(
             return Err(MoveError::TargetUnavailable {
                 backend: crate::workspace::EMBEDDED_BACKEND.to_owned(),
                 reason: "embedded space carries a move record that cannot be verified without backend keyring configuration".to_owned(),
+            });
+        }
+        // An empty local space cannot establish that a declared peer has no live copy.
+        if has_peers && st.empty {
+            return Err(MoveError::TargetUnavailable {
+                backend: crate::workspace::EMBEDDED_BACKEND.to_owned(),
+                reason: "cannot check other backends without `store-postgres`".to_owned(),
             });
         }
         Ok(st.store_id)

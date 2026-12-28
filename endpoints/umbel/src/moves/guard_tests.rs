@@ -1726,3 +1726,79 @@ fn a_build_without_auth_refuses_an_advanced_usage_sequence() {
     );
     drop(env.content);
 }
+
+#[test]
+fn missing_embedded_store_is_never_created_before_switch() {
+    let verify = |role: &str| {
+        let (_dir, ws, attest, _) =
+            setup_workspace("config_version = 10\n[spaces.main]\n[keyring]\nkind = 'files'\n");
+        let stores = Stores::new(ws.clone());
+        let space = &ws.config().spaces[0].id;
+        let db = ws
+            .layout()
+            .space_state_dir(space)
+            .join("store/store.sqlite3");
+        let sid = if role == "target" {
+            let sid =
+                prepare_embedded_target_in_state(&ws, space, "mv-1", MoveState::Verified, &attest);
+            fs::remove_file(&db).unwrap();
+            sid
+        } else {
+            "src-pg-1".to_owned()
+        };
+        let result = super::ops::verify_backend_before_switch(
+            &ws,
+            stores.pg_hub(),
+            space,
+            EMBEDDED_BACKEND,
+            "mv-1",
+            &sid,
+            role,
+            "digest",
+            false,
+        );
+        (result, db.exists())
+    };
+    let target = verify("target");
+    let source = verify("source");
+    assert!(
+        matches!(target, (Err(MoveError::Corrupt { .. }), false))
+            && matches!(source, (Err(MoveError::Unsynced { .. }), false)),
+        "(result, database exists) for target {target:?}, source {source:?}"
+    );
+}
+
+#[test]
+fn abort_finishes_retirement_and_preserves_aborted_disposition() {
+    let (_dir, ws, attest, _) =
+        setup_workspace("config_version = 10\n[spaces.main]\n[keyring]\nkind = 'files'\n");
+    let stores = Arc::new(Stores::new(ws.clone()));
+    let space = &ws.config().spaces[0].id;
+    let path = ws.layout().space_state_dir(space);
+    let sid = prepare_embedded_target_in_state(&ws, space, "mv-1", MoveState::Copying, &attest);
+    let (_, signed) = build_signed_record(
+        "mv-1",
+        "main",
+        "pg1",
+        "src-pg-1",
+        EMBEDDED_BACKEND,
+        &sid,
+        MoveState::Aborted,
+        &attest,
+    );
+    let mark = path.join("move.json");
+    let retiring = json!({
+        "version":1, "state":"retiring", "moveId":"mv-1", "targetBackend":"pg1",
+        "retiredAt":"2026-12-01T00:01:00.000Z", "aborted":true,
+        "storeId":sid, "moveRecord":signed,
+    });
+    fs::write(&mark, retiring.to_string()).unwrap();
+    for _ in 0..2 {
+        let err = super::run_store_move_abort(&ws, &stores, space.clone(), 0).unwrap_err();
+        let after: serde_json::Value = serde_json::from_slice(&fs::read(&mark).unwrap()).unwrap();
+        assert_eq!(err.code, "SPACE_BACKEND_UNSYNCED", "{err:?}, {after}");
+        assert_eq!(after["state"], "retired");
+        assert_eq!(after["aborted"], true);
+        assert!(!path.join("store/store.sqlite3").exists());
+    }
+}

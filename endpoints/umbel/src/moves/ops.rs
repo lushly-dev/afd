@@ -1157,6 +1157,20 @@ pub(crate) fn verify_backend_before_switch(
         #[cfg(feature = "store-embedded")]
         {
             let space_dir = workspace.layout().space_state_dir(space);
+            // Opening the source would provision a replacement. A signed target can
+            // still advertise its store ID in move.json after the database disappears.
+            if !path_exists_checked(&space_dir.join("store/store.sqlite3"))? {
+                let reason =
+                    format!("embedded {role} for space `{space}` is missing store.sqlite3");
+                return Err(if role == "source" {
+                    MoveError::Unsynced {
+                        move_id: Some(move_id.to_owned()),
+                        reason,
+                    }
+                } else {
+                    MoveError::Corrupt { reason }
+                });
+            }
             let opts = umbel_store_embedded::StoreOptions {
                 lock_timeout_ms: workspace.config().store.lock_timeout_ms,
             };
