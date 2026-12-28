@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use umbel_sdk::{Cx, HostError, Outcome, success};
+use umbel_sdk::{Cx, HostError, Outcome, failure, success};
 use umbel_store::memory::check_memory_id;
 use umbel_store::{AsOf, MemoryRecord, Millis, ReadFlags};
 
@@ -71,6 +71,7 @@ fn show(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
     let space = cx.call().space.clone().ok_or_else(fail::no_space)?;
     let now = cx.now_ms().map_err(|error| fail::host(&error))?;
     let instants = input.as_of.unwrap_or_default();
+    let recorded_requested = instants.recorded.is_some();
     let instant = |what: &str, text: &Option<String>| {
         text.as_deref()
             .map(|t| pipeline::parse_time(what, t))
@@ -91,14 +92,34 @@ fn show(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
     let mut versions = Vec::new();
     if record.is_none() || input.history {
         versions = found(cx.memory_history(&space, &input.id))?.unwrap_or_default();
+        if recorded_requested {
+            versions.retain(|v| v.recorded_at <= as_of.recorded);
+        }
     }
     // A record not valid at the instant read is shown through its history (amendment 4 of step 2).
     let (record, with_history) = match record {
         Some(record) => (record, input.history),
-        None => match versions.iter().rev().find(|v| v.recorded_until.is_none()) {
-            Some(current) => (current.clone(), true),
-            None => return Err(fail::not_found()),
-        },
+        None => {
+            let fallback = if recorded_requested {
+                versions.iter().rev().find(|v| {
+                    v.recorded_at <= as_of.recorded
+                        && v.recorded_until.is_none_or(|until| as_of.recorded < until)
+                })
+            } else {
+                versions.iter().rev().find(|v| v.recorded_until.is_none())
+            };
+            match fallback {
+                Some(current) => (current.clone(), true),
+                None if recorded_requested => {
+                    return Err(failure(
+                        "MEMORY_NOT_FOUND",
+                        "no record with that id that you can read",
+                        "Check the id with memory-list or memory-recall, or retry without asOf.recorded; a record you may not read, one that was forgotten, one saved after asOf.recorded and one that never existed are reported the same way.",
+                    ));
+                }
+                None => return Err(fail::not_found()),
+            }
+        }
     };
     let label = state(&record, as_of, now);
     let flagged = !record.flags.is_empty();

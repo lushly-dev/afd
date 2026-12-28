@@ -280,3 +280,110 @@ async fn a_read_older_than_history_reaches_says_so() {
     let purged = warning(&old, "MEMORY_HISTORY_PURGED").unwrap();
     assert_eq!(millis(&purged["details"]["before"]), NOW - 90 * DAY);
 }
+
+#[tokio::test]
+async fn memory_show_respects_as_of_recorded_on_fallback_and_history() {
+    let mut fx = Fx::new();
+    fx.at(NOW + 5 * DAY);
+    let created = fx
+        .agent(
+            "memory-remember",
+            fact(
+                "Future rollout",
+                "Canary flag enables on day seven.",
+                json!({ "project": "ci", "validFrom": at(7 * DAY) }),
+            ),
+        )
+        .await;
+    let id = data(&created)["id"].as_str().unwrap().to_owned();
+    let hash = fx.record(&id).await["contentHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Confirm on day 8 so v1 is closed at day 8 and v2 carries authority `person`.
+    fx.at(NOW + 8 * DAY);
+    let (confirmed, _) = fx
+        .terminal(
+            "memory-confirm",
+            json!({ "id": id, "contentHash": hash }),
+            true,
+        )
+        .await;
+    assert_eq!(data(&confirmed)["recordVersion"], 2, "{confirmed}");
+
+    // Before the record existed (day 4, and 1 ms before day 5): MEMORY_NOT_FOUND, even with history.
+    for recorded in [4 * DAY, 5 * DAY - 1] {
+        let before = fx
+            .person(
+                "memory-show",
+                json!({ "id": id, "history": true, "asOf": { "recorded": at(recorded) } }),
+            )
+            .await;
+        assert_eq!(code(&before), "MEMORY_NOT_FOUND", "{recorded}: {before}");
+    }
+
+    // On day 5 (and 1 ms before day 8), asking about day 6 (before validFrom): falls back to v1,
+    // reports `not-yet-valid`, and omits v2 from history.
+    for recorded in [5 * DAY, 8 * DAY - 1] {
+        let not_yet = fx
+            .person(
+                "memory-show",
+                json!({ "id": id, "asOf": { "recorded": at(recorded), "valid": at(6 * DAY) } }),
+            )
+            .await;
+        assert_eq!(data(&not_yet)["state"], "not-yet-valid", "{not_yet}");
+        assert_eq!(data(&not_yet)["record"]["recordVersion"], 1, "{not_yet}");
+        assert_eq!(
+            data(&not_yet)["record"]["provenance"]["authority"],
+            "agent",
+            "{not_yet}"
+        );
+        let versions = data(&not_yet)["history"].as_array().unwrap();
+        assert_eq!(versions.len(), 1, "{not_yet}");
+        assert_eq!(versions[0]["recordVersion"], 1, "{not_yet}");
+    }
+
+    // At the exact moment v2 was recorded (day 8), asking about day 6 returns v2 with both versions.
+    let at_v2 = fx
+        .person(
+            "memory-show",
+            json!({ "id": id, "asOf": { "recorded": at(8 * DAY), "valid": at(6 * DAY) } }),
+        )
+        .await;
+    assert_eq!(data(&at_v2)["state"], "not-yet-valid", "{at_v2}");
+    assert_eq!(data(&at_v2)["record"]["recordVersion"], 2, "{at_v2}");
+    assert_eq!(
+        data(&at_v2)["record"]["provenance"]["authority"],
+        "person",
+        "{at_v2}"
+    );
+    assert_eq!(
+        data(&at_v2)["history"].as_array().unwrap().len(),
+        2,
+        "{at_v2}"
+    );
+
+    // Control at the exact recorded instant when valid (day 5, valid day 7) with history: true:
+    // memory_get matches v1 directly, and history still omits v2 recorded later on day 8.
+    let control = fx
+        .person(
+            "memory-show",
+            json!({
+                "id": id,
+                "history": true,
+                "asOf": { "recorded": at(5 * DAY), "valid": at(7 * DAY) }
+            }),
+        )
+        .await;
+    assert_eq!(data(&control)["state"], "live", "{control}");
+    assert_eq!(data(&control)["record"]["recordVersion"], 1, "{control}");
+    assert_eq!(
+        data(&control)["record"]["provenance"]["authority"],
+        "agent",
+        "{control}"
+    );
+    let control_versions = data(&control)["history"].as_array().unwrap();
+    assert_eq!(control_versions.len(), 1, "{control}");
+    assert_eq!(control_versions[0]["recordVersion"], 1, "{control}");
+}

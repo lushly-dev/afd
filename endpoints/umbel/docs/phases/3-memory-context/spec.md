@@ -2495,8 +2495,9 @@ items 1, 2 and 4 are narrower than the text, and are host changes.
 6. **`memory-show`'s result** is `{ record, state, history?, historyOmitted? }`, because
    `memory-record.v1.json` is closed: `state` is 4.2's label (`live`, `flagged`, `not-yet-valid`,
    `invalidated` or `expired`), measured at `asOf` and, for expiry, at now. A deliberate read shows flagged and
-   expired records. A record not valid at `asOf.valid` is shown as its current version with its history
-   (item 4 of step 2's). The warnings are `UNVERIFIED_CONTENT`, always, and `CONTENT_FLAGGED`; to fit the
+   expired records. A record not valid at `asOf.valid` is shown with its history (item 4 of step 2's): its
+   current version when `asOf.recorded` is omitted, or the version on record at `asOf.recorded` when given
+   (with history up to that instant, and `MEMORY_NOT_FOUND` if none was on record then). The warnings are `UNVERIFIED_CONTENT`, always, and `CONTENT_FLAGGED`; to fit the
    budget the oldest versions are dropped first, with `RESULTS_LIMITED`.
 7. **Input schemas in the registry's subset.** AFD checks an input schema against a subset with no
    `pattern`, `oneOf` or `not`, so `memory-capture.input.json` is `capture.v1.json` with those reduced (a
