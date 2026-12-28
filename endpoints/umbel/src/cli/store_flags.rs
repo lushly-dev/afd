@@ -46,6 +46,7 @@ pub(super) fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
 /// - `store-move`: `--state` -> `state=true`, `<space>` -> `space=<space>`, `--to <backend>` /
 ///   `--to=<backend>` -> `to=<backend>`
 /// - `store-move-abort`: `--state` -> `state=true`, `<space>` -> `space=<space>`
+/// - `store-rebind`: `--state` -> `state=true`
 pub(super) fn normalize_command_flags(command: &str, words: Vec<String>) -> Vec<String> {
     match command {
         "store-restore" => {
@@ -54,18 +55,30 @@ pub(super) fn normalize_command_flags(command: &str, words: Vec<String>) -> Vec<
             while let Some(word) = iter.next() {
                 if word == "--keys" {
                     if let Some(value) = iter.next() {
-                        out.push(format!("keys={value}"));
+                        let encoded = serde_json::to_string(&value).unwrap_or(value);
+                        out.push(format!("keys={encoded}"));
                     } else {
                         out.push(word);
                     }
                 } else if let Some(value) = word.strip_prefix("--keys=") {
-                    out.push(format!("keys={value}"));
+                    let encoded = serde_json::to_string(value).unwrap_or_else(|_| value.to_owned());
+                    out.push(format!("keys={encoded}"));
                 } else {
                     out.push(word);
                 }
             }
             out
         }
+        "store-rebind" => words
+            .into_iter()
+            .map(|word| {
+                if word == "--state" {
+                    "state=true".to_owned()
+                } else {
+                    word
+                }
+            })
+            .collect(),
         "store-move" | "store-move-abort" => {
             let allow_to = command == "store-move";
             let mut out = Vec::with_capacity(words.len());
@@ -211,6 +224,35 @@ mod tests {
         assert_eq!(state_parsed["to"], serde_json::json!("null"));
     }
 
+    #[test]
+    fn store_restore_keys_stay_text() {
+        for keys in ["2026", "true", "dir with space/memory.keys"] {
+            for words in [
+                vec!["--keys".to_owned(), keys.to_owned()],
+                vec![format!("--keys={keys}")],
+            ] {
+                let words = normalize_command_flags("store-restore", words);
+                let parsed = args::parse_input(&words).expect("parse store-restore args");
+                assert_eq!(parsed["keys"], serde_json::json!(keys), "{words:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn call_store_rebind_takes_the_state_flag() {
+        let state = normalize_command_flags("store-rebind", vec!["--state".to_owned()]);
+        let parsed = args::parse_input(&state).expect("parse store-rebind args");
+        assert_eq!(parsed, serde_json::json!({ "state": true }));
+        // It moves nothing, so it takes no space and no `--to`.
+        for word in ["main", "--to"] {
+            let words = vec![word.to_owned()];
+            assert_eq!(
+                normalize_command_flags("store-rebind", words.clone()),
+                words
+            );
+        }
+    }
+
     #[tokio::test]
     async fn space_move_and_abort_enforce_required_journal_policy() {
         let ws = write_single_workspace();
@@ -251,6 +293,30 @@ mod tests {
                 json["error"]["code"],
                 serde_json::json!(crate::journal_policy::JOURNAL_UNAVAILABLE),
                 "space command {argv:?} must fail closed on JournalPolicy::Required: {json}"
+            );
+        }
+    }
+
+    /// `store-keyring-verify` is a read: `journal.reads` is `off` by default, and an embedder's
+    /// policy for it is journaled all the same.
+    #[tokio::test]
+    async fn keyring_verify_is_journaled_where_the_embedder_asks() {
+        for policy in [None, Some(JournalPolicy::Required)] {
+            let ws = write_single_workspace();
+            let argv = ["umbel", "call", "store-keyring-verify", "from=copy"];
+            let (code, json) = run_json(ws.path(), &argv, None, |builder| match policy {
+                Some(policy) => builder.with_journal_policies(
+                    JournalPolicies::new().with("store-keyring-verify", policy),
+                ),
+                None => builder,
+            })
+            .await;
+            assert_ne!(code, 0, "there is no keyring to verify: {json}");
+            let journal = std::fs::read_to_string(ws.path().join("state/journal.jsonl"));
+            assert_eq!(
+                journal.is_ok_and(|text| text.contains("store-keyring-verify")),
+                policy.is_some(),
+                "{json}"
             );
         }
     }

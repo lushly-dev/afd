@@ -1114,7 +1114,8 @@ impl SinkCore {
 }
 
 /// Attach direct-CLI journal policy middleware and local audit journaling to `registry` for
-/// operator commands (`store-init`, `store-certify`, `store-move`, `store-move-abort`).
+/// the operator commands the command line runs without a sealed host
+/// (`cli::unsealed::should_run_direct_cli`).
 ///
 /// Enforces the single-mode cutover/in-progress move fence BEFORE opening or writing any local
 /// file (`state/journal.ahead.jsonl` or `state/journal.jsonl`):
@@ -1123,6 +1124,9 @@ impl SinkCore {
 /// - Other mutations (`store-init`, `store-certify`, resumed `store-move`) with `Required`
 ///   configured while any move/cutover marker exists fail closed with [`JOURNAL_UNAVAILABLE`]
 ///   without writing local files.
+///
+/// `store-keyring-verify` is a read, so `journal.reads` decides as it does on a sealed host: not
+/// journaled when `off` (unless the embedder gave it a policy), and reduced when `digest`.
 #[cfg(feature = "cli")]
 pub(crate) async fn attach_direct_cli_journaling(
     registry: &afd::CommandRegistry,
@@ -1237,9 +1241,21 @@ pub(crate) async fn attach_direct_cli_journaling(
     } else {
         None
     };
+    let reads = ws.config().journal.reads;
+    let is_read = command == "store-keyring-verify";
+    let skipped_read = is_read
+        && reads == crate::workspace::JournalReads::Off
+        && !opened_policies
+            .as_ref()
+            .is_some_and(|opened| opened.has_policy(command));
     if local_journal_allowed
+        && !skipped_read
         && !matches!(command, "store-move" | "store-move-abort" | "store-rebind")
     {
+        let mut digests = crate::host::digest::DigestCommands::new();
+        if is_read && reads == crate::workspace::JournalReads::Digest {
+            digests.insert(command.to_owned(), Vec::new());
+        }
         let projector = Arc::new(crate::events::Projector::with_clock(
             Arc::clone(ws),
             configured_clock,
@@ -1259,6 +1275,7 @@ pub(crate) async fn attach_direct_cli_journaling(
         registry.set_journal(
             afd::JournalRecorder::new(sink)
                 .with_record_failures(ws.config().journal.record_failures)
+                .with_redact(move |record| Some(crate::host::digest::redact(&digests, record)))
                 .with_on_error(|message| tracing::error!("journal: {message}")),
         );
     }

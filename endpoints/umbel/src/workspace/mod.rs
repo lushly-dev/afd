@@ -199,7 +199,7 @@ impl Workspace {
     }
 
     /// Open a located workspace WITHOUT initializing `state/` directories or host keys. Used by
-    /// direct CLI storage commands (`store-init`, `store-certify`, `store-move`, `store-move-abort`)
+    /// direct CLI storage commands (`cli::unsealed::should_run_direct_cli`)
     /// so opening an unmigrated workspace never creates keys or cursor directories through a
     /// pre-existing symlink before migration validates `state/`.
     #[cfg_attr(not(feature = "cli"), allow(dead_code))]

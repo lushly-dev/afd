@@ -730,7 +730,8 @@ fn is_direct_store_cli_command(command: &str) -> bool {
 
 /// Run CLI-only operator storage commands directly against an opened workspace without sealing a
 /// full [`Host`] in both `single` and `shared` modes (`store-init`, `store-certify`,
-/// `store-move --state`, `store-move-abort --state`, `store-rebind`, `store-rekey`).
+/// `store-move --state`, `store-move-abort --state`, `store-rebind`, `store-rekey`,
+/// `store-root-rotate`, `store-keyring-verify`).
 ///
 /// Still invokes the embedder's `configure` callback once the workspace opens so configured
 /// [`crate::JournalPolicies`] (including [`crate::JournalPolicy::Required`]) and custom clocks
@@ -976,7 +977,7 @@ async fn open_host(
         Err(error) => {
             if command == Some("workspace-doctor") {
                 let report = doctor::inspect_with_catalog(located, catalog.as_ref());
-                let result = report.into_result();
+                let result = report.with_start_error(&error).into_result();
                 writers.exit_for(&result);
             } else {
                 writers.host_error(error);

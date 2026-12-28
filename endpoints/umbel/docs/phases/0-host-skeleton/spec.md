@@ -694,7 +694,9 @@ config.parse failed.". A skipped check never makes the workspace unhealthy.
 `config.parse` fails for a syntax error, another version, and any value that
 breaks a rule no other check owns (`name`, `profile`, `[mcp]`, `[journal]`,
 `[log]`, `[principal]`), so a workspace that will not open is never reported
-healthy. When no workspace is found, the report holds `workspace.found` alone.
+healthy. When no check fails and the host still does not start, the command line
+adds a failing `host.start` with the start error and its suggestion (#6277).
+When no workspace is found, the report holds `workspace.found` alone.
 
 | Id | Passes when | `warn` | `fail` | Without a sealed host |
 | --- | --- | --- | --- | --- |

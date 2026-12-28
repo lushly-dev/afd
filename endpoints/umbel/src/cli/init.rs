@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use super::Writers;
 use crate::HostBuilder;
+use crate::plugins::loader::mcp_registered;
 use crate::plugins::{
     ALLOW_REQUIRED_GRANTS, CompiledCatalog, Manifest, codes as plugin_codes, needs_allow_list,
 };
@@ -49,8 +50,11 @@ pub(super) struct Request<'a> {
 /// A plugin `--plugins` names, as its manifest declares it.
 struct Planned {
     plugin: InitPlugin,
-    /// Its commands and pipelines that the manifest exposes to MCP, in the manifest's order.
+    /// Its commands and pipelines that register for MCP in the workspace asked for, in the
+    /// manifest's order.
     mcp_commands: Vec<String>,
+    /// Its commands that would register for MCP only with `--person-page`.
+    page_commands: Vec<String>,
 }
 
 type Refusal = afd::CommandResult<Value>;
@@ -338,6 +342,17 @@ fn first_class_tools(
         .map(String::as_str)
         .collect();
     if let Some(unknown) = seen.iter().find(|tool| !allowed.contains(&tool.as_str())) {
+        if planned.iter().any(|p| p.page_commands.contains(unknown)) {
+            return Err(refusal(
+                error_codes::INVALID_INPUT,
+                format!(
+                    "--first-class-tools names {unknown}, which a person decides on the person page: MCP has it only where that page is served"
+                ),
+                format!(
+                    "Add --person-page {DEFAULT_LOCAL_PAGE_BIND} (it needs a binary built with the auth feature, such as umbel-first-party), or leave {unknown} out."
+                ),
+            ));
+        }
         let needs = if planned.is_empty() {
             "; a plugin's command needs that plugin in --plugins"
         } else {
@@ -438,12 +453,13 @@ fn plan(
         .flat_map(|(_, manifest)| manifest.commands.iter())
         .map(|command| command.name.as_str())
         .collect();
+    let person_page = request.person_page.is_some();
     let mut plugins: Vec<Planned> = Vec::with_capacity(manifests.len());
     for (id, manifest) in &manifests {
         let mcp_commands = manifest
             .commands
             .iter()
-            .filter(|command| command.expose.mcp)
+            .filter(|command| mcp_registered(command, person_page))
             .map(|command| command.name.clone())
             .chain(
                 manifest
@@ -470,6 +486,13 @@ fn plan(
                     .collect(),
             ),
             mcp_commands,
+            page_commands: manifest
+                .commands
+                .iter()
+                .filter(|command| !person_page && mcp_registered(command, true))
+                .filter(|command| !mcp_registered(command, false))
+                .map(|command| command.name.clone())
+                .collect(),
         });
     }
     Ok(plugins)

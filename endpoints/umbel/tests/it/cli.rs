@@ -253,6 +253,60 @@ fn the_doctor_exits_zero_on_a_fresh_workspace_and_reports_a_broken_one() {
     assert_eq!(result["error"]["details"]["healthy"], false);
 }
 
+/// `store-root-rotate` and `store-keyring-verify` run on a workspace whose host does not start
+/// (#6277), as the other storage commands do: they answer for themselves and create no `state/`.
+#[test]
+fn root_rotate_and_keyring_verify_run_where_a_required_plugin_is_broken() {
+    let broken = |journal: &str| {
+        workspace(&format!(
+            "config_version = 10\n\n[journal]\n{journal}\n\n[plugins]\nenabled = [\"broken\"]\n\n[plugins.broken]\nsource = \"plugins/broken\"\nrequired = true\n"
+        ))
+    };
+    let code = |dir: &Path, args: &[&str]| {
+        let output = umbel(dir, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        stdout_json(&output)["error"]["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let verify = &["call", "store-keyring-verify", "from=copy-path"][..];
+    // This workspace has no PostgreSQL keyring, so each command's own refusal answers. A refused
+    // mutation is journaled under `state/` unless `record_failures` is off; a read is not.
+    for (journal, args) in [
+        (
+            "record_failures = false",
+            &["call", "store-root-rotate"][..],
+        ),
+        ("", verify),
+    ] {
+        let dir = broken(journal);
+        let refused = code(dir.path(), args);
+        assert!(!refused.starts_with("PLUGIN_"), "{args:?}: {refused}");
+        assert!(
+            !dir.path().join("state").exists(),
+            "{args:?} created state/"
+        );
+        // A command that needs a host is refused for the plugin.
+        let sealed = code(dir.path(), &["space", "list"]);
+        assert!(sealed.starts_with("PLUGIN_"), "{sealed}");
+    }
+
+    // `journal.reads = "digest"` keeps the read's entry without its input.
+    let dir = broken("reads = \"digest\"");
+    code(dir.path(), verify);
+    let journal = std::fs::read_to_string(journal_path(dir.path())).unwrap();
+    assert!(journal.contains("store-keyring-verify"), "{journal}");
+    assert!(!journal.contains("copy-path"), "{journal}");
+
+    // A state move in progress refuses the rotation, as sealing a host would.
+    let dir = broken("");
+    std::fs::create_dir(dir.path().join("state")).unwrap();
+    std::fs::write(dir.path().join("state/state-move.json"), "{}").unwrap();
+    let refused = code(dir.path(), &["call", "store-root-rotate"]);
+    assert_eq!(refused, "WORKSPACE_CONFIG_INVALID");
+}
+
 #[test]
 fn space_list_names_the_default_space() {
     let dir = two_spaces();

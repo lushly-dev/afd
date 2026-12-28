@@ -124,6 +124,20 @@ impl Report {
             .all(|check| check.status != CheckStatus::Fail)
     }
 
+    /// The report of a workspace whose host did not start because of `error`. When no check
+    /// found a failure, `host.start` fails with the error, so the report never says healthy.
+    #[cfg(feature = "cli")]
+    pub(crate) fn with_start_error(mut self, error: &crate::host::HostError) -> Self {
+        if self.healthy() {
+            self.checks.push(Check::fail(
+                "host.start",
+                error.message(),
+                error.suggestion(),
+            ));
+        }
+        self
+    }
+
     /// The `data` object of `workspace-doctor`.
     pub fn data(&self) -> Value {
         json!({
