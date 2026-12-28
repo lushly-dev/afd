@@ -468,3 +468,58 @@ async fn a_cookie_renders_only_on_the_pages_own_requests() {
         .await;
     assert_eq!(typed.status, 200, "{}", typed.text);
 }
+
+/// A browser sends its oldest cookies first, so this login's is the last of them.
+#[tokio::test]
+async fn a_page_opens_with_older_logins_cookies_ahead_of_the_right_one() {
+    let page = Page::start().await;
+    let prompt = begin(&page, "paged").await;
+    let browser = browse(&page, &prompt).await;
+    let second = format!("{}?page=2", prompt.path());
+    // `count` cookies of other logins, each named as a login's is.
+    let older = |count: usize| -> String {
+        (0..count)
+            .map(|index| {
+                let letter = |n: usize| char::from(b'a' + u8::try_from(n).unwrap());
+                let login = format!(
+                    "{}{}{}",
+                    letter(index / 26),
+                    letter(index % 26),
+                    "a".repeat(24)
+                );
+                format!("__Host-umbel-person-{login}=old; ")
+            })
+            .collect()
+    };
+    let get = async |cookie: String| {
+        page.client
+            .get(
+                &second,
+                &[
+                    ("cookie", cookie.as_str()),
+                    ("sec-fetch-site", "same-origin"),
+                ],
+            )
+            .await
+    };
+    for count in [8, 100] {
+        let shown = get(format!("{}{}", older(count), browser.cookie)).await;
+        assert_eq!(shown.status, 200, "{count}: {}", shown.text);
+        assert!(shown.text.contains("page 2 of 3"), "{}", shown.text);
+    }
+    // At most 64 are read, newest first: 63 newer ones leave room for this login's, 64 do not.
+    for (count, status) in [(63, 200), (64, 302)] {
+        let newer = older(count);
+        let shown = get(format!(
+            "{}; {}",
+            browser.cookie,
+            newer.trim_end_matches("; ")
+        ))
+        .await;
+        assert_eq!(shown.status, status, "{count}: {}", shown.text);
+    }
+    // Being the newest is not enough: another value under this login's name opens nothing.
+    let name = browser.cookie.split_once('=').unwrap().0;
+    let forged = get(format!("{}{name}=not-the-browsers", older(8))).await;
+    assert_eq!(forged.status, 302, "{}", forged.text);
+}

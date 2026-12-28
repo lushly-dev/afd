@@ -1193,11 +1193,22 @@ impl PersonService {
         let found = self.for_call(command, &digest).await?;
         let now = self.now().await?;
         use crate::shared::person::Status;
-        for decision in found.into_iter().filter(|decision| {
-            decision.is_local()
-                && decision.for_ == who
-                && decision.binding.as_deref() == expected_binding
-        }) {
+        let mut found: Vec<_> = found
+            .into_iter()
+            .filter(|decision| {
+                decision.is_local()
+                    && decision.for_ == who
+                    && decision.binding.as_deref() == expected_binding
+            })
+            .collect();
+        // Decided ones first, then those waiting, then those that expired undecided, so a newer one
+        // never hides an older approval. The sort is stable: each group stays newest first.
+        found.sort_by_key(|decision| match decision.status {
+            Status::Approved | Status::Declined => 0,
+            Status::Pending if decision.live(now) => 1,
+            Status::Pending => 2,
+        });
+        for decision in found {
             let live = decision.live(now);
             match decision.status {
                 Status::Pending if live => {

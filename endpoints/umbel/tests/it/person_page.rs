@@ -302,6 +302,11 @@ async fn refused_login(page: &Page, script: ScriptedLogin) -> support::hosted::R
     page.script(script);
     let logged = login(page, &page.client, &prompt.path()).await;
     assert!(logged.form.is_none(), "{}", logged.page.text);
+    assert!(
+        support::person::clears(&logged.page, &logged.opened),
+        "{:?}",
+        logged.page.headers
+    );
     // Nothing was recorded: the retry is asked again, and nothing ran.
     asked(&retry(page, &page.client, &ada, approve_input(), &prompt.state).await);
     assert_eq!(page.seen.runs("gate-approve"), 0);
@@ -546,6 +551,8 @@ async fn a_replayed_or_forged_state_or_a_missing_cookie_is_refused() {
     // Replayed once used: nothing.
     let replayed = page.client.get(&back, &[("cookie", cookie.as_str())]).await;
     assert_eq!(replayed.status, 400, "{}", replayed.text);
+    // The login it names is in use, so its cookie stays.
+    assert!(replayed.headers.get("set-cookie").is_none());
 
     // A state whose MAC is altered.
     page.script(ScriptedLogin::user("ada"));

@@ -594,6 +594,16 @@ pub fn form(page: &str) -> Option<(String, String)> {
     Some((value("login")?, value("csrf")?))
 }
 
+/// Whether `reply` clears `opened`'s login cookie, and sets no other.
+pub fn clears(reply: &Reply, opened: &Opened) -> bool {
+    let expected = format!(
+        "{}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+        opened.cookie.0
+    );
+    let set: Vec<_> = reply.headers.get_all("set-cookie").iter().collect();
+    set.len() == 1 && set[0].to_str().unwrap() == expected
+}
+
 /// What a completed login shows.
 pub struct LoggedIn {
     pub opened: Opened,
