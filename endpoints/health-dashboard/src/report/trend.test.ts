@@ -195,6 +195,26 @@ describe('values at the edge of the schema', () => {
 		for (const marker of geometry.markers) expect(Number.isFinite(marker.y)).toBe(true);
 	});
 
+	it.each([
+		[123456789012345, 123456789012346],
+		[1000000000001, 1000000000002],
+		// One half-way tick survives here, and rounding it moved it far below both values.
+		[2 ** 52 - 1, 2 ** 52],
+		[2 ** 52, 2 ** 52 + 1],
+	])('labels %d and %d exactly and keeps their points off the edges (#6288)', (a, b) => {
+		const trend = measureTrend(series([a, b]), 'k') as NonNullable<ReturnType<typeof measureTrend>>;
+		const { markers, plot, yTicks } = plotGeometry(trend);
+		expect(yTicks.map((tick) => formatValue(tick.value))).toEqual([String(a), String(b)]);
+		// Each label sits at its own point's height, and the lower value is drawn lower.
+		expect(yTicks.map((tick) => tick.y)).toEqual(markers.map((marker) => marker.y));
+		expect(yTicks[0]?.y).toBeGreaterThan(yTicks[1]?.y as number);
+		expect(markers).toHaveLength(2);
+		for (const marker of markers) {
+			expect(marker.y).toBeGreaterThan(plot.top);
+			expect(marker.y).toBeLessThan(plot.bottom);
+		}
+	});
+
 	it('shows integers exactly and strips subtraction noise from fractions', () => {
 		expect(formatValue(123456789012345)).toBe('123456789012345');
 		expect(formatValue(0.1 + 0.2)).toBe('0.3');
