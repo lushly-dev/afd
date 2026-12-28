@@ -18,6 +18,7 @@ import { registerVioletIcons } from '@lushly-dev/violet-elements/icon-registry';
 import { systemDeleteIcon } from '@lushly-dev/violet-elements/icons/system-delete';
 import type { LoamShell } from '../elements/shell.js';
 import { deepFocus } from '../elements/whose-focus.js';
+import { actions, keepersOf, keptIn, openRow } from './documents-kept.js';
 import { documentsStyles } from './documents-styles.js';
 import { changesDocuments, resetsProjectAccess } from './dom.js';
 import type { PanelMenu } from './panel-menu.js';
@@ -156,6 +157,8 @@ export class LoamDocumentsSidebar extends FASTElement {
 	/** What it shows, another object each time, so an answer that comes late is for nothing here (`panel-actions.ts`). */
 	scope: ScopeV1 | null = null;
 	folders: ProjectPartV1[] = [];
+	/** Whether a connected app keeps some of what shows (D263). */
+	#kept = false;
 	/** By list, how many of its documents it shows. */
 	readonly #pages = new Map<string, number>();
 	/** What each row of the tree stands for, by its id. */
@@ -247,7 +250,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 					// The scope synchronizer supplies a new key. A different person in the same scope
 					// must also start with a clean tree, even if no navigation follows.
 					if (!event.scopeChanged && previous) void this.show(previous);
-				} else if (changesDocuments(event)) void this.read();
+				} else if (changesDocuments(event, this.#kept)) void this.read();
 				// Somebody else's change of the view, such as an agent the person asked for it.
 				else if (command === 'view-state-set' && success && !this.#saving) {
 					this.#stale = true;
@@ -448,8 +451,8 @@ export class LoamDocumentsSidebar extends FASTElement {
 		/** The folders the words are in, whose documents all show. */
 		let named: Set<string> | undefined;
 		if (query) {
-			const { found } = await import('./panel-actions.js');
-			({ lists, shown, named } = await found(kernel, query, folders, all.data));
+			const late = await actions();
+			({ lists, shown, named } = await late.found(kernel, query, folders, all.data));
 			if (scope !== this.scope) return;
 		}
 		// How the person keeps them, or while words are looked for those that hold what was found.
@@ -475,8 +478,13 @@ export class LoamDocumentsSidebar extends FASTElement {
 		if (trash) lists.set(TRASH, trash.data);
 		const keptOf =
 			trash?.data &&
-			(await import('./panel-actions.js').then((late) => late.keptOf(kernel)).catch(reportError));
+			(await actions()
+				.then((late) => late.keptOf(kernel))
+				.catch(reportError));
 		await this.#menu?.follow(kernel, this.#rows);
+		if (scope !== this.scope) return;
+		this.#kept = keptIn([...lists.values()]);
+		const keepers = await keepersOf(kernel, this.#kept);
 		if (scope !== this.scope) return;
 		this.folders = folders;
 		this.archived = held?.data?.status === 'archived';
@@ -489,6 +497,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 			const id = `${trashed ? TRASH : 'doc'}:${record.id}`;
 			this.#rows.set(id, { kind: 'doc', record });
 			const type = types.data?.types.find(({ id }) => id === record.type);
+			const note = trashed ? keptOf && keptOf(record) : keepers?.note(record);
 			return {
 				id,
 				title: record.title,
@@ -496,7 +505,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 				kind: type?.title ?? record.type,
 				icon: type?.icon ?? 'system/document',
 				drag: drag && !trashed,
-				...(trashed && keptOf ? { description: keptOf(record) } : {}),
+				...(note ? { description: note } : {}),
 			};
 		};
 		const rowsOf = (list: string): LoamTreeNode[] => {
@@ -596,7 +605,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 		// A press opens a preview; a second press on the same row, or Enter, keeps it (5.3).
 		const preview = how === 'press' && this.#pressed !== shown.record.id;
 		this.#pressed = shown.record.id;
-		await this.kernel?.call('document-open', { document: shown.record.id, preview });
+		await openRow(this.kernel, shown.record, preview);
 	}
 
 	/** The row `id` as it is now, or with none what New asks for. */
@@ -687,7 +696,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 		}
 		const folder = this.#rows.get(into ?? '');
 		const call = this.kernel?.personCall();
-		const late = await this.#late(import('./panel-actions.js'), call);
+		const late = await this.#late(actions(), call);
 		if (call) await late?.act(this, { ...held, shown }, action, folder, goesOn, call);
 	}
 }

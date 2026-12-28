@@ -6,6 +6,7 @@
  * gzip on step 9's first build). So every shared function reaches it here.
  */
 
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import {
 	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
@@ -32,6 +33,7 @@ import {
 	xor,
 	type ZodMiniType,
 } from 'zod/mini';
+import type { ConnectedCommands } from '../documents/connected-sync.js';
 import {
 	callNow,
 	DOCUMENT_INPUT_MAX_BYTES,
@@ -60,7 +62,10 @@ export const inputFault = (
 	return parsed.success ? undefined : (parsed.error.issues[0]?.message ?? 'it is invalid');
 };
 
-export const DOCUMENT_KIT: DocumentKit = Object.freeze({
+/** What only connected apps' documents need (D263), a chunk of its own. */
+export const connectedParts = () => import('./connected-parts.js');
+
+export const DOCUMENT_KIT: DocumentKit<ConnectedCommands> = Object.freeze({
 	define: defineCommandWithSchema,
 	success,
 	kernelFailure,
@@ -81,6 +86,13 @@ export const DOCUMENT_KIT: DocumentKit = Object.freeze({
 	storeRecordId,
 	callNow,
 	stampOf,
+	connected: async <T>(
+		context: CommandContext,
+		use: (made: ConnectedCommands) => T | Promise<T>
+	): Promise<T | CommandResult<never>> => {
+		const made = await connectedParts().catch(() => undefined);
+		return made ? await use(made) : notLoaded(context, "What a connected app's documents need");
+	},
 	sameScope,
 	table: DOCUMENT_TABLE,
 	maxBytes: DOCUMENT_INPUT_MAX_BYTES,

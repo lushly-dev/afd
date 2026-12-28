@@ -106,5 +106,5 @@ export async function leave(opened: Awaited<ReturnType<typeof shop>>, url: strin
 	await closeAndRelease(opened, url);
 }
 /** A folder as the panel makes one, off the project's page. */
-export const folder = async (page: Page, title: string): Promise<string> =>
-	`folder:${(await update(page, [{ title, onPage: false }])).data?.parts?.at(-1)?.id}`;
+export const folder = async (page: Page, title: string, project = 'shop'): Promise<string> =>
+	`folder:${(await update(page, [{ title, onPage: false }], project)).data?.parts?.at(-1)?.id}`;

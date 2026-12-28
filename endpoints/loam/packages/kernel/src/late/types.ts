@@ -257,6 +257,8 @@ export interface LateParts {
 	pagehideSaves: import('../types.js').PagehideSaveStoreV1;
 	/** How each agent's calls go, as they go (#5635). */
 	activity: import('../types.js').ActivityFeedV1;
+	/** Told of each finished call, to ask the connected apps what they hold when it may have changed (D263). */
+	heard?(event: KernelEvent): void;
 }
 
 /** What a layout read shows of the inspector: whether it is open, and the compact class's drawer. */

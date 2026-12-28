@@ -501,7 +501,8 @@ export class LoamProjectsSection extends FASTElement {
 
 	/**
 	 * The `Documents` card: per type the project allows, its count and the five most recent, by
-	 * `document-list` at the project (documents specification, 8.3); none when no type is registered.
+	 * `document-list` at the project (documents specification, 8.3), without what its app no longer has; none when no type
+	 * is registered.
 	 */
 	async #readDocuments(kernel: LoamKernel, project: ProjectV1): Promise<DocumentsCardView | null> {
 		const scope = { workspace: this.workspace, project: project.id };
@@ -517,7 +518,7 @@ export class LoamProjectsSection extends FASTElement {
 				types.data.types.map(async (type) => {
 					const listed = await kernel.call<{ documents: DocumentRecordV1[]; total: number }>(
 						'document-list',
-						{ type: type.id, limit: 5 },
+						{ type: type.id, limit: 5, gone: false },
 						{ scope }
 					);
 					return {

@@ -2,11 +2,17 @@
  * @fileoverview The document type registry and the check on every document command (documents
  * specification, 2.2, 4.2 and 4.4; D79), in the `late` chunk. The `document-*` commands' definitions are
  * `documents.ts`, a chunk of its own. The registry is built from each admitted app's manifest whenever it
- * is read, so a disabled or failed instance's types leave it at once, and their records stay.
+ * is read, so a disabled or failed instance's types leave it at once, and their records stay. A connected app's types
+ * (D263) stay while it cannot be reached.
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { KitDocumentType, ManifestV5, NativeDocumentType } from '@lushly-dev/loam-manifest';
+import type {
+	ConnectedDocumentType,
+	KitDocumentType,
+	ManifestV5,
+	NativeDocumentType,
+} from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import {
 	type BatchResult,
@@ -59,12 +65,15 @@ type ManifestType = NativeDocumentType;
 /** Whether a declared type is a native or view one, whose instance commands are its own (13.1). */
 const isNativeType = (
 	declared: NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number]
-): declared is NativeDocumentType => declared.editor.kit === undefined;
+): declared is NativeDocumentType =>
+	declared.editor !== undefined && declared.editor.kit === undefined;
 
 /** A registered type: what `document-type-list` shows, and what only the kernel reads. */
 export interface RegisteredTypeV1 extends DocumentTypeV1 {
 	/** Each template's content, which only `document-create` reads (2.2); a kit type's has none (13.1). */
 	readonly declared: ManifestType;
+	/** The app's own commands for it, where a connected app keeps its documents (D263). */
+	readonly connected?: ConnectedDocumentType;
 }
 
 /** A kit type's binding (13.1): all four of `BindingV1`'s fields, the shell's own. */
@@ -81,7 +90,7 @@ export interface DocumentTypesV1 {
 	readonly conflicts: ReadonlyMap<string, Array<{ code: string; message: string }>>;
 }
 
-/** An app the registry may read: not failed, refused or disabled, and not mounted, which has no types. */
+/** An app the registry may read: not refused or disabled, and not failed unless it is a connected one (D263). */
 export interface TypedApp {
 	instance: string;
 	app: string;
@@ -97,8 +106,9 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 	const types = new Map<string, RegisteredTypeV1>();
 	const conflicts = new Map<string, Array<{ code: string; message: string }>>();
 	for (const { instance, app, kind, manifest } of apps) {
-		if (kind === 'mounted') continue;
 		for (const declared of (manifest?.ui?.documents ?? []) as ManifestType[]) {
+			// A connected app's type names its list; without one it is no type, so it takes no id from another (D263).
+			if (kind === 'mounted' && declared.list === undefined) continue;
 			const held = types.get(declared.id);
 			if (held) {
 				conflicts.set(instance, [
@@ -110,8 +120,6 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 				]);
 				continue;
 			}
-			// A kit type's content and editor are the shell's (13.1): its version, template, binding and surfaces too.
-			const kit = (declared.editor as Partial<KitDocumentType['editor']>).kit;
 			const shared = {
 				id: declared.id,
 				title: declared.title,
@@ -126,19 +134,24 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 				],
 				declared,
 			};
+			// A kit type's content and editor are the shell's (13.1): its version, template, binding and surfaces too.
+			// So are a connected app's (D263), but for the document, which the app keeps: it has neither template nor editor.
+			const mounted = kind === 'mounted';
+			const kit = (declared.editor as Partial<KitDocumentType['editor']> | undefined)?.kit;
 			types.set(
 				declared.id,
-				kit
+				kit || mounted
 					? {
 							...shared,
 							contentVersion: 1,
 							// Titled as the type, so New tells one app's kit types apart.
-							templates: [{ id: 'blank', title: declared.title }],
-							surfaces: ['editor'],
+							templates: mounted ? [] : [{ id: 'blank', title: declared.title }],
+							surfaces: mounted ? [] : ['editor'],
 							binding: { ...KIT_BINDING },
 							instanceCommands: [],
-							editorKind: 'kit',
-							kit,
+							...(mounted
+								? { editorKind: kind, connected: declared as unknown as ConnectedDocumentType }
+								: { editorKind: 'kit', kit }),
 							...(kit === 'table'
 								? {
 										rowSchema: (declared as KitDocumentType)
@@ -250,6 +263,15 @@ export interface DocumentCheck {
 	 * holds only type imports, such as `late-documents`, can write without importing local-db's code.
 	 */
 	batch(operations: readonly TypedBatchOperation[]): Promise<BatchResult>;
+	/** Records were found to have changed in the store, by another window: the palette's titles are read again. */
+	changed(): void;
+	/** `operations` in one batch, which write the records `ids` in part or for the first time (D263). */
+	write(
+		operations: readonly TypedBatchOperation[],
+		ids: readonly string[],
+		context: Pick<CommandContext, 'traceId'>,
+		stamp?: boolean
+	): Promise<void>;
 	/** Tell the journal's order that `context` is reading or writing document (or app content) records (#2117). */
 	order(
 		context: CommandContext,
@@ -257,7 +279,7 @@ export interface DocumentCheck {
 	): import('../journal-order.js').StoreOrderV1 | undefined;
 	/** Why `type`'s instance cannot open at `at` (`canOpen`): disabled, gone, or not listing its project. */
 	opens(
-		type: RegisteredTypeV1,
+		type: Pick<RegisteredTypeV1, 'instance'>,
 		at: ScopeV1,
 		call?: CommandContext
 	): CommandResult<never> | undefined;
@@ -296,10 +318,10 @@ export function markOversized(scope: ScopeRuntime, call: CommandContext): void {
 	(call as CommandContext & KernelFieldContext).oversized = true;
 }
 
-/** An instance's manifest, or undefined for one with no port: refused, or not deployed. */
+/** An instance's manifest, or undefined for a refused one, or one not deployed. Only a mounted one has no port. */
 function manifestOf(apps: AppsRuntime, instance: string): ManifestV5 | undefined {
 	try {
-		return apps.port(instance).manifest;
+		return apps.mountedManifest?.(instance) ?? apps.port(instance).manifest;
 	} catch {
 		return undefined;
 	}
@@ -369,9 +391,10 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		const typed: TypedApp[] = [];
 		for (const summary of apps.summaries()) {
 			// A refused, failed or disabled instance's types are not registered; its records stay (2.2). A refused
-			// one has no port (`APP_NOT_READY`), so `manifestOf` leaves it out; a disabled one is the override.
+			// one has no port (`APP_NOT_READY`), so `manifestOf` leaves it out; a disabled one is the override. A
+			// connected app that cannot be reached has failed, and its types stay with its documents (D263).
 			if (
-				summary.state === 'failed' ||
+				(summary.state === 'failed' && summary.kind !== 'mounted') ||
 				summary.state === 'gated' ||
 				(scope.workspaceApps.get(summary.instance)?.overrides.enabled === false &&
 					// Said of the call too: a look that finds it off takes back one that found it on (#5933). Not of the app
@@ -507,7 +530,8 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			if (record.status === 'trashed' && name !== 'document-restore' && name !== 'document-trash') {
 				return kernelFailure(
 					'DOCUMENT_TRASHED',
-					`${unnamed ? 'That document' : `\`${record.title}\``} is in the trash, so it cannot change`,
+					// A connected app's words go only where they are marked as its own (D263), and no refusal is.
+					`${unnamed || record.source ? 'That document' : `\`${record.title}\``} is in the trash, so it cannot change`,
 					`Restore it with document-restore${unnamed ? '' : ` { document: "${id}" }`}`
 				);
 			}
@@ -538,21 +562,32 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		stamp = false
 	): Promise<void> {
 		checkStamped(DOCUMENT_TABLE, record);
-		if (!stamp) deps.recordOrder?.(traceId, `doc:${record.id}`)?.wrote();
-		deps.recordOrder?.(traceId, `doc-stamp:${record.id}`)?.wrote();
-		noteWrote(deps, { traceId }, 'document');
-		const { summary } = await runBatch(store, [
-			...with_,
-			{
-				op: 'put',
-				table: DOCUMENT_TABLE,
-				id: record.id,
-				data: record as unknown as Record<string, unknown>,
-			},
-		]);
-		deps.changed?.();
-		if (summary.failed > 0) throw new Error(`The store could not write '${record.id}'`);
+		await write(
+			[
+				...with_,
+				{
+					op: 'put',
+					table: DOCUMENT_TABLE,
+					id: record.id,
+					data: record as unknown as Record<string, unknown>,
+				},
+			],
+			[record.id],
+			{ traceId },
+			stamp
+		);
 	}
+
+	const write: DocumentCheck['write'] = async (operations, ids, { traceId }, stamp) => {
+		for (const id of ids) {
+			if (!stamp) deps.recordOrder?.(traceId, `doc:${id}`)?.wrote();
+			deps.recordOrder?.(traceId, `doc-stamp:${id}`)?.wrote();
+		}
+		noteWrote(deps, { traceId }, 'document');
+		const { summary } = await runBatch(store, operations);
+		deps.changed?.();
+		if (summary.failed > 0) throw new Error(`The store could not write '${ids[0]}'`);
+	};
 
 	return {
 		serial,
@@ -568,6 +603,8 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		find,
 		put,
 		batch: (operations) => runBatch(store, operations),
+		changed: () => deps.changed?.(),
+		write,
 		order: (context, resource = 'record:document') => deps.recordOrder?.(context.traceId, resource),
 		opens: (type, at, call) => canOpen(deps.apps(), scope, type.instance, at.project, call),
 		allows,

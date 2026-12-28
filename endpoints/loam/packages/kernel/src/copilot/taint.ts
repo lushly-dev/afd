@@ -178,6 +178,12 @@ const putOp = (table: string, id: string, data: unknown): BatchPutOperation => (
 /** `documents/kit-content.ts`' `KIT_GIVEN_BY`: the registered symbol, so this chunk imports nothing of that one. */
 const KIT_GIVEN_BY = Symbol.for('loam.kit-given-by');
 
+/**
+ * Before the instance in a writer that is a connected app itself (`documents/connected-sync.ts`' `mountWriter`; D263): a
+ * source of its own, named as one, so its words stay marked once it is off or removed.
+ */
+const MOUNT_WRITER = /^mount:/;
+
 export function createTaint(deps: TaintDeps): Taint {
 	const { store } = deps;
 	const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
@@ -195,8 +201,9 @@ export function createTaint(deps: TaintDeps): Taint {
 		return (row?.taint ?? []).map((each) => each.source);
 	}
 
-	/** The mounts whose content `instance` has received (T20). */
+	/** The mounts whose content `instance` has received (T20), or the mount a writer is (D263). */
 	async function heldBy(instance: string): Promise<string[]> {
+		if (MOUNT_WRITER.test(instance)) return [instance.replace(MOUNT_WRITER, '')];
 		const rows = (await store.list<AppTaintV1>(APP_TAINT_TABLE, { instance } as never)).data;
 		return rows.filter((row) => row.instance === instance).map((row) => row.source);
 	}
@@ -245,7 +252,9 @@ export function createTaint(deps: TaintDeps): Taint {
 	async function receiving(
 		context: CommandContext & KernelFieldContext & { confirmation?: string },
 		command: LabelledCommandV1,
-		next: () => Promise<CommandResult>
+		next: () => Promise<CommandResult>,
+		name: string,
+		input: unknown
 	): Promise<CommandResult> {
 		const { caller } = context;
 		// An app's call to its own command gives it nothing it did not hold: no read, whose failure would fail it.
@@ -277,7 +286,7 @@ export function createTaint(deps: TaintDeps): Taint {
 							isRecord(row) &&
 							typeof row.instance === 'string' &&
 							typeof row.statusMessage === 'string' &&
-							row.statusMessage.length > 0
+							row.statusMessage
 						) {
 							taskSources.add(row.instance);
 						}
@@ -286,19 +295,24 @@ export function createTaint(deps: TaintDeps): Taint {
 			}
 			await keep(
 				caller,
-				taskSources.size > 0 ? [...taskSources] : await heldIn(command, context),
+				// With the titles of a connected app's documents, in Loam's own read of them (D263).
+				[
+					...(taskSources.size ? taskSources : await heldIn(command, context)),
+					...(await heldInWords(name, input, result, context, MOUNT_WRITER)),
+				],
 				context
 			);
 		}
 		return result;
 	}
 
-	/** The mounts held by each app whose own words a shell read gives back (T20, D200; `appWordsOf`). */
+	/** The mounts held by each app whose own words a shell read gives back (T20, D200; `appWordsOf`): `only` some of them. */
 	async function heldInWords(
 		name: string,
 		input: unknown,
 		result: CommandResult,
-		context: CommandContext
+		context: CommandContext,
+		only = /./
 	): Promise<string[]> {
 		const data = (result as { data?: unknown }).data;
 		if (!isRecord(data)) return [];
@@ -320,18 +334,16 @@ export function createTaint(deps: TaintDeps): Taint {
 		// gave on the call's context (`KIT_GIVEN_BY` in `documents/kit-content.ts`), so a later write cannot hide it.
 		const given = (context as unknown as Record<symbol, unknown>)[KIT_GIVEN_BY];
 		const kit =
-			/^document-(content-get|export)$/.test(name) && typeof given === 'string' && given !== ''
-				? [given]
-				: [];
-		const own = kit.filter((writer) => writer.startsWith('artifact:'));
+			/^document-(content-get|export)$/.test(name) && typeof given === 'string' ? given : '';
+		const own = kit.startsWith('artifact:') ? [kit] : [];
 		const apps = [
 			...(deps.appWordsOf?.(name, input, data) ?? []),
 			...written.flatMap((row) => Object.values(row?.writers ?? {})),
-			...kit.filter((writer) => !writer.startsWith('artifact:')),
+			own.length ? '' : kit,
 			// What gives many titles, as `project-work-list`, names the writer of each (`scope/project-work-rows.ts`; #5769).
 			...(Array.isArray(given) ? given : []),
-		].filter((app): app is string => typeof app === 'string' && app !== '');
-		return [...own, ...(await Promise.all([...new Set(apps)].map(heldBy))).flat()];
+		].filter((app): app is string => typeof app === 'string' && only.test(app));
+		return own.concat(...(await Promise.all([...new Set(apps)].map(heldBy))));
 	}
 
 	function serialize<T>(session: string, run: () => Promise<T>): Promise<T> {
@@ -619,7 +631,9 @@ export function createTaint(deps: TaintDeps): Taint {
 			const into = sink ? new Set<string>() : outside.get(call.parent as string);
 			if (into) outside.set(own, into);
 			try {
-				const result = await (call.caller === undefined ? next() : receiving(call, command, next));
+				const result = await (call.caller === undefined
+					? next()
+					: receiving(call, command, next, name, input));
 				if (into)
 					try {
 						const labels = await widen(
@@ -655,7 +669,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		const command = deps.commandOf(name);
 		let result: CommandResult;
 		try {
-			result = await receiving(call, command, next);
+			result = await receiving(call, command, next, name, input);
 		} catch (cause) {
 			if (top) nested.delete(key);
 			throw cause;

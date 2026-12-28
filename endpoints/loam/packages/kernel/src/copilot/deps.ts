@@ -9,6 +9,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppSpecialistRuntimeV1, AppsRuntime } from '../apps-runtime.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
+import type { SyncAskedV1 } from '../trust-records.js';
 import type { ContextField } from '../types.js';
 import type { AutonomyModeV1, Enforcement } from './enforce.js';
 import type { HealthReasonV1 } from './health.js';
@@ -144,7 +145,7 @@ export interface CopilotDeps {
 		input: unknown,
 		context: CommandContext,
 		tainted: boolean
-	): Promise<string | undefined>;
+	): Promise<string | SyncAskedV1 | undefined>;
 	/** Whether the journal records a call of `name` (approval health counts what a replay sees). Absent: all. */
 	journaled?(name: string, context?: CommandContext): boolean;
 	/** A command that declares a `confirm_prompt` (phase 4's 7.2). */

@@ -295,10 +295,11 @@ describe('P2-D3: types and the registry', () => {
 	});
 
 	it('keeps the late-documents chunk to type imports, so it parts no first-paint chunk (DOCUMENT_KIT)', () => {
-		// What exports and imports loads with the first of them, and is held to the same.
+		// What exports and imports, and what empties the trash, load with the first use, and are held to the same.
 		for (const [file, loaded] of [
-			['./documents.ts', ["import('./document-envelope.js')"]],
+			['./documents.ts', ["import('./document-envelope.js')", "import('./trash-expire.js')"]],
 			['./document-envelope.ts', []],
+			['./trash-expire.ts', []],
 		] as const) {
 			const source = readFileSync(new URL(file, import.meta.url), 'utf8');
 			const imports = source.match(/^import\s[^;]*;/gm) ?? [];
@@ -908,7 +909,14 @@ async function directCommands(
 		},
 	};
 	const commands = createDocumentCommands(
-		{ scope, store, check, run: async () => ({ success: true }) as never },
+		{
+			scope,
+			store,
+			check,
+			run: async () => ({ success: true }) as never,
+			apps: () => ({ owners: new Map() }) as never,
+			isMutation: () => false,
+		},
 		DOCUMENT_KIT
 	);
 	const handler = (name: string) =>

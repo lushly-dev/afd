@@ -6,10 +6,18 @@
 
 import type { ActivityDeps, ActivityFeed } from '../activity/feed.js';
 import type { ActivityV1 } from '../types.js';
+import { withConnectedApps } from './connected.js';
+import type { PageWatchDeps } from './connected-watch.js';
 import type { LateParts } from './types.js';
 
-/** `parts` with its two ends of the chain watched: the auth gate, first, and the confirmations' gate, last. */
-export function withActivity(parts: Omit<LateParts, 'activity'>, deps: ActivityDeps): LateParts {
+/**
+ * `parts` with its two ends of the chain watched: the auth gate, first, and the confirmations' gate, last. What connected
+ * apps hold is asked for from here too, by `connected.ts`.
+ */
+export function withActivity(
+	parts: Omit<LateParts, 'activity'>,
+	deps: ActivityDeps & PageWatchDeps
+): LateParts {
 	let feed: ActivityFeed | undefined;
 	const { wrappers, confirmations, copilot } = parts;
 	const { observeGate } = wrappers;
@@ -27,7 +35,7 @@ export function withActivity(parts: Omit<LateParts, 'activity'>, deps: ActivityD
 			feed?.reached(context);
 			return next();
 		});
-	return Object.assign(parts, {
+	return Object.assign(withConnectedApps(parts, deps), {
 		activity: {
 			// Listeners that come together share the first's feed.
 			subscribe: (listener: (message: ActivityV1) => void) =>

@@ -61,6 +61,8 @@ export interface QueuedTicket {
 /** What a call's event carries of its scope, kept by trace ID as `seqs` is (11.1). */
 export interface ScopeSeen {
 	scope?: ScopeV1;
+	/** The app a finished task is of, whose own call this is not (`task-settle`). */
+	instance?: string;
 	scopeChanged?: ScopeChangeV2;
 	mainChanged?: 'push' | 'replace';
 	/** `shell-open`'s mounted-ui slot changed: its view, or `null` (phase 5 specification, 9.3). */
@@ -154,6 +156,20 @@ export interface ScopeRuntime {
 	 * redaction, and never read from a result, so no app can ask for it. Absent until a refusal.
 	 */
 	oversized?: Set<string>;
+	/**
+	 * What `apps.redact` keeps of a connected app's answer to its list command (D263), by the outer call's trace ID and
+	 * the command, joined by a space: set by `document-sync` for as long as it waits, so the journal holds what Loam read
+	 * of the answer and none of the rest. Absent until the first.
+	 */
+	kept?: Map<string, (result: CommandResult) => CommandResult>;
+	/**
+	 * What was wrong with the list a connected app last gave this person about the call's project (D263), for the app's
+	 * detail. Set by the first `document-sync`; absent, nothing was.
+	 */
+	listNotices?(
+		instance: string,
+		context: CommandContext
+	): Promise<Array<{ code: string; message: string }>>;
 	/**
 	 * The shell commands an app with these grants may call besides its own (phase 2 specification, 11.2):
 	 * set by `late/` when it loads, before any app, so the list is written once, out of `apps` (2.4). Absent,

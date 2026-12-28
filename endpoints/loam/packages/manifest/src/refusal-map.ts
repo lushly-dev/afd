@@ -295,6 +295,18 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 			break;
 		case '/ui/compositions/*':
 			return compositionRow(key, valueAt(document, pointer));
+		case '/ui/documents/*/editor':
+			// A connected app's type has no editor: what it needs is the command that lists its documents (D263).
+			if (error.keyword === 'required' && valueAt(document, '/plugin/kind') === 'mounted') {
+				return {
+					code: 'MANIFEST_SURFACE_KIND',
+					message:
+						"A connected app's document type names the command that lists what the app holds, and this one names none.",
+					suggestion:
+						'Add `[ui.documents.list]` with `command`, and with `items`, the key of its data that holds the array.',
+				};
+			}
+			break;
 		case '/ui/account':
 			// The schema's `maxItems` (phase 3 specification, 5.5).
 			if (error.keyword === 'maxItems') {

@@ -14,7 +14,7 @@ import * as z from 'zod/mini';
 import type { ProjectSummaryDeps } from './project-summary.js';
 import type { ScopeCommandDeps } from './scope-commands.js';
 
-export interface ProjectWorkDeps extends Pick<ProjectSummaryDeps, 'scope' | 'run'> {
+export interface ProjectWorkDeps extends Pick<ProjectSummaryDeps, 'scope' | 'run' | 'apps'> {
 	store: DataAdapter;
 	recordOrder?: ScopeCommandDeps['recordOrder'];
 }

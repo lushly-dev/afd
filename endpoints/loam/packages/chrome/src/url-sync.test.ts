@@ -13,6 +13,7 @@ import { createUrlSync, type MainStateV1, routeOf, type UrlHostV1 } from './url-
 const sections = vi.hoisted(() => ({ syncSection: vi.fn(async () => {}) }));
 vi.mock('./sections/sections.js', () => sections);
 vi.mock('./sections/documents.js', () => ({ syncDocuments: vi.fn(async () => {}) }));
+vi.mock('./editor/editor.js', () => ({ syncEditor: vi.fn() }));
 const settingsSection = vi.hoisted(() => ({ syncSettings: vi.fn(async () => {}) }));
 vi.mock('./settings/settings.js', () => settingsSection);
 
@@ -57,6 +58,8 @@ interface FixtureOptions {
 	urlBooted?: boolean;
 	/** Instances `scope-set { app }` refuses, as `canOpen` does one that does not list the project. */
 	unopenable?: string[];
+	/** What `document-open` is refused with. */
+	unread?: { code: string; message: string; suggestion: string; details?: object };
 	/** The page's origin, `http://127.0.0.1:4173` by default. */
 	origin?: string;
 }
@@ -119,6 +122,8 @@ async function fixture(
 					...(input.app !== undefined ? { active: input.app as string, section: null } : {}),
 				};
 			}
+			if (name === 'document-open' && options.unread)
+				return { success: false, error: options.unread };
 			if (name === 'app-open') state = { ...state, active: input.instance as string, path: '' };
 			if (name === 'app-close') state = { ...state, active: null, section: null, path: '' };
 			if (name === 'app-route-set') state = { ...state, path: input.path as string };
@@ -367,6 +372,44 @@ describe('P2-E8: a route runs journaled commands, only where the state differs',
 		expect(commands()).toEqual([['document-open', { document: 'doc_b' }]]);
 		expect(host.route).toBe('not-found');
 	});
+
+	it.each(['DOCUMENT_GONE', 'APP_DISABLED', 'APP_NOT_FOUND'])(
+		"D263: a link to a document its app does not open shows the project's documents, and says so: %s",
+		async (code) => {
+			const link = {
+				kind: 'section',
+				workspace: 'acme',
+				project: 'atlas',
+				section: 'documents',
+				rest: ['doc_b'],
+			} as const;
+			const unread = {
+				code,
+				message: 'Shelf does not open this document',
+				suggestion: 'Bring it back there, or move it to the trash here',
+				details: { kept: true },
+			};
+			const gone = await fixture('', {}, { unread });
+			await gone.sync.navigated({ ...link, rest: [...link.rest] });
+			expect(gone.commands()).toEqual([
+				['scope-set', { project: 'atlas' }],
+				['document-open', { document: 'doc_b' }],
+				[
+					'toast-show',
+					{
+						message:
+							'Shelf does not open this document. Bring it back there, or move it to the trash here',
+					},
+				],
+				['section-open', { section: 'documents', path: '' }],
+			]);
+			expect(gone.host.route).toBe('home');
+			// One that nobody has is still not found, and so is one of an app that Loam does not list for.
+			const missing = await fixture('', {}, { unread: { ...unread, details: {} } });
+			await missing.sync.navigated({ ...link, rest: [...link.rest] });
+			expect(missing.host.route).toBe('not-found');
+		}
+	);
 
 	it('P2-E8: runs nothing for what already holds, and opens a project home as the projects section', async () => {
 		const { commands, sync } = await fixture('acme/hello/x', { active: 'hello', path: 'x' });

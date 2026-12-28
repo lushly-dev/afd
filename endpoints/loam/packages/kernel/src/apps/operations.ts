@@ -324,6 +324,10 @@ export function createOperations(
 			[...records.values()]
 				.filter((record) => startable(record) && enabled(record))
 				.map((record) => record.instance),
+		mountedManifest(instance) {
+			const record = records.get(instance);
+			return record?.kind === 'mounted' && record.state !== 'refused' ? record.manifest : undefined;
+		},
 		summaries: () =>
 			[...records.values()]
 				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
@@ -413,11 +417,17 @@ export function createOperations(
 				...(owner.recorded ? { replay: 'recorded' } : {}),
 			};
 		},
-		redact: (record) => boundRecorded(record, host.scope.oversized),
+		redact(record) {
+			const keep = host.scope.kept?.get(`${record.context?.parent} ${record.command}`);
+			return boundRecorded(
+				keep ? { ...record, result: keep(record.result) } : record,
+				host.scope.oversized
+			);
+		},
 		applyCatalog(instance, catalog) {
 			records.get(instance)?.mounted?.applyCatalog(catalog);
 		},
-		trusted: (instance) => records.get(instance)?.mounted?.trusted() === true,
+		trusted: (instance, held) => records.get(instance)?.mounted?.trusted(held) === true,
 		followTrust() {
 			for (const record of records.values()) record.mounted?.followTrust();
 		},

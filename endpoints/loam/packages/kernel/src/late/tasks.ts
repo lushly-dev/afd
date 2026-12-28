@@ -310,7 +310,10 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		mutation: true,
 		input: taskSettleInput,
 		jsonSchema: TASK_SETTLE_JSON,
-		async handler(input) {
+		async handler(input, context) {
+			// What the page asks again about is the app and the project of the task, wherever the person is now (D263).
+			if (input.mutation)
+				deps.scope.note(context.traceId, { instance: input.instance, scope: input.scope });
 			return success({
 				task: input.task,
 				instance: input.instance,

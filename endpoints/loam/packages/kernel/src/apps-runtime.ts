@@ -15,7 +15,7 @@ import {
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { AppCallRegistryOptions, DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
-import type { BootProjectionV2 } from '@lushly-dev/loam-manifest';
+import type { BootProjectionV2, ManifestV5 } from '@lushly-dev/loam-manifest';
 import type { AppStoreV1 } from '@lushly-dev/loam-sdk';
 import type { MountReleaseV1 } from './apps/mounted-release.js';
 import type { StoreQuota } from './apps/store.js';
@@ -23,7 +23,7 @@ import type { KernelFieldContext } from './context-fields.js';
 import { kernelFailure, LoamKernelError } from './errors.js';
 import type { AppKeybinding } from './keybindings.js';
 import type { TrustedCallV1 } from './scope/phase4-records.js';
-import type { ScopeV1 } from './scope/records.js';
+import type { ScopeV1, WorkspaceAppV1 } from './scope/records.js';
 import type {
 	AppDetail,
 	AppInstance,
@@ -274,6 +274,8 @@ export interface AppsRuntime {
 	): MountedSlotSubscriptionsV1 | CommandResult<never>;
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];
+	/** A mounted instance's manifest, which no port gives, reached or not; undefined for a refused one (D263). */
+	mountedManifest?(instance: string): ManifestV5 | undefined;
 	/** Task operations for a mounted instance (F8, spec §6.3–§6.5). Absent before `apps/` loads or for non-mounted apps. */
 	taskHost?(instance: string): MountedTaskHostV1 | undefined;
 	/**
@@ -331,8 +333,11 @@ export interface AppsRuntime {
 	redact(record: JournalRecord): JournalRecord;
 	/** Register a catalog a journal recorded, with no network. Only a replay has one. */
 	applyCatalog(instance: string, catalog: unknown): void;
-	/** Whether a mounted instance is trusted now (#5633). Absent before `apps/` loads, when none is. */
-	trusted?(instance: string): boolean;
+	/**
+	 * Whether a mounted instance is trusted now (#5633), by its record here or by `held`, as the store has it. Absent before
+	 * `apps/` loads, when none is.
+	 */
+	trusted?(instance: string, held?: WorkspaceAppV1): boolean;
 	/** Open or close each mounted instance's commands to agents after a change of trust, with no network (#5633). */
 	followTrust?(): void;
 	/** The selected id in `project`'s scope, the call's, and the level it was made at (7.4). */

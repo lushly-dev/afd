@@ -882,6 +882,31 @@ describe('deployment write, version 2 (phase 2 specification, 2.2 and 4.2)', () 
 		);
 	});
 
+	it('keeps a connected app that declares a document type in the rail (D263)', async () => {
+		const paths = await layout(
+			'deployment_version = 4\n\n[apps.shelf]\napp = "shelf"\npackage = "shelf"\ntransport = "http"\nurl = "https://shelf.example.com/mcp"\naudience = "person"\n',
+			{
+				shelf: {
+					...mountedPackage('shelf'),
+					manifest_version: 5,
+					app: { scope_levels: ['project'] },
+					ui: {
+						documents: [
+							{ id: 'shelf', title: 'Clip', list: { command: 'clip-list', items: 'clips' } },
+						],
+					},
+				},
+			}
+		);
+		const written = await write_(paths);
+		expect(written.ok).toBe(true);
+		expect(written.ok && written.projection.apps[0]?.boot).toMatchObject({
+			kind: 'mounted',
+			refusal: null,
+			rail: true,
+		});
+	});
+
 	it("carries a refused package's reason in its boot record, and keeps it listed", async () => {
 		const paths = await layout(HELLO, { hello: { manifest_version: 1 } });
 		const written = await write_(paths);

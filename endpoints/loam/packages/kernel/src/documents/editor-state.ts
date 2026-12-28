@@ -404,13 +404,7 @@ export function keepTabs(
 
 /** Close every tab of `document` (a trashed or moved document's, 4.1), or undefined when none is open. */
 export function closeDocument(current: EditorStateV1, document: string): EditorStateV1 | undefined {
-	const state = clone(current);
-	const tabs = state.groups.flatMap((group) =>
-		group.tabs.filter((tab) => tab.document === document).map((tab) => tab.id)
-	);
-	if (tabs.length === 0) return undefined;
-	for (const tab of tabs) remove(state, tab);
-	return state;
+	return keepTabs(current, (open) => open !== document);
 }
 
 /** The per-scope records, and what the kernel keeps of a tab in memory alone. */

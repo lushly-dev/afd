@@ -275,6 +275,8 @@ export interface ConfirmationAskedV1 {
 	chain: Array<{ id: string; mode: 'suggest' | 'ask' | 'act'; as: 'mode' | 'ceiling' | 'cap' }>;
 	/** The projects a shell command acts on, `null` for the workspace, when it names any; empty when Loam cannot tell. */
 	targets?: Array<string | null>;
+	/** The connected apps a yes has asked what they hold, and no others, for `document-sync` (D263). */
+	apps?: string[];
 }
 
 /** What `confirmation-get` answers its caller (7.2). An expired one's `result` is `CONFIRMATION_EXPIRED`. */
@@ -752,9 +754,22 @@ export interface DocumentRecordV1 {
 	/**
 	 * The app instance that wrote each field last, when an app did (phase 5's 5.3, D200): a copilot read of the record
 	 * carries that instance's taint. A person's later write of a field clears its writer and leaves the other's; once
-	 * both are cleared it is `{}`. Absent on a record no app wrote either field of.
+	 * both are cleared it is `{}`. Absent on a record no app wrote either field of. The title of one that a connected app
+	 * keeps is that app's own word, `mount:<instance>` (D263).
 	 */
 	writers?: { title?: string; tags?: string };
+	/** Where a connected app keeps it (D263): the record only points there. Absent on a document Loam keeps. */
+	source?: DocumentSourceV1;
+}
+
+/** A document a connected app keeps, as its own list command last told of it (D263). */
+export interface DocumentSourceV1 {
+	/** The app's own id for it: any text, compared exactly, and never a path or part of a Loam id. */
+	id: string;
+	/** When the app says it last changed, by its own clock, which may be ahead of this one; null where it does not say. */
+	updatedAt: number | null;
+	/** When the app first listed the project without it, or null while it lists it. */
+	goneAt: number | null;
 }
 
 /** One registered document type, as `document-type-list` answers it: no content (documents specification, 2.2). */
@@ -770,8 +785,11 @@ export interface DocumentTypeV1 {
 	surfaces: Array<'editor' | 'embed' | 'inspector'>;
 	binding: BindingV1;
 	instanceCommands: string[];
-	/** `kit` for a type whose content and editor are the shell's (phase 7 specification, 13.1; D229). */
-	editorKind: 'native' | 'view' | 'kit';
+	/**
+	 * `kit` for a type whose content and editor are the shell's (phase 7 specification, 13.1; D229); `mounted` for a
+	 * connected app's, which keeps the document and has no editor here yet (D263).
+	 */
+	editorKind: 'native' | 'view' | 'kit' | 'mounted';
 	/** A kit type's editor: the shell's text or table editor (13.1). */
 	kit?: 'text' | 'table';
 	/** A table kit type's row, a flat schema (13.1). */

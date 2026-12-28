@@ -70,6 +70,7 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'document-create': { type: 'probe', title: 'New', recent: true },
 	'document-get': { document: DOCUMENT },
 	'document-list': {},
+	'document-sync': { project: PROJECT },
 	'document-rename': { document: DOCUMENT, title: 'Renamed' },
 	'document-update': { document: DOCUMENT, tags: ['t'] },
 	'document-move': { document: DOCUMENT, project: null },

@@ -2061,7 +2061,7 @@ export interface ManifestV5 {
 			 * @minItems 1
 			 */
 			scope_levels?: ['workspace' | 'project', ...('workspace' | 'project')[]];
-			editor: {
+			editor?: {
 				element?: string;
 				resource?: string;
 				kit?: 'text' | 'table';
@@ -2094,6 +2094,27 @@ export interface ManifestV5 {
 			};
 			row_schema?: {
 				[k: string]: unknown;
+			};
+			list?: {
+				command: string;
+				items: string;
+				id?: string;
+				title?: string;
+				updated?: string;
+			};
+			create?: {
+				command: string;
+				title?: string;
+				id?: string;
+			};
+			rename?: {
+				command: string;
+				id?: string;
+				title?: string;
+			};
+			remove?: {
+				command: string;
+				id?: string;
 			};
 		}[];
 		new?: {

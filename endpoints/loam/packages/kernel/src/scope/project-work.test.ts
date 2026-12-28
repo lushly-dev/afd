@@ -780,6 +780,7 @@ describe('the work in each project', () => {
 					{
 						store,
 						scope: { ...scope, allows: () => true } as never,
+						apps: () => ({ summaries: () => [] }) as never,
 						run: (async () => ({ success: true, data: { people: [], total: 0 } })) as never,
 					},
 					{},

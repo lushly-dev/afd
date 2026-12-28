@@ -541,6 +541,9 @@ export class AppSurfaces implements ShellApps {
 			if (rescoped) this.#enqueue(() => this.#overlays.read());
 			return;
 		}
+		// What the console says of an app's list comes and goes with the asks for it, which name a document then (D263).
+		if (command === 'document-sync' && event.document !== undefined)
+			this.#enqueue(() => this.#reloadConsole());
 		// A person's close of a dirty tab fails, and opens the close prompt (phase 4 specification, 7.3): read below.
 		if (!event.success && !rescoped && command !== 'editor-close') {
 			// A first call that failed to import marks its app failed.

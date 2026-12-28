@@ -1,15 +1,21 @@
 /**
  * @fileoverview `ui.documents` (documents specification, 2.1; D23, D46, D79): each type's rules beyond the
- * schema, served from phase 2's step 9. Each has a case in `profile-cases.json`. A template's `content`
+ * schema, served from phase 2's step 9. Each has a case in `profile-cases.json`, or in
+ * `connected-documents.test.ts` for a connected app's type. A template's `content`
  * against its type's `content_schema` is `app check`'s and `app pack`'s, which read the files (2.1).
  *
  * A kit type (phase 7 specification, 13.1, D229), `editor = { kit = "text" | "table" }` in manifest version 5, keeps
  * the id and `scope_levels` rules; the shell holds every key of a native or view type's content for it, so each is
  * `MANIFEST_KIT_KEY_REFUSED`, and a table's `row_schema` is held to {@link flatSchemaProblem}, as a trigger's payload
  * schema is (13.2).
+ *
+ * A connected app's type (D263), of kind `mounted`, names the app's own commands that list, make, rename and remove
+ * what it holds. The app keeps the content, so it declares none of the keys of a type whose content Loam holds.
  */
 
 import { inputSchemaProblem } from './core-rules.js';
+import { deriveMutation, mountToolKey } from './naming.js';
+import { notPlainRead } from './plain-read.js';
 import type { ManifestRefusalCode, ManifestV5 } from './types.js';
 
 type Refuse = (
@@ -165,12 +171,82 @@ export type NativeDocumentType = DocumentType &
 	Required<
 		Pick<
 			DocumentType,
-			'icon' | 'content_schema' | 'content_version' | 'instance_commands' | 'binding' | 'templates'
+			| 'icon'
+			| 'editor'
+			| 'content_schema'
+			| 'content_version'
+			| 'instance_commands'
+			| 'binding'
+			| 'templates'
 		>
 	>;
 
 /** A kit type (13.1, D229): `editor = { kit }`. */
 export type KitDocumentType = DocumentType & { editor: { kit: 'text' | 'table' } };
+
+/** A connected app's type (D263): what it holds in a project is what its `list` command answers. */
+export type ConnectedDocumentType = DocumentType & Required<Pick<DocumentType, 'list'>>;
+
+/** The commands a connected app's type names (D263). */
+export const CONNECTED_COMMANDS = Object.freeze(['list', 'create', 'rename', 'remove'] as const);
+
+/** The keys a connected app's type may hold (D263). */
+const CONNECTED_KEYS: ReadonlySet<string> = new Set(['id', 'title', 'icon', ...CONNECTED_COMMANDS]);
+
+/** A connected type's rules (D263): only its own keys, in projects, naming tools the manifest lists. */
+function connectedRules(
+	manifest: ManifestV5,
+	type: DocumentType,
+	at: string,
+	refuse: Refuse
+): void {
+	for (const key of Object.keys(type)) {
+		if (CONNECTED_KEYS.has(key)) continue;
+		refuse(
+			'MANIFEST_SURFACE_KIND',
+			`${at}/${key}`,
+			`A connected app's document type has no \`${key}\`: the app keeps the document and its editor.`,
+			`Remove \`${key}\`.`
+		);
+	}
+	if (type.list === undefined) {
+		refuse(
+			'MANIFEST_SURFACE_KIND',
+			`${at}/list`,
+			"A connected app's document type names the command that lists what the app holds, and this one names none.",
+			'Add `[ui.documents.list]` with `command`, and with `items`, the key of its data that holds the array.'
+		);
+	}
+	const { only, tools } = manifest.mount ?? {};
+	// Where the manifest names no tool, connecting finds out what the server has.
+	const named = only ?? (tools?.length ? tools.map(({ tool }) => tool) : undefined);
+	// Each entry that comes to the same command, however it spells the tool: what any says against it holds (#6172).
+	const asked = type.list?.command;
+	const why = (asked === undefined ? [] : (tools ?? []))
+		.filter(({ tool }) => mountToolKey(manifest, tool) === mountToolKey(manifest, asked as string))
+		.map(({ effects, sends }) =>
+			notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
+		)
+		.find((each) => each !== undefined);
+	if (why !== undefined) {
+		refuse(
+			'DOCUMENT_COMMAND_INVALID',
+			`${at}/list/command`,
+			`\`${asked}\` ${why}, and Loam lists documents by itself, so it runs only a command that reads.`,
+			'Name a command that only reads, with `effects = ["inspect"]` and no `sends`.'
+		);
+	}
+	for (const part of CONNECTED_COMMANDS) {
+		const command = type[part]?.command;
+		if (command === undefined || named?.includes(command) !== false) continue;
+		refuse(
+			'DOCUMENT_COMMAND_INVALID',
+			`${at}/${part}/command`,
+			`\`${command}\` is not a tool this manifest lists under \`mount\`.`,
+			"Name the server's own tool, and list it in `mount.only`, or in `[[mount.tools]]` where there is no `only`."
+		);
+	}
+}
 
 /** Whether a declared type is a kit type, whose content and editor are the shell's (13.1). */
 export function isKitDocumentType(type: DocumentType): type is KitDocumentType {
@@ -189,7 +265,7 @@ function kitRules(type: DocumentType, at: string, refuse: Refuse): void {
 			`Remove \`${key}\`.`
 		);
 	}
-	if (type.editor.kit === 'text') {
+	if (type.editor?.kit === 'text') {
 		if (type.row_schema !== undefined) {
 			refuse(
 				'MANIFEST_KIT_KEY_REFUSED',
@@ -241,17 +317,19 @@ export function documentRules(
 	const types = manifest.ui?.documents;
 	if (!types) return;
 	const { id: plugin, kind } = manifest.plugin;
-	if (kind === 'mounted') {
+	// Before version 5 a mounted app declares none; `versionKeyFindings` names the version for the keys that need it.
+	if (kind === 'mounted' && manifest.manifest_version < 5) {
 		refuse(
 			'MANIFEST_SURFACE_KIND',
 			'/ui/documents',
-			"A mounted app declares no document type: its editor would be a server's resource, which phase 5 serves.",
-			'Remove `ui.documents`, or make the app `native` or `view`.'
+			'A connected app may declare a document type only from `manifest_version = 5`, with the command that lists what it holds.',
+			'Set `manifest_version = 5` and add `[ui.documents.list]`, or remove `ui.documents`.'
 		);
 		return;
 	}
 	// A kit type's content is the shell's (13.1, D216), so only a native or view type needs the app's store.
 	if (
+		kind !== 'mounted' &&
 		types.some((type) => type.editor?.kit === undefined) &&
 		!(manifest.grants ?? []).some((grant) => grant.name === 'store')
 	) {
@@ -266,6 +344,14 @@ export function documentRules(
 	const levels = manifest.app?.scope_levels ?? ['workspace'];
 	const resources = new Set((manifest.ui?.resources ?? []).map((resource) => resource.uri));
 	const ids = new Set<string>();
+	if (kind === 'mounted' && !levels.includes('project')) {
+		refuse(
+			'DOCUMENT_SCOPE_INVALID',
+			'/app/scope_levels',
+			"A connected app's documents are always in a project, and this app takes none.",
+			'Add `"project"` to `app.scope_levels`.'
+		);
+	}
 	types.forEach((type, index) => {
 		const at = `/ui/documents/${index}`;
 		if (!TYPE_ID.test(type.id) || type.id.split('-')[0] !== plugin || ids.has(type.id)) {
@@ -277,6 +363,21 @@ export function documentRules(
 			);
 		}
 		ids.add(type.id);
+		if (kind === 'mounted') {
+			connectedRules(manifest, type, at, refuse);
+			return;
+		}
+		for (const part of CONNECTED_COMMANDS) {
+			if (type[part] === undefined) continue;
+			refuse(
+				'MANIFEST_SURFACE_KIND',
+				`${at}/${part}`,
+				`\`${part}\` is a connected app's: Loam keeps the documents of a ${kind} app itself.`,
+				`Remove \`${part}\`.`
+			);
+		}
+		// The schema takes one with `list` for a connected app's, so it may lack any key below.
+		if (type.list !== undefined) return;
 		if (type.scope_levels?.some((level) => !levels.includes(level))) {
 			refuse(
 				'DOCUMENT_SCOPE_INVALID',

@@ -22,6 +22,7 @@ import { trapTab } from '../elements/focus.js';
 import { deepFocus, holdsFocus } from '../elements/whose-focus.js';
 import type { Held, Listed, LoamDocumentsSidebar, Shown } from './documents-sidebar.js';
 import { dateOf, el } from './dom.js';
+import { inToast } from './move-words.js';
 
 /** `scope/project-parts.ts`'s limit of a folder's name. */
 const FOLDER_MOST = 80;
@@ -530,13 +531,20 @@ export async function keptOf(kernel: LoamKernel): Promise<(record: DocumentRecor
 	};
 }
 
-/** Say why something asked of `title` was refused, where nothing is open to say it. A long title leaves room for the why. */
-const toast = ({ call }: Asked, title: string, why: string): void =>
+/** Say `why` something asked of `title` was refused, where nothing is open to say it. A long title is cut, not the reason. */
+const toast = ({ call }: Pick<LoamKernel, 'call'>, title: string, why: string): void =>
 	void call('toast-show', {
 		tone: 'danger',
 		durationMs: 30_000,
-		message: `${title.length > 60 ? `${title.slice(0, 59)}…` : title}: ${why}`.slice(0, 200),
+		message: inToast((name) => `${name(title)}: ${why}`).slice(0, 200),
 	});
+
+/** Say why `result` could not be done to `title`. */
+export const refused = (
+	by: Pick<LoamKernel, 'call'>,
+	title: string,
+	result: CommandResult<unknown>
+): void => toast(by, title, said(result));
 
 /** Do what was asked of the row `held`; `into` is the folder a document was dropped on. */
 export async function act(

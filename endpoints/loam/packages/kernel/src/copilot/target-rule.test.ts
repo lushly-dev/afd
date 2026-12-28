@@ -555,6 +555,8 @@ const NOT_ASKED: Record<string, string> = {
 	'task-get': 'an unjournaled read',
 	// `late/tasks.test.ts` holds that this meets the rule of its task's project.
 	'task-cancel': 'held there',
+	// `documents/connected-documents.test.ts` holds that this meets its project's rule: no app here could be asked.
+	'document-sync': 'held there',
 	// A person's or an owner's: refused for every agent.
 	'autonomy-set': 'a person’s command',
 	'confirmation-group-act': 'a person’s command',

@@ -28,6 +28,7 @@ import type { LateScope } from '../scope/middleware.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
+import type { ConnectedCommands } from './connected-sync.js';
 import type { DocumentCheck } from './document-types.js';
 import {
 	activateTab,
@@ -137,7 +138,10 @@ function selectionFits(selection: unknown, shape: string): boolean {
 	);
 }
 
-export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): EditorParts {
+export function createEditorParts(
+	deps: EditorCommandDeps,
+	kit: DocumentKit<ConnectedCommands>
+): EditorParts {
 	const { scope, state, store, check } = deps;
 	const { kernelFailure, success, sameScope, setMain, marked, table: DOCUMENT_TABLE } = kit;
 	const {
@@ -372,12 +376,13 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 
 	const open = defineCommandWithSchema<
 		typeof openInput,
-		{ tab: string; group: string; scope?: { from: ScopeV1; to: ScopeV1 } }
+		| { tab: string; group: string; scope?: { from: ScopeV1; to: ScopeV1 } }
+		| { app: string; scope?: { from: ScopeV1; to: ScopeV1 } }
 	>({
 		name: 'document-open',
 		title: 'Open a document',
 		description:
-			'Open a document in the editor area, in the active group or beside it; a document in another scope switches to it first',
+			'Open a document in the editor area, in the active group or beside it, or in the connected app that keeps it; a document in another scope switches to it first',
 		category: 'document',
 		undoable: true,
 		input: openInput,
@@ -447,6 +452,11 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 					'Open it from the active app, or ask the person to open it',
 					raced ? kit.pageDecided : undefined
 				);
+			}
+			// A connected app keeps it (D263): it opens there, so main cannot stay as it is.
+			if (record.source) {
+				if (stay) return stayRefused();
+				return kit.connected(context, (made) => made.openHeld(deps, kit, record, context));
 			}
 			// Only a person's or an agent's call in this page has a screen to move: a server's holds no active
 			// scope, so it writes the document's record alone (scope and projects specification, 3.3).

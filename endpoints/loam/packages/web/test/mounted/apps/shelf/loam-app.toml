@@ -1,0 +1,31 @@
+# A connected app that keeps documents of its own (D263), served by `document-server.ts`.
+manifest_version = 5
+protocol = 1
+afd_contract = "1.0"
+
+[plugin]
+id = "shelf"
+title = "Shelf"
+version = "0.1.0"
+description = "Keeps clips in its own files, each in a project."
+kind = "mounted"
+domains = ["shelf"]
+
+[mount]
+prefix = "shelf"
+transport = "http"
+
+[[mount.tools]]
+tool = "clip-list"
+effects = ["inspect"]
+
+[[ui.documents]]
+id = "shelf"
+title = "Clip"
+
+[ui.documents.list]
+command = "clip-list"
+items = "clips"
+
+[app]
+scope_levels = ["workspace", "project"]

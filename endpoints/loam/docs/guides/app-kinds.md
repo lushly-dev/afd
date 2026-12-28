@@ -79,6 +79,38 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   ```
 
   The page then gets `dev.loam/activity` in its host context, for each call of the app's commands: `{ call, state, command, agent, item }`, where `state` goes from `started` to `done` or `failed`, with `working` for a task and `stopped` for one that was ended. A call that turns out to need the person is `stopped` too, and starts again when they agree. Draw the pointer at `item` and take it away on `done`, `failed` or `stopped`. It never says what the call was given or answered; read the thing again for that. A native app names the same input in `app.resource_keys`, and its surface gets `activityChanged(activity)`.
+- **Documents (D263):** let what your app makes show in the project it was made in, beside everything else there. Declare a document type and name the command that lists what your app holds in a project:
+
+  ```toml
+  [[ui.documents]]
+  id = "clips"
+  title = "Clip"
+
+  [ui.documents.list]
+  command = "clip-list"    # your server's own name for it
+  items = "clips"          # the key of its answer that holds the array
+  ```
+
+  The command only reads, needs no input, and works out the project from `dev.loam/scope`. It answers with one entry for each document:
+
+  ```json
+  { "clips": [{ "id": "My Film/opening", "title": "Opening", "updatedAt": "2026-12-25T10:00:00Z" }] }
+  ```
+
+  - **`id`** is any text up to 256 characters. Keep it the same for good, through a rename too: a new id is a new document.
+  - **`updatedAt`** is optional. Name other fields with `id`, `title` and `updated` in `[ui.documents.list]`.
+  - With nothing in the project, answer with an empty array.
+  - If you could not look everywhere, add `"incomplete": true` beside the array, and Loam marks nothing as gone. It is `true`, `false` or left out: `null` is a wrong answer.
+  - You may add `"project"` beside the array: the id you got in `dev.loam/scope`. Loam then refuses an answer about another project, so a mix-up in your app changes nothing here.
+  - Spell the command as your server does. Loam finds `Clip_List` from `clip-list` too, but your owner's trust covers a tool only by its exact name, so an outside agent would then need a person's yes each time. If your server has both, Loam runs the one you name.
+  - An agent can ask for the list only where it may run the command itself. `expose = { palette = true, agent = false }` on the command keeps agents out, and your people's pages still list the documents.
+  - Loam runs the command by itself, so it must be a plain read. Loam refuses one that changes or deletes something, sends something out or needs a person's approval. An entry in `[[mount.tools]]` that says so counts, however it spells the tool.
+  - A list that is wrong anywhere, over 1,000 long or over 256 KiB changes nothing, and so does one that takes over 15 seconds, or that your app gave before it dropped or connected again. Where one answer lists two types, a mistake in either changes neither. `app-get` in that project says why in `notices`; `document-sync` asks again.
+  - Loam asks when your app connects, when a person opens the project or comes back to Loam's window, and after your app's own commands changed something there. While the window stays in front Loam does not ask by itself, so work done elsewhere shows at the next of these.
+  - Loam reads the id, the title and the time, and keeps nothing else you send, in its journal either.
+  - Your app keeps its place in the rail. You need not declare one.
+
+  Your app keeps the documents: Loam holds the name, the id and the time. Name the commands that make, rename and remove one in `[ui.documents.create]`, `[ui.documents.rename]` and `[ui.documents.remove]`. Loam checks them now and will use them once documents can be made and renamed from the project ([every key](../phases/2-documents/spec.md#23-documents-a-connected-app-keeps)).
 - **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).
 - **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
 - **Who is calling:** name `account`, `calling-app` or both in `caller_identity` to be told a private ID for the signed-in account and which app is asking (a hosted deployment tells the account alone; [the guide](plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)).

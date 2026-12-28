@@ -12,12 +12,17 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
+import type { KernelFieldContext } from '../context-fields.js';
 import type { DocumentCheck, RegisteredTypeV1 } from '../documents/document-types.js';
+import type { LoamKernelErrorCode } from '../errors.js';
+import type { KernelPartsInternals } from '../replay-internals.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ProjectV1, ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
+import type { SyncAskedV1 } from '../trust-records.js';
 import type { ResourceLinkV2 } from '../types.js';
+import type { LateCommandDeps } from './types.js';
 
 /** Shape of a registered settings section needed by `setting-set` / `setting-reset` preflight. */
 export interface PreflightSettingSection {
@@ -56,15 +61,23 @@ export interface ShellPreflightKit {
 	): Promise<CommandResult<never> | undefined>;
 }
 
+const connected = () => import('./connected-parts.js');
+
+/** What each `document-sync` let through here would ask, so its card names what was found then, and it is found once. */
+const SYNCS = new WeakMap<CommandContext, SyncAskedV1>();
+export const syncAskedOf = (context: CommandContext) => SYNCS.get(context);
+
 /** Inputs supplied lazily by `late/copilot-wiring.ts` (`late-copilot` loads this module). */
 export interface ShellPreflightEnv {
 	deps: {
 		store: DataAdapter;
 		scope: ScopeRuntime;
 		apps(): AppsRuntime;
+		registryLookupRefusal?: LateCommandDeps['registryLookupRefusal'];
 		state?: { activeApp(): string | null };
 		identity?: { mode?: string };
 		clock?: { now(): number };
+		internals?: Pick<KernelPartsInternals, 'replaying' | 'recordedResult'>;
 	};
 	documents: DocumentCheck;
 	refs?: {
@@ -331,15 +344,19 @@ export async function runShellPreflight(
 		);
 	};
 
+	/** Only an agent's call is checked here, and that project's rule may not be read yet: it is named as the agent did. */
+	const named = (held: ProjectV1): ProjectV1 => {
+		const sent = arg.project;
+		return typeof sent === 'string' ? { ...held, name: sent, slug: sent } : held;
+	};
+
 	const checkTargetAndType = (
 		type: RegisteredTypeV1,
 		at: ScopeV1
 	): CommandResult<never> | undefined => {
 		const proj = at.project === undefined ? undefined : scope.projects.get(at.project);
 		if (proj && !unarchived(context, proj)) {
-			// Only an agent's call is checked here, and that project's rule is not read yet: it is named as the agent did.
-			const sent = arg.project;
-			return archivedRefusal(typeof sent === 'string' ? { ...proj, name: sent, slug: sent } : proj);
+			return archivedRefusal(named(proj));
 		}
 		return type.scopeLevels.includes(at.project === undefined ? 'workspace' : 'project')
 			? documents.opens(type, at, context)
@@ -352,6 +369,25 @@ export async function runShellPreflight(
 						: "Run it in a project. Small things go in 'one-offs', which project-create makes if there is none"
 				);
 	};
+
+	/**
+	 * The project of `at` as the shared store has it, or why it is closed to the caller or archived, by this window's copy or
+	 * by the store's (#6170), as `documents.ts` says both.
+	 */
+	const storedAt = async (at: ScopeV1): Promise<ProjectV1 | CommandResult<never> | undefined> => {
+		if (!(await documents.allows(actor, at, context))) return projectNotFound();
+		if (at.project === undefined) return undefined;
+		const cached = scope.projects.get(at.project);
+		if (!unarchived(context, cached)) return archivedRefusal(cached && named(cached));
+		const stored = await documents.project(at.project, context);
+		if (unarchived(context, stored)) return stored;
+		(context as KernelFieldContext).replay = 'recorded';
+		return archivedRefusal(stored && named(stored));
+	};
+
+	/** Only the app that keeps a document may do this to it (D263). */
+	const heldRefusal = async (instance: string, remedy: 'Make' | 'Rename' | 'Move' | 'Remove') =>
+		(await connected()).heldRefusal({ kernelFailure }, apps, instance, remedy);
 
 	/** As `documents.ts`'s own says it, and in the same place of the journal's order. */
 	const partRefusal = async (
@@ -388,6 +424,10 @@ export async function runShellPreflight(
 	if (DOC_FIND_PREFLIGHT.has(name)) {
 		const rec = await documents.find(arg.document, name, context);
 		if ('success' in rec) return rec;
+		// Before the title is looked at, as its handler does: only the app that keeps it changes it (D263).
+		if (rec.source && name === 'document-rename') return heldRefusal(rec.instance, 'Rename');
+		if (rec.source?.goneAt === null && name === 'document-trash' && rec.status !== 'trashed')
+			return heldRefusal(rec.instance, 'Remove');
 		if (name === 'document-update') return partRefusal(rec.scope, arg.part);
 		if (name === 'document-export') {
 			const type = typeOf(rec.type);
@@ -430,13 +470,18 @@ export async function runShellPreflight(
 			}
 		}
 		let typeId = arg.type;
+		let held: string | undefined;
 		if (name === 'document-move') {
 			const rec = await documents.find(arg.document, name, context);
 			if ('success' in rec) return rec;
 			typeId = rec.type;
+			held = rec.source && rec.instance;
 		}
 		const at = targetScope(arg.project);
 		if ('success' in at) return at;
+		// By the store too, before anything of a type or its app, as the command itself says it (#6170).
+		if (!(await documents.allows(actor, at, context))) return projectNotFound();
+		if (held !== undefined) return heldRefusal(held, 'Move');
 		const type = typeOf(typeId);
 		if ('success' in type) return type;
 		if (name === 'document-import') {
@@ -463,8 +508,12 @@ export async function runShellPreflight(
 				);
 			}
 		}
+		const making = name === 'document-create' && type.connected;
+		const stored = making ? await storedAt(at) : undefined;
+		if (stored && isRefusal(stored)) return stored;
 		const refused = checkTargetAndType(type, at);
 		if (refused) return refused;
+		if (making) return heldRefusal(type.instance, 'Make');
 		if (
 			name === 'document-create' &&
 			arg.template !== undefined &&
@@ -477,6 +526,38 @@ export async function runShellPreflight(
 			);
 		}
 		return name === 'document-create' ? partRefusal(at, arg.part) : undefined;
+	}
+
+	if (name === 'document-sync') {
+		// What refused it live is not found out again: another window may have changed it since, or the store failed once.
+		const { error } =
+			(deps.internals?.replaying && deps.internals.recordedResult?.(context.traceId)) || {};
+		if (error && error.code !== 'CONFIRMATION_PENDING') return { success: false, error };
+		const at = targetScope(arg.project);
+		if ('success' in at) return at;
+		if (at.project === undefined)
+			return kernelFailure(
+				'SCOPE_PROJECT_REQUIRED',
+				'A connected app keeps its documents in projects',
+				'Name a project'
+			);
+		// Nobody is asked about a project or an app that Loam would then refuse, by the store.
+		const asked = await (await connected()).syncAsked(
+			deps,
+			documents,
+			storedAt,
+			at,
+			arg.instance,
+			context
+		);
+		if ('code' in asked)
+			return kernelFailure(
+				asked.code as LoamKernelErrorCode,
+				asked.message,
+				asked.suggestion as string
+			);
+		SYNCS.set(context, asked);
+		return undefined;
 	}
 
 	if (name === 'document-list') {

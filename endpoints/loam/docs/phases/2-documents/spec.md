@@ -328,7 +328,7 @@ No new package. The two apps are in the [units table](../2-scope-projects/spec.m
 
 ### 2.1 The contribution (D23)
 
-Under `ui.documents` in a [version 2 manifest](../2-scope-projects/spec.md#8-the-manifest-version-2-d76), for `native` and `view` plugins. **A `mounted` plugin declares none in phase 2:** `MANIFEST_SURFACE_KIND`, naming phase 5, because a mounted editor would be a `ui://` resource from the server, which phase 1's D61 leaves to phase 5, and a mounted instance's commands are unknown until discovery. D23's "any plugin" holds for the two kinds that have an editor today, and mounted joins with its views.
+Under `ui.documents` in a [version 2 manifest](../2-scope-projects/spec.md#8-the-manifest-version-2-d76), for `native` and `view` plugins. A `mounted` plugin declares its own from manifest version 5, in another shape: [2.3](#23-documents-a-connected-app-keeps) (D263). Before version 5 it declares none, `MANIFEST_SURFACE_KIND`.
 
 ```toml
 manifest_version = 2
@@ -418,6 +418,7 @@ scope_levels = ["project"]        # optional; default `app.scope_levels`
 - **Conflict.** Two plugins with one type id is `DOCUMENT_TYPE_CONFLICT`: the later app in deployment order keeps its other contributions, and that type is reported in `app-get`'s `notices`, as a keybinding's conflict is (D66). The id's first part is the plugin's, so this takes two instances of one package, which phase 1 allows only for `mounted`. It stays, for what a later kind brings.
 - **A refused or failed app's** types are not registered. A document of one shows `DOCUMENT_TYPE_UNAVAILABLE` where it opens, and its record stays.
 - **A disabled instance** is the same.
+- **A connected app's** types stay while it cannot be reached, so its documents still show by name ([2.3](#23-documents-a-connected-app-keeps)).
 - **`document-type-list`** returns `DocumentTypeV1[]`:
 
   ```ts
@@ -429,11 +430,96 @@ scope_levels = ["project"]        # optional; default `app.scope_levels`
   	surfaces: Array<'editor' | 'embed' | 'inspector'>;
   	binding: BindingV1;
   	instanceCommands: string[];
-  	editorKind: 'native' | 'view';
+  	editorKind: 'native' | 'view' | 'kit' | 'mounted';
   }
   ```
 
   It holds no content. A template's `content` is read by `document-create`, in the kernel.
+
+### 2.3 Documents a connected app keeps
+
+A `mounted` app may hold documents too: pictures, songs, posts, each kept in its own files ([#6078](https://github.com/lushly-dev/afd/issues/6078), D263). **The app keeps the document. Loam's record points to it** by the app's own id and never copies the content. So the project's panel, the hub, the project's page and search list it as they list any other document. Such a document is always in a project.
+
+```toml
+manifest_version = 5
+
+[[ui.documents]]
+id = "clips"                 # the type: the plugin's id, or `<plugin id>-<name>`
+title = "Clip"
+icon = "system/document"     # optional
+
+[ui.documents.list]          # required: a read that lists what the app holds in a project
+command = "clip-list"        # the server's own name for the tool
+items = "clips"              # required: the key of its answer that holds the array
+id = "id"                    # optional: each entry's own id
+title = "title"              # optional: each entry's title
+updated = "changed"          # optional: when it last changed. By default `updatedAt`, then `updated_at`
+
+[ui.documents.create]        # optional: makes an empty document
+command = "clip-new"
+title = "title"              # optional: the input that takes the title
+id = "id"                    # optional: the key of its answer that holds the new id
+
+[ui.documents.rename]        # optional
+command = "clip-rename"
+id = "id"                    # optional: the input that takes the id
+title = "title"              # optional: the input that takes the new title
+
+[ui.documents.remove]        # optional
+command = "clip-remove"
+id = "id"                    # optional: the input that takes the id
+```
+
+| Key | Rule | Refusal |
+| --- | --- | --- |
+| `list` | Required. Such a type has none of 2.1's other keys: no `editor`, `content_schema`, `templates` or `binding` | `MANIFEST_SURFACE_KIND` |
+| Each `command` | A tool that `mount.only` or, with no `only`, `[[mount.tools]]` names. Where the manifest names no tool, connecting finds out | `DOCUMENT_COMMAND_INVALID` |
+| `list.command` | Only reads: no entry in `[[mount.tools]]` that comes to the same command has `sends`, or an effect but `inspect`. `clip-list`, `Clip_List` and `<prefix>-clip-list` come to one command | `DOCUMENT_COMMAND_INVALID` |
+| Each field name | A letter, then up to 63 letters, digits, `_` or `-` | `MANIFEST_INVALID` |
+| `app.scope_levels` | Has `project` | `DOCUMENT_SCOPE_INVALID` |
+
+**The list command.**
+
+- It is a read, and takes no input: the project is the one Loam sends with every call, `dev.loam/scope`. Loam runs it by itself, so it must be a plain read. Loam does not run one that changes or deletes something, sends something out or needs a person's approval, by the manifest, by what the deployment's `external` says or by what its server says once connected (`DOCUMENT_LIST_UNAVAILABLE`). It runs the server's tool that is spelled as `command`. Only where the server has none does it run one spelled another way, `Picture_List` for `picture-list`, and never one that the manifest names itself, under `mount.only` or `[[mount.tools]]`: that is another tool. What an entry says against the command holds, however the entry spells it.
+- Its `data` holds the array under `items`. An empty project answers with an empty array, and may add a warning: that is a good answer, and means there are none.
+- An entry's **id** is any text of 1 to 256 characters with no control characters, compared exactly: a slug, a name a person chose, or a path in the app's own files. It never changes, a rename included. Loam never makes a path, a selector or its own id from it as it is.
+- Its **title** is shown as text, cut at 200 characters. One with nothing visible in it shows as the type's title.
+- Its **time**, if it gives one, is an ISO 8601 text, UTC where it names no zone, or a number of milliseconds since 1970. One ahead of this computer's clock counts as now where documents are ordered, and changes nothing on the next ask.
+- **`"incomplete": true`** beside the array says the app could not look everywhere. Loam then adds and updates from what is there, and marks nothing as gone. With `false`, or with no such key, the list is whole. Any other value, `null` too, is a wrong answer.
+- **`"project"`** beside the array may say which project the app read, by the id in `dev.loam/scope`. Left out, the answer is taken to be about the project Loam asked about. Any other value, `null` too, is a wrong answer: an app that mixes two projects up then changes neither here.
+- **An answer is untrusted.** At most 1,000 entries, and 256 KiB with its warnings and metadata, of which the ids, titles and times take 240 KiB at most, within 15 seconds. An answer with no array, an entry without a usable id or title, a time that cannot be read or does not exist, as the 31st of February, or two entries with one id is refused whole (`DOCUMENT_LIST_INVALID`, or `DOCUMENT_LIST_TOO_LARGE`, which says the bound it met). It changes nothing: it never means that everything has gone. The reason is in the app's `notices`, from `app-get` in that project, for the person who was signed in, while the project is open to them, until a good answer about that project. An app that took over 15 seconds is said to have taken too long (`DOCUMENT_LIST_UNAVAILABLE`).
+
+**`document-sync { project?, instance? }`** asks, and makes the records say the same: it adds what it has not seen, takes a new title or time, marks what has gone, and unmarks what came back. It answers with what it did for each type. A new record's id is worked out from the project, the type and the app's id, so two pages asking at once make one.
+
+**A call may wait its turn, and an app may take seconds to answer, so Loam asks one question twice: right before it asks an app, and right before it writes.** Both times everything must hold: the project is open to the caller and not archived (else `PROJECT_NOT_FOUND`, `PROJECT_ARCHIVED`), the app is on, declares the same and is connected (`DOCUMENT_TYPE_UNAVAILABLE`, `MOUNT_UNREACHABLE`), its command is there and still a plain read (`DOCUMENT_LIST_UNAVAILABLE`), and an outside agent's call still has a trusted app or a person's card for it (`HUMAN_REQUIRED`). Before the write, the app must also not have connected again since it was asked. The project is decided by this window's copy and by the store's, as for every call about a document ([phase 2's section 10](../2-scope-projects/spec.md#10-journal-and-replay-with-scope)), and the app's own setting is read from the store each time: there another window's archive, change of members, turning off or taking back trust is. An app the store has no record of, that the deployment no longer lists, or that is another app or another server there, is off. Before the write that is done with every id and change worked out, so only the write is left. Another window that changes one of these between that look and what follows is not seen, and records written then stay in a project just closed, where they show to nobody it is closed to.
+
+**Which apps a call may ask is fixed when the call is checked.** One that connected while the call waited is not asked by it (`DOCUMENT_TYPE_UNAVAILABLE`): the next ask does, or a card of its own. A record whose title or `source` another window has written since the app was asked is left as it is, and named in the answer's `skipped`: that window's answer may be the newer one, so the page asks again. Where another window has used an answer for that project and type in the meantime, this one changes nothing at all, and `skipped` names each document it would have changed or marked as gone: the newer answer may have found nothing to change. Only what the app gives is ever written, so no tag, part or link is lost. A browser without Web Locks can let an older answer write over a newer title until the next ask; all current browsers have them.
+
+**An answer is used whole or not at all.** Where one command lists two types and its answer is wrong about one, neither changes. What it changes is one batch, with the note that it was used. Where the store cannot write, or a record it would change has just been emptied from the trash, nothing has changed, a replay finds the same, and the ask is refused with `DOCUMENT_LIST_UNSAVED`, which says to ask again.
+
+**The journal keeps of the app's answer what Loam read of it:** each document's id, title and time, or what was wrong. Of a list that failed it keeps the code, the message and the suggestion, each cut to a bound. No other field an app sends is kept. A replay makes the records from that and from what the call itself recorded, whatever the apps have registered by then, and decides nothing again. A call refused because another window had closed or archived the project is answered from its own record too.
+
+**What another window stored shows here after an ask too,** though this one changed nothing: the lists and the search read the records again. Loam does this only where this window's copy and the store, read last, both say that the caller may still read the project. A refused ask tells nobody anything. It comes after the write and cannot fail the call.
+
+A page asks:
+
+- once the app connects: about the project the person is in, then about the 20 changed last of the others they may open and the app opens in, one at a time, once a page. Each is looked at again when its turn comes. What an app was not asked because it dropped, or gave no answer Loam could use for, it is asked once it connects again. Where it connected again during the ask, that is at once;
+- when the person opens a project, or comes back to the window, unless it asked in the last 30 seconds. While the window stays in front, nothing asks because time has passed;
+- 400 ms after the app's own commands changed something or a task of its ended, about the project that was in, once for calls that come together, and within two seconds of the first, or once the ask under way before it is done;
+- when another person signs in, as once the app connects. What waited for the person before them is forgotten, and what comes of an ask made for them starts no other.
+
+Anyone else asks with the command. An outside agent's ask waits for a person's yes where one is needed for that app, once: the app is then asked without another. The card names the apps that will be asked, and a yes is for those alone, whatever connects while it waits. **The owner's trust stands in for that yes** only where the manifest lists the command by the exact name its server uses, as for any tool of a trusted app. **A sync does no more for an agent than its own call of the command would.** Where the deployment closes the command to agents (`expose.agent`), that app is not asked, and its refusal is that call's own, `COMMAND_NOT_EXPOSED`, for Loam's own agent as for any other. Loam asks the same registry as that call does, when the call is checked and again before the app is asked, so a yes does not open it. The other apps in the project are still asked, the app's page says nothing of it, and a person's own ask is not affected. A call that would be refused, or that no app could answer, as in a project where no connected app lists documents or where each that does has failed, is refused at once, and nobody is asked. Loam reads the project and the apps from the store for that too, so an app that is off is not on the card. The project comes first: whoever it is closed to is told `PROJECT_NOT_FOUND`, and nothing of an app. Where the store cannot be read, any call is refused with `DOCUMENT_LIST_UNSAVED` before an app is asked. A hosted server never asks by itself.
+
+**A title is the app's word, not Loam's.** A record names its app as the writer of its title, `mount:<instance>`. So what an agent or an app reads with such a title in it, a record, a list, a link, a project's work or a search, carries the app as its source ([phase 5's 5.3](../5-copilot/spec.md#53-taint)), once the app is off or removed too.
+
+**What changes on such a document.**
+
+- **It opens in its app.** Until connected documents open in tabs, `document-open` goes to the document's project and opens the app there, with `{ app }` in place of a tab. The app's page says why when it cannot be reached. With `stay` it is refused and the screen stays where it is, `DOCUMENT_OPEN_STAY_REFUSED`. Its app always has a place in the rail, whether or not it declares one.
+- **Gone** is a mark, `source.goneAt`, never a deletion. The row stays in the lists of documents, saying `No longer in <app>`, and opening it is `DOCUMENT_GONE`. A link to it shows the project's documents and says what happened. It is no longer counted among a project's work or on its `Documents` card, nor shown as the latest. A person may then move it to the trash. It comes back by itself, from the trash too, when the app lists it again. So what an app holds never stays in the trash: one that another window put there as the app listed it again comes out at the next ask.
+- **With the app not connected** the row stays and says `<app> is not connected`, or `<app> is turned off`. It says so as soon as an ask could not reach the app, with nobody connecting it again, and `app-get` has `MOUNT_UNREACHABLE` in its `notices` until an ask does or the app connects. That is said of one connection: only its own answer takes it away, and nothing it answers late counts for the next. The app's page reads its notices again as soon as an ask changes them. It keeps its own menu, with none of the actions Loam would refuse. With the app off or removed, a link to it shows the project's documents and says why.
+- **The app has the one title, and the document.** Loam refuses to rename, move or trash one the app still holds, or to make one: `DOCUMENT_HELD_BY_APP`, naming the app. A project closed to the caller, by this window or by the store, is `PROJECT_NOT_FOUND` before that, and before anything of the type or its app, to an agent as to a person. A sync refused for its project alone names no app either. Its tags, its folder and its links are Loam's own, and change as for any document: putting it in a folder tells the app nothing, and an ask leaves the folder as it is.
+- **Its owner and writer are the app**, `app:<instance>`, shown by the app's title. The app is never counted among a project's people.
+- **An app's own calls** get the record without `source`, so one app never reads another's ids.
 
 ## 3. The document record
 
@@ -460,6 +546,7 @@ export interface DocumentRecordV1 {
 	updatedAt: number;
 	createdBy: string;
 	updatedBy: string;
+	source?: { id: string; updatedAt: number | null; goneAt: number | null }; // where a connected app keeps it (2.3)
 }
 ```
 
@@ -498,8 +585,9 @@ All `SHELL_EXPOSE`, late commands, unless a row says otherwise. Every one that n
 | `new-list` | query | `{}` | `{ items: NewItemV1[] }`, [section 7](#7-new) |
 | `document-create` | mutation | `{ type; template?; title?; project?: string \| null; part? }`. `project` defaults to the call's scope; a named project runs `decideAccess` first, and an archived one is `PROJECT_ARCHIVED`; a type not made at that level is `DOCUMENT_SCOPE_UNSUPPORTED`; a `part` the project does not have is `PROJECT_PART_NOT_FOUND`, and an app may give none | `DocumentRecordV1`, with `undoCommand: 'document-trash'` |
 | `document-get` | query | `{ document }` | `DocumentRecordV1` |
-| `document-list` | query | `{ type?; status?: 'active' \| 'archived' \| 'trashed'; project?: string \| null \| 'all'; tag?; part?: string \| null; query?: string (1 to 200); sort?: 'recent' \| 'title' \| 'type'; limit?: 1 to 200; offset? }`. `part` is a folder of the project, or `null` for the documents in none; one the project does not have is `PROJECT_PART_NOT_FOUND`. `type` sorts by the type's title, then by the document's. Default: active, in the active scope, recent, 50 | `{ documents: DocumentRecordV1[], total }`, only what `decideAccess` allows. `query` matches the title, case-folded. `project: 'all'` spans the projects the actor may enter |
-| `document-rename` | mutation | `{ document; title }` | The record. Undo restores |
+| `document-list` | query | `{ type?; status?: 'active' \| 'archived' \| 'trashed'; project?: string \| null \| 'all'; tag?; part?: string \| null; query?: string (1 to 200); sort?: 'recent' \| 'title' \| 'type'; limit?: 1 to 200; offset?; gone? }`. `part` is a folder of the project, or `null` for the documents in none; one the project does not have is `PROJECT_PART_NOT_FOUND`. `type` sorts by the type's title, then by the document's. Default: active, in the active scope, recent, 50 | `{ documents: DocumentRecordV1[], total }`, only what `decideAccess` allows. `query` matches the title, case-folded. `gone: false` leaves out what a connected app no longer has. `project: 'all'` spans the projects the actor may enter |
+| `document-sync` | mutation | `{ project?: string; instance? }`. `project` defaults to the call's scope | [2.3](#23-documents-a-connected-app-keeps): `{ project, types }`, with how many of each type were listed, added, changed, gone and returned, or why none was |
+| `document-rename` | mutation | `{ document; title }`. One a connected app keeps is `DOCUMENT_HELD_BY_APP`, here, in a move, and in a trash while the app has it | The record. Undo restores |
 | `document-update` | mutation | `{ document; tags?; part?: string \| null; status?: 'active' \| 'archived' }`. A `part` its project does not have is `PROJECT_PART_NOT_FOUND`; a call that changes only the part leaves `updatedAt` and `updatedBy`; an app may not change it, and no command tells one of it | The record. Undo restores, with no part where the project no longer had the one it was in, and is refused whole once that part has been taken out since |
 | `document-move` | mutation | `{ document; project: string \| null }` | The record. Undo moves back, unless its type is not made where it was. Refused with `EDITOR_TAB_DIRTY` while a tab of it holds an unsaved change, in any scope's editor record; its tabs in the scope it leaves then close (amended by step 10, Status deviation 16) |
 | `document-trash` | mutation | `{ document }` | The record. Undo: `document-restore`. Refused with `EDITOR_TAB_DIRTY` while a tab of it holds an unsaved change, in any scope's editor record, its suggestion naming `editor-close { tab, discard: true }`, which saves the person's editor first, while the tab is open; checked in the same step as its tabs close, as `app-switch` closes a surface, none of them unsaved (amended by step 10, Status deviation 16) |
@@ -560,6 +648,10 @@ Every code has a suggestion and joins `LoamKernelErrorCode` or the manifest's re
 | `DOCUMENT_TRASHED` | A mutation of a trashed document | A failure, journaled | `document-restore` |
 | `DOCUMENT_TYPE_MISMATCH` | An instance command of another type | A failure, journaled | `document-get`'s `type` |
 | `DOCUMENT_TYPE_UNAVAILABLE` | The owning plugin is refused, failed, disabled or gone | A failure, and shown in the tab; the record stays | `app-list`, or redeploy it |
+| `DOCUMENT_HELD_BY_APP` | [2.3](#23-documents-a-connected-app-keeps): a change to a document that is its app's to make, or a tab for one | A failure, journaled | Use the app's own commands |
+| `DOCUMENT_GONE` | `document-open` of one its app no longer has | A failure, journaled; the record stays | Bring it back in the app, or `document-trash` |
+| `DOCUMENT_LIST_UNAVAILABLE`, `DOCUMENT_LIST_INVALID`, `DOCUMENT_LIST_TOO_LARGE` | `document-sync`: the app has no such command or could not be asked, or its answer is wrong or too large | A failure when no app answered, else a warning; a notice on the app; its documents stay as they were | Connect the app, or report it to who makes it |
+| `DOCUMENT_LIST_UNSAVED` | `document-sync`: Loam's own store could not write what the app holds, or could not be read before anybody was asked | A failure when no app's was written, else a warning; no notice, since the app did nothing wrong; its documents stay as they were | Ask again |
 | `DOCUMENT_TYPE_CONFLICT` | [2.2](#22-the-registry) | A notice on the later app; that type is unregistered | Rename the type |
 | `DOCUMENT_TEMPLATE_UNKNOWN` | `document-create` names a template the type lacks | A failure | `document-type-list` |
 | `DOCUMENT_SCOPE_UNSUPPORTED` | A type at a level it is not made at, on create, move or import | A failure, journaled | Name a project, or `one-offs`; for a type made only outside one, the workspace |
@@ -791,11 +883,12 @@ Trash                       (`document-list status: 'trashed'`)
   - The move is said in a toast with `Open`, which opens the document in its new project, and `Undo` where the command gives one. An undo is said the same way. Its refusal says why, and what to do. It puts nothing back once the document has been moved again. A document somebody else had already moved there is said to have been there.
   - Focus goes back to the row or the tab. Once that has gone with the document, it goes to the row the list gives focus to when one leaves, as above, or to the tab that shows now, or to main.
   - The dialog closes when the project or the person it was asked in changes, or does not open. Asked for another document before it shows, it opens for that one. Its toasts are for that person alone, and their Undo goes with them. A menu asks for it with the event `loam-move-document`, whose detail is `{ document }`, and from the panel `goesOn` too, which says whether the person has gone on to something else, and then it does not open.
+- **A connected app's document** ([2.3](#23-documents-a-connected-app-keeps)) is one row among the others, by its name or date, with its type's icon. The row says when the app no longer has it or is not connected. It goes in a folder as any other does, by its menu or by dragging, and Loam alone keeps that. Its menu has Put in a folder, Links, and Trash once it is gone: Loam does not open it beside, rename it or move it to a project.
 - **`tree`'s reader** is the same as an app's ([7.4](../2-scope-projects/spec.md#74-sidebar-header-and-status-bar)), for the part's rules only: this tree is the shell's, and reads commands.
 
 ### 8.2 The list
 
-With no tab open: `h1` `Documents`, a filter field (`document-list`'s `query`), type and tag filters, and a table of title, type, project when `project: 'all'`, updated, and owner. `Trash` in the sidebar shows the same table with `Restore`, and `Trashed <date>, kept until <date>`. Empty: `No documents yet`, with the New button's menu.
+With no tab open: `h1` `Documents`, a filter field (`document-list`'s `query`), type and tag filters, and a table of title, type, project when `project: 'all'`, updated, and owner, which for a connected app's document is the app. `Trash` in the sidebar shows the same table with `Restore`, and `Trashed <date>, kept until <date>`. Empty: `No documents yet`, with the New button's menu.
 
 **Search** is the title, through `document-list`, and through the palette: `palette-search` gains `kind: 'document'` rows, from a `PaletteIndex` over every active record, built in stage B and updated on `document-*` events, **each result filtered through `decideAccess` at query time,** so a sign-out or a change of members never shows an old actor's titles. **Content search does not land here,** so phase 0's A5 stays unmeasured; that row's "when search lands" stands.
 

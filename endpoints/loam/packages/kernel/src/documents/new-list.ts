@@ -129,7 +129,8 @@ export function createNewParts(deps: NewDeps): NewParts {
 				}
 			}
 			for (const app of apps.summaries()) {
-				if (app.state !== 'ready' && app.state !== 'loading') continue;
+				// A connected app declares none, and has no port to ask.
+				if (app.kind === 'mounted' || (app.state !== 'ready' && app.state !== 'loading')) continue;
 				for (const { title, icon, command, scope_levels } of apps.port(app.instance).manifest.ui
 					?.new ?? []) {
 					// Only the app's own command, whatever its manifest says, so New never runs another's as the person.

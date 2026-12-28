@@ -61,6 +61,7 @@ export const SHELL_COMMAND_NAMES = [
 	'document-create',
 	'document-get',
 	'document-list',
+	'document-sync',
 	'document-rename',
 	'document-update',
 	'document-move',

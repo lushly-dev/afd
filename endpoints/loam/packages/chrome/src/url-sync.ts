@@ -120,6 +120,8 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	let inbox = false;
 	/** Whether the builder has been shown, so the `builder` chunk follows every later state (phase 7's 7.1). */
 	let builder = false;
+	/** Whether the kernel ran it. */
+	const ran = async (name: string, input?: object) => (await kernel.call(name, input)).success;
 	const queued = (task: () => Promise<void>): Promise<void> => {
 		queue = queue.then(task).catch(reportError);
 		return queue;
@@ -145,45 +147,40 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 				// An app route switches and opens in one `scope-set`, which the kernel refuses before any
 				// switch when the app cannot open there (`canOpen`): an instance that does not list the
 				// project, a disabled one (N3, N4).
-				const input =
-					route.kind === 'app'
-						? { project: project ?? null, app: route.instance }
-						: { project: project ?? null };
-				if (!(await kernel.call('scope-set', input)).success) return false;
+				const app = route.kind === 'app' ? { app: route.instance } : {};
+				if (!(await ran('scope-set', { project: project ?? null, ...app }))) return false;
 				state = await host.readState();
 			}
 		}
 		if (route.kind === 'app') {
 			let { path } = state;
 			if (state.active !== route.instance) {
-				if (!(await kernel.call('app-open', { instance: route.instance })).success) return false;
+				if (!(await ran('app-open', { instance: route.instance }))) return false;
 				path = '';
 			}
 			const rest = route.rest.join('/');
-			return (
-				rest === path ||
-				(await kernel.call('app-route-set', { instance: route.instance, path: rest })).success
-			);
+			return rest === path || ran('app-route-set', { instance: route.instance, path: rest });
 		}
 		if (route.kind === 'root' || route.kind === 'workspace') {
-			return (
-				!navigated ||
-				(state.active === null && state.section === null) ||
-				(await kernel.call('app-close')).success
-			);
+			return !navigated || (state.active === null && state.section === null) || ran('app-close');
 		}
 		const section = route.kind === 'project' ? 'projects' : route.section;
-		const rest = route.kind === 'project' ? '' : route.rest.join('/');
+		let rest = route.kind === 'project' ? '' : route.rest.join('/');
 		const here = state.active === null && state.section === section && state.path === rest;
 		// A document's deep link runs `document-open` (documents specification, 5.1): the documents section's
 		// path is its active tab's document, so one already open there runs nothing, as after a reload (6).
 		if (section === 'documents' && rest !== '') {
-			return (
-				here ||
-				(!rest.includes('/') && (await kernel.call('document-open', { document: rest })).success)
-			);
+			if (here || rest.includes('/')) return here;
+			const { success, error } = await kernel.call('document-open', { document: rest });
+			if (!error?.details?.kept) return success;
+			// The project's list still has it, and its app does not open it: gone from there, turned off or removed. So that
+			// list, and why.
+			void kernel.call('toast-show', {
+				message: `${error.message}. ${error.suggestion}`.slice(0, 200),
+			});
+			rest = '';
 		}
-		return here || (await kernel.call('section-open', { section, path: rest })).success;
+		return here || ran('section-open', { section, path: rest });
 	}
 
 	/**
@@ -236,13 +233,13 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 					);
 					to = record.data?.state.project ?? null;
 				}
-				let set = await kernel.call('scope-set', { project: to });
+				let set = await ran('scope-set', { project: to });
 				// The record's project, refused to this actor now: the workspace, as stage A would have chosen.
-				if (!set.success && refused && to !== null) {
-					set = await kernel.call('scope-set', { project: null });
+				if (!set && refused && to !== null) {
+					set = await ran('scope-set', { project: null });
 				}
 				// Never apply a route against a state the kernel did not take: main says so, as the URL does.
-				if (!set.success) return false;
+				if (!set) return false;
 				state = await host.readState();
 			}
 			return !refused && apply(route, state, false);
@@ -415,8 +412,7 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 		const state = await host.readState();
 		if (!state.pending) return;
 		await under(async () => {
-			const set = await kernel.call('scope-set', { project: state.scope.project ?? null });
-			return set.success ? undefined : false;
+			return (await ran('scope-set', { project: state.scope.project ?? null })) ? undefined : false;
 		});
 	}
 	if (host.urlBooted) {

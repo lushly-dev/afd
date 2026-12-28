@@ -413,7 +413,7 @@ change.**
 | `boot.title`, `icon`, `order` | What phase 1's `app-list` computes: the entry's override, then the manifest's, then the default |
 | `boot.kind` | `plugin.kind`, or `native` when the manifest cannot be read |
 | `boot.scope_levels` | `app.scope_levels`, default `["workspace"]`. A mounted entry with `projects` is `["project"]` ([9.1](#91-an-instance-and-its-projects-d55)) |
-| `boot.rail` | `false` when the manifest declares `ui.documents` and no rail, sidebar or main ([8.3](#83-new-keys)). `true` otherwise, also for a refused package |
+| `boot.rail` | `false` when the manifest of a `native` or `view` app declares `ui.documents` and no rail, sidebar or main ([8.3](#83-new-keys)). `true` otherwise, also for a refused package and a connected app |
 | `boot.parts`, `boot.layout` | The parts the surfaces declare, and `ui.layout`. Stage A gives them to `firstLayoutOf(parts, layout)`, `firstLayout` of `apps/entry.ts` moved to `layout.ts` |
 | `boot.refusal` | `null`, or the `{ code, message, suggestion }` that `readManifest` or the entry's checks refused it with |
 
@@ -1269,7 +1269,7 @@ P3 gives Loam `app`, `native`, `view`, `ui` and `agent`, so every new key is und
 | `ui.surfaces.sidebar.shape` | Adds `tree`, for native and view, needing `command`. Its row in `refusal-map.ts` goes |
 | `ui.project_summary` | `{ command }`, [7.7](#77-project-summary). `MANIFEST_SUMMARY_INVALID`. Refused for `mounted`, as its commands are unknown until discovery |
 | `ui.documents`, `ui.new` | [Documents specification](../2-documents/spec.md#2-the-document-type-registry) |
-| A rail-less plugin | No new key. A manifest with `ui.documents`, and no `ui.surfaces.rail`, `sidebar` or `main`, has `rail: false`. Phase 1's "absent, a default entry" stays for all others |
+| A rail-less plugin | No new key. A manifest with `ui.documents`, and no `ui.surfaces.rail`, `sidebar` or `main`, has `rail: false`. A `mounted` one keeps its entry, the way to its own page (D263). Phase 1's "absent, a default entry" stays for all others |
 
 `REFUSALS_LATER` for those keys in `refusal-map.ts:103-105` goes. `ui.account`, `settings`, `experiments`, `menus` and `automations` keep theirs.
 

@@ -397,7 +397,7 @@ sequenceDiagram
   `agent-member-update`, `agent-member-remove`, `agent-member-confirm`, `agent-member-decline`,
   `agent-member-withdraw`), with
   `member` among the shell's domains; `shell-open`, `event-list`; `document-type-list`, `new-list`, `document-create`,
-  `document-open`, `document-list`, `document-get`, `document-rename`, `document-update`,
+  `document-open`, `document-list`, `document-get`, `document-sync`, `document-rename`, `document-update`,
   `document-move`, `document-trash`, `document-restore`,
   `document-link-add`, `document-link-remove`, `document-link-list`, `document-export`,
   `document-import`; `editor-get`, `editor-activate`, `editor-close`, `editor-pin`, `editor-move`,
