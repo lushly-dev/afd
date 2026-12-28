@@ -262,7 +262,7 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	 * A fetch in `cwd` from `server` that is over a second old, started as the action starts it and
 	 * left running as the runner leaves it at a step's cap: SIGINT ends the action alone.
 	 */
-	async function orphan(t, cwd, server, scheme) {
+	async function orphan(t, cwd, server, scheme, ready = Promise.resolve()) {
 		const sockets = new Set();
 		server.on('connection', (socket) => {
 			sockets.add(socket);
@@ -295,7 +295,14 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 			ended.then(() => assert.fail('the fetch ended before it connected')),
 		]);
 		// `ps` counts whole seconds, and the tests ask for a fetch at least one old.
-		await sleep(2100);
+		let waiting = true;
+		await Promise.race([
+			Promise.all([ready, sleep(2100)]),
+			ended.then(() => {
+				if (waiting) assert.fail('the fetch ended before its pack stopped');
+			}),
+		]);
+		waiting = false;
 		action.kill('SIGINT');
 		assert.deepEqual(await ended, [null, 'SIGINT']);
 		const running = () =>
@@ -307,13 +314,34 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	/** Accepts a connection and never answers its handshake. */
 	const stall = (t, cwd) => orphan(t, cwd, createServer(), 'https');
 
+	/** Runs `git` asynchronously with `input` on stdin so the HTTP server's event loop stays free. */
+	async function gitAsync(args, { env, input }) {
+		const hasInput = input.length > 0;
+		const child = spawn('git', args, {
+			env,
+			stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+		});
+		const chunks = [];
+		child.stdout.on('data', (chunk) => chunks.push(chunk));
+		if (hasInput) {
+			child.stdin.on('error', (error) => {
+				if (error.code !== 'EPIPE') throw error;
+			});
+			child.stdin.end(input);
+		}
+		await once(child, 'close');
+		return Buffer.concat(chunks);
+	}
+
 	/**
 	 * Serves a repository whose pack stops after its first `sent` bytes until `release` is called.
-	 * Until then it answers with `keepalive`, twice a second, or with `drip` more bytes of the pack,
-	 * ten times a second.
+	 * Until then it answers with `keepalive`, five times a second, or—once `start` is called—with
+	 * `drip * 10` bytes a second paced by elapsed monotonic time.
 	 */
 	function halting({ base }, { sent = 100_000, keepalive, drip } = {}) {
 		const { path } = upstream(base);
+		// Skip deflate on incompressible random bytes so fixture setup and upload-pack stay fast under load.
+		git(path, 'config', 'core.compression', '0');
 		writeFileSync(join(path, 'large.bin'), randomBytes(2 ** 23));
 		git(path, 'add', '.');
 		git(path, 'commit', '-q', '-m', 'large');
@@ -321,7 +349,20 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		const released = new Promise((resolve) => {
 			release = resolve;
 		});
+		let markHalted;
+		const halted = new Promise((resolve) => {
+			markHalted = resolve;
+		});
+		let startDrip;
+		const dripStarted = new Promise((resolve) => {
+			startDrip = resolve;
+		});
+		let markFinished;
+		const finished = new Promise((resolve) => {
+			markFinished = resolve;
+		});
 		const server = createHttpServer(async (request, response) => {
+			response.on('error', () => {});
 			const fetching = request.method === 'POST';
 			const type = `application/x-git-upload-pack-${fetching ? 'result' : 'advertisement'}`;
 			response.writeHead(200, { 'content-type': type });
@@ -330,23 +371,74 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 			const input = Buffer.concat(await Array.fromAsync(request));
 			// The protocol Git asks for, as GitHub answers it.
 			const env = { ...process.env, GIT_PROTOCOL: request.headers['git-protocol'] ?? '' };
-			const { stdout } = spawnSync('git', [...args, path], { env, input, maxBuffer: 2 ** 24 });
+			const stdout = await gitAsync([...args, path], { env, input });
 			if (stdout.length < 100_000) return response.end(stdout);
-			response.write(stdout.subarray(0, sent));
+			await new Promise((resolve) => response.write(stdout.subarray(0, sent), resolve));
+			markHalted();
 			let at = sent;
-			const more = () => {
-				response.write(stdout.subarray(at, at + drip));
-				at += drip;
+			let alive;
+			const stopAlive = () => {
+				if (alive) clearInterval(alive);
 			};
-			const alive =
-				(keepalive && setInterval(() => response.write(keepalive), 500)) ||
-				(drip && setInterval(more, 100));
-			response.on('close', () => clearInterval(alive));
+			response.on('close', () => {
+				stopAlive();
+				markFinished();
+			});
+			if (keepalive) {
+				alive = setInterval(() => {
+					if (!response.destroyed) response.write(keepalive);
+				}, 200);
+			} else if (drip) {
+				const rate = drip * 10;
+				const maxBurst = drip * 4;
+				dripStarted.then(() => {
+					if (response.destroyed) return;
+					const startedAt = performance.now();
+					alive = setInterval(() => {
+						if (response.destroyed) return;
+						const target = sent + Math.floor(((performance.now() - startedAt) / 1000) * rate);
+						const n = Math.min(target - at, stdout.length - at, maxBurst);
+						if (n > 0) {
+							response.write(stdout.subarray(at, at + n));
+							at += n;
+						}
+					}, 25);
+				});
+			}
 			await released;
-			clearInterval(alive);
-			response.end(stdout.subarray(at));
+			stopAlive();
+			if (response.destroyed) markFinished();
+			else response.end(stdout.subarray(at), markFinished);
 		});
-		return { server, release };
+		return { server, release, halted, start: startDrip, finished };
+	}
+
+	/** Waits until `git-remote-http` in `cwd` satisfies `predicate({ links, unread })`. */
+	async function waitSocket(cwd, predicate) {
+		for (let tries = 0; tries < 1000; tries++) {
+			const { stdout: pids } = spawnSync('pgrep', ['-x', 'git-remote-http'], { encoding: 'utf8' });
+			let targetPid;
+			for (const pid of pids.split('\n').filter(Boolean))
+				try {
+					if (readlinkSync(`/proc/${pid}/cwd`) === cwd) {
+						targetPid = pid;
+						break;
+					}
+				} catch {}
+			if (targetPid) {
+				const { stdout } = spawnSync('ss', ['-Htnp'], { encoding: 'utf8' });
+				let links = 0;
+				let unread = 0;
+				for (const line of stdout.split('\n')) {
+					if (!line.includes(`pid=${targetPid},`)) continue;
+					links++;
+					unread += Number(line.trim().split(/\s+/)[1]);
+				}
+				if (predicate({ links, unread })) return;
+			}
+			await sleep(25);
+		}
+		assert.fail('git-remote-http never reached the expected socket state');
 	}
 
 	/** The `git index-pack` of the fetch in `cwd`, once it has started. */
@@ -431,12 +523,26 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 
 	it('refuses, and leaves alone, a fetch still receiving at a normal speed', async (t) => {
 		const folders = scratch(t);
-		// Four megabytes a second, four times the limit.
-		const refs = `0032${'1'.repeat(40)} HEAD\n`.repeat(8000);
+		// Four megabytes a second, four times the limit, paced by elapsed monotonic time so
+		// scheduling jitter neither drops speed below the limit nor dumps huge bursts at once.
+		const refLine = `0032${'1'.repeat(40)} HEAD\n`;
+		const rate = 4_000_000;
+		const maxLines = 8000;
 		const steady = createHttpServer((_, response) => {
+			response.on('error', () => {});
 			response.writeHead(200, { 'content-type': 'application/x-git-upload-pack-advertisement' });
 			response.write('001e# service=git-upload-pack\n0000');
-			const drip = setInterval(() => response.write(refs), 100);
+			const startedAt = performance.now();
+			let sentBytes = 0;
+			const drip = setInterval(() => {
+				if (response.destroyed) return;
+				const target = Math.floor(((performance.now() - startedAt) / 1000) * rate);
+				const lines = Math.min(Math.floor((target - sentBytes) / refLine.length), maxLines);
+				if (lines > 0) {
+					response.write(refLine.repeat(lines));
+					sentBytes += lines * refLine.length;
+				}
+			}, 25);
 			response.on('close', () => clearInterval(drip));
 		});
 		const running = await orphan(t, folders.workspace, steady, 'http');
@@ -451,10 +557,10 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 
 	it('refuses, and leaves alone, a fetch whose unpacking is behind its connection', async (t) => {
 		const folders = scratch(t);
-		const { server, release } = halting(folders);
+		const { server, release, halted } = halting(folders);
 		git(folders.workspace, 'init', '-q');
 		git(folders.workspace, 'config', 'fetch.unpackLimit', '1');
-		const fetching = orphan(t, folders.workspace, server, 'http');
+		const fetching = orphan(t, folders.workspace, server, 'http', halted);
 		const unpacker = await unpacking(folders.workspace);
 		process.kill(unpacker, 'SIGSTOP');
 		t.after(() => {
@@ -465,17 +571,17 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		});
 		release();
 		const running = await fetching;
-		// The rest of the pack filled the connection long ago, and nothing has arrived since.
-		await sleep(1100);
+		// Wait until the rest of the pack has filled the connection while unpacking is stopped.
+		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread > 0);
 		await refuses(folders, {}, /, [1-9]\d* bytes unread, /);
 		assert.ok(running());
 	});
 
 	it('stops a fetch that went silent part way through its pack', async (t) => {
 		const folders = scratch(t);
-		const { server } = halting(folders);
-		const running = await orphan(t, folders.workspace, server, 'http');
-		await sleep(1100);
+		const { server, halted } = halting(folders);
+		const running = await orphan(t, folders.workspace, server, 'http', halted);
+		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
 		const allowed = await run(allow, folders);
 		assert.equal(allowed.status, 0, allowed.output);
 		assert.ok(!running());
@@ -487,8 +593,10 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 
 	it('stops a very slow fetch that has read all it received', async (t) => {
 		const folders = scratch(t);
-		const { server } = halting(folders, crawl);
-		const running = await orphan(t, folders.workspace, server, 'http');
+		const { server, halted, start } = halting(folders, crawl);
+		const running = await orphan(t, folders.workspace, server, 'http', halted);
+		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
+		start();
 		// Long enough to receive more than the limit allows in one second.
 		const allowed = await run(allow, folders, { WINDOW_SECONDS: '5' });
 		assert.equal(allowed.status, 0, allowed.output);
@@ -505,11 +613,44 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		);
 	});
 
+	it('measures a slow fetch by actual elapsed time when the window runs long', async (t) => {
+		const folders = scratch(t);
+		const { server, halted, start } = halting(folders, crawl);
+		const running = await orphan(t, folders.workspace, server, 'http', halted);
+		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
+		// Stretch the 2-second window to 5 seconds so ~2.5 MB arrives at 501 KB/s: dividing by the
+		// nominal 2 seconds would misreport ~1.25 MB/s and refuse, while actual elapsed time sees ~501 KB/s.
+		const bin = join(folders.base, 'bin');
+		mkdirSync(bin);
+		const realSleep = execFileSync('bash', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
+		const shim = `#!/bin/bash
+			[ "$1" = 2 ] && exec '${realSleep}' 5
+			exec '${realSleep}' "$@"\n`;
+		writeFileSync(join(bin, 'sleep'), shim, { mode: 0o755 });
+		start();
+		const allowed = await run(allow, folders, {
+			WINDOW_SECONDS: '2',
+			PATH: `${bin}:${process.env.PATH}`,
+		});
+		assert.equal(allowed.status, 0, allowed.output);
+		assert.match(
+			allowed.output,
+			/::warning::The first fetch stalled or was very slow \(\d+ bytes a second/
+		);
+		assert.ok(!running());
+		const [before, after] = received(allowed.output);
+		// More than WINDOW_SECONDS * SLOW_BYTES_PER_SECOND arrived, so nominal division would refuse.
+		assert.ok(
+			after - before > 2 * Number(allow.env.SLOW_BYTES_PER_SECOND),
+			`${before} bytes, then ${after}`
+		);
+	});
+
 	it('stops a fetch seen between data arriving and Git reading it', async (t) => {
 		const folders = scratch(t);
 		const running = await stall(t, folders.workspace);
-		// An `ss` that sees unread bytes at all but the second look of every three. Were each process
-		// looked at once, the fetch, third after the two that started it, would be seen so.
+		// An `ss` that sees unread bytes at all but the second look of every three. Were each
+		// measurement to take only one look instead of three, the fetch would be seen with unread data.
 		const bin = join(folders.base, 'bin');
 		mkdirSync(bin);
 		const real = execFileSync('bash', ['-c', 'command -v ss'], { encoding: 'utf8' }).trim();
@@ -528,8 +669,9 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 		const folders = scratch(t);
 		await stall(t, folders.workspace);
 		assert.equal((await run(allow, folders)).status, 0);
-		const { server } = halting(folders, crawl);
-		const running = await orphan(t, folders.workspace, server, 'http');
+		const { server, halted, start } = halting(folders, crawl);
+		const running = await orphan(t, folders.workspace, server, 'http', halted);
+		start();
 		const failed = await run(again, folders);
 		assert.equal(failed.status, 1, failed.output);
 		assert.match(failed.output, /::error::The repeated checkout failed too, so this job fails\./);
@@ -541,9 +683,13 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 	it('stops a fetch whose server answers with keepalives and sends no pack', async (t) => {
 		const folders = scratch(t);
 		// Git's server says that a pack follows, then sends empty packets while it prepares it.
-		const { server } = halting(folders, { sent: '000dpackfile\n'.length, keepalive: '0005\x01' });
-		const running = await orphan(t, folders.workspace, server, 'http');
+		const { server, halted } = halting(folders, {
+			sent: '000dpackfile\n'.length,
+			keepalive: '0005\x01',
+		});
+		const running = await orphan(t, folders.workspace, server, 'http', halted);
 		assert.ok(running());
+		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
 		const allowed = await run(allow, folders);
 		assert.equal(allowed.status, 0, allowed.output);
 		assert.ok(!running());
@@ -555,11 +701,33 @@ describe('the step that allows the repeat', { skip: process.platform !== 'linux'
 
 	it('refuses a fetch that goes on while the step watches it', async (t) => {
 		const folders = scratch(t);
-		const { server, release } = halting(folders);
-		await orphan(t, folders.workspace, server, 'http');
-		await sleep(1100);
+		const { server, release, halted, finished } = halting(folders);
+		await orphan(t, folders.workspace, server, 'http', halted);
+		await waitSocket(folders.workspace, ({ links, unread }) => links > 0 && unread === 0);
+		// Hold the window's sleep open until the test process has seen the first report and sent
+		// the rest of the pack, so a starved test process never races the 1-second window.
+		const bin = join(folders.base, 'bin');
+		mkdirSync(bin);
+		const realSleep = execFileSync('bash', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
+		const gate = join(folders.base, 'pack-sent');
+		const shim = `#!/bin/bash
+			if [ "$1" = 1 ]; then
+				i=0
+				while [ ! -e '${gate}' ] && [ "$i" -lt 500 ]; do '${realSleep}' 0.02; i=$((i + 1)); done
+			fi
+			exec '${realSleep}' "$@"\n`;
+		writeFileSync(join(bin, 'sleep'), shim, { mode: 0o755 });
+		let triggered = false;
+		const resume = () => {
+			if (triggered) return;
+			triggered = true;
+			release();
+			finished.then(() => {
+				if (existsSync(folders.base)) writeFileSync(gate, '');
+			});
+		};
 		// It looks stalled at first, and has ended or received the rest by the second look.
-		const refused = await run(allow, folders, {}, release);
+		const refused = await run(allow, folders, { PATH: `${bin}:${process.env.PATH}` }, resume);
 		assert.equal(refused.status, 1, refused.output);
 		assert.match(refused.output, /^After 1 more seconds:$/m);
 		assert.ok(existsSync(join(folders.workspace, '.git')));
