@@ -1144,6 +1144,46 @@ class TestCoverage:
         assert report.summary.errors_untested == ["VALIDATION_ERROR"]
         assert report.summary.errors_coverage == 50.0
 
+    def test_repeated_errors_and_known_names_count_once(self):
+        not_found = Expectation(success=False, error={"code": "NOT_FOUND"})
+        scenario = Scenario(
+            name="Missing Todo",
+            description="Missing",
+            job="crud",
+            steps=[
+                Step(command="todo-create", expect=Expectation(success=True)),
+                Step(command="todo-get", expect=not_found),
+                Step(command="todo-update", expect=not_found),
+                Step(
+                    command="todo-update",
+                    expect=Expectation(success=False, error={"code": "CONFLICT"}),
+                ),
+            ],
+        )
+        report = scenario_coverage(
+            [(scenario, "missing.yaml")],
+            known_commands=["todo-create", "todo-list", " todo-list ", ""],
+            known_errors=["NOT_FOUND", "VALIDATION_ERROR", "VALIDATION_ERROR"],
+        )
+        blank = scenario_coverage(
+            [(scenario, "missing.yaml")], known_commands=[" "], known_errors=[""]
+        )
+
+        assert [(e.error_code, e.scenario_count, e.tested_in) for e in report.error_coverage] == [
+            ("NOT_FOUND", 1, ["missing.yaml"]),
+            ("CONFLICT", 1, ["missing.yaml"]),
+        ]
+        assert report.summary.commands_known == 2
+        assert report.summary.commands_untested == ["todo-list"]
+        assert report.summary.commands_coverage == 50.0
+        assert report.summary.errors_known == 2
+        assert report.summary.errors_untested == ["VALIDATION_ERROR"]
+        assert report.summary.errors_coverage == 50.0
+        assert blank.summary.commands_known is None
+        assert blank.summary.commands_coverage is None
+        assert blank.summary.errors_known is None
+        assert blank.summary.errors_coverage is None
+
     def test_has_error_tests(self):
         report = scenario_coverage(self._make_scenarios())
         delete_cov = next(c for c in report.command_coverage if c.command == "todo-delete")
@@ -1266,6 +1306,14 @@ class TestReporter:
         text = output.getvalue()
         assert "Failed steps" in text
         assert "failing-cmd" in text
+
+        verbose_output = StringIO()
+        TerminalReporter(
+            format="human", verbose=True, colors=False, output=verbose_output
+        ).report_scenario(result)
+        for shown in ("failing-cmd", "success mismatch", "success equals True (got False)"):
+            assert shown in text
+            assert shown in verbose_output.getvalue()
 
     def test_step_progress(self):
         output = StringIO()

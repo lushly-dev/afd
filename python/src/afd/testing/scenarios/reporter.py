@@ -208,6 +208,10 @@ class TerminalReporter:
                     f"  {step_icon} {step_result.command} "
                     f"{_colorize(step_duration, 'gray', self._colors)}"
                 )
+                if step_result.error:
+                    self._write(
+                        _colorize(f"      {step_result.error.message}", "red", self._colors)
+                    )
                 for assertion in step_result.assertions:
                     if not assertion.passed or self._verbose:
                         assert_icon = "\u2713" if assertion.passed else "\u2717"

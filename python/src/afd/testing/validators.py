@@ -186,7 +186,8 @@ def validate_result(
         )
 
     if confidence is not None:
-        if not isinstance(confidence, (int, float)):
+        # bool is an int subclass, so refuse it by name
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
             errors.append(
                 ValidationError(
                     path="confidence",
@@ -194,7 +195,8 @@ def validate_result(
                     code="INVALID_CONFIDENCE_TYPE",
                 )
             )
-        elif confidence < 0 or confidence > 1:
+        # Written as a negated range because every comparison with NaN is false
+        elif not 0 <= confidence <= 1:
             errors.append(
                 ValidationError(
                     path="confidence",
