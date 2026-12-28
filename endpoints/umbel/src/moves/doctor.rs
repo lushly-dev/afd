@@ -16,7 +16,7 @@ use std::path::Path;
 
 use crate::backends::has_backend_config;
 use crate::doctor::Check;
-use crate::workspace::{Config, Layout, Workspace};
+use crate::workspace::{Config, FoundBy, Layout, Located, Overrides, Workspace};
 
 /// Doctor check id for space move health (phase 6 specification, section 7.2).
 pub(crate) const SPACES_MOVES_CHECK: &str = "spaces.moves";
@@ -70,8 +70,17 @@ pub(crate) fn check_spaces_moves_config(
         let refreshed = ws.with_fresh_config(config.clone());
         return check_spaces_moves(&refreshed, now_ms);
     }
-    match Workspace::open(root) {
+    let located = Located {
+        root: root.to_path_buf(),
+        found_by: FoundBy::Flag,
+    };
+    match Workspace::open_located_without_state_init(&located, &Overrides::default()) {
         Ok(workspace) => check_spaces_moves(&workspace, now_ms),
+        Err(_) if any_embedded_move_marks(config, root, None) => Check::fail(
+            SPACES_MOVES_CHECK,
+            "workspace could not be opened to inspect embedded move marks",
+            "Check umbel.toml and workspace access, then rerun workspace-doctor.",
+        ),
         Err(_) => {
             if !has_backend_config(config) {
                 Check::pass(SPACES_MOVES_CHECK, "no space moves in progress")
@@ -759,6 +768,38 @@ fn check_spaces_moves_pg(workspace: &Workspace, now_ms: i64) -> Check {
 mod tests {
     use super::*;
     use crate::doctor::CheckStatus;
+
+    #[test]
+    fn standalone_move_check_does_not_initialize_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "config_version = 10\n[principal]\nlocal_id = 'ada'\n[spaces.main]\n";
+        let config = crate::workspace::ConfigFile::parse(text)
+            .unwrap()
+            .into_config(dir.path())
+            .unwrap();
+        std::fs::write(dir.path().join("umbel.toml"), text).unwrap();
+        let check = check_spaces_moves_config(&config, dir.path(), 0, None);
+        assert_eq!(check.status, CheckStatus::Pass);
+        assert!(!Layout::new(dir.path()).keys_dir().exists());
+    }
+
+    #[test]
+    fn standalone_move_check_fails_on_unopenable_marked_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::workspace::ConfigFile::parse("config_version = 10\n[spaces.main]\n")
+            .unwrap()
+            .into_config(dir.path())
+            .unwrap();
+        let path = Layout::new(dir.path()).space_state_dir(&config.spaces[0].id);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join("frozen.json"),
+            br#"{"moveId":"mv-1","targetBackend":"pg1","frozenAt":"2026-12-01T00:00:00.000Z"}"#,
+        )
+        .unwrap();
+        let check = check_spaces_moves_config(&config, dir.path(), 0, None);
+        assert_eq!(check.status, CheckStatus::Fail);
+    }
 
     #[test]
     fn spaces_moves_doctor_reuses_workspace_connection_limit() {

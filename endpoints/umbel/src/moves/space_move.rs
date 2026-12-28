@@ -1017,13 +1017,27 @@ pub(crate) fn run_store_move_abort(
     )
     .map_err(|e| move_error_to_command_error(&e, true))?;
     if let Some(rmark) = src_state.retired {
-        return Err(move_error_to_command_error(
-            &MoveError::Moved {
+        if !rmark.completed {
+            match ops::resume_retire_on_backend(workspace, pg_hub, &space, &source_backend) {
+                // As on open, contention during cleanup does not change the durable decision.
+                Ok(_) => stores.evict_space(space.as_str()),
+                Err(MoveError::Store(StoreError::Busy)) => {}
+                Err(err) => return Err(move_error_to_command_error(&err, true)),
+            }
+        }
+        let move_id = Some(rmark.move_id);
+        let err = if src_state.retired_aborted {
+            MoveError::Unsynced {
+                move_id,
+                reason: "move was aborted".to_owned(),
+            }
+        } else {
+            MoveError::Moved {
                 to: rmark.target_backend,
-                move_id: Some(rmark.move_id),
-            },
-            true,
-        ));
+                move_id,
+            }
+        };
+        return Err(move_error_to_command_error(&err, true));
     }
     let Some(fmark) = src_state.frozen else {
         // If no freeze remains on the source, still recover any authenticated orphaned `copying`

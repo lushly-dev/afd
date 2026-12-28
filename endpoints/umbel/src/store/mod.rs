@@ -1236,3 +1236,85 @@ mod tests {
         assert!(!sanitized_unsupported.to_string().contains("pg-secret-prod"));
     }
 }
+
+#[cfg(all(test, feature = "store-embedded"))]
+mod move_tests {
+    use crate::moves::MoveError;
+    use crate::workspace::Workspace;
+    use std::{fs, sync::Arc};
+
+    fn workspace(
+        extra: &str,
+    ) -> Result<(tempfile::TempDir, Workspace), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("umbel.toml"),
+            format!("config_version = 10\n[principal]\nlocal_id = 'ada'\n[spaces.main]\n{extra}"),
+        )?;
+        let ws = Workspace::open(dir.path())?;
+        Ok((dir, ws))
+    }
+
+    fn reconcile(ws: Workspace) -> Result<(), MoveError> {
+        super::Stores::new(Arc::new(ws)).reconcile_space_on_open("main")
+    }
+
+    #[cfg(not(feature = "store-postgres"))]
+    #[test]
+    fn empty_embedded_space_requires_checking_declared_peers() {
+        let (_dir, ws) = workspace(
+            "backend = 'embedded'
+[backends.pg1]
+kind = 'postgres'
+host = '127.0.0.1'
+port = 1
+database = 'umbel'
+user = 'umbel_rt'
+password_file = 'dummy.pw'
+[keyring]
+kind = 'files'",
+        )
+        .unwrap();
+        let result = reconcile(ws);
+        assert!(
+            matches!(result, Err(MoveError::TargetUnavailable { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn legacy_retirement_blocks_open() {
+        let (_dir, ws) = workspace("").unwrap();
+        let path = ws.layout().space_state_dir(&ws.config().spaces[0].id);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("moved.json"), "{}").unwrap();
+        assert!(matches!(reconcile(ws), Err(MoveError::Corrupt { .. })));
+    }
+
+    #[test]
+    fn memory_only_freeze_blocks_open() {
+        let (_dir, ws) = workspace("").unwrap();
+        let path = ws.layout().space_state_dir(&ws.config().spaces[0].id);
+        fs::create_dir_all(&path).unwrap();
+        use umbel_store::{MemoryStore, conformance::samples};
+        let mem = umbel_store_embedded::SqliteMemoryStore::open(&path, "main", Default::default())
+            .unwrap();
+        let mut entry = samples::memory_entry(1, "human:ada", &["space"], "seed", "initial");
+        entry.scope.space = "main".to_owned();
+        entry.envelope.space = "main".to_owned();
+        samples::agree(&mut entry);
+        mem.write(samples::memory_batch(samples::MEMORY_AT, vec![entry]))
+            .unwrap();
+        drop(mem);
+        assert!(!path.join("store/store.sqlite3").exists());
+        rusqlite::Connection::open(path.join("store/memory.sqlite3")).unwrap().execute(
+            "INSERT INTO meta (key,value) VALUES ('move_frozen',?1)",
+            [r#"{"moveId":"mv-1","targetBackend":"pg1","frozenAt":"2026-12-01T00:00:00.000Z"}"#],
+        ).unwrap();
+        let result = reconcile(ws);
+        assert!(
+            matches!(result, Err(MoveError::TargetUnavailable { .. })),
+            "{result:?}"
+        );
+    }
+}
