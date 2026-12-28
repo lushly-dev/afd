@@ -532,6 +532,54 @@ async fn the_same_key_replays_and_another_call_under_it_is_refused() {
 }
 
 #[test]
+fn a_closed_review_opens_again_only_for_a_proposal_added() {
+    let stub = support::stub::Stub::default();
+    let captured = stub.call(
+        "ideas-capture",
+        json!({ "ideas": BEDS[..2].iter().map(|s| json!({ "statement": s, "type": "principle" })).collect::<Vec<_>>() }),
+    );
+    let ids: Vec<&str> = data(&captured)["ideas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    let input = json!({ "idempotencyKey": "cold-frame", "proposals": [affirm(ids[0])] });
+    let first = stub.call("ideas-review-stage", input.clone());
+    let review = str_of(data(&first), "/review").to_owned();
+    let state = || stub.body("review", &review).unwrap()["state"].clone();
+    data(&stub.call(
+        "ideas-review-unstage",
+        json!({ "review": review, "all": true }),
+    ));
+    assert_eq!(state(), "closed");
+
+    let again = stub.call("ideas-review-stage", input);
+    assert_eq!(data(&again)["added"], 0);
+    assert_eq!(state(), "closed", "a replay adds nothing");
+
+    let more = json!({ "review": review, "proposals": [affirm(ids[1])] });
+    for whole_batch in [false, true] {
+        {
+            let mut stub = stub.state.lock().unwrap();
+            if whole_batch {
+                // After the write that opens the review.
+                stub.fail_batch = Some(stub.writes.len() + 1);
+            } else {
+                stub.refuse_in_batch =
+                    Some((0, umbel_sdk::HostError::Io("the disk is full".to_owned())));
+            }
+        }
+        let refused = stub.call("ideas-review-stage", more.clone());
+        assert_eq!(refused["success"], false);
+        assert_eq!(state(), "closed", "whole batch: {whole_batch}");
+    }
+
+    assert_eq!(data(&stub.call("ideas-review-stage", more))["added"], 1);
+    assert_eq!(state(), "open");
+}
+
+#[test]
 fn a_stage_that_failed_part_way_is_finished_by_the_same_key() {
     // A host cannot be made to stop between two puts, so the handler runs on the stub: the
     // third proposal's record is lost, as if the call stopped before it.

@@ -491,3 +491,178 @@ fn fresh_digest_cleans_sibling() {
     data(&s.person(APPLY, input));
     assert!(s.body("idea", &k).unwrap().get("reviewProgress").is_none());
 }
+
+/// An idea whose rewording stopped after its wording was written and before the decision.
+fn stopped_reword() -> (Stub, String, Value) {
+    let s = Stub::default();
+    let out = s.call(
+        "ideas-capture",
+        json!({"ideas":[{"statement":KEEP,"type":"principle"}]}),
+    );
+    let id = data(&out)["ideas"][0]["id"].as_str().unwrap().to_owned();
+    let input = reword(&s, &id, "Plant beans.");
+    s.state.lock().unwrap().fail_decision = Some(0);
+    assert_eq!(s.person(APPLY, input.clone())["success"], false);
+    (s, id, input)
+}
+fn reword(s: &Stub, id: &str, statement: &str) -> Value {
+    stage(
+        s,
+        json!([{"decide":"reword","idea":id,"version":1,"reason":"Clearer.","statement":statement}]),
+    )
+}
+/// The numbers of an idea's held wordings.
+fn held(s: &Stub, id: &str) -> Vec<u64> {
+    (1..9)
+        .filter(|n| {
+            s.body("wording", &format!("{id}.{n}"))
+                .is_some_and(|w| w["role"] == "held")
+        })
+        .collect()
+}
+/// The idea holds only its first wording of `wordings`, and can be reworded.
+fn rewords_again(s: &Stub, id: &str, wordings: u64) {
+    assert_eq!(held(s, id), [1]);
+    assert_eq!(s.body("idea", id).unwrap()["wordings"], wordings);
+    let next = reword(s, id, "Plant leeks.");
+    assert_eq!(data(&s.person(APPLY, next))["applied"]["reword"], 1);
+    assert_eq!(held(s, id), [wordings + 1]);
+}
+
+#[test]
+fn a_failed_reword_left_out_leaves_one_held_wording() {
+    let (s, id, input) = stopped_reword();
+    assert_eq!(held(&s, &id), [1]);
+    let out = exclude(&s, input);
+    assert_eq!(data(&out)["pulled"].as_array().unwrap().len(), 1);
+    let left = s.body("wording", &format!("{id}.2")).unwrap();
+    assert_eq!(left["role"], "withdrawn");
+    rewords_again(&s, &id, 2);
+}
+
+#[test]
+fn a_held_wording_an_earlier_version_left_is_withdrawn() {
+    let (s, id, input) = stopped_reword();
+    let key = ("wording".to_owned(), format!("{id}.2"));
+    s.state.lock().unwrap().records.get_mut(&key).unwrap()["role"] = json!("held");
+    data(&exclude(&s, input));
+    rewords_again(&s, &id, 2);
+}
+
+#[test]
+fn leaving_out_a_reword_can_stop_at_any_write_and_be_taken_back() {
+    for stop in 0..20 {
+        let (s, id, mut input) = stopped_reword();
+        s.state.lock().unwrap().stop_write = Some(stop);
+        let out = exclude(&s, input.clone());
+        if out["success"] == true {
+            assert!(stop > 0);
+            return;
+        }
+        let shown = s.call("ideas-review-show", json!({"review":input["review"]}));
+        input["digest"] = data(&shown)["digest"].clone();
+        let out = s.person(APPLY, input);
+        if data(&shown)["total"] == 1 {
+            assert_eq!(data(&out)["applied"]["reword"], 1, "stop {stop}: {out}");
+            assert_eq!(held(&s, &id), [2], "stop {stop}");
+        }
+    }
+    panic!("never reached the end")
+}
+
+#[test]
+fn a_refused_reword_taken_out_leaves_one_held_wording() {
+    let s = Stub::default();
+    let out = s.call(
+        "ideas-capture",
+        json!({"ideas":[{"statement":KEEP,"type":"principle"}]}),
+    );
+    let id = data(&out)["ideas"][0]["id"].as_str().unwrap();
+    let input = reword(&s, id, "Plant beans.");
+    s.state.lock().unwrap().refuse_decision = true;
+    assert_eq!(s.person(APPLY, input.clone())["success"], false);
+    s.state.lock().unwrap().refuse_decision = false;
+    let out = s.call(
+        "ideas-review-unstage",
+        json!({"review":input["review"],"all":true}),
+    );
+    assert_eq!(data(&out)["unstaged"], 1);
+    rewords_again(&s, id, 2);
+}
+
+#[test]
+fn a_reword_applied_again_and_left_out_leaves_one_held_wording() {
+    let (s, id, first) = stopped_reword();
+    data(&s.person(APPLY, first.clone()));
+    let back = reverse(&s, &first);
+    data(&s.person(APPLY, back.clone()));
+    let again = reverse(&s, &back);
+    let decided = s.decided().len();
+    s.state.lock().unwrap().fail_decision = Some(decided);
+    assert_eq!(s.person(APPLY, again.clone())["success"], false);
+    data(&exclude(&s, again));
+    rewords_again(&s, &id, 3);
+}
+
+#[test]
+fn a_reword_skipped_while_its_siblings_are_applied_again_frees_its_number() {
+    let s = Stub::default();
+    let out = s.call("ideas-capture", json!({"ideas":(0..2).map(|i|json!({"statement":format!("Rose bed {i}."),"type":"principle"})).collect::<Vec<_>>()}));
+    let ids: Vec<_> = data(&out)["ideas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    let first = stage(
+        &s,
+        json!(ids.iter().map(|id| json!({"decide":"reword","idea":id,"version":1,"reason":"Clearer.","statement":"Plant beans."})).collect::<Vec<_>>()),
+    );
+    data(&s.person(APPLY, first.clone()));
+    let back = reverse(&s, &first);
+    data(&s.person(APPLY, back.clone()));
+    let again = reverse(&s, &back);
+    let decided = s.decided().len();
+    s.state.lock().unwrap().fail_decision = Some(decided);
+    assert_eq!(s.person(APPLY, again.clone())["success"], false);
+    let id = ids
+        .iter()
+        .find(|id| s.body("wording", &format!("{id}.3")).is_some())
+        .unwrap();
+    // Its idea is declined before the rest is finished, and taken back afterwards.
+    let declined = stage(
+        &s,
+        json!([{"decide":"decline","idea":id,"version":1,"reason":"Wrong."}]),
+    );
+    data(&s.person(APPLY, declined.clone()));
+    assert_eq!(data(&s.person(APPLY, again))["applied"]["undo"], 1);
+    data(&s.person(APPLY, reverse(&s, &declined)));
+    rewords_again(&s, id, 3);
+}
+
+#[test]
+fn a_stale_redo_leaves_a_wording_decided_since_as_it_is() {
+    let (s, id, first) = stopped_reword();
+    data(&s.person(APPLY, first.clone()));
+    let back = reverse(&s, &first);
+    data(&s.person(APPLY, back.clone()));
+    // The first redo stops before its decision; a second one finishes it.
+    let stale = reverse(&s, &back);
+    let decided = s.decided().len();
+    s.state.lock().unwrap().fail_decision = Some(decided);
+    assert_eq!(s.person(APPLY, stale.clone())["success"], false);
+    data(&s.person(APPLY, reverse(&s, &back)));
+    assert_eq!(held(&s, &id), [3]);
+    let declined = stage(
+        &s,
+        json!([{"decide":"decline","idea":id,"version":3,"reason":"Wrong."}]),
+    );
+    data(&s.person(APPLY, declined));
+    let shown = s.call("ideas-review-show", json!({"review":stale["review"]}));
+    let mut stale = stale;
+    stale["digest"] = data(&shown)["digest"].clone();
+    let out = s.person(APPLY, stale);
+    assert_eq!(data(&out)["skipped"][0]["reason"], "target-changed");
+    let wording = s.body("wording", &format!("{id}.3")).unwrap();
+    assert_eq!(wording["role"], "declined");
+}

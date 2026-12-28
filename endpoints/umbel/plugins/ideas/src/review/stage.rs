@@ -23,8 +23,8 @@ use umbel_store::{Expect, Origin, RecordMeta};
 
 use super::parts::{Ideas, is_group, listed, split};
 use super::{
-    DECIDES, Proposal, READ_CAP, Review, Stored, by_decide, find_all, in_review, newest_open,
-    proposals, read_proposal, read_review, scan, set_review_state, staged_on_many,
+    DECIDES, Proposal, READ_CAP, Review, Stored, by_decide, close_if_empty, find_all, in_review,
+    newest_open, proposals, read_proposal, read_review, scan, set_review_state, staged_on_many,
 };
 use crate::capture::{HOST_PUTS_MAX, statement_ok};
 use crate::pack::Pack;
@@ -772,9 +772,11 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         Review,
         Proposal(usize),
     }
-    if let Some(stored) = &existing
-        && stored.review.state != "open"
-    {
+    let reopens = first.iter().any(Option::is_none)
+        && existing
+            .as_ref()
+            .is_some_and(|stored| stored.review.state != "open");
+    if reopens {
         set_review_state(cx, call, &review_id, "open", &observed_at).map_err(host)?;
     }
     let mut puts: Vec<RecordPut> = Vec::new();
@@ -865,7 +867,14 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
     while puts_iter.len() > 0 && first_error.is_none() {
         let chunk_puts: Vec<RecordPut> = puts_iter.by_ref().take(batch_max).collect();
         let chunk_writes: Vec<Write> = writes_iter.by_ref().take(batch_max).collect();
-        for (result, write) in put_chunk(cx, call, chunk_puts, chunk_writes).map_err(host)? {
+        let results = match put_chunk(cx, call, chunk_puts, chunk_writes) {
+            Ok(results) => results,
+            Err(error) => {
+                first_error = Some(error);
+                break;
+            }
+        };
+        for (result, write) in results {
             match (result, write) {
                 (Ok(_), Write::Review) | (Err(HostError::Conflict { .. }), Write::Review) => {}
                 (Ok(_), Write::Proposal(index)) => {
@@ -880,6 +889,13 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
                 }
             }
         }
+    }
+    // Opened before the writes, so that no proposal is ever staged in a closed review.
+    if reopens
+        && added == 0
+        && let Err(error) = close_if_empty(cx, call, &review_id, &observed_at)
+    {
+        first_error.get_or_insert(error);
     }
     let mut unstage_puts: Vec<RecordPut> = Vec::new();
     let mut unstage_ids: Vec<String> = Vec::new();

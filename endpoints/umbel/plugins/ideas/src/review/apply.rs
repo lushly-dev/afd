@@ -115,19 +115,25 @@ pub(super) fn apply_one(
             })?;
             Ok(Ok(json!({"wording":held,"withdrew":step.affirmed})))
         }
-        "reword" if idea.wordings + 1 == step.next => reword(cx, call, p, idea, at),
+        // The count is already there when leaving this proposal out stopped before its mark.
+        "reword" if idea.wordings + 1 == step.next || idea.wordings == step.next => {
+            reword(cx, call, p, idea, step.next, at)
+        }
         "duplicate" => duplicate(receipt, p, &stored, step, now),
         _ => Ok(Err("idea-changed")),
     }
 }
 
 /// A new wording `n + 1` with the proposal's statement, held and affirmed; the old one
-/// superseded. The wording affirmed is written from the proposal the person was shown (D160).
+/// superseded. The wording affirmed is written from the proposal the person was shown (D160). It
+/// is `withdrawn` until its decision is recorded, so that a call stopped before then leaves the
+/// idea one held wording.
 fn reword(
     cx: &Cx,
     call: &Call,
     p: &Proposal,
     idea: &crate::records::Idea,
+    n: u64,
     at: &str,
 ) -> Result<Applied, HostError> {
     let Some(statement) = p.statement.clone() else {
@@ -139,7 +145,6 @@ fn reword(
     else {
         return Ok(Err("not-readable"));
     };
-    let n = idea.wordings + 1;
     let new_id = wording_id(&idea.id, n);
     let wording = Wording {
         idea: idea.id.clone(),
@@ -147,7 +152,7 @@ fn reword(
         statement: statement.clone(),
         kind: old.kind,
         tags: old.tags,
-        role: "held".to_owned(),
+        role: "withdrawn".to_owned(),
         said: "person".to_owned(),
         captured_at: at.to_owned(),
         offered: json!([]),
@@ -182,6 +187,7 @@ fn reword(
     if affirmed(cx, call, &new_id)? != Some(true) {
         decide(cx, call, &new_id, Decision::Affirm)?;
     }
+    set_role(cx, call, &new_id, "held", at)?;
     set_role(cx, call, &old_id, "superseded", at)?;
     update_idea(cx, call, &idea.id, at, |idea| {
         idea.held = n;
