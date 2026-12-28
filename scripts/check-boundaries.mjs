@@ -17,6 +17,7 @@ import {
 	extractInternalEdgesFromSource,
 	KERNEL_SRC,
 } from './check-kernel-domains.mjs';
+import { APP_ROOTS, checkLoamAppState, DEFAULT_ALLOWLIST } from './check-loam-app-state.mjs';
 import {
 	cargoDevRequirements,
 	cargoRequirements,
@@ -221,9 +222,9 @@ export function coverageMap(units) {
 const DYNAMIC_CALL_RE = /\b(?:import|require)\s*[/(<?]/;
 const IMPORT_SIGNAL_RE = /(?:\b(?:import|export|require)\b|\/\/\/)/;
 
-function parseModuleImports(text, file, collectKernelEdges = false) {
+function parseModuleImports(text, file, collectKernelEdges = false, keepSource = false) {
 	if (!IMPORT_SIGNAL_RE.test(text)) {
-		return { specifiers: [], kernelEdges: collectKernelEdges ? [] : undefined };
+		return { specifiers: [], kernelEdges: collectKernelEdges ? [] : undefined, source: undefined };
 	}
 	const result = [];
 	const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
@@ -275,7 +276,7 @@ function parseModuleImports(text, file, collectKernelEdges = false) {
 	for (const ref of source.referencedFiles)
 		result.push(ref.fileName.startsWith('.') ? ref.fileName : `./${ref.fileName}`);
 	const kernelEdges = collectKernelEdges ? extractInternalEdgesFromSource(source, text) : undefined;
-	return { specifiers: result, kernelEdges };
+	return { specifiers: result, kernelEdges, source: keepSource ? source : undefined };
 }
 
 function createCachedTsHost(resolvedRoot) {
@@ -714,7 +715,10 @@ export function checkBoundaries(root, config = JSON.parse(read(join(root, 'archi
 		: (fileName) => fileName.toLowerCase();
 	const parsedImportsCache = new Map();
 	const kernelEdgesCache = new Map();
+	const loamAppTextCache = new Map();
+	const loamAppSourceCache = new Map();
 	const kernelPrefix = `${KERNEL_SRC}/`;
+	const loamAppPrefixes = APP_ROOTS.map((appRoot) => `${appRoot}/`);
 	const caches = {
 		fileExists: tsHost.fileExists,
 		peekImports: (relPath) => parsedImportsCache.get(relPath),
@@ -722,13 +726,21 @@ export function checkBoundaries(root, config = JSON.parse(read(join(root, 'archi
 			const cached = parsedImportsCache.get(relPath);
 			if (cached !== undefined) return cached;
 			const text = existingText ?? read(join(root, relPath));
+			const isLoamAppFile = loamAppPrefixes.some((prefix) => relPath.startsWith(prefix));
+			if (isLoamAppFile) loamAppTextCache.set(relPath, text);
 			const isKernelFile =
 				relPath.startsWith(kernelPrefix) &&
 				relPath.endsWith('.ts') &&
 				!relPath.endsWith('.test.ts');
-			const { specifiers, kernelEdges } = parseModuleImports(text, relPath, isKernelFile);
+			const { specifiers, kernelEdges, source } = parseModuleImports(
+				text,
+				relPath,
+				isKernelFile,
+				isLoamAppFile
+			);
 			parsedImportsCache.set(relPath, specifiers);
 			if (isKernelFile) kernelEdgesCache.set(relPath.slice(kernelPrefix.length), kernelEdges);
+			if (isLoamAppFile && source) loamAppSourceCache.set(relPath, source);
 			return specifiers;
 		},
 	};
@@ -1062,6 +1074,20 @@ export function checkBoundaries(root, config = JSON.parse(read(join(root, 'archi
 		getInternalEdges: (rel) => kernelEdgesCache.get(rel),
 	});
 	for (const error of kernelDomains.errors) fail(error);
+	const boundaryFiles = repoFiles ?? files;
+	const hasLoamAppManifest = boundaryFiles.some(
+		(file) =>
+			loamAppPrefixes.some((prefix) => file.startsWith(prefix)) &&
+			(file.endsWith('/loam-app.toml') || /\/manifests\/[^/]+\.toml$/.test(file))
+	);
+	if (hasLoamAppManifest || existsSync(join(root, DEFAULT_ALLOWLIST))) {
+		const loamAppState = checkLoamAppState(root, {
+			repoFiles: boundaryFiles,
+			readText: (relPath) => loamAppTextCache.get(relPath) ?? read(join(root, relPath)),
+			getSourceFile: (relPath) => loamAppSourceCache.get(relPath),
+		});
+		for (const error of loamAppState.errors) fail(error);
+	}
 	return {
 		errors: [...new Set(errors)],
 		units,

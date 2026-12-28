@@ -44,7 +44,10 @@ let writing: Promise<unknown> = Promise.resolve();
 
 function serially<T>(work: () => Promise<T>): Promise<T> {
 	const done = writing.then(work);
-	writing = done.catch(() => {});
+	writing = done.then(
+		() => {},
+		() => {}
+	);
 	return done;
 }
 

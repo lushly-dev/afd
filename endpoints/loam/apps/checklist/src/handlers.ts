@@ -102,7 +102,10 @@ function serially<T>(document: string, work: () => Promise<T>): Promise<T> {
 	const previous = queues.get(document) ?? Promise.resolve();
 	const done = previous.then(work);
 	const tail = done
-		.catch(() => {})
+		.then(
+			() => {},
+			() => {}
+		)
 		.finally(() => {
 			if (queues.get(document) === tail) queues.delete(document);
 		});
