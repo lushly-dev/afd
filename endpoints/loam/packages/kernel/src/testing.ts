@@ -517,6 +517,9 @@ export function nestedReplay(
 		problems,
 		/** The entry the last answer came from, which the replay counts when it is a limit's refusal (section 11). */
 		lastAnswered: () => last,
+		/** What came of each call `parent` still has entries for, which are answered with it. */
+		left: (parent: string): CommandResult[] =>
+			(byParent.get(parent)?.splice(0) ?? []).map(({ result }) => result),
 		/** {@link take}'s answer from the record alone: undefined for a call it runs, again or for the first time. */
 		answer(...args: Parameters<typeof take>): CommandResult | undefined {
 			const taken = take(...args);
@@ -789,6 +792,7 @@ export async function replayKernel(
 			return answered;
 		},
 		nestedUnrecorded: (parent, name) => nested.unrecorded(parent, name),
+		recordedAnswers: (parent) => (parent === undefined ? [] : nested.left(parent)),
 		replaying: true,
 		recordedGate,
 		installed: (...given) => holdParts(internals, ...given),

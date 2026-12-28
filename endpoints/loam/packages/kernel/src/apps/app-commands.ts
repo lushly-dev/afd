@@ -63,9 +63,16 @@ export interface AppCommandDeps {
 export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition[] {
 	const { apps, scope } = deps;
 	/** An instance's notices, with `APP_DISABLED` and its suggestion when the workspace disables it. */
-	const noticesOf = (instance: string, notices: AppInstance['notices']) => {
+	const noticesOf = async (
+		instance: string,
+		notices: AppInstance['notices'],
+		context: CommandContext
+	) => {
 		const off = disabledRefusal(scope, instance)?.error;
-		const lost = deps.documentNotices?.(instance) ?? [];
+		const lost = [
+			...(deps.documentNotices?.(instance) ?? []),
+			...((await scope.listNotices?.(instance, context)) ?? []),
+		];
 		return off
 			? [...notices, ...lost, { code: off.code, message: `${off.message}. ${off.suggestion}.` }]
 			: [...notices, ...lost];
@@ -124,7 +131,10 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 			return found.data
 				? {
 						...found,
-						data: { ...found.data, notices: noticesOf(input.instance, found.data.notices) },
+						data: {
+							...found.data,
+							notices: await noticesOf(input.instance, found.data.notices, context),
+						},
 					}
 				: found;
 		},
@@ -188,34 +198,36 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 		jsonSchema: EMPTY_INPUT_JSON,
 		handler: async (_input, context) =>
 			success({
-				instances: apps()
-					.instances()
-					.map((row) => ({
-						...row,
-						// Disabled: never discovered, so its state stays as discovery left it, and the row says why
-						// (4.1). `AppInstance.state` is version 1's, so this is a notice and not a state.
-						notices: noticesOf(row.instance, row.notices),
-						// A listed slug of no project the caller may enter (9.1): one that does not exist yet and one
-						// restricted to others look the same, so a non-member learns of no restricted project.
-						warnings: [
-							...row.warnings,
-							...(scope.workspaceApps.get(row.instance)?.projects ?? [])
-								.filter((slug) => {
-									const project = scope.project(slug);
-									return (
-										!project ||
-										!scope.allows(context.actor, {
-											workspace: scope.workspace.id,
-											project: project.id,
-										})
-									);
-								})
-								.map((slug) => ({
-									code: 'INSTANCE_PROJECT_UNKNOWN',
-									message: `No project you can open has the slug \`${slug}\`, so this instance serves you none there`,
-								})),
-						],
-					})),
+				instances: await Promise.all(
+					apps()
+						.instances()
+						.map(async (row) => ({
+							...row,
+							// Disabled: never discovered, so its state stays as discovery left it, and the row says why
+							// (4.1). `AppInstance.state` is version 1's, so this is a notice and not a state.
+							notices: await noticesOf(row.instance, row.notices, context),
+							// A listed slug of no project the caller may enter (9.1): one that does not exist yet and one
+							// restricted to others look the same, so a non-member learns of no restricted project.
+							warnings: [
+								...row.warnings,
+								...(scope.workspaceApps.get(row.instance)?.projects ?? [])
+									.filter((slug) => {
+										const project = scope.project(slug);
+										return (
+											!project ||
+											!scope.allows(context.actor, {
+												workspace: scope.workspace.id,
+												project: project.id,
+											})
+										);
+									})
+									.map((slug) => ({
+										code: 'INSTANCE_PROJECT_UNKNOWN',
+										message: `No project you can open has the slug \`${slug}\`, so this instance serves you none there`,
+									})),
+							],
+						}))
+				),
 			}),
 	});
 

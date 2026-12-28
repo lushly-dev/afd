@@ -40,10 +40,10 @@ const ZWNJ = '\u200c';
 const ZWJ = '\u200d';
 
 /** Text with nothing in it a person can see: ignorable code points, white space and the blank braille cell. */
-const BLANK = /^[\p{Default_Ignorable_Code_Point}\p{White_Space}\u2800]*$/u;
+export const BLANK = /^[\p{Default_Ignorable_Code_Point}\p{White_Space}\u2800]*$/u;
 
 /** `value` with what {@link STRIP} names stripped and the rest kept as above, cut at `max` code points. */
-function clean(value: string, max = Number.POSITIVE_INFINITY): string {
+export function clean(value: string, max = Number.POSITIVE_INFINITY): string {
 	const points = [...value];
 	const kept: string[] = [];
 	// The last base character kept, which a selector, a modifier or a joiner follows; and the last kept.
@@ -218,8 +218,9 @@ export function readProjectSummary(value: unknown): ReadSummary | undefined {
 }
 
 /** A command's own failure, as a row shows it: three strings, each bounded. */
-const rowError = (
-	error: { code?: unknown; message?: unknown; suggestion?: unknown } | undefined
+export const rowError = (
+	error: { code?: unknown; message?: unknown; suggestion?: unknown } | undefined,
+	failed = 'The summary failed'
 ) => {
 	// Cleaned as shown text is, bounded in code points; one with nothing visible reads the default (N1).
 	const shown = (value: unknown, max: number, fallback: string) => {
@@ -228,7 +229,7 @@ const rowError = (
 	};
 	return {
 		code: shown(error?.code, 64, 'COMMAND_FAILED'),
-		message: shown(error?.message, 400, 'The summary failed'),
+		message: shown(error?.message, 400, failed),
 		suggestion: shown(error?.suggestion, 400, "Report this to the app's owner"),
 	};
 };

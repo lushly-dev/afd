@@ -27,7 +27,7 @@ import type {
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import type { TrustedCallV1 } from '../scope/phase4-records.js';
-import type { ScopeV1 } from '../scope/records.js';
+import type { ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
 import type { KernelPorts, McpToolCallResult, MountTransport } from '../types.js';
 import {
 	MOUNT_FAILURE_CODES,
@@ -710,8 +710,8 @@ export interface MountedHost {
 	stopRefresh(): void;
 	/** Register what a journal recorded, with no network (7.6). */
 	applyCatalog(catalog: unknown): void;
-	/** Whether the app is trusted now (#5633). */
-	trusted(): boolean;
+	/** Whether the app is trusted now (#5633), by its record here or by `held`. */
+	trusted(held?: WorkspaceAppV1): boolean;
 	/** The commands agents may call now, with the server's own name for each. */
 	agentCommands(): readonly Pick<CatalogCommandV1, 'name' | 'tool'>[];
 	/** Register the last catalog again where the app's trust is not the one it was registered with, with no network. */
@@ -872,7 +872,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	let catalogCommands: CatalogCommandV1[] = [];
 	/** The catalog last registered, as discovery built it, and the trust it was registered with (#5633). */
 	let installed: { catalog: InstanceCatalogV1; trusted: boolean } | undefined;
-	const trusted = () => trustedApp(host.scope.workspaceApps.get(instance), entry);
+	const trusted = (held = host.scope.workspaceApps.get(instance)) => trustedApp(held, entry);
 
 	function failed(error: CommandError): CommandResult<never> {
 		record.state = 'failed';

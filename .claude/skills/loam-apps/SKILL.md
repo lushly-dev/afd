@@ -40,6 +40,7 @@ Do not copy manifest tables into code or docs; read the live sources and validat
 - **Schema:** [app-manifest.v5.json](../../../endpoints/loam/packages/manifest/schemas/app-manifest.v5.json) defines every admitted manifest key.
 - **Kit document types (v5, any non-mounted kind):** declare `[[ui.documents]]` with `editor = { kit = "text" | "table" }` (plus flat `row_schema` for `table`) and the `documents` grant; the shell owns storage and `document-content-get` / `document-content-set`.
 - **Custom document types (`native` or `view`):** declare `documents` and `store` grants, `content_version`, `binding` (`model = "command"`, `conflict = "last-writer-wins"`), `content_schema`, `templates`, and `instance_commands`.
+- **A connected app's documents (v5, `mounted`, D263):** declare `[[ui.documents]]` with `[ui.documents.list]`: `command`, the server's read that lists what it holds in the `dev.loam/scope` project, and `items`, the key of its answer that holds the array. No `editor`. Each entry has an `id` that never changes and a `title`. Rules: [documents 2.3](../../../endpoints/loam/docs/phases/2-documents/spec.md#23-documents-a-connected-app-keeps).
 - **Automations and events:** declare triggers under `[[ui.automations.triggers]]` with the `events` grant, emit with `ctx.events.publish` inside mutations only, and track cursors with `event-ack` / `event-list`.
 
 ## Testing with `@lushly-dev/loam-testing`

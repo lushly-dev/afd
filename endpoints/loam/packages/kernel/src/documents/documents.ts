@@ -13,16 +13,21 @@ import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/de
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter, TypedBatchOperation } from '@lushly-dev/local-db';
 import type { AppStoreRecord } from '../apps/store.js';
+import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelCallFields, KernelFieldContext } from '../context-fields.js';
+import type { KernelPartsInternals } from '../replay-internals.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { CallOptions } from '../types.js';
+import type { AgentRegistry } from './connected-asked.js';
+import type { ConnectedCommands, DocumentSyncV1 } from './connected-sync.js';
 import type { DocumentEnvelopeV1, ImportedDocumentV1 } from './document-envelope.js';
 import type { DocumentCheck, RegisteredTypeV1 } from './document-types.js';
 import type { KitContentHooks } from './kit-content.js';
+import type { expireTrash as ExpireTrash } from './trash-expire.js';
 
-export interface DocumentCommandDeps {
+export interface DocumentCommandDeps extends AgentRegistry {
 	scope: ScopeRuntime;
 	store: DataAdapter;
 	check: DocumentCheck;
@@ -49,6 +54,13 @@ export interface DocumentCommandDeps {
 	};
 	/** A kit type's content (phase 7 specification, 13.1), from the `kit-content` chunk. */
 	kit?: KitContentHooks;
+	/** The apps, whose own commands list what a connected one holds (D263). */
+	apps(): AppsRuntime;
+	/** In a replay, what the journal holds of a `document-sync`, which decides nothing again (D263). */
+	internals?:
+		| Pick<KernelPartsInternals, 'replaying' | 'recordedResult' | 'recordedAnswers'>
+		| undefined;
+	isMutation(name: string): boolean;
 	/** The kernel's `run`, for `document-export`'s nested query (11.1). */
 	run<T>(
 		iface: 'palette' | 'agent' | 'apps',
@@ -76,7 +88,7 @@ const trashedBefore = (records: DocumentRecordV1[], workspace: string, before: n
 
 export function createDocumentCommands(
 	deps: DocumentCommandDeps,
-	kit: DocumentKit
+	kit: DocumentKit<ConnectedCommands>
 ): ZodCommandDefinition[] {
 	const { scope, store, check } = deps;
 	const {
@@ -157,6 +169,7 @@ export function createDocumentCommands(
 		sort: optional(choice(['recent', 'title', 'type'])),
 		limit: optional(number().check(int(), minimum(1), maximum(200))),
 		offset: optional(number().check(int(), minimum(0))),
+		gone: optional(boolean()),
 	});
 	const renameInput = strictObject({ document: id, title: string() });
 	const updateInput = strictObject({
@@ -172,6 +185,7 @@ export function createDocumentCommands(
 		title: optional(string()),
 		project,
 	});
+	const syncInput = strictObject({ project: optional(id), instance: optional(id) });
 	const expireInput = strictObject({ before: number() });
 
 	/** `doc_` and twelve base-36 characters from the command's random, so a replay reproduces it (3). */
@@ -281,6 +295,13 @@ export function createDocumentCommands(
 		return part === null || hasPart(at, part) ? undefined : noPart();
 	}
 
+	/** What only the app that keeps a document may do to it (D263). */
+	const heldRefusal = (
+		context: CommandContext,
+		{ instance }: Pick<DocumentRecordV1, 'instance'>,
+		remedy: 'Make' | 'Rename' | 'Move' | 'Remove'
+	) => kit.connected(context, (made) => made.heldRefusal(kit, deps.apps(), instance, remedy));
+
 	/** The registered type `id`, or `DOCUMENT_TYPE_UNAVAILABLE`: its plugin is refused, failed, disabled or gone. */
 	function typeOf(type: string, context: CommandContext): RegisteredTypeV1 | CommandResult<never> {
 		const found = check.types(context).types.get(type);
@@ -313,11 +334,6 @@ export function createDocumentCommands(
 		table: `app-${instance}`,
 		id: storeRecordId(at, documentContentKey(document)),
 	});
-
-	async function batch(operations: readonly TypedBatchOperation[], what: string): Promise<void> {
-		const { summary } = await check.batch(operations);
-		if (summary.failed > 0) throw new Error(`The store could not ${what}`);
-	}
 
 	/** A new record, with no content (3). */
 	function recordOf(
@@ -352,23 +368,29 @@ export function createDocumentCommands(
 		};
 	}
 
-	/** Write a changed record, stamped by the call, with `undo` of the same command restoring it. */
+	/**
+	 * Write what changed of a record, stamped by the call, with `undo` of the same command restoring it. Only that: another
+	 * window may have written the rest since it was read here, as a connected app's new title (D263).
+	 */
 	async function change(
 		record: DocumentRecordV1,
 		changes: Partial<DocumentRecordV1>,
 		context: CommandContext,
 		undo: { command: string; args: Record<string, unknown> }
 	): Promise<CommandResult<DocumentRecordV1>> {
-		const next: DocumentRecordV1 = {
-			...record,
+		const patch: Partial<DocumentRecordV1> = {
 			...changes,
 			// Putting a document in a part is no work on the document: who changed it last, and when, stay.
 			...(changes.part !== undefined && Object.keys(changes).length === 1
 				? {}
 				: stampOf(record, changes, context)),
 		};
-		await check.put(next, [], context.traceId);
-		return success(next, { undoCommand: undo.command, undoArgs: undo.args });
+		await check.write(
+			[{ op: 'update', table: DOCUMENT_TABLE, id: record.id, patch }],
+			[record.id],
+			context
+		);
+		return success({ ...record, ...patch }, { undoCommand: undo.command, undoArgs: undo.args });
 	}
 
 	/** The common opening of a shell mutation naming a document: 4.2's check. */
@@ -413,7 +435,7 @@ export function createDocumentCommands(
 						(type) =>
 							input.all === true || (type.scopeLevels.includes(level) && !check.opens(type, here))
 					)
-					.map(({ declared: _declared, ...shown }) => shown),
+					.map(({ declared: _declared, connected: _connected, ...shown }) => shown),
 			});
 		},
 	});
@@ -444,6 +466,7 @@ export function createDocumentCommands(
 			const refused =
 				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at, context);
 			if (refused) return refused;
+			if (type.connected) return heldRefusal(context, type, 'Make');
 			// A kit type's one template is the shell's, `blank` (phase 7 specification, 13.1).
 			const templates: Array<{ id: string; title: string; content?: unknown }> = type.kit
 				? type.templates
@@ -559,6 +582,7 @@ export function createDocumentCommands(
 			sort: { type: 'string', enum: ['recent', 'title', 'type'] },
 			limit: { type: 'integer', minimum: 1, maximum: 200 },
 			offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+			gone: { type: 'boolean' },
 		}),
 		async handler(input, context) {
 			const call = callOf(context);
@@ -620,6 +644,7 @@ export function createDocumentCommands(
 					record.status === status &&
 					(input.type === undefined || record.type === input.type) &&
 					(part === undefined || partOf(record) === part) &&
+					(input.gone !== false || !record.source?.goneAt) &&
 					(input.tag === undefined || record.tags.includes(input.tag)) &&
 					(query === undefined || record.title.toLowerCase().includes(query))
 			);
@@ -655,6 +680,7 @@ export function createDocumentCommands(
 			check.serial(input.document, async () => {
 				const record = await found(input.document, 'document-rename', context);
 				if (isRefusal(record)) return record;
+				if (record.source) return heldRefusal(context, record, 'Rename');
 				const bad = titleRefusal(input.title);
 				if (bad) return bad;
 				return change(record, { title: input.title }, context, {
@@ -714,6 +740,7 @@ export function createDocumentCommands(
 				if (isRefusal(record)) return record;
 				const to = await target(input.project, context);
 				if (isRefusal(to)) return to;
+				if (record.source) return heldRefusal(context, record, 'Move');
 				const type = typeOf(record.type, context);
 				if (isRefusal(type)) return type;
 				const refused =
@@ -780,6 +807,8 @@ export function createDocumentCommands(
 				if (isRefusal(record)) return record;
 				// Already in the trash: nothing changes, so nothing is there to undo.
 				if (record.status === 'trashed') return success(record);
+				// One its app no longer holds may go; one it holds would be listed again at once.
+				if (record.source?.goneAt === null) return heldRefusal(context, record, 'Remove');
 				// Its tabs close, as `app-switch` closes a surface, or it is refused while one of them is unsaved, so
 				// no draft is lost (4.1, Status deviation 16).
 				const unsaved = await deps.editor?.closeDocument(record.id, record.scope, context);
@@ -846,6 +875,27 @@ export function createDocumentCommands(
 		},
 	});
 
+	const sync = defineCommandWithSchema<typeof syncInput, DocumentSyncV1>({
+		name: 'document-sync',
+		title: 'Read what connected apps hold',
+		description: 'Ask connected apps what they hold in a project',
+		mutation: true,
+		executionTime: 'fast',
+		input: syncInput,
+		jsonSchema: object({ project: ID_JSON, instance: ID_JSON }),
+		handler: (input, context) =>
+			kit.connected(context, (made) =>
+				made.connectedSync(deps, kit)(
+					async () => {
+						const at = await target(input.project, context);
+						return isRefusal(at) ? at : ((await archived(at, context)) ?? at);
+					},
+					input.instance,
+					context
+				)
+			),
+	});
+
 	const expire = defineCommandWithSchema<typeof expireInput, { deleted: string[] }>({
 		name: 'document-trash-expire',
 		description:
@@ -854,69 +904,14 @@ export function createDocumentCommands(
 		input: expireInput,
 		jsonSchema: object({ before: { type: 'number' } }, ['before']),
 		async handler(input, context) {
-			const expired = trashedBefore(
-				(await store.list<DocumentRecordV1>(DOCUMENT_TABLE, { workspace, status: 'trashed' })).data,
-				workspace,
-				input.before
-			);
-			const ids = expired.map((record) => record.id);
-			// What each content row was charged, read before the delete, refunded after it (section 11): never read inside
-			// the content, only its charge.
-			const refunds = new Map<string, number>();
-			for (const record of expired) {
-				const held = await store.get<AppStoreRecord>(
-					`app-${record.instance}`,
-					storeRecordId(record.scope, documentContentKey(record.id))
-				);
-				if (!held || (held.workspace !== undefined && held.workspace !== workspace)) continue;
-				const charged =
-					typeof held.bytes === 'number' ? held.bytes : contentBytes(held.key, held.value);
-				refunds.set(
-					record.instance,
-					(refunds.get(record.instance) ?? 0) + (Number.isFinite(charged) ? charged : 0)
-				);
+			// In a chunk of its own: a boot with nothing to delete never runs this.
+			let expireTrash: typeof ExpireTrash;
+			try {
+				({ expireTrash } = await import('./trash-expire.js'));
+			} catch {
+				return kit.notLoaded(context, 'What empties the trash');
 			}
-			// A kit document's content row and its revision claims (13.1), named before the batch.
-			const kitPurges = new Map<string, TypedBatchOperation[]>();
-			if (deps.kit)
-				for (const record of expired) kitPurges.set(record.id, await deps.kit.purge(record.id));
-			// The record, its content, deleted without reading the content (3), and every link from or to it, in
-			// one batch, so none is left alone (4.1, 9.3).
-			const expire = (links: readonly TypedBatchOperation[]) => {
-				if (expired.length > 0) {
-					check.order(context)?.wrote();
-					for (const record of expired) {
-						check.order(context, `doc:${record.id}`)?.wrote();
-						check.order(context, `doc-stamp:${record.id}`)?.wrote();
-					}
-					if (links.length > 0) check.order(context, 'record:document-link')?.wrote();
-					for (const instance of new Set(expired.map((record) => record.instance)))
-						check.order(context, `app:${instance}`)?.wrote();
-				}
-				return batch(
-					[
-						...expired.flatMap((record) => [
-							{ op: 'remove' as const, ...contentTarget(record.instance, record.scope, record.id) },
-							{ op: 'remove' as const, table: DOCUMENT_TABLE, id: record.id },
-							// A kit document's content goes with its record (13.1); a native one's has none.
-							...(kitPurges.get(record.id) ?? []),
-						]),
-						...links,
-					],
-					'expire the trash'
-				);
-			};
-			await (deps.links ? deps.links.expire(ids, expire) : expire([]));
-			// After the delete: a refund that does not land leaves the count high, never low, until the daily count corrects
-			// it (14), and never fails an expiry whose deletion has happened.
-			for (const [instance, bytes] of refunds) {
-				try {
-					await check.quota()?.refund(instance, workspace, bytes, callNow(context));
-				} catch (cause) {
-					(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);
-				}
-			}
-			return success({ deleted: ids });
+			return expireTrash({ deps, kit, contentTarget }, trashedBefore, input.before, context);
 		},
 	});
 
@@ -932,19 +927,20 @@ export function createDocumentCommands(
 		restore,
 		exportCommand,
 		importCommand,
+		sync,
 		expire,
 	].map((command) => withoutPart(command as unknown as ZodCommandDefinition, kernelFailure));
 }
 
 /**
  * `command` for an app, which is not told what part a document is in, since that would tell it which ones belong together
- * (4.3): nothing it is answered says so, and it may not choose one.
+ * (4.3): nothing it is answered says so, and it may not choose one. Nor is it told another app's own id for one (D263).
  */
 function withoutPart(
 	command: ZodCommandDefinition,
 	kernelFailure: DocumentKit['kernelFailure']
 ): ZodCommandDefinition {
-	const strip = ({ part: _part, ...shown }: Record<string, unknown>) => shown;
+	const strip = ({ part: _part, source: _source, ...shown }: Record<string, unknown>) => shown;
 	return {
 		...command,
 		async handler(input: unknown, context: CommandContext) {

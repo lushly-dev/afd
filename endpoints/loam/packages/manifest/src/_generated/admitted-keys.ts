@@ -264,7 +264,11 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"binding",
 			"templates",
 			"expose",
-			"row_schema"
+			"row_schema",
+			"list",
+			"create",
+			"rename",
+			"remove"
 		],
 		"/ui/documents/*/instance_commands": [],
 		"/ui/documents/*/scope_levels": [],
@@ -294,6 +298,27 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		],
 		"/ui/documents/*/expose": [
 			"apps"
+		],
+		"/ui/documents/*/list": [
+			"command",
+			"items",
+			"id",
+			"title",
+			"updated"
+		],
+		"/ui/documents/*/create": [
+			"command",
+			"title",
+			"id"
+		],
+		"/ui/documents/*/rename": [
+			"command",
+			"id",
+			"title"
+		],
+		"/ui/documents/*/remove": [
+			"command",
+			"id"
 		],
 		"/ui/new": [],
 		"/ui/new/*": [

@@ -84,6 +84,10 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			{ pointer: '/ui/documents/*/row_schema' },
 			{ pointer: '/mount/tools/*/sends' },
 			{ pointer: '/mount/tools/*/acts_on' },
+			{ pointer: '/ui/documents/*/list' },
+			{ pointer: '/ui/documents/*/create' },
+			{ pointer: '/ui/documents/*/rename' },
+			{ pointer: '/ui/documents/*/remove' },
 		]);
 	});
 

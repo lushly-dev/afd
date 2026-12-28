@@ -165,7 +165,10 @@ export function bootRecordOf(
 		icon: rail?.icon ?? DEFAULT_ICON,
 		order: entry.order ?? rail?.order ?? DEFAULT_ORDER,
 		scope_levels: levels,
-		rail: !(documents && !rail && !surfaces.sidebar && !surfaces.main),
+		// As the kernel's `railOf`.
+		rail:
+			manifest?.plugin.kind === 'mounted' ||
+			!(documents && !rail && !surfaces.sidebar && !surfaces.main),
 		...(gated ? { gated: true } : {}),
 		parts: PARTS.filter((part) => surfaces[part] !== undefined),
 		layout: (manifest?.ui?.layout ?? {}) as ProjectionBootV2['layout'],

@@ -64,6 +64,11 @@ export interface KernelPartsInternals {
 	 * `mountedView` (its opt-in, origin, projects and fetch) in place of contacting the mounted server (phase 5's 9.3).
 	 */
 	recordedResult?(traceId: string | undefined): CommandResult | undefined;
+	/**
+	 * What the journal holds of the calls nested in one, in the order they were made (D263): each counts as made, and
+	 * none is looked for among the commands, which may have gone since.
+	 */
+	recordedAnswers?(parent: string | undefined): CommandResult[];
 	/** The journal's actor for a trace ID, undefined for one it does not hold (10). */
 	actorOf?(traceId: string | undefined): { actor?: Actor } | undefined;
 	/** The replay's Mock set to the person a `session-settle` entry records (phase 3 specification, 4.4). */

@@ -1703,6 +1703,10 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 
 	it('T-K11: task-settle journaled once per record, projects mount-mutated for mutations and nothing for reads, replay parity', async () => {
 		const h = await bootHarness();
+		const told: Array<Record<string, unknown>> = [];
+		h.kernel.subscribe(({ command, instance, scope }) => {
+			if (command === 'task-settle') told.push({ instance, scope });
+		});
 
 		// 1. Mutation task finishes -> task-settle journaled ONCE, projects mount-mutated.
 		const mut = (
@@ -1803,6 +1807,13 @@ describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
 			'completed',
 		]);
 		expect(JSON.stringify(settles)).not.toContain(upMut);
+		// A page is told whose work ended and where, wherever its person is by then; a read's end is no app's change (D263).
+		expect(told).toEqual(
+			settles.map((e, index) => ({
+				instance: index < 4 ? 'mail' : undefined,
+				scope: (e.input as { scope: unknown }).scope,
+			}))
+		);
 
 		const events = await h.kernel.call<{
 			events: Array<{ kind: string; instance?: string; command: string }>;

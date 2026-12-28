@@ -20,7 +20,11 @@ export {
 	type SurfaceEntry,
 } from './catalogs.js';
 // Phase 7's kit document types (its 13.1, D229): a declared type is a kit type or a native or view one.
-export type { KitDocumentType, NativeDocumentType } from './document-rules.js';
+export type {
+	ConnectedDocumentType,
+	KitDocumentType,
+	NativeDocumentType,
+} from './document-rules.js';
 // Phase 4's experiments (its 5.1, 5.3): the declaration, the gated surfaces and every gate a manifest declares.
 export {
 	type ExperimentStageV1,
@@ -31,8 +35,10 @@ export {
 	MANIFEST_EXPERIMENTS_MAX,
 } from './experiments.js';
 export { LAYOUT_DEFAULTS_V0, type LayoutDefaultsV0 } from './layout-defaults.js';
+export { mountToolKey } from './naming.js';
 export { mountedKeyOf, nativeEntryProblem } from './narrowing.js';
 export { needsInputShape } from './needs-input.js';
+export { type CommandFactsV1, notPlainRead } from './plain-read.js';
 // Stage A's reader, in first paint: it holds no validator (phase 2 specification, 2.2).
 export {
 	type BootAppV2,

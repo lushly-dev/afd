@@ -105,6 +105,7 @@ export interface AppsHost {
 		| 'projects'
 		| 'workspaceApps'
 		| 'oversized'
+		| 'kept'
 		| 'callable'
 		| 'appendEvents'
 		| 'opensIn'

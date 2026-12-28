@@ -105,6 +105,7 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	// The documents, in this webview.
 	'document-list',
 	'document-get',
+	'document-sync',
 	'document-create',
 	'document-update',
 	'document-rename',

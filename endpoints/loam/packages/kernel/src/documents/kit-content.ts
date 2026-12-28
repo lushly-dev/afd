@@ -390,8 +390,11 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 			? { record, type, row }
 			: kernelFailure(
 					'DOCUMENT_NOT_KIT',
-					`\`${record.title}\` is not a kit document: its type's own app keeps its content`,
-					`Read it through its type's commands, or export it with document-export { document: "${record.id}" }`
+					// A connected app's words go only where they are marked as its own (D263), and no refusal is.
+					`${record.source ? 'That document' : `\`${record.title}\``} is not a kit document: its type's own app keeps its content`,
+					record.source
+						? 'Read it with its own app'
+						: `Read it through its type's commands, or export it with document-export { document: "${record.id}" }`
 				);
 	}
 

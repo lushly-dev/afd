@@ -14,6 +14,8 @@ import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import '@lushly-dev/violet-elements/select/define';
 import type { VioletSelect } from '@lushly-dev/violet-elements/select';
 import { formatRoute } from '../route-format.js';
+import type { Keepers } from './connected.js';
+import { keepersOf, keptIn, openRow } from './documents-kept.js';
 import { documentsStyles } from './documents-styles.js';
 import { changesDocuments, dateOf, el, isoOf, numberOf, resetsProjectAccess } from './dom.js';
 
@@ -123,6 +125,9 @@ export class LoamDocumentsSection extends FASTElement {
 	#type = '';
 	#tag = '';
 	#types = new Map<string, DocumentTypeV1>();
+	/** Whether a connected app keeps some of them, and how those show (D263). */
+	#kept = false;
+	#keepers: Keepers | undefined;
 	#trashDays = 30;
 	#reads = 0;
 	#timer: ReturnType<typeof setTimeout> | undefined;
@@ -165,7 +170,7 @@ export class LoamDocumentsSection extends FASTElement {
 					void this.#say('');
 				}
 				// From anyone: a document or an app changed, or the actor did.
-				if (changesDocuments(event)) void this.read();
+				if (changesDocuments(event, this.#kept)) void this.read();
 			}) ?? null;
 	}
 
@@ -286,6 +291,10 @@ export class LoamDocumentsSection extends FASTElement {
 				),
 			]);
 			if (read !== this.#reads) return;
+			this.#kept = keptIn([listed.data]);
+			const keepers = await keepersOf(kernel, this.#kept);
+			if (read !== this.#reads) return;
+			this.#keepers = keepers;
 			if (!listed.success) throw new Error(listed.error?.message ?? 'document-list failed');
 			this.#types = new Map((types.data?.types ?? []).map((type) => [type.id, type]));
 			this.#trashDays = workspace.data?.trashDays ?? 30;
@@ -366,15 +375,16 @@ export class LoamDocumentsSection extends FASTElement {
 						// A second press on the same preview keeps it (5.3).
 						const preview = this.#pressed !== record.id;
 						this.#pressed = record.id;
-						void this.kernel?.call('document-open', { document: record.id, preview });
+						void openRow(this.kernel, record, preview);
 					});
 				}
+				const note = this.#keepers?.note(record);
 				const cells: Array<Node | string> = [
-					el('td', {}, title),
+					el('td', {}, title, ...(note ? [el('p', { class: 'muted', dir: 'auto' }, note)] : [])),
 					el('td', { dir: 'auto' }, this.#types.get(record.type)?.title ?? record.type),
 					...(this.all ? [el('td', { dir: 'auto' }, project?.name ?? 'Workspace')] : []),
 					el('td', {}, el('time', { datetime: isoOf(record.updatedAt) }, dateOf(record.updatedAt))),
-					el('td', { dir: 'auto' }, ownerOf(record.owner)),
+					el('td', { dir: 'auto' }, this.#keepers?.owner(record) ?? ownerOf(record.owner)),
 				];
 				if (trash) {
 					const at = record.trashedAt ?? record.updatedAt;

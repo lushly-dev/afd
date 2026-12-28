@@ -54,13 +54,18 @@ export const resetsProjectAccess = (event: KernelEvent): boolean =>
 /**
  * Whether `event` changes what the documents section shows (documents specification, 8): a document's
  * record, an instance command's save, which stamps `updatedAt`, a project's name, folders or archive,
- * an app enabled or disabled, or the actor. A query's event changes nothing, and opening a tab neither.
+ * an app enabled or disabled, or the actor. A query's event changes nothing, and opening a tab neither. Asking the
+ * connected apps what they hold names a document only when one changed (D263). With `kept`, for a list that shows some of
+ * theirs, an app connecting or dropping changes its rows too, and so does an ask that names one though it failed.
  */
-export const changesDocuments = (event: KernelEvent): boolean =>
-	event.success &&
-	event.mutation &&
-	(event.document !== undefined ||
-		event.actorChanged === true ||
-		/^(document-(?!open$)|project-(update|archive|restore)$|workspace-app-set$|auth-)/.test(
-			event.command
-		));
+export const changesDocuments = (event: KernelEvent, kept = false): boolean =>
+	(kept &&
+		(event.command === 'app-instance-refresh' ||
+			(event.command === 'document-sync' && event.document !== undefined))) ||
+	(event.success &&
+		event.mutation &&
+		(event.document !== undefined ||
+			event.actorChanged === true ||
+			/^(document-(?!(open|sync)$)|project-(update|archive|restore)$|workspace-app-set$|auth-)/.test(
+				event.command
+			)));

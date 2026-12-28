@@ -1270,8 +1270,7 @@ export async function createKernelParts(
 			command: name,
 			interface: iface === 'mcp' ? 'agent' : iface,
 			success: result.success,
-			// Boot's own work (`BOOT_FIELDS`) is a boot-only command, each a mutation, which `mutations`, built
-			// before `late/` loaded, does not hold yet.
+			// Boot's own work is mutations, by commands that `mutations`, built before `late/` loaded, does not hold yet.
 			mutation: mutations.get(name) ?? fields === BOOT_FIELDS,
 			...(seq !== undefined ? { seq } : {}),
 			...(fields.caller !== undefined ? { caller: fields.caller } : {}),
@@ -1279,6 +1278,7 @@ export async function createKernelParts(
 			...seen,
 		};
 		emit(event);
+		lateParts?.heard?.(event);
 		// Live revocation of delegations on committed membership/project/agent/app changes (9.5, T41, D179, #5634).
 		const revoking = lateParts?.copilot.onCommitted?.(name, event.success);
 		if (revoking) await revoking;

@@ -122,9 +122,10 @@ export class PanelMenu {
 		let actions: string[] = [];
 		if (shown?.kind === 'folder')
 			actions = ['rename', shown.folder.onPage === false ? 'page' : 'unpage', 'remove'];
-		else if (shown?.kind === 'doc')
+		else if (shown?.kind === 'doc') {
+			const { source, status } = shown.record;
 			actions =
-				shown.record.status === 'trashed'
+				status === 'trashed'
 					? ['restore', 'links']
 					: [
 							// None in the compact class (5.2), read as the menu opens, so a resize since counts (#5558).
@@ -135,6 +136,13 @@ export class PanelMenu {
 							'links',
 							'trash',
 						];
+			// Its app has the title and the document, and it opens there alone (D263): only one the app has no longer may go.
+			if (source && status !== 'trashed')
+				actions = actions.filter(
+					(action) =>
+						action === 'put' || action === 'links' || (action === 'trash' && source.goneAt !== null)
+				);
+		}
 		return actions.filter((action) => !archived || action === 'beside' || action === 'links');
 	}
 

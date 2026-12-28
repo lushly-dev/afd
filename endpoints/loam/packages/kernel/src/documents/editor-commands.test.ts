@@ -1094,7 +1094,11 @@ describe('P2-D5: the editor commands', () => {
 		expect(
 			imports('./editor-state.ts').filter((statement) => !/^import type\s/.test(statement))
 		).toEqual([]);
-		for (const file of ['./editor-commands.ts', './editor-state.ts']) {
+		// What opens a connected app's document is a chunk of its own, held to the same (D263).
+		expect(
+			imports('./connected-open.ts').filter((statement) => !/^import type\s/.test(statement))
+		).toEqual([]);
+		for (const file of ['./editor-commands.ts', './editor-state.ts', './connected-open.ts']) {
 			expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(
 				/\bimport\s*\(|^export\s+(\*|\{[^}]*\})\s+from\s/m
 			);

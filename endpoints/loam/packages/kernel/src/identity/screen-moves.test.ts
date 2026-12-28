@@ -19,6 +19,17 @@ import {
 } from '../testing.js';
 import type { KernelEvent, LoamKernel } from '../types.js';
 
+/** The chunk of what a connected app keeps (D263): `reached` once a command waits for it, and in once `go` settles. */
+const chunk = vi.hoisted(() => ({
+	reached: Promise.withResolvers<void>(),
+	go: Promise.withResolvers<void>(),
+}));
+vi.mock('../late/connected-parts.js', async (original) => {
+	chunk.reached.resolve();
+	await chunk.go.promise;
+	return original();
+});
+
 const BEA = 'mock-user-bea@example.com';
 const OLU = 'mock-user-olu@example.com';
 const PROVIDER: IdentityV1 = {
@@ -250,6 +261,31 @@ describe('a command that waited moves no other person’s screen (#6171)', () =>
 		read.go();
 		expect((await opening).error?.code).toBe('DOCUMENT_OPEN_NOT_ACTIVE');
 		expect(await screen(here)).toEqual(before);
+	});
+
+	it('document-open: a connected app’s document, whose chunk loads while Olu signs in, opens no app over theirs', async () => {
+		const made = await bea();
+		const { kernel, held } = made;
+		const plan = await document(made);
+		await held.update('document', plan, {
+			instance: 'dual',
+			source: { id: 'plan-1', updatedAt: null, goneAt: null },
+		});
+		const opening = kernel.call('document-open', { document: plan });
+		await chunk.reached.promise;
+		await signIn(kernel, 'olu@example.com');
+		expect((await kernel.call('app-open', { instance: 'probe' })).success).toBe(true);
+		const before = await screen(made);
+		chunk.go.resolve();
+		expect((await opening).error?.code).toBe('SESSION_CHANGED');
+		expect(await screen(made)).toEqual(before);
+		expect(before.main).toMatchObject({ active: 'probe' });
+		expect(eventOf(made, 'document-open')).not.toHaveProperty('mainChanged');
+		// Olu's own opens it.
+		await signIn(kernel, 'bea@example.com');
+		expect((await kernel.call('document-open', { document: plan })).data).toMatchObject({
+			app: 'dual',
+		});
 	});
 
 	it('editor-close: held on its tabs, it closes no tab of Olu’s with the same id, nor drops its draft', async () => {

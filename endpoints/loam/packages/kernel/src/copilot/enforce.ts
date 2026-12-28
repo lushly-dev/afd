@@ -22,7 +22,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import { type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
-import { HOSTED_TAINT_SOURCES, isOutsideAgent } from '../trust-records.js';
+import { HOSTED_TAINT_SOURCES, isOutsideAgent, type SyncAskedV1 } from '../trust-records.js';
 import type { Health, HealthKeyV1 } from './health.js';
 import type { CopilotTraceV1 } from './types.js';
 
@@ -33,6 +33,14 @@ const RAISED = Symbol.for('dev.loam/raised');
 const RECORDED_AUTONOMY = Symbol.for('dev.loam/recorded-autonomy');
 /** `journal-order.ts`'s `RECORDED_TAINT`: in a replay alone, the taint sources the entry journaled (#2118). */
 const RECORDED_TAINT = Symbol.for('dev.loam/recorded-taint');
+const recordedTaint = (call: object): string[] | undefined => {
+	const taint = (call as Record<symbol, unknown>)[RECORDED_TAINT];
+	return Array.isArray(taint) ? taint : undefined;
+};
+/** Journaled with the call, as `autonomy` is. */
+const noteTaint = (call: KernelFieldContext, sources: readonly string[]): void => {
+	if (sources.length > 0) call.taint = [...sources];
+};
 
 /** The person's suggestion records (6.1), in the workspace store, each carrying `person`. */
 export const SUGGESTION_TABLE = 'copilot-suggestion';
@@ -151,7 +159,7 @@ export interface EnforcementDeps {
 		input: unknown,
 		context: CommandContext,
 		tainted: boolean
-	): Promise<string | undefined>;
+	): Promise<string | SyncAskedV1 | undefined>;
 	/**
 	 * Phase 7's 3.7: a builder session's own loop on its stored artifact, tainted by that artifact alone and with a draft
 	 * granted nothing beyond `store`, `clock` and `random`, keeps its modes. True only then.
@@ -422,13 +430,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			targetInput = pre.input;
 			taskTarget = { command: pre.command, input: pre.input };
 		}
-		const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
-		const sources = Array.isArray(recordedTaint)
-			? (recordedTaint as string[])
-			: trace
-				? await deps.taintOf(trace.session)
-				: [];
-		if (sources.length > 0) call.taint = [...sources];
+		const sources = recordedTaint(call) ?? (trace ? await deps.taintOf(trace.session) : []);
+		noteTaint(call, sources);
 		const named = counted(sources);
 		const tainted = named.length > 0 && lowers(targetName, targetInput, named);
 		// A destructive or approval-held command is at most `ask` on a copilot's behalf, nested too (6.1, the review's B6).
@@ -499,11 +502,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			// Phase 7's 13.2: an agent's automation outlives its session, so its record keeps the session's taint,
 			// journaled with the call as a decided call's is, and read back from its entry in a replay.
 			if (name === 'automation-create' && call.trace !== undefined) {
-				const recorded = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
-				const sources = Array.isArray(recorded)
-					? (recorded as string[])
-					: await deps.taintOf(call.trace.session);
-				if (sources.length > 0) call.taint = [...sources];
+				const sources = recordedTaint(call) ?? (await deps.taintOf(call.trace.session));
+				noteTaint(call, sources);
 			}
 			return next();
 		}
@@ -540,12 +540,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const toast = name === 'toast-show' || name === 'notification-push';
 		if (deps.exempt(name, input)) {
 			if (!toast) return next();
-			const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
-			const from: string[] = Array.isArray(recordedTaint)
-				? recordedTaint
-				: trace !== undefined
-					? await deps.taintOf(trace.session)
-					: (hosted?.sources ?? []);
+			const from =
+				recordedTaint(call) ??
+				(trace !== undefined ? await deps.taintOf(trace.session) : (hosted?.sources ?? []));
 			if (!lowering(from)) return next();
 		}
 		const handedOff = await deps.handOff(name, input, context);
@@ -608,15 +605,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// Taint (5.3): a tainted session's call outside what its sources vouch for is at most `ask`, whatever the rows say.
 		let reason: DecisionV1['reason'] = unit ? 'unit' : 'policy';
 		let sources: string[] = [];
+		const journaled = recordedTaint(call) ?? [];
 		if (trace !== undefined) {
-			const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
-			const session = replayed
-				? Array.isArray(recordedTaint)
-					? (recordedTaint as string[])
-					: []
-				: await deps.taintOf(trace.session);
-			// Journaled with the call, as `autonomy` is.
-			if (session.length > 0) call.taint = [...session];
+			const session = replayed ? journaled : await deps.taintOf(trace.session);
+			noteTaint(call, session);
 			// A unit's submit is treated as tainted by the unit's source (7.3).
 			const tainted = [...new Set([...session, ...(unit ? [unit.source] : [])])];
 			const named = counted(tainted);
@@ -638,15 +630,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		}
 		// The server trusts the main frame's taint only to narrow (D142, D144): `act` becomes `ask`, never the reverse. A
 		// replay reads the taint its entry journaled, as the trace's does (#2118), so a confirmation it rebuilds is the same.
-		const hostedSources = hosted
-			? replayed
-				? ((recorded) => (Array.isArray(recorded) ? (recorded as string[]) : []))(
-						(call as unknown as Record<symbol, unknown>)[RECORDED_TAINT]
-					)
-				: hosted.sources
-			: [];
+		const hostedSources = hosted ? (replayed ? journaled : hosted.sources) : [];
 		if (hosted && hostedSources.length > 0) {
-			call.taint = [...hostedSources];
+			noteTaint(call, hostedSources);
 			const named = counted(hostedSources);
 			if (lowering(hostedSources) && lowers(targetName, targetInput, named)) {
 				sources = named.length > 0 ? named : hostedSources;
@@ -654,12 +640,17 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				if (mode === 'ask') reason = 'taint';
 			}
 		}
-		const ceiling = await deps.ceilingOf?.(
+		const bound = await deps.ceilingOf?.(
 			targetName,
 			targetInput,
 			context,
 			lowering(call.taint ?? [])
 		);
+		const { apps, untrusted } = Object(bound) as Partial<SyncAskedV1>;
+		// One of an app itself is asked as a call to it is, by {@link outsideAsks}.
+		const ceiling = apps
+			? untrusted && isOutsideAgent(call.actor) && 'outside'
+			: (bound as string | undefined);
 		if (ceiling) {
 			atMostAsk(ceiling);
 			// An agent's automation is asked, never suggested (phase 7's 13.4): a person who ran a suggestion would make
@@ -669,7 +660,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		if (replayed) mode = recorded;
 		// An automation's call (phase 7's 13.2) is the executor's own, for the run's owner and within its lease; a replay
 		// keeps the journal's.
-		const automation = !replayed && call.actor?.id?.startsWith('automation:');
+		const executor = call.actor?.id?.startsWith('automation:');
+		const automation = !replayed && executor;
 		const admit = (final?: boolean) =>
 			deps.automationAdmit
 				? deps.automationAdmit(call.actor?.id as string, call.actor?.onBehalfOf, final)
@@ -681,7 +673,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			if (refused) return refused;
 		}
 		// It runs only at `act`: no one watches a run, so nothing is asked or suggested.
-		if (mode !== 'act' && call.actor?.id?.startsWith('automation:')) {
+		if (mode !== 'act' && executor) {
 			call.autonomy = mode;
 			return deps.kernelFailure(
 				'AUTOMATION_NOT_ACT',
@@ -762,6 +754,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				sources: [...sources],
 				chain,
 				...(targets?.length === 0 ? {} : { targets: [...(targets ?? [])] }),
+				...(apps && { apps }),
 			};
 			(call as unknown as Record<symbol, unknown>)[ENFORCED] = {
 				ask: mode === 'ask',

@@ -7,7 +7,11 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
+import type {
+	ConfirmationAskedV1,
+	ConfirmationRecordV1,
+	NotificationV1,
+} from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { INTERNAL_COMMANDS } from '../commands.js';
@@ -29,6 +33,9 @@ import type { Autonomy } from '../settings/autonomy.js';
 import type { Confirmations } from '../settings/confirmations.js';
 import { DOCUMENT_KIT } from './command-kit.js';
 import type { LateCommandDeps } from './index.js';
+
+/** `documents/connected-sync.ts`' mark on the list command it runs, by `Symbol.for`, as that chunk loads later. */
+const LISTING = Symbol.for('dev.loam/listing');
 
 /** The inbox's table (phase 4's 10.1), where a confirmation is a row. */
 const TABLE = 'notification';
@@ -570,8 +577,9 @@ export function copilotPartsOf(
 ): CopilotParts {
 	const { apps, scope } = deps;
 	const now = () => deps.clock?.now() ?? Date.now();
+	const preflight = () => import('./shell-preflight.js');
 	const shellTargets: NonNullable<CopilotDeps['shellTargets']> = async (name, input, context) =>
-		(await import('./shell-preflight.js')).shellTargets(name, input, context, {
+		(await preflight()).shellTargets(name, input, context, {
 			deps,
 			documents,
 			linksOf: refs.linksOf,
@@ -675,7 +683,7 @@ export function copilotPartsOf(
 			}
 			const builderRefusal = await refs.builder?.preflight(name, input, context);
 			if (builderRefusal) return builderRefusal;
-			return import('./shell-preflight.js').then(
+			return preflight().then(
 				(mod) =>
 					mod.runShellPreflight(name, input, context, [
 						deps,
@@ -691,14 +699,19 @@ export function copilotPartsOf(
 			);
 		},
 		shellTargets,
-		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
+		// A connected app's list, as `document-sync` runs it (D263): what was asked for was the sync, by `ceilingOf` below.
+		journaled: (name, context) =>
+			!(context as { [LISTING]?: true } | undefined)?.[LISTING] &&
+			(deps.journaled?.(name, context) ?? true),
 		// Phase 7's 3.7: an agent's `app-preview` beyond the person's confirmed baseline asks.
 		// Phase 7's 13.2: an agent's `automation-create` is asked whatever the rows say, since it acts after the session.
 		automationAdmit: refs.automations?.admit,
 		ceilingOf: async (name, input, context, tainted) =>
 			name === 'automation-create'
 				? 'automation'
-				: refs.builder?.ceilingOf?.(name, input, context, tainted),
+				: name === 'document-sync'
+					? (await preflight()).syncAskedOf(context)
+					: refs.builder?.ceilingOf?.(name, input, context, tainted),
 		declares: (name) => refs.confirmPromptOf(name) !== undefined,
 		personSession: refs.personSession,
 		confirmationOf: (id, person, options = {}) => {
@@ -784,7 +797,7 @@ export function genericAskedFor(
 	definition: (AnyZodCommandDefinition & { approval?: unknown }) | undefined,
 	instance: string | undefined,
 	enforced: {
-		asked: { chain: ReadonlyArray<{ id: string }>; reason?: string; sources?: readonly string[] };
+		asked: Omit<Partial<ConfirmationAskedV1>, 'chain'> & { chain: ReadonlyArray<{ id: string }> };
 	},
 	titleOf: (id: string) => string = (id) => id
 ): ReturnType<typeof genericAskedOf> | undefined {
@@ -798,10 +811,14 @@ export function genericAskedFor(
 	const held =
 		named('destructive', 'approval') ??
 		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid', 'outside', 'target'));
-	return genericAskedOf(
+	const { reason, sources, apps } = enforced.asked;
+	const made = genericAskedOf(
 		definition,
 		instance ?? 'shell',
 		held,
-		enforced.asked.reason === 'taint' ? enforced.asked.sources?.map(titleOf) : undefined
+		reason === 'taint' ? sources?.map(titleOf) : undefined
 	);
+	// `document-sync` (D263).
+	if (apps?.length) made.prompt += ` It asks ${apps.map(titleOf).join(', ')} what they hold.`;
+	return made;
 }

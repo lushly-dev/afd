@@ -1,0 +1,234 @@
+/**
+ * A connected app's document types (D263): a `mounted` manifest names the app's own commands that list, make, rename
+ * and remove what the app holds in a project, and Loam holds none of its content.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { readManifest } from './read-manifest.js';
+
+const PICTURE = {
+	id: 'pictures',
+	title: 'Picture',
+	list: { command: 'picture-list', items: 'pictures' },
+	create: { command: 'picture-make' },
+	rename: { command: 'picture-rename' },
+	remove: { command: 'picture-delete' },
+};
+
+const pictures = (
+	documents: unknown,
+	{ version = 5, levels = ['workspace', 'project'], mount = {} as object } = {}
+) =>
+	readManifest({
+		manifest_version: version,
+		protocol: 1,
+		afd_contract: '1.0',
+		plugin: {
+			id: 'pictures',
+			title: 'Pictures',
+			version: '0.1.0',
+			description: 'Makes and edits pictures.',
+			kind: 'mounted',
+			domains: ['pictures'],
+		},
+		mount: {
+			prefix: 'pictures',
+			transport: 'http',
+			only: ['picture-list', 'picture-make', 'picture-rename', 'picture-delete'],
+			...mount,
+		},
+		app: { scope_levels: levels },
+		ui: { documents },
+	});
+
+const codes = (read: ReturnType<typeof readManifest>) =>
+	read.ok ? [] : read.refusals.map((refusal) => [refusal.code, refusal.key]);
+
+describe("D263: a connected app's document types", () => {
+	it('admits the list command alone, and every command with its own field names', () => {
+		const { id, title, list } = PICTURE;
+		expect(codes(pictures([{ id, title, list }]))).toEqual([]);
+		const full = {
+			id: 'pictures-album',
+			title: 'Album',
+			icon: 'system/folder',
+			list: {
+				command: 'picture-list',
+				items: 'albums',
+				id: 'album_id',
+				title: 'name',
+				updated: 'changed',
+			},
+			create: { command: 'picture-make', title: 'name', id: 'album_id' },
+			rename: { command: 'picture-rename', id: 'album', title: 'name' },
+			remove: { command: 'picture-delete', id: 'album' },
+		};
+		const read = pictures([PICTURE, full]);
+		expect(codes(read)).toEqual([]);
+		expect(read.ok && read.manifest.ui?.documents?.[1]).toEqual(full);
+	});
+
+	it('refuses a list command that the manifest says does more than read', () => {
+		const { id, title, list } = PICTURE;
+		const said = (tool: object) => {
+			const mount = { tools: [{ tool: 'picture-list', ...tool }], only: undefined };
+			const read = pictures([{ id, title, list }], { mount });
+			return read.ok ? [] : read.refusals;
+		};
+		expect(said({ effects: ['inspect'] })).toEqual([]);
+		expect(said({ sends: false })).toEqual([]);
+		for (const [tool, why] of [
+			[{ effects: ['workspace-write'] }, 'changes something'],
+			[{ effects: ['external'] }, 'changes something'],
+			[{ sends: true }, 'sends something out'],
+		] as const)
+			expect(said(tool)).toMatchObject([
+				{
+					code: 'DOCUMENT_COMMAND_INVALID',
+					key: 'ui.documents[0].list.command',
+					message: expect.stringContaining(why),
+					suggestion: expect.stringContaining('only reads'),
+				},
+			]);
+	});
+
+	it('reads the tools it may name from `[[mount.tools]]` where there is no `only`', () => {
+		const { id, title, list } = PICTURE;
+		const mount = { tools: [{ tool: 'picture-list' }], only: undefined };
+		expect(codes(pictures([{ id, title, list }], { mount }))).toEqual([]);
+		const other = { tools: [{ tool: 'picture-find' }], only: undefined };
+		expect(codes(pictures([{ id, title, list }], { mount: other }))).toEqual([
+			['DOCUMENT_COMMAND_INVALID', 'ui.documents[0].list.command'],
+		]);
+	});
+
+	it('holds a list command to what the manifest says of its tool, however an entry spells it', () => {
+		const { id, title, list } = PICTURE;
+		const said = (mount: object, documents: unknown[] = [{ id, title, list }]) => {
+			const read = pictures(documents, { mount });
+			return read.ok ? [] : read.refusals.map(({ code, key }) => [code, key]);
+		};
+		const reads = { tool: 'picture-list', effects: ['inspect'] };
+		const refused = [['DOCUMENT_COMMAND_INVALID', 'ui.documents[0].list.command']];
+		for (const tool of ['picture_list', 'Picture-List', 'pictures-picture-list']) {
+			expect(said({ tools: [reads, { tool, sends: true }], only: undefined })).toEqual(refused);
+			expect(said({ tools: [{ tool, effects: ['store-write'] }, reads], only: undefined })).toEqual(
+				refused
+			);
+			// Nothing said against it: one more spelling is no fault.
+			expect(said({ tools: [reads, { tool }], only: undefined })).toEqual([]);
+		}
+		expect(
+			said({ tools: [{ tool: 'picture_list', sends: true }], only: ['picture-list'] })
+		).toEqual(refused);
+		// Two names that come to two commands are two tools.
+		expect(said({ tools: [reads, { tool: 'picturelist', sends: true }], only: undefined })).toEqual(
+			[]
+		);
+	});
+
+	it('takes any command where the manifest names no tool, which connecting finds out', () => {
+		for (const tools of [undefined, []])
+			expect(codes(pictures([PICTURE], { mount: { tools, only: undefined } }))).toEqual([]);
+		// One that names an empty list serves none.
+		expect(pictures([PICTURE], { mount: { tools: undefined, only: [] } }).ok).toBe(false);
+	});
+
+	it.each([
+		[
+			'a tool the manifest does not list',
+			{ list: { command: 'picture-find', items: 'pictures' } },
+			'list.command',
+		],
+		[
+			'the name Loam gives the tool',
+			{ create: { command: 'pictures-picture-make' } },
+			'create.command',
+		],
+	])('refuses %s', (_name, change, key) => {
+		expect(codes(pictures([{ ...PICTURE, ...change }]))).toEqual([
+			['DOCUMENT_COMMAND_INVALID', `ui.documents[0].${key}`],
+		]);
+	});
+
+	it('refuses a type with no list command, and says what to add', () => {
+		const { list: _list, ...without } = PICTURE;
+		const read = pictures([without]);
+		expect(codes(read)).toEqual([['MANIFEST_SURFACE_KIND', 'ui.documents[0].editor']]);
+		expect(read.ok ? '' : read.refusals[0]?.suggestion).toContain('[ui.documents.list]');
+		expect(codes(pictures([{ ...without, editor: { kit: 'text' } }]))).toEqual([
+			['MANIFEST_SURFACE_KIND', 'ui.documents[0].editor'],
+			['MANIFEST_SURFACE_KIND', 'ui.documents[0].list'],
+		]);
+	});
+
+	it('refuses the keys of a type whose content Loam holds', () => {
+		expect(
+			codes(
+				pictures([{ ...PICTURE, scope_levels: ['project'], content_version: 1, autosave_ms: 500 }])
+			)
+		).toEqual([
+			['MANIFEST_SURFACE_KIND', 'ui.documents[0].scope_levels'],
+			['MANIFEST_SURFACE_KIND', 'ui.documents[0].content_version'],
+			['MANIFEST_SURFACE_KIND', 'ui.documents[0].autosave_ms'],
+		]);
+	});
+
+	it("refuses an app that takes no project, another app's type id, and a field that is no key", () => {
+		expect(codes(pictures([PICTURE], { levels: ['workspace'] }))).toEqual([
+			['DOCUMENT_SCOPE_INVALID', 'app.scope_levels'],
+		]);
+		expect(codes(pictures([{ ...PICTURE, id: 'clips' }]))).toEqual([
+			['DOCUMENT_TYPE_ID_INVALID', 'ui.documents[0].id'],
+		]);
+		for (const items of ['', 'a.b', 'a b', '__proto__', 'x'.repeat(65)])
+			expect(pictures([{ ...PICTURE, list: { command: 'picture-list', items } }]).ok, items).toBe(
+				false
+			);
+		expect(pictures([{ ...PICTURE, list: { command: 'picture-list' } }]).ok).toBe(false);
+	});
+
+	it('tells versions 1 to 4 to use version 5', () => {
+		for (const version of [1, 2, 3, 4])
+			expect(codes(pictures([PICTURE], { version })), `${version}`).toContainEqual([
+				'MANIFEST_SURFACE_UNAVAILABLE',
+				'ui.documents[0].list',
+			]);
+	});
+
+	it.each([
+		['native', { native: { entry: 'dist/native.js' } }],
+		['view', { view: { runtime: 'worker', handlers: 'dist/handlers.js' } }],
+	])("refuses a connected app's list on a %s app's type, whatever else it has", (kind, entry) => {
+		const read = (editor: object) =>
+			readManifest({
+				manifest_version: 5,
+				protocol: 1,
+				afd_contract: '1.0',
+				plugin: {
+					id: 'lists',
+					title: 'Lists',
+					version: '0.1.0',
+					description: 'Keeps lists.',
+					kind,
+					domains: ['lists'],
+				},
+				...entry,
+				grants: [{ name: 'store', reason: 'Keep the lists' }],
+				ui: {
+					documents: [
+						{
+							id: 'lists',
+							title: 'List',
+							...editor,
+							list: { command: 'lists-list', items: 'lists' },
+						},
+					],
+				},
+			});
+		for (const editor of [{}, { editor: { kit: 'text' } }, { editor: { element: 'lists-editor' } }])
+			expect(codes(read(editor)), JSON.stringify(editor)).toEqual([
+				['MANIFEST_SURFACE_KIND', 'ui.documents[0].list'],
+			]);
+	});
+});

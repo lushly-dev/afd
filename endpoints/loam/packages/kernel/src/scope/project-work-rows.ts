@@ -23,6 +23,8 @@ export interface ProjectLatestV1 {
 	type: string;
 	at: number;
 	by: string;
+	/** The app that did it, by its title, where a connected app keeps the document (D263): `by` is then no person's. */
+	app?: string;
 	/** Whether it was made then, and not changed since. */
 	made: boolean;
 }
@@ -93,8 +95,14 @@ export const UNNAMED = {
 	],
 };
 
+/** Whether a writer is a connected app (D263), as `connected-sync.ts` names one, and no person. */
+const isApp = (writer: string): boolean => writer.startsWith('app:');
+
 /** A document as the last work on it is told of; null for none. */
-export const latestOf = (record: DocumentRecordV1 | undefined): ProjectLatestV1 | null =>
+export const latestOf = (
+	{ apps }: Pick<ProjectWorkDeps, 'apps'>,
+	record: DocumentRecordV1 | undefined
+): ProjectLatestV1 | null =>
 	record
 		? {
 				document: record.id,
@@ -102,11 +110,19 @@ export const latestOf = (record: DocumentRecordV1 | undefined): ProjectLatestV1 
 				type: record.type,
 				at: record.updatedAt,
 				by: record.updatedBy,
+				...(isApp(record.updatedBy)
+					? {
+							app:
+								apps()
+									.summaries()
+									.find((app) => app.instance === record.instance)?.title ?? record.instance,
+						}
+					: {}),
 				made: record.updatedAt === record.createdAt,
 			}
 		: null;
 
-/** The active documents, of `project` alone where it is given, the latest first. */
+/** The active documents, of `project` alone where it is given, the latest first: none its app no longer has (D263). */
 export async function workIn(
 	{ scope, store, recordOrder }: ProjectWorkDeps,
 	{ traceId }: CommandContext,
@@ -124,6 +140,7 @@ export async function workIn(
 			(record) =>
 				record.workspace === workspace &&
 				record.status === 'active' &&
+				!record.source?.goneAt &&
 				(project === undefined || record.scope.project === project)
 		)
 		.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1));
@@ -181,7 +198,7 @@ export function peopleOn(documents: readonly DocumentRecordV1[]): string[] {
 			[createdBy, createdAt],
 			[updatedBy, updatedAt],
 		] as const)
-			last.set(id, Math.max(at, last.get(id) ?? 0));
+			if (!isApp(id)) last.set(id, Math.max(at, last.get(id) ?? 0));
 	return [...last].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([id]) => id);
 }
 
@@ -245,7 +262,7 @@ export async function workList(
 				...(parts?.length
 					? { parts: { ready: parts.filter(({ ready }) => ready).length, total: parts.length } }
 					: {}),
-				latest: latestOf(work[0]),
+				latest: latestOf(deps, work[0]),
 				people: peopleOn(work),
 				documents: work.length,
 			};

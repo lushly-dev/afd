@@ -4610,7 +4610,7 @@
 			"accepted": false,
 			"code": "MANIFEST_SURFACE_KIND",
 			"key": "ui.documents",
-			"suggestion": "`native` or `view`"
+			"suggestion": "`manifest_version = 5`"
 		},
 		{
 			"id": "documents-panel-refused",

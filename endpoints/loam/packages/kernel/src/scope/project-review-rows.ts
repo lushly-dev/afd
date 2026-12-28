@@ -107,7 +107,12 @@ export async function projectReview(
 	});
 	const work = held.map((part) => {
 		const mine = groups.get(part.id) as DocumentRecordV1[];
-		return { part, latest: latestOf(mine[0]), people: peopleOn(mine), documents: mine.length };
+		return {
+			part,
+			latest: latestOf(deps, mine[0]),
+			people: peopleOn(mine),
+			documents: mine.length,
+		};
 	});
 	/** The answer with `most` people, and `count` documents, of each part. */
 	const answer = (most: number, count: number): ProjectReviewV1 => {
@@ -118,19 +123,25 @@ export async function projectReview(
 		}));
 		const latest = placed.flatMap(({ record, part, at }) =>
 			at < count
-				? [{ ...(latestOf(record) as ProjectLatestV1), part, ...folderOf(record, part) }]
+				? [{ ...(latestOf(deps, record) as ProjectLatestV1), part, ...folderOf(record, part) }]
 				: []
 		);
 		const named = new Set([
 			...parts.flatMap((part) => [...part.people, ...(part.latest ? [part.latest.by] : [])]),
 			...latest.map(({ by }) => by),
 		]);
+		// A connected app is named by its title: it is no person, and nobody who left (D263).
+		const apps = new Map(
+			[...latest, ...parts.map((part) => part.latest)].flatMap((work) =>
+				work?.app === undefined ? [] : [[work.by, work.app] as const]
+			)
+		);
 		return {
 			project: { ...project, access: { mode: access.mode } },
 			parts,
 			documents: latest,
 			total: documents.length,
-			people: [...named].map((id) => ({ id, name: names.get(id) ?? null })),
+			people: [...named].map((id) => ({ id, name: names.get(id) ?? apps.get(id) ?? null })),
 			teamRead: whole,
 		};
 	};

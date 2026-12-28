@@ -1264,6 +1264,8 @@ export const RECORDED_ANSWERS: ReadonlySet<string> = new Set([
 	'app-create',
 	// Phase 7's step 17 (its 13.3): a check's grade, which a replay takes instead of asking a model.
 	'app-check',
+	// What a sync of the connected apps found once they had answered (D263), when more may have closed since.
+	'document-sync',
 ]);
 
 /** Whether `command` is a mutation in any of the given command registries (#6164). */
@@ -1337,6 +1339,7 @@ export function clearReplayInternals(internals: KernelPartsInternals): void {
 	delete internals.recordedRun;
 	delete internals.recordedReshow;
 	delete internals.recordedSuggestion;
+	delete internals.recordedAnswers;
 	delete internals.recordTaint;
 	delete internals.replayScope;
 	delete internals.events;

@@ -847,10 +847,38 @@
 				"row_schema": {
 					"description": "A kit table's row (phase 7 specification, 13.1, D229): a flat object of typed properties, whose rules are document-rules.ts's.",
 					"type": "object"
+				},
+				"list": {
+					"$ref": "#/$defs/documentList"
+				},
+				"create": {
+					"$ref": "#/$defs/documentCreate"
+				},
+				"rename": {
+					"$ref": "#/$defs/documentRename"
+				},
+				"remove": {
+					"$ref": "#/$defs/documentRemove"
 				}
 			},
-			"required": ["id", "title", "editor"],
+			"required": ["id", "title"],
 			"allOf": [
+				{
+					"if": {
+						"type": "object",
+						"properties": {
+							"list": true
+						},
+						"required": ["list"]
+					},
+					"else": {
+						"type": "object",
+						"properties": {
+							"editor": true
+						},
+						"required": ["editor"]
+					}
+				},
 				{
 					"if": {
 						"type": "object",
@@ -858,14 +886,14 @@
 							"editor": {
 								"type": "object",
 								"properties": {
-									"kit": true
-								},
-								"required": ["kit"]
-							}
+									"kit": false
+								}
+							},
+							"list": false
 						},
 						"required": ["editor"]
 					},
-					"else": {
+					"then": {
 						"type": "object",
 						"properties": {
 							"icon": true,
@@ -886,6 +914,90 @@
 					}
 				}
 			],
+			"unevaluatedProperties": false
+		},
+		"documentField": {
+			"description": "One key of an object that a connected app's command answers with, or takes (D263).",
+			"type": "string",
+			"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+		},
+		"documentList": {
+			"description": "A connected app's command that lists the documents of this type it holds in the project Loam sends (D263). It only reads, and needs no input. `items` is the key of its data that holds the array; `id`, `title` and `updated` are keys of each entry, which default to `id`, `title`, and `updatedAt` or `updated_at`.",
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 128
+				},
+				"items": {
+					"$ref": "#/$defs/documentField"
+				},
+				"id": {
+					"$ref": "#/$defs/documentField"
+				},
+				"title": {
+					"$ref": "#/$defs/documentField"
+				},
+				"updated": {
+					"$ref": "#/$defs/documentField"
+				}
+			},
+			"required": ["command", "items"],
+			"unevaluatedProperties": false
+		},
+		"documentCreate": {
+			"description": "A connected app's command that makes an empty document of this type (D263). `title` is the input that takes its title, and `id` the key of its data that holds the new document's id.",
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 128
+				},
+				"title": {
+					"$ref": "#/$defs/documentField"
+				},
+				"id": {
+					"$ref": "#/$defs/documentField"
+				}
+			},
+			"required": ["command"],
+			"unevaluatedProperties": false
+		},
+		"documentRename": {
+			"description": "A connected app's command that renames a document of this type (D263). `id` and `title` are the inputs that take its id and its new title.",
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 128
+				},
+				"id": {
+					"$ref": "#/$defs/documentField"
+				},
+				"title": {
+					"$ref": "#/$defs/documentField"
+				}
+			},
+			"required": ["command"],
+			"unevaluatedProperties": false
+		},
+		"documentRemove": {
+			"description": "A connected app's command that removes a document of this type (D263). `id` is the input that takes its id.",
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 128
+				},
+				"id": {
+					"$ref": "#/$defs/documentField"
+				}
+			},
+			"required": ["command"],
 			"unevaluatedProperties": false
 		},
 		"documentEditor": {

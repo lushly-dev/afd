@@ -289,7 +289,7 @@ export class LoamProjectHub extends FASTElement {
 			return purpose;
 		// Not that there is none: another browser may hold some until documents are shared (phase 6).
 		if (!latest) return purpose ?? 'No work to show yet';
-		const by = this.#nameOf(latest.by) ?? 'Someone';
+		const by = latest.app ?? this.#nameOf(latest.by) ?? 'Someone';
 		return `${by} ${latest.made ? 'made' : 'changed'} ${latest.title}`;
 	}
 

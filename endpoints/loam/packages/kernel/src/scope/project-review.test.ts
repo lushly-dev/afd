@@ -287,6 +287,7 @@ describe('where a project stands', () => {
 				projectReview(
 					{
 						store,
+						apps: () => ({ summaries: () => [] }) as never,
 						scope: {
 							workspace: { id: 'personal' },
 							project: () => data,

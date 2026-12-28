@@ -47,6 +47,19 @@ export function mountCommandName(
 	return COMMAND_NAME.test(command) ? command : { unnameable: tool };
 }
 
+/**
+ * The same text for two spellings of one tool of a mounted server, `clip-list` and `Clip_List`: what a manifest says of
+ * either, discovery applies to the command both come to. One that has no command name is its own.
+ */
+export function mountToolKey(
+	{ plugin, mount }: { plugin: { id: string }; mount?: { prefix?: string } | undefined },
+	tool: string
+): string {
+	const prefix = mount?.prefix ?? plugin.id;
+	const name = mountCommandName(prefix, prefix, tool);
+	return typeof name === 'string' ? name : tool;
+}
+
 /** What an entry's `caller_identity` may name (#5639), in the one order Loam writes them. */
 const CALLER_IDENTITY = ['account', 'calling-app'] as const;
 type Named = (typeof CALLER_IDENTITY)[number];

@@ -299,10 +299,14 @@ export function scopeLevelsOf(
 	return [...(manifest?.app?.scope_levels ?? ['workspace'])];
 }
 
-/** `false` for a rail-less plugin: `ui.documents` with no rail, sidebar or main (8.3). */
+/**
+ * `false` for a rail-less plugin: `ui.documents` with no rail, sidebar or main (8.3). A connected app that declares a
+ * document type keeps its place: its documents open in its own page, which nothing else leads to in an empty project (D263).
+ */
 export function railOf(manifest: ManifestV5 | undefined): boolean {
 	const surfaces = manifest?.ui?.surfaces ?? {};
 	const documents = (manifest?.ui as { documents?: unknown } | undefined)?.documents !== undefined;
+	if (manifest?.plugin.kind === 'mounted') return true;
 	return !(documents && !surfaces.rail && !surfaces.sidebar && !surfaces.main);
 }
 

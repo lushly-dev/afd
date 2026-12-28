@@ -5,7 +5,7 @@
  * `kit` parameter without importing from `late/`.
  */
 
-import type { CommandContext } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { defineCommandWithSchema, success } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type {
@@ -37,7 +37,8 @@ import type { ScopeRuntime } from './runtime.js';
 import type { notLoaded } from './scope-commands.js';
 import type { scopeKeyOf, storeRecordId } from './store-id.js';
 
-export interface DocumentKit {
+/** `Connected` is what `connected` hands over, which the domain it comes from names (`documents/connected-sync.ts`). */
+export interface DocumentKit<Connected = unknown> {
 	readonly define: typeof defineCommandWithSchema;
 	readonly success: typeof success;
 	readonly kernelFailure: typeof kernelFailure;
@@ -63,6 +64,14 @@ export interface DocumentKit {
 		changes: Partial<DocumentRecordV1>,
 		context: CommandContext
 	) => Pick<DocumentRecordV1, 'updatedAt' | 'updatedBy' | 'writers'>;
+	/**
+	 * What `use` answers with the code that only a connected app's documents need (D263), a chunk of its own that the first
+	 * use loads, or the refusal where it did not load.
+	 */
+	readonly connected: <T>(
+		context: CommandContext,
+		use: (made: Connected) => T | Promise<T>
+	) => Promise<T | CommandResult<never>>;
 	readonly sameScope: (a: ScopeV1, b: ScopeV1) => boolean;
 	readonly table: string;
 	readonly maxBytes: number;

@@ -25,6 +25,12 @@ export const ANY_NOTIFICATION_ID = /^s?ntf_[a-z0-9]{16}$/;
 export const isOutsideAgent = (actor: Actor | undefined): actor is Actor & { kind: 'agent' } =>
 	actor?.kind === 'agent' && /^loam-inbound(?:-|$)/.test(actor.id ?? '');
 
+/** What an agent's `document-sync` would ask (D263): the connected apps, for its card to name, and if one is not trusted. */
+export interface SyncAskedV1 {
+	apps: string[];
+	untrusted: boolean;
+}
+
 /** The app that raised the confirmation in `bucket`: its own, or one it raised for an agent outside Loam (`clientOpener`). */
 export const raisingApp = (bucket: string | undefined): string | undefined =>
 	` ${bucket ?? ''}`.split(' app:').slice(1).pop();
