@@ -1081,6 +1081,12 @@ runtime role); and the local state is empty (5.5). Each machine also records its
 binary version, configuration digest), and the doctor's `deployment.config` fails when two live instances report
 different configuration digests or binary versions outside one minor release.
 
+Of `[auth]` and `[access]`, the digest covers every setting, with these local differences left out: the path of a
+certificate or key file (its contents count), the name of a secret's variable, and the order of a group's members, a
+service rule's clients, an issuer's algorithms, a login's scopes and `uv_amr`, and the gateway's scopes and certificate
+pins ([#6256](https://github.com/lushly-dev/afd/issues/6256)). Any other list counts in the order written. The
+principal's `policyVersion` hashes both tables as written, so it is left out.
+
 ### 5.7 Authentication under `shared`
 
 `auth.mode` must be `oauth` or `gateway` (2.1). Every phase 5 rule holds unchanged; only where its state lives moves.
