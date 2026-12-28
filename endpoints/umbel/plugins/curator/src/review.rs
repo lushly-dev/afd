@@ -93,7 +93,7 @@ pub enum ReviewStatus {
     Rejected,
     /// A person applied it.
     Applied,
-    /// The batch refused it (another proposal is open on the document); retried after
+    /// The batch refused it (say, another proposal is open on the document); retried after
     /// `quietUntil`.
     Refused,
     /// Its draft was withdrawn: the document changed.

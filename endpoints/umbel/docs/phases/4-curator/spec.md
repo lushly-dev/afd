@@ -488,9 +488,10 @@ change between submission and approval is caught.
 Records are read with `memory_list` under the caller's reader filter (owner decision 4) and filtered on `MemoryMeta`
 first: class, authority, flags, validity, `recorded_at`, `expires_at`, access and sensitivity. Only survivors
 are read with `memory_get` for `contentHash`, `observations`, `constraints`, `confirmation`, `confidence` and
-the text. A run makes at most `max_records` (5000) list reads and `max_gets` (500) gets, a bounded cost stated
-rather than a new store projection. The changes feed (`memory_changes` after `memoryAfter`) gives `Erased`,
-`Purged`, `Invalidated` and `Confirmed`. Expiry has no change kind, so it is checked against the clock (9.1).
+the text. A run makes at most `max_records` (5000) list reads and `max_gets` (500) gets, and stops listing once it
+has found the records those gets read (7.3), a bounded cost stated rather than a new store projection. The changes
+feed (`memory_changes` after `memoryAfter`) gives `Erased`, `Purged`, `Invalidated` and `Confirmed`. Expiry has no
+change kind, so it is checked against the clock (9.1).
 
 ### 4.2 Rules and defaults
 
@@ -678,8 +679,11 @@ session-end hook. **Plugins have no doctor API** (`doctor.rs:178-187`), so overd
 `curator-finish` releases the lock **only if `lock.trace` is its own run**; otherwise it records its report and
 leaves the lock.
 
-**Starvation.** `scanAfter` is a rotating cursor over `memory_list` pages, so every record is reached across
-runs, and `remaining` says how far behind a run is.
+**Starvation.** `scanAfter` is a rotating cursor over `memory_list`, so every record is reached across runs, and
+`remaining` says how far behind a run is. It is the last record the run listed, or `null` once a run reached every
+record, and a run stops listing at `max_gets` eligible records, so the cursor never moves past a record the run left
+unread. A run groups only the records it read (4.3, 4.4): in a space with more than it reads, equal or conflicting
+records can fall in different runs, and are then seen as separate candidates.
 
 **Recovery from a partial run.** A run that submitted and then failed before `finish` leaves its candidates
 `ready`. The next plan renders the same input (4.5), and the batch returns the existing proposals
@@ -1656,7 +1660,8 @@ ninth gives `curator-promote` the host's own person check, as `memory-confirm` h
    longer reads is listed from its record. **No subject, text, tag, constraint or rejection reason** is in the result or
    the journal. The list itself runs newest first, as the store orders it, up to `max_records`; of the eligible records
    it found, the oldest are read in full first, so `max_gets` leaves out the newest, which are furthest from settling.
-   Step 5's rotating scan (`scanAfter`) is what reaches records past `max_records` across runs.
+   Step 5's rotating scan (`scanAfter`) is what reaches records past `max_records` or `max_gets` across runs: a run
+   stops listing at either, while this list counts on to `max_records`.
 4. **A caller with no principal** has no curator records and no candidate id: `CURATOR_PRINCIPAL_UNKNOWN`. The effective
    principal is derived as the knowledge plugin derives it, so the candidate ids agree.
 5. **The status order and a run's records.** First that holds: a recorded `applied` or `erased` (never drafted again);
@@ -1735,8 +1740,8 @@ removes more than the text said and the ninth declares less. No host `src/` file
      candidate is not drafted again in the same run: once `finish` records the withdrawal, the next run drafts under
      the key `drafts`, so no key is used for two drafts;
    - a refusal that may hide a stored proposal under the key (`PROPOSAL_KEY_REUSED`, `PROPOSAL_DRAFT_MISMATCH`) moves
-     `drafts` on by one more, so the next run withdraws whatever the key holds and drafts under a new one. Any other
-     refusal (such as `PROPOSAL_ALREADY_OPEN`) keeps the key for the next run.
+     `drafts` on by one more, so the next run withdraws whatever the key holds and the one after drafts under a new
+     one. Any other refusal (such as `PROPOSAL_ALREADY_OPEN`) keeps the key for the next run.
 
    A draft that may be open keeps its candidate record until it is decided, withdrawn or submitted again, so its
    proposal is never lost from the caller's records. A rejection keeps its record while it is quiet, whatever the live status (a confirmation
@@ -1762,6 +1767,8 @@ removes more than the text said and the ninth declares less. No host `src/` file
      `proposal`, `at` and `quietUntil`. It is what keeps 6.1's "it has no open proposal" for the caller's own drafts
      (another proposer's open proposal is the batch's `PROPOSAL_ALREADY_OPEN`), quiets a rejected review for
      `quiet_days` and a refused one for `every_hours`, and withdraws a draft whose document changed (`source-changed`).
+     A refusal that may hide a stored proposal under the key is amendment 2's instead: the review stays `ready` with its
+     proposal and the moved-on `drafts`, not quiet, so the next run withdraws and the one after drafts again.
      The key is `<instance>/<review id>/<drafts>`, and a verify's `staleAfter` counts from `at`, the instant the draft
      was first planned, so a rerun renders the same draft.
    - **`sources-unchanged`** checks every frontmatter `sources` entry with a `resource` that resolves to a document of
@@ -1794,7 +1801,8 @@ removes more than the text said and the ninth declares less. No host `src/` file
    hash is gone from the document store's bytes. A run names at most 400 erased records to the batch (its cap) and reads
    at most 5000 changes; the rest wait for the next run, whose cursor has not moved.
 8. **The batch's caps are `plan`'s.** A run's batch holds at most 50 drafts, 50 withdrawals and 400 distinct cited
-   memory records, so it is never refused whole with `PROPOSAL_BATCH_TOO_LARGE`; what does not fit is `remaining`.
+   memory records, so it is never refused whole with `PROPOSAL_BATCH_TOO_LARGE`; what does not fit is `remaining`. A
+   record whose withdrawal does not fit is left as it is, and nothing is drafted over it, until a later run withdraws it.
 9. **Grants and effects.** The curator does not declare `graph`: re-verification reads documents only, through
    `documents` (step 4's amendment 1 deferred the choice to this step), so it holds one grant less than D90 lists. No
    grant is added: `doc_list`, `doc_get` and `memory_counts` are under `documents` and `memory`, `record_forget_history`

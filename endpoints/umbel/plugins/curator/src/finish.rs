@@ -6,8 +6,8 @@
 //! - **Drafts.** A stored or found open proposal makes its candidate (or review) `drafted`, with
 //!   the proposal id the batch answered. A refusal is reported by code; one that may hide a stored
 //!   proposal under the key (`PROPOSAL_KEY_REUSED`, `PROPOSAL_DRAFT_MISMATCH`) moves the draft
-//!   number on, so the next run withdraws that proposal and drafts under a new key. A review the
-//!   batch refuses waits `every_hours`.
+//!   number on, so the next run withdraws that proposal and the one after drafts under a new key. A
+//!   review the batch refuses for any other reason waits `every_hours`.
 //! - **Withdrawals.** A withdrawn (or never stored, or already decided) proposal is no longer the
 //!   record's; the candidate is evaluated afresh by the next run.
 //! - **Feedback** (7.1). A rejection marks the candidate `rejected`, keeps the approver's reason in
@@ -212,10 +212,11 @@ fn finish(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
                     refused["doc"] = doc;
                 }
                 if hides_a_proposal {
-                    // The next run withdraws what the key may hold, then drafts under a new one.
+                    // The next run withdraws what the key may hold, and the one after drafts under
+                    // a new one: the record stays `ready` with its proposal, a review's as a
+                    // candidate's.
                     set(body, "drafts", json!(key + 2));
-                }
-                if planned.subject == Subject::Review {
+                } else if planned.subject == Subject::Review {
                     set(body, "status", json!(ReviewStatus::Refused.as_str()));
                     set(
                         body,
@@ -224,9 +225,7 @@ fn finish(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
                             now.saturating_add(review::refused_quiet(settle))
                         )),
                     );
-                    if !hides_a_proposal {
-                        set(body, "proposal", Value::Null);
-                    }
+                    set(body, "proposal", Value::Null);
                 }
                 true
             })?;

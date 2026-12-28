@@ -8,8 +8,9 @@
 //!
 //! `curator-candidates` lists from the newest record each time ([`memory`]). A run continues a
 //! **rotating** scan instead ([`scan`], section 7.3): it starts after the state's `scanAfter`,
-//! wraps to the newest when it reaches the oldest, and stops where it began or at `max_records`,
-//! so every record is reached across runs however many there are.
+//! wraps to the newest when it reaches the oldest, and stops where it began, at `max_records`, or
+//! once it has listed the `max_gets` records it reads, so it never moves past a record it did not
+//! read and every record is reached across runs however many there are.
 
 use umbel_sdk::{Cx, HostError, Outcome};
 use umbel_store::memory::{MemoryCursor, MemoryList, MemoryMeta, MemoryOrder, Millis};
@@ -30,11 +31,12 @@ pub(crate) struct Read {
     pub(crate) listed: u64,
     /// Listed records that passed the list filter.
     pub(crate) eligible: u64,
-    /// Eligible records not read in full because of `max_gets`.
+    /// Eligible records not read in full because of `max_gets`; `0` in a rotating scan, which
+    /// stops there instead.
     pub(crate) unread: u64,
     /// Readable records whose body did not open, as the store counts them.
     pub(crate) unopened: u64,
-    /// Whether the list stopped at `max_records` with more to come.
+    /// Whether the list stopped at a bound with more to come.
     pub(crate) more: bool,
     /// Where a rotating scan continues next; `None` from the newest.
     pub(crate) next: Option<MemoryCursor>,
@@ -51,9 +53,10 @@ fn passes(meta: &MemoryMeta, now: Millis, settle: &Settle) -> bool {
         && meta.expires_at > now
 }
 
-/// The caller's readable memory in `space` at `now`, bounded by `settle`, from the newest.
+/// The caller's readable memory in `space` at `now`, bounded by `settle`, from the newest: it lists
+/// on past `max_gets`, so its counts cover everything up to `max_records`.
 pub(crate) fn memory(cx: &Cx, space: &str, now: Millis, settle: &Settle) -> Result<Read, Outcome> {
-    scan(cx, space, now, settle, None)
+    list(cx, space, now, settle, None, None)
 }
 
 /// The list query of one page after `after`.
@@ -73,7 +76,8 @@ fn page_query(now: Millis, settle: &Settle, after: Option<MemoryCursor>, limit: 
 }
 
 /// The caller's readable memory in `space` at `now`, bounded by `settle`, listed from just after
-/// `start` (newest first), wrapping to the newest at the end and stopping where it began.
+/// `start` (newest first), wrapping to the newest at the end and stopping where it began or before
+/// the first record past `max_gets` eligible ones.
 pub(crate) fn scan(
     cx: &Cx,
     space: &str,
@@ -81,9 +85,23 @@ pub(crate) fn scan(
     settle: &Settle,
     start: Option<MemoryCursor>,
 ) -> Result<Read, Outcome> {
+    let gets = usize::try_from(settle.max_gets).unwrap_or(usize::MAX);
+    list(cx, space, now, settle, start, Some(gets))
+}
+
+/// [`scan`] and [`memory`]: the list stops before the first record past `enough` eligible ones.
+fn list(
+    cx: &Cx,
+    space: &str,
+    now: Millis,
+    settle: &Settle,
+    start: Option<MemoryCursor>,
+    enough: Option<usize>,
+) -> Result<Read, Outcome> {
     let mut read = Read::default();
     let mut survivors: Vec<(Millis, String)> = Vec::new();
     let mut after = start.clone();
+    let mut last: Option<MemoryCursor> = None;
     // After a wrap, items up to and including `start` are new to this run; the first one past it
     // was listed at the beginning.
     let mut wrapped = start.is_none();
@@ -95,7 +113,13 @@ pub(crate) fn scan(
             read.next = after.clone();
             break;
         }
-        let limit = u32::try_from(left.min(u64::from(PAGE))).unwrap_or(PAGE);
+        let full = enough.is_some_and(|enough| survivors.len() >= enough);
+        // With enough found, one more record says whether any is left.
+        let limit = if full {
+            1
+        } else {
+            u32::try_from(left.min(u64::from(PAGE))).unwrap_or(PAGE)
+        };
         let page = match cx.memory_list(space, &page_query(now, settle, after.clone(), limit)) {
             Ok(page) => page,
             Err(HostError::NotProvisioned) => return Ok(read),
@@ -111,7 +135,18 @@ pub(crate) fn scan(
                 read.next = None;
                 break 'pages;
             }
+            if enough.is_some_and(|enough| survivors.len() >= enough) {
+                // This record is the next run's first: continue after the last one listed, not
+                // after the page.
+                read.more = true;
+                read.next = last;
+                break 'pages;
+            }
             read.listed += 1;
+            last = Some(MemoryCursor {
+                recorded_at: meta.recorded_at,
+                id: meta.id.clone(),
+            });
             if passes(meta, now, settle) {
                 survivors.push((meta.recorded_at, meta.id.clone()));
             }
