@@ -1231,6 +1231,10 @@ They outlive the process, so a restart rebuilds from them and the runtime
 the camelCase the commands return, and an unknown field or another version is an error that names
 the file.
 
+A `digest` recorded before [#6285](https://github.com/lushly-dev/afd/issues/6285) cannot be compared
+with a later one: the older digest did not say which values belonged to which file. Older records
+keep the digest they have.
+
 A write goes to a temporary file beside the record (`.<id>.json.<pid>.<n>.tmp`), is synced, and is
 renamed over the record; on Unix the directory is synced too. A crash therefore leaves the old
 record or the new one, never a torn one, and a temporary file it leaves is never read as a record.
