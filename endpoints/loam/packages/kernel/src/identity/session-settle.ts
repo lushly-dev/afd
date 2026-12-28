@@ -15,6 +15,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { EditorDraftsV1, EditorStateV1 } from '../documents/editor-state.js';
 import type { OverlayStore } from '../overlays/store.js';
+import { noteWrote } from '../record-order.js';
 import type { AccessActorV1, MemberRoleV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { LateScope } from '../scope/middleware.js';
@@ -774,7 +775,7 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			// A replay's Mock and membership are driven to what the entry records; the original's already are.
 			if (replaying()) deps.internals?.drive?.(input.person);
 			if (provider && input.person !== null) {
-				deps.recordOrder?.(context.traceId, 'record:membership')?.wrote();
+				noteWrote(deps, context, 'membership');
 				const members = new Map(deps.scope.membership.members);
 				if (input.role === null) members.delete(input.person);
 				else members.set(input.person, input.role);

@@ -14,12 +14,22 @@ import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import * as z from 'zod/mini';
 import type { AppCommandRowV1, AppsRuntime } from '../apps-runtime.js';
 import { EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
+import { closedObject } from '../closed-object.js';
 import type { KernelFieldContext } from '../context-fields.js';
+import { noteChecked, noteRefused } from '../record-order.js';
 import { type AccessActorV1, personKey } from '../scope/access.js';
 import { canOpen, disabledRefusal, setMain } from '../scope/main-state.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
 import type { AppDetail, AppInstance, AppSelection } from '../types.js';
+
+const APP_WRITE = {
+	category: 'app',
+	mutation: true,
+	undoable: true,
+	executionTime: 'instant',
+} as const;
+const APP_READ = { category: 'app', mutation: false, executionTime: 'instant' } as const;
 
 const instanceName = z.string().check(z.minLength(1), z.maxLength(64));
 const instanceInput = z.strictObject({ instance: instanceName });
@@ -34,12 +44,7 @@ const statusInput = z.strictObject({
 });
 
 const INSTANCE_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 64 };
-const INSTANCE_INPUT_JSON: JsonSchema = {
-	type: 'object',
-	properties: { instance: INSTANCE_JSON },
-	required: ['instance'],
-	additionalProperties: false,
-};
+const INSTANCE_INPUT_JSON: JsonSchema = closedObject({ instance: INSTANCE_JSON }, ['instance']);
 
 export interface AppCommandDeps {
 	apps(): AppsRuntime;
@@ -109,9 +114,7 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 	const appGet = defineCommandWithSchema<typeof instanceInput, AppDetail>({
 		name: 'app-get',
 		description: "Get one app's state, trust line, surfaces, grants and notices",
-		category: 'app',
-		mutation: false,
-		executionTime: 'instant',
+		...APP_READ,
 		input: instanceInput,
 		jsonSchema: INSTANCE_INPUT_JSON,
 		// The status values of the call's scope, the active one for a person (phase 2 specification, 7.6),
@@ -134,10 +137,7 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 		name: 'app-open',
 		title: 'Open an app',
 		description: "Make an app active; the previous app's overlays close and its surfaces leave",
-		category: 'app',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...APP_WRITE,
 		input: instanceInput,
 		jsonSchema: INSTANCE_INPUT_JSON,
 		async handler(input, context) {
@@ -146,13 +146,10 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 			// not list this project (phase 2 specification, 4.1, 7.1, 9.1).
 			const refused = canOpen(apps(), scope, instance, scope.active().project);
 			if (refused) {
-				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read(true);
-				deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
-				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+				noteRefused(deps, context, 'workspace-app', 'project', 'experiment-gate');
 				return refused;
 			}
-			deps.recordOrder?.(context.traceId, 'record:workspace-app')?.checked?.();
-			deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
+			noteChecked(deps, context, 'workspace-app', 'experiment-gate');
 			return moved(apps().open(instance), context);
 		},
 	});
@@ -164,10 +161,7 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 		name: 'app-close',
 		title: 'Close the active app',
 		description: 'Return to the shell with no app active',
-		category: 'app',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...APP_WRITE,
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		handler: async (_input, context) =>
@@ -180,9 +174,7 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 	>({
 		name: 'app-command-list',
 		description: "List one app's commands with their input schemas, and how many are hidden",
-		category: 'app',
-		mutation: false,
-		executionTime: 'instant',
+		...APP_READ,
 		input: instanceInput,
 		jsonSchema: INSTANCE_INPUT_JSON,
 		handler: async (input) => apps().commandList(input.instance),
@@ -191,9 +183,7 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 	const appInstanceList = defineCommandWithSchema<typeof emptyInput, { instances: AppInstance[] }>({
 		name: 'app-instance-list',
 		description: 'List the mounted instances with their state; never a location or a credential',
-		category: 'app',
-		mutation: false,
-		executionTime: 'instant',
+		...APP_READ,
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		handler: async (_input, context) =>
@@ -247,9 +237,7 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 	const appSelectionGet = defineCommandWithSchema<typeof instanceInput, AppSelection>({
 		name: 'app-selection-get',
 		description: "Get an app's selected id and its level, which leaving the app clears",
-		category: 'app',
-		mutation: false,
-		executionTime: 'instant',
+		...APP_READ,
 		input: instanceInput,
 		jsonSchema: INSTANCE_INPUT_JSON,
 		handler: async (input, context) =>
@@ -261,21 +249,16 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 		title: 'Select an item',
 		description:
 			"Set an app's selected id, and the level it is at; main and the inspector follow it",
-		category: 'app',
-		mutation: true,
-		undoable: true,
-		executionTime: 'instant',
+		...APP_WRITE,
 		input: selectionInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: closedObject(
+			{
 				instance: INSTANCE_JSON,
 				id: { anyOf: [{ type: 'string', maxLength: 256 }, { type: 'null' }] } as JsonSchema,
 				level: { type: 'string', enum: ['workspace', 'project'] },
 			},
-			required: ['instance', 'id'],
-			additionalProperties: false,
-		},
+			['instance', 'id']
+		),
 		// Left out, the level is the call's: a project's for an app that takes one (7.4).
 		handler: async (input, context) => {
 			const project = (context as KernelFieldContext).scope?.project;
@@ -296,15 +279,13 @@ export function createAppCommands(deps: AppCommandDeps): AnyZodCommandDefinition
 		mutation: true,
 		executionTime: 'instant',
 		input: statusInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: closedObject(
+			{
 				id: { type: 'string', minLength: 1, maxLength: 64 },
 				value: { type: 'string', maxLength: 40 },
 			},
-			required: ['id', 'value'],
-			additionalProperties: false,
-		},
+			['id', 'value']
+		),
 		handler: async (input, context: CommandContext) => {
 			const { caller, scope: called } = context as KernelFieldContext;
 			return apps().setStatusItem(caller, input.id, input.value, called?.project);

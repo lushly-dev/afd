@@ -8,6 +8,7 @@ import { success } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { KernelFieldContext } from '../context-fields.js';
 import { jsonBytes } from '../limits.js';
+import { noteRead } from '../record-order.js';
 import { type ClosedProjectsV1, closedTo } from './project-closed.js';
 import type { ProjectWorkDeps, ProjectWorkInput } from './project-work.js';
 import { byText, folded, type ProjectPersonV1, searchWork } from './project-work-search.js';
@@ -215,7 +216,7 @@ export async function workList(
 	const held = byProject(await workIn(deps, context));
 	// After the last wait, read projects from the shared store inside projectGate so access narrows against
 	// what is true now without widening past this window's cache or breaking journal order (#6170).
-	const beforeRead = () => deps.recordOrder?.(context.traceId, 'record:project')?.read();
+	const beforeRead = () => noteRead(deps, context, 'project');
 	let stored: Map<string, ProjectV1>;
 	if (scope.projectGate) {
 		stored = await scope.projectGate.list(deps.store, beforeRead);

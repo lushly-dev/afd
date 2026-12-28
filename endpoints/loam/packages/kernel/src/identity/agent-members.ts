@@ -29,6 +29,7 @@ import type {
 } from '../scope/access.js';
 import type { RecordCache } from '../scope/cache.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+import { uses } from '../scope/passed-checks.js';
 import type { AgentMemberV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { AGENT_MEMBER_TABLE, AGENT_MEMBER_UNDO_TABLE } from '../scope/tables.js';
@@ -465,7 +466,9 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 		const caller = personOf(context);
 		const ids = (projects as string[]).map((ref) => {
 			const found = scope.project(ref);
-			const visible = found !== undefined && mayEnter(heldFor(context), caller, found.id);
+			const visible =
+				found !== undefined &&
+				uses(context, found.id, mayEnter(heldFor(context), caller, found.id));
 			const at = visible ? found.id : ref;
 			if (!visible) blind.add(at);
 			if (!labels.has(at)) labels.set(at, ref);

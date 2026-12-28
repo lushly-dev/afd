@@ -15,6 +15,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
+import { noteRead, noteRefused, noteWrote } from '../record-order.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 /** The workspace store's table of the owners' enablements (5.2). */
@@ -572,7 +573,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		readOnce = true;
 		const abortRefresh = () => {
 			if (regate && !stopped) {
-				if (context) deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
+				if (context) noteWrote(deps, context, 'experiment-gate');
 				deps.regate();
 			}
 			return false;
@@ -599,8 +600,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 				held.delete(instance);
 				noticedHeld.delete(instance);
 				needsCleanup.delete(instance);
-				if (gatedApps.has(instance) && context)
-					deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
+				if (gatedApps.has(instance) && context) noteWrote(deps, context, 'experiment-gate');
 				if (gatedApps.delete(instance) || first) regate = true;
 				continue;
 			}
@@ -609,7 +609,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			// tabs of its documents closed (#2113), and boot's settle withdraws what it had pending. After stage B,
 			// including cross-tab sync (#2108), R14's dirty-tab check runs.
 			if (first) {
-				if (context) deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
+				if (context) noteWrote(deps, context, 'experiment-gate');
 				gatedApps.add(instance);
 				regate = true;
 				try {
@@ -645,7 +645,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			needsCleanup.delete(instance);
 			const wasHeld = held.delete(instance);
 			noticedHeld.delete(instance);
-			if (context) deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
+			if (context) noteWrote(deps, context, 'experiment-gate');
 			gatedApps.add(instance);
 			regate = true;
 			if (wasHeld && tellable) {
@@ -659,8 +659,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		}
 		evaluatedPerson = person;
 		const gatesMoved = changedAny || regate || (personChanged && next.size > 0);
-		if (gatesMoved && context)
-			deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.wrote();
+		if (gatesMoved && context) noteWrote(deps, context, 'experiment-gate');
 		if (regate) deps.regate();
 		// Undeclare and close any layout part whose surface gate just closed, or re-declare one that opened (#2112).
 		if (gatesMoved) deps.apps().reconcileLayouts();
@@ -724,7 +723,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			hidden: { type: 'boolean' },
 		}) as unknown as JsonSchema,
 		async handler(input, context) {
-			deps.recordOrder?.(context.traceId, 'record:experiment')?.read();
+			noteRead(deps, context, 'experiment');
 			const bad = badId(input.experiment);
 			if (bad) return bad;
 			if (input.hidden === true && deps.provider)
@@ -792,7 +791,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			'experiment',
 		]) as unknown as JsonSchema,
 		async handler(input, context) {
-			deps.recordOrder?.(context.traceId, 'record:experiment')?.read();
+			noteRead(deps, context, 'experiment');
 			const bad = badId(input.experiment);
 			if (bad) return bad;
 			// By the id's plugin, never by whether it exists, so an app learns nothing of another app's experiments.
@@ -852,7 +851,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 		);
 		// Hidden and removed answer as unknown: nobody turns either on (5.1).
 		if (!experiment || !LISTED_STAGES.includes(experiment.stage)) {
-			deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read(true);
+			noteRefused(deps, context, 'workspace-app');
 			return notFound(input.experiment);
 		}
 		if (input.audience === 'workspace') {
@@ -863,7 +862,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 					'Turn it on for yourself, with audience person, or wait for the release that serves it'
 				);
 			if (!deps.isOwner(personOfCall(context), context)) {
-				deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
+				noteRefused(deps, context, 'membership');
 				return fail(
 					'OWNER_REQUIRED',
 					'Only an owner of the workspace turns an experiment on or off for everyone',
@@ -922,7 +921,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 			}
 		}
 		scope.note(context.traceId, { settings: [EXPERIMENTS_SECTION], experiments: true });
-		deps.recordOrder?.(context.traceId, 'record:experiment')?.wrote();
+		noteWrote(deps, context, 'experiment');
 		// The gates, and each affected person told on their own next call (5.2), this one's now.
 		await refresh(context);
 		deps.onTabWrite?.(input.audience === 'person' && deps.provider ? person : undefined);
@@ -1138,7 +1137,7 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 				}
 				if (input.tell) await tell(context, new Set([...lost, ...optedOut]));
 				if (removed.length + changed.length > 0) {
-					deps.recordOrder?.(context.traceId, 'record:experiment')?.wrote();
+					noteWrote(deps, context, 'experiment');
 					scope.note(context.traceId, { settings: [EXPERIMENTS_SECTION], experiments: true });
 					if (removed.length > 0) deps.onTabWrite?.();
 				}

@@ -5,8 +5,10 @@
 - Branch: `t3/ready-lushly-dev-afd-6164` for [#6164](https://github.com/lushly-dev/afd/issues/6164)
 
 Fixed replay divergences when access, experiment gates, or workspace-app enablement change while
-another call runs, and documented the remaining kernel-internal settle and `#5933` overlaps in
-`endpoints/loam/docs/phases/2-scope-projects/spec.md` §10. Live behaviour and the journal format
+another call runs, and documented the remaining kernel-internal settle overlaps in
+`endpoints/loam/docs/phases/2-scope-projects/spec.md` §10. The overlaps left to `#5933`, a person's own app
+call among them, are closed by [its change](2026-12-25-lush-loam-archive-replay.md), which also took over
+the calls whose entry can say what let them in. Live behaviour and the journal format
 are unchanged, and no refused call is ever let through.
 
 - Added `StoreOrderV1.checked()` in `journal-order.ts` and `LateScope.onHandler` right before

@@ -286,8 +286,14 @@ export interface AppsRuntime {
 	): DirectCommandRegistry;
 	/** Per-call grant and scope gate for shell document mutations on `interface: 'apps'` (#882). */
 	documentAppsGate?: CommandMiddleware;
-	/** Whether `caller` holds a live `[[calls]].documents` grant for shell `command` in `scope` (#882). */
-	documentCallAllowed?(caller: string, command: string, scope: ScopeV1, input?: unknown): boolean;
+	/** Whether `caller` holds a live `[[calls]].documents` grant for shell `command` in `scope` (#882), for `call`. */
+	documentCallAllowed?(
+		caller: string,
+		command: string,
+		scope: ScopeV1,
+		input?: unknown,
+		call?: import('@lushly-dev/afd-core').CommandContext
+	): boolean;
 	/** Inactive-caller confirmation prompt for shell document mutations on `interface: 'apps'` (#882). */
 	documentAppAsk?(
 		command: string,
@@ -315,6 +321,8 @@ export interface AppsRuntime {
 		parent: string,
 		actor: Actor | undefined
 	): Promise<CommandResult> | undefined;
+	/** After `workspace-app-set` disabled `instance`: a mounted one's discovery that still runs answers now (#5933). */
+	stopRefresh?(instance: string): void;
 	/** What a call of `name` carries in its context: who owns it, and whether it is recorded (7.6). */
 	contextOf(name: string, input: unknown): KernelFieldContext;
 	/** The `store` grant's quota, for `limit-usage-get` and `store-usage-settle` (phase 4 specification, section 11). */

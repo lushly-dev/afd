@@ -11,6 +11,7 @@ import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { z } from 'zod/mini';
 import type { AppsRuntime, MountedSlotSubscriptionsV1 } from '../apps-runtime.js';
+import { closedObject } from '../closed-object.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
 import { LIMIT_DEFAULTS, measureJson } from '../limits.js';
@@ -18,6 +19,7 @@ import { type AccessActorV1, personKey } from '../scope/access.js';
 import { canOpenInboxTarget } from '../scope/inbox-target.js';
 import { canOpen } from '../scope/main-state.js';
 import { projectNotFound, sessionActor } from '../scope/middleware.js';
+import { uses } from '../scope/passed-checks.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { McpToolCallResult, MountedUiSlotV1, ResourceLinkV2, ViewBroker } from '../types.js';
@@ -65,25 +67,24 @@ const openInput = z.strictObject({ target: targetInput });
 
 /** `openInput` as JSON Schema, written out so the late chunk holds no schema converter (`literals.test.ts` holds it equal). */
 const ID_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 128 };
-const SCOPE_JSON: JsonSchema = {
-	type: 'object',
-	properties: { workspace: ID_JSON, project: ID_JSON },
-	required: ['workspace'],
-	additionalProperties: false,
-};
+const SCOPE_JSON: JsonSchema = closedObject({ workspace: ID_JSON, project: ID_JSON }, [
+	'workspace',
+]);
 const variant = (
 	kind: string,
 	properties: Record<string, unknown>,
 	required: string[]
-): Record<string, unknown> => ({
-	type: 'object',
-	properties: { kind: { type: 'string', const: kind }, ...properties, scope: SCOPE_JSON },
-	required: ['kind', ...required, 'scope'],
-	additionalProperties: false,
-});
-const OPEN_JSON = {
-	type: 'object',
-	properties: {
+): JsonSchema =>
+	closedObject(
+		{
+			kind: { type: 'string', const: kind },
+			...(properties as Record<string, JsonSchema>),
+			scope: SCOPE_JSON,
+		},
+		['kind', ...required, 'scope']
+	);
+const OPEN_JSON = closedObject(
+	{
 		target: {
 			oneOf: [
 				variant('document', { document: ID_JSON, anchor: {} }, ['document']),
@@ -110,11 +111,10 @@ const OPEN_JSON = {
 				),
 				variant('confirmation', { notification: ID_JSON }, ['notification']),
 			],
-		},
+		} as unknown as JsonSchema,
 	},
-	required: ['target'],
-	additionalProperties: false,
-} as unknown as JsonSchema;
+	['target']
+);
 
 /** What `shell-open` reads of `late/`'s deps. */
 export interface ShellOpenDeps {
@@ -282,6 +282,7 @@ export function createShellOpen(
 				!deps.scope.allows(call.actor as AccessActorV1, { ...target.scope, project }))
 		)
 			return projectNotFound();
+		uses(context, project, true);
 		const before = where();
 		let opened: CommandResult;
 		/** A replay's answer for a `mounted-ui` open, which holds no HTML and so makes no slot. */

@@ -14,6 +14,7 @@ import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+import { uses } from '../scope/passed-checks.js';
 /** The workspace store's table of autonomy rows (4.1). */
 import { AUTONOMY_SECTION, AUTONOMY_TABLE, CAP_KEY } from '../scope/phase4-records.js';
 import type { ProjectV1 } from '../scope/records.js';
@@ -83,6 +84,8 @@ export type AutonomyKit = Pick<
 	| 'archivedRefusal'
 	| 'projectNotFound'
 	| 'personOf'
+	| 'passes'
+	| 'unarchived'
 > & { personKey(actor: AccessActorV1): string | undefined };
 
 export interface AutonomyDeps {
@@ -241,8 +244,8 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 	/** Whether the actor may enter `project`, a project id: `PROJECT_NOT_FOUND` alike for missing and refused (4.3). */
 	function enterable(project: string, context: CommandContext): ProjectV1 | undefined {
 		const found = scope.projects.get(project);
-		return found &&
-			scope.allows(context.actor as AccessActorV1, { workspace: scope.workspace.id, project })
+		const at = { workspace: scope.workspace.id, project };
+		return found && uses(context, project, scope.allows(context.actor as AccessActorV1, at))
 			? found
 			: undefined;
 	}
@@ -280,12 +283,18 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 			.some((app) => app.instance === 'shell');
 
 	/** The instance registering each command, from the apps, and the shell's own. */
-	function commandOf(name: string, instance?: string): AutonomyCommandV1 | undefined {
+	function commandOf(
+		name: string,
+		instance?: string,
+		call?: CommandContext
+	): AutonomyCommandV1 | undefined {
 		const owner = deps.apps().owners.get(name);
 		const shell = !owner && shellCommands().has(name);
 		const at = instance ?? owner?.instance ?? (shell ? 'shell' : undefined);
 		if (at === undefined) return undefined;
-		if (at === 'shell' ? !shell || shellTaken() : owner?.instance !== at || !instanceKnown(at))
+		if (
+			at === 'shell' ? !shell || shellTaken() : owner?.instance !== at || !instanceKnown(at, call)
+		)
 			return undefined;
 		return {
 			name,
@@ -298,14 +307,20 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		};
 	}
 
-	/** An instance a row may name: `shell`, or one the deployment has that the workspace has not disabled (4.1). */
-	function instanceKnown(instance: string): boolean {
+	/**
+	 * An instance a row may name: `shell`, or one the deployment has that the workspace has not disabled (4.1). The entry
+	 * of `call` keeps that it was on (#5933).
+	 */
+	function instanceKnown(instance: string, call?: CommandContext): boolean {
 		if (instance === 'shell') return !shellTaken();
-		if (scope.workspaceApps.get(instance)?.overrides.enabled === false) return false;
-		return deps
-			.apps()
-			.summaries()
-			.some((app) => app.instance === instance);
+		const on = scope.workspaceApps.get(instance)?.overrides.enabled !== false;
+		return (
+			kit.passes(call, 'app', instance, on) &&
+			deps
+				.apps()
+				.summaries()
+				.some((app) => app.instance === instance)
+		);
 	}
 
 	/**
@@ -750,8 +765,12 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 			);
 		if (input.project !== undefined && input.project.includes('/')) return kit.projectNotFound();
 		// 2. The project's access, so one the caller may not enter is byte-identical to phase 2's refusal.
-		const project = input.project === undefined ? undefined : enterable(input.project, context);
-		if (input.project !== undefined && !project) return kit.projectNotFound();
+		const project = scope.projects.get(input.project as string);
+		if (
+			input.project !== undefined &&
+			!kit.passes(context, 'access', project?.id, !!enterable(input.project, context))
+		)
+			return kit.projectNotFound();
 		const id = autonomyRowId(input);
 		// The human check with its hand-off (3.2), then section 13's refusal, then 3: the owner check (D154).
 		if ((context as KernelFieldContext).caller !== undefined)
@@ -759,7 +778,7 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		if (!isHumanGesture(context)) return handOff(input.level, id, context);
 		const refused = writeRefusal(input.level, project, context);
 		if (refused) return refused;
-		if (project?.status === 'archived') return kit.archivedRefusal(project);
+		if (!kit.unarchived(context, project)) return kit.archivedRefusal(project);
 		const rows = await readRows();
 		const held = rows.find((row) => row.id === id);
 		// 4. The instance and command must exist. A removal of a row whose target has gone is allowed only for the row held,
@@ -772,9 +791,11 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 				input.command === undefined
 					? `instance '${input.instance}'`
 					: `command '${input.command}' of '${input.instance}'`;
-			if (input.command !== undefined) command = commandOf(input.command, input.instance);
+			if (input.command !== undefined) command = commandOf(input.command, input.instance, context);
 			const known =
-				input.command !== undefined ? command !== undefined : instanceKnown(input.instance);
+				input.command !== undefined
+					? command !== undefined
+					: instanceKnown(input.instance, context);
 			identity = known ? stateOf(input.instance)?.identity : undefined;
 			const exact =
 				held !== undefined &&

@@ -18,6 +18,7 @@ import * as z from 'zod/mini';
 import type { LoadedPackData } from '../apps/packs-loader.js';
 import type { AppSpecialistRuntimeV1 } from '../apps-runtime.js';
 import { callScope } from '../boot-commands.js';
+import { closedObject } from '../closed-object.js';
 import type { CopilotOptionsV1, PackSkillContextV1 } from '../copilot/types.js';
 import { kernelFailure } from '../errors.js';
 import { createPaletteIndex, type PaletteItem } from '../palette-index.js';
@@ -306,11 +307,7 @@ export function createPacksRuntime(deps: PacksDeps): PacksRuntime {
 		description: 'List deployer-installed agent packs visible in the current scope',
 		...query,
 		input: packListInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { project: nameJson },
-			additionalProperties: false,
-		},
+		jsonSchema: closedObject({ project: nameJson }),
 		async handler(input, context) {
 			const effective = resolveQueryScope(input.project, context);
 			if (!effective) return projectNotFound();
@@ -339,12 +336,7 @@ export function createPacksRuntime(deps: PacksDeps): PacksRuntime {
 			'Inspect one deployer-installed agent pack: its skills, palette commands, specialists, and candidate .mcp.json connectors',
 		...query,
 		input: packGetInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { pack: nameJson, project: nameJson },
-			required: ['pack'],
-			additionalProperties: false,
-		},
+		jsonSchema: closedObject({ pack: nameJson, project: nameJson }, ['pack']),
 		async handler(input, context) {
 			const effective = resolveQueryScope(input.project, context);
 			if (!effective) return projectNotFound();

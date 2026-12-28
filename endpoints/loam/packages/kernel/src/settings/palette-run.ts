@@ -8,6 +8,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema } from '@lushly-dev/afd-server/define';
 import type { PromptInputV1 } from '@lushly-dev/loam-sdk';
+import { noteRefused, noteWrote } from '../record-order.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { boundedText, strictJson, textJson } from './command-shapes.js';
 import { type Fail, promptSchemaOf, REPLACES } from './confirmation-parts.js';
@@ -124,10 +125,9 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 	}
 
 	/** A prompt opened, or refused for the one already open: journaled in the order it happened. */
-	const opened = (context: CommandContext) =>
-		deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+	const opened = (context: CommandContext) => noteWrote(deps, context, 'overlay');
 	const busy = (context: CommandContext) => {
-		deps.recordOrder?.(context.traceId, 'record:overlay')?.read(true);
+		noteRefused(deps, context, 'overlay');
 		return fail(
 			'OVERLAY_MODAL_BUSY',
 			'A modal or a prompt is already open',

@@ -11,8 +11,30 @@ import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import { RECORDED_AUTONOMY, RECORDED_TAINT, type RecordedGateV1 } from './journal-order.js';
 import type { KernelPartsInternals } from './replay-internals.js';
 import type { AccessActorV1, MembershipV1 } from './scope/access.js';
+import { passedUnder } from './scope/passed-checks.js';
 import type { KernelPrincipalV1, PrincipalInputV1 } from './scope/principal.js';
 import type { ScopeV1 } from './scope/records.js';
+
+/** The field a replay needs that the journal left out of `entry`, over its 4 KB for the context. */
+export const lostEvidence = (entry: JournalEntry): string | undefined =>
+	entry.contextOmitted?.find((field) => field === 'taint' || field === 'passed');
+
+/** The checks a call run again passed (#5933): what its own entry says, and what the answers it ran under say of it. */
+export function passedIn(entries: readonly JournalEntry[]): (entry: JournalEntry) => string[] {
+	const byTrace = new Map(entries.map((entry) => [entry.traceId, entry]));
+	const said = (one: JournalEntry | undefined) => (one?.context?.passed ?? []) as string[];
+	return (entry) => {
+		const passed = [...said(entry)];
+		const mine = passedUnder(entry.traceId as string);
+		let up = byTrace.get(entry.context?.parent as string);
+		for (let depth = 0; up && depth < 16; depth++) {
+			for (const check of said(up))
+				if (check.startsWith(mine)) passed.push(check.slice(mine.length));
+			up = byTrace.get(up.context?.parent as string);
+		}
+		return passed;
+	};
+}
 
 /** Wraps a `DataAdapter` for replay so `testing-running` can observe `list(table)` without altering live stores (#6038). */
 export function createReplayStore(

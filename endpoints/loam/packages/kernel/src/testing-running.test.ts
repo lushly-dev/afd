@@ -1697,6 +1697,9 @@ describe('four more overlaps while a confirmed call runs or notices are read (#6
 			};
 			(disable.result as { data: { updatedAt: number } }).data.updatedAt = Date.parse(early);
 			(disable.result as { metadata: { traceId: string } }).metadata.traceId = earlyId;
+			// Nor does any entry say that the app was on, as those of a call it was switched off under do (#5933).
+			for (const { context } of entries)
+				delete (context as { passed?: unknown } | undefined)?.passed;
 			await expect(replay(entries)).rejects.toMatchObject({
 				...DIVERGED,
 				details: { firstDifference: { seq: run.seq } },

@@ -440,6 +440,7 @@ export function createOperations(
 				}
 			);
 		},
+		stopRefresh: (instance) => records.get(instance)?.mounted?.stopRefresh(),
 		// Nested in the call that enabled it, so a replay answers it from that call's entries (4.1).
 		refreshEnabled: (instance, parent, actor) =>
 			records.get(instance)?.mounted

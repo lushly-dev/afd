@@ -15,6 +15,7 @@ import type { CopilotConfirmationCardV1, CopilotParts } from '../copilot/command
 import type { CopilotDeps } from '../copilot/deps.js';
 import type { CopilotTurnLimitsV1 } from '../copilot/types.js';
 import { type DocumentCheck, documentNotFound } from '../documents/document-types.js';
+import { noteRead, noteRefused } from '../record-order.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import { personOf } from '../scope/access.js';
 import { canOpenInboxTarget } from '../scope/inbox-target.js';
@@ -641,8 +642,7 @@ export function copilotPartsOf(
 				}
 			);
 			// Refused by a write that ended since the call's checks: its entry keeps its place after it (#5769).
-			if (!allowed && context.traceId !== undefined)
-				deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+			if (!allowed && context.traceId !== undefined) noteRefused(deps, context, 'project');
 			return allowed;
 		},
 		...(deps.suspendOrder ? { suspendOrder: deps.suspendOrder } : {}),
@@ -703,8 +703,8 @@ export function copilotPartsOf(
 		personSession: refs.personSession,
 		confirmationOf: (id, person, options = {}) => {
 			if (options.traceId !== undefined) {
-				deps.recordOrder?.(options.traceId, 'record:confirmation')?.read();
-				if (options.reader) deps.recordOrder?.(options.traceId, 'record:project')?.read();
+				noteRead(deps, options, 'confirmation');
+				if (options.reader) noteRead(deps, options, 'project');
 			}
 			// Serialize with the person's confirmation writes so a reshow batch and its observe swap
 			// are never observed mid-transition (#2307).
@@ -717,7 +717,7 @@ export function copilotPartsOf(
 		},
 		allows: (actor, target) => scope.allows(actor as AccessActorV1, target),
 		pendingAsked: (person, traceId) => {
-			if (traceId !== undefined) deps.recordOrder?.(traceId, 'record:confirmation')?.read();
+			noteRead(deps, { traceId }, 'confirmation');
 			return pendingAskedOf(deps.store, scope.workspace.id, person, now());
 		},
 		// By the session and turn the kernel stored on each, or one id; with no call, on the kernel's clock (3.5).

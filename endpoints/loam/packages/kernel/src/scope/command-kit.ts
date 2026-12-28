@@ -32,6 +32,7 @@ import type { ScopeV1 } from '../types.js';
 import type { personOf } from './access.js';
 import type { archivedRefusal, setMain } from './main-state.js';
 import type { projectNotFound } from './middleware.js';
+import type { again, passes, unarchived } from './passed-checks.js';
 import type { ScopeRuntime } from './runtime.js';
 import type { notLoaded } from './scope-commands.js';
 import type { scopeKeyOf, storeRecordId } from './store-id.js';
@@ -46,6 +47,10 @@ export interface DocumentKit {
 	readonly personOf: typeof personOf;
 	readonly projectNotFound: typeof projectNotFound;
 	readonly archivedRefusal: typeof archivedRefusal;
+	/** What a check of the call found, for its entry, or the entry's word for it in a replay (#5933). */
+	readonly passes: typeof passes;
+	readonly unarchived: typeof unarchived;
+	readonly again: typeof again;
 	readonly setMain: typeof setMain;
 	readonly marked: (context: object) => boolean;
 	readonly documentContentKey: (id: string) => string;

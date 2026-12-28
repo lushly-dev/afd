@@ -24,9 +24,11 @@ import type {
 } from '@lushly-dev/loam-sdk';
 import * as z from 'zod/mini';
 import { EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
+import { closedObject } from '../closed-object.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import type { StoreOrderV1 } from '../journal-order.js';
+import { noteRead, noteWrote } from '../record-order.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { AGENT_PUSH_RATE, type PushRate } from './push-rate.js';
@@ -40,6 +42,8 @@ import {
 	TOAST_CAP,
 	unanswered,
 } from './store.js';
+
+const OVERLAY_WRITE = { category: 'overlay', mutation: true, executionTime: 'instant' } as const;
 
 /** A toast's duration when it names none, in milliseconds. */
 const TOAST_DEFAULT_MS = 5000;
@@ -105,21 +109,16 @@ const dismissInput = z.strictObject({
 });
 
 const textJson = (maxLength: number): JsonSchema => ({ type: 'string', minLength: 1, maxLength });
-const scopeJson: JsonSchema = {
-	type: 'object',
-	properties: { workspace: textJson(ID), project: textJson(ID) },
-	required: ['workspace'],
-	additionalProperties: false,
-};
-const anchorJson: JsonSchema = {
-	type: 'object',
-	properties: {
+const scopeJson: JsonSchema = closedObject({ workspace: textJson(ID), project: textJson(ID) }, [
+	'workspace',
+]);
+const anchorJson: JsonSchema = closedObject(
+	{
 		surface: { type: 'string', enum: ['main', 'sidebar', 'inspector', 'panel', 'shell'] },
 		anchor: { type: 'string', pattern: ANCHOR.source },
 	},
-	required: ['surface', 'anchor'],
-	additionalProperties: false,
-};
+	['surface', 'anchor']
+);
 
 /**
  * Whose a call's overlay is (6.1): the calling app's; an agent's, with the push-rate bucket it counts in; the shell's
@@ -199,7 +198,7 @@ export interface OverlayCommandDeps {
 	 */
 	anchorFound?(owner: OverlayOwner, anchor: OverlayAnchorV1): boolean;
 	/** `decideAccess` on a scope: whether a non-shell caller may see or dismiss a scoped overlay (#1867). */
-	allows?(actor: AccessActorV1, scope: ScopeV1): boolean;
+	allows?(actor: AccessActorV1, scope: ScopeV1, call?: CommandContext): boolean;
 	/**
 	 * Whether the calling app may be told of an overlay of its own opened at `scope`: one made in the builder hears of its
 	 * call's scope alone (D266). Absent: it may.
@@ -276,7 +275,7 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 			: { workspace: scope.workspace, project: scope.project };
 	};
 	const scopeAllowed = (context: CommandContext, scope: ScopeV1 | undefined): boolean =>
-		scope === undefined || (deps.allows?.(context.actor as AccessActorV1, scope) ?? false);
+		scope === undefined || (deps.allows?.(context.actor as AccessActorV1, scope, context) ?? false);
 	const hears = (context: CommandContext, scope: ScopeV1 | undefined): boolean =>
 		deps.mayHear?.(context, scope) ?? true;
 
@@ -303,45 +302,37 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 		title: 'Show a toast',
 		description:
 			'Show a short message that dismisses itself, or with sticky stays until dismissed; at most five stay on screen',
-		category: 'overlay',
-		mutation: true,
-		executionTime: 'instant',
+		...OVERLAY_WRITE,
 		input: toastInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: closedObject(
+			{
 				message: { ...textJson(200), description: PLAIN_TEXT },
 				tone: { type: 'string', enum: [...TONES] },
 				durationMs: { type: 'integer', minimum: 1000, maximum: 30000 },
 				sticky: { type: 'boolean' },
 				link: {
 					anyOf: [
-						{
-							type: 'object',
-							properties: {
+						closedObject(
+							{
 								kind: { type: 'string', const: 'document' },
 								document: textJson(ID),
 								scope: scopeJson,
 							},
-							required: ['kind', 'document', 'scope'],
-							additionalProperties: false,
-						},
-						{
-							type: 'object',
-							properties: {
+							['kind', 'document', 'scope']
+						),
+						closedObject(
+							{
 								kind: { type: 'string', const: 'app' },
 								instance: textJson(64),
 								scope: scopeJson,
 							},
-							required: ['kind', 'instance', 'scope'],
-							additionalProperties: false,
-						},
+							['kind', 'instance', 'scope']
+						),
 					],
 				} as unknown as JsonSchema,
 			},
-			required: ['message'],
-			additionalProperties: false,
-		},
+			['message']
+		),
 		async handler(input, context) {
 			const opener = openerOf(context, human);
 			if (opener.kind === 'none') return noOpener();
@@ -351,8 +342,7 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 			};
 			const scope = scopeOf(context);
 			if (opener.kind !== 'agent') {
-				if (context.traceId !== undefined)
-					deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+				if (context.traceId !== undefined) noteWrote(deps, context, 'overlay');
 				return success(
 					overlays.open(opener.owner, 'toast', shown, {
 						...(opener.kind === 'app' ? { from: appLine(opener.owner) } : {}),
@@ -373,8 +363,7 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 			const wait = deps.pushRate?.retryAfter(opener.bucket, AGENT_PUSH_RATE, at);
 			if (wait !== undefined)
 				return limited(wait, `An agent shows at most ${AGENT_PUSH_RATE} toasts a minute`);
-			if (context.traceId !== undefined)
-				deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+			if (context.traceId !== undefined) noteWrote(deps, context, 'overlay');
 			const ref = overlays.openAgentToast(opener.owner, shown, {
 				from: {
 					kind: 'agent',
@@ -408,27 +397,22 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 		title: 'Open a popover',
 		description:
 			"Show text, or a menu of the app's own commands, beside an element of its surface that has data-loam-anchor; closes on a click outside, Escape or a switch",
-		category: 'overlay',
-		mutation: true,
-		executionTime: 'instant',
+		...OVERLAY_WRITE,
 		input: popoverInput,
 		jsonSchema: {
 			type: 'object',
 			anyOf: [
-				{
-					type: 'object',
-					properties: {
+				closedObject(
+					{
 						anchor: anchorJson,
 						kind: { type: 'string', const: 'info' },
 						title: textJson(80),
 						body: { ...textJson(1000), description: PLAIN_TEXT },
 					},
-					required: ['anchor', 'kind', 'body'],
-					additionalProperties: false,
-				},
-				{
-					type: 'object',
-					properties: {
+					['anchor', 'kind', 'body']
+				),
+				closedObject(
+					{
 						anchor: anchorJson,
 						kind: { type: 'string', const: 'menu' },
 						label: textJson(80),
@@ -436,9 +420,8 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 							type: 'array',
 							minItems: 1,
 							maxItems: POPOVER_MENU_ITEMS,
-							items: {
-								type: 'object',
-								properties: {
+							items: closedObject(
+								{
 									command: textJson(ID),
 									label: { ...textJson(80), description: PLAIN_TEXT },
 									input: {
@@ -447,14 +430,12 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 										additionalProperties: {},
 									} as unknown as JsonSchema,
 								},
-								required: ['command', 'label'],
-								additionalProperties: false,
-							},
+								['command', 'label']
+							),
 						},
 					},
-					required: ['anchor', 'kind', 'items'],
-					additionalProperties: false,
-				},
+					['anchor', 'kind', 'items']
+				),
 			],
 		},
 		async handler(input, context) {
@@ -524,22 +505,18 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 		title: 'Dismiss an overlay',
 		description:
 			"Close an open overlay: a question defaults to cancel; confirm, or an action's id, is a person's answer or its own app's",
-		category: 'overlay',
-		mutation: true,
-		executionTime: 'instant',
+		...OVERLAY_WRITE,
 		input: dismissInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
+		jsonSchema: closedObject(
+			{
 				overlayId: textJson(64),
 				result: { type: 'string', pattern: ACTION_ID.source },
 				reason: { type: 'string', enum: ['timeout', 'user', 'anchor', 'withdrawn', 'inbox'] },
 				item: { type: 'integer', minimum: 0, maximum: POPOVER_MENU_ITEMS - 1 },
 				value: {} as JsonSchema,
 			},
-			required: ['overlayId'],
-			additionalProperties: false,
-		},
+			['overlayId']
+		),
 		async handler(input, context) {
 			const overlay = overlays.get(input.overlayId);
 			const opener = openerOf(context, human);
@@ -688,8 +665,7 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 					});
 				}
 			}
-			if (context.traceId !== undefined)
-				deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+			if (context.traceId !== undefined) noteWrote(deps, context, 'overlay');
 			const outcome = overlays.close(
 				input.overlayId,
 				result,
@@ -710,8 +686,7 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler(_input, context) {
-			if (context.traceId !== undefined)
-				deps.recordOrder?.(context.traceId, 'record:overlay')?.read();
+			if (context.traceId !== undefined) noteRead(deps, context, 'overlay');
 			const opener = openerOf(context, human);
 			if (opener.kind === 'shell') {
 				return success({ overlays: overlays.list() });

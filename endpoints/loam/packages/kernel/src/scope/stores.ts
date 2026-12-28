@@ -51,10 +51,15 @@ export interface ShellStores {
 	workspace(): Promise<WorkspaceV1 | undefined>;
 	/** With `also`, those operations in the same batch, so both are written or neither (phase 4's A-P2-2). */
 	putWorkspace(record: WorkspaceV1, also?: TypedBatchOperation[]): Promise<void>;
-	/** With `onPublish`, runs synchronously right before the cache publishes the written record (#6164). */
-	putWorkspaceApp(record: WorkspaceAppV1, onPublish?: () => void): Promise<void>;
-	/** `onPublish` runs synchronously right before the cache publishes the written record, after the store commits (#2117). */
-	putProject(record: ProjectV1, onPublish?: () => void): Promise<void>;
+	/**
+	 * `onPublish` runs synchronously right before the cache publishes the written record, after the store commits (#2117,
+	 * #6164), with the record as it was (#5933).
+	 */
+	putWorkspaceApp(
+		record: WorkspaceAppV1,
+		onPublish?: (was?: WorkspaceAppV1) => void
+	): Promise<void>;
+	putProject(record: ProjectV1, onPublish?: (was?: ProjectV1) => void): Promise<void>;
 }
 
 export function createShellStores(store: DataAdapter, scope: ScopeRuntime): ShellStores {
@@ -65,7 +70,7 @@ export function createShellStores(store: DataAdapter, scope: ScopeRuntime): Shel
 		record: T,
 		cache: RecordCache<T>,
 		also: readonly TypedBatchOperation[] = [],
-		onPublish?: () => void
+		onPublish?: (was?: T) => void
 	): Promise<void> {
 		checkStamped(table, record);
 		// A batch's put upserts; `update` does so only in the adapter's named tables.
@@ -74,7 +79,7 @@ export function createShellStores(store: DataAdapter, scope: ScopeRuntime): Shel
 			{ op: 'put', table, id: record.id, data: record as unknown as Record<string, unknown> },
 		]);
 		if (summary.failed > 0) throw new Error(`The store could not write '${record.id}'`);
-		onPublish?.();
+		onPublish?.(cache.get(record.id));
 		cache.put(record);
 	}
 	return {

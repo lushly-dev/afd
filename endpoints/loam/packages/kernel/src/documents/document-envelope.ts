@@ -36,7 +36,7 @@ export interface EnvelopeShared {
 		context: CommandContext
 	): Promise<ScopeV1 | CommandResult<never>>;
 	archived(at: ScopeV1, context: CommandContext): Promise<CommandResult<never> | undefined>;
-	typeOf(type: string): RegisteredTypeV1 | CommandResult<never>;
+	typeOf(type: string, context: CommandContext): RegisteredTypeV1 | CommandResult<never>;
 	levelRefusal(type: RegisteredTypeV1, at: ScopeV1): CommandResult<never> | undefined;
 	titleRefusal(title: string): CommandResult<never> | undefined;
 	tagsRefusal(tags: readonly string[]): CommandResult<never> | undefined;
@@ -72,7 +72,7 @@ export function documentEnvelopes({
 		): Promise<CommandResult<DocumentEnvelopeV1>> {
 			const record = await check.find(document, 'document-export', context);
 			if (isRefusal(record)) return record;
-			const type = typeOf(record.type);
+			const type = typeOf(record.type, context);
 			if (isRefusal(type)) return type;
 			const command = type.declared.export_command;
 			// A kit type's content is the shell's row, read whole into the envelope (phase 7 specification, 13.1).
@@ -149,7 +149,7 @@ export function documentEnvelopes({
 			}
 			const at = await target(input.project, context);
 			if (isRefusal(at)) return at;
-			const type = typeOf(input.type);
+			const type = typeOf(input.type, context);
 			if (isRefusal(type)) return type;
 			// The envelope names its type, and it is this one (4.1).
 			if (envelope.type !== type.id) {
@@ -175,7 +175,7 @@ export function documentEnvelopes({
 				);
 			}
 			const refused =
-				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at);
+				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at, context);
 			if (refused) return refused;
 			const title =
 				input.title ?? (typeof envelope.title === 'string' ? envelope.title : type.title);

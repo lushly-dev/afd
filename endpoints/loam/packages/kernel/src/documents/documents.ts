@@ -86,6 +86,8 @@ export function createDocumentCommands(
 		kernelFailure,
 		projectNotFound,
 		archivedRefusal,
+		passes,
+		unarchived,
 		documentContentKey,
 		scopeKeyOf,
 		storeRecordId,
@@ -200,6 +202,10 @@ export function createDocumentCommands(
 	const workspace = scope.workspace.id;
 	const callOf = (context: CommandContext) => context as CommandContext & KernelFieldContext;
 
+	/** This window's access decision on `at`, or the entry's word for it in a replay (#5933). */
+	const enters = (at: ScopeV1, context: CommandContext): boolean =>
+		passes(context, 'access', at.project, scope.allows(context.actor, at));
+
 	/** Synchronously resolve `named` against this window's cache; only an early refusal registers `record:project`. */
 	function resolveTarget(
 		named: string | null | undefined,
@@ -207,7 +213,7 @@ export function createDocumentCommands(
 	): ScopeV1 | CommandResult<never> {
 		const here = callOf(context).scope as ScopeV1;
 		if (named === undefined) {
-			if (scope.allows(context.actor, here)) return here;
+			if (enters(here, context)) return here;
 			if (here.project !== undefined) check.order(context, 'record:project')?.read(true);
 			return projectNotFound();
 		}
@@ -219,7 +225,7 @@ export function createDocumentCommands(
 		}
 		const found = scope.project(named);
 		const at = { workspace, project: found?.id as string };
-		if (found && scope.allows(context.actor, at)) return at;
+		if (found && enters(at, context)) return at;
 		check.order(context, 'record:project')?.read(true);
 		return projectNotFound();
 	}
@@ -241,12 +247,12 @@ export function createDocumentCommands(
 	): Promise<CommandResult<never> | undefined> {
 		if (at.project === undefined) return undefined;
 		const cached = scope.projects.get(at.project);
-		if (cached?.status === 'archived') {
-			check.order(context, 'record:project')?.read();
+		if (!unarchived(context, cached)) {
+			check.order(context, 'record:project')?.read(true);
 			return archivedRefusal(cached);
 		}
 		const stored = await check.project(at.project, context);
-		if (stored?.status !== 'archived') return undefined;
+		if (unarchived(context, stored)) return undefined;
 		callOf(context).replay = 'recorded';
 		return archivedRefusal(stored);
 	}
@@ -276,9 +282,12 @@ export function createDocumentCommands(
 	}
 
 	/** The registered type `id`, or `DOCUMENT_TYPE_UNAVAILABLE`: its plugin is refused, failed, disabled or gone. */
-	function typeOf(type: string): RegisteredTypeV1 | CommandResult<never> {
+	function typeOf(type: string, context: CommandContext): RegisteredTypeV1 | CommandResult<never> {
+		const found = check.types(context).types.get(type);
+		// An app that is off has no types here, so one found says that its app was on (#5933).
+		if (found) passes(context, 'app', found.instance, true);
 		return (
-			check.types().types.get(type) ??
+			found ??
 			kernelFailure(
 				'DOCUMENT_TYPE_UNAVAILABLE',
 				`No app this workspace runs provides the document type '${type}'`,
@@ -430,10 +439,10 @@ export function createDocumentCommands(
 		async handler(input, context) {
 			const at = await target(input.project, context);
 			if (isRefusal(at)) return at;
-			const type = typeOf(input.type);
+			const type = typeOf(input.type, context);
 			if (isRefusal(type)) return type;
 			const refused =
-				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at);
+				(await archived(at, context)) ?? levelRefusal(type, at) ?? check.opens(type, at, context);
 			if (refused) return refused;
 			// A kit type's one template is the shell's, `blank` (phase 7 specification, 13.1).
 			const templates: Array<{ id: string; title: string; content?: unknown }> = type.kit
@@ -593,8 +602,10 @@ export function createDocumentCommands(
 			if (all) {
 				if (raw.length > 0) allows = await check.access(actor, context);
 				else check.order(context, 'record:project')?.read();
-			} else if (at.project !== undefined && !(await check.allows(actor, at, context))) {
-				return projectNotFound();
+			} else if (at.project !== undefined) {
+				if (!(await check.allows(actor, at, context))) return projectNotFound();
+				// Its folders are read below only for a folder asked for, and no entry says what they were.
+				if (input.part !== undefined) check.order(context, 'record:project')?.read();
 			}
 			const { part } = input;
 			// After who may enter it, so a project that is closed to them says nothing of its folders.
@@ -703,10 +714,10 @@ export function createDocumentCommands(
 				if (isRefusal(record)) return record;
 				const to = await target(input.project, context);
 				if (isRefusal(to)) return to;
-				const type = typeOf(record.type);
+				const type = typeOf(record.type, context);
 				if (isRefusal(type)) return type;
 				const refused =
-					(await archived(to, context)) ?? levelRefusal(type, to) ?? check.opens(type, to);
+					(await archived(to, context)) ?? levelRefusal(type, to) ?? check.opens(type, to, context);
 				if (refused) return refused;
 				const from = record.scope;
 				const back = { document: record.id, project: from.project ?? null };

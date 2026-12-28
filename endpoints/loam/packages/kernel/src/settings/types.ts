@@ -34,7 +34,15 @@ export interface CopilotTurnLimitsSettingV1 {
 export interface SettingsKit
 	extends Pick<
 		DocumentKit,
-		'define' | 'success' | 'kernelFailure' | 'z' | 'callNow' | 'archivedRefusal'
+		| 'define'
+		| 'success'
+		| 'kernelFailure'
+		| 'z'
+		| 'callNow'
+		| 'archivedRefusal'
+		| 'passes'
+		| 'unarchived'
+		| 'again'
 	> {
 	personKey(actor: AccessActorV1): string | undefined;
 	/** What a command answers while a part of it cannot load. */
@@ -66,7 +74,11 @@ export interface SettingsDeps {
 	/** Whether `person` is an owner, on the membership `call` reads: on the server its principal's (phase 3 specification, 7.1 and 9.5). */
 	isOwner(person: string | undefined, call: { actor?: unknown }): boolean;
 	/** Why `instance` cannot open in `project`: a project write of an app's key needs the app enabled there (3.2). */
-	canOpen(instance: string, project: string | undefined): CommandResult<never> | undefined;
+	canOpen(
+		instance: string,
+		project: string | undefined,
+		call?: CommandContext
+	): CommandResult<never> | undefined;
 	/**
 	 * Write `WorkspaceV1.trashDays` through (A-P2-2), in one store batch with `also`, the `setting` row's own write, so
 	 * the value shown and the retention applied never diverge.

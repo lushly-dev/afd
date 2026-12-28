@@ -367,8 +367,14 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 		| CommandResult<never>
 	> {
 		const caller = callOf(context).caller;
+		/** `record`'s type. An app that is off has none here, so one found says that its app was on (#5933). */
+		const typeOf = (record: DocumentRecordV1) => {
+			const found = check.types(context).types.get(record.type);
+			if (found) kit.passes(context, 'app', found.instance, true);
+			return found;
+		};
 		const owns = (record: DocumentRecordV1 | null) => {
-			const type = record ? check.types().types.get(record.type) : undefined;
+			const type = record ? typeOf(record) : undefined;
 			return type !== undefined && type.instance === caller && type.editorKind === 'kit';
 		};
 		// An app's call: another type's document is not found before 4.2's check, whose trash and archive refusals
@@ -377,7 +383,7 @@ export function createKitContent(deps: KitContentDeps, kit: DocumentKit): KitCon
 			return notFound();
 		const record = await check.find(document, name, context);
 		if (isRefusal(record)) return record;
-		const type = check.types().types.get(record.type);
+		const type = typeOf(record);
 		if (caller !== undefined && !owns(record)) return notFound();
 		const row = await read(record.id, context);
 		return row

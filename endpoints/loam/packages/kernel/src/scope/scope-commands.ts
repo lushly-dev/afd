@@ -21,12 +21,14 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import { EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
+import { noteChecked, noteNoAccess, noteRead, noteRefused, noteWrote } from '../record-order.js';
 import type { ShellState } from '../shell-state.js';
 import { personKey, personOf } from './access.js';
 import { canOpenInboxTarget } from './inbox-target.js';
 import { canOpen, setMain } from './main-state.js';
 import { type LateScope, projectNotFound } from './middleware.js';
 import { isOwner } from './owners.js';
+import { changing, uses } from './passed-checks.js';
 import { type ProjectCustomerV1, searchProjects } from './project-search.js';
 import type { ProjectV1, ScopeV1, WorkspaceAppV1, WorkspaceV1 } from './records.js';
 import type { ScopeRuntime } from './runtime.js';
@@ -358,7 +360,12 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	/** The project `ref` names, if the call's actor may enter it; else undefined, missing or refused alike. */
 	const named = (ref: string, context: CommandContext): ProjectV1 | undefined => {
 		const project = scope.project(ref);
-		return project && scope.allows(context.actor, { workspace: workspaceId, project: project.id })
+		return project &&
+			uses(
+				context,
+				project.id,
+				scope.allows(context.actor, { workspace: workspaceId, project: project.id })
+			)
 			? project
 			: undefined;
 	};
@@ -387,7 +394,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				: await write();
 			// A refusal's entry follows the writes before it: one of them may have caused it, a slug now held, or made the
 			// project that a replay's gates look for before they reach the recorded answer.
-			if (!result.success) deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
+			if (!result.success) noteRefused(deps, context, 'project');
 			return result;
 		});
 		writing = mine.catch(() => {});
@@ -407,7 +414,19 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		} catch {
 			return notLoaded(context, 'What changes a project');
 		}
-		return inTurn(context, () => write(projectWrites({ deps, named, ownerOf, writerOf })));
+		return inTurn(context, () =>
+			write(projectWrites({ deps, named, ownerOf, writerOf, published }))
+		);
+	};
+
+	/**
+	 * Tells the journal's order that `context`'s call changes a project, and keeps it as it was until that is journaled.
+	 * `made`: the ID of one it makes, which the calls in that project alone wait for (`late/scope-change.ts`).
+	 */
+	const published = (context: CommandContext, made?: string) => (was?: ProjectV1) => {
+		noteWrote(deps, context, 'project');
+		if (made && context.traceId) deps.recordOrder?.(context.traceId, `project:${made}`)?.wrote();
+		changing(scope, context, was, made);
 	};
 
 	const setStatus = async (
@@ -421,9 +440,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			updatedAt: now(context),
 			updatedBy: writerOf(context),
 		};
-		await stores.putProject(next, () =>
-			deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
-		);
+		await stores.putProject(next, published(context));
 		return next;
 	};
 
@@ -459,7 +476,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: listInput,
 		jsonSchema: object({ ...LIST_JSON, sort: { type: 'string', enum: [...PROJECT_SORTS] } }),
 		async handler(input, context) {
-			deps.recordOrder?.(context.traceId, 'record:project')?.read();
+			noteRead(deps, context, 'project');
 			const status = input.status ?? 'active';
 			// An app is not told whose a project is (4.3), so nor by what it may ask.
 			const app = (context as KernelFieldContext).caller !== undefined;
@@ -496,7 +513,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: projectInput,
 		jsonSchema: PROJECT_INPUT_JSON,
 		async handler(input, context) {
-			deps.recordOrder?.(context.traceId, 'record:project')?.read();
+			noteRead(deps, context, 'project');
 			const project = named(input.project, context);
 			return project ? success(shown(project, context)) : projectNotFound();
 		},
@@ -593,7 +610,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			if (input.project !== null) {
 				const project = named(input.project, context);
 				if (!project) {
-					lateScope.refusedAccess?.(context.traceId, context.actor);
+					noteNoAccess(deps, context);
 					return projectNotFound();
 				}
 				to = { workspace: workspaceId, project: project.id };
@@ -607,14 +624,11 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 					? canOpen(deps.apps(), scope, input.app, to.project)
 					: undefined;
 			if (cannot) {
-				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read(true);
-				deps.recordOrder?.(context.traceId, 'record:project')?.read(true);
-				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.read(true);
+				noteRefused(deps, context, 'workspace-app', 'project', 'experiment-gate');
 				return cannot;
 			}
 			if (typeof input.app === 'string') {
-				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.checked?.();
-				deps.recordOrder?.(context.traceId, 'record:experiment-gate')?.checked?.();
+				noteChecked(deps, context, 'workspace-app', 'experiment-gate');
 			}
 			// A change of scope checks a shell modal first; with none, closing the app below refuses it.
 			const refused = lateScope.applyScopeChange(to, 'scope-set', context);
@@ -786,7 +800,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler(_input, context) {
-			deps.recordOrder?.(context.traceId, 'record:workspace-app')?.read();
+			noteRead(deps, context, 'workspace-app');
 			// Copies: what decides trust is never handed to a caller in this page (#5633).
 			return success({
 				apps: structuredClone(scope.workspaceApps.all()).sort((a, b) => (a.id < b.id ? -1 : 1)),
@@ -817,7 +831,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		async handler(input, context) {
 			// An owner command (7.4, D73's consequence), on the membership read again before it (7.6).
 			if (!ownerOf(context)) {
-				deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
+				noteRefused(deps, context, 'membership');
 				return kernelFailure(
 					'OWNER_REQUIRED',
 					"Only an owner can change the workspace's apps",
@@ -854,11 +868,14 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				updatedAt: now(context),
 				updatedBy: personOf(context),
 			};
-			await stores.putWorkspaceApp(next, () =>
-				deps.recordOrder?.(context.traceId, 'record:workspace-app')?.wrote()
-			);
+			await stores.putWorkspaceApp(next, (was) => {
+				noteWrote(deps, context, 'workspace-app');
+				changing(scope, context, was);
+			});
 			// Trusted or not from now on: its commands open or close to agents before this answers (#5633).
 			deps.apps().followTrust?.();
+			// Off: a discovery that still runs has no more use, and the change that waits for it answers now (#5933).
+			if (overrides.enabled === false) deps.apps().stopRefresh?.(input.instance);
 			// Enabled again: a mounted instance left undiscovered while disabled is discovered now (4.1). The
 			// change stands whatever discovery answers, and a failed one is the result's warning.
 			const found =

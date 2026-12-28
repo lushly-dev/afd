@@ -8,6 +8,7 @@ import { success } from '@lushly-dev/afd-server/define';
 import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
+import { noteRefused } from '../record-order.js';
 import { personOf } from './access.js';
 import { archivedRefusal } from './main-state.js';
 import { projectNotFound } from './middleware.js';
@@ -67,9 +68,11 @@ export interface ProjectWritesKit {
 	named(ref: string, context: CommandContext): ProjectV1 | undefined;
 	ownerOf(context: CommandContext): boolean;
 	writerOf(context: CommandContext): string;
+	/** For `putProject`: tells the journal's order of the change, and keeps the project as it was, or that it is `made` (#5933). */
+	published(context: CommandContext, made?: string): (was?: ProjectV1) => void;
 }
 
-export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesKit) {
+export function projectWrites({ deps, named, ownerOf, writerOf, published }: ProjectWritesKit) {
 	const { scope, stores } = deps;
 	const workspaceId = scope.workspace.id;
 
@@ -202,7 +205,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			const agent = agentRefusal(context, listed || input.access !== undefined);
 			if (agent) return agent;
 			if (listed && !ownerOf(context)) {
-				deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
+				noteRefused(deps, context, 'membership');
 				return kernelFailure('OWNER_REQUIRED', OWNER_LISTED, ASK_OWNER);
 			}
 			const refused = checkFields(input, context);
@@ -245,9 +248,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 				createdBy: actor,
 				updatedBy: actor,
 			};
-			await stores.putProject(project, () =>
-				deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
-			);
+			await stores.putProject(project, published(context, project.id));
 			return success(project, {
 				undoCommand: 'project-archive',
 				undoArgs: { project: project.id },
@@ -273,7 +274,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 			if (repeated) return repeated;
 			if (input.access !== undefined && !owner) {
 				if (listedSlug(project.slug)) {
-					deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
+					noteRefused(deps, context, 'membership');
 					return kernelFailure('OWNER_REQUIRED', OWNER_LISTED, ASK_OWNER);
 				}
 				// D110: the project's creator; any other member may only remove themselves.
@@ -291,7 +292,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 					wanted.size === kept.size &&
 					[...wanted].every((member) => kept.has(member));
 				if (project.createdBy !== person && !leavesOnly) {
-					deps.recordOrder?.(context.traceId, 'record:membership')?.read(true);
+					noteRefused(deps, context, 'membership');
 					return kernelFailure('OWNER_REQUIRED', OWNER_MEMBERS, ASK_OWNER);
 				}
 				selfExempt = leavesOnly;
@@ -316,9 +317,7 @@ export function projectWrites({ deps, named, ownerOf, writerOf }: ProjectWritesK
 				updatedAt: now(context),
 				updatedBy: writerOf(context),
 			};
-			await stores.putProject(next, () =>
-				deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
-			);
+			await stores.putProject(next, published(context));
 			const some = (count = 0) => (count === 1 ? 'A part' : `${count} parts`);
 			const missing = [
 				...(made?.gone

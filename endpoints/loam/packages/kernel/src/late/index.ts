@@ -40,6 +40,7 @@ import { type AccessActorV1, decideAccess, personKey, personOf } from '../scope/
 import { archivedRefusal, canOpen, setMain, writeThrough } from '../scope/main-state.js';
 import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
+import { passes, settled, unarchived } from '../scope/passed-checks.js';
 import { createProjectSummaryCommand } from '../scope/project-summary.js';
 import type { QueuedTicket } from '../scope/runtime.js';
 import { createScopeCommands, LIST_KIT, UNAPPLIED } from '../scope/scope-commands.js';
@@ -79,7 +80,7 @@ export const DOCUMENTS_LAYOUT = 'loam.layout.~documents';
 import { landsInInbox, type OverlayOwner, SHELL } from '../overlays/store.js';
 import type { Confirmations } from '../settings/confirmations.js';
 import { overBound } from '../settings/input-bound.js';
-import type { ActionVerdict } from '../settings/notifications.js';
+import type { ActionVerdict, NotificationDeps } from '../settings/notifications.js';
 import { withActivity } from './activity.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
@@ -103,8 +104,6 @@ export {
 
 /** The signed-out commands as a set, the palette's filter on a signed-out `provider` page (2.1). */
 const SIGNED_OUT_SET: ReadonlySet<string> = new Set(SIGNED_OUT_COMMANDS);
-/** JSON with object keys sorted at every level, as AFD's journal digests it: a turn's call's `inputDigest` (phase 5's 3.4). */
-const canonical = canonicalJson;
 /** Report a failure of stage B's own work, which fails alone (2.2). */
 const reportLate = (cause: unknown): void =>
 	(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);
@@ -189,6 +188,8 @@ export async function createLateParts(
 		if (deps.disposed?.()) throw new Error('The kernel was disposed');
 	};
 	endIfDisposed();
+	const replaying = () => deps.internals?.replaying === true;
+	const ordered = deps.recordOrder ? { recordOrder: deps.recordOrder } : {};
 	const packs = createPacksRuntime({ scope: deps.scope });
 	/** The connections of agents outside Loam, which the desktop's dispatcher fills (phase 6's 10.8). */
 	const connections: InboundFactsV1['connections'] = {};
@@ -202,7 +203,7 @@ export async function createLateParts(
 			const m = deps.scope.membershipOf(call);
 			return m.mode === 'provider' && isOwner(m, person);
 		},
-		replaying: () => deps.internals?.replaying === true,
+		replaying,
 		kit: DOCUMENT_KIT,
 		// Step 6's preview (phase 7's 3.7, 7.2) reads the kernel's own of these, in the builder's chunk.
 		preview: deps,
@@ -237,7 +238,7 @@ export async function createLateParts(
 		confirmations: () => confirmations,
 		definitionOf: (name) => definitionOf(name),
 		confirmPromptOf: (name) => confirmPromptOf(name),
-		digest: (value) => sha256(canonical(value)),
+		digest: (value) => sha256(canonicalJson(value)),
 		humanOnly,
 		personSession: (name) => PERSON_SESSION.includes(name),
 		isDesktop: () =>
@@ -247,7 +248,7 @@ export async function createLateParts(
 				?.invoke === 'function',
 		packs: () => packs,
 		deferredToServer: (name, input, context) => trust?.copilotRouted(name, input, context) === true,
-		canWithdrawServer: () => deps.internals?.replaying !== true && trust?.servesCopilot() === true,
+		canWithdrawServer: () => !replaying() && trust?.servesCopilot() === true,
 		editorOwner: () => editor?.owner(),
 		builder,
 		automations,
@@ -297,10 +298,10 @@ export async function createLateParts(
 		store: deps.store,
 		scope: deps.scope,
 		runBoot: deps.runBoot,
-		replaying: () => deps.internals?.replaying === true,
+		replaying,
 		// The shell's window for restoring what was removed, the workspace's `trashDays` (documents specification, 4.1).
 		undoWindowMs: async () => ((await stores.workspace())?.trashDays ?? 30) * 86_400_000,
-		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
+		...ordered,
 		kit: { ...DOCUMENT_KIT, decideAccess, isOwner, membershipUnavailable },
 	});
 	await agentMembers.cache.load(deps.store);
@@ -531,9 +532,9 @@ export async function createLateParts(
 		// `personalRecordId`'s shape in `provider` mode, held equal to it by a unit; `local` keeps one record (3.6).
 		recordId,
 		hosted,
-		replaying: () => deps.internals?.replaying === true,
+		replaying,
 		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
-		canOpen: (instance, project) => canOpen(deps.apps(), deps.scope, instance, project),
+		canOpen: (...asked) => canOpen(deps.apps(), deps.scope, ...asked),
 		// `loam.documents.trashDays` written through to the workspace row the trash's expiry reads (A-P2-2), in one batch.
 		async trashDays(days, context, also) {
 			const row = await stores.workspace();
@@ -597,7 +598,7 @@ export async function createLateParts(
 	// met it: never in a replay, whose entries hold it, and never in `provider` mode (above).
 	if (deps.limits) {
 		deps.limits.notify = ({ instance, limit }) => {
-			if (deps.internals?.replaying === true || deps.scope.membership.mode !== 'local') return;
+			if (replaying() || deps.scope.membership.mode !== 'local') return;
 			void Promise.resolve()
 				.then(() => deps.runBoot('limit-notice-push', { instance, limit }))
 				.catch(reportLate);
@@ -617,10 +618,9 @@ export async function createLateParts(
 		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
 		// The rule `project-update { access }` decides by (D87, D110): a `team` instance still listed names it.
 		teamListed: (project) => teamListed(deps.scope.workspaceApps.all(), project.slug),
-		ownValue: (section, key, context) => (settings as Settings).ownValue(section, key, context),
-		writeOwn: (section, key, entry, context) =>
-			(settings as Settings).writeOwn(section, key, entry, context),
-		replaying: () => deps.internals?.replaying === true,
+		ownValue: (...asked) => (settings as Settings).ownValue(...asked),
+		writeOwn: (...asked) => (settings as Settings).writeOwn(...asked),
+		replaying,
 		// The orphan notice (4.2, 10.2), through step 5's inbox: in `local` mode to the one person, an owner. In `provider`
 		// mode none (the coordinator's ruling) until the owner roster is a server record: the kernel holds only the people
 		// it settled, and the boot settle's membership is unjournaled, so a replay could not send it. Flags shown either way.
@@ -640,7 +640,7 @@ export async function createLateParts(
 	});
 	/** The autonomy rows the apps no longer back, or back again, flagged by boot's journaled settle; never in a replay or hosted browser copy. */
 	const settleAutonomy = async (): Promise<void> => {
-		if (deps.internals?.replaying === true || trust?.servesPhase4() === true) return;
+		if (replaying() || trust?.servesPhase4() === true) return;
 		const changed = await autonomy.orphanChanges();
 		if (changed.orphaned.length > 0 || changed.restored.length > 0)
 			await deps.runBoot('autonomy-settle', changed);
@@ -733,14 +733,18 @@ export async function createLateParts(
 		deps.journaled ?? journalsCommand,
 		undefined,
 		builder.redactResultData,
-		builder.redactRecord
+		builder.redactRecord,
+		(traceId) => settled(deps.scope, traceId)
 	);
+	/** The access decision on a scope, or what the entry of `call` says of it in a replay (#5933). */
+	const allows: NotificationDeps['allows'] = (actor, at, call) =>
+		passes(call, 'access', at.project, deps.scope.allows(actor, at));
 	// The inbox (phase 4 specification, section 10), in `late-settings` beside the settings it reads (3.7).
 	const notifications = createNotifications({
 		store: deps.store,
 		workspace: () => deps.scope.workspace.id,
 		provider,
-		allows: (actor, scope) => deps.scope.allows(actor, scope),
+		allows,
 		sourceOf(context) {
 			const opener = callOpener(context);
 			if (opener.kind === 'app')
@@ -780,7 +784,7 @@ export async function createLateParts(
 		kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
 		answer: (row, answer, context) => confirmations.answer(row, answer, context),
 		bucketOf: (context) => bucketOf(confirmationOpener(context)),
-		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
+		...ordered,
 	});
 	/** Whether an app is active, or owns the active tab (6.1). */
 	const appActive = async (instance: string): Promise<boolean> =>
@@ -789,7 +793,7 @@ export async function createLateParts(
 	// phase 5's mounted approvals around them (its 7.2).
 	const released = createMountedApprovals({
 		apps: deps.apps,
-		replaying: () => deps.internals?.replaying === true,
+		replaying,
 		reviewAgain: (name, input, call) => builder.installAsk(name, input, call),
 	});
 	const confirmations: Confirmations = released.wrap(
@@ -841,11 +845,11 @@ export async function createLateParts(
 			},
 			journaled: (command, context) => deps.journaled?.(command, context) ?? true,
 			inputFault,
-			allows: (actor, scope) => deps.scope.allows(actor, scope),
+			allows,
 			mayHear: builder.mayHear,
 			// The re-check past access (7.2): the command's app still enabled for the project and loaded, and a calling app
 			// still the command's own (an app calls no other app's command in phase 4).
-			served(command, caller, scope, input) {
+			served(command, caller, scope, input, call) {
 				const owner = deps.apps().owners.get(command);
 				// A shell command an agent was asked for (phase 5's 6.1): the shell's own, which no app serves; access, re-checked
 				// beside this, is all it needs, and no app may call it.
@@ -855,13 +859,13 @@ export async function createLateParts(
 					!INTERNAL_COMMANDS.includes(command)
 				)
 					return caller === undefined ||
-						deps.apps().documentCallAllowed?.(caller, command, scope, input) === true
+						deps.apps().documentCallAllowed?.(caller, command, scope, input, call) === true
 						? undefined
 						: `'${caller}' may not call it`;
 				if (!owner) return `'${command}' is no longer registered`;
-				const app = deps.summaries().find((each) => each.instance === owner.instance);
-				if (app?.state !== 'ready') return `'${owner.instance}' is not loaded`;
-				const refused = canOpen(deps.apps(), deps.scope, owner.instance, scope.project);
+				const state = deps.summaries().find((each) => each.instance === owner.instance)?.state;
+				if (state !== 'ready' && state !== 'disabled') return `'${owner.instance}' is not loaded`;
+				const refused = canOpen(deps.apps(), deps.scope, owner.instance, scope.project, call);
 				if (refused) return refused.error?.message ?? `'${owner.instance}' cannot open here`;
 				return caller === undefined ||
 					caller === owner.instance ||
@@ -873,12 +877,9 @@ export async function createLateParts(
 			projectName: (project) => deps.scope.project(project)?.name,
 			personLabel,
 			runBoot: (name, input) => deps.runBoot(name, input) as Promise<CommandResult>,
-			replaying: () => deps.internals?.replaying === true,
+			replaying,
 			noteInbox: (context) => deps.scope.note(context.traceId, { inbox: true }),
-			archived: (command, scope) =>
-				scope.project !== undefined &&
-				deps.scope.projects.get(scope.project)?.status === 'archived' &&
-				deps.isMutation(command),
+			archived: (project, call) => !unarchived(call, deps.scope.projects.get(project as string)),
 			chainOf: documentChainOf,
 			targetsOf: copilot.targetsOf,
 			// The settled person, and only while the adapter reports the same one: a sign-in the shell is still settling (its
@@ -896,8 +897,8 @@ export async function createLateParts(
 				if (context.traceId !== undefined) deps.suspendOrder?.(context.traceId);
 				(context as unknown as Record<symbol, QueuedTicket | undefined>)[deps.queued]?.release?.();
 			},
-			digest: (value) => sha256(canonical(value)),
-			...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
+			digest: (value) => sha256(canonicalJson(value)),
+			...ordered,
 			kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
 		})
 	);
@@ -911,8 +912,7 @@ export async function createLateParts(
 		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
 		person: () => shellPerson() ?? (provider ? undefined : 'local'),
 		ownSection: (person, section) => (settings as Settings).ownSection(person, section),
-		writeOwn: (section, key, entry, context) =>
-			(settings as Settings).writeOwn(section, key, entry, context),
+		writeOwn: (...asked) => (settings as Settings).writeOwn(...asked),
 		digest: sha256,
 		notice: (context, person, fields) =>
 			notifications.shellNotice(context, person, fields).then(() => undefined),
@@ -927,8 +927,8 @@ export async function createLateParts(
 		}),
 		regate: () => deps.regate?.(),
 		onTabWrite: (person) => tabSync?.notify('experiments', person),
-		replaying: () => deps.internals?.replaying === true,
-		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
+		replaying,
+		...ordered,
 		kit: { ...DOCUMENT_KIT, personKey },
 	});
 	if (deps.disposed?.()) experiments.stop();
@@ -943,7 +943,7 @@ export async function createLateParts(
 		experiments: () => experiments,
 		served: () => trust?.servesPhase4() === true,
 	});
-	if (!deps.gated && deps.internals?.replaying !== true && !deps.disposed?.()) {
+	if (!deps.gated && !replaying() && !deps.disposed?.()) {
 		tabSync = wireTabSync({
 			workspace: deps.scope.workspace.id,
 			provider,
@@ -1001,7 +1001,7 @@ export async function createLateParts(
 					deps.summaries().find((app) => app.instance === instance)?.kind === 'native',
 				// The signed-in person's name, never an email; null for none, and the chrome says "for you" (6.6).
 				personLabel,
-				...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
+				...ordered,
 				// A menu offers only the owner's own commands that the palette lists (6.4): an app's, or the shell's own for
 				// the shell, never a human, owner or internal one; each item's input checked against the command's schema.
 				itemCheck: (owner, item) => {
@@ -1011,7 +1011,7 @@ export async function createLateParts(
 				anchorFound: (owner, anchor) =>
 					owner.kind !== 'agent' &&
 					(deps.overlayAnchors?.resolve?.({ kind: owner.kind, id: owner.id }, anchor) ?? false),
-				allows: (actor, scope) => deps.scope.allows(actor, scope),
+				allows,
 				mayHear: builder.mayHear,
 			}),
 			...scoped,
@@ -1300,7 +1300,7 @@ export async function createLateParts(
 						rediscoverAfterAuth = false;
 						if (
 							instancesStarted &&
-							deps.internals?.replaying !== true &&
+							!replaying() &&
 							!deps.disposed?.() &&
 							deps.apps().mountedInstances().length > 0
 						) {

@@ -3,8 +3,8 @@
  * spec, 8.1; Mail F8, spec §5.1). Kept in its own module so `mounted.ts` stays under the file-size ceiling.
  */
 
-import type { CommandError } from '@lushly-dev/afd-core';
-import type { LoamKernelErrorCode } from '../errors.js';
+import type { CommandError, CommandResult } from '@lushly-dev/afd-core';
+import { kernelFailure, type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
 
 export type MountFailureCode = Extract<
 	LoamKernelErrorCode,
@@ -194,3 +194,25 @@ const CODES: ReadonlySet<string> = new Set(Object.keys(MOUNT_FAILURES));
 /** Every `MountFailureCode`: what a transport's rejection may carry, and the web host's `mount.ts` reads under the relay's mark. */
 export const MOUNT_FAILURE_CODES: ReadonlySet<MountFailureCode> =
 	CODES as ReadonlySet<MountFailureCode>;
+
+/** Why a discovery was ended, when its app was switched off (#5933). */
+export const SWITCHED_OFF = 'switched off';
+
+/**
+ * A refresh of `instance` superseded by a change of person (#3861), which installed nothing for the next person, or, as
+ * `cancel` says, by its app being switched off (#5933).
+ */
+export const supersededAnswer = (instance: string, cancel?: AbortSignal): CommandResult<never> =>
+	cancel?.reason === SWITCHED_OFF
+		? kernelFailure(
+				'APP_DISABLED',
+				`The app '${instance}' was switched off while it was being discovered`,
+				`Enable it with workspace-app-set { instance: "${instance}", enabled: true }`,
+				{ details: { [PAGE_DECIDED]: true } }
+			)
+		: kernelFailure(
+				'SESSION_CHANGED',
+				'The person signed in changed while this instance was being discovered',
+				'Run app-instance-refresh again as the person now signed in.',
+				{ retryable: true, details: { [PAGE_DECIDED]: true } }
+			);

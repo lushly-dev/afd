@@ -7,7 +7,12 @@
  */
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
-import { type CommandContext, type JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
+import {
+	type CommandContext,
+	type CommandResult,
+	type JournalEntry,
+	MemoryJournalSink,
+} from '@lushly-dev/afd-core';
 import type { IdentityV1, ManifestV3, ProjectionV3 } from '@lushly-dev/loam-manifest';
 import { defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
@@ -782,7 +787,7 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 		expect(seenActor).toEqual({ kind: 'agent', id: AGENT, onBehalfOf: BEA });
 	});
 
-	it('P3-E5 (#2782): a `project-get` refused after a concurrent `project-update` waits for the write to journal first (RAW)', async () => {
+	it('P3-E5 (#2782): a `project-get` refused after a concurrent `project-update` keeps its answer in a replay, ahead of that write', async () => {
 		const journal = new MemoryJournalSink();
 		const baseAppend = journal.append.bind(journal);
 		const appended: string[] = [];
@@ -847,8 +852,8 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 		// Let `project-update` reach `order.turn`'s WAR wait before firing the concurrent `project-get`.
 		await new Promise((resolve) => setTimeout(resolve, 10));
 
-		// 3. Fire `project-get` for Olu's agent: `lineFour` sees the updated Vault and refuses it.
-		// Without `recordOrder` in `lineFour`, `project-get` skips RAW and queues ahead of `project-update`.
+		// 3. Fire `project-get` for Olu's agent: `lineFour` sees the updated Vault and refuses it. It waits for no write
+		// (#5933), so its entry is ahead of the one that caused it, and says that a replay answers it as it was.
 		const readCall = asAgentMember(made, 'project-get', { project: 'vault' }, at(VAULT));
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		releaseList();
@@ -860,7 +865,9 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 		const updateIdx = appended.indexOf('project-update');
 		const readIdx = appended.indexOf('project-get');
 		expect(updateIdx).toBeGreaterThanOrEqual(0);
-		expect(readIdx).toBeGreaterThan(updateIdx);
+		expect(readIdx).toBeLessThan(updateIdx);
+		const entry = (await journal.read()).findLast(({ command }) => command === 'project-get');
+		expect(entry?.context?.replay).toBe('recorded');
 	});
 
 	it.each(['project-summary-get', 'project-get'])(
@@ -908,6 +915,285 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 				store,
 			});
 			expect(report.diverged).toBe(false);
+		}
+	);
+
+	it.each([
+		// An agent member's is answered at once, and any other waits for the change, whatever project it names.
+		...(['project-get', 'project-summary-get', 'project-review-get'] as const).flatMap((name) => [
+			['an agent member', name, false] as const,
+			['a person’s agent', name, true] as const,
+		]),
+		['an app', 'project-get', true] as const,
+	])(
+		'tells %s that calls %s nothing of a project that just closed, and replays it (#5933)',
+		async (who, name, waits) => {
+			const agents = [
+				agentMember({ sponsor: OLU, access: { workspace: false, projects: [VAULT] } }),
+			];
+			const made = await provider({ agents });
+			await signIn(made.kernel, 'olu@example.com');
+			const page = (await journalOf(made))[0]?.traceId?.replace(/\d+$/, '');
+			// The slow read of a layout there, whose entry the closing waits for: no entry says that the project let it in.
+			let load = (): void => {};
+			const loading = new Promise<void>((resolve) => {
+				load = resolve;
+			});
+			const reading = vi.fn();
+			const get = made.store.get.bind(made.store);
+			const paused = vi.spyOn(made.store, 'get').mockImplementation(async (table, id) => {
+				if (table !== 'project' && id.includes(VAULT)) {
+					reading();
+					await loading;
+				}
+				return get(table, id) as never;
+			});
+			expect((await made.kernel.call('scope-set', { project: 'atlas' })).success).toBe(true);
+			expect((await made.kernel.call('app-open', { instance: 'dual' })).success).toBe(true);
+			const slow = made.kernel.call('layout-get', {}, { scope: at(VAULT) });
+			await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+			const left = made.kernel.call('project-update', {
+				project: 'vault',
+				access: { mode: 'restricted', members: [BEA] },
+			});
+			await vi.waitFor(async () =>
+				expect(await made.store.get('project', VAULT)).toMatchObject({
+					access: { members: [BEA] },
+				})
+			);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			// The one that just closed, one that was closed all along, and one that is not there.
+			const answers: CommandResult[] = [];
+			const refused = Promise.all(
+				['vault', 'den', 'nobody'].map(async (project, index) => {
+					const answer =
+						who === 'an agent member'
+							? await made.registries.agent.execute(name, { project }, {
+									traceId: `${page}90${index}`,
+									actor: { kind: 'agent', id: AGENT },
+									scope: at(VAULT),
+								} as CommandContext)
+							: await (who === 'an app' ? made.kernel.appPort('dual') : made.kernel.agent).call(
+									name,
+									{ project }
+								);
+					answers.push(answer);
+					return answer;
+				})
+			);
+			if (waits) await new Promise((resolve) => setTimeout(resolve, 50));
+			else await vi.waitFor(() => expect(answers).toHaveLength(3));
+			// Nothing tells the three apart: not when they answer, nor anything they hold but the call's own ID, place and time.
+			expect(answers).toHaveLength(waits ? 0 : 3);
+			load();
+			expect([(await slow).success, (await left).success]).toEqual([true, true]);
+			const whole = (await refused).map(({ metadata, ...result }) => {
+				const {
+					traceId: _id,
+					executionTimeMs: _time,
+					'dev.loam/seq': _seq,
+					...held
+				} = metadata ?? {};
+				return { ...result, metadata: held };
+			});
+			expect(whole[0]).toMatchObject({ success: false, error: { code: 'PROJECT_NOT_FOUND' } });
+			expect(whole).toStrictEqual(Array(3).fill(whole[0]));
+			expect(JSON.stringify(whole)).not.toMatch(/recorded|passed|vault/i);
+			paused.mockRestore();
+			const entries = await journalOf(made);
+			const changes = ['layout-get', 'project-update'];
+			const reads = [name, name, name];
+			expect(entries.slice(-5).map((entry) => entry.command)).toEqual(
+				waits ? [...changes, ...reads] : [...reads, ...changes]
+			);
+			// Only an agent member's first is one a replay would answer otherwise. It checks the others again.
+			expect(
+				entries
+					.slice(-5)
+					.flatMap(({ command, context }) => (command === name ? [context?.replay] : []))
+			).toEqual([waits ? undefined : 'recorded', undefined, undefined]);
+			const store = new MemoryAdapter();
+			for (const project of [...SCOPED_PROJECTS, VAULT_PROJECT, DEN_PROJECT])
+				await store.create('project', project);
+			for (const agent of agents) await store.create(AGENT_MEMBER_TABLE, agent);
+			const { report } = await replayKernel(entries, {
+				deployment: scopedDeployment(),
+				ports: scopedPorts(),
+				identity: PROVIDER,
+				membership: ACME(),
+				store,
+			});
+			expect(report.diverged).toBe(false);
+		}
+	);
+
+	/** Makes the project Fresh, whose entry waits for a slow query until `end`, and calls as the agent meanwhile. */
+	async function makingFresh(made: Awaited<ReturnType<typeof provider>>) {
+		const page = (await journalOf(made))[0]?.traceId?.replace(/\d+$/, '');
+		for (const [name, input] of [
+			['scope-set', { project: 'atlas' }],
+			['app-open', { instance: 'dual' }],
+		] as const)
+			expect((await made.kernel.call(name, input)).success).toBe(true);
+		let load = (): void => {};
+		const loading = new Promise<void>((resolve) => {
+			load = resolve;
+		});
+		const reading = vi.fn();
+		const get = made.store.get.bind(made.store);
+		vi.spyOn(made.store, 'get').mockImplementation(async (table, id) => {
+			if (table !== 'project' && id.includes(VAULT)) {
+				reading();
+				await loading;
+			}
+			return get(table, id) as never;
+		});
+		// The entry of the project waits for this one.
+		const slow = made.kernel.call('layout-get', {}, { scope: at(VAULT) });
+		await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+		const create = made.kernel.call('project-create', { name: 'Fresh' });
+		const fresh = await vi.waitFor(async () => {
+			const { data } = await made.store.list<ProjectV1>('project');
+			const id = data.find(({ slug }) => slug === 'fresh')?.id;
+			expect(id).toBeDefined();
+			return id as string;
+		});
+		return {
+			fresh,
+			asAgent: (name: string, input: unknown, scope: object, id: string) =>
+				made.registries.agent.execute(name, input, {
+					traceId: `${page}${id}`,
+					actor: { kind: 'agent', id: AGENT },
+					scope,
+				} as CommandContext),
+			async end() {
+				load();
+				await Promise.all([slow, create]);
+			},
+		};
+	}
+
+	it('tells an agent member nothing of a project that was just made and is closed to it (#5933)', async () => {
+		const agents = [agentMember({ sponsor: OLU, access: { workspace: false, projects: [VAULT] } })];
+		const made = await provider({ agents });
+		await signIn(made.kernel, 'olu@example.com');
+		const { asAgent, end } = await makingFresh(made);
+		const answers: unknown[] = [];
+		const asked = ['fresh', 'nobody'].map(async (project, index) => {
+			const { error } = await asAgent('project-get', { project }, at(VAULT), `90${index}`);
+			answers.push(error);
+		});
+		await vi.waitFor(() => expect(answers).toHaveLength(2));
+		expect(answers[0]).toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+		expect(answers[0]).toEqual(answers[1]);
+		await end();
+		await Promise.all(asked);
+	});
+
+	it.each([
+		['shows a toast there that stays', 'toast-show', { message: 'Stays', sticky: true }, undefined],
+		['shows a toast there that leaves', 'toast-show', { message: 'Leaves' }, undefined],
+		// Refused by the app's switch before its handler, and after the agent was let in.
+		['calls an app that is off', 'tasks-add', { task: 't1', title: 'Task' }, 'APP_DISABLED'],
+	])(
+		'journals an agent member after the entry of a project that was just made when it %s (#5933)',
+		async (_what, name, input, code) => {
+			const agents = [
+				agentMember({ sponsor: OLU, access: { workspace: true, projects: 'sponsor' } }),
+			];
+			const made = await provider({ agents });
+			await signIn(made.kernel, 'olu@example.com');
+			const off = { instance: 'tasks', enabled: false };
+			expect((await made.kernel.call('workspace-app-set', off)).success).toBe(true);
+			const { fresh, asAgent, end } = await makingFresh(made);
+			const call = asAgent(name, input, at(fresh), '901');
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			await end();
+			expect((await call).error?.code).toBe(code);
+			vi.restoreAllMocks();
+			const entries = await journalOf(made);
+			expect(entries.slice(-2).map(({ command }) => command)).toEqual(['project-create', name]);
+			const kept = new MemoryAdapter();
+			for (const held of [...SCOPED_PROJECTS, VAULT_PROJECT, DEN_PROJECT])
+				await kept.create('project', held);
+			for (const agent of agents) await kept.create(AGENT_MEMBER_TABLE, agent);
+			const { report } = await replayKernel(entries, {
+				deployment: scopedDeployment(),
+				ports: scopedPorts(),
+				identity: PROVIDER,
+				membership: ACME(),
+				store: kept,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		}
+	);
+
+	it.each(
+		(['project-get', 'project-summary-get', 'project-review-get'] as const).flatMap((name) => [
+			[name, false] as const,
+			[name, true] as const,
+		])
+	)(
+		'keeps %s refused in a replay when the agent is withdrawn, its project closed too: %s (#5933, #6164)',
+		async (name, closes) => {
+			const agents = [
+				agentMember({ sponsor: OLU, access: { workspace: true, projects: [VAULT] } }),
+			];
+			const made = await provider({ agents });
+			await signIn(made.kernel, 'olu@example.com');
+			const page = (await journalOf(made))[0]?.traceId?.replace(/\d+$/, '');
+			const inVault = { workspace: 'personal', ...(closes ? { project: VAULT } : {}) };
+			const asAgent = (command: string, input: unknown, id: string) =>
+				made.registries.agent.execute(command, input, {
+					traceId: `${page}${id}`,
+					actor: { kind: 'agent', id: AGENT },
+					scope: command === 'notification-push' ? inVault : { workspace: 'personal' },
+				} as CommandContext);
+			// A slow call of the agent's own. The withdrawal waits for it, and the closing of its project does not.
+			let write = (): void => {};
+			const writing = new Promise<void>((resolve) => {
+				write = resolve;
+			});
+			const began = vi.fn();
+			const store = made.store as MemoryAdapter;
+			const batch = store.batchTyped.bind(store);
+			vi.spyOn(store, 'batchTyped').mockImplementation(async (operations) => {
+				if (operations.some(({ table }) => table.startsWith('notification'))) {
+					began();
+					await writing;
+				}
+				return batch(operations);
+			});
+			const slow = asAgent('notification-push', { title: 'Done', body: 'All of it.' }, '900');
+			await vi.waitFor(() => expect(began).toHaveBeenCalled());
+			if (closes) {
+				const access = { mode: 'restricted', members: [BEA] };
+				const closed = await made.kernel.call('project-update', { project: 'vault', access });
+				expect(closed.error).toBeUndefined();
+			}
+			const withdrawn = made.kernel.call('agent-member-withdraw', { agent: AGENT });
+			await vi.waitFor(async () => expect((await stored(made))?.status).toBe('suspended'));
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			const read = asAgent(name, { project: 'vault' }, '901');
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			write();
+			expect((await slow).success).toBe(true);
+			expect((await withdrawn).error).toBeUndefined();
+			expect((await read).error?.code).toBe('PROJECT_NOT_FOUND');
+			vi.restoreAllMocks();
+			const entries = await journalOf(made);
+			const kept = new MemoryAdapter();
+			for (const held of [...SCOPED_PROJECTS, VAULT_PROJECT, DEN_PROJECT])
+				await kept.create('project', held);
+			for (const agent of agents) await kept.create(AGENT_MEMBER_TABLE, agent);
+			const { report } = await replayKernel(entries, {
+				deployment: scopedDeployment(),
+				ports: scopedPorts(),
+				identity: PROVIDER,
+				membership: ACME(),
+				store: kept,
+			});
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
 		}
 	);
 

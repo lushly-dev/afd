@@ -14,6 +14,7 @@ import {
 	sameScope,
 } from '../documents/document-types.js';
 import { kernelFailure } from '../errors.js';
+import { noteRead } from '../record-order.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import { canOpen } from '../scope/main-state.js';
 import { DOCUMENT_KIT } from './command-kit.js';
@@ -110,7 +111,7 @@ export async function readAttachment(
 				context.traceId !== undefined &&
 				(record?.scope.project !== undefined || link.scope.project !== undefined)
 			)
-				deps.recordOrder?.(context.traceId, 'record:project')?.read();
+				noteRead(deps, context, 'project');
 			return documentNotFound();
 		}
 		if (!(await documents.allows(actor, record.scope, context))) {
@@ -150,7 +151,7 @@ export async function readAttachment(
 		!(await documents.allows(actor, link.scope, context))
 	) {
 		if (context.traceId !== undefined && link.scope.project !== undefined)
-			deps.recordOrder?.(context.traceId, 'record:project')?.read();
+			noteRead(deps, context, 'project');
 		return DOCUMENT_KIT.projectNotFound();
 	}
 	const apps = deps.apps();
