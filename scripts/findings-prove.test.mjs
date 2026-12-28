@@ -2198,6 +2198,220 @@ describe("telling a finding's failures apart", () => {
 		assert.equal(ranNoTest(cancelledNodeLog), false);
 	});
 
+	// #6305: a command running a known test runner that fails without naming a failing case
+	// (such as a pre-step build type error) is failed-otherwise unless --allow-build-failure is set.
+	it('records a known-runner command that fails without naming a failing case as failed-otherwise (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr =
+			"src/fixture.ts(12,5): error TS2339: Property 'addedByFix' does not exist on type 'State'.\n";
+		const runnerCommands = [
+			'(test -f dist/index.js || pnpm -F "@lushly-dev/loam-web..." build) && pnpm -F @lushly-dev/loam-kernel exec vitest run src/foo.test.ts -t "bar"',
+			'pnpm -F @lushly-dev/afd-core vitest run src/a.test.ts',
+			'npx vitest run src/a.test.ts',
+			'npm exec -- vitest run src/a.test.ts',
+			'yarn --cwd packages/core vitest run src/a.test.ts',
+			'env FOO=1 vitest run src/a.test.ts',
+			'cross-env NODE_ENV=test pnpm exec vitest run src/a.test.ts',
+			'(cd packages/core && pnpm exec -- vitest run src/a.test.ts)',
+			'if test -f dist/index.js; then (pnpm -F pkg exec vitest run src/a.test.ts); fi',
+			'python build.py && uv run pytest -q tests/test_a.py',
+			'pnpm build && node --test scripts/a.test.mjs',
+			'pnpm build && node --import ./setup.mjs --test-reporter=spec --test scripts/a.test.mjs',
+			'cargo test -p afd --test it',
+			'cargo +nightly --locked test -p afd',
+			'pnpm -F @lushly-dev/loam-web build && pnpm -F @lushly-dev/loam-web exec playwright test tests/a.spec.ts',
+			'cmake --build build && ctest --test-dir build --output-on-failure -R afd_tests',
+		];
+		for (const cmd of runnerCommands) {
+			const proof = commandResult({ code: 1 }, empty, `$ ${cmd}\n${buildErr}`);
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+			assert.match(proof.why, /ended before its test runner reported a case/, cmd);
+			const allowed = commandResult({ code: 1 }, empty, `$ ${cmd}\n${buildErr}`, {
+				allowBuildFailure: true,
+			});
+			assert.equal(allowed.result, 'failed-as-expected', cmd);
+		}
+		// A real failing test case reported by the runner is still failed-as-expected.
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['src/foo.test.ts > bar'] },
+				`$ ${runnerCommands[0]}\n FAIL  src/foo.test.ts > bar\n`
+			).result,
+			'failed-as-expected'
+		);
+		// Non-runner commands (builds, typechecks, linters, custom gates) keep failed-as-expected.
+		const nonRunnerCommands = [
+			'pnpm -F @lushly-dev/loam-web build',
+			'pnpm -F @lushly-dev/loam-web typecheck',
+			'cargo check -p afd',
+			'node scripts/gate.mjs',
+			'node scripts/gate.mjs --test',
+			'node -e "console.log(\'vitest\'); process.exit(1)"',
+			'node --eval="process.exit(1)" --test',
+			'pnpm -F vitest build',
+			'pnpm -F @lushly-dev/loam-web exec playwright install',
+		];
+		for (const cmd of nonRunnerCommands) {
+			assert.equal(
+				commandResult({ code: 1 }, empty, `$ ${cmd}\n${buildErr}`).result,
+				'failed-as-expected',
+				cmd
+			);
+		}
+		// --allow-build-failure does not excuse ranNoTest, runnerNotStarted, MISSING, or exit 127.
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				empty,
+				'$ pnpm -F pkg exec vitest run a.test.ts\nNo test files found, exiting with code 1\n',
+				{ allowBuildFailure: true }
+			).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			commandResult({ code: 2 }, empty, '$ uv run pytest\nerror: Failed to spawn: pytest\n', {
+				allowBuildFailure: true,
+			}).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				empty,
+				"$ pnpm exec vitest run a.test.ts\nError: Cannot find module './missing.mjs'\n",
+				{ allowBuildFailure: true }
+			).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			commandResult({ code: 127 }, empty, '$ vitest run\n', { allowBuildFailure: true }).result,
+			'failed-otherwise'
+		);
+	});
+
+	it('keeps cargo test -q and --nocapture failures with a failed summary as failed-as-expected (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const quietFail =
+			'running 2 tests\n.F\nfailures:\n\n---- real_case stdout ----\npanicked at src/lib.rs:9\n\nfailures:\n    real_case\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n';
+		assert.equal(
+			commandResult({ code: 101 }, empty, `$ cargo test -q --test it\n${quietFail}`).result,
+			'failed-as-expected'
+		);
+		assert.equal(
+			commandResult(
+				{ code: 101 },
+				empty,
+				`$ cargo test --test it -- --test-threads=1 --nocapture\n${quietFail}`
+			).result,
+			'failed-as-expected'
+		);
+		// A compile error under cargo test -q still has no failed summary and stays failed-otherwise.
+		assert.equal(
+			commandResult(
+				{ code: 101 },
+				empty,
+				'$ cargo test -q --test it\nerror[E0308]: mismatched types\nerror: could not compile `afd`\n'
+			).result,
+			'failed-otherwise'
+		);
+	});
+
+	it('detects wrapped test runners behind bash -c, fnm exec, timeout, time, corepack and node vitest.mjs (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		const wrapped = [
+			'bash -o pipefail -c "pnpm build && cargo test --test it"',
+			'sh -ec "pnpm build && pnpm -F pkg exec vitest run a.test.ts"',
+			'fnm exec --using 24 -- pnpm exec vitest run a.test.ts',
+			'fnm exec --using 24 -- node ./node_modules/vitest/vitest.mjs run a.test.ts',
+			'node ./node_modules/vitest/vitest.mjs run a.test.ts',
+			'timeout 600 pnpm exec vitest run a.test.ts',
+			'time -p pnpm exec vitest run a.test.ts',
+			'corepack pnpm exec vitest run a.test.ts',
+		];
+		for (const cmd of wrapped) {
+			const proof = commandResult({ code: 1 }, empty, `$ ${cmd}\n${buildErr}`);
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+			assert.match(proof.why, /ended before its test runner reported a case/, cmd);
+		}
+	});
+
+	it('handles valued flags after pnpm exec and npm exec (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		for (const cmd of [
+			'pnpm exec -F @lushly-dev/loam-kernel vitest run src/a.test.ts',
+			'pnpm exec -C packages/core vitest run src/a.test.ts',
+			'npm exec -w packages/core -- vitest run src/a.test.ts',
+		]) {
+			const proof = commandResult({ code: 1 }, empty, `$ ${cmd}\n${buildErr}`);
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+		}
+		assert.equal(
+			commandResult({ code: 1 }, empty, `$ npm exec -c "echo hi"\n${buildErr}`).result,
+			'failed-as-expected'
+		);
+	});
+
+	it('unwraps Linux display wrappers xvfb-run and dbus-run-session (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		for (const cmd of [
+			'dbus-run-session -- xvfb-run -a pnpm -F @lushly-dev/loam-desktop exec vitest run src/a.test.ts',
+			'xvfb-run -a -s "-screen 0 1280x720x24" pnpm -F @lushly-dev/loam-web exec playwright test tests/a.spec.ts',
+		]) {
+			const proof = commandResult({ code: 1 }, empty, `$ ${cmd}\n${buildErr}`);
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+		}
+	});
+
+	it('honors unquoted backslash line continuations in command parsing (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		for (const cmd of [
+			'pnpm -F @lushly-dev/loam-kernel \\\n  exec vitest run src/a.test.ts',
+			'cargo \\\r\n  test -p afd',
+		]) {
+			const proof = commandResult({ code: 1 }, empty, buildErr, { command: cmd });
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+		}
+	});
+
+	it('handles POSIX shell -c flag orderings with -o, -e and -- (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		for (const cmd of [
+			'bash -c -- "pnpm exec vitest run a.test.ts"',
+			'bash -c -e "pnpm exec vitest run a.test.ts"',
+			'bash -co pipefail "cargo test --test it"',
+			'bash -oc pipefail "cargo test --test it"',
+		]) {
+			const proof = commandResult({ code: 1 }, empty, buildErr, { command: cmd });
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+		}
+	});
+
+	it('unwraps deep multi-wrapper chains past 4 wrappers (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		for (const cmd of [
+			'timeout 600 dbus-run-session -- xvfb-run -a fnm exec --using 24 -- pnpm exec vitest run a.test.ts',
+			'bash -c "timeout 600 dbus-run-session -- xvfb-run -a pnpm -F pkg exec vitest run a.test.ts"',
+		]) {
+			const proof = commandResult({ code: 1 }, empty, buildErr, { command: cmd });
+			assert.equal(proof.result, 'failed-otherwise', cmd);
+		}
+	});
+
+	it('preserves backslash line continuations inside double-quoted -c scripts (#6305)', () => {
+		const empty = { reasons: [], tests: [] };
+		const buildErr = "src/a.ts(4,1): error TS2339: Property 'x' does not exist.\n";
+		const cmd = 'bash -c "pnpm -F pkg \\\n  exec vitest run a.test.ts"';
+		const proof = commandResult({ code: 1 }, empty, buildErr, { command: cmd });
+		assert.equal(proof.result, 'failed-otherwise', cmd);
+	});
+
 	it('spawns Windows .cmd shims through cmd.exe and stops Windows process trees with taskkill', () => {
 		const install = {
 			file: 'pnpm',
@@ -2347,7 +2561,7 @@ function fakeBotcore(root, calls, { onRemove, onRead, keep = false } = {}) {
 						},
 					}),
 				};
-			const log = String(input).split('\n');
+			const log = String(input).split(/\r?\n/);
 			const tests = [];
 			let summary = false;
 			let location = null;
@@ -2357,6 +2571,9 @@ function fakeBotcore(root, calls, { onRemove, onRead, keep = false } = {}) {
 				else if (summary && location && line.startsWith('✖ ')) {
 					tests.push(`${location}: ${line.slice(2).replace(/ \([\d.]+m?s\)$/, '')}`);
 					location = null;
+				} else {
+					const pytest = /^(?:FAILED|ERROR) (\S+?\.py(?:::.+?)?)(?: - .*)?$/.exec(line);
+					if (pytest) tests.push(pytest[1]);
 				}
 			}
 			const code = Number(args[args.indexOf('--exit-code') + 1]);
@@ -3261,6 +3478,61 @@ describe('prove', () => {
 		assert.match(items['2'].why, /could not start its test runner/);
 		assert.equal(items['3'].result, 'failed-otherwise', items['3'].why ?? '');
 		assert.match(items['3'].why, /ran no test/);
+	});
+
+	// #6305: a build that fails before a known test runner starts is failed-otherwise unless
+	// --allow-build-failure is explicitly passed.
+	it('records a pre-runner build failure as failed-otherwise unless --allow-build-failure is given (#6305)', async () => {
+		const fx = fixture();
+		mkdirSync(join(fx.root, 'src'), { recursive: true });
+		writeFileSync(join(fx.root, 'src/a.test.ts'), '// placeholder test file\n');
+		fx.git(['add', 'src/a.test.ts']);
+		fx.git(['commit', '--quiet', '-m', 'add test file']);
+		const buildFailThenVitest =
+			'(node -e "console.error(\'error TS2339: missing\'); process.exit(1)") && pnpm -F @lushly-dev/loam-kernel exec vitest run src/a.test.ts';
+		reviewed(fx, [
+			{ amend: ['--decision', 'check-added', '--command', buildFailThenVitest] },
+			{ amend: ['--decision', 'check-added', '--tests', 'scripts/a.test.mjs'] },
+		]);
+		const rejected = await proveIn(fx, ['--finding', '1']);
+		assert.equal(rejected.result.code, NOT_PROVEN, rejected.result.out);
+		assert.equal(rejected.lines[0].items[0].result, 'failed-otherwise');
+		assert.match(
+			rejected.lines[0].items[0].why ?? '',
+			/ended before its test runner reported a case/
+		);
+		assert.equal(rejected.lines[0].items[0].allow_build_failure, undefined);
+
+		const allowed = await proveIn(fx, ['--finding', '1', '--allow-build-failure']);
+		assert.equal(allowed.result.code, 0, allowed.result.out);
+		const allowedItem = allowed.lines.at(-1).items[0];
+		assert.equal(allowedItem.result, 'failed-as-expected');
+		assert.equal(allowedItem.allow_build_failure, true);
+
+		const example = await proveIn(fx, [
+			'--commit',
+			'HEAD',
+			'--command',
+			buildFailThenVitest,
+			'--allow-build-failure',
+		]);
+		assert.equal(example.result.code, 0, example.result.out);
+		assert.equal(example.lines.at(-1).items[0].result, 'failed-as-expected');
+		assert.equal(example.lines.at(-1).items[0].allow_build_failure, true);
+
+		// Refused for --tests checks (example mode, explicit finding, and mixed pending set).
+		const badExample = await proveIn(fx, [
+			'--commit',
+			'HEAD',
+			'--tests',
+			'scripts/a.test.mjs',
+			'--allow-build-failure',
+		]);
+		assert.equal(badExample.result.code, 2, badExample.result.out);
+		const badFinding = await proveIn(fx, ['--finding', '2', '--allow-build-failure']);
+		assert.equal(badFinding.result.code, 3, badFinding.result.out);
+		const mixedPending = await proveIn(fx, ['--allow-build-failure']);
+		assert.equal(mixedPending.result.code, 3, mixedPending.result.out);
 	});
 
 	it('runs a locked Python suite setup step once per proof worktree for --command (#4300)', async () => {
