@@ -199,6 +199,14 @@ pub fn stop_owned(
                 {
                     Ok(None)
                 }
+                // Gone between the inspection and the restart (#6286): stopped only once a
+                // second inspection by its name answers it missing too.
+                Err(error)
+                    if error.is_missing()
+                        && matches!(runtime.container_owner(name), Err(again) if again.is_missing()) =>
+                {
+                    Ok(None)
+                }
                 Err(error) => Err(StopError::Restart(error)),
             }
         }
@@ -285,6 +293,9 @@ pub fn stop_same(
                 {
                     Ok(SameStop::Gone)
                 }
+                // Gone between the inspection and the restart (#6286): the restart is by the
+                // container's own id, so the answer is about no other.
+                Err(error) if error.is_missing() => Ok(SameStop::Gone),
                 Err(error) => Err(StopError::Restart(error)),
             }
         }

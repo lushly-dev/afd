@@ -595,6 +595,103 @@ esac"#,
     );
 }
 
+/// A stand-in whose container `cid-1` is this workspace's until `restart` fails with `error`;
+/// from then on an inspection answers `after`, as an error when it `fails`.
+fn restart_fails(error: &str, after: &str, fails: bool) -> Script {
+    let (unix_end, windows_end) = if fails {
+        (" >&2; exit 1", " 1>&2& exit /b 1")
+    } else {
+        ("; exit 0", "& exit /b 0")
+    };
+    let (unix_after, windows_after) = (format!("echo '{after}'"), after.replace('|', "^|"));
+    script(
+        &format!(
+            r#"restarted="$(dirname "$0")/restarted"
+case "$1" in
+  container) if [ -e "$restarted" ]; then {unix_after}{unix_end}; fi; echo 'cid-1|m-1|h-0000000000000001' ;;
+  restart) : > "$restarted"; echo '{error}' >&2; exit 1 ;;
+esac"#
+        ),
+        &format!(
+            "if \"%1\"==\"container\" if exist \"%~dp0restarted\" (echo {windows_after}{windows_end})\nif \"%1\"==\"container\" (echo cid-1^|m-1^|h-0000000000000001& exit /b 0)\nif \"%1\"==\"restart\" (type nul > \"%~dp0restarted\"& echo {error} 1>&2& exit /b 1)"
+        ),
+    )
+}
+
+const NO_CONTAINER: &str = "Error response from daemon: No such container: cid-1";
+const NO_OBJECT: &str = "Error: No such object: loam-os-m-1";
+
+#[test]
+fn a_stop_of_the_same_container_counts_one_missing_at_its_restart_as_gone() {
+    // #6286: its removal finished between the inspection and the restart, which is by its id.
+    let _spawning = spawning();
+    // Another container is at the name by then: it is not asked about, and changes nothing.
+    let script = restart_fails(NO_CONTAINER, "cid-2|m-1|h-0000000000000001", false);
+    let stop = |script: &Script| {
+        stop_same(
+            &runtime(script, 5000),
+            "loam-os-m-1",
+            "h-0000000000000001",
+            "cid-1",
+        )
+    };
+    assert_eq!(stop(&script), Ok(SameStop::Gone));
+    let calls = script.calls();
+    assert_eq!(calls.len(), 2, "one inspection and one restart: {calls:?}");
+    // Any other failure is no evidence, even of a container that is gone by then.
+    let script = restart_fails(
+        "Error response from daemon: connection reset",
+        NO_OBJECT,
+        true,
+    );
+    let error = stop(&script).unwrap_err();
+    assert!(
+        matches!(&error, StopError::Restart(e) if e.message.contains("connection reset")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_stop_by_name_counts_one_missing_at_its_restart_as_stopped_once_the_name_is_missing_too() {
+    // #6286: only a second inspection that answers missing confirms it.
+    let _spawning = spawning();
+    let stop =
+        |script: &Script| stop_owned(&runtime(script, 5000), "loam-os-m-1", "h-0000000000000001");
+    let script = restart_fails(NO_CONTAINER, NO_OBJECT, true);
+    assert_eq!(stop(&script), Ok(None));
+    // A container at the name, the same or one made since, and an inspection that fails: the
+    // restart's error, not the second inspection's.
+    for (after, fails) in [
+        ("cid-1|m-1|h-0000000000000001", false),
+        ("cid-2|m-1|h-0000000000000001", false),
+        ("Error response from daemon: connection reset", true),
+    ] {
+        let script = restart_fails(NO_CONTAINER, after, fails);
+        let error = stop(&script).unwrap_err();
+        assert!(
+            matches!(&error, StopError::Restart(e) if e.is_missing() && e.message.contains(NO_CONTAINER)),
+            "{after}: {error:?}"
+        );
+        let calls = script.calls();
+        assert_eq!(
+            calls.len(),
+            3,
+            "one restart and one more inspection: {calls:?}"
+        );
+    }
+    // Any other failure is no evidence, even of a container that is gone by then.
+    let script = restart_fails(
+        "Error response from daemon: connection reset",
+        NO_OBJECT,
+        true,
+    );
+    let error = stop(&script).unwrap_err();
+    assert!(
+        matches!(&error, StopError::Restart(e) if e.message.contains("connection reset")),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn a_step_runs_as_arguments_and_its_output_goes_to_the_log() {
     let _spawning = spawning();

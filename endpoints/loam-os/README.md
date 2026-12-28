@@ -692,7 +692,10 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   stop of a run already stopped from outside wait under the shared lifecycle lock), until an
   inspection by its name answers it missing (or, for a run's own container, another at the
   name): that is the same positive evidence, so the stop is confirmed and holds nothing; a removal
-  that outlasts the wait holds as any unconfirmed stop (#4321). `machine-create` for the branch of a held
+  that outlasts the wait holds as any unconfirmed stop (#4321). A restart refused because the
+  container is missing, its removal having finished just before, confirms the stop of a run's own
+  container, which is restarted by its id; any other stop is confirmed only once a second
+  inspection by its name answers it missing too, and otherwise holds (#6286). `machine-create` for the branch of a held
   `broken` machine, which would replace it, is refused with `MACHINE_HELD`, its suggestion to
   destroy it first. A machine whose record names no container (only a record made or damaged by
   hand: `machine-create` always records it) has nothing to inspect or remove by, so nothing shows
