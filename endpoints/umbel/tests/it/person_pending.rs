@@ -4,7 +4,9 @@
 //! list decides nothing.
 use crate::support;
 use serde_json::json;
-use support::person::{Asked, ORIGIN, Page, asked, authorize, call, decide, decide_as, open};
+use support::person::{
+    Asked, ORIGIN, Page, asked, authorize, call, clears, decide, decide_as, open,
+};
 use umbel_testkit_idp::ScriptedLogin;
 
 async fn begin(page: &Page, subject: &str, proposal: &str) -> Asked {
@@ -44,6 +46,8 @@ async fn the_list_shows_only_the_viewers_pending_unexpired_decisions() {
     let cookie = opened.cookie_header();
     let list = page.client.get(&back, &[("cookie", cookie.as_str())]).await;
     assert_eq!(list.status, 200, "{}", list.text);
+    // The list is all this login was for: its cookie goes with it.
+    assert!(clears(&list, &opened), "{:?}", list.headers);
     assert!(
         list.text.contains("Signed in as <b>corp/ada</b>"),
         "{}",
@@ -126,6 +130,79 @@ async fn the_list_names_a_namespace_the_page_serves() {
         "{}",
         list.text
     );
+}
+
+/// A failed sign-in clears its cookie, and is recorded before the page answers. A trigger holds
+/// that write for a while, so an answer that did not wait for it would come first.
+#[tokio::test]
+async fn a_failed_sign_in_is_recorded_before_the_answer_which_clears_its_cookie() {
+    let page = Page::start().await;
+    let live = begin(&page, "ada", "p-live").await;
+    let store =
+        rusqlite::Connection::open(page.dir.path().join("state/shared/person.sqlite3")).unwrap();
+    store
+        .execute_batch(
+            "CREATE TRIGGER slow_failure BEFORE UPDATE ON logins WHEN NEW.status = 'failed'
+             BEGIN
+                 SELECT count(*) FROM (
+                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000)
+                     SELECT i FROM n
+                 );
+             END;",
+        )
+        .unwrap();
+    // The provider refuses a login to the list, then one to a decision.
+    for path in ["/mcp/d/".to_owned(), live.path()] {
+        let opened = open(&page.client, &path).await;
+        let state = opened.state();
+        let back = format!("/mcp/d/return?error=access_denied&state={state}");
+        let cookie = opened.cookie_header();
+        let failed = page.client.get(&back, &[("cookie", cookie.as_str())]).await;
+        let status: String = store
+            .query_row(
+                "SELECT status FROM logins WHERE id = ?1",
+                [state.split('.').next().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(failed.status, 400, "{path}: {}", failed.text);
+        assert_eq!(status, "failed", "{path}");
+        assert!(clears(&failed, &opened), "{path}: {:?}", failed.headers);
+    }
+}
+
+/// A sign-in the provider passed but the store cannot record is a failed one too.
+#[tokio::test]
+async fn a_sign_in_the_store_cannot_record_fails_and_clears_its_cookie() {
+    let page = Page::start().await;
+    let live = begin(&page, "ada", "p-live").await;
+    let store =
+        rusqlite::Connection::open(page.dir.path().join("state/shared/person.sqlite3")).unwrap();
+    store
+        .execute_batch(
+            "CREATE TRIGGER no_success BEFORE UPDATE ON logins WHEN NEW.status = 'verified'
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+    for path in ["/mcp/d/".to_owned(), live.path()] {
+        page.script(ScriptedLogin::user("ada"));
+        let failed = support::person::login(&page, &page.client, &path).await;
+        assert_eq!(failed.page.status, 503, "{path}: {}", failed.page.text);
+        assert!(
+            clears(&failed.page, &failed.opened),
+            "{path}: {:?}",
+            failed.page.headers
+        );
+        let state = failed.opened.state();
+        let status: String = store
+            .query_row(
+                "SELECT status FROM logins WHERE id = ?1",
+                [state.split('.').next().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "failed", "{path}");
+    }
 }
 
 /// The list on the local page, which has no login (section 5, "on the local page for the local

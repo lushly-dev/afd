@@ -188,6 +188,83 @@ async fn a_declined_or_expired_decision_is_answered_once() {
     assert_eq!(local.seen.runs("gate-approve"), 0);
 }
 
+/// Two decisions waiting for one call, as two racing calls leave them: identical but for the id,
+/// the second begun a second later. Answers the older one's id, then the newer one's.
+async fn twins(local: &Local, input: &serde_json::Value) -> (String, String) {
+    let older = decision_of(&local.call("gate-approve", input.clone()).await);
+    let newer = "z".repeat(26);
+    rusqlite::Connection::open(local.dir.path().join("state/shared/person.sqlite3"))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE twin AS SELECT * FROM decisions WHERE id = '{older}';
+             UPDATE twin SET id = '{newer}', created_ms = created_ms + 1000,
+                 expires_ms = expires_ms + 1000;
+             INSERT INTO decisions SELECT * FROM twin;"
+        ))
+        .unwrap();
+    local.clock.advance(1_000);
+    (older, newer)
+}
+
+#[tokio::test]
+async fn an_older_approval_is_used_once_while_a_newer_decision_waits() {
+    let local = Local::start().await;
+    let input = json!({ "proposal": "p-1" });
+    let (older, newer) = twins(&local, &input).await;
+    assert_eq!(decide(&local, &older, "approve").await.status, 200);
+    // Only for the call it was given for.
+    let other = local
+        .call("gate-approve", json!({ "proposal": "p-2" }))
+        .await;
+    assert_ne!(decision_of(&other), older);
+    let ran = local.call("gate-approve", input.clone()).await;
+    assert_eq!(ran["success"], true, "{ran}");
+    assert_eq!(local.seen.of("gate-approve")[0]["mark"]["id"], older);
+    // Spent: the next call hears of the newer one.
+    let again = local.call("gate-approve", input).await;
+    assert_eq!(decision_of(&again), newer);
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+}
+
+#[tokio::test]
+async fn an_older_live_decision_is_used_behind_a_newer_expired_one() {
+    for approved in [true, false] {
+        let local = Local::start().await;
+        let input = json!({ "proposal": "p-1" });
+        let (older, newer) = twins(&local, &input).await;
+        // Reading the older one's page moves its expiry past the newer one's.
+        local.clock.advance(300_000);
+        let page = local.open(&format!("/d/{older}")).await;
+        assert_eq!(page.status, 200, "{}", page.text);
+        if approved {
+            assert_eq!(decide(&local, &older, "approve").await.status, 200);
+        }
+        local.clock.advance(301_000);
+        assert_eq!(local.open(&format!("/d/{newer}")).await.status, 404);
+        let answer = local.call("gate-approve", input.clone()).await;
+        if approved {
+            assert_eq!(answer["success"], true, "{answer}");
+            let (code, _) = refused(&local.call("gate-approve", input).await);
+            assert_eq!(code, "PERSON_DECISION_EXPIRED");
+            assert_eq!(local.seen.runs("gate-approve"), 1);
+        } else {
+            assert_eq!(decision_of(&answer), older);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_newer_decline_counts_before_an_older_approval() {
+    let local = Local::start().await;
+    let input = json!({ "proposal": "p-1" });
+    let (older, newer) = twins(&local, &input).await;
+    assert_eq!(decide(&local, &older, "approve").await.status, 200);
+    assert_eq!(decide(&local, &newer, "decline").await.status, 200);
+    let (code, _) = refused(&local.call("gate-approve", input).await);
+    assert_eq!(code, "CONFIRMATION_DECLINED");
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+}
+
 #[tokio::test]
 async fn the_cli_is_not_served_by_the_local_page() {
     let local = Local::start().await;

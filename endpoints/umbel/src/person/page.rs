@@ -76,9 +76,11 @@ use super::service::{
     random_secret, sha256_hex,
 };
 use crate::shared::person::{
-    Action, Choice, Decided, LOGIN_START_TTL_MS, LoginStart, MAX_DECISION_LIFE_MS,
-    MAX_LOGINS_PER_DECISION, NewListLogin, NewLogin, Render, Rendered, Status, Verified,
+    Action, Choice, Decided, LOGIN_START_TTL_MS, LoginStart, MAX_DECISION_LIFE_MS, NewListLogin,
+    NewLogin, Render, Rendered, Status, Verified,
 };
+
+mod cookies;
 
 /// The page's Content Security Policy: nothing but its own style sheet and its own form target,
 /// never framed.
@@ -91,8 +93,6 @@ const MAX_FORM_BYTES: usize = 4096;
 /// The page's own limit (6.3, layer 4): requests a minute per decision, per login, or (for a
 /// request naming neither) per peer.
 pub(crate) const PAGE_REQUESTS_PER_MINUTE: u64 = 30;
-/// The cookie name's prefix; the login id follows.
-const COOKIE_PREFIX: &str = "__Host-umbel-person-";
 /// What the local page's CSRF token binds where the hosted page's binds the login id: no login
 /// id is ever this string, since every one is 26 characters of base32.
 const LOCAL_LOGIN: &str = "local";
@@ -566,7 +566,7 @@ impl PersonPage {
             Some("same-origin" | "none")
         );
         let cookies = if own {
-            Self::login_cookies(headers)
+            cookies::newest(headers)
         } else {
             Vec::new()
         };
@@ -672,13 +672,7 @@ impl PersonPage {
             return self.unavailable_now();
         };
         response.headers_mut().insert(header::LOCATION, location);
-        let cookie = format!(
-            "{COOKIE_PREFIX}{login}={browser}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
-            life_ms.max(0) / 1000
-        );
-        if let Ok(cookie) = HeaderValue::from_str(&cookie) {
-            response.headers_mut().insert(header::SET_COOKIE, cookie);
-        }
+        cookies::set(&mut response, login, browser, life_ms);
         with_headers(response)
     }
 
@@ -769,50 +763,17 @@ impl PersonPage {
         )
     }
 
-    /// The cookie `name`'s one value, if the request sends exactly one.
-    fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-        let mut found: Option<String> = None;
-        for value in headers.get_all(header::COOKIE) {
-            let value = value.to_str().ok()?;
-            for pair in value.split(';') {
-                let Some((key, value)) = pair.trim().split_once('=') else {
-                    continue;
-                };
-                if key == name {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(value.to_owned());
-                }
-            }
+    /// End the taken login `login` as failed: `response`, clearing its cookie, once the store has
+    /// answered the write of the failure. A store that cannot record it is logged and changes
+    /// nothing the person sees: a login that was taken opens no page and cannot be taken again.
+    async fn failed(&self, login: &str, code: &str, response: Response) -> Response {
+        log_refusal(code);
+        let (store, id) = (Arc::clone(&self.service.store), login.to_owned());
+        let saved = crate::store::store_blocking(move || store.finish_login(&id, None)).await;
+        if !matches!(saved, Ok(Ok(true))) {
+            tracing::warn!(target: "umbel::person", rule = code, "a failed login was not recorded");
         }
-        found
-    }
-
-    /// Every login cookie the request sends, as its login id and value, at most
-    /// [`MAX_LOGINS_PER_DECISION`] of them.
-    fn login_cookies(headers: &HeaderMap) -> Vec<(String, String)> {
-        let mut found = Vec::new();
-        for value in headers.get_all(header::COOKIE) {
-            let Ok(value) = value.to_str() else {
-                continue;
-            };
-            for pair in value.split(';') {
-                let Some((key, value)) = pair.trim().split_once('=') else {
-                    continue;
-                };
-                if let Some(login) = key.strip_prefix(COOKIE_PREFIX)
-                    && is_id(login)
-                    && !found
-                        .iter()
-                        .any(|(seen, _): &(String, String)| seen == login)
-                {
-                    found.push((login.to_owned(), value.to_owned()));
-                }
-            }
-        }
-        found.truncate(usize::try_from(MAX_LOGINS_PER_DECISION).unwrap_or(8));
-        found
+        cookies::cleared(response, login)
     }
 
     /// `GET <path>/d/return`: the provider's answer (7.2, step 3), then the decision's first page
@@ -849,8 +810,7 @@ impl PersonPage {
         }
         // The login is taken only with its browser's cookie: without it nothing is spent, so a
         // leaked `state` cannot burn the person's login.
-        let Some(cookie) = Self::cookie(request.headers(), &format!("{COOKIE_PREFIX}{login}"))
-        else {
+        let Some(cookie) = cookies::of(request.headers(), login) else {
             log_refusal("cookie");
             return refused(self);
         };
@@ -869,23 +829,16 @@ impl PersonPage {
             }
             _ => return self.unavailable_now(),
         };
-        let fail = |page: &Self, code: &str, response: Response| {
-            log_refusal(code);
-            let store = Arc::clone(&page.service.store);
-            let login = row.id.clone();
-            crate::store::store_blocking(move || {
-                let _ = store.finish_login(&login, None);
-            });
-            response
-        };
+        // From here the login is spent: whatever fails ends it, and its cookie.
+        let fail = |code: &'static str, response: Response| self.failed(&row.id, code, response);
         if params.contains_key("error") {
-            return fail(self, "provider-error", refused(self));
+            return fail("provider-error", refused(self)).await;
         }
         // A login to the list names its namespace; a decision's is its decision's.
         let (decision, namespace) = if row.decision.is_empty() {
             match &row.namespace {
                 Some(namespace) => (None, namespace.clone()),
-                None => return fail(self, "login", refused(self)),
+                None => return fail("login", refused(self)).await,
             }
         } else {
             match self.service.decision(&row.decision).await {
@@ -893,23 +846,23 @@ impl PersonPage {
                     let namespace = decision.for_.namespace.clone();
                     (Some(decision), namespace)
                 }
-                Ok(_) => return fail(self, "decision", self.not_found()),
-                Err(_) => return fail(self, "store", self.unavailable_now()),
+                Ok(_) => return fail("decision", self.not_found()).await,
+                Err(_) => return fail("store", self.unavailable_now()).await,
             }
         };
         let Some(provider) = self.service.provider(&namespace).cloned() else {
-            return fail(self, "provider", self.unavailable_now());
+            return fail("provider", self.unavailable_now()).await;
         };
         let Ok(doc) = provider.ensure().await else {
-            return fail(self, "provider", self.unavailable_now());
+            return fail("provider", self.unavailable_now()).await;
         };
         // RFC 9207: the response's `iss` is the provider's, and present when it advertises it.
         match params.get("iss") {
             Some(iss) if iss != &provider.issuer => {
-                return fail(self, Refusal::IssParameter.code(), refused(self));
+                return fail(Refusal::IssParameter.code(), refused(self)).await;
             }
             None if doc.iss_parameter => {
-                return fail(self, Refusal::IssParameter.code(), refused(self));
+                return fail(Refusal::IssParameter.code(), refused(self)).await;
             }
             _ => {}
         }
@@ -917,14 +870,14 @@ impl PersonPage {
             .get("code")
             .filter(|code| !code.is_empty() && code.len() <= 2048)
         else {
-            return fail(self, "code", refused(self));
+            return fail("code", refused(self)).await;
         };
         let token = match provider
             .exchange(&doc, code, &self.service.redirect_uri(), &row.verifier)
             .await
         {
             Ok(token) => token,
-            Err(refusal) => return fail(self, refusal.code(), refused(self)),
+            Err(refusal) => return fail(refusal.code(), refused(self)).await,
         };
         let proved = match provider
             .verify(
@@ -939,7 +892,6 @@ impl PersonPage {
             Ok(proved) => proved,
             Err(refusal) if refusal.insufficient() => {
                 return fail(
-                    self,
                     refusal.code(),
                     self.message(
                         StatusCode::FORBIDDEN,
@@ -949,16 +901,17 @@ impl PersonPage {
                             super::PERSON_VERIFICATION_INSUFFICIENT
                         ),
                     ),
-                );
+                )
+                .await;
             }
-            Err(refusal) => return fail(self, refusal.code(), refused(self)),
+            Err(refusal) => return fail(refusal.code(), refused(self)).await,
         };
         // The subject, mapped as 4.1 maps it in the login's namespace.
         let mapped = crate::auth::mapped_id(&namespace, &proved.subject);
         let Some(decision) = decision else {
             // The list (section 5): the person's own pending decisions, and nothing to decide.
             if provider.namespace != namespace {
-                return fail(self, "wrong-person", refused(self));
+                return fail("wrong-person", refused(self)).await;
             }
             let finished = {
                 let store = Arc::clone(&self.service.store);
@@ -975,22 +928,24 @@ impl PersonPage {
                     .await
             };
             if !matches!(finished, Ok(Ok(true))) {
-                return self.unavailable_now();
+                return fail("store", self.unavailable_now()).await;
             }
-            return self.list_page(&namespace, &mapped, now).await;
+            // The list is all this login was for.
+            let list = self.list_page(&namespace, &mapped, now).await;
+            return cookies::cleared(list, &row.id);
         };
         // The person the request is for (the login is the namespace's own, so the namespace
         // matches by construction).
         if provider.namespace != decision.for_.namespace || mapped != decision.for_.subject {
             return fail(
-                self,
                 "wrong-person",
                 self.message(
                     StatusCode::FORBIDDEN,
                     "Another person's request",
                     "This request is for another person. Nothing was decided.",
                 ),
-            );
+            )
+            .await;
         }
         // The first page, rendered now: the preview under this person's reader filter.
         let shown = self.service.preview_page(&decision, 1).await;
@@ -1008,7 +963,7 @@ impl PersonPage {
             crate::store::store_blocking(move || store.finish_login(&login, Some(&verified))).await
         };
         if !matches!(finished, Ok(Ok(true))) {
-            return self.unavailable_now();
+            return fail("store", self.unavailable_now()).await;
         }
         self.respond(&decision, &row.id, shown).await
     }
@@ -1363,7 +1318,7 @@ impl PersonPage {
         let cookie = if self.local.is_some() {
             None
         } else {
-            let Some(cookie) = Self::cookie(&headers, &format!("{COOKIE_PREFIX}{login}")) else {
+            let Some(cookie) = cookies::of(&headers, &login) else {
                 log_refusal("cookie");
                 return refused(self);
             };
@@ -1433,16 +1388,11 @@ impl PersonPage {
                 "You declined this request. You can close this page; it will not run.",
             )
         };
-        let mut response = self.message(StatusCode::OK, title, text);
+        let response = self.message(StatusCode::OK, title, text);
         if self.local.is_some() {
             return response;
         }
-        if let Ok(cleared) = HeaderValue::from_str(&format!(
-            "{COOKIE_PREFIX}{login}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
-        )) {
-            response.headers_mut().insert(header::SET_COOKIE, cleared);
-        }
-        response
+        cookies::cleared(response, &login)
     }
 }
 

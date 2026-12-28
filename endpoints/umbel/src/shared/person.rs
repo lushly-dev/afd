@@ -47,13 +47,14 @@ pub(crate) const STORE: &str = "person";
 /// How long a row is kept after it expires (section 10.2): one hour.
 #[cfg(test)]
 pub(crate) use umbel_store::state::KEEP_AFTER_EXPIRY_MS;
-/// The most logins one decision may start: opening its link is unauthenticated, so the rows one
-/// decision id can make are bounded.
-pub(crate) const MAX_LOGINS_PER_DECISION: i64 = 8;
 /// The most logins to the list of pending decisions started and not yet returned at once: opening
 /// the list is unauthenticated, so the rows it can make are bounded.
 #[cfg(test)]
 pub(crate) use umbel_store::state::MAX_LIVE_LIST_LOGINS;
+/// The most logins one decision may start: opening its link is unauthenticated, so the rows one
+/// decision id can make are bounded.
+#[cfg(test)]
+pub(crate) use umbel_store::state::MAX_LOGINS_PER_DECISION;
 /// How long a login lives before its browser returns from the provider; once verified, it lives
 /// as long as its decision.
 pub(crate) const LOGIN_START_TTL_MS: i64 = 600_000;
@@ -393,7 +394,7 @@ pub(crate) enum LoginStart {
     Started,
     /// No pending, unexpired decision has that id.
     NoDecision,
-    /// The decision has started [`MAX_LOGINS_PER_DECISION`] logins.
+    /// The decision has started [`umbel_store::state::MAX_LOGINS_PER_DECISION`] logins.
     TooMany,
 }
 
@@ -432,7 +433,7 @@ pub(crate) trait PersonStore: Send + Sync {
     fn decision(&self, id: &str) -> Result<Option<Decision>, SharedError>;
 
     /// Start `login` for its decision, when that decision is pending and live at `now_ms` and has
-    /// started fewer than [`MAX_LOGINS_PER_DECISION`] logins.
+    /// started fewer than [`umbel_store::state::MAX_LOGINS_PER_DECISION`] logins.
     ///
     /// # Errors
     /// A [`SharedError`].
