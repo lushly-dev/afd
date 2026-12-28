@@ -120,9 +120,11 @@ fn inspect(
         .entries()
         .filter(|(path, _)| !live.contains(path.as_str()))
     {
+        if seen.stored.is_none() {
+            continue;
+        }
         deleted += usize::from(counts(Some(seen)));
-        if seen.stored.is_some()
-            && let Ok(doc) = document_id(id, path, collection.kind)
+        if let Ok(doc) = document_id(id, path, collection.kind)
             && readable(cx, space, id, &doc)?
         {
             changed.add(&doc, "deleted");
