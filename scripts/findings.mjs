@@ -931,9 +931,9 @@ export const USAGE = `Usage:
   node scripts/findings.mjs amend --finding <id> --withdraw <why>
   node scripts/findings.mjs amend --finding <id> --restore <why>
   node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--timeout <seconds>]
-      [--json]
+      [--allow-build-failure] [--json]
   node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
-      [--with <path,path>] [--timeout <seconds>] [--json]
+      [--with <path,path>] [--timeout <seconds>] [--allow-build-failure] [--json]
   node scripts/findings.mjs render [--parts <dir>]
   node scripts/findings.mjs check-body --body-file <file|-> [--part-file <file>]...
   node scripts/findings.mjs check-body (--pull-request <number> | --merge-group <queue branch>)

@@ -238,7 +238,7 @@ export function commandPaths(command) {
 		.filter((word) => /^[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+$/.test(word) && !checkPath(word));
 }
 
-/** Splits a shell command on unquoted `;`, `|`, `||`, `&`, `&&` while preserving quoted tokens. */
+/** Splits a shell command on unquoted `;`, `|`, `||`, `&`, `&&`, and newlines while preserving quoted tokens and line continuations. */
 function shellSegments(command) {
 	const segments = [];
 	let current = '';
@@ -252,12 +252,17 @@ function shellSegments(command) {
 			else if (ch === quote) quote = null;
 			continue;
 		}
+		if (ch === '\\' && (text[i + 1] === '\n' || (text[i + 1] === '\r' && text[i + 2] === '\n'))) {
+			i += text[i + 1] === '\r' ? 2 : 1;
+			current += ' ';
+			continue;
+		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
 			current += ch;
 			continue;
 		}
-		if (ch === ';' || ch === '|' || ch === '&') {
+		if (ch === ';' || ch === '|' || ch === '&' || ch === '\n' || ch === '\r') {
 			if (current.trim()) segments.push(current.trim());
 			current = '';
 			if ((ch === '|' || ch === '&') && text[i + 1] === ch) i += 1;
@@ -271,9 +276,18 @@ function shellSegments(command) {
 
 const stripQuotes = (token) => token.replace(/^["']|["']$/g, '');
 
+const unquoteShellArg = (token) => {
+	if (token.startsWith('"') && token.endsWith('"') && token.length >= 2)
+		return token.slice(1, -1).replace(/\\(["\\$`])/g, '$1');
+	return stripQuotes(token);
+};
+
+const cleanToken = (token) =>
+	token.endsWith('"') || token.endsWith("'") ? token : token.replace(/[)}]+$/, '');
+
 const exeName = (token) => {
 	const base = gitPath(stripQuotes(token)).split('/').at(-1) ?? '';
-	return base.replace(/\.exe$/i, '').toLowerCase();
+	return base.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
 };
 
 const UV_VALUED_FLAGS = new Set([
@@ -304,7 +318,77 @@ const UV_VALUED_FLAGS = new Set([
 	'-C',
 ]);
 
-const TOKEN = /(?:[^\s"']|"(?:\\.|[^"\\])*"?|'[^']*'?)+/g;
+const PNPM_VALUED_FLAGS = new Set([
+	'-F',
+	'--filter',
+	'--filter-prod',
+	'--test-pattern',
+	'--changed-files-ignore-pattern',
+	'-C',
+	'--dir',
+	'--workspace-concurrency',
+	'--loglevel',
+	'--reporter',
+]);
+
+const NPM_VALUED_FLAGS = new Set(['-w', '--workspace', '-C', '--prefix', '--loglevel']);
+const CARGO_VALUED_FLAGS = new Set(['-C', '--color', '--config', '-Z']);
+const NPX_VALUED_FLAGS = new Set(['-p', '--package', '-c', '--call']);
+const ENV_VALUED_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
+const TIMEOUT_VALUED_FLAGS = new Set(['-s', '--signal', '-k', '--kill-after']);
+const TIME_VALUED_FLAGS = new Set(['-f', '--format', '-o', '--output']);
+const XVFB_VALUED_FLAGS = new Set(
+	'-e --error-file -f --auth-file -n --server-num -p --xauth-protocol -s --server-args -w --wait'.split(
+		' '
+	)
+);
+const DBUS_VALUED_FLAGS = new Set(['--config-file', '--dbus-daemon']);
+const FNM_VALUED_FLAGS = new Set([
+	'--using',
+	'--node-dist-mirror',
+	'--fnm-dir',
+	'--log-level',
+	'--arch',
+	'--version-file-strategy',
+]);
+const SHELL_EXES = new Set(['sh', 'bash', 'zsh', 'dash']);
+const NODE_VALUED_FLAGS = new Set([
+	'-r',
+	'--require',
+	'--import',
+	'--loader',
+	'--experimental-loader',
+	'-C',
+	'--conditions',
+	'--env-file',
+	'--env-file-if-exists',
+	'--test-reporter',
+	'--test-reporter-destination',
+	'--test-name-pattern',
+	'--test-skip-pattern',
+	'--test-concurrency',
+	'--test-shard',
+	'--test-timeout',
+	'--redirect-warnings',
+	'--input-type',
+	'--title',
+	'--max-old-space-size',
+	'--heapsnapshot-signal',
+	'--diagnostic-dir',
+]);
+
+const SHELL_PREFIX = new Set(['if', 'then', 'else', 'elif', 'do', '!']);
+const KNOWN_TEST_RUNNERS = new Set([
+	'vitest',
+	'pytest',
+	'node-test',
+	'cargo-test',
+	'playwright',
+	'ctest',
+]);
+
+const MAX_INSPECT_DEPTH = 16;
+const TOKEN = /(?:[^\s"']|"(?:\\[\s\S]|[^"\\])*"?|'[^']*'?)+/g;
 
 const isPythonExe = (name) => /^python(?:3(?:\.\d+)?)?$|^py$/.test(name);
 
@@ -326,16 +410,155 @@ function pythonRunsPytest(tokens, startIndex) {
 	return false;
 }
 
-/** Classifies a single shell segment as `{ runner, python }` based on its executable. */
-function inspectSegment(segment) {
-	const tokens = segment.match(TOKEN) ?? [];
-	let i = 0;
-	while (i < tokens.length && /^[A-Za-z_]\w*=/.test(tokens[i])) i += 1;
-	if (i >= tokens.length) return { runner: '', python: false };
-	const first = exeName(tokens[i]);
-	if (first === 'pytest') return { runner: 'pytest', python: true };
+/** Classifies a `node` invocation: `--test`, a direct `vitest` entrypoint script, or plain `node`. */
+function inspectNode(tokens, startIndex) {
+	for (let i = startIndex; i < tokens.length; i++) {
+		const tok = stripQuotes(tokens[i]);
+		if (tok === '--test') return 'node-test';
+		if (
+			tok === '-e' ||
+			tok === '--eval' ||
+			tok.startsWith('--eval=') ||
+			tok === '-p' ||
+			tok === '--print' ||
+			tok.startsWith('--print=') ||
+			tok === '-c' ||
+			tok === '--check'
+		)
+			return 'node';
+		if (tok === '--') {
+			const script = tokens[i + 1] ? gitPath(stripQuotes(tokens[i + 1])) : '';
+			return /(?:^|\/)vitest\.[cm]?js$/i.test(script) ? 'vitest' : 'node';
+		}
+		if (!tok.startsWith('-')) {
+			return /(?:^|\/)vitest\.[cm]?js$/i.test(gitPath(tok)) ? 'vitest' : 'node';
+		}
+		if (!tok.includes('=') && NODE_VALUED_FLAGS.has(tok)) i += 1;
+	}
+	return 'node';
+}
+
+/** Skips wrapper flags (and optional `--`) and returns the index of the wrapped command. */
+function skipFlags(tokens, startIndex, valuedFlags) {
+	let j = startIndex;
+	while (j < tokens.length) {
+		const tok = tokens[j];
+		if (tok === '--') return j + 1;
+		if (!tok.startsWith('-')) return j;
+		if (!tok.includes('=') && valuedFlags.has(tok)) j += 1;
+		j += 1;
+	}
+	return j;
+}
+
+/** Classifies a token slice into `{ runner, python }` entries, unwrapping shells and launchers. */
+function inspectTokens(tokens, startIndex = 0, depth = 0) {
+	let i = startIndex;
+	while (
+		i < tokens.length &&
+		(SHELL_PREFIX.has(tokens[i]) || /^[({]+$/.test(tokens[i]) || /^[A-Za-z_]\w*=/.test(tokens[i]))
+	)
+		i += 1;
+	if (i >= tokens.length || depth > MAX_INSPECT_DEPTH) return [{ runner: '', python: false }];
+	const firstToken =
+		tokens[i].startsWith('"') || tokens[i].startsWith("'")
+			? tokens[i]
+			: tokens[i].replace(/^[({!]+/, '');
+	const first = exeName(firstToken);
+	if (first === 'env') {
+		let j = i + 1;
+		while (j < tokens.length) {
+			const tok = tokens[j];
+			if (tok === '--') {
+				j += 1;
+				break;
+			}
+			if (tok.startsWith('-')) {
+				if (!tok.includes('=') && ENV_VALUED_FLAGS.has(tok)) j += 1;
+				j += 1;
+				continue;
+			}
+			if (/^[A-Za-z_]\w*=/.test(tok)) {
+				j += 1;
+				continue;
+			}
+			break;
+		}
+		return inspectTokens(tokens, j, depth + 1);
+	}
+	if (first === 'cross-env') {
+		let j = i + 1;
+		while (j < tokens.length && /^[A-Za-z_]\w*=/.test(tokens[j])) j += 1;
+		return inspectTokens(tokens, j, depth + 1);
+	}
+	if (first === 'corepack') return inspectTokens(tokens, i + 1, depth + 1);
+	if (first === 'time')
+		return inspectTokens(tokens, skipFlags(tokens, i + 1, TIME_VALUED_FLAGS), depth + 1);
+	if (first === 'xvfb-run')
+		return inspectTokens(tokens, skipFlags(tokens, i + 1, XVFB_VALUED_FLAGS), depth + 1);
+	if (first === 'dbus-run-session')
+		return inspectTokens(tokens, skipFlags(tokens, i + 1, DBUS_VALUED_FLAGS), depth + 1);
+	if (first === 'timeout') {
+		const atDuration = skipFlags(tokens, i + 1, TIMEOUT_VALUED_FLAGS);
+		return inspectTokens(tokens, atDuration + 1, depth + 1);
+	}
+	if (first === 'fnm') {
+		const atSub = skipFlags(tokens, i + 1, FNM_VALUED_FLAGS);
+		const sub = tokens[atSub] ? stripQuotes(tokens[atSub]).toLowerCase() : '';
+		if (sub !== 'exec') return [{ runner: 'fnm', python: false }];
+		return inspectTokens(tokens, skipFlags(tokens, atSub + 1, FNM_VALUED_FLAGS), depth + 1);
+	}
+	if (SHELL_EXES.has(first)) {
+		let j = i + 1;
+		let hasC = false;
+		while (j < tokens.length) {
+			const tok = stripQuotes(tokens[j]);
+			if (tok === '--') {
+				j += 1;
+				break;
+			}
+			if (!tok.startsWith('-') && !tok.startsWith('+')) break;
+			if (/^-[A-Za-z]+$/.test(tok)) {
+				if (tok.includes('c')) hasC = true;
+				if (tok.includes('o')) j += 1;
+				j += 1;
+				continue;
+			}
+			if (tok === '+o') {
+				j += 2;
+				continue;
+			}
+			j += 1;
+		}
+		if (hasC && tokens[j] !== undefined) {
+			const script = unquoteShellArg(tokens[j]);
+			return script ? inspectCommand(script, depth + 1) : [{ runner: first, python: false }];
+		}
+		return [{ runner: first, python: false }];
+	}
+	if (first === 'pytest') return [{ runner: 'pytest', python: true }];
 	if (isPythonExe(first)) {
-		return { runner: pythonRunsPytest(tokens, i + 1) ? 'pytest' : 'python', python: true };
+		return [{ runner: pythonRunsPytest(tokens, i + 1) ? 'pytest' : 'python', python: true }];
+	}
+	if (first === 'vitest') return [{ runner: 'vitest', python: false }];
+	if (first === 'ctest') return [{ runner: 'ctest', python: false }];
+	if (first === 'playwright') {
+		const sub = tokens[i + 1] ? stripQuotes(tokens[i + 1]).toLowerCase() : '';
+		return [{ runner: sub === 'test' ? 'playwright' : 'playwright-other', python: false }];
+	}
+	if (first === 'node') {
+		return [{ runner: inspectNode(tokens, i + 1), python: false }];
+	}
+	if (first === 'cargo') {
+		let j = i + 1;
+		if (j < tokens.length && stripQuotes(tokens[j]).startsWith('+')) j += 1;
+		while (j < tokens.length && tokens[j].startsWith('-')) {
+			const flag = tokens[j];
+			if (!flag.includes('=') && CARGO_VALUED_FLAGS.has(flag)) j += 1;
+			j += 1;
+		}
+		const sub = tokens[j] ? stripQuotes(tokens[j]).toLowerCase() : '';
+		return [{ runner: sub === 'test' ? 'cargo-test' : 'cargo', python: false }];
 	}
 	if (first === 'uv') {
 		let j = i + 1;
@@ -345,9 +568,48 @@ function inspectSegment(segment) {
 			j += 1;
 		}
 		const sub = tokens[j] ? stripQuotes(tokens[j]).toLowerCase() : '';
-		if (sub === 'sync') return { runner: 'uv-sync', python: true };
-		if (sub !== 'run') return { runner: 'uv', python: false };
-		j += 1;
+		if (sub === 'sync') return [{ runner: 'uv-sync', python: true }];
+		if (sub !== 'run') return [{ runner: 'uv', python: false }];
+		j = skipFlags(tokens, j + 1, UV_VALUED_FLAGS);
+		if (j >= tokens.length) return [{ runner: 'uv', python: true }];
+		const inner = inspectTokens(tokens, j, depth + 1);
+		return inner.map((entry) => ({
+			runner: KNOWN_TEST_RUNNERS.has(entry.runner) ? entry.runner : 'uv',
+			python: true,
+		}));
+	}
+	if (first === 'pnpm') {
+		let j = i + 1;
+		while (j < tokens.length && tokens[j].startsWith('-')) {
+			const flag = tokens[j];
+			if (!flag.includes('=') && PNPM_VALUED_FLAGS.has(flag)) j += 1;
+			j += 1;
+		}
+		if (j >= tokens.length) return [{ runner: 'pnpm', python: false }];
+		const sub = stripQuotes(tokens[j]).toLowerCase();
+		if (sub === 'exec' || sub === 'dlx') {
+			j += 1;
+			while (j < tokens.length) {
+				const tok = tokens[j];
+				if (tok === '--') {
+					j += 1;
+					break;
+				}
+				if (!tok.startsWith('-')) break;
+				if (
+					!tok.includes('=') &&
+					(PNPM_VALUED_FLAGS.has(tok) || tok === '--package' || tok === '-p')
+				)
+					j += 1;
+				j += 1;
+			}
+			return inspectTokens(tokens, j, depth + 1);
+		}
+		if (sub === 'vitest' || sub === 'playwright') return inspectTokens(tokens, j, depth + 1);
+		return [{ runner: 'pnpm', python: false }];
+	}
+	if (first === 'npx' || first === 'bunx') {
+		let j = i + 1;
 		while (j < tokens.length) {
 			const tok = tokens[j];
 			if (tok === '--') {
@@ -355,32 +617,85 @@ function inspectSegment(segment) {
 				break;
 			}
 			if (!tok.startsWith('-')) break;
-			if (!tok.includes('=') && UV_VALUED_FLAGS.has(tok)) j += 1;
+			if (!tok.includes('=') && NPX_VALUED_FLAGS.has(tok)) {
+				if (tok === '-c' || tok === '--call') return [{ runner: first, python: false }];
+				j += 1;
+			}
 			j += 1;
 		}
-		if (j >= tokens.length) return { runner: 'uv', python: true };
-		const target = exeName(tokens[j]);
-		if (target === 'pytest') return { runner: 'pytest', python: true };
-		if (isPythonExe(target) && pythonRunsPytest(tokens, j + 1))
-			return { runner: 'pytest', python: true };
-		return { runner: 'uv', python: true };
+		return inspectTokens(tokens, j, depth + 1);
 	}
-	return { runner: first, python: false };
+	if (first === 'npm' || first === 'yarn') {
+		let j = i + 1;
+		while (j < tokens.length && tokens[j].startsWith('-')) {
+			const flag = tokens[j];
+			if (!flag.includes('=') && (first === 'npm' ? NPM_VALUED_FLAGS.has(flag) : flag === '--cwd'))
+				j += 1;
+			j += 1;
+		}
+		if (j >= tokens.length) return [{ runner: first, python: false }];
+		const sub = stripQuotes(tokens[j]).toLowerCase();
+		if (sub === 'exec') {
+			j += 1;
+			while (j < tokens.length) {
+				const tok = tokens[j];
+				if (tok === '--') {
+					j += 1;
+					break;
+				}
+				if (!tok.startsWith('-')) break;
+				if (first === 'npm' && (tok === '-c' || tok === '--call'))
+					return [{ runner: first, python: false }];
+				if (
+					!tok.includes('=') &&
+					((first === 'npm' ? NPM_VALUED_FLAGS.has(tok) : tok === '--cwd') ||
+						tok === '-p' ||
+						tok === '--package')
+				)
+					j += 1;
+				j += 1;
+			}
+			return inspectTokens(tokens, j, depth + 1);
+		}
+		if (first === 'yarn' && (sub === 'vitest' || sub === 'playwright'))
+			return inspectTokens(tokens, j, depth + 1);
+		return [{ runner: first, python: false }];
+	}
+	return [{ runner: first, python: false }];
+}
+
+/** Classifies every shell segment in `command` into `{ runner, python }` entries. */
+function inspectCommand(command, depth = 0) {
+	if (depth > MAX_INSPECT_DEPTH) return [];
+	return shellSegments(command).flatMap((segment) => {
+		const stripped = segment.replace(/^\s*(?:[({!]\s*)+/, '');
+		const tokens = (stripped.match(TOKEN) ?? []).map(cleanToken).filter(Boolean);
+		return inspectTokens(tokens, 0, depth);
+	});
 }
 
 /** Whether any shell segment in `command` invokes pytest (directly, via `python -m`, or `uv run`). */
 export function runsPytest(command) {
-	return shellSegments(command).some((segment) => inspectSegment(segment).runner === 'pytest');
+	return inspectCommand(command).some((entry) => entry.runner === 'pytest');
+}
+
+/** Whether any shell segment in `command` invokes `cargo test`. */
+const runsCargoTest = (command) =>
+	inspectCommand(command).some((entry) => entry.runner === 'cargo-test');
+
+/** Whether any shell segment in `command` invokes a known test runner Botcore's reader parses. */
+export function runsTestRunner(command) {
+	return inspectCommand(command).some((entry) => KNOWN_TEST_RUNNERS.has(entry.runner));
 }
 
 /** Whether any shell segment in `command` invokes Python tooling (`uv run`, `pytest`, or `python`). */
 export function runsPythonTool(command) {
-	return shellSegments(command).some((segment) => inspectSegment(segment).python);
+	return inspectCommand(command).some((entry) => entry.python);
 }
 
 /** Whether any shell segment in `command` explicitly runs `uv sync`. */
 export function runsUvSync(command) {
-	return shellSegments(command).some((segment) => inspectSegment(segment).runner === 'uv-sync');
+	return inspectCommand(command).some((entry) => entry.runner === 'uv-sync');
 }
 
 /**
@@ -697,8 +1012,11 @@ function fileFailed(name) {
 	return Boolean(node) && (node[1] === node[2] || node[1].endsWith(`/${node[2]}`));
 }
 
+/** `cargo test` summary line reporting at least one failed case (`-q` and `--nocapture` lack `test <name> ... FAILED`). */
+const CARGO_TEST_FAILED = /^[ \t]*test result: FAILED\. \d+ passed; [1-9]\d* failed;/m;
+
 /** A command's result from its exit: it must fail, and not for want of starting. */
-export function commandResult(ran, reader, log, { command } = {}) {
+export function commandResult(ran, reader, log, { command, allowBuildFailure = false } = {}) {
 	if (ran.code === null || ran.code === 126 || ran.code === 127 || ran.code === 9009)
 		return { result: 'failed-otherwise', why: 'the command could not be started or was not found' };
 	// A case the reader names failing is a catch, even beside another runner's empty run or a
@@ -755,6 +1073,20 @@ export function commandResult(ran, reader, log, { command } = {}) {
 		};
 	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
 		return { result: 'failed-otherwise', why: 'the disk is full' };
+	// A command that invokes a known test runner and fails without naming a failing case ended
+	// before any test caught the defect (e.g. a build type error on the reviewed tree, #6305).
+	// `cargo test -q` and `--nocapture` omit `test <name> ... FAILED`, so cargo's own failed
+	// summary line still counts as a reported failing case.
+	if (
+		cases.length === 0 &&
+		!allowBuildFailure &&
+		runsTestRunner(cmd) &&
+		!(runsCargoTest(cmd) && CARGO_TEST_FAILED.test(clean))
+	)
+		return {
+			result: 'failed-otherwise',
+			why: 'the command ended before its test runner reported a case (pass --allow-build-failure if it is meant to fail in a build)',
+		};
 	return { result: 'failed-as-expected' };
 }
 

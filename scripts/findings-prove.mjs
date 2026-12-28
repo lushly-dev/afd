@@ -48,7 +48,7 @@ import {
 	touchesPythonEnv,
 	verboseVitest,
 } from './findings-checks.mjs';
-import { CLOCK_SAMPLE_MS, clockWatch, intervalTicker, LONG_GAP_MS } from './findings-clock.mjs';
+import { CLOCK_SAMPLE_MS, clockWatch, intervalTicker } from './findings-clock.mjs';
 import {
 	canIsolateCppGroup,
 	ensureNewerMtimes,
@@ -57,12 +57,9 @@ import {
 	runCppGroup,
 } from './findings-cpp.mjs';
 import {
-	belongsTo,
 	bounded,
 	cargoCasesRun,
-	caseTitle,
 	classifyFailure,
-	commandFolders,
 	commandPaths,
 	commandResult,
 	driverRefusal,
@@ -70,20 +67,14 @@ import {
 	ended,
 	gitPath,
 	jobOwns,
-	loadFailure,
 	namesFile,
 	notRun,
 	passed,
 	pytestErrors,
 	ranNoTest,
-	runnerNotStarted,
-	runsPytest,
-	runsPythonTool,
 	rustOwn,
-	slashed,
 	timedOutResult,
 	vitestPassedFile,
-	wasThere,
 } from './findings-prove-classify.mjs';
 import {
 	DEFAULT_STEP_TIMEOUT,
@@ -91,10 +82,7 @@ import {
 	runStep,
 	state,
 	stepEnvironment,
-	stepSpawnSpec,
 	stopChild,
-	stopProcessTree,
-	taskkillCommand,
 } from './findings-prove-step.mjs';
 import {
 	declaresTestFile,
@@ -107,36 +95,37 @@ import {
 	testModule,
 } from './findings-rust.mjs';
 
+export { LONG_GAP_MS } from './findings-clock.mjs';
 export {
 	belongsTo,
+	caseTitle,
+	commandFolders,
+	loadFailure,
+	runnerNotStarted,
+	runsPytest,
+	runsPythonTool,
+	runsTestRunner,
+	slashed,
+	wasThere,
+} from './findings-prove-classify.mjs';
+export { stepSpawnSpec, stopProcessTree, taskkillCommand } from './findings-prove-step.mjs';
+export {
 	CLOCK_SAMPLE_MS,
 	cargoCasesRun,
-	caseTitle,
 	classifyFailure,
 	clockWatch,
-	commandFolders,
 	commandPaths,
 	commandResult,
 	DEFAULT_STEP_TIMEOUT,
-	LONG_GAP_MS,
-	loadFailure,
 	MAX_STEP_TIMEOUT,
 	namesFile,
 	pytestErrors,
 	pythonSetupSteps,
 	ranNoTest,
-	runnerNotStarted,
 	runStep,
-	runsPytest,
-	runsPythonTool,
 	rustOwn,
-	slashed,
 	stepEnvironment,
-	stepSpawnSpec,
-	stopProcessTree,
-	taskkillCommand,
 	vitestPassedFile,
-	wasThere,
 };
 
 /** The version of a line in the proof's record (docs/operations/findings-proof.md). */
@@ -152,9 +141,9 @@ export const ROOT_ENV = 'AFD_PROOF_ROOT';
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export const PROVE_USAGE = `  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--timeout <seconds>]
-      [--json]
+      [--allow-build-failure] [--json]
   node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
-      [--with <path,path>] [--timeout <seconds>] [--json]`;
+      [--with <path,path>] [--timeout <seconds>] [--allow-build-failure] [--json]`;
 
 const list = (words) => words.join(', ');
 const short = (id) => id.slice(0, 12);
@@ -335,6 +324,7 @@ async function proveTree({ tree, commit, jobs }, context) {
 		...(job.kind === 'command' ? { command: job.command } : { tests: job.tests }),
 		...(job.with.length ? { with: job.with } : {}),
 		...(job.covered ? { covered: true } : {}),
+		...(job.allowBuildFailure ? { allow_build_failure: true } : {}),
 		cases: result.cases ?? [],
 		failedCases:
 			result.failedAll ?? (result.result === 'failed-as-expected' ? (result.cases ?? []) : []),
@@ -407,12 +397,13 @@ async function proveTree({ tree, commit, jobs }, context) {
 			}
 			if (job.kind === 'command') {
 				const setup = pythonSetupSteps(job.command, worktree, suites);
-				const key = `command\0${job.command}\0${job.with.join(',')}`;
+				const key = `command\0${job.command}\0${job.with.join(',')}\0${job.allowBuildFailure ? '1' : '0'}`;
 				if (!groups.has(key))
 					groups.set(key, {
 						id: `command: ${job.command}`,
 						cwd: '',
 						command: true,
+						allowBuildFailure: Boolean(job.allowBuildFailure),
 						steps: [...setup, { label: job.command, kind: 'test', shell: job.command, cwd: '' }],
 						jobs: [],
 					});
@@ -987,6 +978,7 @@ async function runGroup(
 							}
 						: commandResult(ran, await readFailures(botcore, bytes, ran), text, {
 								command: run.label,
+								allowBuildFailure: Boolean(group.allowBuildFailure),
 							});
 				for (const job of pending) settle(job, result);
 				pending.clear();
@@ -1081,7 +1073,7 @@ async function readFailures(botcore, log, ran) {
 // The command.
 
 const SINGLE = ['finding', 'commit', 'tree', 'tests', 'command', 'with', 'timeout'];
-const FLAGS = ['json'];
+const FLAGS = ['json', 'allow-build-failure'];
 
 function parseOptions(argv) {
 	const options = {};
@@ -1128,6 +1120,8 @@ function selectJobs(options, { root, git }) {
 			return usage('an example names its check: --tests or --command');
 		if (options.tests !== undefined && paths(options.tests).length === 0)
 			return usage('--tests names at least one test file');
+		if (options.tests !== undefined && options['allow-build-failure'])
+			return usage('--allow-build-failure applies only to --command checks');
 		if (options.command !== undefined && options.command.trim() === '')
 			return usage('--command is the command that must fail');
 	} else if (options.tests !== undefined || options.command !== undefined)
@@ -1153,6 +1147,7 @@ function selectJobs(options, { root, git }) {
 			kind: options.tests !== undefined ? 'tests' : 'command',
 			tests: options.tests !== undefined ? paths(options.tests) : [],
 			command: options.command,
+			allowBuildFailure: Boolean(options['allow-build-failure']),
 			overlay: true,
 			with: withPaths,
 			tree,
@@ -1233,8 +1228,17 @@ function selectJobs(options, { root, git }) {
 			}
 			return finding.added.tests
 				? { ...job, kind: 'tests', tests: finding.added.tests }
-				: { ...job, kind: 'command', command: finding.added.command };
+				: {
+						...job,
+						kind: 'command',
+						command: finding.added.command,
+						allowBuildFailure: Boolean(options['allow-build-failure']),
+					};
 		});
+		if (options['allow-build-failure'] && jobs.some((job) => job.kind !== 'command'))
+			return refuse(
+				'--allow-build-failure applies only to --command checks: select the command finding with --finding'
+			);
 	}
 	// A --with file that is also a test would put the fix back beside a Rust module's cases.
 	const tests = new Set(jobs.flatMap((job) => job.tests));
