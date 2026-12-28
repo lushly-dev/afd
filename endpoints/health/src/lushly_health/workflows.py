@@ -24,7 +24,7 @@ def _declared_values(content: str, key: str) -> list[str]:
     """Each value a workflow gives ``key``, joining block scalars and dash lists.
 
     A key with only a nested mapping, such as a ``workflow_dispatch`` input of the same
-    name, declares no value.
+    name, declares no value, whatever lists that mapping holds.
     """
     lines = content.splitlines()
     values = []
@@ -42,16 +42,26 @@ def _declared_values(content: str, key: str) -> list[str]:
         for following in lines[index + 1 :]:
             if not following.strip():
                 continue
-            indent = len(following) - len(following.lstrip())
+            text = following.lstrip()
+            # A comment may sit at any column of a list; in a block scalar, one at or before
+            # the key's column ends the text.
+            if not value and text.startswith("#"):
+                continue
+            indent = len(following) - len(text)
             # A dash list may sit at its key's own column.
-            is_item = following.lstrip().startswith("- ")
+            is_item = text.startswith("- ")
             if indent < column or (indent == column and (value or not is_item)):
                 break
-            nested.append(_strip_comment(following))
+            nested.append((indent, _strip_comment(following)))
         if value:
-            values.append(" ".join(item for item in nested if item))
-        else:
-            values.extend(item[2:].strip() for item in nested if item.startswith("- "))
+            values.append(" ".join(item for _, item in nested if item))
+        elif nested and nested[0][1].startswith("- "):
+            # A list deeper than the first item belongs to something nested in it.
+            values.extend(
+                item[2:].strip()
+                for indent, item in nested
+                if indent == nested[0][0] and item.startswith("- ")
+            )
     return values
 
 

@@ -204,6 +204,33 @@ class HealthFixture(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertIn("CI=[24]", result["message"])
 
+    def test_ci_workflow_dispatch_choice_options_are_ignored(self):
+        self.write(".nvmrc", "24\n")
+        for options, job in (
+            ("          - '20'\n          - '22'\n", "node-version-file: .nvmrc"),
+            ("          - lts/*\n          - current\n", "node-version: 24.x"),
+        ):
+            self.write(
+                ".github/workflows/ci.yml",
+                "on:\n  workflow_dispatch:\n    inputs:\n      node-version:\n"
+                f"        # Which Node\n        type: choice\n        options:\n{options}"
+                f"jobs:\n  test:\n    steps:\n      - with:\n          {job}\n",
+            )
+            result = self.run_check("node_version_alignment")
+            self.assertEqual(result["status"], "passed", result["message"])
+        self.assertIn("CI=[24]", result["message"])
+
+    def test_ci_direct_list_is_read_past_comments(self):
+        self.write(".nvmrc", "24\n")
+        self.write(
+            ".github/workflows/ci.yml",
+            "matrix:\n  node-version:\n  # supported\n\n"
+            "  - 22.x  # oldest\n      # - 18.x\n  - 24.x\n  os:\n    - linux\n",
+        )
+        result = self.run_check("node_version_alignment")
+        self.assertEqual(result["status"], "passed")
+        self.assertIn("CI=[22, 24]", result["message"])
+
     def test_ci_present_trigger_forms(self):
         job = "jobs: {test: 1, build: 1}\n"
         cases = {
