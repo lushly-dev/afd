@@ -6,10 +6,9 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, posix, resolve, sep } from 'node:path';
 import { validateAppSkillsOnDisk } from '@lushly-dev/loam-deployment';
-import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { type AppCheckOptions, appCheck } from './app-check.js';
 import type { AppCheckReport, Finding } from './check.js';
-import { builtPaths } from './file-rules.js';
+import { builtPaths, packedPath } from './file-rules.js';
 import { copyListed, isWithin, listCopy, OUTPUT_MARKER, realish, replaceable } from './tree.js';
 
 export interface AppPackOptions extends AppCheckOptions {
@@ -56,10 +55,10 @@ async function outProblem(root: string, out: string): Promise<Finding | undefine
 
 /** What a package holds beside its manifest, as paths relative to the root. */
 function packagedPaths(
-	manifest: ManifestV6,
+	skills: Iterable<string>,
 	built: ReadonlyArray<{ path: string; pointer: string }>
 ) {
-	const paths = (manifest.skills ?? []).map((skill) => skill.path);
+	const paths = [...skills];
 	for (const { path, pointer } of built) {
 		// An entry may import its own chunks, so its whole directory goes with it.
 		paths.push(pointer === '/native/entry' ? posix.dirname(path) : path);
@@ -81,7 +80,11 @@ export async function appPack(options: AppPackOptions): Promise<AppPackResult> {
 	const outFinding = await outProblem(root, out);
 	if (outFinding) return refused(report, outFinding);
 	const { manifest } = report;
-	const built = builtPaths(manifest);
+	const built = builtPaths(manifest).map(({ path, pointer }) => ({
+		path: packedPath(path),
+		pointer,
+	}));
+	const skillPaths = new Set((manifest.skills ?? []).map((skill) => packedPath(skill.path)));
 	const entry = built.find(({ pointer }) => pointer === '/native/entry');
 	if (entry && posix.dirname(entry.path) === '.') {
 		return refused(report, {
@@ -92,7 +95,7 @@ export async function appPack(options: AppPackOptions): Promise<AppPackResult> {
 		});
 	}
 
-	const packaged = packagedPaths(manifest, built);
+	const packaged = packagedPaths(skillPaths, built);
 	if (packaged.some((path) => isWithin(join(root, path), out))) {
 		return refused(report, {
 			code: 'APP_PACK_OUT_INVALID',
@@ -107,7 +110,6 @@ export async function appPack(options: AppPackOptions): Promise<AppPackResult> {
 		if (skillCheck.findings.length > 0) return refused(report, ...skillCheck.findings);
 	}
 
-	const skillPaths = new Set((manifest.skills ?? []).map((skill) => skill.path));
 	const escapes: Finding[] = [];
 	const copies = new Map<string, string>();
 	for (const path of packaged) {

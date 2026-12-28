@@ -68,6 +68,11 @@ describe('checkSettingValue (phase 4 specification, 3.1)', () => {
 		expect(checkSettingValue(tags, 'a')).toBe('must be a list');
 	});
 
+	it('counts maxLength in characters, not UTF-16 units', () => {
+		expect(checkSettingValue(text, '😀😀😀😀😀')).toBeUndefined();
+		expect(checkSettingValue(text, '😀😀😀😀😀😀')).toBe('must be at most 5 characters');
+	});
+
 	it("reads a key's levels, which narrow its section's", () => {
 		const section: SettingSectionV1 = {
 			id: 'general',

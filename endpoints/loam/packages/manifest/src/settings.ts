@@ -98,7 +98,7 @@ export function checkSettingValue(key: SettingKeyV1, value: unknown): string | u
 				return key.enum.includes(value) ? undefined : `must be one of ${key.enum.join(', ')}`;
 			}
 			const { maxLength } = key as { maxLength: number };
-			if (value.length > maxLength) return `must be at most ${maxLength} characters`;
+			if ([...value].length > maxLength) return `must be at most ${maxLength} characters`;
 			return CONTROL.test(value.replace(/[\t\n\r]/g, ''))
 				? 'must not hold a control character'
 				: undefined;

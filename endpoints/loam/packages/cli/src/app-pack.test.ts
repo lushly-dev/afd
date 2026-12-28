@@ -65,7 +65,11 @@ describe('loam app pack', () => {
 		expect(existsSync(join(out, 'stale.txt'))).toBe(false);
 	});
 
-	it('copies a view and a skill, and packs one source by another manifest', async () => {
+	it.each([
+		['plain', 'skills/hello-guide', 'dist/'],
+		['trailing and doubled slashes', 'skills/hello-guide/', 'dist//'],
+		['a leading ./', './skills/hello-guide', './dist/'],
+	])('copies a view and a skill from %s paths, by another manifest', async (_name, skill, dist) => {
 		const dir = await temporaryDirectory();
 		await write(
 			dir,
@@ -82,7 +86,7 @@ kind = "view"
 domains = ["hello"]
 
 [view]
-handlers = "dist/handlers.html"
+handlers = "${dist}handlers.html"
 
 [[commands]]
 name = "hello-list"
@@ -93,11 +97,11 @@ input_schema = "schemas/list.json"
 
 [[skills]]
 name = "hello-guide"
-path = "skills/hello-guide"
+path = "${skill}"
 
 [[ui.resources]]
 uri = "ui://hello/main"
-path = "dist/main.html"
+path = "${dist}main.html"
 `
 		);
 		await write(dir, 'schemas/list.json', '{"type":"object","additionalProperties":false}');
