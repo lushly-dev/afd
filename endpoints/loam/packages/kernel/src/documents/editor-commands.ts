@@ -786,7 +786,12 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 			lastOwner = now;
 		},
 		async closeDocument(document, at, context) {
+			// Before the tabs are read and tidied, and after: they are those of whoever is signed in by then (#6171).
+			const left = scope.left?.(context);
+			if (left) return left;
 			await ensure(at.project);
+			const gone = scope.left?.(context);
+			if (gone) return gone;
 			// After the last wait and before the close, with nothing between, so a mark set meanwhile refuses the
 			// trash or the move rather than being lost with its tab (Status deviation 16).
 			const marked = editors.unsaved(document);

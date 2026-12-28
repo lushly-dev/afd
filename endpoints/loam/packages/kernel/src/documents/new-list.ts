@@ -5,8 +5,10 @@
  * actor's first use and read before anything writes it, written and read only for the call's own actor, so
  * one person's recents never show to another, signed out among them.
  * What a person may create here: every template of each type whose levels hold the call's level, and each
- * `ui.new` entry whose levels hold it, of an app that can open here. `new-list` acts at the call's own scope,
- * which the middleware decides first (`AT_CALL_SCOPE`), so a restricted project answers as a missing one.
+ * `ui.new` entry whose levels hold it, of an app that can open here. A connected app makes its own documents (D271), in
+ * a project: the kinds its type names, shown and not to be chosen while it cannot be reached. `new-list` acts at the
+ * call's own scope, which the middleware decides first (`AT_CALL_SCOPE`), so a restricted project answers as a missing
+ * one.
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
@@ -20,9 +22,12 @@ import type { ViewStateHandler, ViewStateRegistry } from '@lushly-dev/afd-view-s
 import type { NewItemV1 } from '@lushly-dev/loam-sdk';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { callScope, EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
-import { personOf } from '../scope/access.js';
+import { type AccessActorV1, personOf } from '../scope/access.js';
+import type { DocumentKit } from '../scope/command-kit.js';
 import { canOpen } from '../scope/main-state.js';
+import { projectNotFound } from '../scope/middleware.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
+import type { ConnectedCommands } from './connected-sync.js';
 import type { DocumentCheck } from './document-types.js';
 
 /** The recents records' prefix, each read-only through `view-state-set` (scope and projects specification, 3.4). */
@@ -46,6 +51,7 @@ export interface NewDeps {
 	scope: ScopeRuntime;
 	apps(): AppsRuntime;
 	check: DocumentCheck;
+	connected: DocumentKit<ConnectedCommands>['connected'];
 }
 
 export interface NewParts {
@@ -108,17 +114,33 @@ export function createNewParts(deps: NewDeps): NewParts {
 			const level = here.project === undefined ? 'workspace' : 'project';
 			const apps = deps.apps();
 			const rows: Array<[NewItemV1, { order: number; instance: string }]> = [];
-			for (const type of check.types().types.values()) {
-				if (type.scopeLevels.includes(level) && !check.opens(type, here)) {
-					for (const { id, title } of type.templates) {
+			const open = [...check.types().types.values()].filter(
+				(type) => type.scopeLevels.includes(level) && !check.opens(type, here)
+			);
+			/** Why a connected app makes none of a type now, or undefined for one that Loam never has it make. */
+			let lost: ReadonlyMap<string, string | undefined> = new Map();
+			if (here.project !== undefined) {
+				if (open.some((type) => type.connected)) {
+					const made = await deps.connected(context, ({ madeOf }) => madeOf(scope, apps, open));
+					if (made instanceof Map) lost = made;
+				}
+				// Another window may have closed the project, and what is made there is of it (#6170). Nothing waits after this.
+				if (!(await check.allows(context.actor as AccessActorV1, here, context)))
+					return projectNotFound();
+			}
+			for (const type of open) {
+				if (!type.connected || lost.has(type.id)) {
+					const unavailable = lost.get(type.id);
+					for (const { id, title, icon } of type.templates) {
 						rows.push([
 							{
 								kind: 'document',
 								type: type.id,
 								template: id,
 								title,
-								icon: type.icon,
+								icon: icon ?? type.icon,
 								recent: at(recent, type.id, id) >= 0,
+								...(unavailable ? { unavailable } : {}),
 							},
 							apps.summaries().find((app) => app.instance === type.instance) as {
 								order: number;

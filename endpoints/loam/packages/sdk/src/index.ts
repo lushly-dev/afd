@@ -770,6 +770,10 @@ export interface DocumentSourceV1 {
 	updatedAt: number | null;
 	/** When the app first listed the project without it, or null while it lists it. */
 	goneAt: number | null;
+	/** Which of its type's kinds it is, by the kind's id, where the app says (D271). */
+	kind?: string;
+	/** Loam had the app remove it (D271): `trash` where the app can bring it back, `deleted` where it cannot. */
+	removed?: 'trash' | 'deleted';
 }
 
 /** One registered document type, as `document-type-list` answers it: no content (documents specification, 2.2). */
@@ -781,7 +785,8 @@ export interface DocumentTypeV1 {
 	app: string;
 	scopeLevels: Array<'workspace' | 'project'>;
 	contentVersion: number;
-	templates: Array<{ id: string; title: string }>;
+	/** What `document-create` starts one from. A connected app's are the kinds its type makes, or the type itself (D271). */
+	templates: Array<{ id: string; title: string; icon?: string }>;
 	surfaces: Array<'editor' | 'embed' | 'inspector'>;
 	binding: BindingV1;
 	instanceCommands: string[];
@@ -794,6 +799,8 @@ export interface DocumentTypeV1 {
 	kit?: 'text' | 'table';
 	/** A table kit type's row, a flat schema (13.1). */
 	rowSchema?: KitRowSchemaV1;
+	/** What Loam may have a connected app do with one (D271). `delete`, and not `trash`, where it cannot be brought back. */
+	can?: Array<'create' | 'rename' | 'trash' | 'delete'>;
 }
 
 /** A table kit type's row (phase 7 specification, 13.1): a flat object of up to 32 typed properties. Nothing nests. */
@@ -831,6 +838,8 @@ export type NewItemV1 =
 			title: string;
 			icon: string;
 			recent: boolean;
+			/** Why it is not made now, in a few words: its app is not connected (D271). */
+			unavailable?: string;
 	  }
 	| { kind: 'creator'; instance: string; command: string; title: string; icon: string };
 

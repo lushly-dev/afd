@@ -179,7 +179,7 @@ const putOp = (table: string, id: string, data: unknown): BatchPutOperation => (
 const KIT_GIVEN_BY = Symbol.for('loam.kit-given-by');
 
 /**
- * Before the instance in a writer that is a connected app itself (`documents/connected-sync.ts`' `mountWriter`; D263): a
+ * Before the instance in a writer that is a connected app itself (`documents/connected-record.ts`' `mountWriter`; D263): a
  * source of its own, named as one, so its words stay marked once it is off or removed.
  */
 const MOUNT_WRITER = /^mount:/;

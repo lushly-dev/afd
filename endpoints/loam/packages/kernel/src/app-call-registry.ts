@@ -11,15 +11,51 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
-import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
+import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { CommandMiddleware, DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { CopilotTraceV1 } from './copilot/types.js';
 import { kernelFailure } from './errors.js';
+
+/**
+ * On a call that Loam makes of a command an app's manifest names to change its documents (D271): what gives the registry
+ * it runs on. `documents/connected-asked.ts` has checked that whoever called may have it run, by its own exposure too, and
+ * a person has been asked where one is. A list has none, so it runs only where the page itself may run it. `Symbol.for`,
+ * as `connected-change.ts`, which loads with the apps and builds that registry, imports nothing of this chunk.
+ */
+export const NAMED_CALL = Symbol.for('dev.loam/named-call');
 
 /** The kernel's registries: one per interface and `boot`'s; `apps` for app-to-app; `mcp` on principal-gated servers. */
 export type KernelRegistries = Record<'palette' | 'agent' | 'boot', DirectCommandRegistry> & {
 	apps?: DirectCommandRegistry;
 	mcp?: DirectCommandRegistry;
+	/** Of every command, for the one an app's manifest names to change its documents, which its entry may show to nobody (D271). */
+	named?: DirectCommandRegistry;
 };
+
+/** What {@link NAMED_CALL} holds, given what `kernel.ts` builds its own registries with. */
+export type NamedRegistryV1 = (
+	registries: KernelRegistries,
+	current: { commands: AnyZodCommandDefinition[]; middleware: CommandMiddleware[] },
+	build: (
+		iface: 'palette',
+		held: readonly AnyZodCommandDefinition[],
+		middleware: CommandMiddleware[]
+	) => DirectCommandRegistry
+) => DirectCommandRegistry;
+
+/** The registry a person's or an agent's call runs on. */
+export const registryFor = (
+	registries: KernelRegistries,
+	iface: 'palette' | 'agent',
+	fields: object,
+	current: Parameters<NamedRegistryV1>[1],
+	build: Parameters<NamedRegistryV1>[2]
+): DirectCommandRegistry =>
+	(fields as Record<symbol, NamedRegistryV1 | undefined>)[NAMED_CALL]?.(
+		registries,
+		current,
+		build
+	) ?? registries[iface];
 
 /** The copilot's traces by trace ID, and the traced calls that have ended (B12). */
 export function createTraces() {

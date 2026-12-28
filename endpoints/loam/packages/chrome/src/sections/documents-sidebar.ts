@@ -205,7 +205,8 @@ export class LoamDocumentsSidebar extends FASTElement {
 		const folder = held.scope?.project ? () => void this.act(held, 'folder') : undefined;
 		const { goesOn } = this.#ask(holder);
 		const late = await this.#late(import('../new/new-menu.js'));
-		if (goesOn()) await late?.openNew(host, holder, key, folder, goesOn);
+		// A part of the menu comes later than the rest.
+		if (late && goesOn()) await this.#late(late.openNew(host, holder, key, folder, goesOn));
 	}
 
 	get tree(): LoamTree {
@@ -496,8 +497,8 @@ export class LoamDocumentsSidebar extends FASTElement {
 			const trashed = record.status === 'trashed';
 			const id = `${trashed ? TRASH : 'doc'}:${record.id}`;
 			this.#rows.set(id, { kind: 'doc', record });
-			const type = types.data?.types.find(({ id }) => id === record.type);
-			const note = trashed ? keptOf && keptOf(record) : keepers?.note(record);
+			const type = keepers?.kind(record) ?? types.data?.types.find(({ id }) => id === record.type);
+			const note = trashed ? keptOf?.(record) : keepers?.note(record);
 			return {
 				id,
 				title: record.title,

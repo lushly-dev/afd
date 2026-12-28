@@ -5,8 +5,8 @@
  *   hub and the projects' pages are right after work done with Loam closed. What an app that dropped was not asked is
  *   asked when it connects again;
  * - when the person opens a project, or comes back to the window, unless it was asked in the last half minute;
- * - after one of the app's own calls that changes something, or a task of its that ends, once for several that come
- *   together, and at the latest two seconds after the first, or once the ask under way then has ended;
+ * - after one of the app's own calls that changes something, one that failed too, or a task of its that ends, once for
+ *   several that come together, and at the latest two seconds after the first, or once the ask under way then has ended;
  * - after another person signs in: as when an app connects, for what they may open.
  *
  * One `document-sync` runs at a time, for one app in one project, and only for a project still open to the person then.
@@ -290,13 +290,14 @@ export function connectedWatch(deps: ConnectedWatchDeps): ConnectedWatch {
 				for (const holder of holders()) connected(holder);
 				return;
 			}
-			if (!success) return;
 			if (command === 'app-instance-refresh') {
-				if (instance !== undefined && listsDocuments(deps.apps(), instance)) connected(instance);
+				if (success && instance !== undefined && listsDocuments(deps.apps(), instance))
+					connected(instance);
 				return;
 			}
-			if (scopeChanged) here();
+			if (success && scopeChanged) here();
 			if (
+				// One that failed too: the app may have done it, and its answer never come (D271).
 				// A task that ends is said by the kernel's own call, about the task's app and its project.
 				(mutation || command === 'task-settle') &&
 				instance !== undefined &&

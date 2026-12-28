@@ -482,7 +482,7 @@ export async function createLateParts(
 	};
 	// The active scope's editor record registers in stage B, read then (documents specification, 6; stage A drops it);
 	// each person's `loam.new.recent~<actor>` on their first use, read before anything writes it (7).
-	const created = createNewParts({ ...deps, check: documents });
+	const created = createNewParts({ ...deps, check: documents, connected: DOCUMENT_KIT.connected });
 	// The link index, built by one `list` at its first read, and kept by the link commands and expiry (9.3).
 	const index = createDocumentIndex(deps.store);
 	await editor.ensure(deps.scope.active().project);

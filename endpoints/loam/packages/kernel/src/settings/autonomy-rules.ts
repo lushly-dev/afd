@@ -82,6 +82,22 @@ const rank = (mode: AutonomyModeV1): number => AUTONOMY_MODES.indexOf(mode);
 export const lowerOf = (a: AutonomyModeV1, b: AutonomyModeV1): AutonomyModeV1 =>
 	rank(a) <= rank(b) ? a : b;
 
+/** One rule for a change that a connected app makes (D271): that of its command, and what is set for Loam's own beside it. */
+export function bothRules(
+	app: AutonomyResolutionV1 | undefined,
+	own: AutonomyResolutionV1 | undefined
+): AutonomyResolutionV1 | undefined {
+	if (!app || !own) return app;
+	const set = own.chain
+		.filter(({ id }) => id !== 'default' && !app.chain.some((step) => step.id === id))
+		.map((step) => ({ ...step, as: 'ceiling' as const }));
+	return {
+		...app,
+		mode: set.reduce((mode, step) => lowerOf(mode, step.mode), app.mode),
+		chain: [...app.chain, ...set],
+	};
+}
+
 /** Whether `mode` is looser than `bound`. */
 export const above = (mode: AutonomyModeV1, bound: AutonomyModeV1): boolean =>
 	rank(mode) > rank(bound);

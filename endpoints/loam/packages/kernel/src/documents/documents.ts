@@ -8,6 +8,7 @@
  * a template's, and moves the row whole (3).
  */
 
+import type { AuthAdapter } from '@lushly-dev/afd-auth';
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
@@ -21,6 +22,7 @@ import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { CallOptions } from '../types.js';
 import type { AgentRegistry } from './connected-asked.js';
+import type { ChangeCommandV1 } from './connected-make.js';
 import type { ConnectedCommands, DocumentSyncV1 } from './connected-sync.js';
 import type { DocumentEnvelopeV1, ImportedDocumentV1 } from './document-envelope.js';
 import type { DocumentCheck, RegisteredTypeV1 } from './document-types.js';
@@ -31,6 +33,9 @@ export interface DocumentCommandDeps extends AgentRegistry {
 	scope: ScopeRuntime;
 	store: DataAdapter;
 	check: DocumentCheck;
+	/** Who is signed in, for what a connected app does in their name (D271). */
+	auth: AuthAdapter;
+	clock?: { now(): number } | undefined;
 	/**
 	 * The editor area's, so a trashed or moved document's tabs close (4.1, 5.7), and neither runs while one of
 	 * them holds an unsaved change (Status deviation 16).
@@ -146,6 +151,8 @@ export function createDocumentCommands(
 	const ID_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 128 };
 	const STRING: JsonSchema = { type: 'string' };
 	const documentInput = strictObject({ document: id });
+	/** It may go for good, for a connected app that cannot bring one back (D271). */
+	const trashInput = strictObject({ document: id, forever: optional(boolean()) });
 	const DOCUMENT_JSON: JsonSchema = object({ document: ID_JSON }, ['document']);
 	const project = optional(nullable(id));
 	const PROJECT_JSON = { anyOf: [ID_JSON, { type: 'null' }] } as JsonSchema;
@@ -427,15 +434,24 @@ export function createDocumentCommands(
 		jsonSchema: object({ all: { type: 'boolean' } }),
 		async handler(input, context) {
 			const here = callOf(context).scope as ScopeV1;
-			const level = here.project === undefined ? 'workspace' : 'project';
 			// The types the scope allows: of its level, and of an instance that can open here (`canOpen`).
+			const types = [...check.types().types.values()].filter(
+				(type) => input.all || !(levelRefusal(type, here) ?? check.opens(type, here))
+			);
+			// What a connected app does with one (D271). With what tells not loaded, that says why, of no type, and none is offered.
+			const told = (
+				types.some(({ connected }) => connected)
+					? await kit.connected(context, ({ canOf }) => canOf(deps.apps(), types))
+					: []
+			) as object[];
+			// Another window may have closed the project (#6170). Nothing waits after this.
+			const at = input.all ? here : await target(undefined, context);
+			if (isRefusal(at)) return at;
 			return success({
-				types: [...check.types().types.values()]
-					.filter(
-						(type) =>
-							input.all === true || (type.scopeLevels.includes(level) && !check.opens(type, here))
-					)
-					.map(({ declared: _declared, connected: _connected, ...shown }) => shown),
+				types: types.map(({ declared: _declared, connected: _connected, ...shown }, index) => ({
+					...shown,
+					...told[index],
+				})),
 			});
 		},
 	});
@@ -792,14 +808,14 @@ export function createDocumentCommands(
 			}),
 	});
 
-	const trash = defineCommandWithSchema<typeof documentInput, DocumentRecordV1>({
+	const trash = defineCommandWithSchema<typeof trashInput, DocumentRecordV1>({
 		name: 'document-trash',
 		title: 'Move a document to the trash',
 		description:
 			"Move a document to the trash, kept for the workspace's trash days; restore undoes it",
 		...UNDOABLE,
-		input: documentInput,
-		jsonSchema: DOCUMENT_JSON,
+		input: trashInput,
+		jsonSchema: object({ document: ID_JSON, forever: { type: 'boolean' } }, ['document']),
 		// After every earlier change to this record, so it changes the one the last wrote (4.1).
 		handler: (input, context) =>
 			check.serial(input.document, async () => {
@@ -837,6 +853,8 @@ export function createDocumentCommands(
 				if (isRefusal(record)) return record;
 				// Not in the trash: nothing changes, so nothing is there to undo.
 				if (record.status !== 'trashed') return success(record);
+				// The app removed it, and brings it back (D271).
+				if (record.source?.removed) return heldRefusal(context, record, 'Remove');
 				return change(
 					record,
 					{ status: record.trashedFrom ?? 'active', trashedAt: null, trashedFrom: null },
@@ -929,16 +947,22 @@ export function createDocumentCommands(
 		importCommand,
 		sync,
 		expire,
-	].map((command) => withoutPart(command as unknown as ZodCommandDefinition, kernelFailure));
+	].map((command) => within(command as unknown as ZodCommandDefinition, deps, kit));
 }
 
 /**
- * `command` for an app, which is not told what part a document is in, since that would tell it which ones belong together
- * (4.3): nothing it is answered says so, and it may not choose one. Nor is it told another app's own id for one (D263).
+ * `command` as its caller may have it. An app is not told what part a document is in, since that would tell it which ones
+ * belong together (4.3): nothing it is answered says so, and it may not choose one. Nor is it told another app's own id for
+ * one (D263), or may have another do anything to its documents.
+ *
+ * What a connected app keeps, that app is asked to change by `connected-make.ts` (D271), once Loam's own checks of the call
+ * have said that the app keeps it. A replay takes what one did from the journal, before it asks anything of an app that may
+ * be gone.
  */
-function withoutPart(
+function within(
 	command: ZodCommandDefinition,
-	kernelFailure: DocumentKit['kernelFailure']
+	deps: DocumentCommandDeps,
+	kit: DocumentKit<ConnectedCommands>
 ): ZodCommandDefinition {
 	const strip = ({ part: _part, source: _source, ...shown }: Record<string, unknown>) => shown;
 	return {
@@ -946,12 +970,26 @@ function withoutPart(
 		async handler(input: unknown, context: CommandContext) {
 			const app = (context as CommandContext & KernelFieldContext).caller !== undefined;
 			if (app && (input as { part?: unknown }).part !== undefined)
-				return kernelFailure(
+				return kit.kernelFailure(
 					'VALIDATION_ERROR',
 					'An app cannot choose the folder of a project a document is in',
 					'Call it without part'
 				);
-			const result = await command.handler(input as never, context);
+			const { internals } = deps;
+			const done =
+				internals?.replaying &&
+				internals.recordedResult?.(context.traceId)?.metadata?.['dev.loam/kept-by'] !== undefined;
+			const result = done ? undefined : await command.handler(input as never, context);
+			// A move alone is never an app's to do.
+			if (
+				!result ||
+				(!app && result.error?.code === 'DOCUMENT_HELD_BY_APP' && command.name !== 'document-move')
+			)
+				return kit.connected(context, (made) =>
+					made
+						.connectedMake(deps, kit)
+						.run(command.name as ChangeCommandV1, input as object, context)
+				);
 			const data = result.data as { documents?: unknown } | null | undefined;
 			if (!app || typeof data !== 'object' || data === null) return result;
 			const { documents } = data;

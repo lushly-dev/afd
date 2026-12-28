@@ -135,7 +135,8 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 				declared,
 			};
 			// A kit type's content and editor are the shell's (13.1): its version, template, binding and surfaces too.
-			// So are a connected app's (D263), but for the document, which the app keeps: it has neither template nor editor.
+			// So are a connected app's (D263), but for the document, which the app keeps: it has no editor, and its templates
+			// are the kinds the app makes (D271).
 			const mounted = kind === 'mounted';
 			const kit = (declared.editor as Partial<KitDocumentType['editor']> | undefined)?.kit;
 			types.set(
@@ -145,7 +146,9 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 							...shared,
 							contentVersion: 1,
 							// Titled as the type, so New tells one app's kit types apart.
-							templates: mounted ? [] : [{ id: 'blank', title: declared.title }],
+							templates: (declared as Partial<ConnectedDocumentType>).kinds?.map((kind) => ({
+								...kind,
+							})) ?? [{ id: 'blank', title: declared.title }],
 							surfaces: mounted ? [] : ['editor'],
 							binding: { ...KIT_BINDING },
 							instanceCommands: [],
@@ -288,6 +291,8 @@ export interface DocumentCheck {
 	 * keeps the answer both gave, and a replay believes it over both (#5933).
 	 */
 	allows(actor: AccessActorV1, at: ScopeV1, context?: CommandContext): Promise<boolean>;
+	/** By what is set for agents, whether one that calls `name` for `projects` runs it at once. Set by `late/copilot-wiring.ts`. */
+	acts?(name: string, context: CommandContext, projects: readonly string[]): Promise<boolean>;
 	/** The project `id` as the shared store holds it now, ordered on `record:project` (#6170). */
 	project(id: string, context?: CommandContext): Promise<ProjectV1 | undefined>;
 	/** Per-call narrow-only access filter over the shared store's current projects for `actor` (#6170). */

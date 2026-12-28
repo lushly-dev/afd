@@ -13,6 +13,7 @@ import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
+import type { ChangeCommandV1, MakeDeps } from '../documents/connected-make.js';
 import type { DocumentCheck, RegisteredTypeV1 } from '../documents/document-types.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { KernelPartsInternals } from '../replay-internals.js';
@@ -20,7 +21,6 @@ import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { ProjectV1, ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
-import type { SyncAskedV1 } from '../trust-records.js';
 import type { ResourceLinkV2 } from '../types.js';
 import type { LateCommandDeps } from './types.js';
 
@@ -63,9 +63,11 @@ export interface ShellPreflightKit {
 
 const connected = () => import('./connected-parts.js');
 
-/** What each `document-sync` let through here would ask, so its card names what was found then, and it is found once. */
-const SYNCS = new WeakMap<CommandContext, SyncAskedV1>();
-export const syncAskedOf = (context: CommandContext) => SYNCS.get(context);
+/** `trust-records.ts`' `CHANGE_KEPT`, and by `Symbol.for` its `CHANGE_ASKED`. */
+const CHANGE = 'dev.loam/change-asked';
+
+/** Its `SYNC_ASKED`: what a `document-sync` let through here would ask, so its card names what was found then. */
+const SYNC = 'dev.loam/sync-asked';
 
 /** Inputs supplied lazily by `late/copilot-wiring.ts` (`late-copilot` loads this module). */
 export interface ShellPreflightEnv {
@@ -389,6 +391,20 @@ export async function runShellPreflight(
 	const heldRefusal = async (instance: string, remedy: 'Make' | 'Rename' | 'Move' | 'Remove') =>
 		(await connected()).heldRefusal({ kernelFailure }, apps, instance, remedy);
 
+	/** What an app does with a document it keeps, checked before anybody is asked (D271). Another app's call has it do nothing. */
+	const askApp = async (
+		instance: string,
+		remedy: 'Make' | 'Rename' | 'Remove'
+	): Promise<CommandResult<never> | undefined> =>
+		(context as { caller?: string }).caller === undefined
+			? (await connected())
+					.connectedMake(
+						{ ...deps, check: documents } as unknown as MakeDeps,
+						kit.docKit as DocumentKit
+					)
+					.asked(name as ChangeCommandV1, arg, context)
+			: heldRefusal(instance, remedy);
+
 	/** As `documents.ts`'s own says it, and in the same place of the journal's order. */
 	const partRefusal = async (
 		at: ScopeV1,
@@ -407,6 +423,17 @@ export async function runShellPreflight(
 		);
 	};
 
+	// What a connected app did, or why it was not asked, is not found out again: it may be gone (D271).
+	const past = deps.internals?.replaying && deps.internals.recordedResult?.(context.traceId);
+	if (past && past.metadata?.['dev.loam/kept-by'] !== undefined)
+		return past.error && { success: false, error: past.error, metadata: past.metadata };
+	// Nor what a person was asked about it.
+	const asked = past ? past.metadata?.[CHANGE] : undefined;
+	if (asked) {
+		Object.assign(context, { [Symbol.for(name === 'document-sync' ? SYNC : CHANGE)]: asked });
+		return undefined;
+	}
+
 	if (PROJECT_PREFLIGHT.has(name)) {
 		const found = typeof arg.project === 'string' ? scope.project(arg.project) : undefined;
 		const refusal =
@@ -424,10 +451,14 @@ export async function runShellPreflight(
 	if (DOC_FIND_PREFLIGHT.has(name)) {
 		const rec = await documents.find(arg.document, name, context);
 		if ('success' in rec) return rec;
-		// Before the title is looked at, as its handler does: only the app that keeps it changes it (D263).
-		if (rec.source && name === 'document-rename') return heldRefusal(rec.instance, 'Rename');
-		if (rec.source?.goneAt === null && name === 'document-trash' && rec.status !== 'trashed')
-			return heldRefusal(rec.instance, 'Remove');
+		// Only the app that keeps it changes it (D263), so the app is what an agent asks for.
+		if (rec.source && name === 'document-rename') return askApp(rec.instance, 'Rename');
+		if (
+			name === 'document-trash'
+				? rec.source?.goneAt === null && rec.status !== 'trashed'
+				: name === 'document-restore' && rec.source?.removed && rec.status === 'trashed'
+		)
+			return askApp(rec.instance, 'Remove');
 		if (name === 'document-update') return partRefusal(rec.scope, arg.part);
 		if (name === 'document-export') {
 			const type = typeOf(rec.type);
@@ -513,7 +544,7 @@ export async function runShellPreflight(
 		if (stored && isRefusal(stored)) return stored;
 		const refused = checkTargetAndType(type, at);
 		if (refused) return refused;
-		if (making) return heldRefusal(type.instance, 'Make');
+		if (making) return askApp(type.instance, 'Make');
 		if (
 			name === 'document-create' &&
 			arg.template !== undefined &&
@@ -556,7 +587,7 @@ export async function runShellPreflight(
 				asked.message,
 				asked.suggestion as string
 			);
-		SYNCS.set(context, asked);
+		Object.assign(context, { [Symbol.for(SYNC)]: asked });
 		return undefined;
 	}
 

@@ -27,6 +27,7 @@ import {
 	type AutonomyRowV1,
 	above,
 	autonomyRowId,
+	bothRules,
 	COMMAND_NAME,
 	INSTANCE_ID,
 	type InstanceStateV1,
@@ -143,13 +144,15 @@ export interface Autonomy {
 	 * Phase 5's enforcement (its 6.1): 4.2's resolution for one call, in the call's scope, with the person's cap; undefined
 	 * for a command neither the shell nor an enabled instance registers, which the gate then treats by its default.
 	 * `targets`, the projects the call acts on beside its scope, `null` for the workspace, are resolved too, and the
-	 * strictest of them all is the answer, the call's scope first among equals.
+	 * strictest of them all is the answer, the call's scope first among equals. For a change that a connected `app` makes, the
+	 * rule of its command decides, with what is set for `name` beside it (D271).
 	 */
 	resolveFor(
 		name: string,
 		context: CommandContext,
-		targets?: ReadonlyArray<string | null>
-	): Promise<(AutonomyResolutionV1 & { command: AutonomyCommandV1 }) | undefined>;
+		targets?: ReadonlyArray<string | null>,
+		app?: { rule?: AutonomyResolutionV1 | undefined }
+	): Promise<AutonomyResolutionV1 | undefined>;
 }
 
 /** A row as the kernel holds it, with the workspace it belongs to. */
@@ -921,18 +924,16 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		commands: [autonomyGet, autonomyList, autonomySet] as unknown as ZodCommandDefinition[],
 		settleCommand: settle as unknown as ZodCommandDefinition,
 		orphanChanges: changes,
-		async resolveFor(name, context, targets = []) {
+		async resolveFor(name, context, targets = [], app) {
 			const command = commandOf(name);
-			if (!command) return undefined;
+			if (!command) return app?.rule;
 			const project = (context as KernelFieldContext).scope?.project;
 			const rows = await readRows();
 			const cap = (await capOf(context))?.value as AutonomyModeV1 | undefined;
-			return {
-				command,
-				...[project, ...targets.map((target) => target ?? undefined)]
-					.map((each) => resolveAutonomy({ rows, command, project: each, cap }))
-					.reduce((strictest, each) => (above(strictest.mode, each.mode) ? each : strictest)),
-			};
+			const own = [project, ...targets.map((target) => target ?? undefined)]
+				.map((each) => resolveAutonomy({ rows, command, project: each, cap }))
+				.reduce((strictest, each) => (above(strictest.mode, each.mode) ? each : strictest));
+			return app ? bothRules(app.rule, own) : own;
 		},
 	};
 }

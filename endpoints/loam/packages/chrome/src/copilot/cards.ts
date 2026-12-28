@@ -62,9 +62,11 @@ export function askedWords(
 							? 'Asked because the app does not say what it changes'
 							: step.id === 'outside'
 								? 'Asked because an agent outside Loam is using an app that is not trusted'
-								: step.id === 'target'
-									? 'Asked because Loam could not tell which project it acts on'
-									: chainWords(step, titleOf, undefined)
+								: step.id === 'unlisted'
+									? 'Asked because an agent outside Loam is using a command that its app does not list'
+									: step.id === 'target'
+										? 'Asked because Loam could not tell which project it acts on'
+										: chainWords(step, titleOf, undefined)
 		);
 	if (asked.reason === 'taint' && asked.sources.length > 0)
 		lines.push(

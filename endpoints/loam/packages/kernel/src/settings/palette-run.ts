@@ -29,6 +29,7 @@ export interface SuggestionReader {
 				scope: ScopeV1;
 				person: string;
 				createdAt: number;
+				says?: string;
 				asTask?: true;
 		  }
 		| undefined
@@ -312,9 +313,10 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					// The input shown whole (the review's B11): with plain fields, they start from it and the person may change
 					// them; with none, the prompt asks nothing and runs it as shown. One too long to show whole is not offered.
 					const shownInput = JSON.stringify(record.input ?? {}, null, 2) ?? '{}';
+					const says = record.says ? ` ${record.says}` : '';
 					const body = schema
-						? `The copilot suggested this, and ran nothing. It starts from:\n${shownInput}`
-						: `The copilot suggested this, and ran nothing. It runs with:\n${shownInput}`;
+						? `The copilot suggested this, and ran nothing.${says} It starts from:\n${shownInput}`
+						: `The copilot suggested this, and ran nothing.${says} It runs with:\n${shownInput}`;
 					if (body.length > 1000) {
 						return fail(
 							'VALIDATION_ERROR',

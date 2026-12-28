@@ -913,6 +913,7 @@ async function directCommands(
 			scope,
 			store,
 			check,
+			auth: new MockAuthAdapter(),
 			run: async () => ({ success: true }) as never,
 			apps: () => ({ owners: new Map() }) as never,
 			isMutation: () => false,

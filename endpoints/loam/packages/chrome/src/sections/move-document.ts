@@ -24,11 +24,10 @@ import '@lushly-dev/violet-elements/listbox/define';
 import '@lushly-dev/violet-elements/option/define';
 import type { VioletListbox } from '@lushly-dev/violet-elements/listbox';
 import { actionButton } from '../apps/action-styles.js';
-import { focusFallback } from '../apps/focus-fallback.js';
-import { deepActiveElement } from '../elements/events.js';
 import { trapTab } from '../elements/focus.js';
 import type { LoamShell } from '../elements/shell.js';
 import { bindUndo, type LoamToast } from '../elements/toast.js';
+import { dialogStyles, focusBack, type Places, placesFrom } from './document-dialog.js';
 import { el, resetsProjectAccess } from './dom.js';
 import {
 	backWords,
@@ -44,7 +43,6 @@ import {
 	refusedWords,
 	thereWords,
 } from './move-words.js';
-import type { LoamTree } from './tree.js';
 
 /** How many projects show at once: a search finds the others. */
 const ROWS = 100;
@@ -101,83 +99,11 @@ const template = html<LoamMoveDocument>`
 `;
 
 const styles = css`
-	:host {
-		display: contents;
-	}
-	dialog {
-		box-sizing: border-box;
-		inline-size: min(92vw, calc(var(--violet-shell-size-main-min) * 1.4));
-		max-block-size: 80dvh;
-		padding: var(--violet-space-layout-panel);
-		border: 1px solid transparent;
-		border-radius: var(--violet-radius-floating);
-		background: var(--violet-color-surface-floating);
-		box-shadow: var(--violet-shadow-floating);
-		color: var(--violet-color-text-primary);
-	}
-	dialog[open],
-	form {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--violet-space-stack-group);
-	}
-	[hidden],
-	p:empty {
-		display: none !important;
-	}
-	h2,
-	p {
-		margin: 0;
-		overflow-wrap: anywhere;
-	}
-	h2 {
-		font-family: var(--violet-font-family-heading);
-		font-size: var(--violet-type-heading-section-size);
-		line-height: var(--violet-type-heading-section-line);
-		font-weight: var(--violet-type-heading-section-weight);
-	}
-	p {
-		font-size: var(--violet-type-body-size);
-		line-height: var(--violet-type-body-line);
-	}
-	label {
-		display: grid;
-		gap: var(--violet-space-stack-tight);
-		font-size: var(--violet-type-label-size);
-		line-height: var(--violet-type-label-line);
-	}
-	label,
 	.found {
 		color: var(--violet-color-text-secondary);
 	}
-	.failure {
-		color: var(--violet-color-state-danger-text);
-	}
-	input {
-		box-sizing: border-box;
-		min-block-size: var(--violet-size-target-natural);
-		padding-inline: var(--violet-space-inline-tight);
-		border: 1px solid var(--violet-color-field-border);
-		border-radius: var(--violet-radius-control);
-		background: var(--violet-color-field-background);
-		color: var(--violet-color-field-text);
-		font: inherit;
-		font-size: var(--violet-type-body-size);
-		line-height: var(--violet-type-body-line);
-	}
 	input::placeholder {
 		color: var(--violet-color-field-placeholder);
-	}
-	input:hover {
-		border-color: var(--violet-color-field-border-hover);
-	}
-	input:focus-visible {
-		border-color: var(--violet-color-field-border-focus);
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: var(--violet-space-inline-hairline);
-	}
-	dialog::backdrop {
-		background: color-mix(in srgb, var(--violet-color-surface-page) 60%, transparent);
 	}
 	/* The list scrolls by itself, and its rows wrap: two names may differ only at their ends. */
 	violet-listbox {
@@ -197,29 +123,9 @@ const styles = css`
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 		outline-offset: calc(-1 * var(--violet-shell-size-focus));
 	}
-	.actions {
-		display: flex;
-		justify-content: end;
-		gap: var(--violet-space-inline-tight);
-	}
 	@media (forced-colors: active) {
-		dialog {
-			border-color: CanvasText;
-			background: Canvas;
+		.found {
 			color: CanvasText;
-		}
-		label,
-		.found,
-		.failure {
-			color: CanvasText;
-		}
-		input {
-			border-color: ButtonText;
-			background: Field;
-			color: FieldText;
-		}
-		input:focus-visible {
-			outline-color: Highlight;
 		}
 		violet-option[selected]::part(control) {
 			outline-color: Highlight;
@@ -244,7 +150,7 @@ export class LoamMoveDocument extends FASTElement {
 	record!: DocumentRecordV1;
 	goesOn?: (() => boolean) | undefined;
 	/** What had focus, then what is beside it, since the document's row or tab may go with it. */
-	#back: Array<() => Element | null | undefined> = [];
+	#back: Places = [];
 	#projects = new Map<string, string>();
 	/** What the person chose by a press or an arrow, which a search keeps while it finds it. */
 	#picked = '';
@@ -503,14 +409,7 @@ export class LoamMoveDocument extends FASTElement {
 		this.remove();
 		// Never shown, it took no focus.
 		if (!this.#shown) return;
-		for (const place of this.#back) {
-			const to = place() as HTMLElement | null | undefined;
-			if (to?.isConnected && to.checkVisibility()) {
-				to.focus();
-				return;
-			}
-		}
-		focusFallback(this.shell);
+		focusBack(this.shell, this.#back);
 	}
 }
 for (const name of ['heading', 'note', 'fixed', 'any', 'found', 'failure'])
@@ -520,29 +419,6 @@ const NAME = 'loam-move-document';
 let defined: Promise<unknown> | undefined;
 /** The one asked for last. */
 let asked: LoamMoveDocument | undefined;
-
-/**
- * Where focus may go once the dialog closes, best first: what has it now; for a tree's row, those the tree itself would
- * give it (`near`); and the tab that shows in the group it is in, or in any other.
- */
-function placesFrom(shell: LoamShell): Array<() => Element | null | undefined> {
-	const active = deepActiveElement(shell.ownerDocument);
-	// The page's body has it after a press on what takes none.
-	const now = active?.matches('body, html') ? null : active;
-	const tree = now?.matches('violet-tree-item')
-		? ((now.getRootNode() as ShadowRoot).host as LoamTree)
-		: undefined;
-	const rows = tree?.near((now as HTMLElement).dataset.id as string) ?? [];
-	const groups = [...(shell.shadowRoot?.querySelectorAll('loam-editor-group') ?? [])];
-	groups.sort((a, b) => Number(b.matches(':focus-within')) - Number(a.matches(':focus-within')));
-	return [
-		() => now,
-		...rows.map((id) => () => tree?.row(id)),
-		...groups.map(
-			(group) => () => group.shadowRoot?.querySelector('[role="tab"][aria-selected="true"]')
-		),
-	];
-}
 
 /** Whether the app `instance` is an experiment that is off for the person. */
 const isExperiment = async (call: Call, instance: string | undefined): Promise<boolean> =>
@@ -679,7 +555,11 @@ export async function openMove(
 ): Promise<void> {
 	const root = shell.shadowRoot;
 	if (!root) return;
-	defined ??= LoamMoveDocument.define({ name: NAME, template, styles: [actionButton, styles] });
+	defined ??= LoamMoveDocument.define({
+		name: NAME,
+		template,
+		styles: [actionButton, dialogStyles, styles],
+	});
 	await defined;
 	// One that shows is the person's to end. One still on its way gives place to what they pressed last.
 	if (asked?.isOpen) return;

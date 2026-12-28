@@ -78,20 +78,23 @@ async function heard(page: Page, host: string): Promise<() => Promise<string[]>>
 async function holdRestores(page: Page): Promise<() => Promise<void>> {
 	const gate = await page.evaluateHandle(() => {
 		const { kernel } = document.querySelector('loam-shell') as unknown as {
-			kernel: { call(name: string, ...args: unknown[]): Promise<unknown> };
+			kernel: { personCall(): (name: string, ...args: unknown[]) => Promise<unknown> };
 		};
-		const call = kernel.call.bind(kernel);
+		const personCall = kernel.personCall.bind(kernel);
 		const gate = { held: 0, release: () => {} };
 		const released = new Promise<void>((resolve) => {
 			gate.release = resolve;
 		});
-		kernel.call = async (name, ...args) => {
-			const result = await call(name, ...args);
-			if (name === 'document-restore') {
-				gate.held += 1;
-				await released;
-			}
-			return result;
+		kernel.personCall = () => {
+			const call = personCall();
+			return async (name, ...args) => {
+				const result = await call(name, ...args);
+				if (name === 'document-restore') {
+					gate.held += 1;
+					await released;
+				}
+				return result;
+			};
 		};
 		return gate;
 	});

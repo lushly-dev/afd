@@ -5,6 +5,7 @@ import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
 import { keepers } from './connected.js';
+import { changesOf } from './connected-can.js';
 import { keepersOf, keptIn, openRow } from './documents-kept.js';
 import { changesDocuments } from './dom.js';
 
@@ -50,6 +51,29 @@ describe('a document a connected app keeps', () => {
 		expect((await shown(app('ready'))).owner(record())).toBe('Shelf');
 	});
 
+	it('has the name and icon of its kind, and of its type where that says neither', async () => {
+		const types = [
+			{
+				id: 'shelf',
+				icon: 'system/video',
+				templates: [
+					{ id: 'short', title: 'Short', icon: 'system/clock' },
+					{ id: 'reel', title: 'Reel' },
+				],
+			},
+		];
+		const held = await keepers(kernelOf({ 'document-type-list': { types } }).kernel);
+		const kind = (id?: string) =>
+			held.kind(
+				record({ type: 'shelf', source: { id: 'a', updatedAt: null, goneAt: null, kind: id } })
+			);
+		expect(kind('short')).toEqual({ title: 'Short', icon: 'system/clock' });
+		expect(kind('reel')).toEqual({ title: 'Reel', icon: 'system/video' });
+		// One its type has no longer, or none, shows as its type.
+		expect([kind('gone'), kind()]).toEqual([undefined, undefined]);
+		expect(held.kind(record({ type: 'other' }))).toBeUndefined();
+	});
+
 	it('says nothing more of one in the trash, or one Loam keeps', async () => {
 		const held = await shown(app('failed'));
 		const gone = record({ status: 'trashed', source: { id: 'a', updatedAt: null, goneAt: 5 } });
@@ -71,6 +95,7 @@ describe('a document a connected app keeps', () => {
 		expect(await keepersOf(kernel, true)).toBeDefined();
 		expect(calls).toEqual([
 			['app-list', undefined],
+			['document-type-list', { all: true }],
 			['app-get', { instance: 'shelf' }],
 		]);
 	});
@@ -85,6 +110,24 @@ describe('a document a connected app keeps', () => {
 			'Shelf is not connected'
 		);
 		expect(await noted(['DOCUMENT_LIST_INVALID'])).toBeUndefined();
+	});
+
+	it('offers what its app does with it, and nothing where the row says that it is not connected', async () => {
+		const offered = async (state: Parameters<typeof app>[0], codes: string[] = []) => {
+			const { kernel } = kernelOf({
+				'app-list': { apps: app(state) },
+				'app-get': { notices: codes.map((code) => ({ code, message: 'x' })) },
+				'document-type-list': {
+					types: [{ id: 'clip', icon: 'i', templates: [], can: ['create', 'rename', 'trash'] }],
+				},
+			});
+			const clip = record({ type: 'clip' });
+			const note = (await keepers(kernel)).note(clip);
+			return [note, await changesOf(kernel.call, clip)];
+		};
+		expect(await offered('ready')).toEqual([undefined, ['rename', 'trash']]);
+		expect(await offered('ready', ['MOUNT_UNREACHABLE'])).toEqual(['Shelf is not connected', []]);
+		expect(await offered('failed')).toEqual(['Shelf is not connected', []]);
 	});
 
 	describe('opened from its row', () => {

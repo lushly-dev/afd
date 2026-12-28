@@ -75,6 +75,7 @@ import {
 	shouldCheckDocumentRefusal,
 	spendSuggestionAtSettle,
 } from './testing-running.js';
+import { CHANGE_KEPT, type ChangeAskedV1 } from './trust-records.js';
 import type { KernelEnvironment, KernelPorts, LoamKernel } from './types.js';
 
 /** The link index, which A4 builds from the reference workspace's links (documents specification, 9.3). */
@@ -809,7 +810,31 @@ export async function replayKernel(
 		// An `app-check` entry's grade (13.3) is the model's answer, which a replay reads and never asks again.
 		recordedResult(traceId) {
 			const entry = traceId === undefined ? undefined : byTrace.get(traceId);
-			if (entry && RECORDED_ANSWERS.has(entry.command)) return entry.result;
+			if (
+				entry &&
+				(RECORDED_ANSWERS.has(entry.command) ||
+					// What a connected app did with a document (D271), or what was asked of it: one Loam did itself is done again.
+					(entry.command.startsWith('document-') &&
+						(entry.result?.metadata?.['dev.loam/kept-by'] !== undefined ||
+							entry.result?.metadata?.[CHANGE_KEPT] !== undefined)))
+			)
+				return entry.result;
+			// What the person was offered in place of one that an app does for good (D271), by the refusal that says so.
+			const { input: offered, says } = entry?.result?.error?.details ?? {};
+			if (entry?.command === 'document-trash' && typeof says === 'string')
+				return {
+					...entry.result,
+					metadata: {
+						...entry.result.metadata,
+						[CHANGE_KEPT]: {
+							instance: '',
+							says,
+							suggests: { input: offered as object, says },
+							command: entry.command,
+							deletes: true,
+						} satisfies ChangeAskedV1,
+					},
+				};
 			if (entry?.command === 'palette-run') {
 				const { command, asTask } = (entry.input ?? {}) as { command?: unknown; asTask?: unknown };
 				if (asTask === true || (typeof command === 'string' && command.startsWith('pack:')))

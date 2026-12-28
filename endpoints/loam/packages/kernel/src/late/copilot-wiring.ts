@@ -1,21 +1,16 @@
 /**
  * @fileoverview What `late/` gives phase 5's enforcement and the copilot of phase 4's confirmations (phase 5
- * specification, 3.5, 6.1 to 6.3): a confirmation as the panel's card draws it, the confirmations an agent raised that
- * still wait, and the shell's own words for a command asked with no `confirm_prompt`. Reads of the inbox's table, by
- * its own rules, so neither the `late-copilot` nor the `late-settings` chunk is imported here.
+ * specification, 3.5, 6.1 to 6.3), and the shell's own words for a command asked with no `confirm_prompt`. What reads a
+ * confirmation loads with the first one read (`confirmation-cards.ts`), and neither the `late-copilot` nor the
+ * `late-settings` chunk is imported here.
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type {
-	ConfirmationAskedV1,
-	ConfirmationRecordV1,
-	NotificationV1,
-} from '@lushly-dev/loam-sdk';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import type { ConfirmationAskedV1, ConfirmationRecordV1 } from '@lushly-dev/loam-sdk';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { INTERNAL_COMMANDS } from '../commands.js';
-import type { CopilotConfirmationCardV1, CopilotParts } from '../copilot/commands.js';
+import type { CopilotParts } from '../copilot/commands.js';
 import type { CopilotDeps } from '../copilot/deps.js';
 import type { CopilotTurnLimitsV1 } from '../copilot/types.js';
 import { type DocumentCheck, documentNotFound } from '../documents/document-types.js';
@@ -31,106 +26,18 @@ import { PREVIEW_MARK, type ScopeRuntime } from '../scope/runtime.js';
 import { slugOf } from '../scope/scope-commands.js';
 import type { Autonomy } from '../settings/autonomy.js';
 import type { Confirmations } from '../settings/confirmations.js';
+import {
+	asksOutside,
+	type ChangeAskedV1,
+	changeAskedOf,
+	type OutsideAskV1,
+	syncAskedOf,
+} from '../trust-records.js';
 import { DOCUMENT_KIT } from './command-kit.js';
 import type { LateCommandDeps } from './index.js';
 
 /** `documents/connected-sync.ts`' mark on the list command it runs, by `Symbol.for`, as that chunk loads later. */
 const LISTING = Symbol.for('dev.loam/listing');
-
-/** The inbox's table (phase 4's 10.1), where a confirmation is a row. */
-const TABLE = 'notification';
-const ID = /^s?ntf_[a-z0-9]{16}$/;
-
-type Row = NotificationV1 & { kind: 'confirmation'; confirmation: ConfirmationRecordV1 };
-
-const stateOf = (record: ConfirmationRecordV1, now: number): CopilotConfirmationCardV1['state'] =>
-	record.state === 'pending' && now >= record.expiresAt ? 'expired' : record.state;
-
-const isConfirmation = (row: unknown, workspace: string, person: string): row is Row =>
-	typeof row === 'object' &&
-	row !== null &&
-	(row as Row).kind === 'confirmation' &&
-	(row as Row).workspace === workspace &&
-	(row as Row).person === person &&
-	typeof (row as Row).confirmation === 'object' &&
-	(row as { cslot?: unknown }).cslot === undefined;
-
-/** One of the person's confirmations, as the panel's card draws it (6.2), or undefined for none of theirs. */
-export async function confirmationCardOf(
-	store: DataAdapter,
-	workspace: string,
-	id: string,
-	person: string,
-	now: number,
-	live?: {
-		heldBy?: (command: string) => 'destructive' | 'approval' | undefined;
-		declares?: (command: string) => boolean;
-	}
-): Promise<CopilotConfirmationCardV1 | undefined> {
-	if (!ID.test(id)) return undefined;
-	const row = await store.get<Row>(TABLE, id);
-	if (!isConfirmation(row, workspace, person)) return undefined;
-	const record = row.confirmation;
-	const liveHeld = live?.heldBy?.(record.command);
-	const declaredPrompt = live?.declares?.(record.command) === true;
-	return {
-		id: row.id,
-		state: stateOf(record, now),
-		title: record.title,
-		header: record.header,
-		prompt: record.prompt,
-		command: record.command,
-		// Whole: the person confirms what they read (the review's B11); the card is read by id, as the inbox's whole read.
-		input: structuredClone(record.input ?? {}),
-		scope: row.scope,
-		danger: record.danger === true,
-		...(liveHeld !== undefined ? { heldBy: liveHeld } : {}),
-		...(declaredPrompt ? { declaredPrompt: true as const } : {}),
-		...(record.session !== undefined ? { session: record.session } : {}),
-		...(record.group !== undefined ? { group: record.group } : {}),
-		...(record.trace !== undefined
-			? {
-					raisedBy: {
-						turn: record.trace.turn,
-						call: record.trace.call,
-						...((record.trace as { delegation?: string }).delegation !== undefined
-							? { delegation: (record.trace as { delegation?: string }).delegation }
-							: {}),
-					},
-				}
-			: {}),
-		...(record.asked !== undefined ? { asked: structuredClone(record.asked) } : {}),
-		// A released mounted command's preview, for the person who reads the card (phase 5 specification, 7.2).
-		...(record.preview !== undefined ? { preview: structuredClone(record.preview) } : {}),
-		expiresAt: record.expiresAt,
-	};
-}
-
-/** The person's confirmations an agent raised that still wait now, for approval health's `expired` (6.3). */
-export async function pendingAskedOf(
-	store: DataAdapter,
-	workspace: string,
-	person: string,
-	now: number
-): Promise<
-	Array<{ command: string; scope: ScopeV1; reason: 'policy' | 'taint' | 'unit'; createdAt: number }>
-> {
-	const listed = await store.list<Row>(TABLE, { person } as never);
-	return listed.data.flatMap((row) =>
-		isConfirmation(row, workspace, person) &&
-		row.confirmation.asked !== undefined &&
-		stateOf(row.confirmation, now) === 'pending'
-			? [
-					{
-						command: row.confirmation.command,
-						scope: row.scope,
-						reason: row.confirmation.asked.reason,
-						createdAt: row.createdAt,
-					},
-				]
-			: []
-	);
-}
 
 /**
  * A mounted instance's refusal of a project it does not serve, as `apps/mounted.ts`'s `unlistedProject` words it (its
@@ -165,7 +72,7 @@ export function mountProjectRefusal(
 export function genericAskedOf(
 	command: { name: string; title?: string | undefined; destructive?: boolean | undefined },
 	instance: string,
-	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | 'outside' | 'target' | undefined,
+	held: 'destructive' | 'approval' | 'sends' | 'unsaid' | OutsideAskV1 | 'target' | undefined,
 	/** The sources a taint names, when taint asked (5.3). */
 	tainted?: readonly string[]
 ): { prompt: string; instance: string; title: string; danger: boolean } {
@@ -183,9 +90,11 @@ export function genericAskedOf(
 								? 'The app does not say what this command changes, so agents ask before they run it.'
 								: held === 'outside'
 									? 'Agents outside Loam ask before they use an app that is not trusted.'
-									: held === 'target'
-										? 'Loam could not tell which project this acts on, so agents ask before they run it.'
-										: 'Your autonomy setting asks before agents run this.',
+									: held === 'unlisted'
+										? 'The app does not list the command, so agents outside Loam ask before they use it.'
+										: held === 'target'
+											? 'Loam could not tell which project this acts on, so agents ask before they run it.'
+											: 'Your autonomy setting asks before agents run this.',
 		instance,
 		title: (command.title ?? command.name).slice(0, 120),
 		danger: held === 'destructive' || command.destructive === true,
@@ -267,39 +176,6 @@ export function mountPreflight(
 		}
 	);
 }
-
-/**
- * A confirmation's card for the copilot (6.2): a reader's, by the inbox's rule, an absent actor too (a signed-out
- * `local` page), so a row of a scope they may not enter now is none (re-checks 3 and 4); the kernel's own lookups name
- * no reader.
- */
-export const readerCard =
-	(
-		store: DataAdapter,
-		scope: ScopeRuntime,
-		clock: () => number,
-		live?: {
-			heldBy?: (command: string) => 'destructive' | 'approval' | undefined;
-			declares?: (command: string) => boolean;
-		}
-	) =>
-	async (
-		id: string,
-		person: string,
-		options: { now?: number; reader?: { actor: unknown } }
-	): Promise<CopilotConfirmationCardV1 | undefined> => {
-		const card = await confirmationCardOf(
-			store,
-			scope.workspace.id,
-			id,
-			person,
-			options.now ?? clock(),
-			live
-		);
-		if (card && options.reader && !scope.allows(options.reader.actor as AccessActorV1, card.scope))
-			return undefined;
-		return card;
-	};
 
 /** Which pending rows a turn or delegation's end withdraws (3.5, 9.8): by session+turn(+delegation), or one by id. */
 export const withdrawalMatch =
@@ -443,6 +319,10 @@ export function mountWordsIn(
 		}
 		return { whole: [...named], vouched: [] };
 	}
+	// Why a connected app would not make or change a document is that app's to say, in its own words (D271).
+	const by = result.metadata?.['dev.loam/kept-by'];
+	if (result.error?.code === 'DOCUMENT_REFUSED_BY_APP' && typeof by === 'string')
+		return { whole: [by], vouched: [] };
 	if (!CATALOG_READS.includes(name)) return { whole: [], vouched: [] };
 	const text = JSON.stringify((result as { data?: unknown }).data ?? {});
 	const asked = (input as { instance?: unknown } | null)?.instance;
@@ -578,12 +458,14 @@ export function copilotPartsOf(
 	const { apps, scope } = deps;
 	const now = () => deps.clock?.now() ?? Date.now();
 	const preflight = () => import('./shell-preflight.js');
+	const cards = () => import('./confirmation-cards.js');
 	const shellTargets: NonNullable<CopilotDeps['shellTargets']> = async (name, input, context) =>
 		(await preflight()).shellTargets(name, input, context, {
 			deps,
 			documents,
 			linksOf: refs.linksOf,
 		});
+	documents.acts = async (...call) => (await refs.autonomy().resolveFor(...call))?.mode === 'act';
 	const parts = create({
 		providerMissing: () =>
 			refs.isDesktop?.() || deps.host === 'desktop' ? DESKTOP_PROVIDER_MISSING : undefined,
@@ -605,6 +487,10 @@ export function copilotPartsOf(
 		// 4.5 and 5.1: the entry's `labels`, whether it names the command, and the deployer's words for the instance.
 		mountOf: (name) => mountOf(apps(), name),
 		trusts: (instance) => apps().trusted?.(instance) === true,
+		asksOutside: (name) => {
+			const owner = apps().owners.get(name);
+			return owner?.recorded ? asksOutside(owner, apps().trusted?.(owner.instance)) : undefined;
+		},
 		// 5.3: a native or view app whose `http` grant is served.
 		holdsHttp: (name) => holdsGrant(apps(), name, 'http'),
 		instanceHoldsHttp: (instance) => {
@@ -662,17 +548,29 @@ export function copilotPartsOf(
 		// A preview's call is never suggested: a suggestion runs by its name, which the installed copy has too. It is asked,
 		// which the confirmations' gate refuses for a preview (phase 7's 5.5).
 		resolve: async (name, context, targets) => {
-			const resolved = await refs.autonomy().resolveFor(name, context, targets);
+			const { resolveFor } = refs.autonomy();
+			const app = changeAskedOf(context);
+			if (app) app.rule ??= await resolveFor(app.command, context, targets);
+			const resolved = await resolveFor(name, context, targets, app);
 			return resolved?.mode === 'suggest' && PREVIEW_MARK in context
 				? { ...resolved, mode: 'ask' }
 				: resolved;
 		},
 		// A preview's call by its draft too, whatever the installed copy of its name says (phase 7's 5.5).
-		heldBy: (name, call) =>
-			heldByOf(name, refs.definitionOf(name), apps()) ??
-			(call && PREVIEW_MARK in call
-				? heldByOf(name, refs.builder?.previewDefinitionOf?.(name), apps())
-				: undefined),
+		// A change that a connected app makes is asked for as the agent's own call of the app's command is (D271).
+		heldBy: (name, call) => {
+			const app = changeAskedOf(call);
+			if (app?.held === undefined && app)
+				app.held = heldByOf(app.command, refs.definitionOf(app.command), apps()) ?? null;
+			return (
+				(app?.deletes ? 'destructive' : undefined) ??
+				heldByOf(name, refs.definitionOf(name), apps()) ??
+				app?.held ??
+				(call && PREVIEW_MARK in call
+					? heldByOf(name, refs.builder?.previewDefinitionOf?.(name), apps())
+					: undefined)
+			);
+		},
 		// A mounted instance that does not serve the call's project refuses before any question (6.1's order, B7).
 		preflight: (name, context) => mountPreflight(name, context, apps(), scope),
 		// Lazy shell resource preflight (#3577) + builder preflight (phase 7 step 4), before autonomy enforcement.
@@ -706,12 +604,16 @@ export function copilotPartsOf(
 		// Phase 7's 3.7: an agent's `app-preview` beyond the person's confirmed baseline asks.
 		// Phase 7's 13.2: an agent's `automation-create` is asked whatever the rows say, since it acts after the session.
 		automationAdmit: refs.automations?.admit,
-		ceilingOf: async (name, input, context, tainted) =>
-			name === 'automation-create'
+		// An app that has a document made or changed is asked as a call to it is (D271).
+		ceilingOf: async (name, input, context, tainted) => {
+			const app = changeAskedOf(context);
+			if (app) return { ...app, apps: [app.instance] };
+			return name === 'automation-create'
 				? 'automation'
 				: name === 'document-sync'
-					? (await preflight()).syncAskedOf(context)
-					: refs.builder?.ceilingOf?.(name, input, context, tainted),
+					? syncAskedOf(context)
+					: refs.builder?.ceilingOf?.(name, input, context, tainted);
+		},
 		declares: (name) => refs.confirmPromptOf(name) !== undefined,
 		personSession: refs.personSession,
 		confirmationOf: (id, person, options = {}) => {
@@ -721,17 +623,17 @@ export function copilotPartsOf(
 			}
 			// Serialize with the person's confirmation writes so a reshow batch and its observe swap
 			// are never observed mid-transition (#2307).
-			return refs.confirmations().chain(person, () =>
-				readerCard(deps.store, scope, now, {
+			return refs.confirmations().chain(person, async () =>
+				(await cards()).readerCard(deps.store, scope, now, {
 					heldBy: (name) => heldByOf(name, refs.definitionOf(name), apps()),
 					declares: (name) => refs.confirmPromptOf(name) !== undefined,
 				})(id, person, options)
 			);
 		},
 		allows: (actor, target) => scope.allows(actor as AccessActorV1, target),
-		pendingAsked: (person, traceId) => {
+		pendingAsked: async (person, traceId) => {
 			noteRead(deps, { traceId }, 'confirmation');
-			return pendingAskedOf(deps.store, scope.workspace.id, person, now());
+			return (await cards()).pendingAskedOf(deps.store, scope.workspace.id, person, now());
 		},
 		// By the session and turn the kernel stored on each, or one id; with no call, on the kernel's clock (3.5).
 		withdraw: (context, match, person) =>
@@ -798,6 +700,8 @@ export function genericAskedFor(
 	instance: string | undefined,
 	enforced: {
 		asked: Omit<Partial<ConfirmationAskedV1>, 'chain'> & { chain: ReadonlyArray<{ id: string }> };
+		/** What a connected app would do, or be asked, whose words it has already (D271). */
+		change?: Partial<ChangeAskedV1>;
 	},
 	titleOf: (id: string) => string = (id) => id
 ): ReturnType<typeof genericAskedOf> | undefined {
@@ -807,18 +711,21 @@ export function genericAskedFor(
 			typeof genericAskedOf
 		>[2];
 	// What no setting changes first; then taint, which the sources say; then a trusted app's own label, or an outside
-	// agent's use of an app that is not trusted (#5633).
+	// agent's use of an app that is not trusted, or not with that command (#5633).
 	const held =
 		named('destructive', 'approval') ??
-		(enforced.asked.reason === 'taint' ? undefined : named('sends', 'unsaid', 'outside', 'target'));
+		(enforced.asked.reason === 'taint'
+			? undefined
+			: named('sends', 'unsaid', 'outside', 'unlisted', 'target'));
 	const { reason, sources, apps } = enforced.asked;
+	const { marked, says } = enforced.change ?? {};
 	const made = genericAskedOf(
 		definition,
 		instance ?? 'shell',
 		held,
 		reason === 'taint' ? sources?.map(titleOf) : undefined
 	);
-	// `document-sync` (D263).
-	if (apps?.length) made.prompt += ` It asks ${apps.map(titleOf).join(', ')} what they hold.`;
+	if (held === 'destructive' && marked) made.prompt = marked;
+	if (apps?.length) made.prompt += ` ${says}`;
 	return made;
 }

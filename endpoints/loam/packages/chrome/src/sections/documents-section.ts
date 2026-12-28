@@ -15,11 +15,10 @@ import '@lushly-dev/violet-elements/select/define';
 import type { VioletSelect } from '@lushly-dev/violet-elements/select';
 import { formatRoute } from '../route-format.js';
 import type { Keepers } from './connected.js';
-import { keepersOf, keptIn, openRow } from './documents-kept.js';
+import { actions, keepersOf, keptIn, openRow } from './documents-kept.js';
 import { documentsStyles } from './documents-styles.js';
 import { changesDocuments, dateOf, el, isoOf, numberOf, resetsProjectAccess } from './dom.js';
 
-const DAY_MS = 86_400_000;
 /** How many rows the list reads at a time. */
 const PAGE = 200;
 /**
@@ -128,7 +127,8 @@ export class LoamDocumentsSection extends FASTElement {
 	/** Whether a connected app keeps some of them, and how those show (D263). */
 	#kept = false;
 	#keepers: Keepers | undefined;
-	#trashDays = 30;
+	/** The last two cells of a row in the trash. */
+	#trashed?: ReturnType<Awaited<ReturnType<typeof actions>>['trashCells']>;
 	#reads = 0;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#unsubscribe: (() => void) | null = null;
@@ -278,10 +278,14 @@ export class LoamDocumentsSection extends FASTElement {
 		const read = ++this.#reads;
 		const scope = this.#scope;
 		try {
-			const [types, listed, workspace, projects] = await Promise.all([
+			const [types, listed, trashed, projects] = await Promise.all([
 				kernel.call<{ types: DocumentTypeV1[] }>('document-type-list', { all: true }),
 				this.#list(kernel),
-				kernel.call<{ trashDays?: number }>('workspace-get'),
+				this.status === 'trashed'
+					? actions()
+							.then((late) => late.keptOf(kernel).then(late.trashCells))
+							.catch(reportError)
+					: undefined,
 				// Read again with the rows, so a renamed project's column follows (T-N1).
 				kernel.call<{ projects: Array<{ id: string; slug: string; name: string }> }>(
 					'project-list',
@@ -297,7 +301,7 @@ export class LoamDocumentsSection extends FASTElement {
 			this.#keepers = keepers;
 			if (!listed.success) throw new Error(listed.error?.message ?? 'document-list failed');
 			this.#types = new Map((types.data?.types ?? []).map((type) => [type.id, type]));
-			this.#trashDays = workspace.data?.trashDays ?? 30;
+			this.#trashed = trashed || undefined;
 			this.projects = new Map(
 				(projects.data?.projects ?? []).map((row) => [row.id, { slug: row.slug, name: row.name }])
 			);
@@ -381,33 +385,17 @@ export class LoamDocumentsSection extends FASTElement {
 				const note = this.#keepers?.note(record);
 				const cells: Array<Node | string> = [
 					el('td', {}, title, ...(note ? [el('p', { class: 'muted', dir: 'auto' }, note)] : [])),
-					el('td', { dir: 'auto' }, this.#types.get(record.type)?.title ?? record.type),
+					el(
+						'td',
+						{ dir: 'auto' },
+						this.#keepers?.kind(record)?.title ?? this.#types.get(record.type)?.title ?? record.type
+					),
 					...(this.all ? [el('td', { dir: 'auto' }, project?.name ?? 'Workspace')] : []),
 					el('td', {}, el('time', { datetime: isoOf(record.updatedAt) }, dateOf(record.updatedAt))),
 					el('td', { dir: 'auto' }, this.#keepers?.owner(record) ?? ownerOf(record.owner)),
 				];
-				if (trash) {
-					const at = record.trashedAt ?? record.updatedAt;
-					cells.push(
-						el(
-							'td',
-							{},
-							`Trashed ${dateOf(at)}, kept until ${dateOf(at + this.#trashDays * DAY_MS)}`
-						)
-					);
-					const restore = el(
-						'button',
-						{
-							type: 'button',
-							class: 'button',
-							'data-document': record.id,
-							'aria-label': `Restore ${record.title}`,
-						},
-						'Restore'
-					);
-					restore.addEventListener('click', () => void this.#restore(record, index));
-					cells.push(el('td', {}, restore));
-				}
+				if (trash)
+					cells.push(...(this.#trashed?.(record, () => void this.#restore(record, index)) ?? []));
 				return el('tr', {}, ...cells);
 			}),
 			this.#refocus,
@@ -448,15 +436,14 @@ export class LoamDocumentsSection extends FASTElement {
 
 	async #restore(record: DocumentRecordV1, at: number): Promise<void> {
 		const scope = this.#scope;
-		const result = await this.kernel?.call('document-restore', { document: record.id });
+		const { kernel } = this;
+		if (!kernel) return;
+		const late = await actions();
+		const { success, words } = await late.restore(kernel.personCall(), record);
 		if (scope !== this.#scope) return;
 		// Only while the trash still shows: a view left meanwhile takes no focus from it later.
-		if (result?.success && this.status === 'trashed') this.#refocus = at;
-		await this.#say(
-			result?.success
-				? `${record.title} restored`
-				: `${record.title} was not restored: ${result?.error?.message ?? 'it failed'}`
-		);
+		if (success && this.status === 'trashed') this.#refocus = at;
+		await this.#say(words);
 	}
 
 	/** The type and tag pickers, from the types and the tags of what is listed, the choice kept. */

@@ -34,6 +34,8 @@ export interface ListedDocumentV1 {
 	title: string;
 	/** The time as the app gave it, even one ahead of this clock, so the same answer always reads the same. */
 	updatedAt: number | null;
+	/** Which of the type's kinds it is, by its id, where the app says (D271). */
+	kind?: string;
 }
 
 /** What was read, or what is wrong with it, for a person to pass to who makes the app. */
@@ -53,14 +55,20 @@ const own = (held: Readonly<Record<string, unknown>>, key: string): unknown =>
 	Object.hasOwn(held, key) ? held[key] : undefined;
 
 /** An app's text as a person reads it: cleaned, and cut at `max` UTF-16 units, or undefined with nothing to see in it. */
-function shownText(value: string, max: number, { BLANK, clean }: ShownWords): string | undefined {
+export function shownText(
+	value: string,
+	max: number,
+	{ BLANK, clean }: ShownWords
+): string | undefined {
 	// Read no further than could be kept, however long it is.
 	const cleaned = clean(value.slice(0, max * 8), max).slice(0, max);
-	return BLANK.test(cleaned) ? undefined : cleaned.replace(/[\ud800-\udbff]$/, '').trim();
+	return BLANK.test(cleaned)
+		? undefined
+		: cleaned.replace(/[\ud800-\udbff]$/, '').trim() || undefined;
 }
 
 /** Any text a person might choose, with no control character and no half of a pair, which two ids could share. */
-const isId = (value: unknown): value is string =>
+export const isId = (value: unknown): value is string =>
 	typeof value === 'string' &&
 	value.length > 0 &&
 	value.length <= LIST_LIMITS.id &&
@@ -102,7 +110,7 @@ export function readList(
 	words: ShownWords,
 	project?: string
 ): ReadListV1 {
-	const { command, items, id = 'id', title = 'title', updated } = type.list;
+	const { command, items, id = 'id', title = 'title', updated, kind } = type.list;
 	const wrong = (what: string): ReadListV1 => ({
 		code: 'DOCUMENT_LIST_INVALID',
 		message: `\`${command}\` answered with ${what}`,
@@ -144,21 +152,27 @@ export function readList(
 		const changed = time === undefined || time === null ? null : readTime(time);
 		if (changed === undefined)
 			return wrong(`${at} with a time that is neither ISO 8601 text nor milliseconds since 1970`);
+		const is = kind === undefined ? undefined : own(entry, kind);
 		entries.push({
 			id: held,
 			// One with nothing to see in it is called what it is, so its row can be read and chosen.
 			title: shownText(named, LIST_LIMITS.title, words) ?? type.title,
 			updatedAt: changed,
+			// A kind the manifest does not name counts as none: the app may be newer than its manifest here.
+			...(type.kinds?.some((each) => each.id === is) ? { kind: is as string } : {}),
 		});
 	}
 	return { entries, incomplete: incomplete === true };
 }
 
-/** What was read for each type, by its id: each entry as its id, title and time, so it is never longer than the answer. */
+/**
+ * What was read for each type, by its id: each entry as its id, title and time, and its kind where it has one, so it is
+ * never longer than the answer.
+ */
 export interface KeptAnswerV1 {
 	read: Record<
 		string,
-		| { entries: Array<[string, string, number | null]>; incomplete?: true }
+		| { entries: Array<[string, string, number | null, string?]>; incomplete?: true }
 		| Exclude<ReadListV1, { entries: unknown }>
 	>;
 }
@@ -211,7 +225,12 @@ export function keepAnswer(
 						type.id,
 						'entries' in answer
 							? {
-									entries: answer.entries.map(({ id, title, updatedAt }) => [id, title, updatedAt]),
+									entries: answer.entries.map(({ id, title, updatedAt, kind }) => [
+										id,
+										title,
+										updatedAt,
+										...(kind === undefined ? [] : [kind]),
+									]),
 									...(answer.incomplete ? { incomplete: true } : {}),
 								}
 							: answer,
@@ -233,7 +252,12 @@ export function keptFor(data: unknown, id: string): ReadListV1 | undefined {
 	const held = (data as Partial<KeptAnswerV1> | undefined)?.read?.[id];
 	return held && 'entries' in held
 		? {
-				entries: held.entries.map(([id, title, updatedAt]) => ({ id, title, updatedAt })),
+				entries: held.entries.map(([id, title, updatedAt, kind]) => ({
+					id,
+					title,
+					updatedAt,
+					...(kind === undefined ? {} : { kind }),
+				})),
 				incomplete: held.incomplete === true,
 			}
 		: held;

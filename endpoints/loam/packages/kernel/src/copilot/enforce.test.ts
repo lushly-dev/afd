@@ -19,7 +19,7 @@ import { createKernel } from '../kernel.js';
 import { createFixedEnvironment } from '../testing.js';
 import type { LoamKernel } from '../types.js';
 import { createCopilotParts } from './commands.js';
-import { SUGGESTION_TABLE, SUGGESTION_TTL_MS } from './enforce.js';
+import { gateHooksOf, SUGGESTION_TABLE, SUGGESTION_TTL_MS } from './enforce.js';
 import { createHealth, FLAG_ASKS } from './health.js';
 import { createCopilotHost } from './host.js';
 import type { CopilotTurnV1 } from './types.js';
@@ -106,6 +106,16 @@ async function until(check: () => Promise<boolean>): Promise<void> {
 	}
 	throw new Error('Never held');
 }
+
+describe('an agent outside Loam, with no word on which apps are trusted (#5633)', () => {
+	it('is asked for every command of a mounted app, and for none of Loam’s own', () => {
+		const { asksOutside } = gateHooksOf({
+			mountOf: (name) => (name === 'post-send' ? {} : undefined),
+		});
+		expect(asksOutside?.('post-send')).toBe('outside');
+		expect(asksOutside?.('document-get')).toBeUndefined();
+	});
+});
 
 describe('P5-A5: act, ask and suggest, in 6.1’s order', () => {
 	it('acts on a read, asks before a mutation with why, and suggests where the person said so', async () => {

@@ -269,7 +269,9 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"open",
 			"create",
 			"rename",
-			"remove"
+			"remove",
+			"restore",
+			"kinds"
 		],
 		"/ui/documents/*/instance_commands": [],
 		"/ui/documents/*/scope_levels": [],
@@ -305,7 +307,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"items",
 			"id",
 			"title",
-			"updated"
+			"updated",
+			"kind"
 		],
 		"/ui/documents/*/open": [
 			"command",
@@ -315,7 +318,9 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		"/ui/documents/*/create": [
 			"command",
 			"title",
-			"id"
+			"id",
+			"kind",
+			"request"
 		],
 		"/ui/documents/*/rename": [
 			"command",
@@ -325,6 +330,16 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		"/ui/documents/*/remove": [
 			"command",
 			"id"
+		],
+		"/ui/documents/*/restore": [
+			"command",
+			"id"
+		],
+		"/ui/documents/*/kinds": [],
+		"/ui/documents/*/kinds/*": [
+			"id",
+			"title",
+			"icon"
 		],
 		"/ui/new": [],
 		"/ui/new/*": [
