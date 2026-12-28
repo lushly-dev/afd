@@ -762,6 +762,28 @@ async fn an_import_resumed_after_a_stop_reads_only_what_is_left() {
     assert_eq!(again["updated"], 1, "{again}");
 }
 
+#[tokio::test]
+async fn an_import_skips_a_file_over_64_mib_and_imports_later_files() {
+    let fx = Fx::with(&store_config());
+    let huge_path = fx.path("spaces/main/handbook/a_huge.md");
+    let huge = std::fs::File::create(&huge_path).unwrap();
+    huge.set_len(65 * 1024 * 1024).unwrap();
+    fx.handbook("b_small.md", "# Small\n");
+
+    // `limit: 1` proves skipping the 65 MiB file spends no file or byte budget.
+    let imported = ok(&fx
+        .cli(
+            "sources-import",
+            json!({ "collection": "handbook", "limit": 1 }),
+        )
+        .await);
+    assert_eq!(imported["skipped"]["SOURCE_TOO_LARGE"], 1, "{imported}");
+    assert_eq!(imported["added"], 1, "{imported}");
+    assert_eq!(imported["remaining"], false, "{imported}");
+    assert_eq!(imported["stoppedAfter"], Value::Null, "{imported}");
+    assert_eq!(fx.ids("main"), ["handbook/b_small"]);
+}
+
 mod race {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1074,6 +1096,8 @@ mod race {
         page: usize,
         /// Deleted from the store when a later page is listed.
         deleted_between_pages: Vec<&'static str>,
+        /// Optional path whose `content_read` returns `HostError::TooLarge`.
+        too_large_path: Option<&'static str>,
     }
 
     impl ExportServices {
@@ -1113,6 +1137,7 @@ mod race {
                 max_file_bytes: 1024 * 1024,
                 page: 100,
                 deleted_between_pages: Vec::new(),
+                too_large_path: None,
             }
         }
 
@@ -1150,7 +1175,12 @@ mod race {
 
     impl ConfigServices for ExportServices {}
     impl LogServices for ExportServices {}
-    impl PackServices for ExportServices {}
+    impl PackServices for ExportServices {
+        fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
+            assert_eq!((pack, path), ("frontmatter", "data/schema.json"));
+            Ok(SCHEMA_JSON.to_vec())
+        }
+    }
     impl EventServices for ExportServices {}
     impl ClockServices for ExportServices {}
     impl RandomServices for ExportServices {}
@@ -1184,6 +1214,9 @@ mod race {
             _collection: &str,
             path: &str,
         ) -> Result<Vec<u8>, HostError> {
+            if self.too_large_path == Some(path) {
+                return Err(HostError::TooLarge("call byte cap reached".to_owned()));
+            }
             let files = self.files.lock().unwrap();
             let file = files.get(path).cloned();
             file.ok_or_else(|| HostError::NotFound(path.to_owned()))
@@ -1299,5 +1332,24 @@ mod race {
         assert_eq!(data["exported"], 0, "{data}");
         assert_eq!(data["refused"], json!(["a.md"]), "{data}");
         assert_eq!(data["stoppedAfter"], "handbook/a", "{data}");
+    }
+
+    #[test]
+    fn an_import_that_stops_before_its_first_file_keeps_after() {
+        let services = ExportServices {
+            too_large_path: Some("b.md"),
+            ..ExportServices::new(&["a", "b"], &["a", "b"])
+        };
+        let mut cx = Cx::new(operator("sources-import"), services);
+        let outcome = umbel_plugin_sources_filesystem::plugin().handle(
+            "sources-import",
+            json!({ "collection": "handbook", "after": "a.md" }),
+            &mut cx,
+        );
+        let val = outcome.into_value();
+        assert_eq!(val["success"], true, "{val}");
+        assert_eq!(val["data"]["added"], 0, "{val}");
+        assert_eq!(val["data"]["remaining"], true, "{val}");
+        assert_eq!(val["data"]["stoppedAfter"], "a.md", "{val}");
     }
 }

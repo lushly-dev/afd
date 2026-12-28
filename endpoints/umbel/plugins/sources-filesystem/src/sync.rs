@@ -394,10 +394,10 @@ pub(crate) fn sync_collection(
         state,
         without: HashSet::new(),
     };
-    let mut previous: Option<&str> = None;
+    let resume = import.and_then(|import| import.after.as_deref());
+    let mut previous: Option<&str> = resume;
     let mut walked = true;
 
-    let resume = import.and_then(|import| import.after.as_deref());
     for candidate in &candidates {
         if resume.is_some_and(|after| candidate.path.as_str() <= after) {
             continue;
@@ -428,9 +428,23 @@ pub(crate) fn sync_collection(
             previous = Some(&candidate.path);
             continue;
         }
+        // Check the collection's size cap before the run's budget: an oversized file is never read,
+        // costs no budget, and must not block later files or deletion cleanup.
+        if candidate.size > collection.info.max_file_bytes {
+            run.skip(
+                candidate,
+                seen.as_ref(),
+                "SOURCE_TOO_LARGE",
+                None,
+                key,
+                &mut work,
+            )?;
+            previous = Some(&candidate.path);
+            continue;
+        }
         // A sealed caller's budget is spent in `process`, on the files it can read alone.
         if run.sealed.is_none() {
-            if budget.files == 0 || budget.bytes + candidate.size > MAX_RUN_BYTES {
+            if budget.files == 0 || budget.bytes.saturating_add(candidate.size) > MAX_RUN_BYTES {
                 walked = false;
                 break;
             }
@@ -568,10 +582,13 @@ impl Sync<'_> {
                     Ok(rev) => Some(rev),
                     // Gone already, or changed by another process since: the file is gone either way.
                     Err(HostError::NotFound(_)) => None,
-                    Err(HostError::Conflict { .. }) => self
-                        .cx
-                        .doc_delete(self.space, &id, Expect::Any, envelope)
-                        .ok(),
+                    Err(HostError::Conflict { .. }) => {
+                        match self.cx.doc_delete(self.space, &id, Expect::Any, envelope) {
+                            Ok(rev) => Some(rev),
+                            Err(HostError::NotFound(_)) => None,
+                            Err(error) => return Err(error),
+                        }
+                    }
                     Err(error) => return Err(error),
                 };
                 work.report.revs.extend(rev);
@@ -599,9 +616,6 @@ impl Sync<'_> {
         work: &mut Work,
     ) -> Result<Step, HostError> {
         let (cx, space, collection) = (self.cx, self.space, self.collection);
-        if candidate.size > collection.info.max_file_bytes {
-            return self.skip(candidate, seen, "SOURCE_TOO_LARGE", None, key, work);
-        }
         let bytes = match cx.content_read(space, &collection.info.id, &candidate.path) {
             Ok(bytes) => bytes,
             // The file vanished between the listing and the read: the next run sees it gone.
@@ -759,7 +773,9 @@ impl Sync<'_> {
         // before writing one, so `remaining` says that a document it can read waits.
         let readable_document = self.reads(access.tokens());
         if self.sealed.is_some() && readable_document {
-            if budget.files == 0 || budget.readable_bytes + candidate.size > MAX_RUN_BYTES {
+            if budget.files == 0
+                || budget.readable_bytes.saturating_add(candidate.size) > MAX_RUN_BYTES
+            {
                 return Ok(Step::Stop);
             }
             budget.files -= 1;

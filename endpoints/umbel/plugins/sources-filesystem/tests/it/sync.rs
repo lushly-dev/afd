@@ -857,3 +857,386 @@ async fn status_counts_what_changed_without_reading_or_writing() {
     // It is not a mutation: no event, no revision.
     assert!(after["metadata"]["dev.umbel/mutation"].is_null());
 }
+
+#[tokio::test]
+async fn a_file_over_64_mib_is_skipped_and_later_files_still_sync() {
+    let fx = Fx::new();
+    fx.handbook("gone.md", "# Gone\n");
+    fx.sync(json!({})).await;
+    fx.remove("spaces/main/handbook/gone.md");
+
+    let huge_path = fx.path("spaces/main/handbook/a_huge.md");
+    let huge = std::fs::File::create(&huge_path).unwrap();
+    huge.set_len(65 * 1024 * 1024).unwrap();
+    fx.handbook("b_small.md", "# Small\n");
+
+    // `limit: 1` also proves the skipped 65 MiB file spends no file or byte budget.
+    let first = fx.sync(json!({ "limit": 1 })).await;
+    let handbook = collection(&first, "handbook");
+    assert_eq!(
+        handbook["skipped"]["reasons"]["SOURCE_TOO_LARGE"], 1,
+        "{first}"
+    );
+    assert_eq!(handbook["added"], 1, "{first}");
+    assert_eq!(handbook["deleted"], 1, "{first}");
+    assert_eq!(handbook["remaining"], false, "{first}");
+    assert_eq!(handbook["stoppedAfter"], json!(null), "{first}");
+    assert_eq!(fx.ids("main"), ["handbook/b_small"]);
+
+    let second = fx.sync(json!({})).await;
+    let handbook = collection(&second, "handbook");
+    assert_eq!(handbook["added"], 0, "{second}");
+    assert_eq!(handbook["updated"], 0, "{second}");
+    assert_eq!(handbook["deleted"], 0, "{second}");
+    assert_eq!(handbook["unchanged"], 1, "{second}");
+    assert_eq!(
+        handbook["skipped"]["reasons"]["SOURCE_TOO_LARGE"], 1,
+        "{second}"
+    );
+    assert_eq!(handbook["remaining"], false, "{second}");
+    assert_eq!(handbook["fromRev"], json!(null), "{second}");
+}
+
+#[tokio::test]
+async fn status_does_not_count_a_removed_skipped_file_as_deleted() {
+    let fx = Fx::new();
+    fx.handbook("ok.md", "# OK\n");
+    fx.write("spaces/main/handbook/bad.md", &[0xFF, 0xFE, 0x00]);
+    let synced = fx.sync(json!({})).await;
+    assert_eq!(collection(&synced, "handbook")["added"], 1);
+    assert_eq!(
+        collection(&synced, "handbook")["skipped"]["reasons"]["SOURCE_UNREADABLE"],
+        1
+    );
+
+    fx.remove("spaces/main/handbook/ok.md");
+    fx.remove("spaces/main/handbook/bad.md");
+    let status = json_of(fx.cli("sources-status", json!({})).await);
+    let handbook = collection(&status, "handbook");
+    assert_eq!(handbook["deleted"], 1, "{status}");
+    assert_eq!(handbook["changedSinceLastSync"], 1, "{status}");
+    assert_eq!(changed_ids(handbook), ["handbook/ok"]);
+
+    // Removing only a skipped file reports zero deleted in both status and sync.
+    fx.sync(json!({})).await;
+    fx.write("spaces/main/handbook/bad2.md", &[0xFF, 0xFE, 0x00]);
+    fx.sync(json!({})).await;
+    fx.remove("spaces/main/handbook/bad2.md");
+    let status = json_of(fx.cli("sources-status", json!({})).await);
+    let handbook = collection(&status, "handbook");
+    assert_eq!(handbook["deleted"], 0, "{status}");
+    assert_eq!(handbook["changedSinceLastSync"], 0, "{status}");
+    let synced = fx.sync(json!({})).await;
+    assert_eq!(collection(&synced, "handbook")["deleted"], 0, "{synced}");
+}
+
+mod delete_retry {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use umbel_sdk::{
+        CallContext, ClockServices, CollectionInfo, ConfigServices, ContentEntry, ContentServices,
+        ContentWriteServices, Cx, DeriveServices, DocumentServices, DocumentWriteServices,
+        EventServices, GraphServices, GraphWriteServices, HostError, IndexServices,
+        IndexWriteServices, LogServices, MaintenanceServices, MemoryServices, MemoryWriteServices,
+        PackServices, Plugin, RandomServices, ReaderServices, RecordServices, RecordWriteServices,
+    };
+    use umbel_store::{
+        ContentHash, DocMeta, Envelope, Expect, ListQuery, Origin, Page, Record, RecordMeta, Rev,
+        Sensitivity,
+    };
+
+    const SCHEMA_JSON: &[u8] = include_bytes!("../../packs/frontmatter/data/schema.json");
+
+    fn shard_id(collection: &str, path: &str) -> String {
+        let hash = ContentHash::of(path.as_bytes()).to_string();
+        let hex = hash.strip_prefix("sha256:").unwrap().get(..2).unwrap();
+        format!("{collection}/{hex}")
+    }
+
+    fn envelope() -> Envelope {
+        Envelope {
+            version: umbel_store::ENVELOPE_VERSION,
+            origin: Origin::DocumentDerived,
+            space: "main".to_owned(),
+            plugin: Some("sources".to_owned()),
+            agent: None,
+            principal: None,
+            session: None,
+            trace_id: None,
+            observed_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            valid_from: None,
+            valid_until: None,
+            confidence: None,
+            authority: None,
+            sources: None,
+            generated: None,
+            content_hash: None,
+            derived_from: None,
+            access: vec!["space".to_owned()],
+            sensitivity: Some(Sensitivity::Internal),
+            redactions: None,
+            constraints: None,
+            confirmation: None,
+            delegation_chain: None,
+        }
+    }
+
+    #[derive(Clone)]
+    struct DeleteStub {
+        records: Arc<Mutex<BTreeMap<(String, String), Record>>>,
+        delete_results: Arc<Mutex<VecDeque<Result<Rev, HostError>>>>,
+        delete_expects: Arc<Mutex<Vec<Expect>>>,
+        next_rev: Arc<Mutex<Rev>>,
+    }
+
+    impl DeleteStub {
+        fn with_gone_file(results: Vec<Result<Rev, HostError>>) -> (Self, String, ContentHash) {
+            let doc_hash = ContentHash::of(b"# Gone\n");
+            let shard = shard_id("handbook", "gone.md");
+            let body = json!({
+                "version": 1,
+                "sets": [[["space"], "internal"]],
+                "files": {
+                    "gone.md": [7, 1_767_225_600_000_i64, doc_hash.to_string(), null, 0, "inherit", "cfg"]
+                }
+            });
+            let mut records = BTreeMap::new();
+            records.insert(
+                ("sync-shard".to_owned(), shard.clone()),
+                Record {
+                    ns: "sources".to_owned(),
+                    kind: "sync-shard".to_owned(),
+                    id: shard.clone(),
+                    rev: 1,
+                    content_hash: ContentHash::of(body.to_string().as_bytes()),
+                    body,
+                    envelope: envelope(),
+                },
+            );
+            (
+                Self {
+                    records: Arc::new(Mutex::new(records)),
+                    delete_results: Arc::new(Mutex::new(results.into())),
+                    delete_expects: Arc::new(Mutex::new(Vec::new())),
+                    next_rev: Arc::new(Mutex::new(2)),
+                },
+                shard,
+                doc_hash,
+            )
+        }
+
+        fn shard_has_path(&self, shard: &str, path: &str) -> bool {
+            let records = self.records.lock().unwrap();
+            records
+                .get(&("sync-shard".to_owned(), shard.to_owned()))
+                .and_then(|record| record.body["files"].as_object())
+                .is_some_and(|files| files.contains_key(path))
+        }
+
+        fn sync(&self) -> Value {
+            let call = CallContext {
+                command: "sources-sync".to_owned(),
+                trace_id: "trace-delete-retry".to_owned(),
+                space: Some("main".to_owned()),
+                spaces: vec!["main".to_owned()],
+                actor_kind: "human".to_owned(),
+                actor_id: Some("ada".to_owned()),
+                interface: "cli".to_owned(),
+                person: true,
+                ..CallContext::default()
+            };
+            let mut cx = Cx::new(call, self.clone());
+            umbel_plugin_sources_filesystem::plugin()
+                .handle("sources-sync", json!({}), &mut cx)
+                .into_value()
+        }
+    }
+
+    impl ConfigServices for DeleteStub {}
+    impl LogServices for DeleteStub {}
+    impl PackServices for DeleteStub {
+        fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
+            assert_eq!((pack, path), ("frontmatter", "data/schema.json"));
+            Ok(SCHEMA_JSON.to_vec())
+        }
+    }
+    impl EventServices for DeleteStub {}
+    impl ClockServices for DeleteStub {
+        fn now_ms(&self) -> Result<i64, HostError> {
+            Ok(1_767_225_600_000)
+        }
+    }
+    impl RandomServices for DeleteStub {}
+    impl ContentServices for DeleteStub {
+        fn content_collections(&self, _space: &str) -> Result<Vec<CollectionInfo>, HostError> {
+            Ok(vec![CollectionInfo {
+                id: "handbook".to_owned(),
+                kind: "markdown".to_owned(),
+                include: vec!["**/*.md".to_owned()],
+                exclude: Vec::new(),
+                access: vec!["space".to_owned()],
+                sensitivity: "internal".to_owned(),
+                default_type: "document".to_owned(),
+                strict: false,
+                max_file_bytes: 1024 * 1024,
+                source: "files".to_owned(),
+            }])
+        }
+
+        fn content_list(
+            &self,
+            _space: &str,
+            _collection: &str,
+            _after: Option<&str>,
+            _limit: u32,
+        ) -> Result<Page<ContentEntry>, HostError> {
+            Ok(Page {
+                items: Vec::new(),
+                next: None,
+            })
+        }
+    }
+    impl ContentWriteServices for DeleteStub {}
+    impl DocumentServices for DeleteStub {
+        fn doc_list(&self, _space: &str, _query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
+            Ok(Page {
+                items: Vec::new(),
+                next: None,
+            })
+        }
+    }
+    impl DocumentWriteServices for DeleteStub {
+        fn doc_delete(
+            &self,
+            _space: &str,
+            id: &str,
+            expect: Expect,
+            _envelope: Envelope,
+        ) -> Result<Rev, HostError> {
+            assert_eq!(id, "handbook/gone");
+            self.delete_expects.lock().unwrap().push(expect);
+            self.delete_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra doc_delete call")
+        }
+    }
+    impl RecordServices for DeleteStub {
+        fn record_list(
+            &self,
+            _space: &str,
+            kind: &str,
+            after: Option<&str>,
+            _limit: u32,
+        ) -> Result<Page<Record>, HostError> {
+            let records = self.records.lock().unwrap();
+            let items = records
+                .iter()
+                .filter(|((k, id), _)| k == kind && after.is_none_or(|a| id.as_str() > a))
+                .map(|(_, record)| record.clone())
+                .collect();
+            Ok(Page { items, next: None })
+        }
+    }
+    impl RecordWriteServices for DeleteStub {
+        fn record_put(
+            &self,
+            _space: &str,
+            kind: &str,
+            id: &str,
+            body: Value,
+            env: Envelope,
+            _expect: Expect,
+        ) -> Result<RecordMeta, HostError> {
+            let mut rev_guard = self.next_rev.lock().unwrap();
+            let rev = *rev_guard;
+            *rev_guard += 1;
+            let content_hash = ContentHash::of(body.to_string().as_bytes());
+            let record = Record {
+                ns: "sources".to_owned(),
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+                rev,
+                content_hash: content_hash.clone(),
+                body,
+                envelope: env,
+            };
+            self.records
+                .lock()
+                .unwrap()
+                .insert((kind.to_owned(), id.to_owned()), record);
+            Ok(RecordMeta {
+                ns: "sources".to_owned(),
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+                rev,
+                content_hash,
+            })
+        }
+    }
+    impl IndexServices for DeleteStub {}
+    impl IndexWriteServices for DeleteStub {}
+    impl GraphServices for DeleteStub {}
+    impl GraphWriteServices for DeleteStub {}
+    impl DeriveServices for DeleteStub {}
+    impl MaintenanceServices for DeleteStub {
+        fn checkpoint(&self, _space: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+    impl ReaderServices for DeleteStub {}
+    impl MemoryServices for DeleteStub {}
+    impl MemoryWriteServices for DeleteStub {}
+
+    #[test]
+    fn remove_propagates_non_not_found_error_on_conflict_retry() {
+        let (stub, shard, doc_hash) = DeleteStub::with_gone_file(vec![
+            Err(HostError::Conflict { current: None }),
+            Err(HostError::Busy("store locked".to_owned())),
+        ]);
+        let failed = stub.sync();
+        assert_eq!(failed["success"], false, "{failed}");
+        assert_eq!(failed["error"]["code"], "STORE_BUSY", "{failed}");
+        assert_eq!(
+            *stub.delete_expects.lock().unwrap(),
+            vec![Expect::Hash(doc_hash.clone()), Expect::Any]
+        );
+        assert!(
+            stub.shard_has_path(&shard, "gone.md"),
+            "failed retry must keep the file in sync state"
+        );
+
+        // Next run tries again because the state entry stayed.
+        stub.delete_results.lock().unwrap().push_back(Ok(10));
+        let recovered = stub.sync();
+        assert_eq!(recovered["success"], true, "{recovered}");
+        assert_eq!(
+            recovered["data"]["collections"][0]["deleted"], 1,
+            "{recovered}"
+        );
+        assert!(
+            !stub.shard_has_path(&shard, "gone.md"),
+            "subsequent successful delete removes the file from sync state"
+        );
+
+        // Control: Conflict followed by NotFound succeeds and removes the state entry.
+        let (control, shard, doc_hash) = DeleteStub::with_gone_file(vec![
+            Err(HostError::Conflict { current: None }),
+            Err(HostError::NotFound("already deleted".to_owned())),
+        ]);
+        let ok = control.sync();
+        assert_eq!(ok["success"], true, "{ok}");
+        assert_eq!(ok["data"]["collections"][0]["deleted"], 1, "{ok}");
+        assert_eq!(
+            *control.delete_expects.lock().unwrap(),
+            vec![Expect::Hash(doc_hash), Expect::Any]
+        );
+        assert!(
+            !control.shard_has_path(&shard, "gone.md"),
+            "NotFound retry counts as already deleted and clears sync state"
+        );
+    }
+}
