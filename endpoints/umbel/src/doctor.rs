@@ -351,9 +351,14 @@ pub(crate) fn inspect_with(
         Some(Ok((spaces, _))) => spaces.iter().map(|space| space.id.clone()).collect(),
         _ => Vec::new(),
     };
-    let config = file
+    let (config, config_error) = match file
         .as_ref()
-        .and_then(|file| file.clone().into_config(&located.root).ok());
+        .map(|file| file.clone().into_config(&located.root))
+    {
+        Some(Ok(config)) => (Some(config), None),
+        Some(Err(error)) => (None, Some(error)),
+        None => (None, None),
+    };
     let lock_timeout_ms = config.as_ref().map_or(DEFAULT_LOCK_TIMEOUT_MS, |config| {
         config.journal.lock_timeout_ms
     });
@@ -425,10 +430,39 @@ pub(crate) fn inspect_with(
         &located.root,
         catalog,
     ));
+    record_uncovered_config_error(&mut checks, config_error.as_ref());
     Report {
         workspace: Some(located.root),
         found_by: Some(located.found_by),
         checks,
+    }
+}
+
+/// If building the full [`crate::workspace::Config`] failed even though every individual
+/// configuration check passed, report that error under `config.parse` so the doctor never marks
+/// a workspace healthy when opening it would fail.
+fn record_uncovered_config_error(checks: &mut Vec<Check>, error: Option<&WorkspaceError>) {
+    let Some(error) = error else {
+        return;
+    };
+    const CONFIG_CHECKS: [&str; 5] = [
+        "config.parse",
+        "config.keys",
+        "spaces.valid",
+        "http.config",
+        "plugins.config",
+    ];
+    let already_failed = checks.iter().any(|check| {
+        check.status == CheckStatus::Fail && CONFIG_CHECKS.contains(&check.id.as_str())
+    });
+    if already_failed {
+        return;
+    }
+    let failed = Check::fail("config.parse", error.message(), error.suggestion());
+    if let Some(parse) = checks.iter_mut().find(|check| check.id == "config.parse") {
+        *parse = failed;
+    } else {
+        checks.push(failed);
     }
 }
 
@@ -1091,7 +1125,44 @@ fn http_config(file: Option<&ConfigFile>) -> Check {
 
 #[cfg(test)]
 mod tests {
-    use super::{path_exists_or_unreadable, permissions_wider_than_owner};
+    use super::{
+        Check, CheckStatus, path_exists_or_unreadable, permissions_wider_than_owner,
+        record_uncovered_config_error,
+    };
+    use crate::workspace::WorkspaceError;
+
+    #[test]
+    fn uncovered_into_config_error_fails_config_parse_without_duplicating_other_config_failures() {
+        let err = WorkspaceError::config_invalid("spaces.alpha.root", "overlaps another root");
+
+        // All config checks passed (even if a non-config check like collections.roots failed):
+        // the uncovered into_config error is surfaced on config.parse.
+        let mut checks = vec![
+            Check::pass("config.parse", "ok"),
+            Check::pass("config.keys", "ok"),
+            Check::pass("spaces.valid", "ok"),
+            Check::fail("collections.roots", "missing", "create it"),
+            Check::pass("http.config", "ok"),
+            Check::pass("plugins.config", "ok"),
+        ];
+        record_uncovered_config_error(&mut checks, Some(&err));
+        assert_eq!(checks[0].status, CheckStatus::Fail);
+        assert!(checks[0].message.contains("spaces.alpha.root"));
+        assert_eq!(checks[0].suggestion.as_deref(), Some(err.suggestion()));
+
+        // When another config check already failed, config.parse stays pass.
+        let mut checks = vec![
+            Check::pass("config.parse", "ok"),
+            Check::fail("http.config", "bad bind", "fix bind"),
+        ];
+        record_uncovered_config_error(&mut checks, Some(&err));
+        assert_eq!(checks[0].status, CheckStatus::Pass);
+
+        // When into_config succeeded, nothing changes.
+        let mut checks = vec![Check::pass("config.parse", "ok")];
+        record_uncovered_config_error(&mut checks, None);
+        assert_eq!(checks[0].status, CheckStatus::Pass);
+    }
 
     #[test]
     fn missing_path_is_absent_and_unreadable_parent_fails_closed() {

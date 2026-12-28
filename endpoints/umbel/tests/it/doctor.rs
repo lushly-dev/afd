@@ -268,6 +268,49 @@ fn a_workspace_that_will_not_open_is_never_reported_healthy() {
         assert!(!doctor::run(&root).healthy(), "{text}");
         assert!(Workspace::open(&root).is_err(), "{text}");
     }
+
+    // Store-held collection whose root overlaps another space's collection root, with both
+    // directories present so `collections.roots` passes.
+    let (_dir, root) = with_config(
+        "config_version = 10\ndefault_space = \"alpha\"\n\
+         [spaces.alpha.collections.guides]\nroot = \"content/guides\"\nsource = \"store\"\n\
+         [spaces.beta.collections.all]\nroot = \"content\"\n",
+    );
+    fs::create_dir_all(root.join("content/guides")).unwrap();
+    assert!(Workspace::open(&root).is_err());
+    let report = doctor::run(&root);
+    assert!(!report.healthy(), "store-held overlap must be unhealthy");
+    assert_eq!(status(&report, "config.parse"), CheckStatus::Fail);
+
+    // Two collections in one space whose directories overlap through a symbolic link.
+    #[cfg(unix)]
+    {
+        let (_dir, root) = with_config(
+            "config_version = 10\n\
+             [spaces.main.collections.a]\nroot = \"spaces/a\"\n\
+             [spaces.main.collections.b]\nroot = \"spaces/b\"\n",
+        );
+        fs::create_dir_all(root.join("spaces/a")).unwrap();
+        std::os::unix::fs::symlink(root.join("spaces/a"), root.join("spaces/b")).unwrap();
+        assert!(Workspace::open(&root).is_err());
+        let report = doctor::run(&root);
+        assert!(!report.healthy(), "symlink root overlap must be unhealthy");
+        assert_eq!(status(&report, "config.parse"), CheckStatus::Fail);
+    }
+}
+
+#[test]
+fn invalid_call_limits_make_the_workspace_unhealthy() {
+    for text in [
+        "config_version = 10\n[limits]\ncompiled_calls = 0\n",
+        "config_version = 10\n[store]\nmax_connections = 0\n",
+    ] {
+        let (_dir, root) = with_config(text);
+        assert!(Workspace::open(&root).is_err(), "{text}");
+        let report = doctor::run(&root);
+        assert!(!report.healthy(), "{text}");
+        assert_eq!(status(&report, "config.parse"), CheckStatus::Fail, "{text}");
+    }
 }
 
 #[test]

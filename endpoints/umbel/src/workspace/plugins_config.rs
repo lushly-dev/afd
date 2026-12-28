@@ -11,7 +11,7 @@
 //! limit on a mounted plugin, a `url` on a stdio mount) are checked where the manifest is read.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde_json::Value as Json;
 use toml::{Table, Value};
@@ -1104,22 +1104,36 @@ fn check_url(url: &str) -> Result<(), String> {
         let (ip, tail) = bracketed
             .split_once(']')
             .ok_or("holds an IPv6 literal that is not closed with ]")?;
-        (ip, tail.strip_prefix(':'))
+        ip.parse::<Ipv6Addr>()
+            .map_err(|_| "holds a host that is not a valid IPv6 address".to_owned())?;
+        let port = if tail.is_empty() {
+            None
+        } else if let Some(port) = tail.strip_prefix(':') {
+            Some(port)
+        } else {
+            return Err(
+                "holds unexpected characters after the closing ] of an IPv6 literal".to_owned(),
+            );
+        };
+        (ip, port)
     } else {
-        match authority.rsplit_once(':') {
+        let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) => (host, Some(port)),
             None => (authority, None),
+        };
+        if host.is_empty()
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+        {
+            return Err("holds a host that is not a name or an IP literal".to_owned());
         }
+        (host, port)
     };
-    if port.is_some_and(|port| port.parse::<u16>().is_err()) {
-        return Err("holds a port that is not a number up to 65535".to_owned());
-    }
-    if host.is_empty()
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
-    {
-        return Err("holds a host that is not a name or an IP literal".to_owned());
+    if port.is_some_and(|port| {
+        !port.bytes().all(|b| b.is_ascii_digit()) || matches!(port.parse::<u16>(), Err(_) | Ok(0))
+    }) {
+        return Err("holds a port that is not a number from 1 to 65535".to_owned());
     }
     if https {
         return Ok(());
@@ -1147,6 +1161,10 @@ mod tests {
             "http://127.0.0.1:9000/mcp",
             "http://localhost/mcp",
             "http://[::1]:9000/mcp",
+            "http://[::1]/mcp",
+            "https://[2001:db8::1]:8443/mcp",
+            "https://example.com:1/mcp",
+            "https://example.com:65535/mcp",
         ] {
             assert!(check_url(ok).is_ok(), "{ok}");
         }
@@ -1159,6 +1177,16 @@ mod tests {
             "example.com/mcp",
             "http://[::1/mcp",
             "https://exa mple.com/",
+            "http://[::1]8080/mcp",
+            "https://a:b:80/mcp",
+            "https://example.com:0/mcp",
+            "http://127.0.0.1:0/mcp",
+            "http://[::1]:0/mcp",
+            "https://[not-ipv6]/mcp",
+            "https://[]/mcp",
+            "https://example.com:+80/mcp",
+            "https://example.com:/mcp",
+            "http://::1/mcp",
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }

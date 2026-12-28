@@ -739,17 +739,20 @@ impl ConfigFile {
     }
 
     /// Every rule outside `[spaces]`, `[http]` and `[plugins]`, which the doctor checks apart.
-    /// The groups that readers and access sets name are checked against `[access.groups]` when
-    /// the spaces themselves are valid.
+    /// When `[spaces]` is valid, also checks declared groups, collection roots, store-held roots,
+    /// meaning models, backends and own-collection rules, plus `call_limits`.
     pub(crate) fn validate_rest(&self, root: &Path) -> Result<(), WorkspaceError> {
         self.general(root)?;
         let rest = self.rest()?;
         self.record_quota(rest.auth.mode.is_hosted())?;
+        self.call_limits()?;
         if let Ok((spaces, _)) = self.spaces() {
             let plugins = self.plugins().ok();
             check_declared_groups(&spaces, plugins.as_ref(), &rest.access)?;
+            check_collection_roots(&spaces, root)?;
             check_meaning_models(&spaces, &rest.models)?;
-            self.backends(&spaces, rest.auth.mode)?;
+            let backends = self.backends(&spaces, rest.auth.mode)?;
+            super::backends::check_store_held_roots(&spaces, &backends.store_held, root)?;
             if let Some(plugins) = &plugins {
                 check_own_collections(&spaces, &command_writable(&spaces, plugins, root))?;
             }
