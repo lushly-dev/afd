@@ -226,3 +226,39 @@ async fn a_tag_in_two_libraries_needs_a_library_or_a_default() {
         .await;
     assert_eq!(component(&result)["library"], "zed");
 }
+
+#[tokio::test]
+async fn library_scoped_too_large_for_patterns_suggests_omitting_patterns() {
+    let mut pack = Pack::example();
+    // Add an 18-file (~17.1 MiB) sibling library so the pack fits under the 64 MiB pack cap,
+    // while reading sibling libraries passes the 16 MiB per-call host read cap.
+    let blob = "x".repeat(950_000);
+    for i in 0..18 {
+        pack.set_raw(&format!("data/big/components/big-c{i:02}.json"), &blob);
+    }
+    let fx = pack.host();
+
+    let res = fx
+        .open(json!({ "tag": "example-select", "library": "example" }))
+        .await;
+    assert_eq!(code(&res), "PACK_TOO_LARGE", "{res}");
+    let suggestion = res["error"]["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("\"patterns\""),
+        "expected suggestion to advise omitting patterns: {res}"
+    );
+    assert!(
+        !suggestion.contains("Pass `library`"),
+        "dead-end suggestion when library was already passed: {res}"
+    );
+
+    // Following the suggestion succeeds without reading sibling libraries.
+    let without_patterns = fx
+        .open(json!({
+            "tag": "example-select",
+            "library": "example",
+            "sections": ["attributes"]
+        }))
+        .await;
+    assert_eq!(without_patterns["success"], true, "{without_patterns}");
+}

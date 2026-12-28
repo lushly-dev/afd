@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, Level, Outcome, success};
 
+use crate::brief_patterns::{collect_pattern_bindings, resolve_entry_patterns};
 use crate::entry::{self, Entry, SECTIONS, Section};
 use crate::fit::{fit_count, fits};
 use crate::list::{content_library, identity};
@@ -164,15 +165,40 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .and_then(Value::as_u64)
         .map(|n| n as usize);
     let library = input.get("library").and_then(Value::as_str);
-    let libraries = match pack::read(cx, library) {
+    let mut libraries = match pack::read(cx, library) {
         Ok(libraries) => libraries,
         Err(outcome) => return outcome,
     };
-    let (found, record) = match locate(&libraries, tag, &settings) {
-        Ok(found) => found,
-        Err(outcome) => return outcome,
+    let (found_id, mut entry) = {
+        let (found, record) = match locate(&libraries, tag, &settings) {
+            Ok(found) => found,
+            Err(outcome) => return outcome,
+        };
+        (found.id.clone(), entry::build(found, record, &settings))
     };
-    let entry = entry::build(found, record, &settings);
+    if skip.is_some() && names.len() != 1 {
+        return fail::invalid("skip needs sections to name exactly one section");
+    }
+    let needs_patterns =
+        names.contains(&"patterns") && entry.sections.iter().any(|(name, _)| *name == "patterns");
+    if needs_patterns {
+        if library.is_some() {
+            match pack::read_other_servable(cx, &found_id) {
+                Ok(others) => {
+                    libraries.extend(others);
+                    libraries.sort_by(|a, b| a.id.cmp(&b.id));
+                }
+                Err(outcome) => return outcome,
+            }
+        }
+        let pattern_bindings = collect_pattern_bindings(&libraries);
+        if let Err(err) = resolve_entry_patterns(&mut entry, &libraries, &pattern_bindings, false) {
+            return fail::pattern_binding_invalid(err.reason());
+        }
+    }
+    let Some(found) = libraries.iter().find(|lib| lib.id == found_id) else {
+        return fail::library_not_found(&found_id, &[]);
+    };
     let mut sections: Vec<(&'static str, Section)> = entry
         .sections
         .iter()
@@ -180,9 +206,6 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .cloned()
         .collect();
     if let Some(skip) = skip {
-        if names.len() != 1 {
-            return fail::invalid("skip needs sections to name exactly one section");
-        }
         match sections.first() {
             Some((_, section)) if section.list_len().is_none() => {
                 return fail::invalid("skip needs a section that holds a list");

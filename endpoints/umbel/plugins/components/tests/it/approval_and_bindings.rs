@@ -1101,3 +1101,252 @@ async fn copy_approval_hidden_keeps_facets_minimum_basis_and_cursor() {
     );
     assert!(rows.contains(&("example", "field")), "{rows:?}");
 }
+
+#[tokio::test]
+async fn components_open_filters_and_redirects_pattern_links() {
+    let mut pack = pack_with_afd_defaults();
+    add_bookshop_copied_error_recovery(
+        &mut pack,
+        "approved",
+        Some(json!({
+            "afd-defaults/error-recovery": "bookshop-ui/error-recovery"
+        })),
+    );
+
+    // Add one `proposed` pattern and one `deprecated` pattern to `afd-defaults`.
+    let mut draft_pat = pack.json("data/afd-defaults/patterns/alternatives-and-confidence.json");
+    draft_pat["pattern"] = json!("draft-pat");
+    draft_pat["approvalStatus"] = json!("proposed");
+    draft_pat["useWhen"] = json!([]);
+    draft_pat["avoidWhen"] = json!([]);
+    draft_pat["keep"] = json!([]);
+    draft_pat["customize"] = json!([]);
+    draft_pat["setups"] = json!({});
+    draft_pat["gates"] = json!({});
+    pack.set_json("data/afd-defaults/patterns/draft-pat.json", &draft_pat);
+
+    let mut retired_pat = draft_pat.clone();
+    retired_pat["pattern"] = json!("retired-pat");
+    retired_pat["approvalStatus"] = json!("deprecated");
+    pack.set_json("data/afd-defaults/patterns/retired-pat.json", &retired_pat);
+
+    let afd_cat = pack.json("data/afd-defaults/library.json");
+    let afd_stamp = json!({
+        "title": afd_cat["title"],
+        "package": afd_cat["package"],
+        "prefix": afd_cat["prefix"],
+    });
+    let rebuilt_afd = export_catalog(&pack.files, "afd-defaults", &afd_stamp);
+    pack.files
+        .insert("data/afd-defaults/library.json".to_owned(), rebuilt_afd);
+
+    // Add a `proposed` keep statement to the approved `example/select` pattern and attach an
+    // `out-of-context` entry for it on `example-select` so any leak renders as an object with
+    // `outOfContext` instead of the compact `"select"` string.
+    pack.edit("data/example/patterns/select.json", |pat| {
+        pat["keep"].as_array_mut().unwrap().push(json!({
+            "id": "select.keep.proposed-rule",
+            "text": "Draft keep rule under review.",
+            "approvalStatus": "proposed"
+        }));
+    });
+    pack.edit(&record_path("select"), |rec| {
+        let mut select_link = rec["patterns"][0].clone();
+        select_link["keep"].as_array_mut().unwrap().push(json!({
+            "id": "select.keep.proposed-rule",
+            "basis": "out-of-context",
+            "reason": "Draft check only."
+        }));
+        rec["patterns"] = json!([
+            {
+                "library": "afd-defaults",
+                "pattern": "draft-pat",
+                "keep": []
+            },
+            {
+                "library": "afd-defaults",
+                "pattern": "error-recovery",
+                "keep": []
+            },
+            {
+                "library": "afd-defaults",
+                "pattern": "retired-pat",
+                "keep": []
+            },
+            select_link
+        ]);
+    });
+    pack.regenerate("example");
+
+    let fx = pack.host();
+
+    // 1. Without `library`, with `library: "example"`, and with `sections: ["patterns"]`:
+    // proposed and deprecated links are omitted, `afd-defaults/error-recovery` redirects to
+    // `bookshop-ui/error-recovery`, and `example/select` stays compact (proposed `keep` stripped).
+    for input in [
+        json!({ "tag": "example-select" }),
+        json!({ "tag": "example-select", "library": "example" }),
+        json!({ "tag": "example-select", "library": "example", "sections": ["patterns"] }),
+    ] {
+        let opened = fx.open(input.clone()).await;
+        assert_eq!(opened["success"], true, "{input}: {opened}");
+        let d = data(&opened);
+        assert_eq!(
+            d["libraries"].as_array().unwrap().len(),
+            1,
+            "{input}: {opened}"
+        );
+        assert_eq!(d["libraries"][0]["library"], "example");
+        assert_eq!(
+            d["content"]["libraries"].as_array().unwrap().len(),
+            1,
+            "{input}: {opened}"
+        );
+        assert_eq!(d["content"]["libraries"][0]["library"], "example");
+        assert_eq!(
+            d["content"]["component"]["patterns"],
+            json!(["bookshop-ui/error-recovery", "select"]),
+            "{input}: {opened}"
+        );
+    }
+
+    // 2. When every linked pattern on a component is hidden, `patterns` is omitted cleanly.
+    let mut all_hidden = pack.clone();
+    all_hidden.edit(&record_path("select"), |rec| {
+        rec["patterns"] = json!([
+            { "library": "afd-defaults", "pattern": "draft-pat", "keep": [] },
+            { "library": "afd-defaults", "pattern": "retired-pat", "keep": [] }
+        ]);
+    });
+    all_hidden.regenerate("example");
+    let hidden_res = all_hidden
+        .host()
+        .open(json!({ "tag": "example-select", "library": "example" }))
+        .await;
+    assert_eq!(hidden_res["success"], true, "{hidden_res}");
+    assert!(
+        data(&hidden_res)["content"]["component"]
+            .get("patterns")
+            .is_none(),
+        "{hidden_res}"
+    );
+
+    // 3. Circular catalog `patternBindings` fails with `PATTERN_BINDING_INVALID` (`reason: "cycle"`)
+    // both with and without `library`, while an open that excludes `patterns` still succeeds.
+    let mut cycle_pack = pack.clone();
+    let cycle_stamp = json!({
+        "title": afd_cat["title"],
+        "package": afd_cat["package"],
+        "prefix": afd_cat["prefix"],
+        "patternBindings": {
+            "bookshop-ui/error-recovery": "afd-defaults/error-recovery"
+        }
+    });
+    let cycle_afd = export_catalog(&cycle_pack.files, "afd-defaults", &cycle_stamp);
+    cycle_pack
+        .files
+        .insert("data/afd-defaults/library.json".to_owned(), cycle_afd);
+    let cycle_fx = cycle_pack.host();
+
+    for input in [
+        json!({ "tag": "example-select" }),
+        json!({ "tag": "example-select", "library": "example" }),
+    ] {
+        let res = cycle_fx.open(input.clone()).await;
+        assert_eq!(code(&res), "PATTERN_BINDING_INVALID", "{input}: {res}");
+        assert_eq!(res["error"]["details"]["reason"], "cycle", "{input}: {res}");
+    }
+
+    let without_patterns = cycle_fx
+        .open(json!({
+            "tag": "example-select",
+            "library": "example",
+            "sections": ["attributes"]
+        }))
+        .await;
+    assert_eq!(without_patterns["success"], true, "{without_patterns}");
+    assert!(
+        data(&without_patterns)["content"]["component"]
+            .get("patterns")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn components_open_skips_broken_sibling_and_validates_skip_before_patterns() {
+    let mut pack = pack_with_afd_defaults();
+    add_bookshop_copied_error_recovery(
+        &mut pack,
+        "approved",
+        Some(json!({
+            "afd-defaults/error-recovery": "bookshop-ui/error-recovery"
+        })),
+    );
+    let mut draft_pat = pack.json("data/afd-defaults/patterns/alternatives-and-confidence.json");
+    draft_pat["pattern"] = json!("draft-pat");
+    draft_pat["approvalStatus"] = json!("proposed");
+    draft_pat["useWhen"] = json!([]);
+    draft_pat["avoidWhen"] = json!([]);
+    draft_pat["keep"] = json!([]);
+    draft_pat["customize"] = json!([]);
+    draft_pat["setups"] = json!({});
+    draft_pat["gates"] = json!({});
+    pack.set_json("data/afd-defaults/patterns/draft-pat.json", &draft_pat);
+    let afd_cat = pack.json("data/afd-defaults/library.json");
+    let afd_stamp = json!({
+        "title": afd_cat["title"],
+        "package": afd_cat["package"],
+        "prefix": afd_cat["prefix"],
+    });
+    let rebuilt_afd = export_catalog(&pack.files, "afd-defaults", &afd_stamp);
+    pack.files
+        .insert("data/afd-defaults/library.json".to_owned(), rebuilt_afd);
+    pack.edit(&record_path("select"), |rec| {
+        let select_link = rec["patterns"][0].clone();
+        rec["patterns"] = json!([
+            { "library": "afd-defaults", "pattern": "draft-pat", "keep": [] },
+            { "library": "afd-defaults", "pattern": "error-recovery", "keep": [] },
+            select_link
+        ]);
+    });
+    pack.regenerate("example");
+
+    // 1. Breaking `bookshop-ui` leaves `library: "example"` servable (section 9.1): valid
+    // `afd-defaults` is still loaded so `draft-pat` stays hidden, while the broken `bookshop-ui`
+    // binding is skipped and `afd-defaults/error-recovery` stays visible.
+    let mut broken_sibling = pack.clone();
+    broken_sibling.edit("data/bookshop-ui/patterns/error-recovery.json", |pat| {
+        pat["summary"] = json!("Changed after catalog digest.");
+    });
+    let opened = broken_sibling
+        .host()
+        .open(json!({ "tag": "example-select", "library": "example" }))
+        .await;
+    assert_eq!(opened["success"], true, "{opened}");
+    assert_eq!(
+        data(&opened)["content"]["component"]["patterns"],
+        json!(["afd-defaults/error-recovery", "select"]),
+        "{opened}"
+    );
+
+    // 2. Malformed `skip` (without a single section) returns `COMPONENTS_INVALID` before loading
+    // sibling libraries or hitting `PATTERN_BINDING_INVALID`.
+    let mut cycle_pack = pack.clone();
+    let cycle_stamp = json!({
+        "title": afd_cat["title"],
+        "package": afd_cat["package"],
+        "prefix": afd_cat["prefix"],
+        "patternBindings": {
+            "bookshop-ui/error-recovery": "afd-defaults/error-recovery"
+        }
+    });
+    let cycle_afd = export_catalog(&cycle_pack.files, "afd-defaults", &cycle_stamp);
+    cycle_pack
+        .files
+        .insert("data/afd-defaults/library.json".to_owned(), cycle_afd);
+    let bad_skip = cycle_pack
+        .host()
+        .open(json!({ "tag": "example-select", "library": "example", "skip": 1 }))
+        .await;
+    assert_eq!(code(&bad_skip), "COMPONENTS_INVALID", "{bad_skip}");
+}

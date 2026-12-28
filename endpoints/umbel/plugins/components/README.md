@@ -192,7 +192,9 @@ as checked for layout only (D223), and a pack the plugin refuses is refused on t
 ## Limits
 
 - A call reads at most 16 MiB of pack files. Every library a call touches is read whole, so a pack
-  of several large libraries can pass that when a call names no `library`: pass `library`.
+  of several large libraries can pass that when a call names no `library`: pass `library` (for
+  `components-open` on a component that carries `patterns`, omit `"patterns"` from `sections` to
+  read only the named library).
 - A pack holds at most 64 libraries, 1 000 files and 64 MiB; one file holds at most 1 MiB.
 - A library with any problem is refused whole. The failure's `details` name the problems and the
   libraries that can still be served.

@@ -1082,10 +1082,13 @@ FAST-AF record with guidance, by phase 0's measure, about 5 KiB), so a 77-compon
 
 The host refuses a call that reads more than 16 MiB of pack files (`grants.rs`, `MAX_PACK_READ_BYTES`, as
 `HostError` `TooLarge`). That bound is on the files a call touches, not on a library: a pack of several libraries
-that together pass it fails every call that does not name a `library`. The listing gives paths, not sizes, so the
+that together pass it fails every call that does not name a `library`, as well as a `library`-scoped
+`components-open` when `"patterns"` is requested on a component that has patterns (which also reads valid sibling
+libraries to resolve bindings and approval visibility). The listing gives paths, not sizes, so the
 plugin reads the touched libraries in library order and maps the host's `TooLarge` to `PACK_TOO_LARGE`, not
-retryable: its details name the libraries touched, and its suggestion is to pass `library`, or, when the call named
-one, to split that library. A file listed and then missing (`NotFound`, as
+retryable: its details name the libraries touched, and its suggestion is to pass `library`, to omit `"patterns"`
+from `sections` when a `library`-scoped `components-open` hit the limit reading sibling libraries, or, when the
+call named one library alone, to split that library. A file listed and then missing (`NotFound`, as
 when an export swaps the directory under the call) is `PACK_UNREADABLE`, retryable. The README states the bound.
 Step C2's tests measure a brief on a synthetic 990-component library (section 11), and a cache keyed by content waits
 for evidence that it is needed ([follow-ups](#follow-ups)).
@@ -1624,6 +1627,13 @@ when other sections were requested, one for the rest, whose `open` names them wi
 does not fit alone is `OUTPUT_BUDGET_EXCEEDED`; with the format's limits that needs a budget under about 32 KiB (a
 long form of 8 000 code points can be four bytes each).
 
+When the requested sections include `"patterns"` and the component carries pattern links, `components-open` resolves
+those links through the same shared `resolve_entry_patterns` rule as `components-brief` (approved patterns and `keep`
+entries only, with catalog-level `patternBindings` redirection; consumer profile bindings do not apply to
+`components-open`, section 6.7). If `library` was set, valid sibling libraries are loaded only for that resolution
+(invalid siblings are skipped under section 9.1, and `libraries` in the answer still names only the component's own
+library). A circular or over-8-hop binding returns `PATTERN_BINDING_INVALID`.
+
 An unknown tag is `TAG_NOT_FOUND`, with `details.nearest` as in 6.2. A tag in two libraries with neither `library`
 nor `default_library` deciding is `TAG_AMBIGUOUS`, with `details.libraries`.
 
@@ -1638,7 +1648,8 @@ Every failure has a suggestion, as AFD requires. `details` hold identifiers, cod
 | `PACK_EMPTY` | The pack holds no library | No | none | Export a library into the space's pack with `specimen pack-export`, or list what the pack holds with `umbel plugin-show components` |
 | `PACK_INVALID` | A touched library, or the pack itself (3.1), has a problem other than `DIGEST_MISMATCH` and `CATALOG_MISMATCH` (3.3); or the host refused the pack serving the space, an override or the plugin's own, for breaking its rules for a pack (A33) | No | `library`, `problems` (at most 32), `count`, `refused`, `servable` (9.1); `source: "host"` alone for the host's refusal | Re-export the library with `specimen pack-export`; a pack written by hand can be checked with Specimen's `checkPack`. When `details.servable` is present, pass one of those as `library` to keep working. For the host's refusal, correct what the host's log names; removing an override serves the plugin's default (A33) |
 | `PACK_INCONSISTENT` | Every refused library's only problems are `DIGEST_MISMATCH` or `CATALOG_MISMATCH` (3.3) | Yes | As `PACK_INVALID` | Retry: an export may be replacing the pack. If it persists, re-export it; a hand edit or a partial copy leaves it like this. When `details.servable` is present, pass one of those as `library` to keep working |
-| `PACK_TOO_LARGE` | The touched libraries' files pass the host's 16 MiB a call (3.1) | No | `libraries`, the ones touched | Pass `library` to brief from one library; a single library this large has to be split |
+| `PACK_TOO_LARGE` | The touched libraries' files pass the host's 16 MiB a call (3.1) | No | `libraries`, the ones touched | Pass `library` to brief from one library (or omit `"patterns"` from `sections` on a `library`-scoped `components-open`); a single library this large has to be split |
+| `PATTERN_BINDING_INVALID` | Active `patternBindings` form a cycle or exceed the 8-hop limit | No | `reason` (`cycle` or `depth-exceeded`) | Remove the cycle or shorten the chain in `patternBindings` |
 | `PACK_UNREADABLE` | A listed file was gone when read, as when an export swaps the directory | Yes | `library` when known | Retry; if it persists, re-export the pack |
 | `LIBRARY_NOT_FOUND` | `library` or a needed `default_library` names no library in the pack | No | `library`, `libraries` | Pass one of the libraries listed, or call `components-list` |
 | `TAG_NOT_FOUND` | `components-open` on a tag no touched library has | No | `tag`, `nearest` | Check the name, or call `components-list` |

@@ -90,6 +90,17 @@ pub(crate) fn pack_too_large(libraries: &[String]) -> Outcome {
     .with_error_details(json!({ "libraries": libraries }))
 }
 
+/// `PACK_TOO_LARGE` when a `library`-scoped `components-open` reads sibling libraries to resolve
+/// `patterns`.
+pub(crate) fn pack_too_large_for_patterns(libraries: &[String]) -> Outcome {
+    failure(
+        "PACK_TOO_LARGE",
+        "reading the sibling libraries needed to resolve this component's patterns passes the host's 16 MiB read limit",
+        "Omit \"patterns\" from `sections` to read only the named library, or split the pack's libraries so all libraries together stay under 16 MiB.",
+    )
+    .with_error_details(json!({ "libraries": libraries }))
+}
+
 /// `PACK_INVALID` for a pack, a space's override or the plugin's own, that the host refused on this
 /// call, for breaking its rules for a pack (the manifest, the layout or the limits) or as unreadable
 /// (Umbel's D222, amendment A33). The host's message can quote the pack's own names, so it goes to
