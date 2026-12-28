@@ -84,6 +84,12 @@ Only what a failing gate will not explain.
 - Dependencies can ship agent skills, which `pnpm approve` would link into `.claude/skills`. Leave them unapproved; the repository's skills are written here.
 - Pull requests that change `pnpm-lock.yaml` go through the merge queue like any other. Two lockfile changes that each pass alone can merge without a conflict and still leave a lockfile `pnpm install --frozen-lockfile` refuses (#937). The queue builds each on top of those ahead of it and `ci.yml` runs that install there, so the second should fail in the queue instead of on `main`; no session has seen that happen yet. Then wait until the one ahead has landed, merge `main` (`pnpm base:sync`), run `pnpm install` to settle the lockfile, confirm `pnpm install --frozen-lockfile` passes, commit and push it, and take the new head through step 8 before enqueueing again. On a Dependabot pull request ask for `@dependabot rebase` and verify its new head the same way.
 
+## Umbel's suites in the pull request
+
+A dispatched session on a shared machine leaves these to `umbel.yml` (the skill's step 5). For any edit under `endpoints/umbel` outside `docs/`, the pull request runs the workspace suite in the `check`, `knowledge`, `memory` and `hosted` jobs, and the PostgreSQL suites and the backend exit in `backends`. Its `conformance` job and `umbel-release-build.yml` run for the same edits.
+
+One test can be missed: `guide_walk::walk_all_guides` (Unix only). The local workspace suite includes it, but the pull request runs it only in `guides`, whose gate leaves out most crates (the plugins and `umbel-store-embedded`, for example). When `pnpm verify --list` prints the workspace suite and no `guide_walk::` step, run it locally in `endpoints/umbel`: `cargo build --locked -p umbel-hook --bin umbel-hook`, then `cargo test --locked -p umbel-first-party --test it -- guide_walk::`.
+
 ## Rust builds and disk
 
 Every worktree adds its own copy of the workspace crates and test binaries to a shared `CARGO_TARGET_DIR`, and Cargo never removes one: a shared directory reached 162 GB in a week. The repository's `.cargo/config.toml` therefore turns off incremental compilation and dependency debug info, and builds on a shared machine run with `CARGO_BUILD_JOBS=4`.
