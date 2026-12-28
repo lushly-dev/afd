@@ -6,7 +6,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { failure, success } from '@lushly-dev/afd-core';
-import type { ManifestV1, ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV1, ManifestV6 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter, runBatch } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -57,7 +57,7 @@ const TRIGGER = {
 };
 
 /** `probe` at version 5 with the `events` grant and one trigger, `item-added`. */
-const withEvents = (manifest: ManifestV1, grant = true): ManifestV5 =>
+const withEvents = (manifest: ManifestV1, grant = true): ManifestV6 =>
 	({
 		...manifest,
 		manifest_version: 5,
@@ -66,7 +66,7 @@ const withEvents = (manifest: ManifestV1, grant = true): ManifestV5 =>
 			...(grant ? [{ name: 'events', reason: 'Tells automations what was added.' }] : []),
 		],
 		ui: { ...manifest.ui, automations: { triggers: [TRIGGER] } },
-	}) as unknown as ManifestV5;
+	}) as unknown as ManifestV6;
 
 const context = (overrides: Partial<CommandContext> = {}): CommandContext =>
 	({

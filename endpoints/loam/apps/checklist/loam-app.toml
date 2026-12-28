@@ -1,4 +1,4 @@
-manifest_version = 2
+manifest_version = 6
 protocol = 1
 afd_contract = "1.0"
 
@@ -66,6 +66,24 @@ effects = ["store-write"]
 input_schema = "schemas/checklist-item.input.json"
 undoable = true
 
+[[commands]]
+name = "checklist-items-mark"
+title = "Set which checklist items are done"
+description = "Mark exactly the listed item ids done and every other item not done, ignoring ids not in the checklist. Its undo restores which items were done."
+category = "checklist"
+effects = ["store-write"]
+input_schema = "schemas/checklist-items-mark.input.json"
+undoable = true
+
+[[commands]]
+name = "checklist-reset"
+title = "Untick every item"
+description = "Mark every item in a checklist not done. Its undo restores which items were done."
+category = "checklist"
+effects = ["store-write"]
+input_schema = "schemas/checklist-document.input.json"
+undoable = true
+
 [[ui.resources]]
 uri = "ui://checklist/editor"
 path = "dist/editor.html"
@@ -76,7 +94,14 @@ title = "Checklist"
 icon = "system/checkmark"
 content_schema = "schemas/checklist.content.json"
 content_version = 1
-instance_commands = ["checklist-get", "checklist-item-add", "checklist-item-toggle", "checklist-item-remove"]
+instance_commands = [
+	"checklist-get",
+	"checklist-item-add",
+	"checklist-item-toggle",
+	"checklist-item-remove",
+	"checklist-items-mark",
+	"checklist-reset",
+]
 
 # Each change is a command at once, so the type holds no draft and has no `autosave_ms`.
 [ui.documents.editor]
@@ -92,3 +117,8 @@ conflict = "last-writer-wins"
 id = "blank"
 title = "Blank checklist"
 content = { items = [] }
+
+[[ui.menus]]
+place = "document"
+command = "checklist-reset"
+label = "Untick every item"

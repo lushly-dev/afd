@@ -17,9 +17,9 @@
 import { inputSchemaProblem } from './core-rules.js';
 import { deriveMutation, mountToolKey } from './naming.js';
 import { notPlainRead, notPlainWrite } from './plain-read.js';
-import type { ManifestRefusalCode, ManifestV5 } from './types.js';
+import type { ManifestRefusalCode, ManifestV6 } from './types.js';
 
-type MountTool = NonNullable<NonNullable<ManifestV5['mount']>['tools']>[number];
+type MountTool = NonNullable<NonNullable<ManifestV6['mount']>['tools']>[number];
 
 type Refuse = (
 	code: ManifestRefusalCode,
@@ -167,7 +167,7 @@ export function flatSchemaProblem(schema: unknown): [string, string] | undefined
 /** A type's id: the plugin's id, or `<plugin id>-<name>` (2.1). */
 const TYPE_ID = /^[a-z][a-z0-9]{0,31}(-[a-z][a-z0-9]{0,31})?$/;
 
-type DocumentType = NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number];
+type DocumentType = NonNullable<NonNullable<ManifestV6['ui']>['documents']>[number];
 
 /** A native or view type, which the schema holds to every key a kit type leaves out (13.1). */
 export type NativeDocumentType = DocumentType &
@@ -222,7 +222,7 @@ const CONNECTED_KEYS: ReadonlySet<string> = new Set([
 
 /** A connected type's rules (D263): only its own keys, in projects, naming tools the manifest lists. */
 function connectedRules(
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	type: DocumentType,
 	at: string,
 	refuse: Refuse
@@ -416,7 +416,7 @@ function takes(command: { input_schema?: unknown } | undefined, names: string[])
 
 /** `ui.documents`' rules, for a manifest that passed the schema. `element` checks a custom element name. */
 export function documentRules(
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	refuse: Refuse,
 	element: (name: string | undefined, pointer: string) => void
 ): void {

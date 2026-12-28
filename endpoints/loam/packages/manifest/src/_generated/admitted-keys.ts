@@ -122,7 +122,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"settings",
 			"account",
 			"experiments",
-			"automations"
+			"automations",
+			"menus"
 		],
 		"/ui/surfaces": [
 			"rail",
@@ -414,6 +415,15 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"schema"
 		],
 		"/ui/automations/actions": [],
+		"/ui/menus": [],
+		"/ui/menus/*": [
+			"place",
+			"command",
+			"label",
+			"types",
+			"when"
+		],
+		"/ui/menus/*/types": [],
 		"/native": [
 			"entry"
 		],

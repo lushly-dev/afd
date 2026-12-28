@@ -10,7 +10,7 @@
 import type { Actor, CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { failure } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { refusedAppEvents } from '../apps/app-event-port.js';
@@ -88,7 +88,7 @@ export interface PreviewFactsV1 {
 }
 
 export function previewFactsOf(row: StoredAppArtifactV1): PreviewFactsV1 | undefined {
-	const manifest = row.check?.manifest as ManifestV5 | undefined;
+	const manifest = row.check?.manifest as ManifestV6 | undefined;
 	if (!manifest || !row.bundles?.handlers) return undefined;
 	return {
 		grants: (manifest.grants ?? []).map((grant) => ({ name: grant.name, reason: grant.reason })),
@@ -152,7 +152,7 @@ interface PreviewCopy {
 	readonly instance: string;
 	readonly person: string;
 	readonly revision: number;
-	readonly manifest: ManifestV5;
+	readonly manifest: ManifestV6;
 	readonly confirmed: boolean;
 	readonly granted: ReadonlySet<string>;
 	readonly definitions: AnyZodCommandDefinition[];
@@ -309,7 +309,7 @@ export function createPreviewRuntime(host: PreviewHost) {
 		confirmed: boolean;
 	}): Promise<CommandResult<{ instance: string; note: string }>> {
 		const { row, person, confirmed } = options;
-		const manifest = row.check?.manifest as ManifestV5 | undefined;
+		const manifest = row.check?.manifest as ManifestV6 | undefined;
 		const handlers = row.bundles?.handlers;
 		// D221: only `kind = "view"` with `runtime = "worker"`, headless or not; nothing else ever loads.
 		if (!manifest || !isWorkerManifest(manifest) || handlers === undefined)

@@ -17,7 +17,7 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV5, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { type AppDefinitionV1, defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { createKernel } from '../src/kernel.js';
@@ -49,7 +49,7 @@ export const F8_MAIL_MANIFEST = {
 		domains: ['mail'],
 	},
 	mount: { prefix: 'mail', transport: 'http' },
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 
 export const F8_MAILAPP_MANIFEST = {
 	manifest_version: 3,
@@ -75,7 +75,7 @@ export const F8_MAILAPP_MANIFEST = {
 			input_schema: { type: 'object', properties: {}, additionalProperties: false },
 		},
 	],
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 
 export const F8_MAILAPP_DEFINITION: AppDefinitionV1 = defineApp({
 	sdk: 1,
@@ -98,7 +98,7 @@ export const F8_CONSOLE_MANIFEST = {
 	native: { entry: 'dist/native.js' },
 	app: { scope_levels: ['workspace', 'project'] },
 	commands: [],
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 
 export const F8_CONSOLE_DEFINITION: AppDefinitionV1 = defineApp({
 	sdk: 1,
@@ -479,7 +479,7 @@ export async function f8Base(personId: string): Promise<SeededKernel> {
 		],
 	};
 
-	const manifests: Record<string, ManifestV5> = {
+	const manifests: Record<string, ManifestV6> = {
 		mail: F8_MAIL_MANIFEST,
 		mailapp: F8_MAILAPP_MANIFEST,
 		console: F8_CONSOLE_MANIFEST,

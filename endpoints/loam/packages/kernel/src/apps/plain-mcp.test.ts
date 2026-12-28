@@ -8,7 +8,7 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV5, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV4 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it } from 'vitest';
 import { createKernel } from '../index.js';
@@ -35,7 +35,7 @@ function baseOptions() {
 	};
 }
 
-function plainManifest(extraMount: Partial<NonNullable<ManifestV5['mount']>> = {}): ManifestV5 {
+function plainManifest(extraMount: Partial<NonNullable<ManifestV6['mount']>> = {}): ManifestV6 {
 	return {
 		manifest_version: 4,
 		protocol: 1,
@@ -97,7 +97,7 @@ function makePlainTransport(options: {
 }
 
 async function bootPlain(options: {
-	manifest?: ManifestV5;
+	manifest?: ManifestV6;
 	entry?: { workspace_folder?: string } & Partial<ProjectionV4['apps'][number]> & {
 			labels?: 'whole' | 'per-part';
 			views?: boolean;
@@ -146,7 +146,7 @@ async function bootPlain(options: {
 
 describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 	it('gives only the granted plain tool a folder and ignores attempts to replace shell metadata', async () => {
-		const manifest: ManifestV5 = {
+		const manifest: ManifestV6 = {
 			...plainManifest({ tools: [{ tool: 'save', effects: ['workspace-write'] }] }),
 			manifest_version: 5,
 		};
@@ -737,7 +737,7 @@ describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 				};
 			},
 		});
-		const manifest: ManifestV5 = {
+		const manifest: ManifestV6 = {
 			...plainManifest({
 				tools: [
 					{ tool: 'node.send', effects: ['inspect'], sends: true },
@@ -772,7 +772,7 @@ describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 				};
 			},
 		});
-		const manifest: ManifestV5 = {
+		const manifest: ManifestV6 = {
 			...plainManifest({
 				tools: [
 					{ tool: 'node.send', effects: ['inspect'], sends: true },

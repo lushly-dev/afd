@@ -4,7 +4,7 @@
  */
 
 import { ADMITTED_KEYS } from './_generated/admitted-keys.js';
-import { COMPOSITIONS_V1, SHELL_DOMAINS_V2, SURFACE_CATALOG_V1 } from './catalogs.js';
+import { COMPOSITIONS_V1, SHELL_DOMAINS_V3, SURFACE_CATALOG_V1 } from './catalogs.js';
 import { admittedAt, keyOf, shapeOf, suggestKey, valueAt } from './pointers.js';
 import type { ManifestRefusal, ManifestRefusalCode } from './types.js';
 import { refusesKey, reportedErrors, type ValidatorError } from './validator-errors.js';
@@ -102,13 +102,6 @@ const KEY_ROWS: Readonly<Record<string, Row>> = {
 		message: '`ui.documents[].panel` is not served: no document type needs a panel yet.',
 		suggestion: 'Remove `panel`. A later version adds it when a type asks.',
 	},
-	// Phase 4 deferred menus to a specification of their own (its section 9, D127; #2095).
-	'/ui/menus': {
-		code: 'MANIFEST_SURFACE_UNAVAILABLE',
-		message:
-			'`ui.menus` is not served yet: menus are deferred to a specification of their own (#2095).',
-		suggestion: 'Remove `ui.menus` until that specification adds it.',
-	},
 	'/commands/*/output_budget': {
 		code: 'MANIFEST_BUDGET_UNAVAILABLE',
 		message: 'TypeScript does not implement output budgets yet.',
@@ -146,13 +139,12 @@ const KEY_ROWS: Readonly<Record<string, Row>> = {
 
 function surfaceRow(name: string, table: Readonly<Record<string, readonly string[]>>): Row {
 	const known = SURFACE_CATALOG_V1.find((surface) => surface.id === name);
-	// Phase 4 deferred menus (D127, #2095): `ui.menus` is refused too, so the row does not send the author there.
+	// Menus specification (section 3, D245): `menus` is declared at `ui.menus`, not `ui.surfaces`.
 	if (known?.id === 'menus') {
 		return {
 			code: 'MANIFEST_SURFACE_UNAVAILABLE',
-			message:
-				'The surface `menus` is not declared under `ui.surfaces`, and `ui.menus` is not served yet: menus are deferred to a specification of their own (#2095).',
-			suggestion: 'Remove it until that specification adds `ui.menus`.',
+			message: '`menus` is not a surface: declare entries at `ui.menus`, from manifest version 6.',
+			suggestion: 'Declare entries at `ui.menus` and set `manifest_version = 6`.',
 		};
 	}
 	if (known) {
@@ -244,7 +236,7 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 		case '/plugin/id':
 			if (
 				error.keyword === 'not' ||
-				SHELL_DOMAINS_V2.includes(String(valueAt(document, pointer)))
+				SHELL_DOMAINS_V3.includes(String(valueAt(document, pointer)))
 			) {
 				return {
 					code: 'MANIFEST_ID_RESERVED',
@@ -266,7 +258,7 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 			return {
 				code: 'MANIFEST_VERSION_UNSUPPORTED',
 				message: said,
-				suggestion: 'This shell reads `manifest_version` 1 to 5.',
+				suggestion: 'This shell reads `manifest_version` 1 to 6.',
 			};
 		case '/commands/*/effects/*':
 		case '/mount/tools/*/effects/*':
@@ -314,6 +306,27 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 					code: 'MANIFEST_ACCOUNT_LIMIT',
 					message: 'An app declares at most two account sections.',
 					suggestion: 'Keep the two a person most needs, or show more inside one surface.',
+				};
+			}
+			break;
+		case '/ui/menus/*/place':
+			return {
+				code: 'MANIFEST_INVALID',
+				message: said,
+				suggestion: 'Use `document`, the one place version 1 serves.',
+			};
+		case '/ui/menus/*/when':
+			return {
+				code: 'MANIFEST_INVALID',
+				message: said,
+				suggestion: 'Use `project` or `!project`; the chrome’s focus terms do not apply to a menu.',
+			};
+		case '/ui/menus/*/label':
+			if (error.keyword === 'minLength' || error.keyword === 'maxLength') {
+				return {
+					code: 'MANIFEST_TEXT_INVALID',
+					message: `\`${key}\` must be 1 to 40 characters.`,
+					suggestion: 'Give a plain `label` of at most 40 characters.',
 				};
 			}
 			break;

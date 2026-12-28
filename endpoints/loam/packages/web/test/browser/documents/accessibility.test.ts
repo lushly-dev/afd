@@ -474,4 +474,92 @@ describe('P2-D10: the editor area under axe', () => {
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	}, 120_000);
+
+	it('menus spec §9: row and tab menus with an app group have no axe violations across themes, densities, forced colors and compact class', async () => {
+		const menuSite = await serveDeployment({
+			sandbox: true,
+			config: deploymentFile(deploymentEntry('checklist', await packApp('checklist', 'anywhere'))),
+		});
+		const opened = await openShell(browser, menuSite.root);
+		const { page } = opened;
+		try {
+			await surfacesIdle(page);
+			await kernelCall(page, 'project-create', { name: 'Atlas' });
+			await kernelCall(page, 'scope-set', { project: 'atlas' });
+			const created = (await kernelCall(page, 'document-create', {
+				type: 'checklist',
+				title: 'Launch checklist',
+			})) as { data: { id: string } };
+			await kernelCall(page, 'document-open', { document: created.data.id });
+			await editorIdle(page);
+
+			const row = page.locator(
+				`loam-documents-sidebar loam-tree violet-tree-item[data-id="doc:${created.data.id}"]`
+			);
+			const rowGroup = page.locator(
+				'loam-documents-sidebar loam-tree .menu [role="group"][aria-label="From Checklist"]'
+			);
+			const tab = page.locator('loam-editor-group [role="tab"][aria-selected="true"]').first();
+			const tabGroup = page.locator(
+				'loam-editor-group .menu [role="group"][aria-label="From Checklist"]'
+			);
+			await row.waitFor();
+			await tab.waitFor();
+
+			for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+				for (const density of ['comfortable', 'compact'] as const) {
+					await kernelCall(page, 'appearance-set', { theme, density });
+					await editorIdle(page);
+
+					await row.focus();
+					await page.keyboard.press('Shift+F10');
+					await rowGroup.waitFor();
+					expect(await settledAxe(page), `row menu ${theme} ${density}`).toEqual([]);
+					await page.keyboard.press('Escape');
+
+					await tab.focus();
+					await page.keyboard.press('Shift+F10');
+					await tabGroup.waitFor();
+					expect(await settledAxe(page), `tab menu ${theme} ${density}`).toEqual([]);
+					await page.keyboard.press('Escape');
+				}
+			}
+
+			await kernelCall(page, 'appearance-set', { theme: 'light', density: 'comfortable' });
+			await page.emulateMedia({ forcedColors: 'active' });
+			await row.focus();
+			await page.keyboard.press('Shift+F10');
+			await rowGroup.waitFor();
+			expect(await settledAxe(page), 'row menu forced colors').toEqual([]);
+			await page.keyboard.press('Escape');
+
+			await tab.focus();
+			await page.keyboard.press('Shift+F10');
+			await tabGroup.waitFor();
+			expect(await settledAxe(page), 'tab menu forced colors').toEqual([]);
+			await page.keyboard.press('Escape');
+			await page.emulateMedia({ forcedColors: 'none' });
+
+			// Compact layout class: both tab menu and documents-drawer row menu with app group (no Open beside).
+			await page.setViewportSize({ width: 390, height: 844 });
+			await editorIdle(page);
+			await tab.focus();
+			await page.keyboard.press('Shift+F10');
+			await tabGroup.waitFor();
+			expect(await settledAxe(page), 'tab menu compact layout class').toEqual([]);
+			await page.keyboard.press('Escape');
+
+			await kernelCall(page, 'layout-set', { compact: { drawer: 'sidebar' } });
+			await row.waitFor();
+			await row.focus();
+			await page.keyboard.press('Shift+F10');
+			await rowGroup.waitFor();
+			expect(await settledAxe(page), 'row menu compact layout class').toEqual([]);
+			await page.keyboard.press('Escape');
+			expect(opened.errors).toEqual([]);
+		} finally {
+			await opened.context.close();
+			await menuSite.close();
+		}
+	}, 120_000);
 });

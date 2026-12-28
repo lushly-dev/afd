@@ -12,7 +12,7 @@ import {
 	type Skill,
 	sha256Digest,
 } from '@lushly-dev/afd-server/direct-skills';
-import type { ManifestV5, ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import type { AppPort, KernelPorts } from '../types.js';
 import type { InboundResponseV1 } from './index.js';
 import { USE_LOAM_SKILL_MD, USE_LOAM_SKILL_NAME } from './use-loam.js';
@@ -27,7 +27,7 @@ export interface InboundSkillAppV1 {
 	readonly instance: string;
 	readonly source: 'deployment' | 'host' | 'artifact';
 	readonly packageUrl: string;
-	readonly manifest: ManifestV5;
+	readonly manifest: ManifestV6;
 }
 
 export interface InboundSkillWarningV1 {
@@ -279,7 +279,7 @@ export async function loadInboundSkillCatalog(
 					instance: entry.instance,
 					source: kind,
 					packageUrl,
-					manifest: { plugin: { id: entry.app }, skills } as unknown as ManifestV5,
+					manifest: { plugin: { id: entry.app }, skills } as unknown as ManifestV6,
 				});
 			} catch {
 				// Unreadable or invalid manifest for this entry; skip fail-closed.

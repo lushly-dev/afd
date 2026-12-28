@@ -7,7 +7,7 @@ import type { CommandError } from '@lushly-dev/afd-core';
 import {
 	type ManifestRefusal,
 	type ManifestRefusalCode,
-	type ManifestV5,
+	type ManifestV6,
 	mountedKeyOf,
 	nativeEntryProblem,
 	type ProjectionAppV1,
@@ -64,7 +64,7 @@ export const errorOf = (
 /** What fixes a record's shape: the manifest, when one was read, else only the entry. */
 export function baseRecord(
 	entry: ProjectionAppV1,
-	manifest: ManifestV5 | undefined,
+	manifest: ManifestV6 | undefined,
 	rawKind: unknown,
 	source: AppRecord['source'] = 'deployment'
 ): AppRecord {
@@ -172,7 +172,7 @@ export function refusalError(refusals: readonly ManifestRefusal[]): CommandError
 /** Each kind's own refusal of an entry, as `loam deployment check` names them. */
 export function kindRefusal(
 	entry: ProjectionAppV1,
-	manifest: ManifestV5
+	manifest: ManifestV6
 ): CommandError | undefined {
 	if (manifest.plugin.id !== entry.app) {
 		return errorOf(
@@ -212,12 +212,12 @@ export function kindRefusal(
 	return problem && errorOf('DEPLOYMENT_INSTANCE_MISMATCH', problem.message, problem.suggestion);
 }
 
-export const transportOf = (entry: ProjectionAppV1, manifest: ManifestV5): 'http' | 'stdio' =>
+export const transportOf = (entry: ProjectionAppV1, manifest: ManifestV6): 'http' | 'stdio' =>
 	entry.transport ?? manifest.mount?.transport ?? 'http';
 
 export function parseAppConfig(
 	entry: ProjectionAppV1,
-	manifest: ManifestV5
+	manifest: ManifestV6
 ): { ok: true; config: Readonly<Record<string, unknown>> } | { ok: false; error: CommandError } {
 	const suggestion = "Match the manifest's `config.schema`.";
 	const schema = manifest.config?.schema;
@@ -265,20 +265,20 @@ export function parseAppConfig(
 
 export function configRefusal(
 	entry: ProjectionAppV1,
-	manifest: ManifestV5
+	manifest: ManifestV6
 ): CommandError | undefined {
 	const result = parseAppConfig(entry, manifest);
 	return result.ok ? undefined : result.error;
 }
 
 /** The parts a manifest's surfaces declare, which a boot record's `parts` says too. */
-export function declaredPartsOf(manifest: ManifestV5 | undefined): LayoutPart[] {
+export function declaredPartsOf(manifest: ManifestV6 | undefined): LayoutPart[] {
 	const surfaces = manifest?.ui?.surfaces ?? {};
 	return PARTS.filter((part) => surfaces[part] !== undefined);
 }
 
 /** An instance's first layout: the defaults, undeclared parts closed, with the preset over them (4.5). */
-export function firstLayout(manifest: ManifestV5 | undefined): {
+export function firstLayout(manifest: ManifestV6 | undefined): {
 	initial: LayoutStateV0;
 	declared: Set<LayoutPart>;
 } {
@@ -291,7 +291,7 @@ export function firstLayout(manifest: ManifestV5 | undefined): {
  */
 export function scopeLevelsOf(
 	entry: ProjectionAppV1,
-	manifest: ManifestV5 | undefined,
+	manifest: ManifestV6 | undefined,
 	mounted: boolean
 ): Array<'workspace' | 'project'> {
 	if (mounted && entry.projects !== undefined) return ['project'];
@@ -321,7 +321,7 @@ export class DomainHolders {
 	}
 
 	/** Claim a mounted instance's prefix, as `deployment check` does (3.1). */
-	claimPrefix(entry: ProjectionAppV1, manifest: ManifestV5 | undefined): CommandError | undefined {
+	claimPrefix(entry: ProjectionAppV1, manifest: ManifestV6 | undefined): CommandError | undefined {
 		const { instance, app } = entry;
 		const named = entry.prefix !== undefined;
 		const first = !this.appsSeen.has(app);

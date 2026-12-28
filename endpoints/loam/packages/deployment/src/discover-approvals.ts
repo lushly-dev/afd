@@ -9,7 +9,7 @@
 
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import type {
 	DeploymentFinding,
@@ -78,7 +78,7 @@ export interface DiscoveredCommand {
 export interface DiscoverInstanceRequest {
 	instance: string;
 	entry: InstanceEffect['entry'];
-	manifest?: ManifestV5;
+	manifest?: ManifestV6;
 	prefix?: string;
 	transport?: 'http' | 'stdio';
 	mount?: MountAccess;

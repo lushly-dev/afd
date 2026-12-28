@@ -122,7 +122,7 @@ export interface LateScopeDeps {
  * `layout-*` is first paint's own. Boot's own work is not one.
  */
 const AT_CALL_SCOPE =
-	/^(document-|editor-|new-list$|app-get$|app-selection-|app-usage-get$|status-item-set$|setting-|notification-)/;
+	/^(document-|editor-|menu-|new-list$|app-get$|app-selection-|app-usage-get$|status-item-set$|setting-|notification-)/;
 
 /**
  * Shell commands that read one project named in `input.project` (#2782): line 4 decides them at that project's
@@ -613,8 +613,9 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			const autofill = asked?.method === 'passkey' && asked.autoFill === true;
 			const auth = name.startsWith('auth-') && !autofill ? session : undefined;
 			auth?.authStart(call);
-			// A replay runs a notice's action again as its answer is replayed, later than it ran (#2119).
-			if (under || name === 'notification-act') acts.set(passed.traceId, passed);
+			// A replay runs a notice's or menu's action again as its answer is replayed, later than it ran (#2119).
+			if (under || name === 'notification-act' || name === 'menu-run')
+				acts.set(passed.traceId, passed);
 			let result: CommandResult | undefined;
 			try {
 				result =

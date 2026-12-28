@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { describe, expect, it } from 'vitest';
 import {
 	createInboundDispatcher,
@@ -24,14 +24,14 @@ const DUMMY_SOURCE: InboundSourceV1 = {
 const VALID_SKILL_MD = (name: string, body = '# Guide\n') =>
 	`---\nname: ${name}\ndescription: Guide for ${name}.\n---\n\n${body}`;
 
-function makeManifest(pluginId: string, skills: Array<{ name: string; path: string }>): ManifestV5 {
+function makeManifest(pluginId: string, skills: Array<{ name: string; path: string }>): ManifestV6 {
 	return {
 		manifest_version: 5,
 		plugin: { id: pluginId, name: pluginId, version: '0.1.0', kind: 'native' },
 		entry: { module: './dist/index.js' },
 		commands: [{ name: `${pluginId}-ping`, description: 'Ping', input_schema: { type: 'object' } }],
 		skills,
-	} as unknown as ManifestV5;
+	} as unknown as ManifestV6;
 }
 
 describe('P8-S3: use-loam shell skill & desktop loam-inbound skill emission', () => {

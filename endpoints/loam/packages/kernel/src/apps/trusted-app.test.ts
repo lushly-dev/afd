@@ -4,7 +4,7 @@
  * delete, a send and a change nobody describes ask. No agent grants trust, an app's content lowers no call while it is
  * trusted, another app's still does, and taking trust away closes it again.
  */
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -513,7 +513,7 @@ describe('a trusted app: a replay (#5633)', () => {
 });
 
 describe('trustedCall: what a command says of itself (#5633)', () => {
-	const mount = { prefix: 'pictures', only: ['kept'] } as unknown as ManifestV5['mount'];
+	const mount = { prefix: 'pictures', only: ['kept'] } as unknown as ManifestV6['mount'];
 	const says = (
 		listed: Record<string, unknown> | undefined,
 		flags: { mutation: boolean; destructive?: boolean; approval?: 'required' },

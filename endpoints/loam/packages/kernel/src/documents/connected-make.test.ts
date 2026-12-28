@@ -5,7 +5,7 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ConnectedDocumentType, ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ConnectedDocumentType, ManifestV6 } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, DocumentTypeV1, NewItemV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it, vi } from 'vitest';
@@ -1050,7 +1050,7 @@ describe('D271: a document that its app renames, removes and restores', () => {
 describe('D271, #6172: which of an app’s commands is the one its type names', () => {
 	const connected = typeWith() as unknown as ConnectedDocumentType;
 	type Owner = { tool: string; sends?: true };
-	let mount: Partial<ManifestV5['mount']> | undefined;
+	let mount: Partial<ManifestV6['mount']> | undefined;
 	/** The commands an app has, in this order, all of them open and changing something. */
 	const found = (...tools: Array<Owner | string>) => {
 		const held = tools.map((each) => (typeof each === 'string' ? { tool: each } : each));

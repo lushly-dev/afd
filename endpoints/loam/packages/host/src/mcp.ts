@@ -47,7 +47,7 @@ import {
 } from '@lushly-dev/loam-kernel/mounted';
 import {
 	type IdentityV1,
-	type ManifestV5,
+	type ManifestV6,
 	type ProjectionV4,
 	type ProjectionV5,
 	SERVED_GRANTS_V2,
@@ -832,14 +832,14 @@ export function createRelayCallerLookup(
 	);
 	let loaded:
 		| Promise<{
-				manifests: Map<string, ManifestV5>;
+				manifests: Map<string, ManifestV6>;
 				experimentStages: Map<string, string>;
 		  }>
 		| undefined;
 	const loadAll = () => {
 		if (!loaded) {
 			loaded = (async () => {
-				const manifests = new Map<string, ManifestV5>();
+				const manifests = new Map<string, ManifestV6>();
 				const experimentStages = new Map<string, string>();
 				await Promise.all(
 					[...entries.entries()].map(async ([instance, entry]) => {
@@ -862,7 +862,7 @@ export function createRelayCallerLookup(
 		return loaded;
 	};
 	const isUnenableableGate = (
-		manifest: ManifestV5,
+		manifest: ManifestV6,
 		stages: ReadonlyMap<string, string>
 	): boolean => {
 		const req = manifest.app?.requires_experiment;
@@ -941,7 +941,7 @@ function openRelay(options: {
 				...(identity ? { identity: whileAccountExists(identity, store, userExists) } : {}),
 				url: mount.url,
 				...(mount.bearer !== undefined ? { bearer: mount.bearer } : {}),
-				async manifest(): Promise<ManifestV5> {
+				async manifest(): Promise<ManifestV6> {
 					const url = new URL('app-manifest.json', new URL(entry.package, baseUrl)).href;
 					const read = readManifest(await ports.fetchJson(url));
 					if (!read.ok) throw new Error(`The manifest of ${entry.instance} is refused`);

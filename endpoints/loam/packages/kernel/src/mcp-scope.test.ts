@@ -594,4 +594,14 @@ describe.each(['auto', 'legacy'] as const)('P2-E5: the scope over MCP (%s)', (mo
 		expect(result.error?.code).toBe('VALIDATION_ERROR');
 		expect(result.error?.details).toMatchObject({ field: 'scope', meta: 'dev.loam/scope' });
 	});
+
+	it('omits menu-list and menu-run from the MCP surface (menus spec §5, M-18)', async () => {
+		const workspace = await createScopedWorkspace();
+		const client = await connect(await serve(workspace), mode);
+		const listed = await client.names();
+		for (const name of ['menu-list', 'menu-run']) {
+			expect(listed, name).not.toContain(name);
+			expect((await client.call(name, {})).error?.code, name).toBe('COMMAND_NOT_FOUND');
+		}
+	});
 });

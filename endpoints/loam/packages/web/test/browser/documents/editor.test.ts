@@ -626,7 +626,7 @@ describe('P2-D5: the editor area, native half', () => {
 		expect((await focusedOn(page)).tag).toBe('textarea');
 		// A pointer's menu gives focus back to what had it, the editor; the keyboard's, to the tab (APG).
 		await page.locator('loam-editor-group .item[data-tab="t3"] .more').click();
-		expect((await focusedOn(page)).role).toBe('menuitem');
+		await expect.poll(async () => (await focusedOn(page)).role).toBe('menuitem');
 		await page.keyboard.press('Escape');
 		expect((await focusedOn(page)).tag).toBe('textarea');
 		await tabOf(page, 'Three').focus();

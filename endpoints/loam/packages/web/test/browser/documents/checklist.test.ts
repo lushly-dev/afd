@@ -344,6 +344,8 @@ describe('P2-D2: a second document type lands with no shell change', () => {
 			'checklist-item-add',
 			'checklist-item-remove',
 			'checklist-item-toggle',
+			'checklist-items-mark',
+			'checklist-reset',
 		];
 		expect((await listed()).sort()).toEqual(ALL);
 		// Opened afterwards, the view shows what was done with it closed.
@@ -362,6 +364,9 @@ describe('P2-D2: a second document type lands with no shell change', () => {
 		await field.waitFor();
 		await field.fill('Add a checklist item');
 		const option = page.locator('loam-palette violet-option[data-command="checklist-item-add"]');
+		await expect
+			.poll(() => page.locator('loam-palette violet-option').first().getAttribute('data-command'))
+			.toBe('checklist-item-add');
 		await expect.poll(() => option.count()).toBe(1);
 		// A command that needs input opens the palette's input prompt in the slot (phase 4's 7.1), never a disabled row.
 		expect(await option.getAttribute('aria-disabled')).not.toBe('true');

@@ -332,12 +332,12 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 		}
 	});
 
-	it('P7-A8: manifest_version 6 is unsupported, and the suggestion names versions 1 to 5', () => {
-		const read = readManifest({ ...groceries(), manifest_version: 6 });
+	it('P7-A8: manifest_version 7 is unsupported, and the suggestion names versions 1 to 6', () => {
+		const read = readManifest({ ...groceries(), manifest_version: 7 });
 		expect(read.ok ? [] : read.refusals).toContainEqual(
 			expect.objectContaining({
 				code: 'MANIFEST_VERSION_UNSUPPORTED',
-				suggestion: 'This shell reads `manifest_version` 1 to 5.',
+				suggestion: 'This shell reads `manifest_version` 1 to 6.',
 			})
 		);
 	});

@@ -11,14 +11,20 @@ import {
 	SERVED_GRANTS_V2,
 	SHELL_RESERVED_CHORDS_V1,
 } from './catalogs.js';
-import { type Finding, inputSchemaProblem, needsInput } from './core-rules.js';
+import {
+	type Finding,
+	inputSchemaProblem,
+	needsInput,
+	needsInputBeyondDocument,
+} from './core-rules.js';
 import { documentRules } from './document-rules.js';
 import { experimentRules } from './experiments.js';
 import { keyOf, valueAt } from './pointers.js';
 import { settingRules } from './settings.js';
-import type { ManifestRefusalCode, ManifestV5 } from './types.js';
+import { saysShellName } from './shell-name.js';
+import type { ManifestRefusalCode, ManifestV6 } from './types.js';
 
-type Ui = NonNullable<ManifestV5['ui']>;
+type Ui = NonNullable<ManifestV6['ui']>;
 type Surfaces = NonNullable<Ui['surfaces']>;
 
 const SERVED_GRANTS = SERVED_GRANTS_V2;
@@ -140,6 +146,12 @@ export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/ui/documents/*/kinds' },
 ];
 
+/**
+ * The keys only a version 6 manifest may hold (menus specification, section 3, D245): `ui.menus`.
+ * `manifest-version-keys` refuses each under `manifest_version` 1 to 5.
+ */
+export const VERSION_SIX_KEYS: readonly VersionKey[] = [{ pointer: '/ui/menus' }];
+
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */
 const heldAt = (document: unknown, key: VersionKey): string[] => {
 	const star = key.pointer.indexOf('/*/');
@@ -170,6 +182,18 @@ const describeKey = (key: VersionKey): string =>
  */
 export function versionKeyFindings(document: unknown): Finding[] {
 	const version = valueAt(document, '/manifest_version');
+	// Version 6's keys under version 1 to 5 (menus specification, section 3, D245).
+	const six =
+		version === 1 || version === 2 || version === 3 || version === 4 || version === 5
+			? VERSION_SIX_KEYS.flatMap((key) =>
+					heldAt(document, key).map((pointer) => ({
+						code: 'MANIFEST_SURFACE_UNAVAILABLE' as const,
+						pointer,
+						message: `${describeKey({ ...key, pointer })} is a key of version 6, and this manifest says \`manifest_version = ${version}\`.`,
+						suggestion: 'Set manifest_version = 6.',
+					}))
+				)
+			: [];
 	// Version 5's key under version 1 to 4 (phase 7 specification, 5.3).
 	const five =
 		version === 1 || version === 2 || version === 3 || version === 4
@@ -206,7 +230,7 @@ export function versionKeyFindings(document: unknown): Finding[] {
 					}))
 				)
 			: [];
-	if (version !== 1) return [...three, ...four, ...five];
+	if (version !== 1) return [...three, ...four, ...five, ...six];
 	// Each place a key of version 2 is held, a command's `confirm_prompt` among them (step 6), and a keybinding's
 	// sequence or `when` (step 7).
 	const keys = VERSION_TWO_KEYS.flatMap((key) =>
@@ -222,6 +246,7 @@ export function versionKeyFindings(document: unknown): Finding[] {
 		...three,
 		...four,
 		...five,
+		...six,
 	];
 }
 
@@ -250,11 +275,11 @@ export function versionTwoKeybindings(document: unknown): Array<{ pointer: strin
  * until the step that served it (phase 2 specification, 16, step 3); step 11 served the last, `ui.new`, and
  * took that list and its loop away with it, so a later key arrives with a manifest version of its own.
  */
-function versionRules(manifest: ManifestV5, found: Findings): void {
+function versionRules(manifest: ManifestV6, found: Findings): void {
 	found.refusals.push(...versionKeyFindings(manifest));
 }
 
-function packedRules(manifest: ManifestV5, found: Findings): void {
+function packedRules(manifest: ManifestV6, found: Findings): void {
 	const refuse = (pointer: string): void => {
 		found.refuse(
 			'MANIFEST_NOT_PACKED',
@@ -276,7 +301,7 @@ function packedRules(manifest: ManifestV5, found: Findings): void {
 	});
 }
 
-function identityRules(manifest: ManifestV5, found: Findings): void {
+function identityRules(manifest: ManifestV6, found: Findings): void {
 	const { id, domains } = manifest.plugin;
 	if (domains.length !== 1 || domains[0] !== id) {
 		found.refuse(
@@ -297,7 +322,7 @@ function identityRules(manifest: ManifestV5, found: Findings): void {
 	}
 }
 
-function grantRules(manifest: ManifestV5, found: Findings): void {
+function grantRules(manifest: ManifestV6, found: Findings): void {
 	const grants = manifest.grants ?? [];
 	const calls = manifest.calls ?? [];
 	if (manifest.plugin.kind === 'mounted') {
@@ -406,7 +431,7 @@ function grantRules(manifest: ManifestV5, found: Findings): void {
 	});
 }
 
-function toolMetaRules(manifest: ManifestV5, found: Findings): void {
+function toolMetaRules(manifest: ManifestV6, found: Findings): void {
 	const resources = new Set((manifest.ui?.resources ?? []).map((resource) => resource.uri));
 	(manifest.commands ?? []).forEach((command, index) => {
 		const meta = (command.tool_meta ?? {}) as Record<string, unknown>;
@@ -432,7 +457,7 @@ function toolMetaRules(manifest: ManifestV5, found: Findings): void {
 	});
 }
 
-function resourceRules(manifest: ManifestV5, found: Findings): void {
+function resourceRules(manifest: ManifestV6, found: Findings): void {
 	const resources = manifest.ui?.resources ?? [];
 	const prefix = `ui://${manifest.plugin.id}/`;
 	const seen = new Set<string>();
@@ -473,7 +498,7 @@ function resourceRules(manifest: ManifestV5, found: Findings): void {
 	});
 }
 
-function surfaceRules(manifest: ManifestV5, found: Findings): void {
+function surfaceRules(manifest: ManifestV6, found: Findings): void {
 	const surfaces = manifest.ui?.surfaces;
 	if (!surfaces) return;
 	const { kind } = manifest.plugin;
@@ -599,7 +624,7 @@ function elementRules(surfaces: Surfaces, found: Findings): void {
 	});
 }
 
-function commandRules(manifest: ManifestV5, surfaces: Surfaces, found: Findings): void {
+function commandRules(manifest: ManifestV6, surfaces: Surfaces, found: Findings): void {
 	const declared = new Set((manifest.commands ?? []).map((command) => command.name));
 	const check = (command: string | undefined, pointer: string): void => {
 		if (command !== undefined && !declared.has(command)) {
@@ -669,7 +694,7 @@ function chordRules(surfaces: Surfaces, found: Findings): void {
 	});
 }
 
-function layoutRules(manifest: ManifestV5, found: Findings): void {
+function layoutRules(manifest: ManifestV6, found: Findings): void {
 	const layout = manifest.ui?.layout;
 	if (!layout) return;
 	const bound = (
@@ -693,7 +718,7 @@ function layoutRules(manifest: ManifestV5, found: Findings): void {
 	bound(layout.panel?.height, '/ui/layout/panel/height', panel.min);
 }
 
-function compositionRules(manifest: ManifestV5, found: Findings): void {
+function compositionRules(manifest: ManifestV6, found: Findings): void {
 	(manifest.ui?.compositions ?? []).forEach((name, index) => {
 		if (name !== 'list-detail') return;
 		const surfaces = manifest.ui?.surfaces;
@@ -709,7 +734,7 @@ function compositionRules(manifest: ManifestV5, found: Findings): void {
 }
 
 /** `text` over Loam's own display keys, which reach a person's screen as the core's do. */
-function textRules(manifest: ManifestV5, found: Findings): void {
+function textRules(manifest: ManifestV6, found: Findings): void {
 	const add = (pointer: string, value: string | undefined): void => {
 		if (value !== undefined && CONTROL.test(value)) {
 			found.refuse(
@@ -762,7 +787,7 @@ function textRules(manifest: ManifestV5, found: Findings): void {
  * `app.resource_keys` (phase 2 specification, 8.3): each names a declared command and a property of its
  * input schema; the app needs the `store` grant, whose keys they are; a mounted app has no store.
  */
-function resourceKeyRules(manifest: ManifestV5, found: Findings): void {
+function resourceKeyRules(manifest: ManifestV6, found: Findings): void {
 	const keys = manifest.app?.resource_keys;
 	if (keys === undefined) return;
 	const pointer = '/app/resource_keys';
@@ -812,7 +837,7 @@ function resourceKeyRules(manifest: ManifestV5, found: Findings): void {
  * levels include `project`, since it runs at a project's scope with `{}` and outside any surface. A mounted
  * app's commands are unknown until discovery, so it has none. One refusal, the first that applies.
  */
-function summaryRules(manifest: ManifestV5, found: Findings): void {
+function summaryRules(manifest: ManifestV6, found: Findings): void {
 	const command = manifest.ui?.project_summary?.command;
 	if (command === undefined) return;
 	const declared = manifest.commands?.find((candidate) => candidate.name === command);
@@ -846,7 +871,7 @@ function summaryRules(manifest: ManifestV5, found: Findings): void {
  * no `confirm_prompt`, no view resource, not hidden from `palette`, whose packed input schema requires a
  * string `route` and no other required property. A mounted app's commands are unknown until discovery.
  */
-function routeReaderRules(manifest: ManifestV5, found: Findings): void {
+function routeReaderRules(manifest: ManifestV6, found: Findings): void {
 	const command = manifest.ui?.route_reader?.command;
 	if (command === undefined) return;
 	const declared = manifest.commands?.find((candidate) => candidate.name === command);
@@ -898,7 +923,7 @@ function routeReaderRules(manifest: ManifestV5, found: Findings): void {
  * `sidebar` element, or a view app's `main` resource. Anything else, and every mounted app's, is undefined.
  */
 export function accountSurfaceOf(
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	surface: string
 ): { element: string } | { resource: string } | undefined {
 	const surfaces = manifest.ui?.surfaces;
@@ -924,7 +949,7 @@ export function accountSurfaceOf(
  * section does; each `surface` one the app declares that shows something; each id once. The limit of two is the
  * schema's `maxItems`, which `refusal-map.ts` refuses as `MANIFEST_ACCOUNT_LIMIT`; titles are `textRules`'.
  */
-function accountRules(manifest: ManifestV5, found: Findings): void {
+function accountRules(manifest: ManifestV6, found: Findings): void {
 	const sections = manifest.ui?.account;
 	if (sections === undefined) return;
 	// The key itself, empty or not: a mounted manifest has no account section to declare.
@@ -976,7 +1001,7 @@ function accountRules(manifest: ManifestV5, found: Findings): void {
  * command of this manifest that needs no input, since New calls it with `{}` as the person, in levels the app
  * takes. A mounted manifest declares none: its commands are unknown until discovery, as for its types.
  */
-function newRules(manifest: ManifestV5, found: Findings): void {
+function newRules(manifest: ManifestV6, found: Findings): void {
 	const entries = manifest.ui?.new ?? [];
 	if (entries.length === 0) return;
 	if (manifest.plugin.kind === 'mounted') {
@@ -1022,7 +1047,7 @@ function newRules(manifest: ManifestV5, found: Findings): void {
  * `confirm` is the shell's word (phase 4 specification, 7.2): a command that declares a `confirm_prompt` may not take an
  * input of that name, so `confirm: true` is always refused naming `confirmation-get`, and never reads as an answer.
  */
-function confirmRules(manifest: ManifestV5, found: Findings): void {
+function confirmRules(manifest: ManifestV6, found: Findings): void {
 	(manifest.commands ?? []).forEach((command, index) => {
 		if ((command as { confirm_prompt?: unknown }).confirm_prompt === undefined) return;
 		const properties =
@@ -1055,7 +1080,7 @@ function deeperThan(value: unknown, limit: number): boolean {
  * `[[agents]]` rules (phase 5 specification, 9.5). A mounted app's, from version 5 (#5634), name its server's tools as
  * its manifest lists them, since its commands have no names before discovery.
  */
-function agentRules(manifest: ManifestV5, found: Findings): void {
+function agentRules(manifest: ManifestV6, found: Findings): void {
 	const agents = manifest.agents;
 	if (agents === undefined) return;
 	const mounted = manifest.plugin.kind === 'mounted';
@@ -1215,8 +1240,150 @@ function findRootReservedInputFields(
 	return found;
 }
 
+/**
+ * `ui.menus` (menus specification, section 3, D245): native and view apps only; up to 5 entries per place;
+ * one entry per command per place; declared instance command of every type it applies to; no input beyond
+ * `{ document }`; plain label (or defaulted command title) of 1 to 40 characters without "Loam".
+ */
+function menuRules(manifest: ManifestV6, found: Findings): void {
+	const entries = manifest.ui?.menus;
+	if (entries === undefined) return;
+	if (manifest.plugin.kind === 'mounted') {
+		found.refuse(
+			'MANIFEST_SURFACE_KIND',
+			'/ui/menus',
+			'A mounted app declares no menu entries: its commands are unknown until discovery.',
+			'Menus are for native and view apps.'
+		);
+		return;
+	}
+	const commandsByName = new Map(
+		(manifest.commands ?? []).map((command) => [command.name, command])
+	);
+	const documents = manifest.ui?.documents ?? [];
+	const docsById = new Map(documents.map((doc) => [doc.id, doc]));
+	const countByPlace = new Map<string, number>();
+	const seenByPlace = new Map<string, Set<string>>();
+
+	entries.forEach((entry, index) => {
+		const base = `/ui/menus/${index}`;
+		const count = (countByPlace.get(entry.place) ?? 0) + 1;
+		countByPlace.set(entry.place, count);
+		if (count > 5) {
+			found.refuse(
+				'MANIFEST_MENU_LIMIT',
+				base,
+				`More than 5 entries declared for \`${entry.place}\`.`,
+				'Keep at most 5 entries per place.'
+			);
+		}
+		let seen = seenByPlace.get(entry.place);
+		if (!seen) {
+			seen = new Set();
+			seenByPlace.set(entry.place, seen);
+		}
+		if (seen.has(entry.command)) {
+			found.refuse(
+				'MANIFEST_DUPLICATE',
+				`${base}/command`,
+				`\`${entry.command}\` is already an entry for \`${entry.place}\`.`,
+				'Keep one entry per command.'
+			);
+		} else {
+			seen.add(entry.command);
+		}
+
+		const declared = commandsByName.get(entry.command);
+		if (!declared) {
+			found.refuse(
+				'MANIFEST_COMMAND_UNKNOWN',
+				`${base}/command`,
+				`\`${entry.command}\` is not a command this manifest declares.`,
+				'Declare it in `commands`.'
+			);
+		} else {
+			if (entry.types !== undefined) {
+				const seenTypes = new Set<string>();
+				entry.types.forEach((typeId, typeIndex) => {
+					const typePointer = `${base}/types/${typeIndex}`;
+					if (seenTypes.has(typeId)) {
+						found.refuse(
+							'MANIFEST_DUPLICATE',
+							typePointer,
+							`The document type \`${typeId}\` is repeated on this menu entry.`,
+							'List each document type once.'
+						);
+						return;
+					}
+					seenTypes.add(typeId);
+					const docType = docsById.get(typeId);
+					if (!docType) {
+						found.refuse(
+							'MANIFEST_MENU_TYPE_UNKNOWN',
+							typePointer,
+							`\`${typeId}\` is not one of this app's document types.`,
+							"Name one of the app's own `ui.documents`."
+						);
+					} else if (!(docType.instance_commands ?? []).includes(entry.command)) {
+						found.refuse(
+							'MANIFEST_MENU_NOT_INSTANCE',
+							typePointer,
+							`\`${entry.command}\` is not in \`${typeId}\`'s \`instance_commands\`.`,
+							"List the command in that type's `instance_commands`, or leave the type out."
+						);
+					}
+				});
+			} else if (!documents.some((doc) => (doc.instance_commands ?? []).includes(entry.command))) {
+				found.refuse(
+					'MANIFEST_MENU_NOT_INSTANCE',
+					`${base}/command`,
+					`\`${entry.command}\` is not listed in any document type's \`instance_commands\`.`,
+					"List it in a document type's `instance_commands`, or remove the entry."
+				);
+			}
+			if (
+				typeof declared.input_schema !== 'string' &&
+				needsInputBeyondDocument(declared.input_schema)
+			) {
+				found.refuse(
+					'MANIFEST_COMMAND_NEEDS_INPUT',
+					`${base}/command`,
+					`\`${entry.command}\` needs input beyond \`document\`.`,
+					"Give the command's other inputs defaults, or remove the entry."
+				);
+			}
+		}
+
+		const label = entry.label ?? declared?.title;
+		if (label === undefined) {
+			if (declared !== undefined) {
+				found.refuse(
+					'MANIFEST_TEXT_INVALID',
+					`${base}/label`,
+					`Menu entry for \`${entry.command}\` has no \`label\` and the command declares no \`title\`.`,
+					'Give a plain `label` of at most 40 characters.'
+				);
+			}
+		} else if (CONTROL.test(label) || [...label].length < 1 || [...label].length > 40) {
+			found.refuse(
+				'MANIFEST_TEXT_INVALID',
+				`${base}/label`,
+				'A menu entry label must be plain text of 1 to 40 characters with no control or bidirectional characters.',
+				'Give a plain `label` of at most 40 characters.'
+			);
+		} else if (saysShellName(label)) {
+			found.refuse(
+				'MANIFEST_TITLE_RESERVED',
+				`${base}/label`,
+				`The label \`${label}\` says "Loam", which is the shell's name.`,
+				'Leave "Loam" out of the label.'
+			);
+		}
+	});
+}
+
 /** Loam's rules, for a manifest that passed the schema. */
-export function loamRules(manifest: ManifestV5): { refusals: Finding[]; warnings: Finding[] } {
+export function loamRules(manifest: ManifestV6): { refusals: Finding[]; warnings: Finding[] } {
 	const found = new Findings();
 	versionRules(manifest, found);
 	packedRules(manifest, found);
@@ -1232,6 +1399,7 @@ export function loamRules(manifest: ManifestV5): { refusals: Finding[]; warnings
 	routeReaderRules(manifest, found);
 	accountRules(manifest, found);
 	newRules(manifest, found);
+	menuRules(manifest, found);
 	settingRules(manifest, found.refuse.bind(found), found.warnings);
 	experimentRules(manifest, found.refuse.bind(found), found.warnings);
 	documentRules(manifest, found.refuse.bind(found), elementCheck(found));

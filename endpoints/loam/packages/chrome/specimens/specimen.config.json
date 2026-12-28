@@ -653,6 +653,18 @@
 			"exportName": "EditorMenuCompact"
 		},
 		{
+			"id": "editor-tab-menu-entries",
+			"title": "Loam/Editor/TabMenuEntries",
+			"module": "./editor.specimens.ts",
+			"exportName": "EditorTabMenuEntries"
+		},
+		{
+			"id": "editor-tab-menu-entries-compact",
+			"title": "Loam/Editor/TabMenuEntriesCompact",
+			"module": "./editor.specimens.ts",
+			"exportName": "EditorTabMenuEntriesCompact"
+		},
+		{
 			"id": "editor-frame-loading",
 			"title": "Loam/Editor/FrameLoading",
 			"module": "./editor.specimens.ts",
@@ -723,6 +735,18 @@
 			"title": "Loam/Documents/DocumentsTreeMenuCompact",
 			"module": "./documents.specimens.ts",
 			"exportName": "DocumentsTreeMenuCompact"
+		},
+		{
+			"id": "documents-tree-menu-entries",
+			"title": "Loam/Documents/DocumentsTreeMenuEntries",
+			"module": "./documents.specimens.ts",
+			"exportName": "DocumentsTreeMenuEntries"
+		},
+		{
+			"id": "documents-tree-menu-entries-compact",
+			"title": "Loam/Documents/DocumentsTreeMenuEntriesCompact",
+			"module": "./documents.specimens.ts",
+			"exportName": "DocumentsTreeMenuEntriesCompact"
 		},
 		{
 			"id": "documents-tree-rename",

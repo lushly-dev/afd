@@ -254,6 +254,13 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'task-list': {},
 	'task-cancel': { task: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
 	'connection-list': {},
+	// Menus specification (section 5, D246-D249): document menu entries at the call's scope.
+	'menu-list': { place: 'document', document: 'doc_aaaaaaaaaaaaaaaaaaaa' },
+	'menu-run': {
+		place: 'document',
+		document: 'doc_aaaaaaaaaaaaaaaaaaaa',
+		entry: 'probe:probe-action',
+	},
 };
 
 /**

@@ -6,7 +6,7 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, posix, resolve, sep } from 'node:path';
 import { validateAppSkillsOnDisk } from '@lushly-dev/loam-deployment';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { type AppCheckOptions, appCheck } from './app-check.js';
 import type { AppCheckReport, Finding } from './check.js';
 import { builtPaths } from './file-rules.js';
@@ -56,7 +56,7 @@ async function outProblem(root: string, out: string): Promise<Finding | undefine
 
 /** What a package holds beside its manifest, as paths relative to the root. */
 function packagedPaths(
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	built: ReadonlyArray<{ path: string; pointer: string }>
 ) {
 	const paths = (manifest.skills ?? []).map((skill) => skill.path);

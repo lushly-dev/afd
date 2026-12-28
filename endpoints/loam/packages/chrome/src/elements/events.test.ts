@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { closeContextMenu, openContextMenu } from './events.js';
+import { closeContextMenu, openContextMenu } from './context-menu.js';
 
 interface FakeWindow extends EventTarget {
 	listenerCount(type: string): number;

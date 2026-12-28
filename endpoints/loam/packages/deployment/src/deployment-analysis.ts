@@ -15,11 +15,11 @@ import {
 	type DeploymentWorkspaceV2,
 	type HostKindV1,
 	type IdentityV1,
-	type ManifestV5,
+	type ManifestV6,
 	mountedKeyOf,
 	NOTICES_V1,
 	nativeEntryProblem,
-	SHELL_DOMAINS_V2,
+	SHELL_DOMAINS_V3,
 } from '@lushly-dev/loam-manifest';
 import {
 	fromJsonSchema,
@@ -109,7 +109,7 @@ interface PackageState {
 	/** Normalized `skills[].path` values read from raw `app-manifest.json`, even if `readManifest` fails. */
 	rawSkillPaths?: readonly string[];
 	rawHasSkills?: boolean;
-	manifest?: ManifestV5;
+	manifest?: ManifestV6;
 }
 
 export interface InstanceEffect {
@@ -127,7 +127,7 @@ export interface InstanceEffect {
 	rawHasSkills?: boolean;
 	rawKind?: unknown;
 	/** The manifest, when `readManifest` accepted it: what its boot record is read from. */
-	manifest?: ManifestV5;
+	manifest?: ManifestV6;
 	/** Validated `[[skills]]` files read pre-copy from the package (phase 8, 2.2). */
 	skills?: readonly ValidatedSkill[];
 }
@@ -204,7 +204,7 @@ async function readPackage(directory: string): Promise<{ state: PackageState; fo
 function configFindings(
 	id: string,
 	entry: InstanceEffect['entry'],
-	manifest: ManifestV5
+	manifest: ManifestV6
 ): DeploymentFinding[] {
 	const schema = manifest.config?.schema;
 	const refuse = (message: string): DeploymentFinding[] => [
@@ -250,7 +250,7 @@ const MOUNTED_KEYS = [
 function kindFindings(
 	id: string,
 	entry: InstanceEffect['entry'],
-	manifest: ManifestV5
+	manifest: ManifestV6
 ): DeploymentFinding[] {
 	const found: DeploymentFinding[] = [];
 	if (manifest.plugin.id !== entry.app) {
@@ -399,7 +399,7 @@ function noticesFor(effect: InstanceEffect): DeploymentNotice[] {
 
 /** Deployment order decides: the later holder of a domain is the one refused (D66). */
 function domainFindings(instances: readonly InstanceEffect[]): DeploymentFinding[] {
-	const shell = new Set<string>(SHELL_DOMAINS_V2);
+	const shell = new Set<string>(SHELL_DOMAINS_V3);
 	const held = new Map<string, string>();
 	const found: DeploymentFinding[] = [];
 	const firstOfApp = new Set<string>();

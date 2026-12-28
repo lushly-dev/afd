@@ -202,6 +202,46 @@ describe('checklist', () => {
 		expect(report.refusals).toEqual([]);
 		expect(report.trust?.code).toBe('SANDBOXED');
 	});
+
+	it('marks items and resets with checklist-items-mark and checklist-reset, with undos and replay', async () => {
+		const { kernel, replay } = await kernelIn();
+		const document = await create(kernel, 'Trip');
+		const first = (await kernel.call<Read>('checklist-item-add', { document, text: 'Passport' }))
+			.data?.item as ChecklistItemV1;
+		const second = (await kernel.call<Read>('checklist-item-add', { document, text: 'Tickets' }))
+			.data?.item as ChecklistItemV1;
+		await kernel.call('checklist-item-toggle', { document, item: first.id });
+
+		// checklist-items-mark marks listed ids done, unticks others, and ignores unknown ids.
+		const marked = await kernel.call<Read>('checklist-items-mark', {
+			document,
+			done: [second.id, 'itm_0000000000'],
+		});
+		expect(marked.success).toBe(true);
+		expect(marked.data?.items.map(({ id, done }) => [id, done])).toEqual([
+			[first.id, false],
+			[second.id, true],
+		]);
+		expect(marked.undoCommand).toBe('checklist-items-mark');
+		expect(marked.undoArgs).toEqual({ document, done: [first.id] });
+
+		// checklist-reset unticks every item and undoes via checklist-items-mark.
+		const reset = await kernel.call<Read>('checklist-reset', { document });
+		expect(reset.success).toBe(true);
+		expect(reset.data?.done).toBe(0);
+		expect(reset.undoCommand).toBe('checklist-items-mark');
+		expect(reset.undoArgs).toEqual({ document, done: [second.id] });
+
+		await kernel.call(reset.undoCommand as string, reset.undoArgs);
+		const restored = await kernel.call<Read>('checklist-get', { document });
+		expect(restored.data?.items.map(({ id, done }) => [id, done])).toEqual([
+			[first.id, false],
+			[second.id, true],
+		]);
+
+		const { report } = await replay();
+		expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+	});
 });
 
 describe("checklist's editor parts", () => {

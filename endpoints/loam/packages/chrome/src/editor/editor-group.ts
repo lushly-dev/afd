@@ -14,10 +14,11 @@
  */
 
 import { attr, css, FASTElement, html, observable } from '@lushly-dev/fast-element';
+import type { LoamKernel } from '@lushly-dev/loam-kernel';
 
-import { cancelContextMenu, closeContextMenu, openContextMenu } from '../elements/events.js';
+import { deepActiveElement } from '../elements/events.js';
 import { quietButton } from '../elements/styles.js';
-import { deepFocus } from '../elements/whose-focus.js';
+import type { TabMenu } from './tab-menu.js';
 
 /** One tab as the strip shows it. */
 export interface EditorTabView {
@@ -43,10 +44,13 @@ export interface EditorGroupAction {
 		| 'beside'
 		| 'new-group'
 		| 'move'
-		| 'copy';
+		| 'copy'
+		| 'menu-entry';
 	tab: string;
 	/** The tab as its menu showed it, for what is chosen there. */
 	view?: EditorTabView;
+	/** The chosen app menu entry's id, when `action === 'menu-entry'`. */
+	entry?: string;
 	/** Enter or Space: focus goes to the editor once the tab is active. */
 	focus?: boolean;
 }
@@ -56,14 +60,6 @@ export const EDITOR_GROUP_EVENT = 'loam-editor-group-action';
 /** A tab's accessible name: its title, then what its look says (5.3, 5.8). */
 export const tabName = (tab: EditorTabView): string =>
 	`${tab.title}${tab.preview ? ' (preview)' : ''}${tab.pinned ? ', pinned' : ''}${tab.dirty ? ', unsaved' : ''}`;
-
-type MenuAction = 'pin' | 'close' | 'close-others' | 'beside' | 'new-group' | 'move' | 'copy';
-
-/** An item of a tab's menu whose words never change. */
-const item = (action: MenuAction, words: string) =>
-	html.partial(
-		`<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="${action}">${words}</button>`
-	);
 
 const template = html<LoamEditorGroup>`
 	<span id="keys" hidden
@@ -81,18 +77,6 @@ const template = html<LoamEditorGroup>`
 		aria-label="${(x) => (x.activeTab ? null : x.label)}"
 	>
 		<slot></slot>
-	</div>
-	<div class="menu" role="menu" popover="auto"
-		@keydown="${(x, c) => x.menuKeydown(c.event as KeyboardEvent)}"
-		@click="${(x, c) => x.choose((c.event.target as HTMLElement).dataset.action as MenuAction)}"
-	>
-		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="pin">${(x) => (x.menuTab?.pinned ? 'Unpin' : 'Pin')}</button>
-		${item('close', 'Close')}
-		${item('close-others', 'Close others')}
-		<button class="quiet" type="button" role="menuitem" tabindex="-1" data-action="beside" ?hidden="${(x) => x.compact}">Open beside</button>
-		${item('new-group', 'Move to a new group')}
-		${item('move', 'Move to a project')}
-		${item('copy', 'Copy for an agent')}
 	</div>
 `;
 
@@ -194,31 +178,6 @@ const styles = css`
 		min-block-size: 0;
 		flex-direction: column;
 	}
-	.menu {
-		position-area: block-end span-inline-end;
-		margin: 0;
-		padding: var(--violet-space-inline-hairline);
-		border: 1px solid transparent;
-		border-radius: var(--violet-radius-floating);
-		background: var(--violet-color-surface-floating);
-		box-shadow: var(--violet-shadow-floating);
-		color: var(--violet-color-text-primary);
-		opacity: 1;
-		transition: opacity var(--violet-duration-fast) var(--violet-easing-standard);
-	}
-	.menu:popover-open {
-		display: grid;
-	}
-	.menu button {
-		justify-content: start;
-		padding-inline: var(--violet-space-inline-group);
-		color: var(--violet-color-text-primary);
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.menu {
-			transition: none;
-		}
-	}
 	@media (forced-colors: active) {
 		:host,
 		.strip,
@@ -231,9 +190,6 @@ const styles = css`
 			forced-color-adjust: none;
 			background: Highlight;
 		}
-		.menu {
-			border-color: CanvasText;
-		}
 	}
 `;
 
@@ -242,14 +198,14 @@ export class LoamEditorGroup extends FASTElement {
 	declare label: string;
 	/** The compact class: the menu has no `Open beside` (5.2). */
 	declare compact: boolean;
-	declare menuTab: EditorTabView | null;
 	/** The group's id in the editor state. */
 	group = '';
 	/** Command is `Mod` here, and the key labelled delete sends Backspace, which closes a tab too. */
 	declare mac: boolean;
-	#menuFor: string | null = null;
-	/** Where focus goes when the menu closes: the element that had it when a pointer opened it, or the tab. */
-	#returnTo: HTMLElement | null = null;
+	/** Kernel passed by `EditorController` for lazy `menu-list` reads when the tab menu opens. */
+	kernel: LoamKernel | null = null;
+	#menu: TabMenu | null = null;
+	#pendingOpen: AbortController | null = null;
 	/** The tab whose menu's action the next render shows: a pin moves it, and it stays in view (#5558). */
 	#chosen: string | null = null;
 
@@ -258,13 +214,16 @@ export class LoamEditorGroup extends FASTElement {
 		this.tabs = [];
 		this.label = 'Documents';
 		this.compact = false;
-		this.menuTab = null;
 		this.mac = false;
 	}
 
-	/** The tab menu, by query: the `ref` directive would part a chunk of first paint (2.4). */
+	/** The tab menu, once loaded (`tab-menu.ts`). */
 	get menu(): HTMLElement {
-		return this.shadowRoot?.querySelector('.menu') as HTMLElement;
+		return this.#menu?.element as HTMLElement;
+	}
+
+	markChosen(tab: string): void {
+		this.#chosen = tab;
 	}
 
 	tabsChanged(): void {
@@ -300,8 +259,6 @@ export class LoamEditorGroup extends FASTElement {
 		this.#renderTabs();
 		this.#stripSize = new ResizeObserver(() => this.#reveal());
 		this.#stripSize.observe(this.shadowRoot?.querySelector('.strip') as Element);
-		// A light dismiss, a press outside the menu: focus goes back to its tab, as Escape takes it.
-		this.menu.addEventListener('toggle', this.#onToggle);
 	}
 
 	/**
@@ -312,33 +269,17 @@ export class LoamEditorGroup extends FASTElement {
 
 	override disconnectedCallback(): void {
 		this.#stripSize?.disconnect();
-		this.menu?.removeEventListener('toggle', this.#onToggle);
-		this.#menuFor = null;
-		this.#returnTo = null;
-		cancelContextMenu(this.menu);
+		this.#pendingOpen?.abort();
+		this.#pendingOpen = null;
+		this.#menu?.dispose();
+		this.#menu = null;
 		super.disconnectedCallback();
 	}
 
-	#onToggle = (event: Event): void => {
-		if ((event as ToggleEvent).newState !== 'closed' || this.#menuFor === null) return;
-		this.#closeMenu(true);
-	};
-
-	/**
-	 * Close the menu, and focus goes back where it was: to the element that had it when a pointer opened the
-	 * menu, or to the tab, then another visible tab, then the section's heading (5.8, #6137).
-	 */
-	#closeMenu(onlyIfLost = false): void {
-		const tab = this.#menuFor;
-		const back = this.#returnTo;
-		this.#menuFor = null;
-		this.#returnTo = null;
-		const tabs = [this, ...(this.parentElement?.children ?? [])].map(
-			(group) =>
-				group.shadowRoot?.querySelector<HTMLElement>('.tab[aria-selected="true"]') ??
-				group.shadowRoot?.querySelector<HTMLElement>('.tab')
-		);
-		closeContextMenu(this.menu, [back, tab ? this.tabButton(tab) : null, ...tabs], onlyIfLost);
+	async #loadMenu(): Promise<TabMenu> {
+		const { TabMenu } = await import('./tab-menu.js');
+		if (!this.#menu && this.isConnected) this.#menu = new TabMenu(this);
+		return this.#menu as TabMenu;
 	}
 
 	/** Each tab's item, made once by id and updated in place, in the state's order. */
@@ -443,8 +384,8 @@ export class LoamEditorGroup extends FASTElement {
 			if (tab.active || tab.id === this.#chosen) this.#reveal(item);
 		});
 		this.#chosen = null;
-		if (this.#menuFor !== null && this.tabs.length === 0) this.#closeMenu(true);
-		else if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
+		this.#menu?.reconcile(live);
+		if (focused?.isConnected && this.shadowRoot?.activeElement !== focused) {
 			focused.focus({ preventScroll: true });
 		}
 		if (previous !== list.querySelector('[aria-selected="true"]')) this.#reveal();
@@ -512,83 +453,63 @@ export class LoamEditorGroup extends FASTElement {
 	/** The tab's menu, anchored to it by CSS anchor positioning, set through CSSOM (design.md). */
 	openMenu(tab: EditorTabView, event: Event): boolean {
 		event.preventDefault();
-		const item = this.tabButton(tab.id)?.parentElement;
-		if (!item) return false;
-		// A pointer's menu gives focus back to what had it; the keyboard's, to the tab (APG Menu Button).
-		const active =
-			(this.shadowRoot?.activeElement as HTMLElement | null) ?? deepFocus(this.ownerDocument);
-		const returnTo =
-			event instanceof KeyboardEvent
-				? null
-				: active && this.menu.contains(active)
-					? (this.#returnTo ?? (this.#menuFor !== null ? this.tabButton(this.#menuFor) : null))
-					: active;
-		openContextMenu(this.menu, item, '--loam-editor-tab', event, () => {
-			const current = this.tabs.find((each) => each.id === tab.id) ?? tab;
-			this.menuTab = current;
-			this.#menuFor = current.id;
-			// Named before focus enters it, so a screen reader hears whose actions they are.
-			this.menu.ariaLabel = `Actions for ${current.title}`;
-			this.#returnTo = returnTo;
-			this.$emit('loam-tab-menu', current);
-			return this.#items()[0];
-		});
+		this.#pendingOpen?.abort();
+		if (this.#menu) {
+			this.#menu.open(tab, event);
+			return false;
+		}
+		const pending = new AbortController();
+		this.#pendingOpen = pending;
+		const { signal } = pending;
+		let press: Event | undefined = event;
+		const win = this.ownerDocument.defaultView;
+		// Capture the focus origin before awaiting the lazy chunk, so a popover light-dismissed by
+		// this click does not move focus back to its own trigger before TabMenu records `#returnTo`.
+		const origin =
+			(this.shadowRoot?.activeElement as HTMLElement | null) ??
+			(deepActiveElement(this.ownerDocument) as HTMLElement | null);
+		const cancel = (next: Event) => {
+			if (!(next as KeyboardEvent).repeat) pending.abort();
+		};
+		const up = () => {
+			press = undefined;
+		};
+		win?.addEventListener('pointerup', up, { capture: true, signal });
+		win?.addEventListener('pointerdown', cancel, { capture: true, signal });
+		win?.addEventListener('keydown', cancel, { capture: true, signal });
+		const call = this.kernel?.personCall?.();
+		void this.#loadMenu()
+			.then((menu) => {
+				if (this.#pendingOpen === pending) this.#pendingOpen = null;
+				const active =
+					(this.shadowRoot?.activeElement as HTMLElement | null) ??
+					deepActiveElement(this.ownerDocument);
+				const originGone =
+					origin != null &&
+					(!origin.isConnected || origin.checkVisibility?.({ checkVisibilityCSS: true }) === false);
+				const stays =
+					!signal.aborted &&
+					this.isConnected &&
+					(!active || active === origin || originGone || this.matches(':focus-within'));
+				pending.abort();
+				if (stays) menu?.open(tab, press, origin);
+			})
+			.catch((cause) => {
+				if (this.#pendingOpen === pending) this.#pendingOpen = null;
+				pending.abort();
+				reportError(cause);
+				void call?.('toast-show', {
+					message: 'That did not load, so nothing was changed. Try again, or reload the page.',
+					tone: 'danger',
+					durationMs: 30_000,
+				});
+			});
 		return false;
-	}
-
-	#items(): HTMLButtonElement[] {
-		return [...this.menu.querySelectorAll<HTMLButtonElement>('button')].filter(
-			(item) => !item.hidden
-		);
-	}
-
-	menuKeydown(event: KeyboardEvent): boolean {
-		const items = this.#items();
-		const at = items.indexOf(this.shadowRoot?.activeElement as HTMLButtonElement);
-		const move = (to: number) => items[(to + items.length) % items.length]?.focus();
-		if (event.key === 'ArrowDown') move(at + 1);
-		else if (event.key === 'ArrowUp') move(at - 1);
-		else if (event.key === 'Home') move(0);
-		else if (event.key === 'End') move(items.length - 1);
-		else if (event.key === 'Escape') this.#closeMenu();
-		else if (event.key === 'Tab') {
-			// Tab moves on, as APG's menu has it: to the next stop after the tab, its editor; Shift+Tab to the tab.
-			const frame = this.querySelector<HTMLElement & { focusEditor(): void }>(
-				'loam-editor-frame:not([hidden])'
-			);
-			if (!event.shiftKey && frame) {
-				this.menu.hidePopover();
-				frame.focusEditor();
-				if (frame.matches(':focus-within')) {
-					this.#menuFor = null;
-					this.#returnTo = null;
-					return false;
-				}
-			}
-			this.#returnTo = null;
-			this.#closeMenu();
-		} else return true;
-		return false;
-	}
-
-	/** The item pressed, or undefined for a press between two of them. */
-	choose(action: MenuAction | undefined): void {
-		if (!action) return;
-		const tab = this.menuTab;
-		this.#closeMenu();
-		if (!tab) return;
-		this.#chosen = tab.id;
-		this.press({
-			action: action === 'pin' && tab.pinned ? 'unpin' : action,
-			tab: tab.id,
-			view: tab,
-		});
 	}
 }
 observable(LoamEditorGroup.prototype, 'tabs');
 attr(LoamEditorGroup.prototype, 'label');
 attr({ mode: 'boolean' })(LoamEditorGroup.prototype, 'compact');
-observable(LoamEditorGroup.prototype, 'menuTab');
 observable(LoamEditorGroup.prototype, 'mac');
 
 export const editorGroupDefinition = {

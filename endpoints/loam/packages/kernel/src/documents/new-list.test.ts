@@ -6,7 +6,7 @@
  */
 
 import { ViewStateRegistry } from '@lushly-dev/afd-view-state';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, NewItemV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -36,7 +36,7 @@ const TASKS_WITH_NEW = {
 		...TASKS_MANIFEST.ui,
 		new: [{ title: 'Task', icon: 'system/checkmark', command: 'tasks-list' }],
 	},
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 
 /** `probe` with six templates of its own type, for the recents' bound. */
 const PROBE_SIX = (() => {
@@ -48,10 +48,10 @@ const PROBE_SIX = (() => {
 		for (const n of [3, 4, 5, 6])
 			probe.templates.push({ id: `t${n}`, title: `T${n}`, content: { text: '' } });
 	}
-	return manifest as unknown as ManifestV5;
+	return manifest as unknown as ManifestV6;
 })();
 
-const ports = (probe: ManifestV5 = PROBE_DOCUMENTS_MANIFEST) =>
+const ports = (probe: ManifestV6 = PROBE_DOCUMENTS_MANIFEST) =>
 	createFixturePorts({
 		...scopedPackages(),
 		'fixtures/tasks/': { manifest: TASKS_WITH_NEW, definition: TASKS_DEFINITION },
@@ -60,7 +60,7 @@ const ports = (probe: ManifestV5 = PROBE_DOCUMENTS_MANIFEST) =>
 
 async function workspace(
 	options: ScopedWorkspaceOptions = {},
-	probe?: ManifestV5
+	probe?: ManifestV6
 ): Promise<ScopedWorkspace> {
 	const held = await createScopedWorkspace({
 		deployment: documentsDeployment(),
@@ -764,7 +764,7 @@ describe('P2-D10: (kernel unit) every layout read agrees while the inspector is 
 				({ inspector: _gone, ...type }) => type
 			),
 		},
-	} as ManifestV5;
+	} as ManifestV6;
 
 	it('answers the inspector closed in layout-get, layout-set’s and layout-reset’s results and view-state-get, storing nothing, and an undo applies as recorded', async () => {
 		const store = new MemoryAdapter();
@@ -905,7 +905,7 @@ describe("P2-D8: (kernel unit) the palette's needs-input flag agrees with New's 
 			ports: createFixturePorts({
 				...scopedPackages(),
 				'fixtures/tasks/': {
-					manifest: manifest as unknown as ManifestV5,
+					manifest: manifest as unknown as ManifestV6,
 					definition: TASKS_DEFINITION,
 				},
 				'fixtures/probe/': {

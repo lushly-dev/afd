@@ -10,8 +10,13 @@
 
 import { css } from '@lushly-dev/fast-element';
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
-import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
-import { closeContextMenu, openContextMenu } from '../elements/events.js';
+import type { DocumentRecordV1, MenuEntryV1 } from '@lushly-dev/loam-sdk';
+import {
+	appendMenuAppGroup,
+	closeContextMenu,
+	openContextMenu,
+	runDocumentMenuEntry,
+} from '../elements/context-menu.js';
 import { CHANGES, type ChangeV1, changesOf, comesBack, isKept } from './connected-can.js';
 import type { Held, LoamDocumentsSidebar, Shown } from './documents-sidebar.js';
 import { el } from './dom.js';
@@ -42,6 +47,8 @@ const styles = css`
 	}
 	.menu {
 		position-area: block-end span-inline-end;
+		max-block-size: 65dvh;
+		overflow: auto;
 		margin: 0;
 		padding: var(--violet-space-inline-hairline);
 		border: 1px solid transparent;
@@ -71,12 +78,33 @@ const styles = css`
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 		outline-offset: calc(-1 * var(--violet-shell-size-focus));
 	}
+	.menu-separator {
+		margin: var(--violet-space-stack-tight) var(--violet-space-inline-group);
+		border-block-start: 1px solid var(--violet-color-border-subtle);
+	}
+	.menu-group {
+		display: grid;
+	}
+	.menu-heading {
+		padding-inline: var(--violet-space-inline-group);
+		padding-block: var(--violet-space-stack-tight) var(--violet-space-inline-hairline);
+		color: var(--violet-color-text-secondary);
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-type-label-weight);
+	}
 	@media (forced-colors: active) {
 		.menu button:focus-visible {
 			outline-color: Highlight;
 		}
 		.menu {
 			border-color: CanvasText;
+		}
+		.menu-separator {
+			border-block-start-color: CanvasText;
+		}
+		.menu-heading {
+			color: CanvasText;
 		}
 		.more,
 		.menu button {
@@ -104,6 +132,8 @@ export class PanelMenu {
 	readonly #menu: HTMLElement;
 	/** The row it is open for, as it was then: what is chosen is about that one, and focus goes near it if it goes meanwhile. */
 	#held: Held | undefined;
+	/** Monotonic counter guarding async `menu-list` answers against stale or closed menus. */
+	#generation = 0;
 
 	constructor(panel: LoamDocumentsSidebar) {
 		const { tree } = panel;
@@ -197,11 +227,38 @@ export class PanelMenu {
 			});
 			if (items.length === 0) return false;
 			this.#held = held;
+			const generation = ++this.#generation;
 			// Named before focus enters it, so a screen reader hears whose actions they are.
 			this.#menu.setAttribute('aria-label', `Actions for ${tree.find(id)?.title ?? ''}`);
 			this.#menu.replaceChildren(...items);
+			if (held.shown?.kind === 'doc' && held.shown.record.status === 'active') {
+				void this.#appendAppGroup(held, held.shown.record.id, generation);
+			}
 			return items[0];
 		});
+	}
+
+	async #appendAppGroup(held: Held, document: string, generation: number): Promise<void> {
+		const { kernel } = this.#panel;
+		if (!kernel) return;
+		const res = await kernel.call<{ entries: MenuEntryV1[] }>('menu-list', {
+			place: 'document',
+			document,
+		});
+		if (!res.success) {
+			console.error(res.error);
+			return;
+		}
+		const entries = res.data?.entries ?? [];
+		if (
+			generation !== this.#generation ||
+			this.#held !== held ||
+			!this.#menu.matches(':popover-open') ||
+			entries.length === 0
+		)
+			return;
+		// Appended without moving focus (menus spec §6 change 1, M-8).
+		appendMenuAppGroup(this.#menu, entries, (entry) => this.#chooseEntry(held, entry));
 	}
 
 	#choose(held: Held, action: string): void {
@@ -209,8 +266,14 @@ export class PanelMenu {
 		void this.#panel.act(held, action);
 	}
 
+	#chooseEntry(held: Held, entry: MenuEntryV1): void {
+		this.#close();
+		if (held.scope !== this.#panel.scope || !this.#panel.kernel) return;
+		void runDocumentMenuEntry(this.#panel.kernel, entry.input.document, entry.id);
+	}
+
 	#key(event: KeyboardEvent): void {
-		const items = [...this.#menu.children] as HTMLElement[];
+		const items = [...this.#menu.querySelectorAll<HTMLElement>('button[role="menuitem"]')];
 		const at = items.indexOf(event.target as HTMLElement);
 		const go = (index: number) => items[(index + items.length) % items.length]?.focus();
 		const { key } = event;
@@ -230,6 +293,7 @@ export class PanelMenu {
 	 * `onlyIfLost`, not from where the person has put it since.
 	 */
 	#close(onlyIfLost = false, near = this.#held?.near): void {
+		this.#generation++;
 		if (!near) return;
 		this.#held = undefined;
 		closeContextMenu(this.#menu, [this.#panel.tree.first(near)], onlyIfLost);

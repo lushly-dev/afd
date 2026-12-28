@@ -15,7 +15,7 @@ import { createInProcessLauncher, SYSTEM_PROMPT } from '@lushly-dev/loam-copilot
 import { createTestProvider, type ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
 import {
 	type IdentityV1,
-	type ManifestV5,
+	type ManifestV6,
 	type PackDetailV1,
 	type PackManifestV1,
 	type ProjectionPackV5,
@@ -49,7 +49,7 @@ function sha256Of(text: string): string {
 function makeCounterManifest(
 	appId = 'counter',
 	scopeLevels: Array<'workspace' | 'project'> = ['workspace', 'project']
-): ManifestV5 {
+): ManifestV6 {
 	return {
 		manifest_version: 2,
 		protocol: 1,
@@ -79,7 +79,7 @@ function makeCounterManifest(
 				input_schema: { type: 'object', properties: {}, additionalProperties: false },
 			},
 		],
-	} as unknown as ManifestV5;
+	} as unknown as ManifestV6;
 }
 
 function makeCounterDef() {

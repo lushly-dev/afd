@@ -411,9 +411,15 @@ mod v5 {
             "dist/view.html",
         );
         assert!(parse_packed_app_manifest(json.as_bytes()).is_ok());
-        // Version 6 is still refused.
+        // Version 6 is accepted; version 7 is refused.
         let json = packed_view(
             6,
+            r#"{ "handlers": "dist/handlers.html" }"#,
+            "dist/view.html",
+        );
+        assert!(parse_packed_app_manifest(json.as_bytes()).is_ok());
+        let json = packed_view(
+            7,
             r#"{ "handlers": "dist/handlers.html" }"#,
             "dist/view.html",
         );
@@ -421,5 +427,328 @@ mod v5 {
             parse_packed_app_manifest(json.as_bytes()).err(),
             Some("unsupported manifest_version")
         );
+    }
+
+    #[test]
+    fn v6_menus_and_reserved_menu_id_validation() {
+        assert!(is_reserved_plugin_name("menu"));
+
+        let base_doc_app = |version: u8, menus_json: &str| {
+            format!(
+                r#"{{
+                    "manifest_version": {version},
+                    "protocol": 1,
+                    "plugin": {{
+                        "id": "jots",
+                        "title": "Jots",
+                        "version": "1.0.0",
+                        "description": "Jots app",
+                        "kind": "view",
+                        "domains": ["jots"]
+                    }},
+                    "view": {{ "handlers": "dist/handlers.html" }},
+                    "app": {{ "scope_levels": ["project"] }},
+                    "grants": [],
+                    "commands": [
+                        {{
+                            "name": "jots-reset",
+                            "title": "Reset jot",
+                            "description": "Reset a jot.",
+                            "effects": ["store-write"],
+                            "input_schema": {{ "type": "object", "properties": {{ "document": {{ "type": "string" }} }}, "required": ["document"] }}
+                        }}
+                    ],
+                    "ui": {{
+                        "documents": [
+                            {{
+                                "id": "jot",
+                                "title": "Jot",
+                                "icon": "system/document",
+                                "content_schema": {{ "type": "object" }},
+                                "content_version": 1,
+                                "editor": {{ "entry": "dist/view.html" }},
+                                "binding": {{ "model": "command", "selection": "none", "locator": "none", "conflict": "last-writer-wins" }},
+                                "templates": [{{ "id": "blank", "title": "Blank", "content": {{}} }}],
+                                "instance_commands": ["jots-reset"]
+                            }}
+                        ],
+                        "menus": {menus_json}
+                    }}
+                }}"#
+            )
+        };
+
+        // Valid v6 menu entry passes.
+        let valid = base_doc_app(
+            6,
+            r#"[{ "place": "document", "command": "jots-reset", "label": "Reset jot", "when": "project" }]"#,
+        );
+        assert!(parse_packed_app_manifest(valid.as_bytes()).is_ok());
+
+        // Refused under manifest_version 5.
+        let v5 = base_doc_app(5, r#"[{ "place": "document", "command": "jots-reset" }]"#);
+        assert_eq!(
+            parse_packed_app_manifest(v5.as_bytes()).err(),
+            Some("ui.menus requires manifest_version = 6")
+        );
+
+        // Refused on mounted apps.
+        let mounted = r#"{
+            "manifest_version": 6,
+            "protocol": 1,
+            "plugin": { "id": "m1", "title": "M1", "version": "1.0.0", "description": "M", "kind": "mounted", "domains": ["m1"] },
+            "mount": { "prefix": "m1", "transport": "stdio" },
+            "app": { "scope_levels": ["project"] },
+            "grants": [],
+            "commands": [],
+            "ui": { "menus": [{ "place": "document", "command": "m1-a" }] }
+        }"#;
+        assert_eq!(
+            parse_packed_app_manifest(mounted.as_bytes()).err(),
+            Some("mounted app forbids ui.menus")
+        );
+
+        // Refused on non-array, bad place, bad when, undeclared command, reserved shell name.
+        assert_eq!(
+            parse_packed_app_manifest(base_doc_app(6, "{}").as_bytes()).err(),
+            Some("ui.menus must be an array")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                base_doc_app(6, r#"[{ "place": "sidebar", "command": "jots-reset" }]"#).as_bytes()
+            )
+            .err(),
+            Some("invalid ui.menus[].place")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                base_doc_app(
+                    6,
+                    r#"[{ "place": "document", "command": "jots-reset", "when": "editor" }]"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("invalid ui.menus[].when")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                base_doc_app(6, r#"[{ "place": "document", "command": "jots-missing" }]"#)
+                    .as_bytes()
+            )
+            .err(),
+            Some("ui.menus[].command is not declared")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                base_doc_app(
+                    6,
+                    r#"[{ "place": "document", "command": "jots-reset", "label": "Open in Loam" }]"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("ui.menus[].label contains reserved shell name")
+        );
+    }
+
+    #[test]
+    fn connected_document_keys_v5_and_v6_validation() {
+        let mounted = |version: i64, doc_body: &str| {
+            format!(
+                r#"{{
+                    "manifest_version": {version},
+                    "protocol": 1,
+                    "afd_contract": "1.0",
+                    "plugin": {{
+                        "id": "vault",
+                        "title": "Vault",
+                        "version": "1.0.0",
+                        "description": "Connected vault.",
+                        "kind": "mounted",
+                        "domains": ["vault"]
+                    }},
+                    "app": {{ "scope_levels": ["project"] }},
+                    "mount": {{ "transport": "http", "prefix": "vault" }},
+                    "ui": {{
+                        "documents": [{{
+                            "id": "vault",
+                            "title": "Vault doc",
+                            {doc_body}
+                        }}]
+                    }}
+                }}"#
+            )
+        };
+        let valid_body = r#"
+            "list": { "command": "vault-list", "items": "docs", "kind": "kind" },
+            "open": { "command": "vault-open", "id": "docId", "summary": "excerpt" },
+            "create": { "command": "vault-create", "title": "name", "id": "id", "kind": "kind", "request": "reqId" },
+            "rename": { "command": "vault-rename", "id": "docId", "title": "name" },
+            "remove": { "command": "vault-remove", "id": "docId" },
+            "restore": { "command": "vault-restore", "id": "docId" },
+            "kinds": [{ "id": "note", "title": "Note" }]
+        "#;
+        // Valid in v5 and v6.
+        assert!(parse_packed_app_manifest(mounted(5, valid_body).as_bytes()).is_ok());
+        assert!(parse_packed_app_manifest(mounted(6, valid_body).as_bytes()).is_ok());
+        // Refused in v4.
+        assert_eq!(
+            parse_packed_app_manifest(mounted(4, valid_body).as_bytes()).err(),
+            Some("mounted app ui.documents requires manifest_version >= 5")
+        );
+        // Refused on non-mounted app.
+        let native_with_list = r#"{
+            "manifest_version": 6,
+            "protocol": 1,
+            "afd_contract": "1.0",
+            "plugin": { "id": "jots", "title": "Jots", "version": "1.0.0", "description": "Jots.", "kind": "native", "domains": ["jots"] },
+            "native": { "entry": "dist/index.js" },
+            "ui": { "documents": [{ "id": "jots", "title": "Jot", "list": { "command": "jots-list", "items": "items" } }] }
+        }"#;
+        assert_eq!(
+            parse_packed_app_manifest(native_with_list.as_bytes()).err(),
+            Some("ui.documents connected keys are only valid on mounted apps")
+        );
+        // Refused on unknown key, bad field name, and bidi title in kinds.
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items", "extra": "x" }"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("unknown key in ui.documents connected command")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(6, r#""list": { "command": "vault-list", "items": "1bad" }"#).as_bytes()
+            )
+            .err(),
+            Some("invalid ui.documents field name")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items", "kind": "kind" }, "kinds": [{ "id": "note", "title": "Bad\u202etitle" }]"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("invalid ui.documents[].kinds[].title")
+        );
+        // Refused on native/kit keys on mounted type, duplicate kinds, restore without remove, and kinds pairing.
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items" }, "editor": { "kit": "text" }"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("unknown key in mounted ui.documents entry")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items" }, "restore": { "command": "vault-restore" }"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("ui.documents[].restore requires remove")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items" }, "kinds": [{ "id": "note", "title": "Note" }]"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("ui.documents[].list.kind must pair with kinds")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items", "kind": "kind" }, "create": { "command": "vault-create" }, "kinds": [{ "id": "note", "title": "Note" }]"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("ui.documents[].create.kind must pair with kinds")
+        );
+        assert_eq!(
+            parse_packed_app_manifest(
+                mounted(
+                    6,
+                    r#""list": { "command": "vault-list", "items": "items", "kind": "kind" }, "kinds": [{ "id": "note", "title": "Note" }, { "id": "note", "title": "Other" }]"#
+                )
+                .as_bytes()
+            )
+            .err(),
+            Some("duplicate ui.documents[].kinds[].id")
+        );
+    }
+
+    #[test]
+    fn zwj_in_kind_title_and_menu_label() {
+        // ZWJ/ZWNJ (emoji joiner, Persian half-space) accepted in both kinds[].title and ui.menus[].label,
+        // matching TypeScript's CONTROL = /[\p{Cc}\p{Bidi_Control}]/u.
+        let mounted_zwj = r#"{
+            "manifest_version": 6,
+            "protocol": 1,
+            "afd_contract": "1.0",
+            "plugin": { "id": "vault", "title": "Vault", "version": "1.0.0", "description": "Vault.", "kind": "mounted", "domains": ["vault"] },
+            "app": { "scope_levels": ["project"] },
+            "mount": { "transport": "http", "prefix": "vault" },
+            "ui": {
+                "documents": [{
+                    "id": "vault",
+                    "title": "Vault doc",
+                    "list": { "command": "vault-list", "items": "items", "kind": "kind" },
+                    "kinds": [{ "id": "family", "title": "Team \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200Cnote" }]
+                }]
+            }
+        }"#;
+        assert!(parse_packed_app_manifest(mounted_zwj.as_bytes()).is_ok());
+
+        let menu_zwj = r#"{
+            "manifest_version": 6,
+            "protocol": 1,
+            "plugin": { "id": "jots", "title": "Jots", "version": "1.0.0", "description": "Jots.", "kind": "view", "domains": ["jots"] },
+            "view": { "handlers": "dist/handlers.html" },
+            "app": { "scope_levels": ["project"] },
+            "grants": [],
+            "commands": [{
+                "name": "jots-reset",
+                "title": "Reset",
+                "description": "Reset.",
+                "effects": ["store-write"],
+                "input_schema": { "type": "object", "properties": { "document": { "type": "string" } }, "required": ["document"] }
+            }],
+            "ui": {
+                "documents": [{
+                    "id": "jot",
+                    "title": "Jot",
+                    "icon": "system/document",
+                    "content_schema": { "type": "object" },
+                    "content_version": 1,
+                    "editor": { "entry": "dist/view.html" },
+                    "binding": { "model": "command", "selection": "none", "locator": "none", "conflict": "last-writer-wins" },
+                    "templates": [{ "id": "blank", "title": "Blank", "content": {} }],
+                    "instance_commands": ["jots-reset"]
+                }],
+                "menus": [{ "place": "document", "command": "jots-reset", "label": "Mark \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 ready\u200C" }]
+            }
+        }"#;
+        assert!(parse_packed_app_manifest(menu_zwj.as_bytes()).is_ok());
     }
 }

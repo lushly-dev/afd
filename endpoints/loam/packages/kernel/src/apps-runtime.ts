@@ -15,7 +15,7 @@ import {
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { AppCallRegistryOptions, DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
-import type { BootProjectionV2, ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { BootProjectionV2, ManifestV6 } from '@lushly-dev/loam-manifest';
 import type { AppStoreV1 } from '@lushly-dev/loam-sdk';
 import type { MountReleaseV1 } from './apps/mounted-release.js';
 import type { StoreQuota } from './apps/store.js';
@@ -288,7 +288,7 @@ export interface AppsRuntime {
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];
 	/** A mounted instance's manifest, which no port gives, reached or not; undefined for a refused one (D263). */
-	mountedManifest?(instance: string): ManifestV5 | undefined;
+	mountedManifest?(instance: string): ManifestV6 | undefined;
 	/** Task operations for a mounted instance (F8, spec §6.3–§6.5). Absent before `apps/` loads or for non-mounted apps. */
 	taskHost?(instance: string): MountedTaskHostV1 | undefined;
 	/**

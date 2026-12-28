@@ -7,7 +7,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	checkSettingValue,
-	type ManifestV5,
+	type ManifestV6,
 	SETTING_SECTION_MAX_BYTES,
 	type SettingKeyV1,
 	type SettingLevelV1,
@@ -229,7 +229,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 				!kit.passes(call, 'app', app.instance, false)
 			)
 				continue;
-			let manifest: ManifestV5 | undefined;
+			let manifest: ManifestV6 | undefined;
 			try {
 				manifest = apps.port(app.instance).manifest;
 			} catch {

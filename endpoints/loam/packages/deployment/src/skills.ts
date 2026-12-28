@@ -13,7 +13,7 @@ import { constants as fsConstants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseFrontmatter } from '@lushly-dev/afd-server/direct-skills';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { skillResourceKey } from './skill-uri.js';
 import { OUTPUT_MARKER, withoutTrailingSlashes } from './tree.js';
 
@@ -461,7 +461,7 @@ export async function scanSkillDirectory(
  */
 export async function validateAppSkillsOnDisk(
 	packageRoot: string,
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	keyPrefix = ''
 ): Promise<{ skills: ValidatedSkill[]; findings: SkillFinding[] }> {
 	const declared = manifest.skills ?? [];

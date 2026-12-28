@@ -7,7 +7,7 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV5, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { type AppDefinitionV1, defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -45,7 +45,7 @@ describe('F8c ID 20: taint on task-start, task-cancel, and app task-list statusM
 				domains: ['mail'],
 			},
 			mount: { prefix: 'mail', transport: 'http' },
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 
 		const callerAppManifest = {
 			manifest_version: 3,
@@ -71,7 +71,7 @@ describe('F8c ID 20: taint on task-start, task-cancel, and app task-list statusM
 					input_schema: { type: 'object', properties: {}, additionalProperties: false },
 				},
 			],
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 
 		const transport: MountTransport = {
 			async connect() {
@@ -156,7 +156,7 @@ describe('F8c ID 20: taint on task-start, task-cancel, and app task-list statusM
 			],
 		};
 
-		const manifests: Record<string, ManifestV5> = {
+		const manifests: Record<string, ManifestV6> = {
 			mail: mailManifest,
 			callerapp: callerAppManifest,
 		};
@@ -171,7 +171,7 @@ describe('F8c ID 20: taint on task-start, task-cancel, and app task-list statusM
 			baseUrl: 'http://loam.test/',
 			async fetchJson(url) {
 				const m = /\/apps\/([^/]+)\/app-manifest\.json$/.exec(url);
-				return structuredClone(manifests[m?.[1] ?? ''] as ManifestV5);
+				return structuredClone(manifests[m?.[1] ?? ''] as ManifestV6);
 			},
 			async fetchText() {
 				throw new Error('no text');

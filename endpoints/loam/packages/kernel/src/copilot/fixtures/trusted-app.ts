@@ -7,7 +7,7 @@ import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import { createTestProvider, type ModelScriptV1 } from '@lushly-dev/loam-copilot/test-provider';
-import type { ManifestV5, ProjectionV5, SpecialistManifestV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV5, SpecialistManifestV1 } from '@lushly-dev/loam-manifest';
 import { type AppCallContextV1, defineApp, type NotificationV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { expect } from 'vitest';
@@ -72,7 +72,7 @@ export const PICTURES_LISTED: Listed[] = [
 ];
 export const MAIL: Tool[] = [{ name: 'message-read', mutation: false }];
 
-export const manifestOf = (id: string, tools: Listed[]): ManifestV5 =>
+export const manifestOf = (id: string, tools: Listed[]): ManifestV6 =>
 	({
 		manifest_version: 5,
 		protocol: 1,
@@ -85,7 +85,7 @@ export const manifestOf = (id: string, tools: Listed[]): ManifestV5 =>
 			domains: [id],
 		},
 		mount: { prefix: id, transport: 'http', tools },
-	}) as unknown as ManifestV5;
+	}) as unknown as ManifestV6;
 
 /** The app inside Loam that reads Pictures for whoever calls it, and answers as Pictures did. */
 const DESK_MANIFEST = {
@@ -170,7 +170,7 @@ const DESK_MANIFEST = {
 			input_schema: { type: 'object', properties: {}, additionalProperties: false },
 		},
 	],
-} as unknown as ManifestV5;
+} as unknown as ManifestV6;
 const deskDefinition = (
 	pause: () => Promise<void> = async () => {},
 	opening: () => Promise<void> = async () => {}

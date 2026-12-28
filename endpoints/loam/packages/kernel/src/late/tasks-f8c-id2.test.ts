@@ -6,7 +6,7 @@
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { ManifestV5, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernel } from '../kernel.js';
@@ -42,7 +42,7 @@ describe('F8c ID 2: persisted tasks remain visible when mounted instance is offl
 				domains: ['mail'],
 			},
 			mount: { prefix: 'mail', transport: 'http' },
-		} as unknown as ManifestV5;
+		} as unknown as ManifestV6;
 
 		const deployment: ProjectionV5 = {
 			deployment_version: 5,

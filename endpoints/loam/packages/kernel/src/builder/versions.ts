@@ -15,7 +15,7 @@ import type {
 	JournalSink,
 } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, runBatch } from '@lushly-dev/local-db';
 import { regex as zRegex } from 'zod/mini';
 import type { AppsRuntime, ArtifactInstallSpecV1 } from '../apps-runtime.js';
@@ -234,8 +234,8 @@ export function structuralSchema(schema: unknown): unknown {
  * by the shell's line. Its title stays, which people read, and its input schema, which validates the call; a copilot
  * reads that schema's structural keywords alone (`structuralSchema`, given to the runtime as `describe`).
  */
-export function installedManifest(manifest: unknown, instance: string): ManifestV5 {
-	const read = manifest as ManifestV5;
+export function installedManifest(manifest: unknown, instance: string): ManifestV6 {
+	const read = manifest as ManifestV6;
 	// An artifact may not declare `ui.surfaces` (3.7's allow-list), so its view, the one resource it may have, is its
 	// main surface: an installed app opens on the view its preview showed, not the console (phase 8's Trial B).
 	const view = read.ui?.resources?.[0]?.uri;
@@ -518,7 +518,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 	const remember = (spec: ArtifactInstallSpecV1): void => {
 		for (const [name, artifact] of installedCommands)
 			if (artifact === spec.artifact) installedCommands.delete(name);
-		for (const command of (spec.manifest as ManifestV5).commands ?? [])
+		for (const command of (spec.manifest as ManifestV6).commands ?? [])
 			installedCommands.set(command.name, spec.artifact);
 		installedInstances.set(spec.instance, spec.artifact);
 	};
@@ -1133,7 +1133,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			if (!parsed.success) return undefined;
 			const plan = await validatePublish(parsed.data, context);
 			if (!('row' in plan)) return undefined;
-			const manifest = plan.row.check?.manifest as ManifestV5 | undefined;
+			const manifest = plan.row.check?.manifest as ManifestV6 | undefined;
 			const note = await levelNoteOf(plan.row.id, kit.personOf(context), manifest, true);
 			return (
 				manifest && {

@@ -91,6 +91,7 @@ export function schemaAjv(options = {}) {
 	ajv.addSchema(prep(readSchema('app-manifest', 3)));
 	ajv.addSchema(prep(readSchema('app-manifest', 4)));
 	ajv.addSchema(prep(readSchema('app-manifest', 5)));
+	ajv.addSchema(prep(readSchema('app-manifest', 6)));
 	for (const name of ['deployment', 'projection']) ajv.addSchema(prep(readSchema(name)));
 	// Version 2 of the deployment file and the projection (phase 2 specification, 2.2 and 4.2).
 	for (const name of ['deployment', 'projection']) ajv.addSchema(prep(readSchema(name, 2)));
@@ -423,7 +424,7 @@ export function compileValidators() {
 		// `messageOf`'s rebuilding of Ajv's (`src/validator-messages.ts`, #3141).
 		'validate.generated.js': toModule(
 			standalone(schemaAjv({ code, messages: false, stripDocs: true }), {
-				validateManifest: readSchema('app-manifest', 5).$id,
+				validateManifest: readSchema('app-manifest', 6).$id,
 				// Version 2's: `checkProjection` reads a version 3 projection's `identity` and a version 4 one's
 				// `host` by hand, as stage A does, and the rest with this (phase 3 specification, 2.2 and 13; phase 6
 				// specification, 14). `dist` and its projection are written together.
@@ -595,6 +596,7 @@ export async function generateTypes() {
 		['app-manifest', 3, 'ManifestV3'],
 		['app-manifest', 4, 'ManifestV4'],
 		['app-manifest', 5, 'ManifestV5'],
+		['app-manifest', 6, 'ManifestV6'],
 		['deployment', 1, 'DeploymentV1'],
 		['projection', 1, 'ProjectionV1'],
 		['deployment', 2, 'DeploymentV2'],
@@ -617,7 +619,8 @@ export async function generateTypes() {
 			name === 'PackManifestV1' ||
 			name === 'ProjectionV5' ||
 			name === 'ManifestV4' ||
-			name === 'ManifestV5'
+			name === 'ManifestV5' ||
+			name === 'ManifestV6'
 				? { ...options, maxItems: -1 }
 				: options;
 		parts.push(await compile(flat, name, compileOptions));
@@ -666,7 +669,7 @@ export function generateAdmittedKeys() {
 	const core = readCore();
 	const admitted = {};
 	for (const [schema, schemaVersion, name] of [
-		['app-manifest', 5, 'manifest'],
+		['app-manifest', 6, 'manifest'],
 		['deployment', 1, 'deployment'],
 		// Version 3's keys are version 2's and `identity`'s, which `readDeployment` reports itself, so the
 		// page's `apps` row carries no table of them (phase 3 specification, 13).

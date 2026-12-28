@@ -6,7 +6,7 @@
  */
 
 import { type Actor, type CommandResult, failure } from '@lushly-dev/afd-core';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6 } from '@lushly-dev/loam-manifest';
 import type {
 	AppDefinitionV1,
 	AppStoreV1,
@@ -39,7 +39,7 @@ export type AppCallOptions = CallOptions & { level?: unknown; scope?: unknown };
 
 export interface AppPortOptions {
 	record: AppRecord;
-	manifest: ManifestV5;
+	manifest: ManifestV6;
 	config: Readonly<Record<string, unknown>>;
 	packageUrl: string;
 	sandboxOrigin?: string;

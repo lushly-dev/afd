@@ -10,11 +10,11 @@
  * is trusted is read each time, so a replay and a changed mind both give what was true then.
  */
 
-import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestV6, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { TrustedCallV1 } from '../scope/phase4-records.js';
 import type { WorkspaceAppV1 } from '../scope/records.js';
 
-type MountTool = NonNullable<NonNullable<ManifestV5['mount']>['tools']>[number];
+type MountTool = NonNullable<NonNullable<ManifestV6['mount']>['tools']>[number];
 
 /** The instance's deployment entry, as far as it says which server the instance is. */
 type Server = Pick<ProjectionAppV1, 'app' | 'transport' | 'route'>;
@@ -96,7 +96,7 @@ export function commandSends(
  * MCP server's tool deletes.
  */
 export function trustedCall(
-	mount: ManifestV5['mount'],
+	mount: ManifestV6['mount'],
 	tool: { name: string; listed: MountTool | undefined; aliases?: readonly MountTool[] },
 	flags: {
 		mutation: boolean;

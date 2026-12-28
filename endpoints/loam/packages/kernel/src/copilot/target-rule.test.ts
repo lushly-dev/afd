@@ -564,6 +564,7 @@ const NOT_ASKED: Record<string, string> = {
 	'copilot-message-send': 'a person’s command',
 	'copilot-session-start': 'a person’s command',
 	'copilot-turn-stop': 'a person’s command',
+	'menu-run': 'a person’s command',
 	'notification-act': 'a person’s command',
 	'run-share': 'a person’s command',
 	'run-stop': 'a person’s command',
@@ -574,6 +575,7 @@ const NOT_ASKED: Record<string, string> = {
 	'document-export': 'SCOPE_MISMATCH elsewhere',
 	'document-content-get': 'SCOPE_MISMATCH elsewhere',
 	'document-content-set': 'SCOPE_MISMATCH elsewhere',
+	'menu-list': 'SCOPE_MISMATCH elsewhere',
 	// Held above, as a call that acts on the workspace.
 	'automation-delete': 'held above',
 	'keybinding-list': 'its target is a key’s, not a record',

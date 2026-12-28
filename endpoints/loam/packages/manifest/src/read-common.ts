@@ -4,7 +4,7 @@
 
 import type { Finding } from './core-rules.js';
 import { keyOf } from './pointers.js';
-import type { ManifestRead, ManifestRefusal, ManifestV5 } from './types.js';
+import type { ManifestRead, ManifestRefusal, ManifestV6 } from './types.js';
 
 export const toRefusal = ({ pointer, ...finding }: Finding): ManifestRefusal => ({
 	...finding,
@@ -12,7 +12,7 @@ export const toRefusal = ({ pointer, ...finding }: Finding): ManifestRefusal => 
 });
 
 export function toRead(
-	manifest: ManifestV5,
+	manifest: ManifestV6,
 	refusals: readonly Finding[],
 	warnings: readonly Finding[]
 ): ManifestRead {

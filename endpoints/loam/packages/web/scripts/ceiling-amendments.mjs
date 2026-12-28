@@ -1276,4 +1276,16 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D270',
 		approvedOn: '2026-12-27',
 	},
+	{
+		row: 'lateMenusMinified',
+		from: null,
+		to: 3_600,
+		measured: 3_507,
+		reason:
+			"Menus specification (#6136, D245–D249, approved in #5197): the kernel's lazy `late-menus` chunk (`menu-list` and `menu-run`), separated from `late` in `STAGED_DOMAIN_CHUNKS` per section 13 step 4",
+		amendment: 'endpoints/loam/docs/phases/2-scope-projects/spec.md#24-the-budget-and-the-rule',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/5197',
+		approvedOn: '2026-12-14',
+	},
 ]);

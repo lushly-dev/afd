@@ -217,9 +217,13 @@ const both = (
 
 const SIDE: Box = { inline: '260px', block: '420px' };
 
-async function sidebar(wrapper: HTMLElement, trash = false): Promise<LoamDocumentsSidebar> {
+async function sidebar(
+	wrapper: HTMLElement,
+	trash = false,
+	extraReads: Record<string, (input: Record<string, unknown>) => unknown> = {}
+): Promise<LoamDocumentsSidebar> {
 	const element = document.createElement(documentsSidebarDefinition.name) as LoamDocumentsSidebar;
-	element.kernel = stubKernel(READS);
+	element.kernel = stubKernel({ ...READS, ...extraReads });
 	wrapper.append(element);
 	await element.show({ workspace: 'personal', project: 'prj_shop' });
 	if (trash) {
@@ -249,8 +253,37 @@ export const [DocumentsTreeMenu, DocumentsTreeMenuCompact] = both(
 			'violet-tree-item[data-id="doc:doc_roadmap"]'
 		);
 		if (row) await element.openMenu('doc:doc_roadmap', row);
+		await until(() => Boolean(tree.shadowRoot?.querySelector('.menu:popover-open')));
 	},
 	{ inline: '320px', block: '420px' }
+);
+
+/** A row's menu with an app's entries appended after a separator (menus spec, section 9). */
+export const [DocumentsTreeMenuEntries, DocumentsTreeMenuEntriesCompact] = both(
+	'loam-documents-sidebar',
+	async (wrapper) => {
+		const element = await sidebar(wrapper, false, {
+			'menu-list': (input) => ({
+				entries: [
+					{
+						id: 'jots:jots-archive',
+						label: 'Archive jot',
+						command: 'jots-archive',
+						instance: 'jots',
+						app: 'Jots',
+						input: { document: String(input.document ?? 'doc_roadmap') },
+					},
+				],
+			}),
+		});
+		const tree = element.tree;
+		const row = tree.shadowRoot?.querySelector<HTMLElement>(
+			'violet-tree-item[data-id="doc:doc_roadmap"]'
+		);
+		if (row) await element.openMenu('doc:doc_roadmap', row);
+		await until(() => Boolean(tree.shadowRoot?.querySelector('.menu:popover-open .menu-group')));
+	},
+	{ inline: '320px', block: '480px' }
 );
 
 /** Open the sidebar's Rename or Links modal dialog for Roadmap (#873). */

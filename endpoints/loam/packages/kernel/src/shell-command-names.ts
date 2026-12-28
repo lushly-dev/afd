@@ -231,4 +231,7 @@ export const SHELL_COMMAND_NAMES = [
 	'task-cancel',
 	// Phase 6's 10.8 (#5682): which project each connected outside agent works in, for the person alone.
 	'connection-list',
+	// Menus specification (section 5, D248): document menus.
+	'menu-list',
+	'menu-run',
 ] as const;

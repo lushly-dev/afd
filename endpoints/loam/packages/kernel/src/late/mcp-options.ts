@@ -87,10 +87,11 @@ export function buildMcpOptions(
 				!(deps.gated && PAGE_STATE_COMMANDS.test(command.name)) &&
 				!excluded.human.includes(command.name) &&
 				!excluded.owner.includes(command.name) &&
-				// The copilot's, agent packs' and task commands are not served on the MCP surface (9.6; F8 §6.7).
+				// The copilot's, agent packs', task and menu commands are not served on the MCP surface (9.6; F8 §6.7; D248).
 				command.category !== 'copilot' &&
 				command.category !== 'pack' &&
 				command.category !== 'task' &&
+				command.category !== 'menu' &&
 				// Phase 7 section 6: builder mutations are never exposed on MCP; reads stay off HOSTED/DESKTOP_MCP_COMMANDS.
 				!(command.category === 'builder' && command.mutation === true) &&
 				// Phase 4 serves none of its commands over MCP until phase 5 step 16 (10.1.5), which admits eight

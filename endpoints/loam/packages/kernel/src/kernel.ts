@@ -47,9 +47,15 @@ import { recordedCommand } from './replay-recorded.js';
 
 export type { KernelPartsInternals };
 
-import { JOURNAL_REPLAY, journalsCommand, redactJournalRecord } from './journal-redact.js';
+import {
+	JOURNAL_REPLAY,
+	journalsCommand,
+	LATE_WRAPPED_COMMANDS,
+	redactJournalRecord,
+	UNJOURNALED_COMMANDS,
+} from './journal-redact.js';
 
-export { UNJOURNALED_COMMANDS } from './journal-redact.js';
+export { UNJOURNALED_COMMANDS };
 
 import {
 	createKeybindings,
@@ -109,23 +115,6 @@ export const NEEDS_STAGE_B: readonly string[] = [
 	'app-selection-get',
 	'app-selection-set',
 	'status-item-set',
-];
-
-/**
- * Commands whose journal entries need `late/journal-wrappers.ts`'s `redactWrapped`: withheld from stage A's host
- * registry so a colliding `options.commands` entry can never journal nested inputs before `late/` loads or after a
- * late-load failure (#2107).
- */
-const LATE_WRAPPED_COMMANDS: readonly string[] = [
-	'palette-run',
-	'prompt-settle',
-	'notification-push',
-	'notification-list',
-	'notification-act',
-	'confirmation-list',
-	'confirmation-group-act',
-	'overlay-list',
-	'popover-open',
 ];
 
 /**
@@ -514,7 +503,7 @@ export async function createKernelParts(
 		),
 		{
 			...kernelJournalOptions(),
-			filter: (command) => command === 'notification-list' || journalsCommand(command),
+			filter: (command) => !UNJOURNALED_COMMANDS.includes(command),
 			redact: (record, { secret }) => {
 				const threw = record.traceId !== undefined && thrownTraces.delete(record.traceId);
 				const own = (each: JournalRecord) => apps.redact(redactJournalRecord(each, threw, secret));
