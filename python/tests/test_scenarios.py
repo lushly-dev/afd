@@ -10,6 +10,7 @@ from io import StringIO
 
 import pytest
 
+from afd.core.actor import Actor
 from afd.testing.scenarios import (
     AssertionResult,
     Expectation,
@@ -1045,6 +1046,50 @@ class TestValidation:
         result = validate_scenario(scenario)
         assert result.valid is False
         assert any("reference" in e.lower() for e in result.errors)
+
+    @pytest.mark.parametrize("scope", ["", "   ", [], 5, True])
+    def test_refuses_invalid_step_scope(self, scope):
+        step = Step(command="cmd", expect=Expectation(success=True), scope=scope)
+        result = validate_scenario(
+            Scenario(name="Test", description="Desc", job="test", steps=[step])
+        )
+        assert result.valid is False
+        assert result.errors == ["Step 1 'scope' must be a non-empty string or an object"]
+
+    @pytest.mark.parametrize(
+        ("actor", "message"),
+        [
+            ("robot", "Step 1 'actor' must be a valid ActorKind"),
+            (Actor(kind="robot"), "Step 1 'actor.kind' must be one of"),
+            (Actor(kind="agent", id=5), "Step 1 'actor.id' must be a string"),
+            (Actor(kind="agent", on_behalf_of=5), "Step 1 'actor.onBehalfOf' must be a string"),
+            # The runner reads an Actor's attributes, so a step built in code can't pass a dict.
+            ({"kind": "agent"}, "Step 1 'actor' must be an ActorKind string or an Actor"),
+        ],
+    )
+    def test_refuses_invalid_step_actor(self, actor, message):
+        step = Step(command="cmd", expect=Expectation(success=True), actor=actor)
+        result = validate_scenario(
+            Scenario(name="Test", description="Desc", job="test", steps=[step])
+        )
+        assert result.valid is False
+        assert len(result.errors) == 1
+        assert result.errors[0].startswith(message)
+
+    @pytest.mark.parametrize(
+        ("scope", "actor"),
+        [
+            ("workspace:personal", "agent"),
+            ({"workspace": "personal"}, Actor(kind="agent", id="a1")),
+            (None, None),
+        ],
+    )
+    def test_accepts_valid_step_scope_and_actor(self, scope, actor):
+        step = Step(command="cmd", expect=Expectation(success=True), scope=scope, actor=actor)
+        result = validate_scenario(
+            Scenario(name="Test", description="Desc", job="test", steps=[step])
+        )
+        assert result.errors == []
 
     def test_unknown_command_warning(self):
         scenario = Scenario(

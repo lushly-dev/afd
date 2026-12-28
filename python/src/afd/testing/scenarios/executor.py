@@ -31,6 +31,7 @@ from afd.testing.scenarios.evaluator import (
     _lookup_value_at_path,
     evaluate_result,
 )
+from afd.testing.scenarios.parser import ParseError, _parse_step_actor, _parse_step_scope
 from afd.testing.scenarios.types import (
     _EXPLICIT_NULL,
     AssertionResult,
@@ -998,6 +999,27 @@ def _determine_outcome(passed: int, failed: int, skipped: int) -> ScenarioOutcom
 # ============================================================================
 
 
+def _step_field_problems(step: Step, step_num: int) -> list[str]:
+    """Check a step's ``actor`` and ``scope`` by the parser's own rules (``spec/scenarios.md``)."""
+    problems: list[str] = []
+    actor: Any = step.actor
+    if isinstance(actor, Actor):
+        fields = {"id": actor.id, "label": actor.label, "onBehalfOf": actor.on_behalf_of}
+        actor = {"kind": actor.kind, **{k: v for k, v in fields.items() if v is not None}}
+    elif actor is not None and not isinstance(actor, str):
+        problems.append(f"Step {step_num} 'actor' must be an ActorKind string or an Actor")
+        actor = None
+    if actor is not None:
+        parsed_actor = _parse_step_actor(actor, step_num, "")
+        if isinstance(parsed_actor, ParseError):
+            problems.append(parsed_actor.error)
+    if step.scope is not None:
+        parsed_scope = _parse_step_scope(step.scope, step_num, "")
+        if isinstance(parsed_scope, ParseError):
+            problems.append(parsed_scope.error)
+    return problems
+
+
 def validate_scenario(
     scenario: Scenario,
     known_commands: list[str] | None = None,
@@ -1032,6 +1054,8 @@ def validate_scenario(
 
         if step.meta is not None and not isinstance(step.meta, dict):
             errors.append(f"Step {step_num}: 'meta' must be an object")
+
+        errors.extend(_step_field_problems(step, step_num))
 
         if step.expect is not None:
             for problem in find_expectation_problems(step.expect, allow_step_references=True):

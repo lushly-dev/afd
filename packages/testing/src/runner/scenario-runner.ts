@@ -255,8 +255,13 @@ function formatAssertionFailures(failures: AssertionResult[]): string {
 }
 
 function formatAssertionFailure(failure: AssertionResult): string {
-	// Formatting the array again would read inherited items in sparse results.
-	if (failure.matcher === 'length' && Array.isArray(failure.actual) && failure.description) {
+	// Formatting the value again would run its getters and read inherited items in sparse results.
+	if (
+		['length', 'minLength', 'maxLength'].includes(failure.matcher) &&
+		typeof failure.actual === 'object' &&
+		failure.actual !== null &&
+		failure.description
+	) {
 		return failure.description;
 	}
 	// An unreadable recovery can look like the expected one, so say why it fails.
