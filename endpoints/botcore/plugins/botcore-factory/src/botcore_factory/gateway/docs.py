@@ -61,8 +61,9 @@ Reads on every route but heartbeat: gateway-status (heartbeat too), issue-get, c
 claim-list, pr-status, review-get, issue-reservation-get and issue-reservation-verify.
 claim-list (and gateway-audit and gateway-wait) answer
 from a scan of the repository that callers share for cache.graphqlSeconds (15): a write
-through the gateway shows at once (one naming an issue or pull request is re-read alone, others
-drop the scan), and once the window passes an issue scan reads only the issues GitHub reports
+through the gateway shows at once (one naming an issue or pull request is re-read alone, a
+check result or a refs/factory/* metadata write drops only the pull request scan, others drop
+both), and once the window passes an issue scan reads only the issues GitHub reports
 as updated since the previous scan started (with a 30 s overlap) and merges them in, falling
 back to a full scan if the partial read fails or is incomplete. A full issue scan still runs
 when there is no copy, after a write that drops it, and once cache.fullScanSeconds (300 s) has

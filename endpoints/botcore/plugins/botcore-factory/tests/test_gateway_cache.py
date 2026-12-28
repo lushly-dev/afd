@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import REPO_ROOT
 
-from botcore_factory.gateway import GatewayConfig
+from botcore_factory.gateway import GatewayConfig, cache
 from botcore_factory.gateway.cache import NUMBERED, WRITES, CachedGitHub
 from botcore_factory.gateway.claims import claim_body, release_body
 from botcore_factory.gateway.github import FakeGitHub, GitHub, GitHubUnavailable
@@ -160,6 +160,11 @@ class Numbered:
     def update_ref(self, repo, ref, head, expected=None):
         return None
 
+    def no_row_here(self, repo, *args):
+        return None
+
+    create_check_run = write_ref_files = delete_ref = no_row_here
+
 
 def test_a_numbered_write_re_reads_its_number_alone_even_when_it_fails():
     inner = Numbered()
@@ -200,6 +205,55 @@ def test_a_created_issue_joins_the_scan_and_other_writes_drop_it():
     assert port.cached_issues(REPO) == [{"number": 1, "scan": 2}, {"number": 2, "scan": 2}]
 
 
+#: Calls of each write in ``KEEPS_ISSUES`` (#6341).
+KEEPING_CALLS = [
+    ("create_check_run", ("abc", {"name": "check", "conclusion": "success"})),
+    ("write_ref_files", ("refs/factory/handoff/status", {"status.json": "{}"}, "status")),
+    ("delete_ref", ("refs/factory/inbox/1", "abc")),
+]
+
+
+def test_claim_list_after_a_check_result_makes_no_new_scan(world):
+    gateway, github, _ = world
+    assert gateway.issue_claim(REPO, [103], HOLDER, None).success
+    before = gateway.claim_list(REPO, None).data
+    head = github.inner.pulls(REPO)[0]["head"]
+    github.calls.clear()
+    assert gateway.verification_record(REPO, head, "passed", "ok").success
+    assert "create_check_run" in github.calls
+    assert gateway.claim_list(REPO, None).data == before
+    assert scans(github) == [] and "issues_since" not in github.calls
+
+
+@pytest.mark.parametrize(("name", "args"), KEEPING_CALLS)
+def test_a_write_that_changes_no_issue_drops_only_the_pull_scan(name, args):
+    inner = Numbered()
+    port = CachedGitHub(inner, 15, Clock())
+    issues = port.cached_issues(REPO)
+    port.cached_pulls(REPO)
+    getattr(port, name)(REPO, *args)
+    assert port.cached_issues(REPO) == issues
+    # A required check moves a pull request's ``mergeable``, so its row is read again.
+    assert port.cached_pulls(REPO) == [{"number": 7, "scan": 3}]
+    assert inner.scans == 3 and inner.reads == []
+
+
+@pytest.mark.parametrize(("name", "args"), KEEPING_CALLS)
+def test_a_label_change_around_a_write_that_keeps_the_issues_still_shows(name, args):
+    inner = Numbered()
+    port = CachedGitHub(inner, 15, Clock())
+    port.cached_issues(REPO)
+    port.add_labels(REPO, 1, ["before"])
+    getattr(port, name)(REPO, *args)
+    assert port.cached_issues(REPO)[0] == {"number": 1, "labels": ["before"]}
+    getattr(port, name)(REPO, *args)
+    port.add_labels(REPO, 1, ["after"])
+    assert port.cached_issues(REPO) == [
+        {"number": 1, "labels": ["after"]},
+        {"number": 2, "scan": 1},
+    ]
+
+
 def test_a_write_during_a_scan_is_re_read_after_it():
     inner = Numbered()
     port = CachedGitHub(inner, 15, Clock())
@@ -231,6 +285,8 @@ def test_the_write_list_names_every_write_the_ports_have():
         methods = {name for name in dir(port) if not name.startswith("_")}
         assert methods - reads - local == WRITES, port.__name__
     assert set(NUMBERED) <= WRITES  # A misspelt name there would only ever drop the scan.
+    # Exact on purpose: a write added here must be shown to change no issue (#6341).
+    assert cache.KEEPS_ISSUES == {name for name, _ in KEEPING_CALLS} <= WRITES - set(NUMBERED)
 
 
 def test_a_failed_write_that_names_no_number_still_drops_the_scan():

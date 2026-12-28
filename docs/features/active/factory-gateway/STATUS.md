@@ -242,6 +242,13 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   1 request / 2 points on AFD (297 open) and from 14 requests / 28 points to 1 request / 2 points
   on Lushly (594 open). Plain `issues()`, `issue-claim` and `issue-release` reads are unchanged.
   Verified offline by `test_gateway_cache.py` and `test_github_app.py`.
+- **A check result keeps the cached issues ([#6341](https://github.com/lushly-dev/afd/issues/6341)):
+  built on 2026-12-28, not deployed (takes effect with the next gateway release).**
+  `create_check_run`, `write_ref_files` and `delete_ref` change nothing an issue row holds, so they
+  drop only the pull request scan (a required check can move a pull request's `mergeable`).
+  `update_ref` and comment edits still drop both scans. `issue-claim` reads its issues from GitHub
+  as before. On a local gateway whose fake issue scan takes 3 s, `claim-list` straight after a
+  check result went from 3.0 s to under 1 ms. Verified by `test_gateway_cache.py`.
 - **Squash credit, settled 2026-11-20: an App's squash takes the credit.** `pr-merge` squashed
   lushly#2707 as `72adbcc5`, whose author is `lushly-factory-gateway[bot]` and committer GitHub,
   with no line for the owner, who wrote its only commit (`bc996e25`): the gateway's explicit
