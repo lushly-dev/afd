@@ -256,15 +256,17 @@ impl SqliteMemoryStore {
         query: &RecallQuery,
         reader: &ReaderFilter,
     ) -> Result<RecallPage, StoreError> {
-        self.recall_with_matches_read(query, reader, || {})
+        self.recall_with_steps(query, reader, || {}, || {})
     }
 
-    /// [`Self::read_recall`], running `matches_read` between reading the matches with their keys
-    /// and reading the statistics, where a test commits a forget.
-    fn recall_with_matches_read(
+    /// [`Self::read_recall`], running `pending_read` between counting the unsettled markers and
+    /// taking the snapshot, and `matches_read` between reading the matches with their keys and
+    /// reading the statistics, where a test commits a forget.
+    fn recall_with_steps(
         &self,
         query: &RecallQuery,
         reader: &ReaderFilter,
+        pending_read: impl FnOnce(),
         matches_read: impl FnOnce(),
     ) -> Result<RecallPage, StoreError> {
         refuse_derivation(reader)?;
@@ -297,10 +299,17 @@ impl SqliteMemoryStore {
                 // not a match, so the ceiling reads past as many as are pending.
                 let ceiling = self.recall_ceiling.min(MAX_RECALL_MATCHES);
                 let pending = keys::unsettled(kc)?.len() as u64;
+                pending_read();
                 let fetch = ceiling.saturating_add(1).saturating_add(pending);
                 sql.push(" LIMIT ")
                     .bind(i64::try_from(fetch).unwrap_or(i64::MAX));
                 let found = rows(&tx, &sql)?;
+                // `pending` does not allow for a forget since it was read, nor for settled markers
+                // whose rows an older database file brought back. So a query that filled its limit
+                // may have left matches unread, however few would be left: refuse it here.
+                if found.len() as u64 >= fetch {
+                    return Err(StoreError::QueryTooBroad { limit: ceiling }.into());
+                }
                 let keys = keys_of(kc, found.iter().map(|(r, _)| r))?;
                 let matches = found
                     .iter()
@@ -740,6 +749,25 @@ mod tests {
     use super::*;
     use crate::StoreOptions;
 
+    fn query(text: &str) -> RecallQuery {
+        let now = samples::MEMORY_AT + 1;
+        RecallQuery {
+            query: MemoryQuery::parse(text).unwrap(),
+            scope: ScopeQuery::default(),
+            classes: Vec::new(),
+            tags: Vec::new(),
+            authorities: Vec::new(),
+            push: None,
+            as_of: AsOf::at(now),
+            flags: ReadFlags {
+                include_flagged: true,
+                include_expired: false,
+                now,
+            },
+            limit: 200,
+        }
+    }
+
     /// #6210: a forget that commits after a recall read its matches and before it reads the
     /// statistics leaves its records out of both. The page is the one a recall after the forget
     /// answers: the hits, the matches that do not open, and an order that shows the totals.
@@ -780,21 +808,7 @@ mod tests {
             .execute("DELETE FROM record_keys WHERE id IN (?1, ?2)", lost)
             .unwrap();
         let reader = ReaderFilter::tokens(["space"]).unwrap();
-        let query = RecallQuery {
-            query: MemoryQuery::parse("alpha beta").unwrap(),
-            scope: ScopeQuery::default(),
-            classes: Vec::new(),
-            tags: Vec::new(),
-            authorities: Vec::new(),
-            push: None,
-            as_of: AsOf::at(at + 1),
-            flags: ReadFlags {
-                include_flagged: true,
-                include_expired: false,
-                now: at + 1,
-            },
-            limit: 200,
-        };
+        let query = query("alpha beta");
         // How many hits, the first one, and the matches that did not open.
         let seen = |page: &RecallPage| {
             let first = page.hits[0].record.id.clone();
@@ -804,20 +818,101 @@ mod tests {
         assert_eq!(seen(&before), (43, samples::memory_id(2), 2));
 
         let overlapped = store
-            .recall_with_matches_read(&query, &reader, || {
-                let receipt = store
-                    .forget(Forget {
-                        owner: OWNER.to_owned(),
-                        equivalents: Vec::new(),
-                        selector: ForgetSelector::Ids(gone.map(samples::memory_id).collect()),
-                        at: at + 1,
-                        trace_id: None,
-                    })
-                    .unwrap();
-                assert_eq!(receipt.erased, 40);
-            })
+            .recall_with_steps(
+                &query,
+                &reader,
+                || {},
+                || {
+                    let receipt = store
+                        .forget(Forget {
+                            owner: OWNER.to_owned(),
+                            equivalents: Vec::new(),
+                            selector: ForgetSelector::Ids(gone.map(samples::memory_id).collect()),
+                            at: at + 1,
+                            trace_id: None,
+                        })
+                        .unwrap();
+                    assert_eq!(receipt.erased, 40);
+                },
+            )
             .unwrap();
         assert_eq!(seen(&overlapped), (4, samples::memory_id(1), 1));
         assert_eq!(overlapped, store.recall(&query, &reader).unwrap());
+    }
+
+    /// #6311: the match query is cut off at the ceiling before forgotten records are dropped, so
+    /// one that was cut off is refused, however few matches are left: the rest were never read.
+    /// Two of the matches are forgotten with their rows still there, as they are while a forget
+    /// is between its key commit and its removal, or after an older database file is put back.
+    #[test]
+    fn a_recall_cut_off_at_its_ceiling_is_refused_after_forgotten_matches_are_dropped() {
+        const CEILING: u64 = 5;
+        #[derive(Debug, Clone, Copy)]
+        enum Forgotten {
+            Pending,
+            Overlapping,
+            Settled,
+        }
+        let reader = ReaderFilter::tokens(["space"]).unwrap();
+        let broad = || Err(StoreError::QueryTooBroad { limit: CEILING });
+        // The hits with 4 to 8 matches before the forget, so 2 to 6 after it: one under, at and
+        // one over the ceiling on both sides.
+        for (when, expected) in [
+            // Counted before the query, which read past their rows.
+            (Forgotten::Pending, [Ok(2), Ok(3), Ok(4), Ok(5), broad()]),
+            // Destroyed after that count and before the snapshot.
+            (
+                Forgotten::Overlapping,
+                [Ok(2), Ok(3), broad(), broad(), broad()],
+            ),
+            (
+                Forgotten::Settled,
+                [Ok(2), Ok(3), broad(), broad(), broad()],
+            ),
+        ] {
+            let seen = [4, 5, 6, 7, 8].map(|matches| {
+                let dir = tempfile::tempdir().unwrap();
+                let mut store =
+                    SqliteMemoryStore::open(dir.path(), "main", StoreOptions::default()).unwrap();
+                store.recall_ceiling = CEILING;
+                let entries = (1..=matches)
+                    .map(|n| {
+                        let subject = format!("note {n}");
+                        samples::memory_entry(n, "human:ada", &["space"], &subject, "alpha words")
+                    })
+                    .collect();
+                store
+                    .write(samples::memory_batch(samples::MEMORY_AT, entries))
+                    .unwrap();
+                let forget = |settled: bool| {
+                    let ids = [samples::memory_id(1), samples::memory_id(2)];
+                    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    let mut kc = Connection::open(store.keys_path()).unwrap();
+                    let at = samples::MEMORY_AT + 1;
+                    let destroyed = keys::destroy(&mut kc, &ids, at, keys::MarkerKind::Forget);
+                    assert!(destroyed.is_ok());
+                    if settled {
+                        assert!(keys::settle(&mut kc, &ids).is_ok());
+                    }
+                };
+                match when {
+                    Forgotten::Pending => forget(false),
+                    Forgotten::Settled => forget(true),
+                    Forgotten::Overlapping => {}
+                }
+                let page = store.recall_with_steps(
+                    &query("alpha"),
+                    &reader,
+                    || {
+                        if matches!(when, Forgotten::Overlapping) {
+                            forget(false);
+                        }
+                    },
+                    || {},
+                );
+                page.map(|page| page.hits.len())
+            });
+            assert_eq!(seen, expected, "two forgotten {when:?}");
+        }
     }
 }
