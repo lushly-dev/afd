@@ -98,7 +98,7 @@ export const todoAdapter: AppAdapter = {
 		schema: todoFixtureSchema,
 
 		async apply(fixture: unknown, context: AdapterContext): Promise<ApplyFixtureResult> {
-			return applyTodoFixture(fixture as TodoFixture, context);
+			return applyTodoFixture(fixture, context);
 		},
 
 		async reset(context: AdapterContext): Promise<void> {
@@ -134,8 +134,9 @@ export const todoAdapter: AppAdapter = {
 // Fixture Application
 // ============================================================================
 
+/** Throws, before any command runs, when the fixture holds a bad entry. */
 async function applyTodoFixture(
-	fixture: TodoFixture,
+	fixture: unknown,
 	context: AdapterContext
 ): Promise<ApplyFixtureResult> {
 	const appliedCommands: ApplyFixtureResult['appliedCommands'] = [];
@@ -146,6 +147,8 @@ async function applyTodoFixture(
 		warnings.push('No command handler provided, fixture not applied');
 		return { appliedCommands, warnings };
 	}
+
+	assertTodoSeeds(fixture);
 
 	/** Run one command; returns the result, or undefined after a failure. */
 	const run = async (command: string, input: Record<string, unknown>) => {
@@ -202,44 +205,60 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function validateTodoFixture(fixture: unknown): FixtureValidationResult {
 	const errors: string[] = [];
 
-	if (!isPlainRecord(fixture)) {
-		errors.push('Fixture must be an object');
-		return { valid: false, errors };
-	}
-
 	// Check app identifier
-	if (fixture.app !== 'todo') {
+	if (isPlainRecord(fixture) && fixture.app !== 'todo') {
 		errors.push(`Fixture 'app' must be 'todo', got '${fixture.app}'`);
 	}
-
-	// Validate todos array
-	if (fixture.todos !== undefined) {
-		if (!Array.isArray(fixture.todos)) {
-			errors.push("Fixture 'todos' must be an array");
-		} else {
-			for (let i = 0; i < fixture.todos.length; i++) {
-				const todo: unknown = fixture.todos[i];
-				if (!isPlainRecord(todo)) {
-					errors.push(`todos[${i}] must be an object`);
-					continue;
-				}
-				if (!todo.title || typeof todo.title !== 'string') {
-					errors.push(`todos[${i}] must have a 'title' string`);
-				}
-				if (
-					todo.priority !== undefined &&
-					!['low', 'medium', 'high'].includes(todo.priority as string)
-				) {
-					errors.push(`todos[${i}].priority must be 'low', 'medium', or 'high'`);
-				}
-			}
-		}
-	}
+	errors.push(...findSeedErrors(fixture));
 
 	return {
 		valid: errors.length === 0,
 		errors: errors.length > 0 ? errors : undefined,
 	};
+}
+
+/**
+ * The check `apply` makes. It leaves `app` alone: a caller may pick this adapter
+ * for a fixture that names no app, or build it under another name.
+ */
+function assertTodoSeeds(fixture: unknown): asserts fixture is Omit<TodoFixture, 'app'> {
+	const errors = findSeedErrors(fixture);
+	if (errors.length > 0) {
+		throw new Error(`Invalid fixture: ${errors.join('; ')}`);
+	}
+}
+
+/**
+ * Name each bad entry. Null `todos`, `description` and `priority` pass, since fixtures
+ * holding them apply. The app's own limits, such as a title's length, stay with `todo-create`.
+ */
+function findSeedErrors(fixture: unknown): string[] {
+	if (!isPlainRecord(fixture)) {
+		return ['Fixture must be an object'];
+	}
+	const todos = fixture.todos ?? [];
+	if (!Array.isArray(todos)) {
+		return ["Fixture 'todos' must be an array"];
+	}
+
+	const errors: string[] = [];
+	for (let i = 0; i < todos.length; i++) {
+		const todo: unknown = todos[i];
+		if (!isPlainRecord(todo)) {
+			errors.push(`todos[${i}] must be an object`);
+			continue;
+		}
+		if (!todo.title || typeof todo.title !== 'string') {
+			errors.push(`todos[${i}] must have a 'title' string`);
+		}
+		if (typeof (todo.description ?? '') !== 'string') {
+			errors.push(`todos[${i}].description must be a string`);
+		}
+		if (!['low', 'medium', 'high'].includes((todo.priority ?? 'medium') as string)) {
+			errors.push(`todos[${i}].priority must be 'low', 'medium', or 'high'`);
+		}
+	}
+	return errors;
 }
 
 // ============================================================================

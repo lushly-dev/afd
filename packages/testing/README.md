@@ -797,7 +797,8 @@ scenario is reported as an `error` at the fixture step
 (`error.type: 'fixture_failed'`, naming the command and its error code), and no
 step runs. A fixture for an app with no adapter is an error, not a no-op.
 A fixture file, and its `base`, must each hold a JSON object; anything else is an error
-naming the file.
+naming the file. The `todo` adapter also checks each entry in `todos` before it runs
+any command: a bad one is an error naming it, and existing todos are kept.
 
 #### JSON Fixture File
 

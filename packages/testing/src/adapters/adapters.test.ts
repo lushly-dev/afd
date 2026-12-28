@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyFixture } from '../runner/fixture-applier.js';
 import { createGenericAdapter, genericAdapter } from './generic.js';
 import {
 	createAdapterRegistry,
@@ -380,6 +381,63 @@ describe('Todo Adapter', () => {
 				description: 'details',
 			});
 			expect(result.appliedCommands[1]?.result).toEqual({ success: true, data: { id: 'test-1' } });
+		});
+
+		it.each([
+			['null', [null], 'todos[0] must be an object'],
+			['a string', ['bad'], 'todos[0] must be an object'],
+			[
+				'a description that is not a string',
+				[{ title: 'A', description: 42 }],
+				'todos[0].description must be a string',
+			],
+			[
+				'bad entries after a good one',
+				[{ title: 'Good' }, { priority: 'high' }, { title: 'B', priority: 'urgent' }],
+				"todos[1] must have a 'title' string; todos[2].priority must be 'low', 'medium', or 'high'",
+			],
+		])('returns an error and runs nothing for todos holding %s', async (_label, todos, errors) => {
+			const handler = vi.fn().mockResolvedValue({ success: true, data: { id: 'test-1' } });
+
+			const result = await applyFixture({ app: 'todo', todos }, handler);
+
+			expect(result).toEqual({
+				success: false,
+				error: `Invalid fixture: ${errors}`,
+				appliedCommands: [],
+			});
+			expect(handler).not.toHaveBeenCalled();
+		});
+
+		it('returns an error and runs nothing when todos is not an array', async () => {
+			const handler = vi.fn().mockResolvedValue({ success: true });
+
+			const result = await applyFixture({ app: 'todo', todos: 'bad' }, handler);
+
+			expect(result.error).toBe("Invalid fixture: Fixture 'todos' must be an array");
+			expect(handler).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['no app', { todos: [{ title: 'A' }] }, ['todo-clear', 'todo-create']],
+			[
+				"a custom adapter's app",
+				{ app: 'my-todo', todos: [{ title: 'A' }] },
+				['todo-clear', 'todo-create'],
+			],
+			['null todos', { app: 'todo', todos: null }, ['todo-clear']],
+			[
+				'a null description and priority',
+				{ app: 'todo', todos: [{ title: 'A', description: null, priority: null }] },
+				['todo-clear', 'todo-create'],
+			],
+		])('still applies a fixture with %s', async (_label, fixture, commands) => {
+			const handler = vi.fn().mockResolvedValue({ success: true, data: { id: 'test-1' } });
+
+			const result = await applyFixture(fixture, handler, { adapter: todoAdapter });
+
+			expect(result.success).toBe(true);
+			expect(result.appliedCommands.map((c) => c.command)).toEqual(commands);
 		});
 
 		it('stops at the first failed command', async () => {
