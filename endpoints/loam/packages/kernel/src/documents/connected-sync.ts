@@ -17,6 +17,7 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ConfirmationAskedV1, DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import type { TypedBatchOperation } from '@lushly-dev/local-db';
+import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelCallFields, KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { DocumentKit } from '../scope/command-kit.js';
@@ -33,6 +34,7 @@ import {
 	mayAsk,
 	mayRead,
 	nobody,
+	offeredOf,
 	type Problem,
 	type Refused,
 	type StandingV1,
@@ -41,6 +43,17 @@ import {
 	UNREAD,
 } from './connected-asked.js';
 import { titleOf } from './connected-open.js';
+import {
+	ANSWERS,
+	alone,
+	answerKey,
+	appWriter,
+	connectedId,
+	connectedLock,
+	mountWriter,
+	recordOf,
+	usedBy,
+} from './connected-record.js';
 import type { RegisteredTypeV1 } from './document-types.js';
 import type { DocumentCommandDeps } from './documents.js';
 
@@ -48,10 +61,12 @@ export { syncAsked } from './connected-asked.js';
 export { heldRefusal } from './connected-open.js';
 
 /** What the commands do with a document that a connected app keeps, handed to them by `DocumentKit.connected`. */
-export type ConnectedCommands = { connectedSync: typeof connectedSync } & Pick<
-	typeof import('./connected-open.js'),
-	'heldRefusal'
->;
+export type ConnectedCommands = {
+	connectedSync: typeof connectedSync;
+	connectedMake: typeof import('./connected-make.js').connectedMake;
+	canOf: typeof canOf;
+	madeOf: typeof madeOf;
+} & Pick<typeof import('./connected-open.js'), 'heldRefusal'>;
 
 /** How long an app may take to list what it holds. */
 export const LIST_DEADLINE_MS = 15_000;
@@ -98,19 +113,49 @@ interface FoundV1 {
 
 const FOUND = new WeakMap<ScopeRuntime, FoundV1>();
 
-/** Which call's answer was used last, by project and type, in the store the windows share. */
-const ANSWERS = 'connected-answer';
+/**
+ * Whether `instance`, which Loam holds ready, did not answer when it was last asked for its list. One that failed says so
+ * itself, and one that connected since is there again. Its rows, New and their menus all go by this.
+ */
+export const isLost = (scope: ScopeRuntime, apps: AppsRuntime, instance: string): boolean => {
+	const { name, owner } = FOUND.get(scope)?.lost.get(instance) ?? {};
+	return (
+		owner !== undefined &&
+		stateOf(apps, instance) === 'ready' &&
+		apps.owners.get(name as string) === owner
+	);
+};
+
+/** What Loam may have the app of each of `types` do with one, as `document-type-list` says it (D271): none for Loam's own. */
+export const canOf = (apps: AppsRuntime, types: readonly RegisteredTypeV1[]) =>
+	types.map(({ connected, instance }) =>
+		connected ? { can: offeredOf(apps, { connected, instance }).can } : undefined
+	);
+
+/** Of `types`, the connected ones that their app makes, for New: each with why it cannot now, or undefined. */
+export const madeOf = (
+	scope: ScopeRuntime,
+	apps: AppsRuntime,
+	types: readonly RegisteredTypeV1[]
+): Map<string, string | undefined> =>
+	new Map(
+		types.flatMap(({ id, connected, instance }) => {
+			const now = connected && offeredOf(apps, { connected, instance });
+			return now?.can.includes('create')
+				? [
+						[
+							id,
+							now.connected && !isLost(scope, apps, instance)
+								? undefined
+								: `${titleOf(apps, instance)} is not connected`,
+						],
+					]
+				: [];
+		})
+	);
 
 /** What a record says that only its app does: another window that asked it later has written another. */
 const saidOf = ({ title, source }: DocumentRecordV1): string => JSON.stringify([title, source]);
-
-/** As `document-types.ts` registers a connected type, for a record a replay makes with its app no longer registered. */
-const BINDING: DocumentRecordV1['binding'] = {
-	model: 'command',
-	selection: 'none',
-	locator: 'none',
-	conflict: 'last-writer-wins',
-};
 
 /** What says nothing of the app's list: it says so itself, or it was never at fault. */
 const UNSAID =
@@ -120,25 +165,7 @@ const UNSAID =
 const ENFORCED = Symbol.for('dev.loam/enforced');
 
 /** `copilot-wiring.ts` knows by it that a call nested here is Loam's own read, which the sync was asked for already. */
-const LISTING = Symbol.for('dev.loam/listing');
-
-/** The id a connected app writes under: no person's, which holds no colon at its start. */
-export const appWriter = (instance: string): string => `app:${instance}`;
-
-/** Who wrote a title that came from a connected app: a source of its own for `copilot/taint.ts`, its app gone too. */
-export const mountWriter = (instance: string): string => `mount:${instance}`;
-
-/** A record's id from the app's own: the same whoever asks, and holding none of the app's text. */
-export async function connectedId(
-	{ workspace, project }: ScopeV1,
-	type: Pick<RegisteredTypeV1, 'id' | 'instance'>,
-	id: string
-): Promise<string> {
-	const text = JSON.stringify([workspace, project, type.instance, type.id, id]);
-	const hash = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-	const number = new Uint8Array(hash, 0, 10).reduce((sum, byte) => sum * 256n + BigInt(byte), 0n);
-	return `doc_${number.toString(36).padStart(12, '0').slice(-12)}`;
-}
+export const LISTING = Symbol.for('dev.loam/listing');
 
 export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 	const { callNow, kernelFailure } = kit;
@@ -160,13 +187,16 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 		const said = problems.get(problemOf(context, at.project, instance));
 		// It may tell of the project, which another window may have closed to them since (#6170).
 		const held = said && (await check.allows(context.actor, at, context)) ? said : undefined;
-		const { name, owner } = lost.get(instance) ?? {};
+		const types = [...check.types().types.values()].filter(
+			(type): type is Connected => type.connected !== undefined && type.instance === instance
+		);
 		return [
 			...(held ? [held] : []),
-			// An app that failed says so itself, and one that connected since is there again.
-			...(owner &&
-			stateOf(deps.apps(), instance) === 'ready' &&
-			deps.apps().owners.get(name as string) === owner
+			// A command it names for its documents and Loam does not run, so nobody is offered it (D271).
+			...types
+				.flatMap((type) => offeredOf(deps.apps(), type).problems)
+				.map(({ code, message, suggestion }) => ({ code, message: `${message}. ${suggestion}.` })),
+			...(isLost(scope, deps.apps(), instance)
 				? [
 						{
 							code: 'MOUNT_UNREACHABLE',
@@ -272,17 +302,8 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 		);
 
 	/** One at a time among the windows that share the store, so none writes between another's look and its write. */
-	const apart = <T>(at: ScopeV1, work: () => Promise<T>): Promise<T> => {
-		const { locks } =
-			(
-				globalThis as {
-					navigator?: { locks?: { request(name: string, work: () => Promise<T>): Promise<T> } };
-				}
-			).navigator ?? {};
-		return locks && !internals?.replaying
-			? locks.request(`loam-connected:${at.workspace}:${at.project}`, work)
-			: work();
-	};
+	const apart = <T>(at: ScopeV1, work: () => Promise<T>): Promise<T> =>
+		alone(connectedLock(at), internals?.replaying, work);
 
 	/** What an answer changes of a type's records, worked out before any is written. */
 	interface PlanV1 {
@@ -306,7 +327,6 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 		context: CommandContext,
 		{ overtaken = false, mark }: { overtaken?: boolean; mark?: TypedBatchOperation } = {}
 	): Promise<PlanV1> {
-		const { workspace } = at;
 		const now = callNow(context);
 		const by = appWriter(instance);
 		const writer = mountWriter(instance);
@@ -332,33 +352,11 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 			known.delete(entry.id);
 			const id = record?.id ?? (await connectedId(at, { id: type, instance }, entry.id));
 			if (skipped.has(id)) continue;
-			// A clock ahead of this one would keep it the latest of its project until then.
+			// As the record of a new one has it.
 			const at_ = entry.updatedAt === null ? now : Math.min(entry.updatedAt, now);
 			if (!record) {
 				if (leave(id)) continue;
-				added.push({
-					id,
-					workspace,
-					type,
-					instance,
-					title: entry.title,
-					scope: at,
-					scopeKey: scopeKeyOf(at),
-					owner: by,
-					tags: [],
-					status: 'active',
-					trashedAt: null,
-					trashedFrom: null,
-					contentVersion: 1,
-					binding: { ...BINDING },
-					epoch: 0,
-					createdAt: now,
-					createdBy: by,
-					updatedAt: at_,
-					updatedBy: by,
-					writers: { title: writer },
-					source: { id: entry.id, updatedAt: entry.updatedAt, goneAt: null },
-				});
+				added.push(recordOf(kit, at, { id: type, instance }, id, entry, now));
 				continue;
 			}
 			const { title, source } = record;
@@ -366,12 +364,14 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 			const back = source?.goneAt !== null || record.status === 'trashed';
 			const renamed = title !== entry.title;
 			const moved = entry.updatedAt !== null && entry.updatedAt !== source?.updatedAt;
-			if ((!back && !renamed && !moved) || leave(id)) continue;
+			const sorted = entry.kind !== undefined && entry.kind !== source?.kind;
+			if ((!back && !renamed && !moved && !sorted) || leave(id)) continue;
 			if (back) done.returned += 1;
-			if (renamed || moved) done.changed += 1;
+			if (renamed || moved || sorted) done.changed += 1;
 			changes.set(id, (held) => {
 				// The app's own time, or now for a new title it gives no new time for. A later change here stays the latest.
 				const time = moved ? at_ : renamed ? now : 0;
+				const kind = entry.kind ?? held.source?.kind;
 				return {
 					title: entry.title,
 					writers: { ...held.writers, title: writer },
@@ -379,6 +379,7 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 						id: entry.id,
 						updatedAt: entry.updatedAt ?? held.source?.updatedAt ?? null,
 						goneAt: null,
+						...(kind === undefined ? {} : { kind }),
 					},
 					...(time > held.updatedAt ? { updatedAt: time, updatedBy: by } : {}),
 					// One put in the trash once it was gone comes back out with it.
@@ -621,8 +622,7 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 		// One at a time in a project, so an older answer never lands after a newer one.
 		return check.serial(`connected:${project}`, async () => {
 			const rowOf = ({ id, instance }: Connected) => ({ type: id, instance });
-			const keyOf = ({ id, instance }: Connected) =>
-				[at.workspace, project, instance, id].join(':');
+			const keyOf = (type: Connected) => answerKey(at, type);
 			const usedOf = async (type: Connected) =>
 				(await store.get<{ call: string }>(ANSWERS, keyOf(type)))?.call;
 			const used = new Map<string, string | undefined>();
@@ -724,13 +724,9 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 									.filter((record) => before.get(record.id) !== saidOf(record))
 									.map(({ id }) => id)
 							);
-							const id = keyOf(type);
-							const data = { id, workspace: at.workspace, call: context.traceId };
 							// A newer answer may have changed nothing, and still say that this one is out of date.
 							const overtaken = (await usedOf(type)) !== used.get(type.id);
-							const how = overtaken
-								? { overtaken }
-								: { mark: { op: 'put' as const, table: ANSWERS, id, data } };
+							const how = overtaken ? { overtaken } : { mark: usedBy(at, type, context.traceId) };
 							plans.push(await planned(row, at, read, skipped, context, how));
 						}
 						// What has closed since is said first: it is no fault of the app's list.

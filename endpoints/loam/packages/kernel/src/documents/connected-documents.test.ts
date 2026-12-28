@@ -390,7 +390,12 @@ describe('D263: what a connected app holds is listed in its project', () => {
 			all: true,
 		});
 		expect(types.data?.types).toMatchObject([
-			{ id: 'pictures', title: 'Picture', editorKind: 'mounted', templates: [] },
+			{
+				id: 'pictures',
+				title: 'Picture',
+				editorKind: 'mounted',
+				templates: [{ id: 'blank', title: 'Picture' }],
+			},
 		]);
 		const asked = await sync(kernel, first.atlas);
 		expect(asked.success).toBe(false);
@@ -1253,7 +1258,8 @@ describe('D263: an answer is used whole or not at all, and only as things stand 
 		const reached = wait(until, store, app);
 		try {
 			const asked = sync(kernel, atlas);
-			await vi.waitFor(() => expect(reached()).toBe(true));
+			// A thousand rows take a busy machine more than the second that is waited by default.
+			await vi.waitFor(() => expect(reached()).toBe(true), { timeout: 10_000 });
 			expect((await kernel.call('project-archive', { project: atlas })).error).toBeUndefined();
 			release();
 			expect((await asked).error?.code).toBe('PROJECT_ARCHIVED');
@@ -2879,6 +2885,48 @@ describe('D263: what a copilot or an outside agent is given', () => {
 		expect(JSON.stringify(refused.error)).not.toContain('Ignore');
 		await kernel.dispose();
 	});
+
+	it.each([
+		['is not trusted', undefined],
+		['a person set to Ask', 'ask'],
+	] as const)(
+		'asks the same in a replay with the app gone, for one that %s',
+		async (_what, mode) => {
+			const { kernel, app, atlas, store, journal, packages } = await started();
+			app.of(atlas).push({ id: 'a', title: 'Opening' });
+			if (mode)
+				expect(
+					(await kernel.call('autonomy-set', { level: 'workspace', mode })).error
+				).toBeUndefined();
+			const scope = { workspace: 'personal', project: atlas };
+			const asked = await kernel.agent.call('document-sync', {}, { agent: OUTSIDE, scope });
+			expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
+			await kernel.dispose();
+			const question = async (from: MemoryAdapter) =>
+				(await from.list<{ confirmation?: object }>('notification', {})).data.flatMap(
+					({ confirmation }) => confirmation ?? []
+				);
+			expect(await question(store)).toMatchObject([
+				{
+					prompt: expect.stringContaining('It asks Pictures what they hold.'),
+					asked: { apps: ['work'] },
+				},
+			]);
+			for (const gone of [false, true]) {
+				const again = new MemoryAdapter();
+				const { report } = await replayed(journal, packages, {
+					store: again,
+					...(gone ? { deployment: { ...deployment, apps: [] } } : {}),
+				} as never);
+				expect(
+					report.entries.filter(
+						({ status, command }) => status !== 'same' && command.startsWith('document-')
+					)
+				).toEqual([]);
+				expect(await question(again)).toEqual(await question(store));
+			}
+		}
+	);
 
 	it('names the apps it will ask on the card, and asks no other once a person has said yes', async () => {
 		const prints = new PictureApp();

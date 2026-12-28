@@ -89,6 +89,39 @@ describe('making what was chosen in New', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('asks again for focus where what a connected app’s document shows is hidden at first', async () => {
+		const { host } = hostOf();
+		const { kernel } = host as unknown as { kernel: { personCall(): unknown } };
+		const call = kernel.personCall() as (
+			name: string,
+			input?: object
+		) => Promise<{ data?: object }>;
+		kernel.personCall = () => async (name: string, input?: object) => {
+			const answer = await call(name, input);
+			return name === 'document-create'
+				? { ...answer, data: { ...answer.data, source: { id: 'a', goneAt: null }, scope: {} } }
+				: answer;
+		};
+		const editor = document.body.appendChild(document.createElement('button'));
+		const focus = vi.spyOn(editor, 'focus').mockImplementationOnce(() => {});
+		vi.spyOn(editor, 'matches').mockImplementation(() => document.activeElement === editor);
+		vi.spyOn(window, 'requestAnimationFrame').mockImplementation((done) => {
+			queueMicrotask(() => done(0));
+			return 0;
+		});
+		Object.assign(host, {
+			editor: {
+				idle: Promise.resolve(),
+				lifecycle: [0, new Map([['t1', { document: 'one', editor }]])],
+			},
+		});
+		await runNew(host, own);
+		expect(focus).toHaveBeenCalledTimes(2);
+		expect(document.activeElement).toBe(editor);
+		editor.remove();
+		vi.restoreAllMocks();
+	});
+
 	it('makes what is chosen in the palette as whoever chose it, though somebody else is here once its code has loaded', async () => {
 		let person = 'ines';
 		const as: string[] = [];
@@ -126,6 +159,98 @@ describe('making what was chosen in New', () => {
 		person = 'tom';
 		await chosen;
 		expect(as.slice(-2)).toEqual(['palette-close ines', 'draw-new ines']);
+	});
+
+	describe('by a connected app (D271)', () => {
+		const letter: NewChoice = { ...own, type: 'letters', template: 'letter', title: 'Letter' };
+		/** A shell whose app answers `document-create` with `made`, after `meanwhile`. */
+		function appOf(
+			made: object,
+			meanwhile = () => {},
+			now: { project: string } = { project: 'p' }
+		) {
+			const calls: Array<[string, Record<string, unknown>]> = [];
+			let at = { workspace: 'home', project: 'p' };
+			const call = async (name: string, input: Record<string, unknown> = {}) => {
+				if (name === 'scope-get') return { success: true, data: { scope: at } };
+				calls.push([name, input]);
+				if (name === 'document-create') {
+					meanwhile();
+					at = { ...at, ...now };
+					return made;
+				}
+				if (name === 'project-get') return { success: true, data: { name: 'Atlas' } };
+				return { success: true, data: { tab: 't1' } };
+			};
+			const editor = {
+				idle: Promise.resolve(),
+				lifecycle: [0, new Map([['t1', { document: 'one', editor: document.body }]])],
+			};
+			const kernel = { personCall: () => call } as unknown as LoamKernel;
+			const host = { kernel, ownerDocument: document, editor } as unknown as NewHost;
+			return { host, calls };
+		}
+		const scope = { workspace: 'home', project: 'p' };
+		const made = {
+			success: true,
+			data: { id: 'one', title: 'Letter', scope, source: { id: 'a' } },
+		};
+		const pressed = () => void window.dispatchEvent(new Event('pointerdown'));
+
+		it('opens it for who has waited', async () => {
+			const { host, calls } = appOf(made);
+			await runNew(host, letter);
+			expect(calls.map(([name]) => name)).toEqual(['document-create', 'document-open']);
+		});
+
+		it('tells who has gone on where it is, and opens nothing', async () => {
+			for (const { host, calls } of [
+				appOf(made, pressed),
+				appOf(made, () => {}, { project: 'q' }),
+			]) {
+				await runNew(host, letter);
+				expect(calls.slice(1)).toEqual([
+					['project-get', { project: 'p' }],
+					[
+						'toast-show',
+						{
+							tone: 'success',
+							message: 'Letter was made in Atlas',
+							link: { kind: 'document', document: 'one', scope },
+						},
+					],
+				]);
+			}
+		});
+
+		it('says that the app had made it for an earlier press', async () => {
+			const warnings = [{ code: 'DOCUMENT_FOUND', message: 'Shelf had made Letter' }];
+			const { host, calls } = appOf({ ...made, warnings });
+			await runNew(host, letter);
+			expect(calls.at(-1)).toEqual([
+				'toast-show',
+				{ message: 'Shelf had made Letter. It is open now.' },
+			]);
+		});
+
+		it('says no more than is known where the app never answered', async () => {
+			const error = {
+				code: 'DOCUMENT_OUTCOME_UNKNOWN',
+				message: 'Shelf did not say whether it made Letter',
+				suggestion: 'Look in Atlas before you make another',
+			};
+			const { host, calls } = appOf({ success: false, error });
+			await runNew(host, letter);
+			expect(calls.at(-1)?.[1].message).toBe(
+				'Shelf did not say whether it made Letter. Look in Atlas before you make another.'
+			);
+			const refused = appOf({
+				success: false,
+				error: { code: 'DOCUMENT_REFUSED_BY_APP', message: 'Out of paper' },
+			});
+			await runNew(refused.host, letter);
+			expect(refused.calls.at(-1)?.[1].message).toBe('Letter could not be created. Out of paper');
+		});
 	});
 
 	it('says why something could not be made', async () => {

@@ -21,6 +21,8 @@ import type {
 } from '@lushly-dev/loam-kernel';
 import type { AppContextV1, OverlayAnchorV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { SurfaceHostV1 } from '../editor/editor-frame.js';
+import type { LoamEditorGroup } from '../editor/editor-group.js';
+import type { ChangeAsked } from '../editor/tab-changes.js';
 import { APP_OPEN_EVENT } from '../elements/app-entry.js';
 import { deepActiveElement } from '../elements/events.js';
 import { LIST_SELECT_EVENT } from '../elements/list.js';
@@ -297,6 +299,13 @@ export class AppSurfaces implements ShellApps {
 		});
 		this.#listen(PART_ACTION_EVENT, ({ command }) => this.run(String(command)));
 		this.#listen(STATUS_ACTION_EVENT, ({ command }) => this.run(String(command)));
+		const failed = (call: LoamKernel['call'], what: string) => (cause: unknown) => {
+			reportError(cause);
+			void call('toast-show', {
+				message: `The document was not ${what}. Reload to try again.`,
+				tone: 'danger',
+			});
+		};
 		// A document's menu, wherever it is, asks which project it goes to (documents specification, 8.1; D265), as whoever
 		// pressed, and in the project they were in: once either has changed, nothing opens.
 		this.#listen('loam-move-document', ({ document, goesOn }) => {
@@ -306,13 +315,21 @@ export class AppSurfaces implements ShellApps {
 				.then(({ openMove }) =>
 					openMove(shell, call, String(document), at, goesOn as (() => boolean) | undefined)
 				)
-				.catch((cause) => {
-					reportError(cause);
-					void call('toast-show', {
-						message: 'The document was not moved. Reload to try again.',
-						tone: 'danger',
-					});
-				});
+				.catch(failed(call, 'moved'));
+		});
+		// And has the app that keeps it rename, trash or delete it (D271), as whoever pressed.
+		const change = ({ document, change, call, goesOn }: ChangeAsked) =>
+			void import('../sections/change-document.js')
+				.then(({ openChange }) => openChange(shell, call, document, change, goesOn))
+				.catch(failed(call, 'changed'));
+		this.#listen('loam-change-document', (asked) => change(asked as unknown as ChangeAsked));
+		// Which a tab's menu offers after its own items, for a document that an app keeps.
+		this.#listen('loam-tab-menu', ({ document }, event) => {
+			const { menu: held } = event.composedPath()[0] as LoamEditorGroup;
+			for (const item of held.querySelectorAll('[data-change]')) item.remove();
+			void import('../editor/tab-changes.js')
+				.then(({ addChanges }) => addChanges(held, String(document), kernel.personCall(), change))
+				.catch(reportError);
 		});
 	}
 

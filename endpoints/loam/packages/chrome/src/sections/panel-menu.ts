@@ -12,6 +12,7 @@ import { css } from '@lushly-dev/fast-element';
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { closeContextMenu, openContextMenu } from '../elements/events.js';
+import { CHANGES, type ChangeV1, changesOf, comesBack, isKept } from './connected-can.js';
 import type { Held, LoamDocumentsSidebar, Shown } from './documents-sidebar.js';
 import { el } from './dom.js';
 
@@ -92,6 +93,7 @@ const LABELS: Readonly<Record<string, string>> = {
 	links: 'Links',
 	trash: 'Trash',
 	restore: 'Restore',
+	delete: CHANGES.delete,
 	page: 'Show on the project’s page',
 	unpage: 'Take off the project’s page',
 	remove: 'Remove folder',
@@ -116,8 +118,8 @@ export class PanelMenu {
 		});
 	}
 
-	/** What the row offers now. */
-	#actions({ shown, scope }: Held): string[] {
+	/** What the row offers now, with what its app does with the document, where one keeps it. */
+	#actions({ shown, scope }: Held, changes: readonly string[]): string[] {
 		const { archived, host } = this.#panel;
 		let actions: string[] = [];
 		if (shown?.kind === 'folder')
@@ -126,7 +128,7 @@ export class PanelMenu {
 			const { source, status } = shown.record;
 			actions =
 				status === 'trashed'
-					? ['restore', 'links']
+					? [...(comesBack(shown.record) ? ['restore'] : []), 'links']
 					: [
 							// None in the compact class (5.2), read as the menu opens, so a resize since counts (#5558).
 							...(host?.presentation.layoutClass === 'compact' ? [] : ['beside']),
@@ -136,28 +138,58 @@ export class PanelMenu {
 							'links',
 							'trash',
 						];
-			// Its app has the title and the document (D263): only one the app has no longer may go.
+			// Its app has the title and the document (D263), and changes them (D271): only one the app has no longer is Loam's
+			// own to put in the trash.
 			if (source && status !== 'trashed')
-				actions = actions.filter(
-					(action) =>
-						/^(beside|put|links)$/.test(action) || (action === 'trash' && source.goneAt !== null)
-				);
+				actions = [
+					...actions.filter(
+						(action) =>
+							/^(beside|put|links)$/.test(action) ||
+							(action === 'trash' && source.goneAt !== null) ||
+							(action === 'rename' && changes.includes(action))
+					),
+					...changes.filter((action) => action !== 'rename'),
+				];
 		}
 		return actions.filter((action) => !archived || action === 'beside' || action === 'links');
 	}
 
 	/** Open the menu of the row `id`, once the button is let go of, while `goesOn`: on its row as it is then, if made again. */
-	open(id: string, pressed: HTMLElement, event: Event | undefined, goesOn: () => boolean): void {
+	async open(
+		id: string,
+		pressed: HTMLElement,
+		event: Event | undefined,
+		goesOn: () => boolean
+	): Promise<void> {
 		const { tree } = this.#panel;
+		let press = event;
+		let changes: string[] = [];
+		const { shown } = this.#panel.hold(id);
+		const call = this.#panel.kernel?.personCall();
+		if (call && shown?.kind === 'doc' && isKept(shown.record)) {
+			// A button let go of while its app's part is read is waited for no more (#5789).
+			const read = new AbortController();
+			window.addEventListener(
+				'pointerup',
+				() => {
+					press = undefined;
+				},
+				{ capture: true, signal: read.signal }
+			);
+			changes = await changesOf(call, shown.record);
+			read.abort();
+			if (!goesOn()) return;
+		}
 		const anchor = () => (pressed.isConnected ? pressed : tree.row(id));
-		openContextMenu(this.#menu, anchor, '--loam-tree-menu', event, () => {
+		openContextMenu(this.#menu, anchor, '--loam-tree-menu', press, () => {
 			if (!goesOn()) return false;
 			const held = this.#panel.hold(id);
-			const items = this.#actions(held).map((action) => {
+			const kept = held.shown?.kind === 'doc' && isKept(held.shown.record);
+			const items = this.#actions(held, kept ? changes : []).map((action) => {
 				const item = el(
 					'button',
 					{ type: 'button', role: 'menuitem', tabindex: '-1' },
-					LABELS[action] as string
+					(kept && CHANGES[action as ChangeV1]) || (LABELS[action] as string)
 				);
 				item.dataset.action = action;
 				item.addEventListener('click', () => this.#choose(held, action));

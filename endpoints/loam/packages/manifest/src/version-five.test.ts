@@ -89,6 +89,8 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			{ pointer: '/ui/documents/*/create' },
 			{ pointer: '/ui/documents/*/rename' },
 			{ pointer: '/ui/documents/*/remove' },
+			{ pointer: '/ui/documents/*/restore' },
+			{ pointer: '/ui/documents/*/kinds' },
 		]);
 	});
 

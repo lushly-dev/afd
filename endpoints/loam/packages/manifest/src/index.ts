@@ -38,7 +38,7 @@ export { LAYOUT_DEFAULTS_V0, type LayoutDefaultsV0 } from './layout-defaults.js'
 export { mountToolKey } from './naming.js';
 export { mountedKeyOf, nativeEntryProblem } from './narrowing.js';
 export { needsInputShape } from './needs-input.js';
-export { type CommandFactsV1, notPlainRead } from './plain-read.js';
+export { type CommandFactsV1, notPlainRead, notPlainWrite } from './plain-read.js';
 // Stage A's reader, in first paint: it holds no validator (phase 2 specification, 2.2).
 export {
 	type BootAppV2,

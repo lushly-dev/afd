@@ -64,7 +64,11 @@ class HeldStore extends MemoryAdapter {
 		return { reached: reached.promise, go: gate.resolve };
 	}
 
+	/** Each record read or written since `watch`. */
+	touched: string[] = [];
+
 	async #wait(at: string): Promise<void> {
+		this.touched.push(at);
 		const held = this.#held;
 		if (held?.at !== at) return;
 		this.#held = undefined;
@@ -90,8 +94,10 @@ interface Held extends ScopedWorkspace {
 }
 
 /** Bea signed in, with her restricted project Vault, and the workspace active. */
-async function bea(identity: 'provider' | 'local' = 'provider'): Promise<Held> {
-	const held = new HeldStore();
+async function bea(
+	identity: 'provider' | 'local' = 'provider',
+	held = new HeldStore()
+): Promise<Held> {
 	const made = await createScopedWorkspace({
 		store: held,
 		empty: true,
@@ -101,11 +107,13 @@ async function bea(identity: 'provider' | 'local' = 'provider'): Promise<Held> {
 	});
 	kernels.push(made.kernel);
 	await signIn(made.kernel, 'bea@example.com');
-	const created = await made.kernel.call('project-create', {
-		name: 'Vault',
-		access: { mode: 'restricted', members: [BEA] },
-	});
-	expect(created.success, JSON.stringify(created.error)).toBe(true);
+	if ((await held.list('project')).data.length === 0) {
+		const created = await made.kernel.call('project-create', {
+			name: 'Vault',
+			access: { mode: 'restricted', members: [BEA] },
+		});
+		expect(created.success, JSON.stringify(created.error)).toBe(true);
+	}
 	const events: KernelEvent[] = [];
 	made.kernel.subscribe((event) => events.push(event));
 	return Object.assign(made, { held, events });
@@ -333,6 +341,81 @@ describe('a command that waited moves no other person’s screen (#6171)', () =>
 		expect(await screen(made)).toEqual(before);
 		expect(JSON.stringify(before.editor)).toContain('"dirty":true');
 	});
+
+	it('document-trash: a document read while Olu signs in closes no tab of theirs, and stays', async () => {
+		const made = await bea();
+		const { kernel, held } = made;
+		const plan = await document(made);
+		await kernel.call('document-open', { document: plan });
+		const read = held.hold('document', plan);
+		const trashing = kernel.call('document-trash', { document: plan });
+		await read.reached;
+		await signIn(kernel, 'olu@example.com');
+		expect((await kernel.call('document-open', { document: plan })).success).toBe(true);
+		const before = await screen(made);
+		read.go();
+		expect((await trashing).error?.code).toBe('SESSION_CHANGED');
+		expect(await screen(made)).toEqual(before);
+		expect(JSON.stringify(before.editor)).toContain(plan);
+		expect(await held.get('document', plan)).toMatchObject({ status: 'active' });
+		expect((await replayed(made)).entries.filter(({ status }) => status !== 'same')).toEqual([]);
+	});
+
+	it('document-move: a document read while Olu signs in closes no tab of theirs, and stays', async () => {
+		const made = await bea();
+		const { kernel, held } = made;
+		const garden = await kernel.call<{ id: string }>('project-create', { name: 'Garden' });
+		const plan = await document(made);
+		await kernel.call('document-open', { document: plan });
+		const read = held.hold('document', plan);
+		const moving = kernel.call('document-move', { document: plan, project: garden.data?.id });
+		await read.reached;
+		await signIn(kernel, 'olu@example.com');
+		expect((await kernel.call('document-open', { document: plan })).success).toBe(true);
+		const before = await screen(made);
+		read.go();
+		expect((await moving).error?.code).toBe('SESSION_CHANGED');
+		expect(await screen(made)).toEqual(before);
+		expect(JSON.stringify(before.editor)).toContain(plan);
+		expect(await held.get<{ scope: object }>('document', plan)).toMatchObject({
+			status: 'active',
+			scope: { workspace: expect.any(String) },
+		});
+		expect((await held.get<{ scope: object }>('document', plan))?.scope).not.toHaveProperty(
+			'project'
+		);
+		expect((await replayed(made)).entries.filter(({ status }) => status !== 'same')).toEqual([]);
+	});
+
+	it.each(['document-trash', 'document-move'] as const)(
+		'%s: the tabs of a project not opened yet are neither read nor tidied for Olu',
+		async (name) => {
+			const before = await bea('local');
+			const garden = await before.kernel.call<{ id: string }>('project-create', { name: 'Garden' });
+			const plan = await document(before, 'vault');
+			const old = await document(before, 'vault');
+			await before.kernel.call('document-open', { document: old });
+			await before.kernel.flush();
+			await before.kernel.dispose();
+			// A tab of one that has gone since is tidied away once the project's tabs are read.
+			await before.held.update('document', old, { status: 'trashed' });
+			const made = await bea('local', before.held);
+			const { kernel, held } = made;
+			const read = held.hold('document', plan);
+			const changing = kernel.call(name, {
+				document: plan,
+				...(name === 'document-move' ? { project: garden.data?.id } : {}),
+			});
+			await read.reached;
+			await signIn(kernel, 'olu@example.com');
+			held.touched = [];
+			read.go();
+			expect((await changing).error?.code).toBe('SESSION_CHANGED');
+			// Whether the project is still open is read, and nothing of its tabs.
+			expect(held.touched.filter((at) => !at.startsWith('project/'))).toEqual([]);
+			expect(await held.get('document', plan)).toMatchObject({ status: 'active' });
+		}
+	);
 
 	it('shell-open: a person’s own inbox row, read while Olu signs in, opens no section for them', async () => {
 		const made = await bea();

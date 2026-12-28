@@ -26,7 +26,7 @@ import {
 } from '@lushly-dev/afd-server/direct';
 import { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import { type BootProjectionV2, type IdentityV1, readBoot } from '@lushly-dev/loam-manifest';
-import { createTraces, type KernelRegistries } from './app-call-registry.js';
+import { createTraces, type KernelRegistries, registryFor } from './app-call-registry.js';
 import { appearanceFrom } from './appearance.js';
 import {
 	type AppsRuntime,
@@ -1115,7 +1115,7 @@ export async function createKernelParts(
 				? appsRegistry()
 				: iface === 'mcp'
 					? (registries.mcp ?? registries.agent)
-					: registries[iface];
+					: registryFor(registries, iface, fields, current, build);
 		if (runsOn === undefined) return failure(runtimeUnavailable('no app has loaded yet'));
 		let rerun: NestedRerunV1['rerun'] | undefined;
 		if (fields.parent !== undefined && runsOn.hasCommand(name)) {

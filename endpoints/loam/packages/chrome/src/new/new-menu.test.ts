@@ -77,6 +77,90 @@ describe('what New offers', () => {
 		]);
 	});
 
+	describe('of an app that is not connected (D271)', () => {
+		const clip = {
+			...type('clip', 'Clip', 'shelf', ['Short', 'Reel'], { scopeLevels: ['project'] }),
+			can: ['create'],
+			editorKind: 'mounted',
+		};
+		const read = (answers: Record<string, unknown>, all?: boolean) =>
+			readNew(
+				{
+					call: async (name: string) =>
+						name in answers
+							? { success: true, data: answers[name] }
+							: { success: false, error: { code: 'PROJECT_NOT_FOUND', message: 'x' } },
+				} as unknown as LoamKernel,
+				all
+			);
+		const at = (state: string, project?: string, types: object[] = [clip]) => ({
+			'new-list': {
+				items: project
+					? clip.templates.map(({ id, title }) => ({
+							kind: 'document',
+							type: 'clip',
+							template: id,
+							title,
+							icon: 'c',
+							recent: false,
+							unavailable: 'Shelf is not connected',
+						}))
+					: [],
+			},
+			'document-type-list': { types },
+			'app-list': { apps: [{ instance: 'shelf', title: 'Shelf', state }] },
+			'app-get': { notices: [] },
+			'workspace-app-list': { apps: [{ id: 'shelf' }] },
+			'scope-get': { scope: { workspace: 'home', ...(project && { project }) } },
+		});
+
+		it('is there with why it cannot be chosen, for the menu alone', async () => {
+			expect(await read(at('failed', 'one'))).toEqual([]);
+			expect(await read(at('failed', 'one'), true)).toMatchObject([
+				{ of: 'Clip', title: 'Short words', unavailable: 'Shelf is not connected' },
+				{ of: 'Clip', title: 'Reel words', unavailable: 'Shelf is not connected' },
+			]);
+		});
+
+		it('is the same in One-offs before there is one', async () => {
+			expect(await read(at('failed'), true)).toMatchObject([
+				{ title: 'Short words', into: 'One-offs', unavailable: 'Shelf is not connected' },
+				{ title: 'Reel words', into: 'One-offs', unavailable: 'Shelf is not connected' },
+			]);
+			expect(await read(at('failed'))).toEqual([]);
+			const ready = await read(at('ready'));
+			expect(ready.map(({ title }) => title)).toEqual(['Short words', 'Reel words']);
+			expect(ready.some((row) => 'unavailable' in row)).toBe(false);
+			// Off, or never making one for Loam.
+			expect(await read(at('disabled'), true)).toEqual([]);
+			expect(await read(at('ready', undefined, [{ ...clip, can: ['rename'] }]), true)).toEqual([]);
+		});
+
+		it('is not offered in One-offs where nothing says that it can be made there', async () => {
+			// The app is for other projects, or for this one by its name.
+			const projects = (list: string[]) => ({
+				...at('ready'),
+				'workspace-app-list': { apps: [{ id: 'shelf', projects: list }] },
+			});
+			expect(await read(projects(['atlas']), true)).toEqual([]);
+			expect(await read(projects(['atlas', 'one-offs']), true)).toHaveLength(2);
+			// What the app does could not be read, nor where it may be used, nor the app at all.
+			const { can: _can, ...unsaid } = clip;
+			expect(await read(at('ready', undefined, [unsaid]), true)).toEqual([]);
+			const { 'workspace-app-list': _apps, ...unread } = at('ready');
+			expect(await read(unread, true)).toEqual([]);
+			expect(await read({ ...at('ready'), 'app-list': { apps: [] } }, true)).toEqual([]);
+		});
+
+		it('cannot be chosen in One-offs once its app stopped answering', async () => {
+			const notices = [{ code: 'MOUNT_UNREACHABLE', message: 'x' }];
+			expect(await read({ ...at('ready'), 'app-get': { notices } }, true)).toMatchObject([
+				{ unavailable: 'Shelf is not connected' },
+				{ unavailable: 'Shelf is not connected' },
+			]);
+		});
+	});
+
 	it('says which app makes each of two that have one name', async () => {
 		expect(
 			await offered([

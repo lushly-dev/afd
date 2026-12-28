@@ -2101,6 +2101,7 @@ export interface ManifestV5 {
 				id?: string;
 				title?: string;
 				updated?: string;
+				kind?: string;
 			};
 			open?: {
 				command: string;
@@ -2111,6 +2112,8 @@ export interface ManifestV5 {
 				command: string;
 				title?: string;
 				id?: string;
+				kind?: string;
+				request?: string;
 			};
 			rename?: {
 				command: string;
@@ -2121,6 +2124,54 @@ export interface ManifestV5 {
 				command: string;
 				id?: string;
 			};
+			restore?: {
+				command: string;
+				id?: string;
+			};
+			/**
+			 * @minItems 1
+			 * @maxItems 20
+			 */
+			kinds?: [
+				{
+					id: string;
+					title: string;
+					icon?:
+						| 'system/attach'
+						| 'system/calendar'
+						| 'system/checkmark'
+						| 'system/clock'
+						| 'system/document'
+						| 'system/folder'
+						| 'system/image'
+						| 'system/layout'
+						| 'system/music'
+						| 'system/search'
+						| 'system/shapes'
+						| 'system/type'
+						| 'system/video'
+						| 'system/warning';
+				},
+				...{
+					id: string;
+					title: string;
+					icon?:
+						| 'system/attach'
+						| 'system/calendar'
+						| 'system/checkmark'
+						| 'system/clock'
+						| 'system/document'
+						| 'system/folder'
+						| 'system/image'
+						| 'system/layout'
+						| 'system/music'
+						| 'system/search'
+						| 'system/shapes'
+						| 'system/type'
+						| 'system/video'
+						| 'system/warning';
+				}[]
+			];
 		}[];
 		new?: {
 			title: string;

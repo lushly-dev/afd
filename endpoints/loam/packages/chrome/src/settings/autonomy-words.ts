@@ -52,6 +52,7 @@ const LABEL_WORDS: Readonly<Record<string, string>> = {
 	sends: 'the app’s own label: it sends something out',
 	unsaid: 'the app’s own label: it does not say what it changes',
 	outside: 'the app not being trusted, for an agent outside Loam',
+	unlisted: 'the app not listing the command, for an agent outside Loam',
 };
 
 /** One step of `autonomy-get`'s chain in words: the row that decided the mode, a bound, or the person's cap. */

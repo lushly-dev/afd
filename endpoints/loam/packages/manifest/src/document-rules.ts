@@ -9,14 +9,17 @@
  * `MANIFEST_KIT_KEY_REFUSED`, and a table's `row_schema` is held to {@link flatSchemaProblem}, as a trigger's payload
  * schema is (13.2).
  *
- * A connected app's type (D263), of kind `mounted`, names the app's own commands that list, make, rename and remove
- * what it holds. The app keeps the content, so it declares none of the keys of a type whose content Loam holds.
+ * A connected app's type (D263), of kind `mounted`, names the app's own commands that list, make, rename, remove and
+ * restore what it holds, and the kinds it makes (D271). The app keeps the content, so it declares none of the keys of a
+ * type whose content Loam holds.
  */
 
 import { inputSchemaProblem } from './core-rules.js';
 import { deriveMutation, mountToolKey } from './naming.js';
-import { notPlainRead } from './plain-read.js';
+import { notPlainRead, notPlainWrite } from './plain-read.js';
 import type { ManifestRefusalCode, ManifestV5 } from './types.js';
+
+type MountTool = NonNullable<NonNullable<ManifestV5['mount']>['tools']>[number];
 
 type Refuse = (
 	code: ManifestRefusalCode,
@@ -194,13 +197,28 @@ export const CONNECTED_COMMANDS = Object.freeze([
 	'create',
 	'rename',
 	'remove',
+	'restore',
 ] as const);
 
 /** Of those, the ones Loam runs by itself, so each only reads: to list what the app holds, and to show one (D270). */
 const READ_BY_LOAM = Object.freeze({ list: 'lists documents', open: 'shows a document' } as const);
 
+/** The others change a document, for whoever asked Loam to (D271). */
+const WRITTEN_FOR = Object.freeze({
+	create: 'make',
+	rename: 'rename',
+	remove: 'remove',
+	restore: 'restore',
+} as const);
+
 /** The keys a connected app's type may hold (D263). */
-const CONNECTED_KEYS: ReadonlySet<string> = new Set(['id', 'title', 'icon', ...CONNECTED_COMMANDS]);
+const CONNECTED_KEYS: ReadonlySet<string> = new Set([
+	'id',
+	'title',
+	'icon',
+	'kinds',
+	...CONNECTED_COMMANDS,
+]);
 
 /** A connected type's rules (D263): only its own keys, in projects, naming tools the manifest lists. */
 function connectedRules(
@@ -229,22 +247,70 @@ function connectedRules(
 	const { only, tools } = manifest.mount ?? {};
 	// Where the manifest names no tool, connecting finds out what the server has.
 	const named = only ?? (tools?.length ? tools.map(({ tool }) => tool) : undefined);
-	// Each entry that comes to the same command, however it spells the tool: what any says against it holds (#6172).
+	/** What any entry that comes to the same command says against it, however it spells the tool (#6172). */
+	const against = (asked: string, why: (entry: MountTool) => string | undefined) =>
+		(tools ?? [])
+			.filter(({ tool }) => mountToolKey(manifest, tool) === mountToolKey(manifest, asked))
+			.map(why)
+			.find((each) => each !== undefined);
 	for (const part of ['list', 'open'] as const) {
 		const asked = type[part]?.command;
 		if (asked === undefined) continue;
-		const why = (tools ?? [])
-			.filter(({ tool }) => mountToolKey(manifest, tool) === mountToolKey(manifest, asked))
-			.map(({ effects, sends }) =>
-				notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
-			)
-			.find((each) => each !== undefined);
+		const why = against(asked, ({ effects, sends }) =>
+			notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
+		);
 		if (why === undefined) continue;
 		refuse(
 			'DOCUMENT_COMMAND_INVALID',
 			`${at}/${part}/command`,
 			`\`${asked}\` ${why}, and Loam ${READ_BY_LOAM[part]} by itself, so it runs only a command that reads.`,
 			'Name a command that only reads, with `effects = ["inspect"]` and no `sends`.'
+		);
+	}
+	for (const part of ['create', 'rename', 'remove', 'restore'] as const) {
+		const asked = type[part]?.command;
+		if (asked === undefined) continue;
+		const why = against(asked, ({ tool, effects, sends }) => {
+			const external = effects?.includes('external');
+			return notPlainWrite(
+				{
+					mutation: effects && deriveMutation(effects),
+					// As the kernel reads it: `external` sends, unless the tool's own entry says that it does not (#6172).
+					sends: tool === asked ? (sends ?? external) : sends || external,
+				},
+				part === 'remove'
+			);
+		});
+		if (why === undefined) continue;
+		refuse(
+			'DOCUMENT_COMMAND_INVALID',
+			`${at}/${part}/command`,
+			`\`${asked}\` ${why}, so Loam does not run it to ${WRITTEN_FOR[part]} documents.`,
+			why === 'only reads'
+				? 'Name the command that does it, or correct its `effects`.'
+				: 'Name a command that changes the document and nothing else. Set `sends = false` where `external` only does its own work.'
+		);
+	}
+	if (type.restore && !type.remove) {
+		refuse(
+			'MANIFEST_SURFACE_KIND',
+			`${at}/restore`,
+			'`restore` brings back what `remove` took away, and this type names no `remove`.',
+			'Add `[ui.documents.remove]`, or remove `restore`.'
+		);
+	}
+	kindRules(type, at, refuse);
+	for (const [part, fields] of [
+		['create', [type.create?.title ?? 'title', type.create?.kind, type.create?.request]],
+		['rename', [type.rename?.id ?? 'id', type.rename?.title ?? 'title']],
+	] as const) {
+		const inputs = fields.filter((field) => field !== undefined);
+		if (!type[part] || new Set(inputs).size === inputs.length) continue;
+		refuse(
+			'DOCUMENT_COMMAND_INVALID',
+			`${at}/${part}`,
+			`\`${part}\` names one input for two things.`,
+			'Give each its own input of the command.'
 		);
 	}
 	for (const part of CONNECTED_COMMANDS) {
@@ -255,6 +321,35 @@ function connectedRules(
 			`${at}/${part}/command`,
 			`\`${command}\` is not a tool this manifest lists under \`mount\`.`,
 			"Name the server's own tool, and list it in `mount.only`, or in `[[mount.tools]]` where there is no `only`."
+		);
+	}
+}
+
+/** A type's kinds (D271): each once, sent to `create` and read from `list`, neither of which means anything without them. */
+function kindRules({ kinds, create, list }: DocumentType, at: string, refuse: Refuse): void {
+	const seen = new Set<string>();
+	(kinds ?? []).forEach(({ id }, index) => {
+		if (seen.has(id))
+			refuse(
+				'MANIFEST_DUPLICATE',
+				`${at}/kinds/${index}/id`,
+				`The kind \`${id}\` is repeated.`,
+				'Give each kind its own id.'
+			);
+		seen.add(id);
+	});
+	for (const [part, held, what] of [
+		['create', create, 'the input that takes the kind'],
+		['list', list, 'the key of an entry that says its kind'],
+	] as const) {
+		if (!held || (held.kind === undefined) === (kinds === undefined)) continue;
+		refuse(
+			'MANIFEST_SURFACE_KIND',
+			held.kind === undefined ? `${at}/${part}` : `${at}/${part}/kind`,
+			held.kind === undefined
+				? `A type with \`kinds\` names ${what}, and its \`${part}\` names none.`
+				: `\`${part}.kind\` is ${what}, and this type has no \`kinds\`.`,
+			held.kind === undefined ? `Add \`kind\` to \`${part}\`.` : 'Add `kinds`, or remove `kind`.'
 		);
 	}
 }
@@ -378,7 +473,7 @@ export function documentRules(
 			connectedRules(manifest, type, at, refuse);
 			return;
 		}
-		for (const part of CONNECTED_COMMANDS) {
+		for (const part of [...CONNECTED_COMMANDS, 'kinds'] as const) {
 			if (type[part] === undefined) continue;
 			refuse(
 				'MANIFEST_SURFACE_KIND',

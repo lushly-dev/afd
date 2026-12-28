@@ -156,6 +156,129 @@ describe("D263: a connected app's document types", () => {
 		});
 	});
 
+	describe('D271: the commands that change one, and the kinds a type makes', () => {
+		const { id, title, list } = PICTURE;
+		const kinds = [
+			{ id: 'poster', title: 'Poster', icon: 'system/document' },
+			{ id: 'postcard', title: 'Postcard' },
+		];
+		const full = {
+			id,
+			title,
+			kinds,
+			list: { ...list, kind: 'shape' },
+			create: { command: 'picture-make', title: 'name', kind: 'shape', request: 'key' },
+			rename: { command: 'picture-rename' },
+			remove: { command: 'picture-delete' },
+			restore: { command: 'picture-restore' },
+		};
+		const TOOLS = ['list', 'make', 'rename', 'delete', 'restore'].map((name) => ({
+			tool: `picture-${name}`,
+		}));
+		const read = (change: object, tools: object = {}, more: object[] = []) => {
+			const found = pictures([{ ...full, ...change }], {
+				mount: {
+					only: undefined,
+					tools: [
+						...TOOLS.map((each) => ({
+							...each,
+							...(tools as Record<string, object>)[each.tool],
+						})),
+						...more,
+					],
+				},
+			});
+			return found.ok ? [] : found.refusals.map(({ code, key }) => [code, key]);
+		};
+
+		it('admits every one of them, and keeps the kinds in order', () => {
+			expect(read({})).toEqual([]);
+			expect(
+				read(
+					{},
+					{ 'picture-delete': { effects: ['store-write'] }, 'picture-make': { sends: false } }
+				)
+			).toEqual([]);
+			// Its own work at an outside service, which may cost money, and nothing sent.
+			expect(read({}, { 'picture-make': { effects: ['external'], sends: false } })).toEqual([]);
+			const found = pictures([full], { mount: { tools: [], only: undefined } });
+			expect(found.ok && found.manifest.ui?.documents?.[0]?.kinds).toEqual(kinds);
+		});
+
+		it.each([
+			['create', 'picture-make'],
+			['rename', 'picture-rename'],
+			['remove', 'picture-delete'],
+			['restore', 'picture-restore'],
+		])('refuses a `%s` that only reads, or that sends something out', (part, tool) => {
+			const refused = [['DOCUMENT_COMMAND_INVALID', `ui.documents[0].${part}.command`]];
+			for (const says of [{ effects: ['inspect'] }, { sends: true }, { effects: ['external'] }])
+				expect(read({}, { [tool]: says }), JSON.stringify(says)).toEqual(refused);
+			// What an entry by another spelling says against it counts too, and what it says for it does not (#6172).
+			const like = tool.replace('-', '_');
+			for (const says of [
+				{ effects: ['inspect'] },
+				{ sends: true },
+				{ effects: ['external'], sends: false },
+			])
+				expect(read({}, {}, [{ tool: like, ...says }]), JSON.stringify(says)).toEqual(refused);
+			expect(read({}, {}, [{ tool: like, effects: ['store-write'] }])).toEqual([]);
+			expect(read({}, { [tool]: { sends: true } }, [{ tool: like, sends: false }])).toEqual(
+				refused
+			);
+			const other = { ...full[part as 'create'], command: 'picture-other' };
+			expect(read({ [part]: other })).toEqual(refused);
+		});
+
+		it('refuses a `restore` of what nothing removes', () => {
+			expect(read({ remove: undefined })).toEqual([
+				['MANIFEST_SURFACE_KIND', 'ui.documents[0].restore'],
+			]);
+		});
+
+		it('refuses a kind twice, and kinds that a command says nothing of', () => {
+			expect(read({ kinds: [...kinds, kinds[0]] })).toEqual([
+				['MANIFEST_DUPLICATE', 'ui.documents[0].kinds[2].id'],
+			]);
+			expect(read({ list })).toEqual([['MANIFEST_SURFACE_KIND', 'ui.documents[0].list']]);
+			expect(read({ create: { command: 'picture-make' } })).toEqual([
+				['MANIFEST_SURFACE_KIND', 'ui.documents[0].create'],
+			]);
+			expect(read({ kinds: undefined })).toEqual([
+				['MANIFEST_SURFACE_KIND', 'ui.documents[0].create.kind'],
+				['MANIFEST_SURFACE_KIND', 'ui.documents[0].list.kind'],
+			]);
+		});
+
+		it('refuses a kind that is no plain id or has no title, and too many or none', () => {
+			for (const wrong of [
+				[],
+				Array.from({ length: 21 }, (_, at) => ({ id: `k${at}`, title: 'K' })),
+				[{ id: 'a b', title: 'A' }],
+				[{ id: '', title: 'A' }],
+				[{ id: 'a' }],
+				[{ id: 'a', title: '' }],
+				[{ id: 'a', title: 'A', size: 'large' }],
+			])
+				expect(read({ kinds: wrong }), JSON.stringify(wrong)).not.toEqual([]);
+		});
+
+		it('refuses one input for two things', () => {
+			expect(read({ create: { command: 'picture-make', kind: 'title' } })).toEqual([
+				['DOCUMENT_COMMAND_INVALID', 'ui.documents[0].create'],
+			]);
+			expect(read({ rename: { command: 'picture-rename', id: 'x', title: 'x' } })).toEqual([
+				['DOCUMENT_COMMAND_INVALID', 'ui.documents[0].rename'],
+			]);
+		});
+
+		it('refuses a title that hides what it says', () => {
+			expect(read({ kinds: [{ id: 'a', title: 'Post\u202ecard' }] })).toEqual([
+				[expect.any(String), 'ui.documents[0].kinds[0].title'],
+			]);
+		});
+	});
+
 	it('reads the tools it may name from `[[mount.tools]]` where there is no `only`', () => {
 		const { id, title, list } = PICTURE;
 		const mount = { tools: [{ tool: 'picture-list' }], only: undefined };

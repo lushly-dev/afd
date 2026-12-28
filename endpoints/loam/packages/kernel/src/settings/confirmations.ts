@@ -12,6 +12,7 @@ import type { LoamKernelErrorCode } from '../errors.js';
 import type { Opener } from '../overlays/commands.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
+import { CHANGE_KEPT, changeAskedOf, syncAskedOf } from '../trust-records.js';
 import type { ContextField } from '../types.js';
 import {
 	createConfirmationReadCommands,
@@ -1001,17 +1002,20 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		} else {
 			// Phase 5's enforcement (its 6.1) asks whatever the command declares, and says why on the record (6.2).
 			const enforced = (call as Record<symbol, unknown>)[ENFORCED] as EnforcedV1 | undefined;
+			const change = changeAskedOf(call) ?? syncAskedOf(call);
 			const askName = enforced?.taskTarget ? enforced.taskTarget.command : name;
 			const askInput = enforced?.taskTarget ? enforced.taskTarget.input : input;
 			const declared =
 				deps.askedFor(askName) ??
-				(enforced?.ask ? deps.genericAsked?.(askName, enforced) : undefined) ??
+				(enforced?.ask ? deps.genericAsked?.(askName, { ...enforced, change }) : undefined) ??
 				(await deps.appAsk?.(askName, call, askInput));
 			const asked = declared && enforced ? { ...declared, enforced } : declared;
 			const refused = (asked || enforced?.ask) && unaskedPreview(fail, name, call);
 			if (refused) result = refused;
 			else if (asked) {
 				result = await ask(askName, askInput, context, next, asked);
+				// The journal holds what a connected app was asked for, so a replay asks the same without it (D271).
+				if (change) result = { ...result, metadata: { ...result.metadata, [CHANGE_KEPT]: change } };
 			} else if (enforced?.ask) {
 				result = fail(
 					'HUMAN_REQUIRED',

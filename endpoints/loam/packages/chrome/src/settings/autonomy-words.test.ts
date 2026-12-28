@@ -37,6 +37,9 @@ describe('the autonomy section’s words', () => {
 		expect(chainWords({ id: 'outside', mode: 'ask', as: 'ceiling' }, titleOf, undefined)).toBe(
 			'Bounded to Ask first by the app not being trusted, for an agent outside Loam'
 		);
+		expect(chainWords({ id: 'unlisted', mode: 'ask', as: 'ceiling' }, titleOf, undefined)).toBe(
+			'Bounded to Ask first by the app not listing the command, for an agent outside Loam'
+		);
 		expect(
 			chainWords({ id: 'project/prj_atlas/*/*', mode: 'act', as: 'mode' }, titleOf, 'Atlas')
 		).toBe("Act, from the project Atlas's rule for every app and command");

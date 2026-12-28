@@ -21,7 +21,12 @@ import {
 } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { PREVIEW_MARK } from '../scope/runtime.js';
-import { isOutsideAgent, raisingApp } from '../trust-records.js';
+import {
+	type ChangeAskedV1,
+	isOutsideAgent,
+	raisingApp,
+	type SyncAskedV1,
+} from '../trust-records.js';
 import type { ConfirmationDeps } from './confirmation-deps.js';
 import type { SettingsKit } from './settings.js';
 
@@ -177,6 +182,8 @@ export interface EnforcedV1 {
 	trace?: { session: string; turn: number; call: string; delegation?: string };
 	/** Mail F8 (§6.3): target command and input when `task-start` is confirmed. */
 	taskTarget?: { command: string; input: unknown };
+	/** What a connected app would do, whose words the question has (D271). */
+	change?: ChangeAskedV1 | SyncAskedV1 | undefined;
 }
 
 /**

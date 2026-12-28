@@ -619,15 +619,7 @@ const DOCUMENTS_CAPTURES: [string, string[]][] = [
 	['documents-section-empty', ['No documents yet', 'button "New Jot"', 'button "New Chore"']],
 	[
 		'new-menu',
-		[
-			'menu "New"',
-			'menuitem "Chore"',
-			'menuitem "Jot"',
-			'group "Letter"',
-			'menuitem "Blank letter"',
-			'menuitem "Thank-you letter"',
-			'menuitem "Folder"',
-		],
+		['menu "New"', 'menuitem "Chore"', 'menuitem "Jot"', 'menuitem "Letter"', 'menuitem "Folder"'],
 	],
 ].flatMap(([id, expected]) => [
 	[id, expected] as [string, string[]],

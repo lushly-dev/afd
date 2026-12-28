@@ -528,8 +528,9 @@ export class LoamEditorGroup extends FASTElement {
 			this.menuTab = current;
 			this.#menuFor = current.id;
 			// Named before focus enters it, so a screen reader hears whose actions they are.
-			this.menu.setAttribute('aria-label', `Actions for ${current.title}`);
+			this.menu.ariaLabel = `Actions for ${current.title}`;
 			this.#returnTo = returnTo;
+			this.$emit('loam-tab-menu', current);
 			return this.#items()[0];
 		});
 		return false;

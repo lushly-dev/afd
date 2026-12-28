@@ -20,9 +20,12 @@ import type { LoamKernel, ProjectPartV1, ProjectV1 } from '@lushly-dev/loam-kern
 import type { CommandResult, DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { trapTab } from '../elements/focus.js';
 import { deepFocus, holdsFocus } from '../elements/whose-focus.js';
+import { comesBack, isKept } from './connected-can.js';
 import type { Held, Listed, LoamDocumentsSidebar, Shown } from './documents-sidebar.js';
 import { dateOf, el } from './dom.js';
+import { whileWaiting } from './late-answer.js';
 import { inToast } from './move-words.js';
+import { notDone, whyWords } from './why-words.js';
 
 /** `scope/project-parts.ts`'s limit of a folder's name. */
 const FOLDER_MOST = 80;
@@ -78,21 +81,8 @@ interface Opened {
 	fail(text: string): void;
 }
 
-/** What somebody else has done meanwhile, to a person: the kernel's own words for these are for an agent. */
-const WORDS: Readonly<Record<string, string>> = {
-	PROJECT_PART_NOT_FOUND: 'Somebody has removed that folder. Press New to make another.',
-	PROJECT_ARCHIVED: 'The project is archived. Restore it on its page first.',
-	DOCUMENT_TRASHED: 'It is in Trash. Restore it there first.',
-	DOCUMENT_NOT_FOUND:
-		'It was deleted, or is no longer open to you. Look for it on the Documents page.',
-	SCOPE_MISMATCH: 'It is in another project now. Open that project to change it.',
-	EDITOR_TAB_DIRTY: 'It has changes that are not saved. Save them where it is open first.',
-};
-
 /** Why it was refused, and what to do about it. */
-const said = ({ error }: CommandResult<unknown>): string =>
-	WORDS[error?.code ?? ''] ??
-	`${error?.message ?? 'it failed'}${error?.suggestion ? `. ${error.suggestion}` : ''}`;
+const said = ({ error }: CommandResult<unknown>): string => whyWords(error);
 
 /**
  * Focus the first of the rows that shows, once the panel has drawn what changed. Focus stays where it is once the person has
@@ -522,22 +512,68 @@ export async function found(
 	return { lists, named, shown: folders.filter(({ id }) => lists.has(id) || named.has(id)) };
 }
 
-/** What says until when a document in the trash is kept. */
+/** What says until when a document in the trash is kept, or that it has gone for good. */
 export async function keptOf(kernel: LoamKernel): Promise<(record: DocumentRecordV1) => string> {
-	const { data } = await kernel.call<{ trashDays?: number }>('workspace-get');
-	return ({ trashedAt, updatedAt }) => {
+	const [{ data }, apps] = await Promise.all([
+		kernel.call<{ trashDays?: number }>('workspace-get'),
+		kernel.call<{ apps: Array<{ instance: string; title: string }> }>('app-list'),
+	]);
+	return (record) => {
+		const { trashedAt, updatedAt, instance } = record;
+		if (!comesBack(record)) {
+			const app = apps.data?.apps.find((each) => each.instance === instance)?.title;
+			return `Deleted in ${app ?? instance}. Loam can't bring it back.`;
+		}
 		const at = trashedAt ?? updatedAt;
 		return `Trashed ${dateOf(at)}, kept until ${dateOf(at + (data?.trashDays ?? 30) * DAY_MS)}`;
 	};
 }
 
+/** The cells of a row in the trash on the Documents page: how long it is kept, by `keptOf`, and what `restore` is for. */
+export const trashCells =
+	(keptOf: (record: DocumentRecordV1) => string) =>
+	(record: DocumentRecordV1, restore: () => void): HTMLElement[] => {
+		const button = el(
+			'button',
+			{
+				type: 'button',
+				class: 'button',
+				'data-document': record.id,
+				'aria-label': `Restore ${record.title}`,
+			},
+			'Restore'
+		);
+		button.addEventListener('click', restore);
+		return [el('td', {}, keptOf(record)), el('td', {}, ...(comesBack(record) ? [button] : []))];
+	};
+
+/** Bring `record` out of the trash, which a connected app may have to do, and what to say of it. */
+export async function restore(
+	call: LoamKernel['call'],
+	{ id: document, title, scope, source }: DocumentRecordV1
+): Promise<{ success: boolean; words: string }> {
+	const work = call<DocumentRecordV1>('document-restore', { document }, { scope });
+	const { data, error } = await (source
+		? whileWaiting(
+				call,
+				inToast((name) => `Restoring ${name(title)}`),
+				work
+			)
+		: work);
+	return data
+		? { success: true, words: `${data.title} restored` }
+		: { success: false, words: notDone(`${title} was not restored`, error) };
+}
+
 /** Say `why` something asked of `title` was refused, where nothing is open to say it. A long title is cut, not the reason. */
-const toast = ({ call }: Pick<LoamKernel, 'call'>, title: string, why: string): void =>
-	void call('toast-show', {
-		tone: 'danger',
-		durationMs: 30_000,
-		message: inToast((name) => `${name(title)}: ${why}`).slice(0, 200),
-	});
+const toast = (by: Pick<LoamKernel, 'call'>, title: string, why: string): void =>
+	fail(
+		by,
+		inToast((name) => `${name(title)}: ${why}`)
+	);
+
+const fail = ({ call }: Pick<LoamKernel, 'call'>, words: string): void =>
+	void call('toast-show', { tone: 'danger', durationMs: 30_000, message: words.slice(0, 200) });
 
 /** Say why `result` could not be done to `title`. */
 export const refused = (
@@ -558,6 +594,12 @@ export async function act(
 	const { shown, scope } = held;
 	if (!scope) return;
 	const kernel: Asked['kernel'] = { call: (name, input) => call(name, input, { scope }) };
+	// Its app changes it: `change-document.ts` has it do that, from wherever that is offered (D271).
+	if (shown?.kind === 'doc' && isKept(shown.record) && /^(rename|trash|delete)$/.test(action)) {
+		const { id: document } = shown.record;
+		panel.$emit('loam-change-document', { document, change: action, call, goesOn });
+		return;
+	}
 	const asked: Asked = { ...held, near: [...held.near], panel, kernel, call, goesOn };
 	if (action in asks) return asks[action as keyof typeof asks](asked);
 	if (shown?.kind === 'folder') {
@@ -585,14 +627,14 @@ export async function act(
 	}
 	// It would take them back from wherever they are.
 	if (action === 'beside' && scope !== panel.scope) return;
+	if (action === 'restore') {
+		const { success, words } = await restore(call, record);
+		return success ? tell(asked, words) : fail(asked, words);
+	}
 	const result = await (action === 'beside'
 		? call('document-open', { document, group: 'beside', preview: false })
-		: kernel.call<DocumentRecordV1>(action === 'trash' ? 'document-trash' : 'document-restore', {
-				document,
-			}));
+		: kernel.call<DocumentRecordV1>('document-trash', { document }));
 	if (!result.success) toast(asked, title, said(result));
-	else if (action !== 'beside') {
-		const { title: now } = result.data as DocumentRecordV1;
-		tell(asked, action === 'trash' ? `${now} moved to Trash` : `${now} restored`);
-	}
+	else if (action !== 'beside')
+		tell(asked, `${(result.data as DocumentRecordV1).title} moved to Trash`);
 }

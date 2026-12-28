@@ -1,0 +1,107 @@
+# A connected app that makes documents of its own for Loam (D271), served by `document-server.ts`.
+manifest_version = 5
+protocol = 1
+afd_contract = "1.0"
+
+[plugin]
+id = "stationer"
+title = "Stationer"
+version = "0.1.0"
+description = "Keeps cards and labels in its own files, each in a project."
+kind = "mounted"
+domains = ["stationer"]
+
+[mount]
+prefix = "stationer"
+transport = "http"
+
+[[mount.tools]]
+tool = "card-list"
+effects = ["inspect"]
+
+[[mount.tools]]
+tool = "card-create"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "card-rename"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "card-remove"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "card-restore"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "label-list"
+effects = ["inspect"]
+
+[[mount.tools]]
+tool = "label-create"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "label-rename"
+effects = ["store-write"]
+
+[[mount.tools]]
+tool = "label-remove"
+effects = ["store-write"]
+
+# Of two kinds, made once for one key, and it can bring back what it removes.
+[[ui.documents]]
+id = "stationer-card"
+title = "Card"
+icon = "system/image"
+
+[[ui.documents.kinds]]
+id = "postcard"
+title = "Postcard"
+icon = "system/calendar"
+
+[[ui.documents.kinds]]
+id = "gift-card"
+title = "Gift card"
+
+[ui.documents.list]
+command = "card-list"
+items = "cards"
+kind = "kind"
+
+[ui.documents.create]
+command = "card-create"
+kind = "kind"
+request = "request"
+
+[ui.documents.rename]
+command = "card-rename"
+
+[ui.documents.remove]
+command = "card-remove"
+
+[ui.documents.restore]
+command = "card-restore"
+
+# Of one kind, with no key, and what is removed has gone for good.
+[[ui.documents]]
+id = "stationer-label"
+title = "Label"
+
+[ui.documents.list]
+command = "label-list"
+items = "labels"
+
+[ui.documents.create]
+command = "label-create"
+
+[ui.documents.rename]
+command = "label-rename"
+
+[ui.documents.remove]
+command = "label-remove"
+
+[app]
+scope_levels = ["workspace", "project"]

@@ -79,7 +79,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   ```
 
   The page then gets `dev.loam/activity` in its host context, for each call of the app's commands: `{ call, state, command, agent, item }`, where `state` goes from `started` to `done` or `failed`, with `working` for a task and `stopped` for one that was ended. A call that turns out to need the person is `stopped` too, and starts again when they agree. Draw the pointer at `item` and take it away on `done`, `failed` or `stopped`. It never says what the call was given or answered; read the thing again for that. A native app names the same input in `app.resource_keys`, and its surface gets `activityChanged(activity)`.
-- **Documents (D263, D270):** let what your app makes show in the project it was made in, beside everything else there. Declare a document type and name the command that lists what your app holds in a project:
+- **Documents (D263, D271, D270):** let what your app makes show in the project it was made in, beside everything else there. Declare a document type and name the command that lists what your app holds in a project:
 
   ```toml
   [[ui.documents]]
@@ -127,7 +127,46 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   - **When its tab closes or the person opens another project,** your page gets `ui/resource-teardown`. It has 500 ms to save what is left, and is gone once it answers. Do not count on it: a reload and an app that is turned off give no time.
   - **With no `open`, no page, or pages turned off,** the tab shows the title, the type, when it changed, the summary and `Open <your app>`. The summary is plain text and is cut at 500 characters. Your command's answer is not journaled.
 
-  Your app keeps the documents: Loam holds the name, the id and the time. Name the commands that make, rename and remove one in `[ui.documents.create]`, `[ui.documents.rename]` and `[ui.documents.remove]`. Loam checks them now and will use them once documents can be made and renamed from the project ([every key](../phases/2-documents/spec.md#23-documents-a-connected-app-keeps)).
+  Your app keeps the documents: Loam holds the name, the id and the time. Name the commands that make, rename, remove and restore one, and people and agents do it from the project (D271):
+
+  ```toml
+  [[ui.documents.kinds]]     # only if you make more than one kind
+  id = "short"
+  title = "Short clip"
+  icon = "system/clock"      # the type's when left out
+
+  [[ui.documents.kinds]]
+  id = "reel"
+  title = "Reel"
+
+  [ui.documents.create]
+  command = "clip-new"
+  title = "title"            # the input that takes the title; "title" when left out
+  id = "id"                  # the key of its answer with the new id; "id" when left out
+  kind = "kind"              # the input that takes the kind's id; needed with kinds
+  request = "request"        # the input that takes a key
+
+  [ui.documents.rename]
+  command = "clip-rename"    # takes "id" and "title"
+
+  [ui.documents.remove]
+  command = "clip-remove"    # takes "id"
+
+  [ui.documents.restore]
+  command = "clip-restore"   # takes "id"
+  ```
+
+  - **Name only what you do.** What you leave out is not offered, and Loam says to do it in your app.
+  - **Each command** changes something in your own store. Loam refuses one that sends something out or needs an approval at your server, and only `remove` may delete. Loam runs it in the document's project, which you get in `dev.loam/scope`.
+  - **Make an empty document at once.** Nobody is asked for a name: it is called by its kind, or by the type. Answer with its id, `{ "id": "My Film/short-1" }`, and list it from then on.
+  - **Give `kind` in your list** too, with `kind = "kind"` in `[ui.documents.list]`, so its row shows the kind's name and icon.
+  - **Take `request` if you can.** It is a key. When your answer is lost, Loam sends the same key again, and you answer with the document you already made. Without it Loam reads your list first, which finds most of them and not all.
+  - **`restore` decides the word.** With it the menu says `Move to trash`, and nobody is asked. Without it the menu says `Delete`, and a person is asked first, for an agent too.
+  - **An agent asks a person** wherever its own call of your command would, so what you say of each command holds here too. Mark `remove` as destructive and an agent asks before it, also with a `restore`.
+  - **When you refuse**, say why in `error.message` in a person's words. Loam shows it as text after its own: `Short clip could not be created.` and then your message.
+  - **Answer within a minute.** A later answer counts as lost, and Loam tells the person that it does not know what came of it.
+
+  [Every key](../phases/2-documents/spec.md#23-documents-a-connected-app-keeps) is in the specification.
 - **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).
 - **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
 - **Who is calling:** name `account`, `calling-app` or both in `caller_identity` to be told a private ID for the signed-in account and which app is asking (a hosted deployment tells the account alone; [the guide](plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)).

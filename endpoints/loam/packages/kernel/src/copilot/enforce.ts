@@ -22,7 +22,13 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import { type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
-import { HOSTED_TAINT_SOURCES, isOutsideAgent, type SyncAskedV1 } from '../trust-records.js';
+import {
+	type ChangeAskedV1,
+	HOSTED_TAINT_SOURCES,
+	isOutsideAgent,
+	type OutsideAskV1,
+	type SyncAskedV1,
+} from '../trust-records.js';
 import type { Health, HealthKeyV1 } from './health.js';
 import type { CopilotTraceV1 } from './types.js';
 
@@ -68,6 +74,8 @@ export interface SuggestionV1 {
 	expiresAt: number;
 	/** When the person ran it: a suggestion runs once. */
 	ranAt?: number;
+	/** What a connected app would do for good, for the prompt to say (D271). */
+	says?: string;
 	/** Set when the suggestion came from an agent's `task-start` so running it dispatches `task-start` (Mail F8). */
 	asTask?: true;
 }
@@ -159,7 +167,7 @@ export interface EnforcementDeps {
 		input: unknown,
 		context: CommandContext,
 		tainted: boolean
-	): Promise<string | SyncAskedV1 | undefined>;
+	): Promise<string | (SyncAskedV1 & Pick<ChangeAskedV1, 'suggests'>) | undefined>;
 	/**
 	 * Phase 7's 3.7: a builder session's own loop on its stored artifact, tainted by that artifact alone and with a draft
 	 * granted nothing beyond `store`, `clock` and `random`, keeps its modes. True only then.
@@ -198,6 +206,8 @@ export interface EnforcementDeps {
 	taintOf(session: string): Promise<string[]>;
 	/** Whether a source is an app trusted now, whose content lowers no call (#5633). Absent: none is. */
 	trusts?(source: string): boolean;
+	/** Why an outside agent's call of a mounted command is asked for whatever the rows say, by its app's trust (#5633). */
+	asksOutside?(name: string): OutsideAskV1 | undefined;
 	/** A mounted command's entry `labels` (5.1), undefined for any other. */
 	labelsOf(name: string): 'whole' | 'per-part' | undefined;
 	/** A native or view app's command whose app holds the `http` grant, served (5.3). */
@@ -276,13 +286,14 @@ export interface Enforcement {
 }
 
 type LateHook =
+	| 'asksOutside'
 	| 'shellPreflight'
 	| 'shellTargets'
 	| 'ceilingOf'
 	| 'automationAdmit'
 	| 'taskPreflight';
 
-/** The gate's hooks from `late/` that a deployment may lack: each passed only when given. */
+/** The gate's hooks from `late/` that a deployment may lack: each passed only when given, and with no word on trust none has it. */
 export function gateHooksOf(
 	deps: Pick<EnforcementDeps, LateHook | 'trusts'> & {
 		mountOf?(name: string): { sends?: true } | undefined;
@@ -290,6 +301,7 @@ export function gateHooksOf(
 ): Pick<EnforcementDeps, LateHook | 'trusts' | 'sends'> {
 	return {
 		trusts: (source) => deps.trusts?.(source) === true,
+		asksOutside: deps.asksOutside ?? ((name) => deps.mountOf?.(name) && 'outside'),
 		sends: (name) => deps.mountOf?.(name)?.sends === true,
 		...(deps.shellPreflight ? { shellPreflight: deps.shellPreflight } : {}),
 		...(deps.shellTargets ? { shellTargets: deps.shellTargets } : {}),
@@ -392,17 +404,12 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		(deps.instanceOf(name) === undefined ? shellPreflight?.(name, input, context) : undefined);
 
 	/**
-	 * Whether an outside agent's call is asked for whatever the rows say. What that agent has read marks no session, since
-	 * its model is not Loam's (phase 6's 10.8), so a mounted app that is not trusted is asked for as 5.3 asks a session
-	 * that has read it (#5633).
+	 * Why an outside agent's call is asked for whatever the rows say. What that agent has read marks no session, since its
+	 * model is not Loam's (phase 6's 10.8), so a mounted app that is not trusted with the command is asked for as 5.3 asks a
+	 * session that has read it (#5633).
 	 */
-	const outsideAsks = (call: CommandContext, name: string, input: unknown): boolean => {
-		if (!isOutsideAgent(call.actor) || !deps.isMounted(name)) return false;
-		const instance = deps.instanceOf(name);
-		return (
-			instance !== undefined && deps.trusts?.(instance) !== true && lowers(name, input, [instance])
-		);
-	};
+	const outsideAsks = (call: CommandContext, name: string): OutsideAskV1 | undefined =>
+		isOutsideAgent(call.actor) ? deps.asksOutside?.(name) : undefined;
 
 	/**
 	 * A call an app makes while running a command the copilot called (L2, 5.3): it carries the trace, and taint lowers it
@@ -440,9 +447,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			deps.heldBy(targetName, call) ??
 			(deps.sends?.(targetName) === true && (await deps.resolve(targetName, call))?.mode !== 'act'
 				? 'sends'
-				: outsideAsks(call, targetName, targetInput)
-					? 'outside'
-					: undefined);
+				: outsideAsks(call, targetName));
 		if (!tainted && held === undefined) return next();
 		if (!deps.enterable(call)) return deps.projectNotFound();
 		if (!taskTarget) {
@@ -600,7 +605,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// Destructive and approval-held commands are at most `ask` for an agent, under any row (6.1).
 		const held = deps.heldBy(targetName, call);
 		if (held) atMostAsk(held);
-		if (outsideAsks(call, targetName, targetInput)) atMostAsk('outside');
+		const outsider = outsideAsks(call, targetName);
+		if (outsider) atMostAsk(outsider);
 		if (!targets) atMostAsk('target');
 		// Taint (5.3): a tainted session's call outside what its sources vouch for is at most `ask`, whatever the rows say.
 		let reason: DecisionV1['reason'] = unit ? 'unit' : 'policy';
@@ -646,11 +652,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			context,
 			lowering(call.taint ?? [])
 		);
-		const { apps, untrusted } = Object(bound) as Partial<SyncAskedV1>;
+		const { apps, outside, suggests } = Object(bound) as Partial<
+			SyncAskedV1 & Pick<ChangeAskedV1, 'suggests'>
+		>;
 		// One of an app itself is asked as a call to it is, by {@link outsideAsks}.
-		const ceiling = apps
-			? untrusted && isOutsideAgent(call.actor) && 'outside'
-			: (bound as string | undefined);
+		const ceiling = apps ? isOutsideAgent(call.actor) && outside : (bound as string | undefined);
 		if (ceiling) {
 			atMostAsk(ceiling);
 			// An agent's automation is asked, never suggested (phase 7's 13.4): a person who ran a suggestion would make
@@ -726,6 +732,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 					turn: trace.turn,
 					command: targetName,
 					input: structuredClone(targetInput ?? {}),
+					...suggests,
 					scope: scope ?? { workspace: deps.workspace },
 					reasons: sources.length > 0 ? ['policy', 'taint'] : ['policy'],
 					sources: [...sources],
@@ -744,7 +751,14 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				id !== undefined
 					? 'The person can run the suggested command from the panel'
 					: `The person can run '${targetName}' themselves from the palette`,
-				{ details: { command: targetName, ...(id !== undefined ? { suggestion: id } : {}) } }
+				// With what a connected app would do for good, which a replay offers again by it (D271).
+				{
+					details: {
+						command: targetName,
+						...suggests,
+						...(id !== undefined ? { suggestion: id } : {}),
+					},
+				}
 			);
 		}
 		if (!deferred) {

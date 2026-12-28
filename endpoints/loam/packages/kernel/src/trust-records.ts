@@ -9,7 +9,7 @@ import type { Actor, CommandResult } from '@lushly-dev/afd-core';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { ClosedProjectsV1 } from './scope/project-closed.js';
 import type { ProjectV1, WorkspaceAppV1 } from './scope/records.js';
-import type { AutonomyRowV1 } from './settings/autonomy-rules.js';
+import type { AutonomyResolutionV1, AutonomyRowV1 } from './settings/autonomy-rules.js';
 import type { StoredSettingV1 } from './settings/setting-rules.js';
 import type { SettingRowV1 } from './settings/types.js';
 
@@ -25,11 +25,69 @@ export const ANY_NOTIFICATION_ID = /^s?ntf_[a-z0-9]{16}$/;
 export const isOutsideAgent = (actor: Actor | undefined): actor is Actor & { kind: 'agent' } =>
 	actor?.kind === 'agent' && /^loam-inbound(?:-|$)/.test(actor.id ?? '');
 
-/** What an agent's `document-sync` would ask (D263): the connected apps, for its card to name, and if one is not trusted. */
+/** Why an outside agent is asked for: the app is not `trusted`, or it is, and its manifest does not list the command. */
+export type OutsideAskV1 = 'outside' | 'unlisted';
+
+/**
+ * Why an outside agent's own call of a mounted app's command is asked for whatever the rows say (#5633), or undefined where
+ * it is not: the app's entry vouches for the `labels` of its parts, or the app is trusted with that command, whose `trust` its
+ * manifest's list gives it. What Loam has the app do for the agent is asked for by the same check (D271).
+ */
+export const asksOutside = (
+	{ labels, trust }: { labels?: string | undefined; trust?: unknown },
+	trusted: boolean | undefined
+): OutsideAskV1 | undefined =>
+	labels === 'per-part' || (trusted && trust !== undefined)
+		? undefined
+		: trusted
+			? 'unlisted'
+			: 'outside';
+
+/** What an agent's `document-sync` would ask (D263): the connected apps, for its card to name, and why an outside agent asks. */
 export interface SyncAskedV1 {
 	apps: string[];
-	untrusted: boolean;
+	outside?: OutsideAskV1 | undefined;
+	/** What a card says of them, by the names they have as it is written. */
+	says: string;
 }
+
+/** Where an agent's `document-sync` holds its {@link SyncAskedV1}, as {@link CHANGE_ASKED} is held. */
+export const SYNC_ASKED = Symbol.for('dev.loam/sync-asked');
+
+/**
+ * What an agent's `document-create`, `-rename`, `-trash` or `-restore` would have a connected app do (D271): one question
+ * is asked for both, by the rule of the app's own command and of Loam's, whichever is stricter.
+ */
+export interface ChangeAskedV1 {
+	instance: string;
+	/** What a card says that the app does, and why it is asked about one that the app marks and can bring back. */
+	says: string;
+	marked?: string;
+	/** The app's own command, and why an outside agent's own call of it is asked for ({@link asksOutside}). */
+	command: string;
+	outside?: OutsideAskV1 | undefined;
+	/** It cannot be brought back, so an agent always asks. */
+	deletes: boolean;
+	/** What a suggestion of one that cannot be brought back holds in place of the call's own input, and says. */
+	suggests?: { input: object; says: string };
+	/** The rule of the app's command, once the call is decided, and what it is always asked for, or null. */
+	rule?: AutonomyResolutionV1;
+	held?: 'destructive' | 'approval' | null;
+}
+
+/** Where an agent's call holds its {@link ChangeAskedV1}, once it has been checked: no input or `_meta` carries a symbol. */
+export const CHANGE_ASKED = Symbol.for('dev.loam/change-asked');
+
+/**
+ * Either of the two in the metadata of an answer that the app had no part in, a question among them: the journal holds it,
+ * and a replay asks the same by it, whatever the app is by then.
+ */
+export const CHANGE_KEPT = 'dev.loam/change-asked';
+
+export const changeAskedOf = (context: object | undefined): ChangeAskedV1 | undefined =>
+	(context as { [CHANGE_ASKED]?: ChangeAskedV1 } | undefined)?.[CHANGE_ASKED];
+export const syncAskedOf = (context: object): SyncAskedV1 | undefined =>
+	(context as { [SYNC_ASKED]?: SyncAskedV1 })[SYNC_ASKED];
 
 /** The app that raised the confirmation in `bucket`: its own, or one it raised for an agent outside Loam (`clientOpener`). */
 export const raisingApp = (bucket: string | undefined): string | undefined =>

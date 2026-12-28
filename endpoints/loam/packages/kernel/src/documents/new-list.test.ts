@@ -9,7 +9,7 @@ import { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, NewItemV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PaletteItem } from '../palette-index.js';
 import { scopedPackages, TASKS_DEFINITION, TASKS_MANIFEST } from '../scope/fixtures.js';
 import {
@@ -575,6 +575,7 @@ describe("P2-D8: (kernel unit) a creator only runs its own app's command (T-B1)"
 		};
 		const parts = createNewParts({
 			viewState: new ViewStateRegistry(),
+			connected: () => Promise.reject(new Error('No connected app')),
 			scope: {
 				workspaceApps: new Map(),
 				opensIn: () => true,
@@ -611,6 +612,87 @@ describe("P2-D8: (kernel unit) a creator only runs its own app's command (T-B1)"
 			data: { items: Array<{ command?: string }> };
 		};
 		expect(result.data.items.map((item) => item.command)).toEqual(['own-blank']);
+	});
+});
+
+describe('#6170: (kernel unit) a project that is closed while New waits for what asks a connected app', () => {
+	it('tells none of what its apps make there', async () => {
+		let open = true;
+		const parts = createNewParts({
+			viewState: new ViewStateRegistry(),
+			// Another window closes it as the chunk arrives.
+			connected: async (_context, use) => {
+				open = false;
+				return use({ madeOf: () => new Map([['cards', undefined]]) } as never);
+			},
+			scope: {} as never,
+			check: {
+				types: () => ({
+					types: new Map([
+						[
+							'cards',
+							{
+								id: 'cards',
+								instance: 'work',
+								scopeLevels: ['project'],
+								connected: {},
+								templates: [{ id: 'card', title: 'Card' }],
+							},
+						],
+					]),
+				}),
+				opens: () => undefined,
+				allows: async () => open,
+			} as never,
+			apps: () => ({ summaries: () => [] }) as never,
+		});
+		const result = await parts.command.handler({}, {
+			scope: { workspace: 'personal', project: 'prj_atlas' },
+		} as never);
+		expect(result).toMatchObject({ success: false, error: { code: 'PROJECT_NOT_FOUND' } });
+	});
+});
+
+describe('#6170: (kernel unit) New in a project that another window closed', () => {
+	it('lists nothing of it, by one read of the project, though no connected app opens there', async () => {
+		const store = new MemoryAdapter();
+		const here = await workspace({ store });
+		const other = await createTestKernel({
+			store,
+			deployment: documentsDeployment(),
+			ports: ports(),
+		});
+		kernels.push(other.kernel);
+		const { scopes } = here;
+		const reads = vi.spyOn(store, 'get');
+		expect((await items(here, scopes.atlas)).length).toBeGreaterThan(0);
+		expect(reads.mock.calls.filter(([table]) => table === 'project')).toHaveLength(1);
+		reads.mockClear();
+		expect((await items(here)).length).toBeGreaterThan(0);
+		expect(reads.mock.calls.filter(([table]) => table === 'project')).toEqual([]);
+		for (const [{ kernel }, name] of [
+			[here, 'alice'],
+			[other, 'bob'],
+		] as const)
+			await kernel.call('auth-sign-in', {
+				method: 'credentials',
+				email: `${name}@example.com`,
+				password: 'x',
+			});
+		const closed = await other.kernel.call('project-update', {
+			project: 'atlas',
+			access: { mode: 'restricted', members: ['mock-user-bob@example.com'] },
+		});
+		expect(closed.error).toBeFalsy();
+		for (const name of ['document-type-list', 'new-list']) {
+			const { data, error } = await here.kernel.call(name, {}, { scope: scopes.atlas });
+			expect([name, error?.code, data]).toEqual([name, 'PROJECT_NOT_FOUND', undefined]);
+		}
+		// Who may still see it is shown the same as before, and so is any other project.
+		expect((await items({ ...here, kernel: other.kernel }, scopes.atlas)).length).toBeGreaterThan(
+			0
+		);
+		expect((await items(here, scopes.beacon)).length).toBeGreaterThan(0);
 	});
 });
 

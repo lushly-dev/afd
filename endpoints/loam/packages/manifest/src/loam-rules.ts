@@ -120,7 +120,7 @@ export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
 /**
  * The keys only a version 5 manifest may hold (phase 7 specification, 5.3, D194): `view.runtime`, whichever its value;
  * `ui.automations` (13.2, D230); a kit document type's `editor.kit` and `row_schema` (13.1, D229); and a mounted tool's
- * `sends` (#5633) and `acts_on` (#5635); and the commands a connected app's document type names (D263).
+ * `sends` (#5633) and `acts_on` (#5635); and the commands and kinds of a connected app's document type (D263, D271).
  * `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
  */
 export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
@@ -136,6 +136,8 @@ export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/ui/documents/*/create' },
 	{ pointer: '/ui/documents/*/rename' },
 	{ pointer: '/ui/documents/*/remove' },
+	{ pointer: '/ui/documents/*/restore' },
+	{ pointer: '/ui/documents/*/kinds' },
 ];
 
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */
@@ -745,6 +747,9 @@ function textRules(manifest: ManifestV5, found: Findings): void {
 		add(`/ui/documents/${index}/title`, type.title);
 		(type.templates ?? []).forEach((template, at) => {
 			add(`/ui/documents/${index}/templates/${at}/title`, template.title);
+		});
+		(type.kinds ?? []).forEach((kind, at) => {
+			add(`/ui/documents/${index}/kinds/${at}/title`, kind.title);
 		});
 	});
 	// An automation's trigger, which the person reads in the automations surface (13.2).

@@ -9,7 +9,7 @@ import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppSpecialistRuntimeV1, AppsRuntime } from '../apps-runtime.js';
 import type { DocumentKit } from '../scope/command-kit.js';
 import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
-import type { SyncAskedV1 } from '../trust-records.js';
+import type { ChangeAskedV1, OutsideAskV1, SyncAskedV1 } from '../trust-records.js';
 import type { ContextField } from '../types.js';
 import type { AutonomyModeV1, Enforcement } from './enforce.js';
 import type { HealthReasonV1 } from './health.js';
@@ -60,6 +60,8 @@ export interface CopilotDeps {
 		| undefined;
 	/** Whether an instance is an app trusted now (#5633). Absent: none is. */
 	trusts?(instance: string): boolean;
+	/** Why an outside agent's call of a mounted command is asked for whatever the rows say (#5633). Absent: each is, as `outside`. */
+	asksOutside?(name: string): OutsideAskV1 | undefined;
 	/** A native or view app's command whose app holds the `http` grant (5.3). Absent: none does. */
 	holdsHttp?(name: string): boolean;
 	/** Whether an instance holds the `http` grant (9.3: `shell-open`'s route under taint). */
@@ -145,7 +147,7 @@ export interface CopilotDeps {
 		input: unknown,
 		context: CommandContext,
 		tainted: boolean
-	): Promise<string | SyncAskedV1 | undefined>;
+	): Promise<string | (SyncAskedV1 & Pick<ChangeAskedV1, 'suggests'>) | undefined>;
 	/** Whether the journal records a call of `name` (approval health counts what a replay sees). Absent: all. */
 	journaled?(name: string, context?: CommandContext): boolean;
 	/** A command that declares a `confirm_prompt` (phase 4's 7.2). */
