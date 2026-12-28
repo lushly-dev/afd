@@ -100,7 +100,14 @@ function buildEngine() {
 			'loam-mail',
 			'--message-format=json-render-diagnostics',
 		],
-		{ cwd: ENGINE, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 2 ** 28 }
+		{
+			cwd: ENGINE,
+			// The TLS library the lockfile pins, never one this computer has installed.
+			env: { ...process.env, AWS_LC_SYS_USE_SYSTEM: '0' },
+			stdio: ['ignore', 'pipe', 'inherit'],
+			encoding: 'utf8',
+			maxBuffer: 2 ** 28,
+		}
 	);
 	const made = said
 		.split('\n')

@@ -429,9 +429,12 @@ test("P2-E14: the jobs and steps the check reads are loam.yml's, loam-desktop.ym
 				const name = /^ {4}name: (.+)$/m.exec(block)?.[1];
 				const steps = [...block.matchAll(/^ {6}- name: (.+)$/gm)].map((match) => match[1]);
 				// A sharded job is one job for each shard of its matrix (#902), by the name GitHub gives each.
-				const shards = /^ {8}shard: \[([\d, ]+)\]$/m.exec(block)?.[1].split(', ') ?? [''];
-				return shards.map((shard) => ({
-					name: name.replace('${{ matrix.shard }}', shard),
+				const shards = /^ {8}shard: \[([\d, ]+)\]$/m.exec(block)?.[1].split(', ');
+				// So is a job with one named leg for each system.
+				const names = [...block.matchAll(/^ {10}- name: (.+)$/gm)].map((match) => match[1]);
+				const legs = shards ?? (names.length > 0 ? names : ['']);
+				return legs.map((leg) => ({
+					name: name.replace(/\$\{\{ matrix\.(?:shard|name) \}\}/, leg),
 					steps,
 				}));
 			});

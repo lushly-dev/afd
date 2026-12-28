@@ -211,6 +211,50 @@ jobs:
             exit 1
           fi
 
+  # The whole engine suite where people run it (#6335): daily and by hand, never on a pull request or
+  # in the merge queue. The desktop workflow's Windows job runs only some of its tests.
+  mailnative:
+    name: Mail engine on ${{ matrix.name }}
+    needs: scope
+    if: needs.scope.outputs.mail == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # People build the engine with Rust and a C compiler alone, so a crate that turns to CMake,
+      # which the runners have, fails here.
+      CMAKE: cmake-is-not-needed
+    defaults:
+      run:
+        working-directory: endpoints/loam/plugins/mail/engine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/loam/plugins/mail/engine
+      # One after the other: both build the same `loam-mail`.
+      - name: Test (test-doubles)
+        id: doubles
+        run: cargo test --no-fail-fast --locked --features test-doubles
+      # After a red run too, but not when the steps above it never got that far.
+      - name: Test
+        if: ${{ !cancelled() && steps.doubles.outcome != 'skipped' }}
+        run: cargo test --no-fail-fast --locked
+
   mailapp:
     name: Mail app (build, typecheck, tests, pack)
     needs: scope

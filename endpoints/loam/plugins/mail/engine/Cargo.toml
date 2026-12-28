@@ -81,11 +81,12 @@ tantivy = { version = "0.27", default-features = false, features = ["mmap", "sto
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time", "net", "io-util", "io-std", "signal", "macros", "sync"] }
 # The MCP service mounted at `/mcp`, and driving the router in tests.
 tower = { version = "0.5", features = ["util"] }
-# TLS to the provider, with the operating system's certificates. `ring` rather than the default
-# `aws-lc-rs`, which needs CMake to build.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# TLS to the provider, with the operating system's certificates, on `aws-lc-rs`, the provider rustls
+# recommends. It needs a C compiler and no CMake; on x64 Windows `aws_lc_rs` brings the assembly
+# prebuilt, so no NASM.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The log is compressed: mail is mostly text.
 zstd = { version = "0.14", default-features = false }
 
@@ -108,15 +109,18 @@ keyring-core = "1"
 
 [dev-dependencies]
 async-trait = "0.1"
+# A server's certificate for the TLS tests, made on the provider the engine uses.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
 serde_json = "1"
 tempfile = "3"
 
-# SQLite, zstd, sha2, ring and tantivy dominate dev/test runtime when unoptimized (as in
+# SQLite, zstd, sha2 and tantivy dominate dev/test runtime when unoptimized (as in
 # endpoints/umbel/Cargo.toml), pushing the Mail engine CI job to ~37-39 minutes against its
-# timeout (#4870). The test profile inherits these from dev.
+# timeout (#4870). aws-lc-sys has the place of ring, which was measured with them. The test
+# profile inherits these from dev.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
-[profile.dev.package.ring]
+[profile.dev.package.aws-lc-sys]
 opt-level = 2
 [profile.dev.package.sha2]
 opt-level = 2

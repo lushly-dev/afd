@@ -411,7 +411,7 @@ const SUITE_CONFIG = [
 		workflow: 'loam-plugins.yml',
 		tools: ['cargo', 'chromium'],
 		remote:
-			'Linux, the release-profile test-doubles check, and the Linux scenario run against loam-mail test-world',
+			'Linux, the release-profile test-doubles check, the Linux scenario run against loam-mail test-world, and the mail engine suite on macOS and Windows (daily/manual)',
 		extract(wf) {
 			requireGate(wf, 'mail');
 			requireGate(wf, 'mailapp');
