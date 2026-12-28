@@ -128,8 +128,15 @@ const isChoices = (value: unknown): value is string[] => isStringList(value) && 
 /** A text area when a string may run past one line's worth (7.7's first row). */
 const TEXT_AREA_OVER = 200;
 
-/** A string's choices: `enum`, or `anyOf` of `const` strings, the title naming each when it has one. */
+/**
+ * A string's choices: its one `const`, with or without a `type`; its `enum`; or `anyOf` of `const` strings, the title
+ * naming each when it has one.
+ */
 export function choicesOf(schema: Schema): FormOption[] | null {
+	const { const: only, type = 'string' } = schema;
+	if (type === 'string' && typeof only === 'string' && only !== '') {
+		return [{ value: only, label: only }];
+	}
 	if (schema.type === 'string' && isChoices(schema.enum)) {
 		return schema.enum.map((value) => ({ value, label: value }));
 	}

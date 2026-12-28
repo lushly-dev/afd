@@ -132,12 +132,9 @@ function selectView(field: FormField): FieldView {
 		element,
 		read: () => element.value,
 		write(value) {
-			const next = typeof value === 'string' ? value : '';
-			element.value = options.some((opt) => opt.value === next)
-				? next
-				: typeof field.initial === 'string'
-					? field.initial
-					: '';
+			const next = typeof value === 'string' ? value : field.initial;
+			// A value it does not offer shows as no choice, which a required field refuses, never as another value.
+			element.value = typeof next === 'string' && options.some((o) => o.value === next) ? next : '';
 			showError(null);
 		},
 		showError,
@@ -409,6 +406,8 @@ function arrayView(field: FormField): FieldView {
 	if (Array.isArray(field.initial)) {
 		for (const item of field.initial) addRow(item, false);
 	}
+	// With no rows `addRow` never ran, and a list of `maxItems: 0` is already full.
+	if (rows.length === 0) syncRows();
 
 	return {
 		field,
@@ -418,9 +417,8 @@ function arrayView(field: FormField): FieldView {
 			rows.length = 0;
 			if (Array.isArray(value)) {
 				for (const item of value) addRow(item, false);
-			} else {
-				syncRows();
 			}
+			if (rows.length === 0) syncRows();
 			showError(null);
 		},
 		showError,

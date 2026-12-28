@@ -149,3 +149,136 @@ describe('running a call again from its loaded input', () => {
 		});
 	});
 });
+
+/** A closed object, as the kernel writes each variant of `shell-open`'s target and `scope-commands`' access. */
+const variant = (properties: Record<string, unknown>) => ({
+	type: 'object',
+	properties,
+	required: Object.keys(properties),
+	additionalProperties: false,
+});
+
+describe('loading an input into fields with one allowed value', () => {
+	const id = { type: 'string', minLength: 1 };
+	const scope = variant({ workspace: id });
+	const access = {
+		anyOf: [
+			variant({ mode: { type: 'string', const: 'workspace' } }),
+			variant({
+				mode: { type: 'string', const: 'restricted' },
+				members: { type: 'array', items: { type: 'string' } },
+			}),
+		],
+	};
+	const formOf = (name: string, schema: unknown) =>
+		renderForm(
+			{ type: 'object', required: [name], properties: { [name]: schema } },
+			{ richControls: true }
+		);
+
+	it.each([
+		[
+			'mounted-ui over app',
+			'target',
+			{
+				oneOf: [
+					variant({ kind: { const: 'app' }, instance: id, scope }),
+					variant({ kind: { const: 'mounted-ui' }, instance: id, uri: id, scope }),
+				],
+			},
+			{ kind: 'mounted-ui', instance: 'probe', uri: 'ui://probe/main', scope: { workspace: 'w1' } },
+		],
+		['restricted over workspace', 'access', access, { mode: 'restricted', members: ['usr_1'] }],
+		[
+			'a variant without a const over one whose const the input lacks',
+			'pick',
+			{
+				anyOf: [
+					variant({ all: { const: 'all' } }),
+					variant({ ids: { type: 'array', items: { type: 'string' } } }),
+				],
+			},
+			{ ids: ['a'] },
+		],
+		[
+			'a variant without a const over one whose const the input lacks deeper in',
+			'pick',
+			{
+				anyOf: [
+					variant({ target: variant({ kind: { const: 'app' } }) }),
+					variant({ ids: { type: 'array', items: { type: 'string' } } }),
+				],
+			},
+			{ ids: ['a'] },
+		],
+	])('picks %s and keeps every field', (_title, name, schema, value) => {
+		const form = formOf(name, schema);
+		const values = valuesFromInput(form, { [name]: value });
+		expect(values[name]).toMatchObject({ branch: 1 });
+		expect(readForm(form, values)).toEqual({ ok: true, input: { [name]: value } });
+	});
+
+	it.each([
+		['an empty list', { mode: 'restricted', members: [] }],
+		['no list', { mode: 'restricted' }],
+	])('keeps an unfinished restricted access with %s on its own variant', (_title, value) => {
+		const form = formOf('access', access);
+		const values = valuesFromInput(form, { access: value });
+		expect(values.access).toMatchObject({ branch: 1, value: { mode: 'restricted' } });
+		expect(readForm(form, values)).toEqual({
+			ok: false,
+			errors: { 'access.members': 'This field is required.' },
+		});
+	});
+
+	it.each([
+		['members alone', { members: ['usr_1'] }],
+		['an empty object', {}],
+		['null', null],
+	])('refuses a loaded access of %s, which names no mode', (_title, value) => {
+		const form = formOf('access', access);
+		expect(readForm(form, valuesFromInput(form, { access: value }))).toEqual({
+			ok: false,
+			errors: { 'access.mode': 'This field is required.' },
+		});
+	});
+
+	it("does not send an empty later variant for input of no variant's type", () => {
+		const form = formOf('pick', { anyOf: [access.anyOf[0], { type: 'boolean' }] });
+		expect(readForm(form, valuesFromInput(form, { pick: null }))).toMatchObject({ ok: false });
+	});
+
+	it('refuses a loaded object without its required union, whatever the variants accept', () => {
+		const form = formOf('project', variant({ access: { anyOf: [...access.anyOf, {}] } }));
+		expect(readForm(form, valuesFromInput(form, { project: {} }))).toEqual({
+			ok: false,
+			errors: { 'project.access.mode': 'This field is required.' },
+		});
+	});
+
+	it.each([
+		['without a type', { const: 'app' }],
+		['with the string type', { type: 'string', const: 'app' }],
+	])('starts a required const %s on its value and refuses any other', (_title, kind) => {
+		const form = renderForm({ type: 'object', required: ['kind'], properties: { kind } });
+		expect(form.fields[0]).toMatchObject({ control: 'select', initial: 'app' });
+		expect(readForm(form, { kind: 'app' })).toEqual({ ok: true, input: { kind: 'app' } });
+		expect(readForm(form, { kind: 'other' })).toMatchObject({ ok: false });
+	});
+
+	it('leaves an optional const out until it is chosen', () => {
+		const form = renderForm({ type: 'object', properties: { kind: { const: 'app' } } });
+		expect(readForm(form, valuesFromInput(form, {}))).toEqual({ ok: true, input: {} });
+		expect(readForm(form, { kind: 'app' })).toEqual({ ok: true, input: { kind: 'app' } });
+		expect(readForm(form, { kind: 'other' })).toMatchObject({ ok: false });
+	});
+
+	it.each([
+		['a number', { type: 'number', const: 1 }, 'number'],
+		['an empty string', { type: 'string', const: '' }, 'text-field'],
+		['a string under another type', { type: 'integer', const: 'app' }, 'number'],
+	])('leaves a const that is %s as it was', (_title, kind, control) => {
+		const form = renderForm({ type: 'object', required: ['kind'], properties: { kind } });
+		expect(form.fields[0]).toMatchObject({ control });
+	});
+});
