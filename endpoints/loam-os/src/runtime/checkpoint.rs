@@ -23,8 +23,10 @@ const HELPER_CAPABILITIES: [&str; 3] = ["CHOWN", "DAC_OVERRIDE", "FOWNER"];
 /// copy each mount with `cp -a --reflink=always`, preserve each mount root's ownership and mode,
 /// compute a deterministic tree metadata-manifest SHA-256 digest (relative path, type, size,
 /// mode, mtime, symlink target — not a full byte-content hash), and report apparent byte sizes.
+/// Each file is one NUL-ended entry, so sorting keeps its values together. A relative path never
+/// holds `//`, so an entry reads in only one way.
 /// Single-line so argument-recording stand-ins on Unix and Windows keep one call on one line.
-const CREATE_SCRIPT: &str = "for m in \"$@\"; do /usr/bin/chown --reference=\"/loam-src/$m\" \"/loam-dst/$m\"; /usr/bin/chmod --reference=\"/loam-src/$m\" \"/loam-dst/$m\"; /usr/bin/cp -a --reflink=always \"/loam-src/$m/.\" \"/loam-dst/$m/\"; done; printf 'DIGEST='; LC_ALL=C /usr/bin/find /loam-dst -mindepth 2 -printf '%P\\0%y\\0%s\\0%m\\0%T@\\0%l\\0' | LC_ALL=C /usr/bin/sort -z | /usr/bin/sha256sum; for m in \"$@\"; do /usr/bin/du -sb \"/loam-dst/$m\"; done";
+const CREATE_SCRIPT: &str = "for m in \"$@\"; do /usr/bin/chown --reference=\"/loam-src/$m\" \"/loam-dst/$m\"; /usr/bin/chmod --reference=\"/loam-src/$m\" \"/loam-dst/$m\"; /usr/bin/cp -a --reflink=always \"/loam-src/$m/.\" \"/loam-dst/$m/\"; done; printf 'DIGEST='; LC_ALL=C /usr/bin/find /loam-dst -mindepth 2 -printf '%y/%s/%m/%T@/%P//%l\\0' | LC_ALL=C /usr/bin/sort -z | /usr/bin/sha256sum; for m in \"$@\"; do /usr/bin/du -sb \"/loam-dst/$m\"; done";
 
 /// Helper script run under `/bin/bash -euo pipefail` inside a `--network none` root container to
 /// clone each checkpoint mount into a new machine's private volume with `cp -a --reflink=always`,
@@ -483,6 +485,51 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Runs the digest command taken from [`CREATE_SCRIPT`] over a temporary tree holding `work/a`
+    /// and `work/b`, each given as its size, mode and modification time in Unix seconds.
+    #[cfg(target_os = "linux")]
+    fn script_digest_of_tree(a: (u64, u32, u64), b: (u64, u32, u64)) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::SystemTime;
+
+        let command = CREATE_SCRIPT
+            .split_once("printf 'DIGEST='; ")
+            .and_then(|(_, rest)| rest.split_once("; "))
+            .map(|(command, _)| command)
+            .unwrap();
+        assert!(command.contains("/loam-dst "), "{command}");
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("work")).unwrap();
+        for (name, (size, mode, modified)) in [("a", a), ("b", b)] {
+            let file = std::fs::File::create(root.path().join("work").join(name)).unwrap();
+            file.set_len(size).unwrap();
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                .unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+        }
+        let output = std::process::Command::new("/bin/bash")
+            .args(["-euo", "pipefail", "-c"])
+            .arg(command.replace("/loam-dst ", "\"$1\" "))
+            .arg("bash")
+            .arg(root.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn checkpoint_digest_distinguishes_swapped_file_metadata() {
+        let small = (10, 0o600, 1_700_000_000);
+        let large = (20, 0o644, 1_800_000_000);
+        let digest = script_digest_of_tree(small, large);
+        assert_eq!(digest, script_digest_of_tree(small, large));
+        assert_ne!(digest, script_digest_of_tree(large, small));
     }
 
     fn sample_mounts() -> Vec<CheckpointMount> {
