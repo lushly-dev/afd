@@ -103,6 +103,8 @@ export const WORKFLOWS = {
 			'Merge queue paths',
 			'Affected plugins',
 			'Mail engine (fmt, clippy, test)',
+			'Mail engine on macOS',
+			'Mail engine on Windows',
 			'Mail app (build, typecheck, tests, pack)',
 			'Violet plugin (scenarios, Specimen, pack)',
 			'Health native app (build, parity, axe, pack)',
