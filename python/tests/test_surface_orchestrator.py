@@ -1,5 +1,7 @@
 """Tests for the validate_command_surface orchestrator, suppressions, strict mode, and prerequisite rules."""
 
+import pytest
+
 from afd.testing.surface.rules import (
     check_circular_prerequisites,
     check_missing_context,
@@ -261,6 +263,37 @@ class TestSuppressions:
                 cmds_sorted = sorted(finding.commands)
                 if cmds_sorted == ["user-add", "user-create"]:
                     assert finding.suppressed is True
+
+    @pytest.mark.parametrize(
+        ("suppression", "pair", "three"),
+        [
+            (
+                "naming-collision:alphaBeta:alpha-beta",
+                [_cmd("alpha-beta"), _cmd("alphaBeta")],
+                [_cmd("alpha-beta"), _cmd("alphaBeta"), _cmd("alpha_beta")],
+            ),
+            (
+                "circular-prerequisite:step-b:step-a",
+                [_cmd("step-a", requires=["step-b"]), _cmd("step-b", requires=["step-a"])],
+                [
+                    _cmd("step-a", requires=["step-b"]),
+                    _cmd("step-b", requires=["step-c"]),
+                    _cmd("step-c", requires=["step-a"]),
+                ],
+            ),
+        ],
+    )
+    def test_pair_suppression_matches_only_its_exact_pair(self, suppression, pair, three):
+        """A finding with a third command is another error, so the pair must not hide it."""
+        opts = SurfaceValidationOptions(suppressions=[suppression], enforce_naming=False)
+
+        def run(commands):
+            result = validate_command_surface(commands, opts)
+            found = [f for f in result.findings if f.rule == suppression.split(":")[0]]
+            return result.valid, [(len(f.commands), bool(f.suppressed)) for f in found]
+
+        assert run(pair) == (True, [(2, True)])
+        assert run(three) == (False, [(3, False)])
 
     def test_suppressed_count_in_summary(self):
         """Suppressed findings should be counted in suppressed_count."""

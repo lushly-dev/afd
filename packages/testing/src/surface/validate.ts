@@ -60,6 +60,15 @@ function isCoreCommand(cmd: unknown): cmd is CommandDefinition {
 }
 
 /**
+ * The output schema a command declares: `outputJsonSchema`, or `returns` on a core command.
+ */
+function outputSchemaOf(cmd: unknown): SurfaceCommand['outputJsonSchema'] {
+	const { outputJsonSchema, returns } = cmd as Pick<SurfaceCommand, 'outputJsonSchema'> &
+		Pick<CommandDefinition, 'returns'>;
+	return outputJsonSchema ?? returns;
+}
+
+/**
  * Normalize heterogeneous input to `SurfaceCommand[]`.
  */
 function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
@@ -72,7 +81,6 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 				jsonSchema?: Record<string, unknown>;
 				requires?: string[];
 				examples?: SurfaceCommand['examples'];
-				outputJsonSchema?: Record<string, unknown>;
 				contexts?: string[];
 				mutation?: boolean;
 				idempotency?: string;
@@ -84,7 +92,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 				jsonSchema: zod.jsonSchema as SurfaceCommand['jsonSchema'],
 				requires: zod.requires,
 				examples: zod.examples,
-				outputJsonSchema: zod.outputJsonSchema as SurfaceCommand['outputJsonSchema'],
+				outputJsonSchema: outputSchemaOf(cmd),
 				contexts: zod.contexts,
 				mutation: zod.mutation,
 				idempotency: zod.idempotency,
@@ -99,6 +107,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 				jsonSchema: commandParametersToJsonSchema(cmd.parameters),
 				requires: cmd.requires,
 				examples: cmd.examples,
+				outputJsonSchema: outputSchemaOf(cmd),
 				contexts: cmd.contexts,
 				mutation: cmd.mutation,
 				idempotency: cmd.idempotency,
@@ -113,6 +122,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 			category: generic.category as string | undefined,
 			requires: generic.requires as string[] | undefined,
 			examples: generic.examples as SurfaceCommand['examples'],
+			outputJsonSchema: outputSchemaOf(cmd),
 			contexts: generic.contexts as string[] | undefined,
 			mutation: typeof generic.mutation === 'boolean' ? generic.mutation : undefined,
 			idempotency: typeof generic.idempotency === 'string' ? generic.idempotency : undefined,
@@ -130,7 +140,8 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
  * Suppression format:
  * - `"rule"` — suppresses all findings of that rule
  * - `"rule:command"` — suppresses findings for a single command
- * - `"rule:cmdA:cmdB"` — suppresses only that pair (order-independent)
+ * - `"rule:cmdA:cmdB"` — suppresses only a finding with exactly those two commands
+ *   (order-independent), never one that involves a third
  */
 function isSuppressed(finding: SurfaceFinding, suppressions: string[]): boolean {
 	for (const sup of suppressions) {
@@ -153,7 +164,7 @@ function isSuppressed(finding: SurfaceFinding, suppressions: string[]): boolean 
 		if (parts.length === 3) {
 			const supCmds = [parts[1], parts[2]].sort();
 			const findCmds = [...finding.commands].sort();
-			if (supCmds[0] === findCmds[0] && supCmds[1] === findCmds[1]) {
+			if (findCmds.length === 2 && supCmds[0] === findCmds[0] && supCmds[1] === findCmds[1]) {
 				return true;
 			}
 		}

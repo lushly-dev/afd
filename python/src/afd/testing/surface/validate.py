@@ -162,7 +162,7 @@ def _is_suppressed(finding: SurfaceFinding, suppressions: list[str]) -> bool:
         if len(parts) == 3:
             sup_cmds = sorted([parts[1], parts[2]])
             find_cmds = sorted(finding.commands)
-            if len(find_cmds) >= 2 and sup_cmds[0] == find_cmds[0] and sup_cmds[1] == find_cmds[1]:
+            if len(find_cmds) == 2 and sup_cmds[0] == find_cmds[0] and sup_cmds[1] == find_cmds[1]:
                 return True
 
     return False
