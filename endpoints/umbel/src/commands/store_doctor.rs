@@ -246,7 +246,8 @@ pub(crate) fn checks(
     knowledge_index: bool,
 ) -> [Check; 3] {
     let mut opened = Vec::new();
-    let mut version = None;
+    let mut unserved = Vec::new();
+    let mut advice: Vec<String> = Vec::new();
     let mut uninspected: Vec<String> = Vec::new();
     for space in workspace.spaces() {
         let is_embedded =
@@ -263,11 +264,11 @@ pub(crate) fn checks(
                 Ok(true) => {}
                 Err(error) => {
                     uninspected.push(format!("{}: {error}", space.id));
-                    version = Some(Check::fail(
-                        "stores.version",
-                        format!("the stores of `{}` cannot be probed: {error}", space.id),
-                        "Run store-check for the space.",
+                    unserved.push(format!(
+                        "the stores of `{}` cannot be probed: {error}",
+                        space.id
                     ));
+                    advice.push(format!("Run store-check for `{}`.", space.id));
                     continue;
                 }
             }
@@ -279,11 +280,15 @@ pub(crate) fn checks(
                     space.id
                 );
                 uninspected.push(msg.clone());
-                version = Some(Check::fail(
-                    "stores.version",
-                    format!("the stores of `{}` cannot be inspected: {msg}", space.id),
-                    "Rebuild umbel with `--features store-postgres` to inspect PostgreSQL spaces.",
+                unserved.push(format!(
+                    "the stores of `{}` cannot be inspected: {msg}",
+                    space.id
                 ));
+                let rebuild =
+                    "Rebuild umbel with `--features store-postgres` to inspect PostgreSQL spaces.";
+                if !advice.iter().any(|given| given == rebuild) {
+                    advice.push(rebuild.to_owned());
+                }
                 continue;
             }
         }
@@ -294,26 +299,26 @@ pub(crate) fn checks(
                     "{}: unsupported version {found} (served up to {supported})",
                     space.id
                 ));
-                version = Some(Check::fail(
-                    "stores.version",
-                    format!(
-                        "the store of `{}` is version {found}; this build serves up to version {supported}",
-                        space.id
-                    ),
-                    "Upgrade umbel to a version that serves this store.",
+                unserved.push(format!(
+                    "the store of `{}` is version {found}; this build serves up to version {supported}",
+                    space.id
+                ));
+                advice.push(format!(
+                    "Upgrade umbel to a version that serves the store of `{}`.",
+                    space.id
                 ));
             }
             Err(error) => {
                 uninspected.push(format!("{}: {error}", space.id));
-                version = Some(Check::fail(
-                    "stores.version",
-                    format!("the stores of `{}` cannot be opened: {error}", space.id),
-                    "Run store-check for the space.",
+                unserved.push(format!(
+                    "the stores of `{}` cannot be opened: {error}",
+                    space.id
                 ));
+                advice.push(format!("Run store-check for `{}`.", space.id));
             }
         }
     }
-    let version = version.unwrap_or_else(|| {
+    let version = if unserved.is_empty() {
         Check::pass(
             "stores.version",
             if opened.is_empty() {
@@ -322,7 +327,9 @@ pub(crate) fn checks(
                 format!("{} space store(s) open at a served version", opened.len())
             },
         )
-    });
+    } else {
+        Check::fail("stores.version", unserved.join("; "), &advice.join(" "))
+    };
     #[cfg_attr(
         not(any(feature = "store-embedded", feature = "store-postgres")),
         allow(unused_mut)
@@ -443,10 +450,27 @@ pub(crate) fn memory_checks(workspace: &Workspace, stores: &Hub, now: i64) -> [C
     let mut keys: Vec<String> = Vec::new();
     #[cfg(not(feature = "store-embedded"))]
     let _ = (stores, now);
+    // The files of a memory store that does not open, which are checked all the same.
+    #[cfg(feature = "store-embedded")]
+    let mut unopened: Vec<PathBuf> = Vec::new();
     #[cfg(feature = "store-embedded")]
     for space in workspace.spaces() {
-        let Ok(Some(memory)) = stores.embedded_memory(space.id.as_str()) else {
-            continue;
+        let memory = match stores.embedded_memory(space.id.as_str()) {
+            Ok(Some(memory)) => memory,
+            Ok(None) => continue,
+            Err(error) => {
+                opens.push(format!("{}: {error}", space.id));
+                // As `SqliteMemoryStore::files` lists them.
+                let store = workspace.layout().space_state_dir(&space.id).join("store");
+                let database = umbel_store_embedded::MEMORY_FILE;
+                unopened.extend([
+                    store.join(database),
+                    store.join(format!("{database}-wal")),
+                    store.join(format!("{database}-shm")),
+                    store.join(umbel_store_embedded::KEYS_FILE),
+                ]);
+                continue;
+            }
         };
         match memory.info() {
             Err(StoreError::NotProvisioned) => continue,
@@ -494,7 +518,7 @@ pub(crate) fn memory_checks(workspace: &Workspace, stores: &Hub, now: i64) -> [C
     let key_check = if keys.is_empty() {
         Check::pass(
             "stores.memory_keys",
-            "every provisioned memory store has its own key file, and it passes its integrity check",
+            "every memory store that opens has its own key file, and it passes its integrity check",
         )
     } else {
         Check::fail(
@@ -507,6 +531,7 @@ pub(crate) fn memory_checks(workspace: &Workspace, stores: &Hub, now: i64) -> [C
     let files: Vec<PathBuf> = provisioned
         .iter()
         .flat_map(|(_, memory)| memory.files())
+        .chain(unopened)
         .filter(|path| crate::doctor::path_exists_or_unreadable(path))
         .collect();
     #[cfg(not(feature = "store-embedded"))]

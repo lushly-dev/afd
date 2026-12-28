@@ -514,6 +514,87 @@ ca_file = "{ca}"
     }
 }
 
+/// A workspace whose default space `garden` is on a PostgreSQL backend nothing listens at, with
+/// `space` appended to the space and `rest` to the file. It needs no cluster.
+fn unreachable_workspace(space: &str, rest: &str) -> tempfile::TempDir {
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let dir = write_workspace(&format!(
+        r#"config_version = 10
+default_space = "garden"
+
+[spaces.garden]
+backend = "pg"
+{space}
+
+[backends.pg]
+kind = "postgres"
+host = "127.0.0.1"
+port = 1
+database = "umbel"
+user = "umbel"
+password_file = "pg.pw"
+admin_user = "umbel_admin"
+admin_password_file = "pg.pw"
+ca_file = "ca.pem"
+
+[keyring]
+kind = "files"
+{rest}"#
+    ));
+    let password = dir.path().join("pg.pw");
+    std::fs::write(&password, "unused\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(dir.path().join("ca.pem"), cert.cert.pem()).unwrap();
+    dir
+}
+
+/// The statuses of `records.declared` and `records.own` in the doctor's report on `dir`, on a
+/// host with the `notes` fixture compiled in.
+fn record_statuses(dir: &Path) -> [Value; 2] {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let doc = rt
+        .block_on(support::cli_with(
+            dir,
+            &["call", "workspace-doctor"],
+            Scripted::no_terminal(),
+            |b| b.with_compiled(umbel::plugins::sdk(support::records::Notes::new())),
+        ))
+        .json();
+    ["records.declared", "records.own"].map(|id| find_check(&doc, id)["status"].clone())
+}
+
+/// An unreachable space fails only the record checks that would have read something there (#6276).
+#[test]
+fn an_unreachable_space_fails_only_the_record_checks_it_has_something_for() {
+    let neither = unreachable_workspace("", "");
+    assert_eq!(
+        record_statuses(neither.path()),
+        [json!("pass"), json!("pass")]
+    );
+
+    let owns = unreachable_workspace(
+        "person = \"human:local\"\n[spaces.garden.collections.journal]\nroot = \"content/journal\"\nown = true",
+        "",
+    );
+    assert_eq!(record_statuses(owns.path()), [json!("pass"), json!("fail")]);
+
+    let declares = unreachable_workspace(
+        "",
+        "[plugins]\nenabled = [\"notes\"]\n[plugins.notes]\nsource = \"compiled:notes\"\n[plugins.notes.grants.records_write]\nallow = [\"garden\"]\n",
+    );
+    assert_eq!(
+        record_statuses(declares.path()),
+        [json!("fail"), json!("pass")]
+    );
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst).expect("create dst dir");
     #[cfg(unix)]

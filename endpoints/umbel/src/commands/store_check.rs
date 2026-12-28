@@ -165,11 +165,7 @@ pub(crate) fn run(
     let opened = match stores.space(space) {
         Ok(opened) => opened,
         Err(error) => {
-            return Ok(vec![Check::fail(
-                "store.open",
-                format!("the stores of `{space}` cannot be opened: {error}"),
-                STORE_OPEN_SUGGESTION,
-            )]);
+            return Ok(vec![open_check(space, "opened", &error)]);
         }
     };
     run_opened(workspace, &opened, space, now_ms, loaded)
@@ -226,12 +222,14 @@ fn revisions_check(
     }
 }
 
-/// The check for a `StoreAdmin::check` that answered an error. It always fails, since nothing
-/// was checked, but a lock wait, an unreachable backend, or a space frozen or moved while it ran
-/// says nothing about the stored data, so its suggestion never says to restore from a backup
-/// (#3934); any other error's does.
-fn check_error(space: &str, error: &umbel_store::StoreError) -> Check {
+/// `store.open` for stores that could not be `verb` ("opened" or "checked"). It always fails,
+/// since nothing was checked, but a lock wait, an unreachable backend, or a space frozen or moved
+/// says nothing about the stored data, and a store of another version needs only the upgrade or
+/// migration [`crate::store::command_error`] names, so neither suggestion says to restore from a
+/// backup (#3934, #6276); any other error's does.
+fn open_check(space: &str, verb: &str, error: &umbel_store::StoreError) -> Check {
     use umbel_store::StoreError;
+    let versioned;
     let suggestion = match error {
         StoreError::Busy | StoreError::Unavailable { retryable: true } => {
             "Retry store-check: another process held the space's lock, or the backend could not be reached for a moment."
@@ -245,11 +243,18 @@ fn check_error(space: &str, error: &umbel_store::StoreError) -> Check {
         StoreError::Retired { .. } => {
             "The space has moved to another backend: run store-check where it is configured now."
         }
+        StoreError::VersionUnsupported { .. }
+        | StoreError::SchemaMismatch { .. }
+        | StoreError::MigrationRequired(_)
+        | StoreError::UpgradeRequired(_) => {
+            versioned = crate::store::command_error(error).suggestion;
+            versioned.as_deref().unwrap_or_default()
+        }
         _ => STORE_OPEN_SUGGESTION,
     };
     Check::fail(
         "store.open",
-        format!("the stores of `{space}` cannot be checked: {error}"),
+        format!("the stores of `{space}` cannot be {verb}: {error}"),
         suggestion,
     )
 }
@@ -268,7 +273,7 @@ pub(crate) fn run_opened(
     let report = match opened.admin.check() {
         Ok(report) => report,
         Err(error) => {
-            checks.push(check_error(space, &error));
+            checks.push(open_check(space, "checked", &error));
             return Ok(checks);
         }
     };
@@ -442,8 +447,8 @@ pub(crate) fn store_check(
 }
 
 #[cfg(test)]
-mod check_error_tests {
-    use super::{STORE_OPEN_SUGGESTION, check_error};
+mod open_check_tests {
+    use super::{STORE_OPEN_SUGGESTION, open_check};
     use crate::doctor::CheckStatus;
     use umbel_store::StoreError;
 
@@ -457,16 +462,24 @@ mod check_error_tests {
             StoreError::Unavailable { retryable: false },
             StoreError::Frozen,
             StoreError::Retired { to: None },
+            StoreError::VersionUnsupported {
+                found: 99,
+                supported: 1,
+            },
+            StoreError::SchemaMismatch {
+                found: 1,
+                supported: 2,
+            },
+            StoreError::MigrationRequired("x".into()),
+            StoreError::UpgradeRequired("x".into()),
         ] {
-            let check = check_error("main", &error);
+            let check = open_check("main", "checked", &error);
             assert_eq!(check.status, CheckStatus::Fail, "{error:?}");
-            assert_ne!(
-                check.suggestion.as_deref(),
-                Some(STORE_OPEN_SUGGESTION),
-                "{error:?}"
-            );
+            let suggestion = check.suggestion.unwrap();
+            assert!(!suggestion.is_empty(), "{error:?}");
+            assert_ne!(suggestion, STORE_OPEN_SUGGESTION, "{error:?}");
         }
-        let check = check_error("main", &StoreError::Corrupt("x".into()));
+        let check = open_check("main", "checked", &StoreError::Corrupt("x".into()));
         assert_eq!(check.status, CheckStatus::Fail);
         assert_eq!(check.suggestion.as_deref(), Some(STORE_OPEN_SUGGESTION));
     }
