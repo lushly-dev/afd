@@ -73,12 +73,8 @@ impl McpServer {
 
     /// The tool `_meta.task` this server reports for `tool`: `never` where
     /// [`Self::task_support`] overrides the command's declaration.
-    pub(super) fn with_served_task(&self, mut tool: Value) -> Value {
-        let overridden = tool["name"]
-            .as_str()
-            .and_then(|name| self.inner.registry.get(name))
-            .is_some_and(|command| self.task_support(&command) != command.task_support());
-        if overridden {
+    pub(super) fn with_served_task(&self, command: &CommandDefinition, mut tool: Value) -> Value {
+        if self.task_support(command) != command.task_support() {
             if !tool["_meta"].is_object() {
                 tool["_meta"] = Value::Object(serde_json::Map::new());
             }

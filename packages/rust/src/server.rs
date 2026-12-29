@@ -1045,17 +1045,13 @@ impl McpServer {
 
     /// Add the `confirm` acknowledgement to a confirm-gated tool under `Enforce`, never to a
     /// host-verified command's.
-    fn with_confirm_argument(&self, mut tool: Value) -> Value {
+    fn with_confirm_argument(&self, command: &CommandDefinition, mut tool: Value) -> Value {
         if self.inner.confirmations.mode != ConfirmationMode::Enforce
             || confirmations::declares_confirm(Some(&tool))
         {
             return tool;
         }
-        let gated = tool["name"]
-            .as_str()
-            .and_then(|name| self.inner.registry.get(name))
-            .is_some_and(|command| command.confirm_prompt.is_some() && !command.is_host_verified());
-        if gated {
+        if command.confirm_prompt.is_some() && !command.is_host_verified() {
             if let Some(schema) = tool["inputSchema"].as_object_mut() {
                 let properties = schema
                     .entry("properties")
@@ -1070,11 +1066,10 @@ impl McpServer {
 
     /// A command's tool as the individual strategy lists it: the `confirm` acknowledgement and
     /// the `outputSchema` included.
-    fn individual_tool(&self, name: &str) -> Option<Value> {
-        self.command_tool(name)
-            .map(|tool| self.with_confirm_argument(tool))
-            .map(|tool| self.with_output_schema(tool))
-            .map(|tool| self.with_qualified_scopes(tool))
+    fn individual_tool(&self, command: &CommandDefinition, tool: Value) -> Value {
+        let tool = self.with_confirm_argument(command, tool);
+        let tool = self.with_output_schema(command, tool);
+        self.with_qualified_scopes(command, tool)
     }
 
     /// How this server lists its tools, for `afd-help`.
@@ -1117,13 +1112,14 @@ impl McpServer {
 
     /// A command's tool: from [`McpServer::with_tools`] when it lists the command, else the
     /// registry's.
-    fn command_tool(&self, name: &str) -> Option<Value> {
+    fn command_tool(&self, command: &CommandDefinition) -> Option<Value> {
+        let name = command.name.as_str();
         self.inner
             .tools
             .as_ref()
             .and_then(|tools| tools.iter().find(|tool| tool["name"] == name).cloned())
             .or_else(|| self.inner.registry.get_tool(name))
-            .map(|tool| self.with_served_task(tool))
+            .map(|tool| self.with_served_task(command, tool))
     }
 
     /// The listed tools with no active context (see [`McpServer::with_tool_strategy`]).
@@ -1207,36 +1203,28 @@ impl McpServer {
             .collect();
         let mut tools = strategy::built_in_tools();
         if self.inner.strategy == ToolStrategy::Individual {
-            let listed: Vec<Value> = match &self.inner.tools {
-                Some(defined) => defined
-                    .iter()
-                    .filter(|tool| {
-                        in_context
-                            .iter()
-                            .any(|command| tool["name"] == command.name.as_str())
-                    })
-                    .cloned()
-                    .collect(),
-                None => in_context
-                    .iter()
-                    .filter_map(|command| self.inner.registry.get_tool(&command.name))
-                    .collect(),
-            };
-            tools.extend(
-                listed
-                    .into_iter()
-                    .map(|tool| self.with_served_task(tool))
-                    .map(|tool| self.with_confirm_argument(tool))
-                    .map(|tool| self.with_output_schema(tool))
-                    .map(|tool| self.with_qualified_scopes(tool)),
-            );
+            if let Some(defined) = &self.inner.tools {
+                // Preserve custom order and duplicate definitions.
+                tools.extend(defined.iter().filter_map(|tool| {
+                    let command = in_context
+                        .iter()
+                        .find(|command| tool["name"] == command.name.as_str())?;
+                    let tool = self.with_served_task(command, tool.clone());
+                    Some(self.individual_tool(command, tool))
+                }));
+            } else {
+                tools.extend(in_context.iter().filter_map(|command| {
+                    self.command_tool(command)
+                        .map(|tool| self.individual_tool(command, tool))
+                }));
+            }
             return tools;
         }
         let enforce = self.inner.confirmations.mode == ConfirmationMode::Enforce;
         let listed: Vec<strategy::Listed> = in_context
             .into_iter()
             .map(|command| {
-                let tool = self.command_tool(&command.name);
+                let tool = self.command_tool(&command);
                 let accepts_confirm = enforce
                     && command.confirm_prompt.is_some()
                     && !command.is_host_verified()
@@ -1279,11 +1267,13 @@ impl McpServer {
             .copied()
             .chain(first_class.iter().map(String::as_str));
         for name in names {
-            let exposed = self.inner.registry.get(name).is_some_and(|command| {
-                command.expose.mcp && visible.is_none_or(|visible| visible.allows(&command))
-            });
-            if let Some(tool) = exposed.then(|| self.individual_tool(name)).flatten() {
-                tools.push(tool);
+            let Some(command) = self.inner.registry.get(name).filter(|command| {
+                command.expose.mcp && visible.is_none_or(|visible| visible.allows(command))
+            }) else {
+                continue;
+            };
+            if let Some(tool) = self.command_tool(&command) {
+                tools.push(self.individual_tool(&command, tool));
             }
         }
         tools
@@ -1391,16 +1381,11 @@ impl McpServer {
     /// requests exactly what the server publishes elsewhere. A definition from
     /// [`McpServer::with_tools`] gets them too, beside its other `_meta` entries. Without a
     /// qualifier, or for a command with no scopes, the tool is unchanged.
-    fn with_qualified_scopes(&self, mut tool: Value) -> Value {
+    fn with_qualified_scopes(&self, command: &CommandDefinition, mut tool: Value) -> Value {
         let Some(qualifier) = authz::scope_qualifier(self) else {
             return tool;
         };
-        let scopes = tool
-            .get("name")
-            .and_then(Value::as_str)
-            .and_then(|name| self.inner.registry.get(name))
-            .and_then(|command| command.scopes.clone())
-            .filter(|scopes| !scopes.is_empty());
+        let scopes = command.scopes.as_ref().filter(|scopes| !scopes.is_empty());
         let (Some(scopes), Some(object)) = (scopes, tool.as_object_mut()) else {
             return tool;
         };
@@ -1413,26 +1398,21 @@ impl McpServer {
         if let Some(meta) = meta.as_object_mut() {
             meta.insert(
                 "scopes".to_owned(),
-                strategy::qualified_scopes(&scopes, Some(qualifier)),
+                strategy::qualified_scopes(scopes, Some(qualifier)),
             );
         }
         tool
     }
 
     /// Set (or, when switched off, remove) the top-level `outputSchema` of a listed tool.
-    fn with_output_schema(&self, mut tool: Value) -> Value {
+    fn with_output_schema(&self, command: &CommandDefinition, mut tool: Value) -> Value {
         let Some(object) = tool.as_object_mut() else {
             return tool;
         };
         if !self.inner.advertise_output_schema {
             object.remove("outputSchema");
         } else if !object.contains_key("outputSchema") {
-            let schema = object
-                .get("name")
-                .and_then(Value::as_str)
-                .and_then(|name| self.inner.registry.get(name))
-                .and_then(|command| structured::output_schema(&command));
-            if let Some(schema) = schema {
+            if let Some(schema) = structured::output_schema(command) {
                 object.insert("outputSchema".to_owned(), schema);
             }
         }

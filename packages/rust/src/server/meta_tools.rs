@@ -4,7 +4,6 @@
 //! The definitions are TypeScript's, field for field (`spec/wire/meta-tools.json`; a test checks
 //! both against it).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -533,12 +532,13 @@ pub(crate) fn discover(commands: &[Arc<CommandDefinition>], args: &Value) -> Com
 /// The most names one `afd-detail` call resolves.
 const MAX_DETAIL_NAMES: usize = 10;
 
-/// `afd-detail` over `commands` (MCP-exposed and in the active context), with their tools.
+/// `afd-detail` over `commands` (MCP-exposed and in the active context), building tools only for matches.
 /// `known`, on an authorized server, is which commands exist for the caller: a `requires` names
 /// only those (`spec/authorization.md`, M6, "Hidden commands"). `scope_qualifier`, the server's,
 /// prefixes each entry's `scopes` (M6, "Tool metadata").
 pub(crate) fn detail(
-    commands: &[(Arc<CommandDefinition>, Option<Value>)],
+    commands: &[Arc<CommandDefinition>],
+    tool_for: impl Fn(&CommandDefinition) -> Option<Value>,
     args: &Value,
     known: Option<&Visibility>,
     scope_qualifier: Option<&str>,
@@ -548,17 +548,13 @@ pub(crate) fn detail(
         .into_iter()
         .take(MAX_DETAIL_NAMES)
         .collect();
-    let by_name: HashMap<&str, &(Arc<CommandDefinition>, Option<Value>)> = commands
-        .iter()
-        .map(|entry| (entry.0.name.as_str(), entry))
-        .collect();
     let all_names: Vec<String> = commands
         .iter()
-        .map(|(command, _)| command.name.clone())
+        .map(|command| command.name.clone())
         .collect();
     let entries: Vec<Value> = names
         .iter()
-        .map(|name| match by_name.get(name.as_str()) {
+        .map(|name| match commands.iter().find(|command| command.name == *name) {
             None => {
                 let shown = crate::commands::truncate_name(name);
                 json!({
@@ -571,7 +567,7 @@ pub(crate) fn detail(
                     },
                 })
             }
-            Some((command, tool)) => detail_entry(command, tool.as_ref(), known, scope_qualifier),
+            Some(command) => detail_entry(command, tool_for(command).as_ref(), known, scope_qualifier),
         })
         .collect();
     let found = entries

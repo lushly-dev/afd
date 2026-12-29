@@ -93,6 +93,16 @@ fn serve(strategy: ToolStrategy) -> (McpServer, Arc<AtomicUsize>) {
 }
 
 async fn rpc(server: &McpServer, method: &str, params: Value, meta: Value) -> Value {
+    let text = rpc_text(server, method, params, meta).await;
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .and_then(|data| serde_json::from_str(data).ok())
+            .unwrap_or(Value::Null)
+    })
+}
+
+async fn rpc_text(server: &McpServer, method: &str, params: Value, meta: Value) -> String {
     let mut params = params;
     let mut full_meta = json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -121,13 +131,7 @@ async fn rpc(server: &McpServer, method: &str, params: Value, meta: Value) -> Va
         .unwrap();
     let response = service.oneshot(request).await.unwrap();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    serde_json::from_str(&text).unwrap_or_else(|_| {
-        text.lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .and_then(|data| serde_json::from_str(data).ok())
-            .unwrap_or(Value::Null)
-    })
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 /// A tool call's parsed result and `isError`.
@@ -228,6 +232,68 @@ fn each_strategy_lists_its_tools() {
         names(&McpServer::new(registry, "default", "1").tools()),
         names(&individual.tools())
     );
+}
+
+#[tokio::test]
+async fn listing_keeps_the_previous_wire_encoding_and_detail_uses_custom_schemas() {
+    use afd::server::rmcp::model::{ListToolsResult, Tool};
+
+    for strategy in [
+        ToolStrategy::Individual,
+        ToolStrategy::Grouped,
+        ToolStrategy::Hybrid,
+        ToolStrategy::Lazy,
+    ] {
+        for custom in [false, true] {
+            let (mut server, _) = serve(strategy);
+            server = server.with_confirmations(ConfirmationMode::Enforce);
+            if strategy == ToolStrategy::Hybrid {
+                server = server.with_first_class_tools(["todo-clear"]);
+            }
+            let schema = json!({"type":"object", "properties":{"id":{"type":"number"}}});
+            if custom {
+                server = server.with_tools(vec![json!({
+                    "name":"todo-clear", "description":"Custom", "inputSchema":schema,
+                    "outputSchema":{"type":"object"}, "_meta":{"custom":true}
+                })]);
+            }
+
+            // The previous handler passed the list through Vec<Tool> before ListToolsResult.
+            let tools: Vec<Tool> = serde_json::from_value(Value::Array(server.tools())).unwrap();
+            let expected: ListToolsResult = serde_json::from_value(json!({
+                "resultType":"complete", "tools":tools, "ttlMs":300000, "cacheScope":"public"
+            }))
+            .unwrap();
+            let wire = rpc_text(&server, "tools/list", json!({}), json!({})).await;
+            assert_eq!(
+                wire,
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"result":{}}}"#,
+                    serde_json::to_string(&expected).unwrap()
+                ),
+                "{strategy:?} custom={custom}"
+            );
+
+            let (detail, _) = call(
+                &server,
+                "afd-detail",
+                json!({"command":["todo-clear","todo-crate"]}),
+            )
+            .await;
+            let entries = &detail["data"];
+            let expected_schema = if custom {
+                schema
+            } else {
+                json!({"type":"object","properties":{},"required":[]})
+            };
+            assert_eq!(entries[0]["inputSchema"], expected_schema);
+            assert_eq!(entries[1]["found"], false);
+            assert!(entries[1]["error"]["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("todo-create"));
+        }
+    }
 }
 
 #[test]
