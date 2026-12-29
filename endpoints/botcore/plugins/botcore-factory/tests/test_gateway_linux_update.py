@@ -164,6 +164,12 @@ def locked(change):
 def event(world, kind, **fields):
     world["trace"].append({"event": kind, "app": os.path.realpath(APP), **fields})
 
+def publish(path, payload):
+    # The service polls for *.req without taking the world lock. Only expose complete JSON.
+    partial = path.with_suffix(path.suffix + ".partial")
+    partial.write_text(json.dumps(payload))
+    os.replace(partial, path)
+
 def in_flight():
     found = []
     for res in REQUESTS.glob("*.res"):
@@ -207,7 +213,7 @@ def stop(world):
         res = REQUESTS / f"{stem}.res"
         answer = json.loads(res.read_text())
         answer["status"] = "interrupted"
-        res.write_text(json.dumps(answer))
+        publish(res, answer)
     cut = [stem.rsplit(".", 1)[0] for stem in cut]
     world["interrupted"].extend(cut)
     world["service"] = {"pid": 0, "revision": None, "answers": False}
@@ -230,7 +236,7 @@ def plant_stale_ack(world):
     ack = {"holdId": hold["id"], "held": True, "inFlight": 0, "deferred": 0,
            "pid": world["service"]["pid"], "revision": world["service"]["revision"],
            "seq": 1, "at": time.time() - 30}
-    (data / "ack.json").write_text(json.dumps(ack))
+    publish(data / "ack.json", ack)
     event(world, "stale-ack", holdId=hold["id"])
 
 def submit(world, work, seconds=0.0, wait=True, lose=False):
@@ -242,7 +248,7 @@ def submit(world, work, seconds=0.0, wait=True, lose=False):
     # One file per attempt, gone once answered: a later service never replays an old one.
     attempt = len(list(REQUESTS.glob(f"{work}.*.res"))) + 1
     request = REQUESTS / f"{work}.{attempt}.req"
-    request.write_text(json.dumps({"id": work, "seconds": seconds}))
+    publish(request, {"id": work, "seconds": seconds})
     if not wait:
         event(world, "submitted", work=work)
         return
@@ -742,6 +748,29 @@ def _exactly_once(w: UpdateWorld, *work: str) -> None:
 
 
 # ── An update that goes through ─────────────────────────────────────────
+
+
+def test_service_cannot_pick_up_an_unfinished_request(tmp_path, monkeypatch):
+    """Poll at the instant the writer opens its output, before it writes any JSON (#6457)."""
+    requests = tmp_path / "requests"
+    requests.mkdir()
+    monkeypatch.setenv("SYNTH_BASE", str(tmp_path))
+    host = {}
+    exec(WORLD.removesuffix("main()\n"), host)  # noqa: S102
+    original = Path.open
+    visible = []
+
+    def observe_open(path, *args, **kwargs):
+        handle = original(path, *args, **kwargs)
+        visible.extend(requests.glob("*.req"))
+        return handle
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observe_open)
+        host["submit"]({"service": {"pid": os.getpid()}, "trace": []}, "W", wait=False)
+    assert not visible
+    (request,) = requests.glob("*.req")
+    assert json.loads(request.read_text())["id"] == "W"
 
 
 def test_writes_in_flight_finish_and_writes_after_the_drain_are_refused_then_delivered(world):
