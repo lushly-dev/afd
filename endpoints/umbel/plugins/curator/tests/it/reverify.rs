@@ -276,6 +276,35 @@ async fn a_review_refused_for_its_used_key_is_withdrawn_then_drafted_again() {
 }
 
 #[tokio::test]
+async fn a_legacy_refused_review_with_a_proposal_recovers_after_its_quiet_period() {
+    let mut fx = Fx::new();
+    due(&mut fx, "due", Some(day(10)));
+    fx.at(day(1));
+    assert_eq!(fx.report().await["counts"]["reverify"], 1);
+
+    // Older curators advanced the key on refusal but kept the old proposal id.
+    let id = review_id("main", "human:local", "notes/due");
+    let mut review = fx.curator_body("review", &id).unwrap();
+    review["status"] = json!("refused");
+    review["drafts"] = json!(2);
+    review["quietUntil"] = json!(format_instant(day(2)));
+    fx.put_curator_record("review", &id, review, &["principal:human:local"]);
+
+    fx.at(day(3));
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["withdrawn"], 1, "{report}");
+    assert_eq!(report["refused"], json!([]));
+    assert_eq!(stub_for(&fx, "notes/due").unwrap()["state"], "withdrawn");
+
+    assert_eq!(fx.report().await["counts"]["reverify"], 1);
+    assert!(
+        fx.stubs()
+            .iter()
+            .any(|stub| { stub["state"] == "pending" && stub["key"] == format!("curator/{id}/2") })
+    );
+}
+
+#[tokio::test]
 async fn a_stale_draft_past_the_withdrawal_cap_is_not_drafted_over() {
     let mut fx = Fx::new();
     fx.pack(|pack| {

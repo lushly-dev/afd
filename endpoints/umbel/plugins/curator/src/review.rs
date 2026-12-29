@@ -211,12 +211,16 @@ impl Review {
         })
     }
 
-    /// The proposal of a draft that may be open.
+    /// Older curators kept the proposal on a refused review when its key might
+    /// still hold a draft. Ordinary refusals have no proposal.
     #[must_use]
     pub fn open_draft(&self) -> Option<&str> {
-        matches!(self.status, ReviewStatus::Ready | ReviewStatus::Drafted)
-            .then_some(self.proposal.as_deref())
-            .flatten()
+        matches!(
+            self.status,
+            ReviewStatus::Ready | ReviewStatus::Drafted | ReviewStatus::Refused
+        )
+        .then_some(self.proposal.as_deref())
+        .flatten()
     }
 
     /// Write it, compare-and-set against what was read.
