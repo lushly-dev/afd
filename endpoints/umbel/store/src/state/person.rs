@@ -313,13 +313,13 @@ impl Decision {
     /// Apply a hosted (`proof.is_some()`) or local (`proof.is_none()`) page action to this
     /// decision in memory and report what the store must persist.
     ///
-    /// - [`DecisionTransition::Moved`]: only `excluded` changed; persist `excluded` without
-    ///   spending any login.
+    /// - [`DecisionTransition::Moved`] or [`DecisionTransition::Stale`]: persist only
+    ///   `excluded` without spending any login.
     /// - [`DecisionTransition::Recorded`]: `status`, `decided_ms`, `auth_time_ms`, `acr`,
     ///   `level`, `evidence`, `preview_hash`, and `excluded` were updated; persist the decision
     ///   and atomically spend any hosted login (`Verified` -> `Used`).
-    /// - [`DecisionTransition::Changed`], [`DecisionTransition::Refused`], and
-    ///   [`DecisionTransition::Stale`]: `self` is unchanged; do not write.
+    /// - [`DecisionTransition::Changed`] or [`DecisionTransition::Refused`]: leave `self`
+    ///   unchanged and do not write.
     #[must_use]
     pub fn apply_choice(
         &mut self,
@@ -357,17 +357,18 @@ impl Decision {
                 return DecisionTransition::Moved(target);
             }
             PageAction::Approve => {
+                let Some(excluded) = self.excluded_after(choice.page, &choice.checked) else {
+                    return DecisionTransition::Changed;
+                };
                 if let Some(proof) = proof
                     && now_ms.saturating_sub(proof.auth_time_ms) > choice.max_age_ms
                 {
+                    self.excluded = excluded;
                     return DecisionTransition::Stale;
                 }
                 if !self.every_page_seen() {
                     return DecisionTransition::Changed;
                 }
-                let Some(excluded) = self.excluded_after(choice.page, &choice.checked) else {
-                    return DecisionTransition::Changed;
-                };
                 let Some(seen) = self.seen(choice.page) else {
                     return DecisionTransition::Changed;
                 };
@@ -664,8 +665,8 @@ pub enum DecisionTransition {
     /// Decision is not pending/live or local/hosted mode mismatches `proof`; `decision` is
     /// unchanged.
     Refused,
-    /// Hosted `Approve` exceeded `choice.max_age_ms` since `proof.auth_time_ms`; `decision` is
-    /// unchanged.
+    /// Hosted `Approve` exceeded `choice.max_age_ms` since `proof.auth_time_ms`. Persist
+    /// `decision.excluded` without recording approval or spending the login.
     Stale,
 }
 
@@ -765,7 +766,8 @@ pub enum DecidedPage {
     Changed,
     /// Login/browser/decision mismatch, expired or already decided.
     Refused,
-    /// Approval exceeded `max_age_ms` since login's `auth_time`.
+    /// Approval exceeded `max_age_ms` since login's `auth_time`. The page's choices were
+    /// saved and the decision is still pending.
     Stale,
 }
 
@@ -832,7 +834,7 @@ pub trait PersonStore: Send + Sync {
     /// [`super::StateError`].
     fn render(&self, render: &RenderPage, now_ms: i64) -> StateResult<RenderedPage>;
 
-    /// Apply a hosted page post, atomically spending `login` on Approve or Decline.
+    /// Apply a hosted page post, atomically spending `login` only on a recorded decision.
     ///
     /// # Errors
     /// [`super::StateError`].
@@ -1217,20 +1219,27 @@ mod tests {
             ),
             DecisionTransition::Changed
         );
+        assert!(d.excluded.is_empty());
+        let mut approval = PageChoice {
+            page: 1,
+            action: PageAction::Approve,
+            checked: vec![1],
+            hash: "sha256:p1".to_owned(),
+            max_age_ms: 899,
+        };
         assert_eq!(
-            d.apply_choice(
-                Some(&proof),
-                &PageChoice {
-                    page: 1,
-                    action: PageAction::Approve,
-                    checked: vec![0],
-                    hash: "sha256:p1".to_owned(),
-                    max_age_ms: 899,
-                },
-                2_000,
-            ),
+            d.apply_choice(Some(&proof), &approval, 2_000),
             DecisionTransition::Stale
         );
+        assert_eq!(d.excluded, vec!["a"]);
+
+        // Invalid positions cannot overwrite a saved choice, even on an old sign-in.
+        approval.checked = vec![2];
+        assert_eq!(
+            d.apply_choice(Some(&proof), &approval, 2_000),
+            DecisionTransition::Changed
+        );
+        assert_eq!(d.excluded, vec!["a"]);
         assert_eq!(
             d.apply_choice(
                 Some(&proof),
@@ -1245,6 +1254,7 @@ mod tests {
             ),
             DecisionTransition::Changed
         );
+        assert_eq!(d.excluded, vec!["a"]);
 
         // Next moves 1 -> 2 and records excluded item "b".
         assert_eq!(

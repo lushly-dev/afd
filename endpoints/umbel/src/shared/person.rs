@@ -412,8 +412,8 @@ pub(crate) enum Decided {
     /// Nothing was recorded: the login is not a verified login of this decision in this browser,
     /// has expired or was used, or the decision is no longer pending and live.
     Refused,
-    /// Nothing was recorded: an approval came longer than `person.decision_ttl_s` after its
-    /// login's `auth_time`. A new login may approve.
+    /// Approval came more than `person.decision_ttl_s` after the login's `auth_time`. The page's
+    /// choices were saved, the decision stays pending and the login remains unspent.
     Stale,
 }
 
@@ -496,9 +496,9 @@ pub(crate) trait PersonStore: Send + Sync {
     fn render(&self, render: &Render, now_ms: i64) -> Result<Rendered, SharedError>;
 
     /// What the person posted from a page, through the verified login `login` of `decision`,
-    /// from the browser whose cookie hashes to `browser_hash`: the page's choices kept on a move,
-    /// or the decision recorded on Approve or Decline, atomically spending the login. The
-    /// checked positions map to the ids of the page as it was rendered.
+    /// from the browser whose cookie hashes to `browser_hash`. A move or a stale approval saves
+    /// the page's choices. Only a recorded approval or decline atomically spends the login.
+    /// The checked positions map to the ids of the page as it was rendered.
     ///
     /// # Errors
     /// A [`SharedError`].

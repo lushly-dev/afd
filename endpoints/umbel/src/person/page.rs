@@ -1370,7 +1370,7 @@ impl PersonPage {
                 let response = self.message(
                     StatusCode::FORBIDDEN,
                     "Sign in again",
-                    "Your sign-in is older than this request's lifetime, so nothing was recorded. Open the request's link again to sign in and decide.",
+                    "Your sign-in is too old to approve this request. Your choices were saved, but nothing was approved. Open the request's link again to sign in and decide.",
                 );
                 // Without its cookie, the link starts a fresh sign-in. One in another tab keeps its
                 // own: it is normally recent, or expired (A61).

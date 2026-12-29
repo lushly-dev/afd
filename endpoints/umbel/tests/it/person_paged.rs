@@ -214,6 +214,63 @@ async fn pages_move_with_next_and_previous_and_keep_the_choices() {
     );
 }
 
+/// Keep the decision live while the sign-in ages past the ten-minute approval limit.
+async fn refuse_on_last_page(page: &Page, pages: u32) -> Asked {
+    page.seen
+        .1
+        .store(pages, std::sync::atomic::Ordering::SeqCst);
+    let prompt = begin(page, "paged").await;
+    let browser = browse(page, &prompt).await;
+    page.clock.advance(400_000);
+    page.host.check_person_logins().await;
+    if pages == 1 {
+        browser.get(page, &prompt.path()).await;
+    }
+    for from in 1..pages {
+        let moved = browser.post(page, from, "next", &[0, 1]).await;
+        browser.follow(page, &moved, from + 1).await;
+    }
+    page.clock.advance(300_000);
+    page.host.check_person_logins().await;
+    let refused = browser.post(page, pages, "approve", &[0]).await;
+    assert_eq!(refused.status, 403, "{}", refused.text);
+    assert!(refused.text.contains("Sign in again"), "{}", refused.text);
+    prompt
+}
+
+#[tokio::test]
+async fn signing_in_again_keeps_the_unchecked_item_on_a_single_page() {
+    let page = Page::start().await;
+    let prompt = refuse_on_last_page(&page, 1).await;
+    let fresh = browse(&page, &prompt).await;
+    assert!(is_checked(&fresh.first.text, 0));
+    assert!(!is_checked(&fresh.first.text, 1));
+    let approved = fresh.post(&page, 1, "approve", &[0]).await;
+    assert_eq!(approved.status, 200, "{}", approved.text);
+    let ran = retry(&page, &prompt, "paged").await;
+    assert_eq!(ran["success"], json!(true), "{ran}");
+    assert_eq!(
+        page.seen.of("gate-approve")[0]["mark"]["excluded"],
+        json!([item_ids(1)[1]])
+    );
+}
+
+#[tokio::test]
+async fn signing_in_again_keeps_the_last_pages_choice_when_approving_from_page_one() {
+    let page = Page::start().await;
+    let prompt = refuse_on_last_page(&page, 3).await;
+    let fresh = browse(&page, &prompt).await;
+    assert!(offers(&fresh.first.text, "approve"));
+    let approved = fresh.post(&page, 1, "approve", &[0, 1]).await;
+    assert_eq!(approved.status, 200, "{}", approved.text);
+    let ran = retry(&page, &prompt, "paged").await;
+    assert_eq!(ran["success"], json!(true), "{ran}");
+    assert_eq!(
+        page.seen.of("gate-approve")[0]["mark"]["excluded"],
+        json!([item_ids(3)[1]])
+    );
+}
+
 #[tokio::test]
 async fn approve_is_offered_and_taken_only_after_every_page() {
     let page = Page::start().await;

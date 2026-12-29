@@ -852,7 +852,7 @@ fn decide_hosted_local_stale_and_decline_match() {
     );
     assert!(matches!(
         both.render(
-            &render_req("dec-h", "log-h", 1, 2, "sha256:h1", &["x"], TTL),
+            &render_req("dec-h", "log-h", 1, 2, "sha256:h1", &["x", "omit"], TTL),
             T0 + 15
         ),
         RenderedPage::Recorded(_)
@@ -909,6 +909,9 @@ fn decide_hosted_local_stale_and_decline_match() {
         ),
         DecidedPage::Stale
     ));
+    let pending = both.assert_stored_match("dec-h").expect("dec-h");
+    assert_eq!(pending.status, DecisionStatus::Pending);
+    assert_eq!(pending.excluded, vec!["omit"]);
     // Login was NOT spent by Stale.
     assert!(both.verified_login("dec-h", "log-h", "br-1", T0 + 100));
 
@@ -962,7 +965,7 @@ fn decide_hosted_local_stale_and_decline_match() {
     assert_eq!(d.level(), VERIFIED_LEVEL);
     assert_eq!(d.evidence, None);
     assert_eq!(d.preview_hash.as_deref(), Some("sha256:h2"));
-    assert_eq!(d.excluded, vec!["y"]);
+    assert_eq!(d.excluded, vec!["omit", "y"]);
     // A second live, verified login cannot re-decide an already-approved hosted decision.
     let approved_snapshot = both.assert_stored_match("dec-h").expect("dec-h");
     assert!(matches!(

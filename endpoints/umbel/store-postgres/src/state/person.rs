@@ -262,16 +262,17 @@ impl PgPersonStore {
             };
 
             let proof = login_row.as_ref().map(|(_, _, proof)| proof);
-            match row.apply_choice(proof, &choice_owned, now_ms) {
+            let pending = match row.apply_choice(proof, &choice_owned, now_ms) {
                 DecisionTransition::Refused => return Ok(DecidedPage::Refused),
                 DecisionTransition::Changed => return Ok(DecidedPage::Changed),
-                DecisionTransition::Stale => return Ok(DecidedPage::Stale),
-                DecisionTransition::Moved(target) => {
-                    write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &row, false).await?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(DecidedPage::Moved(target));
-                }
-                DecisionTransition::Recorded => {}
+                DecisionTransition::Stale => Some(DecidedPage::Stale),
+                DecisionTransition::Moved(target) => Some(DecidedPage::Moved(target)),
+                DecisionTransition::Recorded => None,
+            };
+            if let Some(outcome) = pending {
+                write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &row, false).await?;
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                return Ok(outcome);
             }
 
             if let Some((l_pk, mut l_rec, _)) = login_row {

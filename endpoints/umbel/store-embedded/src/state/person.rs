@@ -494,20 +494,21 @@ impl SqlitePerson {
             let Some(mut row) = read_decision(&tx, decision)? else {
                 return Ok(DecidedPage::Refused);
             };
-            match row.apply_choice(proof.as_ref(), choice, now_ms) {
+            let pending = match row.apply_choice(proof.as_ref(), choice, now_ms) {
                 DecisionTransition::Refused => return Ok(DecidedPage::Refused),
                 DecisionTransition::Changed => return Ok(DecidedPage::Changed),
-                DecisionTransition::Stale => return Ok(DecidedPage::Stale),
-                DecisionTransition::Moved(target) => {
-                    tx.execute(
-                        "UPDATE decisions SET excluded = ?2 WHERE id = ?1",
-                        params![decision, json_text(&row.excluded)?],
-                    )
-                    .map_err(|e| map_sql_state(STORE, &e))?;
-                    tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
-                    return Ok(DecidedPage::Moved(target));
-                }
-                DecisionTransition::Recorded => {}
+                DecisionTransition::Stale => Some(DecidedPage::Stale),
+                DecisionTransition::Moved(target) => Some(DecidedPage::Moved(target)),
+                DecisionTransition::Recorded => None,
+            };
+            if let Some(outcome) = pending {
+                tx.execute(
+                    "UPDATE decisions SET excluded = ?2 WHERE id = ?1",
+                    params![decision, json_text(&row.excluded)?],
+                )
+                .map_err(|e| map_sql_state(STORE, &e))?;
+                tx.commit().map_err(|e| map_sql_state(STORE, &e))?;
+                return Ok(outcome);
             }
             let spent = match login {
                 Some((login_id, _)) => tx
