@@ -75,7 +75,7 @@ libc = "0.2"
 # instead of spawning `/usr/bin/security`, at the exact versions `loam-mail` and `Cargo.lock` already pin.
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "=1.0.3", default-features = false, features = ["keychain"] }
-keyring-core = "=1.1.0"
+keyring-core = "=1.1.1"
 security-framework = "=3.7.0"
 # The quarantine a saved file carries (D275), at the version Tauri's own dependencies already lock.
 xattr = "=1.7.0"
