@@ -1,11 +1,11 @@
 //! What a result may say: totals for everything, ids only for what the caller can read, paths
 //! only to a person at the command line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError};
-use umbel_store::ListQuery;
+use umbel_store::MAX_DOC_EXISTS_LOOKUP;
 
 /// The most ids a result lists per collection; the rest are counted.
 pub(crate) const LISTED: usize = 100;
@@ -18,25 +18,25 @@ pub(crate) fn is_person_at_cli(cx: &Cx) -> bool {
     call.interface == "cli" && call.actor_kind == "human"
 }
 
-/// Whether the caller's reader filter admits the stored document `id` of `collection`.
+/// Keep the caller's reader filter on every batch, including the last partial one.
 pub(crate) fn readable(
     cx: &Cx,
     space: &str,
-    collection: &str,
-    id: &str,
-) -> Result<bool, HostError> {
-    let page = cx.doc_list(
-        space,
-        &ListQuery {
-            collection: Some(collection.to_owned()),
-            prefix: Some(id.to_owned()),
-            doc_type: None,
-            after: None,
-            limit: 1,
-        },
-    )?;
-    // Ids are ordered, and an id sorts before every id it is a prefix of.
-    Ok(page.items.first().is_some_and(|meta| meta.id == id))
+    ids: impl Iterator<Item = String>,
+) -> Result<BTreeSet<String>, HostError> {
+    let mut result = BTreeSet::new();
+    let mut batch = Vec::new();
+    for id in ids {
+        batch.push(id);
+        if batch.len() == MAX_DOC_EXISTS_LOOKUP {
+            result.extend(cx.doc_exists(space, &batch)?);
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        result.extend(cx.doc_exists(space, &batch)?);
+    }
+    Ok(result)
 }
 
 /// The ids of changed documents the caller can read, and how many more there are.

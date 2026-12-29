@@ -372,83 +372,90 @@ pub(crate) fn export(input: &Value, cx: &mut Cx) -> Outcome {
             Err(error) => return fail::host(&error),
         };
         for meta in &page.items {
-            let size = on_folder.get(&meta.path).copied();
-            // The host counts a file at its size when it looks, up to the collection's cap, which
-            // may differ from the listing and from the bytes it returns: each read is counted at
-            // the cap, so the host's budget never runs out under a read and a refusal is only
-            // ever a file the folder cannot hold.
-            let room = size.map_or(0, |_| collection.info.max_file_bytes);
-            if processed > 0 && read + room > CALL_READ_BYTES {
-                stopped_after = previous_id(&page.items, &meta.id).or_else(|| after.clone());
-                break 'pages;
-            }
-            processed += 1;
-            let document = match cx.doc_get(&space, &meta.id) {
-                Ok(Some(document)) => document,
-                // Gone between the listing and the read: nothing to write.
-                Ok(None) => continue,
-                Err(error) => return fail::host(&error),
-            };
-            let path = document.write.path.clone();
-            if reserved(&path) {
-                skipped.push(json!({ "path": path, "code": "SOURCES_PATH_RESERVED" }));
-                continue;
-            }
-            let unwritable = |skipped: &mut Vec<Value>, path: String| {
-                skipped.push(json!({ "path": path, "code": "SOURCES_PATH_UNWRITABLE" }));
-            };
-            let recorded = before.get(&path);
-            // What the folder holds now: unchanged since it last agreed, the document already,
-            // or an edit of the person's that an export must not lose unasked.
-            let on_disk = if size.is_some() {
-                match cx.content_read(&space, &id, &path) {
-                    Ok(bytes) => {
-                        read += room;
-                        Some(ContentHash::of(&bytes))
+            // Start with the listing. Only a write needs bytes. If the document moved,
+            // repeat the folder checks at its current path before replacing anything.
+            let mut opened: Option<umbel_store::Document> = None;
+            let mut disk = None;
+            loop {
+                let (path, rev, hash) = match &opened {
+                    Some(doc) => (doc.write.path.clone(), doc.rev, &doc.write.content_hash),
+                    None => (meta.path.clone(), meta.rev, &meta.content_hash),
+                };
+                let unwritable = |skipped: &mut Vec<Value>, path: String| {
+                    skipped.push(json!({ "path": path, "code": "SOURCES_PATH_UNWRITABLE" }));
+                };
+                if reserved(&path) {
+                    skipped.push(json!({ "path": path, "code": "SOURCES_PATH_RESERVED" }));
+                    break;
+                }
+                if (opened.is_none() || path != meta.path) && on_folder.contains_key(&path) {
+                    // Charge each read at the cap, since a file may grow after listing.
+                    let room = collection.info.max_file_bytes;
+                    if processed > 0 && read + room > CALL_READ_BYTES {
+                        stopped_after =
+                            previous_id(&page.items, &meta.id).or_else(|| after.clone());
+                        break 'pages;
                     }
-                    Err(HostError::NotFound(_)) => None,
-                    // A path the folder cannot hold, or a file past its cap: reported, and the
-                    // rest still written.
+                    disk = match cx.content_read(&space, &id, &path) {
+                        Ok(bytes) => {
+                            read += room;
+                            Some(ContentHash::of(&bytes))
+                        }
+                        Err(HostError::NotFound(_)) => None,
+                        Err(HostError::Invalid(_) | HostError::TooLarge(_)) => {
+                            unwritable(&mut skipped, path);
+                            break;
+                        }
+                        Err(error) => return fail::host(&error),
+                    };
+                }
+                let entry = Recorded {
+                    id: meta.id.clone(),
+                    rev,
+                    hash: hash.to_string(),
+                };
+                if disk.as_ref() == Some(hash) {
+                    exported += 1;
+                    sidecar.insert(path, entry);
+                    break;
+                }
+                if disk.as_ref().is_some_and(|hash| {
+                    before
+                        .get(&path)
+                        .is_none_or(|recorded| recorded.hash != hash.to_string())
+                }) && !force.contains(&path)
+                {
+                    refused.push(path);
+                    break;
+                }
+                let Some(document) = opened else {
+                    opened = match cx.doc_get(&space, &meta.id) {
+                        Ok(Some(document)) => Some(document),
+                        Ok(None) => break,
+                        Err(error) => return fail::host(&error),
+                    };
+                    if opened.as_ref().is_some_and(|doc| doc.write.path != path) {
+                        disk = None;
+                    }
+                    continue;
+                };
+                let expect = disk.map_or(Expect::Absent, Expect::Hash);
+                match cx.content_replace(&space, &id, &path, &document.write.bytes, expect) {
+                    Ok(_) => {
+                        exported += 1;
+                        written.insert(path.clone());
+                        sidecar.insert(path, entry);
+                    }
+                    // Changed while it was written: the person's, as above.
+                    Err(HostError::Conflict { .. }) => refused.push(path),
                     Err(HostError::Invalid(_) | HostError::TooLarge(_)) => {
-                        unwritable(&mut skipped, path);
-                        continue;
+                        unwritable(&mut skipped, path)
                     }
                     Err(error) => return fail::host(&error),
                 }
-            } else {
-                None
-            };
-            let entry = Recorded {
-                id: document.write.id.clone(),
-                rev: document.rev,
-                hash: document.write.content_hash.to_string(),
-            };
-            if on_disk.as_ref() == Some(&document.write.content_hash) {
-                exported += 1;
-                sidecar.insert(path, entry);
-                continue;
+                break;
             }
-            let edited = on_disk.as_ref().is_some_and(|hash| {
-                recorded.is_none_or(|recorded| recorded.hash != hash.to_string())
-            });
-            if edited && !force.contains(&path) {
-                refused.push(path);
-                continue;
-            }
-            let expect = on_disk.map_or(Expect::Absent, Expect::Hash);
-            match cx.content_replace(&space, &id, &path, &document.write.bytes, expect) {
-                Ok(_) => {
-                    exported += 1;
-                    written.insert(path.clone());
-                    sidecar.insert(path, entry);
-                }
-                // Changed while it was written: the person's, as above.
-                Err(HostError::Conflict { .. }) => refused.push(path),
-                Err(HostError::Invalid(_) | HostError::TooLarge(_)) => {
-                    unwritable(&mut skipped, path)
-                }
-                Err(error) => return fail::host(&error),
-            }
+            processed += 1;
         }
         match page.next {
             Some(next) => after = Some(next),
@@ -460,22 +467,25 @@ pub(crate) fn export(input: &Value, cx: &mut Cx) -> Outcome {
     // `force` names them. An entry with neither a file nor a document is dropped.
     let mut gone: Vec<String> = Vec::new();
     if stopped_after.is_none() {
-        let entries: Vec<(String, Recorded)> = sidecar
-            .iter()
-            .map(|(p, e)| (p.clone(), e.clone()))
-            .collect();
-        for (path, entry) in entries {
-            match cx.doc_get(&space, &entry.id) {
-                Ok(Some(_)) => {}
-                Ok(None) if on_folder.contains_key(&path) || written.contains(&path) => {
-                    gone.push(path);
-                }
-                Ok(None) => {
-                    sidecar.remove(&path);
-                }
-                Err(error) => return fail::host(&error),
+        // Even a document on an earlier page may have been deleted while we exported.
+        let existing = match crate::report::readable(
+            cx,
+            &space,
+            sidecar.values().map(|entry| entry.id.clone()),
+        ) {
+            Ok(existing) => existing,
+            Err(error) => return fail::host(&error),
+        };
+        sidecar.retain(|path, entry| {
+            if existing.contains(&entry.id) {
+                true
+            } else if on_folder.contains_key(path) || written.contains(path) {
+                gone.push(path.clone());
+                true
+            } else {
+                false
             }
-        }
+        });
     }
     if let Err(outcome) = write_sidecar(cx, &space, &id, &sidecar) {
         return outcome;

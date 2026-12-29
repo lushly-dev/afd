@@ -876,6 +876,19 @@ mod race {
         }
     }
     impl DocumentServices for RacingImportServices {
+        fn doc_metas(
+            &self,
+            _space: &str,
+            ids: &[String],
+        ) -> Result<BTreeMap<String, DocMeta>, HostError> {
+            let doc = self.stored.lock().unwrap();
+            assert_eq!(ids, std::slice::from_ref(&doc.write.id));
+            Ok(BTreeMap::from([(
+                doc.write.id.clone(),
+                doc.write.meta(doc.rev),
+            )]))
+        }
+
         fn doc_get(&self, _space: &str, id: &str) -> Result<Option<Document>, HostError> {
             let doc = self.stored.lock().unwrap();
             Ok((doc.write.id == id).then(|| doc.clone()))
@@ -895,7 +908,7 @@ mod race {
             let mut injected = self.injected.lock().unwrap();
             if !*injected {
                 // Inject an access-only change (identical bytes/hash, rev bumped +1) right between
-                // `import_one`'s `doc_get` and `doc_put` (#3776).
+                // the metadata read and `doc_put` (#3776).
                 *injected = true;
                 stored.rev += 1;
                 stored.write.access = AccessSet::new(self.competing_access.clone()).unwrap();
@@ -1089,6 +1102,10 @@ mod race {
     /// an export runs, and a `max_file_bytes` past the 16 MiB a workspace may declare.
     #[derive(Clone)]
     struct ExportServices {
+        opens: Arc<AtomicUsize>,
+        meta_batches: Arc<AtomicUsize>,
+        existence_batches: Arc<AtomicUsize>,
+        stale_listing: bool,
         docs: Arc<Mutex<BTreeMap<String, Document>>>,
         files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
         max_file_bytes: u64,
@@ -1132,6 +1149,10 @@ mod race {
                 sidecar.to_string().into_bytes(),
             );
             Self {
+                opens: Arc::default(),
+                meta_batches: Arc::default(),
+                existence_batches: Arc::default(),
+                stale_listing: false,
                 docs: Arc::new(Mutex::new(docs)),
                 files: Arc::new(Mutex::new(folder)),
                 max_file_bytes: 1024 * 1024,
@@ -1182,7 +1203,11 @@ mod race {
         }
     }
     impl EventServices for ExportServices {}
-    impl ClockServices for ExportServices {}
+    impl ClockServices for ExportServices {
+        fn now_ms(&self) -> Result<i64, HostError> {
+            Ok(1_767_225_600_000)
+        }
+    }
     impl RandomServices for ExportServices {}
     impl ContentServices for ExportServices {
         fn content_collections(&self, _space: &str) -> Result<Vec<CollectionInfo>, HostError> {
@@ -1238,7 +1263,35 @@ mod race {
     }
     impl DocumentServices for ExportServices {
         fn doc_get(&self, _space: &str, id: &str) -> Result<Option<Document>, HostError> {
+            self.opens.fetch_add(1, Ordering::Relaxed);
             Ok(self.docs.lock().unwrap().get(id).cloned())
+        }
+
+        fn doc_metas(
+            &self,
+            _space: &str,
+            ids: &[String],
+        ) -> Result<BTreeMap<String, DocMeta>, HostError> {
+            self.meta_batches.fetch_add(1, Ordering::Relaxed);
+            let docs = self.docs.lock().unwrap();
+            Ok(ids
+                .iter()
+                .filter_map(|id| docs.get(id).map(|d| (id.clone(), d.write.meta(d.rev))))
+                .collect())
+        }
+
+        fn doc_exists(
+            &self,
+            _space: &str,
+            ids: &[String],
+        ) -> Result<std::collections::BTreeSet<String>, HostError> {
+            self.existence_batches.fetch_add(1, Ordering::Relaxed);
+            let docs = self.docs.lock().unwrap();
+            Ok(ids
+                .iter()
+                .filter(|id| docs.contains_key(*id))
+                .cloned()
+                .collect())
         }
 
         fn doc_list(&self, _space: &str, query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
@@ -1258,6 +1311,11 @@ mod race {
                 })
                 .map(|doc| doc.write.meta(doc.rev))
                 .collect();
+            if self.stale_listing {
+                items[0].path = "previous.md".to_owned();
+                items[0].content_hash = ContentHash::of(FILE_V2.as_bytes());
+                items[0].rev -= 1;
+            }
             let more = items.len() > self.page;
             items.truncate(self.page);
             let next = items.last().filter(|_| more).map(|item| item.id.clone());
@@ -1272,10 +1330,64 @@ mod race {
     impl GraphServices for ExportServices {}
     impl GraphWriteServices for ExportServices {}
     impl DeriveServices for ExportServices {}
-    impl MaintenanceServices for ExportServices {}
+    impl MaintenanceServices for ExportServices {
+        fn checkpoint(&self, _space: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
     impl ReaderServices for ExportServices {}
     impl MemoryServices for ExportServices {}
     impl MemoryWriteServices for ExportServices {}
+
+    #[test]
+    fn unchanged_files_need_no_full_document_reads() {
+        let names: Vec<_> = (0..200).map(|i| format!("file{i:03}")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let services = ExportServices {
+            max_file_bytes: 16384,
+            ..ExportServices::new(&names, &names)
+        };
+        assert_eq!(services.export(None)["exported"], 200);
+        assert_eq!(services.existence_batches.load(Ordering::Relaxed), 1);
+        let export = services.opens.swap(0, Ordering::Relaxed);
+        let mut cx = Cx::new(operator("sources-import"), services.clone());
+        let result = umbel_plugin_sources_filesystem::plugin()
+            .handle("sources-import", json!({"collection":"handbook"}), &mut cx)
+            .into_value();
+        assert_eq!(result["data"]["unchanged"], 200, "{result}");
+        assert_eq!((export, services.opens.load(Ordering::Relaxed)), (0, 0));
+        assert_eq!(services.meta_batches.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn export_rechecks_the_opened_path_hash_and_revision() {
+        let services = ExportServices {
+            stale_listing: true,
+            ..ExportServices::new(&["a"], &["a"])
+        };
+        services.forget("a.md");
+        let result = services.export(None);
+        assert_eq!(result["exported"], 1, "{result}");
+        let files = services.files.lock().unwrap();
+        assert!(!files.contains_key("previous.md"));
+        let sidecar: Value = serde_json::from_slice(&files[".umbel-export.json"]).unwrap();
+        let entry = &sidecar["documents"]["a.md"];
+        assert_eq!(entry["rev"], 5);
+        assert_eq!(
+            entry["contentHash"],
+            ContentHash::of(FILE_V1.as_bytes()).to_string()
+        );
+        drop(files);
+
+        services
+            .files
+            .lock()
+            .unwrap()
+            .insert("a.md".to_owned(), b"local edit".to_vec());
+        let refused = services.export(None);
+        assert_eq!(refused["refused"], json!(["a.md"]));
+        assert_eq!(services.files.lock().unwrap()["a.md"], b"local edit");
+    }
 
     #[test]
     fn an_export_reports_documents_deleted_between_its_pages() {

@@ -985,6 +985,8 @@ mod delete_retry {
 
     #[derive(Clone)]
     struct DeleteStub {
+        listed: Vec<ContentEntry>,
+        reads: Arc<Mutex<(usize, usize)>>,
         records: Arc<Mutex<BTreeMap<(String, String), Record>>>,
         delete_results: Arc<Mutex<VecDeque<Result<Rev, HostError>>>>,
         delete_expects: Arc<Mutex<Vec<Expect>>>,
@@ -1017,6 +1019,8 @@ mod delete_retry {
             );
             (
                 Self {
+                    listed: Vec::new(),
+                    reads: Arc::default(),
                     records: Arc::new(Mutex::new(records)),
                     delete_results: Arc::new(Mutex::new(results.into())),
                     delete_expects: Arc::new(Mutex::new(Vec::new())),
@@ -1036,8 +1040,12 @@ mod delete_retry {
         }
 
         fn sync(&self) -> Value {
+            self.run("sources-sync", json!({}))
+        }
+
+        fn run(&self, command: &str, input: Value) -> Value {
             let call = CallContext {
-                command: "sources-sync".to_owned(),
+                command: command.to_owned(),
                 trace_id: "trace-delete-retry".to_owned(),
                 space: Some("main".to_owned()),
                 spaces: vec!["main".to_owned()],
@@ -1049,7 +1057,7 @@ mod delete_retry {
             };
             let mut cx = Cx::new(call, self.clone());
             umbel_plugin_sources_filesystem::plugin()
-                .handle("sources-sync", json!({}), &mut cx)
+                .handle(command, input, &mut cx)
                 .into_value()
         }
     }
@@ -1093,14 +1101,33 @@ mod delete_retry {
             _limit: u32,
         ) -> Result<Page<ContentEntry>, HostError> {
             Ok(Page {
-                items: Vec::new(),
+                items: self.listed.clone(),
                 next: None,
             })
+        }
+
+        fn content_read(
+            &self,
+            _space: &str,
+            _collection: &str,
+            _path: &str,
+        ) -> Result<Vec<u8>, HostError> {
+            Ok(b"# Changed\n".to_vec())
         }
     }
     impl ContentWriteServices for DeleteStub {}
     impl DocumentServices for DeleteStub {
-        fn doc_list(&self, _space: &str, _query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
+        fn doc_exists(
+            &self,
+            _space: &str,
+            ids: &[String],
+        ) -> Result<std::collections::BTreeSet<String>, HostError> {
+            assert!(ids.len() <= umbel_store::MAX_DOC_EXISTS_LOOKUP);
+            self.reads.lock().unwrap().1 += 1;
+            Ok(ids.iter().cloned().collect())
+        }
+        fn doc_list(&self, _space: &str, query: &ListQuery) -> Result<Page<DocMeta>, HostError> {
+            self.reads.lock().unwrap().0 += usize::from(query.limit == 1);
             Ok(Page {
                 items: Vec::new(),
                 next: None,
@@ -1125,6 +1152,15 @@ mod delete_retry {
         }
     }
     impl RecordServices for DeleteStub {
+        fn record_get(
+            &self,
+            _space: &str,
+            _kind: &str,
+            _id: &str,
+        ) -> Result<Option<Record>, HostError> {
+            Ok(None)
+        }
+
         fn record_list(
             &self,
             _space: &str,
@@ -1190,6 +1226,53 @@ mod delete_retry {
     impl ReaderServices for DeleteStub {}
     impl MemoryServices for DeleteStub {}
     impl MemoryWriteServices for DeleteStub {}
+
+    #[test]
+    fn visibility_batches_cover_deletions_updates_and_skips() {
+        for (count, size, field) in [
+            (200, None, "deleted"),
+            (umbel_store::MAX_DOC_EXISTS_LOOKUP + 1, Some(10), "updated"),
+            (200, Some(2 * 1024 * 1024), "deleted"),
+        ] {
+            let (mut stub, _, _) = DeleteStub::with_gone_file(vec![]);
+            {
+                let mut records = stub.records.lock().unwrap();
+                let files = &mut records.values_mut().next().unwrap().body["files"];
+                let row = files["gone.md"].take();
+                *files = json!({});
+                for i in 0..count {
+                    let path = format!("file{i:04}.md");
+                    files[&path] = row.clone();
+                    if let Some(size) = size {
+                        stub.listed.push(ContentEntry {
+                            path,
+                            size,
+                            mtime_ms: 1_767_225_601_000,
+                        });
+                    }
+                }
+            }
+            let batches = count.div_ceil(umbel_store::MAX_DOC_EXISTS_LOOKUP);
+            for (command, key) in [
+                (
+                    "sources-status",
+                    if size.is_none() {
+                        "deleted"
+                    } else {
+                        "modified"
+                    },
+                ),
+                ("sources-sync", field),
+            ] {
+                let result = stub.run(command, json!({"dry_run":true}));
+                assert_eq!(result["data"]["collections"][0][key], count, "{result}");
+                assert_eq!(
+                    std::mem::take(&mut *stub.reads.lock().unwrap()),
+                    (0, batches)
+                );
+            }
+        }
+    }
 
     #[test]
     fn remove_propagates_non_not_found_error_on_conflict_retry() {
