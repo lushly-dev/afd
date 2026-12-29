@@ -189,7 +189,7 @@ describe('values at the edge of the schema', () => {
 	])('plots %d and %d in bounded time with distinct ticks', (a, b) => {
 		const trend = measureTrend(series([a, b]), 'k') as NonNullable<ReturnType<typeof measureTrend>>;
 		const geometry = plotGeometry(trend);
-		const labels = geometry.yTicks.map((tick) => formatValue(tick.value));
+		const labels = geometry.yTicks.map((tick) => tick.label);
 		expect(new Set(labels).size).toBe(labels.length);
 		expect(labels.length).toBeLessThanOrEqual(13);
 		for (const marker of geometry.markers) expect(Number.isFinite(marker.y)).toBe(true);
@@ -197,14 +197,24 @@ describe('values at the edge of the schema', () => {
 
 	it.each([
 		[123456789012345, 123456789012346],
+		[123456789012.1, 123456789012.2],
+		[1, 1.0000000000001],
+		[641763355937.5, 641763355938.1],
+		[236374065205.5, 236374065205.7],
+		[1234567890127.9, 1234567890128],
+		[0.000001234567890123456, 0.000001234567890123457],
 		[1000000000001, 1000000000002],
 		// One half-way tick survives here, and rounding it moved it far below both values.
 		[2 ** 52 - 1, 2 ** 52],
 		[2 ** 52, 2 ** 52 + 1],
 	])('labels %d and %d exactly and keeps their points off the edges (#6288)', (a, b) => {
 		const trend = measureTrend(series([a, b]), 'k') as NonNullable<ReturnType<typeof measureTrend>>;
-		const { markers, plot, yTicks } = plotGeometry(trend);
-		expect(yTicks.map((tick) => formatValue(tick.value))).toEqual([String(a), String(b)]);
+		const { markers, plot, yTicks, xTicks } = plotGeometry(trend, {
+			width: MIN_PLOT_WIDTH,
+			height: 240,
+		});
+		expect(xTicks).toHaveLength(2);
+		expect(yTicks.map((tick) => tick.label)).toEqual([String(a), String(b)]);
 		// Each label sits at its own point's height, and the lower value is drawn lower.
 		expect(yTicks.map((tick) => tick.y)).toEqual(markers.map((marker) => marker.y));
 		expect(yTicks[0]?.y).toBeGreaterThan(yTicks[1]?.y as number);

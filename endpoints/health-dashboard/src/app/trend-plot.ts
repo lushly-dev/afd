@@ -11,7 +11,6 @@
 import { FASTElement, observable } from '@lushly-dev/fast-element';
 import {
 	describeTrend,
-	formatValue,
 	formatValueWithUnit,
 	GAP_TEXT,
 	MIN_PLOT_WIDTH,
@@ -118,7 +117,7 @@ export class HealthTrendPlot extends FASTElement {
 						'text-anchor': 'end',
 						'dominant-baseline': 'middle',
 					},
-					formatValue(tick.value)
+					tick.label
 				)
 			);
 		}
