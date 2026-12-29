@@ -201,7 +201,7 @@ describe('P3-E1: a person signs in with a passkey, through a test-only auth host
 		await page.page.waitForFunction(
 			() => (document.querySelector('loam-shell') as unknown as { account: string }).account === ''
 		);
-		expect(await mainHeading(page.page)).toBe('Sign in to acme');
+		await expect.poll(() => mainHeading(page.page)).toBe('Sign in to acme');
 		// "Sign in with a passkey", which the virtual authenticator answers with user verification.
 		await shadow(page.page, 'loam-main .sign-in').click();
 		await shadow(page.page, 'loam-sign-in-dialog .passkey').click();

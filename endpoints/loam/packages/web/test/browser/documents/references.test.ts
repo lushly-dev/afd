@@ -795,23 +795,15 @@ describe('P2-D9: an embed is its own', () => {
 		await agentCall(page, 'notes-content-set', { document: a, text: 'Holds', embeds: [b] });
 		await open(page, a);
 		const events = await heard(page);
-		const sent = await page.evaluate(() => {
-			const frame = document
-				.querySelector('loam-shell')
-				?.shadowRoot?.querySelector('loam-editor-frame:not([hidden])');
-			const editor = frame?.querySelector('loam-mount')?.shadowRoot?.querySelector('notes-editor');
-			const inner = editor?.shadowRoot
-				?.querySelector('loam-embed')
-				?.shadowRoot?.querySelector('loam-mount')
-				?.shadowRoot?.querySelector('notes-embed');
-			if (!inner) return false;
+		const embed = page.locator(
+			'loam-editor-frame:not([hidden]) notes-editor loam-embed notes-embed'
+		);
+		await embed.evaluate((inner) => {
 			const send = (type: string, detail: unknown) =>
 				inner.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
 			send('loam-editor-dirty', { dirty: true });
 			send('loam-editor-selection', { kind: 'text-range', start: 0, end: 1 });
-			return true;
 		});
-		expect(sent).toBe(true);
 		await editorIdle(page);
 		expect(await marked(page, 't1')).toBe(false);
 		expect((await events()).some((event) => event.command === 'editor-selection-set')).toBe(false);
