@@ -476,10 +476,36 @@ describe('D272: an app that Loam has make its documents', { timeout: 90_000 }, (
 			expect(await option(page).textContent()).toContain('Choose a project to open Stationer');
 			expect(await option(page).getAttribute('disabled')).not.toBeNull();
 			expect(await axe(page)).toEqual([]);
-			// Enter goes to the first row that can be chosen, and a press on this one does nothing.
-			expect(await option(page).getAttribute('data-active')).toBeNull();
+			// The best match stays active even with an unrelated, enabled result below it (#6306).
+			const enabled = page.locator('loam-palette violet-option:not([disabled])');
+			expect(await enabled.count()).toBeGreaterThan(0);
+			expect(await option(page).getAttribute('data-active')).not.toBeNull();
+			expect(await option(page).getAttribute('id')).toBeTruthy();
+			expect(await field(page).getAttribute('aria-activedescendant')).toBe(
+				await option(page).getAttribute('id')
+			);
+			expect(await option(page).ariaSnapshot()).toContain('Choose a project to open Stationer');
+			await page.keyboard.press('Enter');
+			await page.keyboard.press('Tab');
+			await page.keyboard.press('Enter');
+			await page.keyboard.press('Shift+Tab');
+			await page.keyboard.press('Enter');
+			await settle(page);
+			expect(await field(page).evaluate((input) => input.matches(':focus'))).toBe(true);
+			expect(await page.locator('loam-palette .failure').count()).toBe(0);
+			expect(await active(page)).toBe(null);
+			expect(await enabled.first().getAttribute('active')).toBeNull();
 			await option(page).click({ force: true });
+			expect(await field(page).evaluate((input) => input.matches(':focus'))).toBe(true);
+			await page.keyboard.press('Enter');
 			await option(page).waitFor();
+			await page.keyboard.press('Tab');
+			await page.keyboard.press('ArrowDown');
+			const next = enabled.first();
+			expect(await next.getAttribute('data-active')).not.toBeNull();
+			expect(await field(page).getAttribute('aria-activedescendant')).toBe(
+				await next.getAttribute('id')
+			);
 			await page.keyboard.press('Escape');
 			expect(await active(page)).toBe(null);
 			const { id: project } = await call<{ id: string }>(page, 'project-create', { name: 'Atlas' });

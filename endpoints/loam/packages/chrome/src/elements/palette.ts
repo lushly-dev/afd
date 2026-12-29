@@ -46,6 +46,7 @@ const resultTemplate = html<PaletteResult, LoamPalette>`
 	<violet-option
 		value="${(x) => x.name}"
 		?disabled="${(x) => x.disabled}"
+		@mousedown="${(x) => !x.disabled}"
 		data-command="${(x) => x.name}"
 	>
 		<span class="result-name">${(x) => x.title ?? x.name}</span
@@ -92,6 +93,8 @@ const template = html<LoamPalette>`
 			id="palette-results"
 			class="results"
 			label="Commands, documents and settings"
+			@focusin="${(x) => x.restoreHighlight()}"
+			@keydown="${(x) => x.syncFromListbox()}"
 			@change="${(x, c) => x.handleChange(c.event as CustomEvent<{ value: string }>)}"
 		>
 			${repeat((x) => x.results, resultTemplate)}
@@ -326,8 +329,7 @@ export class LoamPalette extends FASTElement {
 		this.searched = true;
 		// The results render on FAST's next update; then point the listbox and the field at the first.
 		await Updates.next();
-		this.listbox.activeValue = results.find((result) => !result.disabled)?.name ?? '';
-		this.#syncActive();
+		this.#syncActive(results[0]?.name ?? '');
 	}
 
 	handleInput(): void {
@@ -340,7 +342,7 @@ export class LoamPalette extends FASTElement {
 			case 'ArrowDown':
 			case 'ArrowUp':
 				this.listbox.handleKeydown(event);
-				this.#syncActive();
+				this.syncFromListbox();
 				return false;
 			case 'Enter':
 				event.preventDefault();
@@ -360,8 +362,7 @@ export class LoamPalette extends FASTElement {
 	}
 
 	async runActive(): Promise<void> {
-		const name = this.listbox.activeValue;
-		if (name) await this.run(name);
+		if (this.#highlight) await this.run(this.#highlight);
 	}
 
 	/** The row run last, until it ends or the palette closes. */
@@ -401,10 +402,22 @@ export class LoamPalette extends FASTElement {
 		}
 	}
 
-	#syncActive(): void {
-		const option = this.listbox.options.find(
-			(candidate) => candidate.value === this.listbox.activeValue
-		);
+	// Tabbing into the listbox moves its focus to an enabled option. The field keeps its own highlight.
+	#highlight = '';
+
+	restoreHighlight(): void {
+		this.listbox.activeValue = this.#highlight;
+	}
+
+	syncFromListbox(): boolean {
+		this.#syncActive(this.listbox.activeValue || this.#highlight);
+		return true;
+	}
+
+	#syncActive(name: string): void {
+		this.#highlight = name;
+		this.listbox.activeValue = name;
+		const option = this.listbox.options.find((candidate) => candidate.value === name);
 		for (const candidate of this.listbox.options)
 			candidate.toggleAttribute('data-active', candidate === option);
 		if (option) this.field.setAttribute('aria-activedescendant', option.id);
