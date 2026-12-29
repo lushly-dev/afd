@@ -1253,17 +1253,53 @@ async fn case_narrowed_token_poll_after_answer() -> Value {
 }
 
 async fn case_resolver_defers() -> Value {
+    const UNCONFIRMED_MESSAGE: &str = "Could not confirm that this token may start this task with this input; no particular scope is known to be missing";
+    const UNCONFIRMED_SUGGESTION: &str = "Check the input for fields the command does not take and values the caller cannot use. Making the same call without a task may give the exact reason, though it can run the command if it is accepted.";
+
     let clock = fixed_clock(NOW_MS);
     let (handler, runs, _) = CountEcho::new();
     let reg = Arc::new(CommandRegistry::new());
     reg.set_allow_task_input(true);
     reg.register(exposed(
-        CommandDefinition::new("job-confirm", "Confirm job", vec![], handler)
-            .with_confirm_prompt("Run?")
-            .with_task(TaskSupport::Optional),
+        CommandDefinition::new(
+            "job-confirm",
+            "Confirm job",
+            vec![
+                CommandParameter {
+                    name: "case".into(),
+                    param_type: JsonSchemaType::String,
+                    description: "Scope decision case".into(),
+                    required: false,
+                    default: Some(json!("defer")),
+                    enum_values: None,
+                    schema: None,
+                },
+                CommandParameter {
+                    name: "resolved".into(),
+                    param_type: JsonSchemaType::Boolean,
+                    description: "Set by schema default on validated input".into(),
+                    required: false,
+                    default: Some(json!(true)),
+                    enum_values: None,
+                    schema: None,
+                },
+            ],
+            handler,
+        )
+        .with_confirm_prompt("Run?")
+        .with_task(TaskSupport::Optional),
     ))
     .unwrap();
-    let auth = authorization().with_resolver(FnResolver::new(|_, _, _| ScopeDecision::Defer));
+    let auth = authorization().with_resolver(FnResolver::new(|_, input, _| {
+        if input.get("resolved") != Some(&json!(true)) {
+            return ScopeDecision::Defer;
+        }
+        match input.get("case").and_then(Value::as_str) {
+            Some("empty") => ScopeDecision::Missing(Vec::new()),
+            Some("named") => ScopeDecision::Missing(vec!["jobs:admin".into()]),
+            _ => ScopeDecision::Defer,
+        }
+    }));
     let store = Arc::new(ObservingStore::new());
     let server = McpServer::new(reg, "srv", "1.0.0")
         .with_confirmations(ConfirmationMode::Enforce)
@@ -1275,7 +1311,7 @@ async fn case_resolver_defers() -> Value {
     let creds = creds_for("alice", &["jobs:run"], 300);
     let ans = send_http(
         &server,
-        Some((&auth, creds)),
+        Some((&auth, creds.clone())),
         "tools/call",
         call_params("job-confirm", json!({})),
         Caps::TASKS_FORM,
@@ -1284,8 +1320,69 @@ async fn case_resolver_defers() -> Value {
     )
     .await;
     assert_eq!(ans.body["result"]["resultType"], "complete", "{}", ans.text);
+    let defer_err = &ans.body["result"]["structuredContent"]["error"];
+    assert_eq!(defer_err["details"]["scopes"], json!([]));
+    assert_eq!(defer_err["message"], UNCONFIRMED_MESSAGE);
+    assert_eq!(defer_err["suggestion"], UNCONFIRMED_SUGGESTION);
+    assert_eq!(defer_err["retryable"], false);
+    assert_eq!(defer_err["recovery"]["kind"], "external");
+
+    // Missing([]) on task creation uses the exact same text as Defer so it does not reveal which one fired.
+    let empty_ans = send_http(
+        &server,
+        Some((&auth, creds.clone())),
+        "tools/call",
+        call_params("job-confirm", json!({ "case": "empty" })),
+        Caps::TASKS_FORM,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        empty_ans.body["result"]["resultType"], "complete",
+        "{}",
+        empty_ans.text
+    );
+    let empty_err = &empty_ans.body["result"]["structuredContent"]["error"];
+    assert_eq!(empty_err["code"], "INSUFFICIENT_SCOPE");
+    assert_eq!(empty_err["details"]["scopes"], json!([]));
+    assert_eq!(empty_err["message"], UNCONFIRMED_MESSAGE);
+    assert_eq!(empty_err["suggestion"], UNCONFIRMED_SUGGESTION);
+    assert_eq!(empty_err["retryable"], false);
+    assert_eq!(empty_err["recovery"]["kind"], "external");
+
+    // A task-creating refusal that names a missing scope keeps today's text.
+    let named_ans = send_http(
+        &server,
+        Some((&auth, creds)),
+        "tools/call",
+        call_params("job-confirm", json!({ "case": "named" })),
+        Caps::TASKS_FORM,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        named_ans.body["result"]["resultType"], "complete",
+        "{}",
+        named_ans.text
+    );
+    let named_err = &named_ans.body["result"]["structuredContent"]["error"];
+    assert_eq!(named_err["code"], "INSUFFICIENT_SCOPE");
+    assert_eq!(named_err["details"]["scopes"], json!(["jobs:admin"]));
+    assert_eq!(
+        named_err["message"],
+        "The access token lacks a scope this call needs"
+    );
+    assert!(
+        named_err["suggestion"]
+            .as_str()
+            .is_some_and(|s| s.contains("jobs:admin")),
+        "{named_err}"
+    );
+
     json!({
-        "inlineErrorCode": ans.body["result"]["structuredContent"]["error"]["code"],
+        "inlineErrorCode": defer_err["code"],
         "tasksRecorded": store.created_count.load(Ordering::SeqCst),
         "handlerRuns": runs.load(Ordering::SeqCst),
     })

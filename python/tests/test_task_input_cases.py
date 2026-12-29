@@ -930,12 +930,33 @@ async def _case_narrowed_token_poll_after_answer() -> dict[str, Any]:
 
 
 async def _case_resolver_defers() -> dict[str, Any]:
+    unconfirmed_message = (
+        "Could not confirm that this token may start this task with this input; "
+        "no particular scope is known to be missing"
+    )
+    unconfirmed_suggestion = (
+        "Check the input for fields the command does not take and values the caller cannot use. "
+        "Making the same call without a task may give the exact reason, though it can run the "
+        "command if it is accepted."
+    )
+
     runs = 0
     store = InMemoryTaskStore()
     tok = "tok-defer"
+
+    def resolve_fn(_cmd: str, inp: Any, _creds: Credentials) -> Any:
+        if not isinstance(inp, dict) or inp.get("resolved") is not True:
+            return "defer"
+        case = inp.get("case")
+        if case == "empty":
+            return ScopeMissing(())
+        if case == "named":
+            return ScopeMissing(("items:admin",))
+        return "defer"
+
     auth = _make_auth(
         {tok: _make_creds("alice", ["items:delete"])},
-        resolver=_FnResolver(lambda _cmd, _inp, _creds: "defer"),
+        resolver=_FnResolver(resolve_fn),
     )
     server = create_server(
         "srv",
@@ -947,14 +968,19 @@ async def _case_resolver_defers() -> dict[str, Any]:
         task_options=_fast_opts(callers_identified_by_hook=False),
     )
 
+    class DeleteInput(BaseModel):
+        case: str = "defer"
+        resolved: bool = True
+
     @server.command(
         name="item-delete",
         description="Delete",
         expose=MCP,
         task="required",
         confirm_prompt="Delete?",
+        input_schema=DeleteInput,
     )
-    async def item_delete(input: Any) -> CommandResult[Any]:
+    async def item_delete(input: DeleteInput) -> CommandResult[Any]:
         nonlocal runs
         runs += 1
         return success({})
@@ -968,8 +994,45 @@ async def _case_resolver_defers() -> dict[str, Any]:
             headers={"Authorization": f"Bearer {tok}"},
         )
         inline = _unwrap_inline(body)
+        defer_err = inline["error"]
+        assert defer_err["details"]["scopes"] == []
+        assert defer_err["message"] == unconfirmed_message
+        assert defer_err["suggestion"] == unconfirmed_suggestion
+        assert defer_err["retryable"] is False
+        assert defer_err["recovery"]["kind"] == "external"
+
+        # Missing([]) on task creation uses the exact same text as Defer.
+        _, empty_body = await _rpc(
+            http,
+            "tools/call",
+            {"name": "item-delete", "arguments": {"case": "empty"}},
+            elicitation={"form": {}},
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        empty_err = _unwrap_inline(empty_body)["error"]
+        assert empty_err["code"] == "INSUFFICIENT_SCOPE"
+        assert empty_err["details"]["scopes"] == []
+        assert empty_err["message"] == unconfirmed_message
+        assert empty_err["suggestion"] == unconfirmed_suggestion
+        assert empty_err["retryable"] is False
+        assert empty_err["recovery"]["kind"] == "external"
+
+        # A task-creating refusal that names a missing scope keeps today's text.
+        _, named_body = await _rpc(
+            http,
+            "tools/call",
+            {"name": "item-delete", "arguments": {"case": "named"}},
+            elicitation={"form": {}},
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        named_err = _unwrap_inline(named_body)["error"]
+        assert named_err["code"] == "INSUFFICIENT_SCOPE"
+        assert named_err["details"]["scopes"] == ["items:admin"]
+        assert named_err["message"] == "The access token lacks a scope this call needs"
+        assert "items:admin" in named_err["suggestion"]
+
         return {
-            "inlineErrorCode": inline["error"]["code"],
+            "inlineErrorCode": defer_err["code"],
             "tasksRecorded": store.size,
             "handlerRuns": runs,
         }

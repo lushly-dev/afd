@@ -696,6 +696,25 @@ pub(crate) fn task_refusal(
     Some(error_data(auth, &Refused::MissingScopes(missing)))
 }
 
+/// The `INSUFFICIENT_SCOPE` failure for a task-creating call when no missing scope can be named
+/// (whether the resolver returned [`ScopeDecision::Defer`] or [`ScopeDecision::Missing`] with no
+/// valid scope names).
+fn task_creation_unconfirmed_scope() -> CommandError {
+    CommandError::new(
+        error_codes::INSUFFICIENT_SCOPE,
+        "Could not confirm that this token may start this task with this input; no particular scope is known to be missing",
+    )
+    .with_suggestion(
+        "Check the input for fields the command does not take and values the caller cannot use. Making the same call without a task may give the exact reason, though it can run the command if it is accepted.",
+    )
+    .with_recovery(crate::errors::Recovery::external())
+    .with_details(std::collections::HashMap::from([(
+        "scopes".to_owned(),
+        json!([]),
+    )]))
+    .with_retryable(false)
+}
+
 /// Input-specific scope decision for a gated task at creation, on `tasks/get` while a question or
 /// stored approval refusal is shown, and on `tasks/update` answering the outstanding key
 /// (`spec/tasks.md`, "Before the task is created" and "Who may answer").
@@ -711,11 +730,16 @@ fn task_input_missing(
 ) -> Option<Vec<String>> {
     let required = scopes::static_decision(&auth.required_scopes, &[], &credentials.scopes);
     let decision = match &auth.resolver {
-        Some(resolver) => match resolver.resolve(command, input, credentials) {
-            ScopeDecision::Allowed => ScopeDecision::Allowed,
-            ScopeDecision::Missing(missing) => ScopeDecision::Missing(missing),
-            ScopeDecision::Defer => ScopeDecision::Missing(Vec::new()),
-        },
+        Some(resolver) => {
+            let resolved = resolver.resolve(command, input, credentials);
+            if matches!(resolved, ScopeDecision::Defer) {
+                return match scopes::request_decision(&[required]) {
+                    scopes::RequestDecision::Proceed => Some(Vec::new()),
+                    scopes::RequestDecision::Forbidden(missing) => Some(missing),
+                };
+            }
+            resolved
+        }
         None => {
             let definition = server
                 .inner
@@ -748,7 +772,11 @@ pub(crate) fn task_input_command_error(
     credentials: &Credentials,
 ) -> Option<CommandError> {
     let missing = task_input_missing(server, auth, command, input, credentials)?;
-    Some(insufficient_scope(auth, &missing))
+    Some(if missing.is_empty() {
+        task_creation_unconfirmed_scope()
+    } else {
+        insufficient_scope(auth, &missing)
+    })
 }
 
 /// JSON-RPC `-32600` (`INSUFFICIENT_SCOPE`) for `tasks/get` or `tasks/update` when the caller

@@ -85,6 +85,7 @@ import {
 	missingElicitationCapability,
 	type PreparedRelayApproval,
 	stripApprovalTokenFromResult,
+	taskCreationUnconfirmedScope,
 	validateTaskInputResponse,
 } from './tasks-input-gate.js';
 import {
@@ -1030,7 +1031,11 @@ export class TaskRuntime<TCommand extends AnyZodCommandDefinition = AnyZodComman
 				if (view) {
 					const decision = view.decideTaskInput(command.name, inputSnapshot);
 					if (decision !== 'proceed') {
-						return resultContent(failure(view.insufficientScope(decision.forbidden)), true);
+						const error =
+							decision.forbidden.length === 0
+								? taskCreationUnconfirmedScope()
+								: view.insufficientScope(decision.forbidden);
+						return resultContent(failure(error), true);
 					}
 				}
 			}
