@@ -72,6 +72,8 @@ const styles = [
 		}
 		dialog {
 			box-sizing: border-box;
+			/* For a confirmation, which is a flex box: here, so it stays a column while it fades out. */
+			flex-direction: column;
 			inline-size: min(92vw, var(--violet-shell-size-main-min));
 			max-block-size: 80dvh;
 			padding: var(--violet-space-layout-page);
@@ -125,6 +127,7 @@ const styles = [
 			font-size: var(--violet-type-heading-section-size);
 			line-height: var(--violet-type-heading-section-line);
 			font-weight: var(--violet-type-heading-section-weight);
+			overflow-wrap: anywhere;
 		}
 		p {
 			margin-block: 0 var(--violet-space-stack-section);
@@ -147,7 +150,24 @@ const styles = [
 		.content {
 			margin-block-end: var(--violet-space-stack-section);
 		}
+		/*
+		 * A long input scrolls by itself, between the question and its answers: an app chooses how long it is. In a low
+		 * window the dialog takes nearly all of it, so an app's longest name and question leave the answers in sight.
+		 */
+		dialog[open]:has(.details) {
+			display: flex;
+			max-block-size: max(
+				80dvh,
+				min(100dvh - var(--violet-space-stack-section) * 2, var(--violet-shell-size-main-min))
+			);
+		}
+		.content:has(> .details) {
+			display: flex;
+			min-block-size: calc(var(--violet-type-body-line) + var(--violet-space-inline-tight) * 2);
+		}
 		.details {
+			flex: 1;
+			overflow: auto;
 			margin: 0;
 			padding: var(--violet-space-inline-tight);
 			border-radius: var(--violet-radius-control);
@@ -200,6 +220,10 @@ const styles = [
 		input[aria-invalid='true'] {
 			border-color: var(--violet-color-field-border-invalid);
 		}
+		.details:focus-visible {
+			outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
+			outline-offset: calc(var(--violet-shell-size-focus) * -1);
+		}
 		.buttons {
 			display: flex;
 			flex-wrap: wrap;
@@ -221,6 +245,12 @@ const styles = [
 			p,
 			.error {
 				color: CanvasText;
+			}
+			.details {
+				border: 1px solid CanvasText;
+			}
+			.details:focus-visible {
+				outline-color: Highlight;
 			}
 		}
 	`,
@@ -317,6 +347,8 @@ export class LoamModal extends FASTElement {
 		else if (options.details !== undefined) {
 			const details = doc.createElement('p');
 			details.className = 'details';
+			details.setAttribute('role', 'region');
+			details.setAttribute('aria-label', 'Details');
 			details.textContent = options.details;
 			this.content.append(details);
 		}
@@ -365,7 +397,12 @@ export class LoamModal extends FASTElement {
 		// A modal and a prompt are modal (section 15), whatever an assistive technology makes of `showModal`.
 		this.dialog.setAttribute('aria-modal', 'true');
 		this.dialog.showModal();
+		// An input that scrolls can be reached by the keyboard. A short one is no stop on the way to the answers.
+		const details = this.content.querySelector<HTMLElement>('.details');
+		if (details && details.scrollHeight > details.clientHeight) details.tabIndex = 0;
 		(this.#fields?.first ?? first)?.focus();
+		// In a window too low for all of it, a confirmation still starts with what is asked.
+		if (options.asks === 'confirmation') this.dialog.scrollTop = 0;
 	}
 
 	/** Close it, returning focus to the invoker. False when the invoker has gone, as a switch removes it. */
