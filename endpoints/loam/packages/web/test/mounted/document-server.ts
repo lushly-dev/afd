@@ -114,6 +114,8 @@ export interface DocumentServer {
 		/** Holds each answer back, once the work is done, until it settles. */
 		gate?: Promise<void> | undefined;
 	};
+	/** Keep the clip page waiting for its document. */
+	pageGate?: Promise<void> | undefined;
 	/** Holds each list back, once it is read, until it settles. */
 	listGate?: Promise<void> | undefined;
 	/** How many lists of cards and labels wait behind it. */
@@ -148,6 +150,7 @@ export async function startDocumentServer(): Promise<DocumentServer> {
 			async handler({ clip, note }, context) {
 				const project = projectOf(context);
 				fixture.calls.push({ command, clip, project, ...(note === undefined ? {} : { note }) });
+				if (command === 'clip-get') await fixture.pageGate;
 				const { refusal } = fixture;
 				if (refusal) return failure(refusal);
 				const held = fixture.held.get(project ?? '')?.find(({ id }) => id === clip);

@@ -89,6 +89,26 @@ describe('making what was chosen in New', () => {
 		vi.restoreAllMocks();
 	});
 
+	it('leaves focus alone after another press while the creation code loads', async () => {
+		const { host, calls } = hostOf();
+		const editor = document.body.appendChild(document.createElement('button'));
+		Object.assign(host, {
+			editor: {
+				idle: Promise.resolve(),
+				lifecycle: [0, new Map([['t1', { document: 'one', editor }]])],
+			},
+		});
+		try {
+			const making = runNew(host, own);
+			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+			await making;
+			expect(calls).toContain('document-open');
+			expect(document.activeElement).not.toBe(editor);
+		} finally {
+			editor.remove();
+		}
+	});
+
 	it('asks again for focus where what a connected app’s document shows is hidden at first', async () => {
 		const { host } = hostOf();
 		const { kernel } = host as unknown as { kernel: { personCall(): unknown } };
