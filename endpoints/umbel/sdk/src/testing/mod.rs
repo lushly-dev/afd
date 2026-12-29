@@ -160,6 +160,8 @@ pub(crate) struct TestState {
     pub(crate) random_index: usize,
     pub(crate) logs: Vec<(Level, String)>,
     pub(crate) allowed_grants: Option<BTreeSet<String>>,
+    pub(crate) memory_writers: BTreeSet<String>,
+    pub(crate) agents_may_share: bool,
     pub(crate) denied_grants: BTreeSet<String>,
     pub(crate) spaces: BTreeMap<String, SpaceState>,
 }
@@ -175,6 +177,8 @@ impl Default for TestState {
             random_index: 0,
             logs: Vec::new(),
             allowed_grants: None,
+            memory_writers: BTreeSet::new(),
+            agents_may_share: false,
             denied_grants: BTreeSet::new(),
             spaces: BTreeMap::new(),
         }
@@ -235,6 +239,8 @@ pub struct TestServices {
     pub(crate) allowed_spaces: Vec<String>,
     pub(crate) principal: Option<String>,
     pub(crate) actor_kind: String,
+    pub(crate) agent: Option<umbel_store::Actor>,
+    pub(crate) delegation_chain: Vec<umbel_store::ChainLink>,
     pub(crate) interface: String,
     pub(crate) person: bool,
     pub(crate) person_decision: Option<PersonDecision>,
@@ -649,6 +655,20 @@ impl TestCxBuilder {
         self
     }
 
+    /// Configure the memory grant's writer tokens and whether agents holding one may share.
+    /// By default the list is empty and agents cannot share. A person can always share
+    /// with the space or a group they belong to.
+    #[must_use]
+    pub fn memory_sharing(
+        mut self,
+        writers: impl IntoIterator<Item = impl Into<String>>,
+        agents_may_share: bool,
+    ) -> Self {
+        self.state.memory_writers = writers.into_iter().map(Into::into).collect();
+        self.state.agents_may_share = agents_may_share;
+        self
+    }
+
     /// Override the sorted reader tokens returned by [`Cx::reader_tokens`] for `space`.
     #[must_use]
     pub fn reader_tokens<I, S>(mut self, space: impl Into<String>, tokens: I) -> Self
@@ -918,6 +938,18 @@ fn build_services(state: Arc<Mutex<TestState>>, call: &CallContext) -> TestServi
                 (kind, Some(id)) if !kind.is_empty() => Some(format!("{kind}:{id}")),
                 _ => None,
             });
+    let agent = match call.actor_kind.as_str() {
+        "agent" => Some(umbel_store::ActorKind::Agent),
+        "service" => Some(umbel_store::ActorKind::Service),
+        "script" => Some(umbel_store::ActorKind::Script),
+        _ => None,
+    }
+    .map(|kind| umbel_store::Actor {
+        kind,
+        id: call.actor_id.clone(),
+        label: None,
+        on_behalf_of: call.on_behalf_of.clone(),
+    });
     let trace_id = (!call.trace_id.is_empty()).then(|| call.trace_id.clone());
     TestServices {
         state,
@@ -925,6 +957,8 @@ fn build_services(state: Arc<Mutex<TestState>>, call: &CallContext) -> TestServi
         allowed_spaces: call.spaces.clone(),
         principal,
         actor_kind: call.actor_kind.clone(),
+        agent,
+        delegation_chain: call.delegation_chain.clone(),
         interface: call.interface.clone(),
         person: call.person,
         person_decision: call.person_decision.clone(),
@@ -1004,17 +1038,29 @@ impl PackServices for TestServices {
     fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
         let state = lock_state(&self.state);
         state.check_grant("packs")?;
-        if check_relative_path(path).is_err() {
-            return Err(HostError::Invalid(format!(
-                "`{path}` is not a path inside the pack"
-            )));
-        }
         let files = state
             .packs
             .get(pack)
             .ok_or_else(|| HostError::NotFound(format!("no pack `{pack}`")))?;
+        // The host's lexical_problem permits current-directory segments in pack paths.
+        use std::path::{Component, Path};
+        if path.is_empty()
+            || path.contains(['\\', '\0'])
+            || Path::new(path)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(HostError::Invalid(format!(
+                "`{path}` is not a path inside the pack"
+            )));
+        }
+        let normalized = path
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect::<Vec<_>>()
+            .join("/");
         files
-            .get(path)
+            .get(&normalized)
             .cloned()
             .ok_or_else(|| HostError::NotFound(format!("the pack `{pack}` has no file `{path}`")))
     }
@@ -1341,6 +1387,8 @@ impl ReaderServices for TestServices {
             allowed_spaces: self.allowed_spaces.clone(),
             principal: Some(principal.to_owned()),
             actor_kind: self.actor_kind.clone(),
+            agent: self.agent.clone(),
+            delegation_chain: self.delegation_chain.clone(),
             interface: self.interface.clone(),
             person: false,
             person_decision: None,
