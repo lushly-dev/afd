@@ -42,6 +42,7 @@ const ALL_APP_COMMANDS: &[(&str, &str)] = &[
     ("store_read", r#"{"lease":"x","op":{"count":{}}}"#),
     ("store_write", r#"{"lease":"x","puts":[]}"#),
     ("store_move", r#"{"lease":"x","step":{"abort":{}}}"#),
+    ("file_save", "{}"),
     ("setup_state_get", "{}"),
     ("setup_plugin_pick", r#"{"kind":"file"}"#),
     ("setup_plugin_inspect_bundled", r#"{"id":"mail"}"#),

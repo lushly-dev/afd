@@ -32,6 +32,7 @@ import type {
 	EventHintV1,
 	EventKindV1,
 	EventV1,
+	FilesV1,
 	LoamClientV1,
 	OverlayAnchorV1,
 	OverlayResultV1,
@@ -535,6 +536,8 @@ export interface KernelPorts {
 	): Promise<HandlerFrame>;
 	/** Mounted transport whose command calls carry `_meta`. */
 	mountTransport(entry: ProjectionMountedV1, url: string): Promise<MountTransport>;
+	/** Gives the person a file a native app read, to save where they choose (D275). */
+	saveFile?: FilesV1['save'];
 	/**
 	 * Run `fn` at `at` on the kernel's clock, for the session's expiry timer and the membership
 	 * read's timeout; tests with a fake. Absent, `identity/` uses `setTimeout`.
@@ -797,6 +800,8 @@ export interface AppPort {
 	readonly packageUrl: string;
 	/** The deployment's sandbox origin, for a kit element that shows a frame on it (D267). Absent: none. */
 	readonly sandboxOrigin?: string;
+	/** The host's way to give the person a file (D275), for a native app's `context.files`. Absent: none. */
+	readonly saveFile?: FilesV1['save'];
 	/** Imports the native module once. Rejects with `APP_HANDLER_MISSING` and sets `failed`. */
 	load(): Promise<AppDefinitionV1>;
 	/** Reads a file of the package, for a view's HTML. Only `ui.resources` paths and `view.handlers`. */

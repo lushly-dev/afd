@@ -20,7 +20,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -51,6 +51,8 @@ let desktop: Desktop;
 let engine: MailEngine;
 let model: MailModel;
 let bearer = '';
+/** Where a saved file goes, in place of the system's question of where (`file_save.rs`, `FileSaves::for_app`). */
+let saves = '';
 
 /** The reads the mail app calls, each exposed to apps by name (the mail plugin's README entry; its amendment, 5.2). */
 const MAIL_APP_READS = [
@@ -60,6 +62,7 @@ const MAIL_APP_READS = [
 	'mail-thread-list',
 	'mail-thread-open',
 	'mail-message-open',
+	'mail-attachment-open',
 	'mail-search',
 	'mail-sender-list',
 	'mail-sender-show',
@@ -571,6 +574,20 @@ const type = (selector: string, value: string) => act('type', selector, value);
 const press = (selector: string) => act('press', selector);
 const check = (selector: string) => act('check', selector);
 
+/** The mail app's first Save of a file, for WebDriver to click. It runs in the page. */
+function saveButton(): Element | null {
+	const deep = (root: Document | ShadowRoot): Element | null => {
+		const found = root.querySelector('.save-file');
+		if (found) return found;
+		for (const each of root.querySelectorAll('*')) {
+			const inner = each.shadowRoot ? deep(each.shadowRoot) : null;
+			if (inner) return inner;
+		}
+		return null;
+	};
+	return deep(document);
+}
+
 interface Prompt {
 	overlayId: string;
 	kind: string;
@@ -597,6 +614,8 @@ beforeAll(async () => {
 	engine = await startMailEngine();
 	model = await startMailModel();
 	bearer = readFileSync(engine.approverTokenFile, 'utf8').trim();
+	saves = await mkdtemp(join(tmpdir(), 'loam-desktop-mail-saves-'));
+	process.env.LOAM_DESKTOP_TEST_SAVE_DIR = saves;
 	desktop = await openDesktop({ deployment: await deployment() });
 	// Through `bounded`, so a hang here fails the hook at once too.
 	await untilInstance({ ...desktop, call }, 'mail', 'ready');
@@ -612,6 +631,9 @@ afterAll(async () => {
 	await desktop?.close();
 	await engine?.close();
 	await model?.close();
+	delete process.env.LOAM_DESKTOP_TEST_SAVE_DIR;
+	// One of the files in it is as large as Loam saves.
+	if (saves) await rm(saves, { recursive: true, force: true });
 });
 
 describe('P5-A9: mail on the desktop, against the real engine', () => {
@@ -928,6 +950,84 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 			expect(request.toolNames).toContain('mail-message-open');
 			expect(request.toolNames).not.toContain('mail-message-render');
 		}
+	});
+
+	it("#6082: a message's file is saved whole by the person's click, under a plain name and marked as downloaded", async () => {
+		dataOf(await call('app-open', { instance: 'mailapp' }));
+		const state = () => inMailApp<string>('state');
+		await until(() => inMailApp<boolean>('found'), 'the mail app', 30_000, state);
+		await type('.thread-id', '11');
+		await press('.open');
+		// Its sender's name for it, which asks for another folder.
+		await until(
+			async () =>
+				(await inMailApp<string>('text', '.file'))?.includes(
+					'../Price list 2027.pdf, application/pdf, 1.9 MB'
+				) || undefined,
+			"the message's file",
+			30_000,
+			async () => inMailApp<string>('text', '.file')
+		);
+
+		// The person's own click, through WebDriver: Loam refuses a save without one.
+		await bounded('the click on Save', async () => {
+			const button = await desktop.browser.execute(saveButton);
+			await (await desktop.browser.$(button as never)).click();
+			// As the keyboard would leave it, where a click does not.
+			await desktop.browser.execute((button) => (button as unknown as HTMLElement).focus(), button);
+		});
+		await until(
+			async () =>
+				(await inMailApp<string>('text', '.file'))?.endsWith('Saved') ? true : undefined,
+			'the file to be saved',
+			30_000,
+			async () => inMailApp<string>('text', '.file')
+		);
+		// The keyboard is still on Save, which says its file, though it was Stop meanwhile.
+		const focused = await desktop.browser.execute(() => {
+			let at = document.activeElement;
+			while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+			return `${at?.localName}: ${at?.getAttribute('aria-label')}`;
+		});
+		expect(focused).toBe('button: Save file 1 of message 11');
+		expect(await readdir(saves)).toEqual(['_Price list 2027.pdf']);
+		// As the engine's `attachment_message` makes it: more than one call gives, and fetched in parts.
+		const wanted = Buffer.alloc(2_000_003);
+		for (let at = wanted.write('%PDF-1.7\n'); at < wanted.length; at++)
+			wanted[at] = at * 31 + Math.floor(at / 256);
+		const saved = join(saves, '_Price list 2027.pdf');
+		expect((await readFile(saved)).equals(wanted)).toBe(true);
+		if (process.platform === 'win32')
+			expect(await readFile(`${saved}:Zone.Identifier`, 'utf8')).toContain('ZoneId=3');
+	});
+
+	it('D275: a file of 64 MiB crosses to the desktop, and the page can still call after it', async () => {
+		const save = (size: number, name: string) =>
+			bounded(`saving ${size} bytes`, () =>
+				desktop.browser.execute(
+					async (size, name) => {
+						const { invoke } = (
+							window as unknown as {
+								__TAURI_INTERNALS__: {
+									invoke(command: string, args: unknown, options: unknown): Promise<unknown>;
+								};
+							}
+						).__TAURI_INTERNALS__;
+						const headers = { 'Loam-File-Name': name };
+						return invoke('file_save', new Uint8Array(size).fill(7), { headers }).catch(String);
+					},
+					size,
+					name
+				)
+			);
+		const most = 64 * 1024 * 1024;
+		expect(await save(most, 'most.bin')).toBe(true);
+		expect((await stat(join(saves, 'most.bin'))).size).toBe(most);
+		expect(await save(3, 'after.bin')).toBe(true);
+		expect((await readdir(saves)).filter((name) => name.endsWith('.bin')).sort()).toEqual([
+			'after.bin',
+			'most.bin',
+		]);
 	});
 
 	it('A-T5: a change over a guarded account limit returns proposed, Approve confirms or declines in the slot, and its Undo follows the same path', async () => {

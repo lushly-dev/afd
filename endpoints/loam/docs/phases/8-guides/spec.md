@@ -262,7 +262,7 @@ Every generic need surfaced by Mail (`docs/features/active/mail/mail.proposal.md
 | D237, D238 | `confirmation-list` for app reload recovery of waiting confirmations | **Done** (`#4358`) | Verified; documented in `app-kinds.md` |
 | D239 | Mounted `ui://` view reading instance images (`#4859`), calling instance tools (`#4860`), hearing changes (`#4861`) | **In progress** (`#4859`, `#4860` landed; `#4861` planned) | Tracked under `#3396`; documented in `app-kinds.md` |
 | **N1** | Sandboxed HTML content frame for native surfaces (for Mail F7m) | **Done** (D267, `#6080`) | `loam-content-frame`, listed in `reference/kit.md`; built outside phase 8 |
-| **N3** | Native app file save / download port (also desktop webview `.zip` download from phase 7 step 10b) | **Open** (`app.amendment.md` §11; phase 7 follow-up 2026-12-07) | Recorded in `STATUS.md`; tracked as follow-up |
+| **N3** | Native app file save / download port (also desktop webview `.zip` download from phase 7 step 10b) | **Done** for native apps (D275, `#6082`); the builder's `.zip` export does not use it yet | `context.files.save`; built outside phase 8. The export stays in `STATUS.md` as a follow-up |
 | **N5** | Native surface store (`AppContextV1.store`) | **Open**, non-blocking (`app.amendment.md` §11) | Recorded in `STATUS.md`; tracked as follow-up |
 | **D131** | Local-to-hosted Loam link (inbox/event pull receiver) | **Open**, deferred to hosted collaboration Loam (2027, D129) | Recorded in `STATUS.md`; out of scope here |
 

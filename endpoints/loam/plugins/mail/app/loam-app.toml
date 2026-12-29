@@ -46,6 +46,7 @@ commands = [
 	"mail-thread-list",
 	"mail-thread-open",
 	"mail-message-open",
+	"mail-attachment-open",
 	"mail-search",
 	"mail-sender-list",
 	"mail-sender-show",

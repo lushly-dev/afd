@@ -59,7 +59,8 @@ async function loadApps(raw: unknown): Promise<AppsLoad> {
 			document,
 			base,
 			() => import('@lushly-dev/loam-chrome/view'),
-			session.mountChunk
+			session.mountChunk,
+			desktopInvoke
 		)
 	);
 }

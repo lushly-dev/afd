@@ -67,7 +67,8 @@ fn the_capability_files_pin_the_main_and_host_setup_command_surfaces() {
             "allow-store-open",
             "allow-store-read",
             "allow-store-write",
-            "allow-store-move"
+            "allow-store-move",
+            "allow-file-save"
         ])
     );
 

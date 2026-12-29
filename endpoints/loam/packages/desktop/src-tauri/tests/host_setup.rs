@@ -68,6 +68,7 @@ const MAIN_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("store_read", r#"{"lease":"x","op":{"count":{}}}"#),
     ("store_write", r#"{"lease":"x","puts":[]}"#),
     ("store_move", r#"{"lease":"x","step":{"abort":{}}}"#),
+    ("file_save", "{}"),
 ];
 
 fn invoke_on(
@@ -133,7 +134,7 @@ fn p5_s9_1_cross_window_acl_origin_gate_and_deny_unknown_fields() {
         );
     }
 
-    // 2. `host-setup` is refused ALL 11 `main` commands (`setup_open` and the store's four included) and plugin commands.
+    // 2. `host-setup` is refused ALL 12 `main` commands (`setup_open`, the store's four and `file_save` included) and plugin commands.
     for (cmd, body_str) in MAIN_ONLY_COMMANDS {
         let body: Value = serde_json::from_str(body_str).unwrap();
         let err = invoke_on(

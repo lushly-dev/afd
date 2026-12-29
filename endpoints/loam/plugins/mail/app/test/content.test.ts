@@ -222,6 +222,7 @@ describe('A-T2: each view shows hostile content as text', () => {
 						text: `<script>alert(1)</script>\n  Pay${RLO} now`,
 						files: [
 							{
+								place: '2',
 								name: `invoice${RLO}fdp.exe`,
 								type: 'application/pdf',
 								size: 2048,
@@ -260,8 +261,11 @@ describe('A-T2: each view shows hostile content as text', () => {
 			},
 		]);
 		expect(view?.opened?.linksLeftOut).toBe(1);
-		expect(view?.opened?.files).toEqual([
-			'invoice[U+202E]fdp.exe, application/pdf, 2 KB: not the type it claims',
+		expect(view?.opened?.files.map((file) => [file.line, file.label])).toEqual([
+			[
+				'invoice[U+202E]fdp.exe, application/pdf, 2 KB: not the type it claims',
+				'file 1 of message 9',
+			],
 		]);
 		// The engine's facts, in the app's words and apart from content.
 		expect(view?.facts).toEqual([

@@ -12,7 +12,7 @@ import { css, html, repeat, when } from '@lushly-dev/fast-element';
 import type { Outcome, Waiting } from './changes.js';
 import type { MailReply } from './elements.js';
 import type { MailboxItem, ThreadRow } from './lists.js';
-import { isFramed, type MessageView, type RecordShown } from './reading.js';
+import { type FileShown, isFramed, type MessageView, type RecordShown } from './reading.js';
 import type { HitRow } from './search.js';
 import type { ShownLink } from './text.js';
 import {
@@ -522,6 +522,27 @@ const recordTemplate = html<RecordShown, MessageView>`
 	</li>
 `;
 
+const fileTemplate = html<FileShown, MessageView>`
+	<li class="file">
+		<span dir="auto">${(f) => f.line}</span>
+		${when(
+			(_, c) => !!hostOf(c)?.savesFiles,
+			// One button for both, so the keyboard's place on it stays. Pressed again as Loam asks, it does nothing.
+			html<FileShown, MessageView>`<violet-button
+				class="save-file"
+				appearance="secondary"
+				:ariaLabel="${(f) => `${f.saving === 'reading' ? 'Stop saving' : 'Save'} ${f.label}`}"
+				@click="${(f, c) =>
+					f.saving === 'reading'
+						? hostOf(c)?.stopSaving(c.parent.message, f.place)
+						: hostOf(c)?.saveFile(c.parent.message, f.place)}"
+				>${(f) => (f.saving === 'reading' ? 'Stop' : 'Save')}</violet-button
+			>`
+		)}
+		<span class="${(f) => (f.failed ? 'danger' : 'meta')}" role="status">${(f) => f.note}</span>
+	</li>
+`;
+
 const openedTemplate = html<MessageView, MailReply>`
 	<p class="meta">To: ${(m) => m.opened?.to ?? ''}</p>
 	${when((m) => !!m.opened?.cc, html<MessageView>`<p class="meta">Cc: ${(m) => m.opened?.cc ?? ''}</p>`)}
@@ -576,10 +597,15 @@ const openedTemplate = html<MessageView, MailReply>`
 	)}
 	${when(
 		(m) => (m.opened?.files.length ?? 0) > 0,
-		html<MessageView>`
-			<p class="label">Its files, by name: open them at the terminal</p>
+		html<MessageView, MailReply>`
+			<p class="label">
+				${(_, c) =>
+					c.parent.savesFiles
+						? 'Its files, as its sender named them: save one only if you expected it'
+						: 'Its files, by name: open them at the terminal'}
+			</p>
 			<ul class="plain">
-				${repeat((m) => m.opened?.files ?? [], html<string>`<li dir="auto">${(f) => f}</li>`)}
+				${repeat((m) => m.opened?.files ?? [], fileTemplate)}
 			</ul>
 		`
 	)}
@@ -937,6 +963,13 @@ export const mainStyles = css`
 	}
 	.message-body {
 		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.file {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		align-items: center;
 		overflow-wrap: anywhere;
 	}
 	.record {

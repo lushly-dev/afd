@@ -11,6 +11,7 @@ import { DETACHED } from './mail-gate.js';
 /** What the call was, so one code can be worded for it. */
 export type Doing =
 	| 'read'
+	| 'save'
 	| 'send'
 	| 'unsubscribe'
 	| 'approve'
@@ -57,6 +58,7 @@ const NOT_FOUND: Record<string, string> = {
 	RECORD_NOT_FOUND: 'This record is no longer here',
 	SENDER_NOT_FOUND: 'This sender is no longer here',
 	ACCOUNT_NOT_FOUND: 'This account is no longer here',
+	PART_NOT_FOUND: 'This file is no longer here',
 };
 
 const RETRY: Record<string, string> = {
@@ -73,6 +75,17 @@ const CHANGED = new Set([
 	'DRAFT_CHANGED',
 	'REPLYSET_CHANGED',
 ]);
+
+/** Why a file was not saved (#6082), Loam's own refusals among them. The view says "Not saved" before each. */
+const SAVE: Record<string, string> = {
+	FILE_TOO_LARGE: "It is over 64 MB, the most Loam saves. Get it from your provider's own app",
+	FILE_SAVE_BUSY: 'Loam is still asking where another file goes; answer that first',
+	FILE_SAVE_FAILED:
+		'It could not be written there. Choose another folder, or make room on the drive',
+	NOT_HELD: 'Your mail provider did not give this file',
+	MOUNT_TIMEOUT: 'Getting it from your mail provider took too long',
+	FILE_SAVE_UNAVAILABLE: 'Loam could not do it. Reload Loam, then save it again',
+};
 
 /** "Not sent", "Not approved", "Not unsubscribed": nothing was done. */
 function declined(doing: Doing): string {
@@ -103,6 +116,8 @@ export function explain(
 	const withMessage = (text: string) => (message ? `${text}: ${message}` : text);
 	const said = (text: string, offer: Offer): Explained => ({ code, text, offer });
 
+	const save = doing === 'save' ? SAVE[code] : undefined;
+	if (save) return said(save, 'none');
 	if (code === 'CONFIRMATION_DECLINED') return said(declined(doing), 'none');
 	if (code === 'CONFIRMATION_PENDING') {
 		const details = result.error?.details as Record<string, unknown> | undefined;

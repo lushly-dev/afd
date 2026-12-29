@@ -12,6 +12,7 @@ import type {
 	KernelPorts,
 	MountTransport,
 } from '@lushly-dev/loam-kernel';
+import type { DesktopInvoke } from './desktop-ipc.js';
 
 /** What the chrome's view chunk gives this port. */
 export interface ViewChunk {
@@ -126,7 +127,9 @@ export function webPorts(
 	loadMount: () => Promise<MountChunk>,
 	desktop = false,
 	/** `loam-host` serves this deployment, so its mounts are the relay's, which carries an approval (phase 5, 7.2). */
-	relayed = false
+	relayed = false,
+	/** The desktop's IPC, which asks the person where a file goes (D275); null in a browser, which downloads it. */
+	invoke: DesktopInvoke | null = null
 ): KernelPorts {
 	return {
 		baseUrl: base,
@@ -192,6 +195,21 @@ export function webPorts(
 					: approvals || tasks
 						? { era: 'modern', approvals, tasks }
 						: {}
+			);
+		},
+		saveFile(file) {
+			// Read at once: the click is over by the time the chunk has loaded.
+			const clicked = navigator.userActivation?.isActive === true;
+			return import('./save-file.js').then(
+				(m) => m.saveFile(file, clicked, invoke, document),
+				() => ({
+					success: false,
+					error: {
+						code: 'FILE_SAVE_UNAVAILABLE',
+						message: 'Loam could not load what saves a file',
+						suggestion: 'Ask the person to reload Loam, then save the file again',
+					},
+				})
 			);
 		},
 	};

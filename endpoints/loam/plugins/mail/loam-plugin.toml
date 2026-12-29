@@ -117,6 +117,9 @@ expose = { agent = true, palette = true, apps = true }
 expose = { apps = true }
 effects = ["inspect"]
 
+[engine.mount.commands."mail-attachment-open"]
+expose = { agent = true, palette = true, apps = true }
+
 [engine.mount.commands."mail-search"]
 expose = { agent = true, palette = true, apps = true }
 

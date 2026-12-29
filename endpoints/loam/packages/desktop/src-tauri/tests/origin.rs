@@ -5,10 +5,12 @@
 //! one, and only the check refuses it. Phase 5's step 2 adds `model_send` and `model_cancel` (its 4.2 and
 //! P5-A3: "from the sandbox proxy and a view it is refused"), and step 11b `inbound_reply` (10.8 and P6-D6: "from the
 //! proxy frame or a view is refused"). Step 11d adds the store file's four commands (10.5): refused from each frame,
-//! by effect, since a count read from the shell before and after shows nothing written.
+//! by effect, since a count read from the shell before and after shows nothing written. D275 adds `file_save`: refused
+//! from each frame before it asks the person anything.
 #[path = "support/test_dir.rs"]
 mod test_dir;
 
+use loam_desktop::file_save::{self, FileSaves};
 use loam_desktop::models::{Models, PROVIDER_UNKNOWN};
 use loam_desktop::mounts::{INSTANCE_UNKNOWN, Mounts};
 use loam_desktop::setup_window::{SetupState, host_setup_origin};
@@ -41,6 +43,9 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
         .manage(Arc::new(Mounts::new(Ok(Vec::new()))))
         .manage(Arc::new(Models::new(Ok(Vec::new()))))
         .manage(InboundState::default())
+        .manage(FileSaves::choosing(|_| {
+            panic!("a refused save asks the person nothing")
+        }))
         .manage(Arc::new(store::start(data.path(), false, false)))
         .manage(DataDirectory(data.path().to_path_buf()))
         .manage(Arc::new(SetupState::new(bundled_factory, None)))
@@ -93,6 +98,7 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
             "store_move",
             json!({ "lease": "x", "step": { "begin": {} } }),
         ),
+        ("file_save", json!({})),
     ];
 
     // The shell opens the store, makes the new profile's file `ready` and reads its count: the baseline every refused
@@ -264,4 +270,98 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
         .unwrap_err(),
         json!("DESKTOP_SETUP_INPUT_INVALID")
     );
+}
+
+/// `file_save` (D275): what the person answers decides whether and where, one asking at a time, and a request that is no
+/// file asks nothing.
+#[test]
+fn a_file_is_saved_only_where_the_person_says() {
+    let folder = test_dir::test_dir();
+    let place = folder.path().to_path_buf();
+    let (asked, asking) = std::sync::mpsc::channel::<String>();
+    let (answer, answers) = std::sync::mpsc::channel::<bool>();
+    let answers = std::sync::Mutex::new(answers);
+    let app = mock_builder()
+        .register_uri_scheme_protocol("loam", |_, _| empty())
+        .register_uri_scheme_protocol("loam-sandbox", |_, _| empty())
+        .register_uri_scheme_protocol("loam-host", |_, _| empty())
+        .invoke_handler(handler())
+        .manage(FileSaves::choosing(move |name| {
+            asked.send(name.into()).expect("the test listens");
+            let saves = answers.lock().expect("one at a time").recv();
+            saves.expect("the test answers").then(|| place.join(name))
+        }))
+        .build(tauri::generate_context!("tauri.conf.json", test = true))
+        .expect("a mock app");
+    let webview = WebviewWindowBuilder::new(&app, MAIN, Default::default())
+        .build()
+        .expect("the main webview");
+    let save = |name: Option<&str>, body: InvokeBody| {
+        let mut headers = tauri::http::HeaderMap::new();
+        headers.insert("Origin", shell_origin().parse().expect("a header value"));
+        if let Some(name) = name {
+            headers.insert(file_save::NAME_HEADER, name.parse().expect("a name"));
+        }
+        get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "file_save".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: shell_origin().parse().expect("a URL"),
+                body,
+                headers,
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|saved| saved.deserialize::<bool>().expect("whether it was saved"))
+    };
+    let list = || {
+        std::fs::read_dir(folder.path())
+            .expect("the folder")
+            .count()
+    };
+
+    // No name, a name that is no text, and no bytes: none asks.
+    for (name, body) in [
+        (None, InvokeBody::Raw(b"x".to_vec())),
+        (Some("%FF.txt"), InvokeBody::Raw(b"x".to_vec())),
+        (Some("a.txt"), InvokeBody::Json(json!({ "bytes": [1] }))),
+    ] {
+        assert_eq!(save(name, body).unwrap_err(), json!(file_save::INVALID));
+    }
+    let large = InvokeBody::Raw(vec![0; file_save::MAX_FILE + 1]);
+    assert_eq!(
+        save(Some("a.txt"), large).unwrap_err(),
+        json!(file_save::TOO_LARGE)
+    );
+    assert!(asking.try_recv().is_err());
+
+    // The person is asked with the cleaned name. While they decide, a second save is refused and asks nothing.
+    std::thread::scope(|scope| {
+        let saving = scope.spawn(|| {
+            save(
+                Some("..%2FR%C3%A9sum%C3%A9%2025%25.pdf"),
+                InvokeBody::Raw(b"%PDF".to_vec()),
+            )
+        });
+        assert_eq!(asking.recv().expect("asked"), "_Résumé 25_.pdf");
+        let second = save(Some("b.txt"), InvokeBody::Raw(b"b".to_vec()));
+        assert_eq!(second.unwrap_err(), json!(file_save::BUSY));
+        assert!(asking.try_recv().is_err());
+        answer.send(true).expect("they choose");
+        assert!(saving.join().expect("no panic").expect("saved"));
+    });
+    assert_eq!(
+        std::fs::read(folder.path().join("_Résumé 25_.pdf")).expect("the file"),
+        b"%PDF"
+    );
+
+    // They cancel: nothing is written, and the next save may ask again.
+    answer.send(false).expect("they cancel");
+    assert!(!save(Some("c.txt"), InvokeBody::Raw(b"c".to_vec())).expect("no failure"));
+    assert_eq!(list(), 1);
+    answer.send(true).expect("they choose");
+    assert!(save(Some("empty.txt"), InvokeBody::Raw(Vec::new())).expect("saved"));
+    assert_eq!(list(), 2);
 }

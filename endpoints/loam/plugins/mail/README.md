@@ -224,6 +224,9 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    [apps.mail.commands."mail-message-open"]
    expose = { agent = true, palette = true, apps = true }
 
+   [apps.mail.commands."mail-attachment-open"]
+   expose = { agent = true, palette = true, apps = true }
+
    # A message's HTML is for the person to look at: the app's alone, never the copilot's, even in a trusted app.
    [apps.mail.commands."mail-message-render"]
    expose = { apps = true }
@@ -441,6 +444,13 @@ that does not fit, on a Loam older than the frame, and where the deployment's en
 not name `mail-message-render` (step 4), as an entry written before F7m does not: Loam then gives it
 to nobody. A message over 1 MiB is held without its pictures' names, so its own pictures are left out
 too, and so is one that only a style names.
+
+A message's files are listed by name, type and size, each with Save ([#6082](https://github.com/lushly-dev/afd/issues/6082)): Loam asks where it
+goes, gives it a plain file name whatever its sender called it, and marks it as downloaded from the
+internet, so Windows and macOS treat it as they do a browser's download. The app reads the file with
+`mail-attachment-open`, which the deployment's entry for `mail` must name (step 4), up to 64 MiB, and
+never opens it. On a Loam older than its file save the files are only named, and
+`loam-mail mail-attachment-open` at a terminal still gives one.
 
 From F7i it also has `drafts` and `draft/<id>`: the open drafts and the discarded ones with when
 each goes, a new message from the account the person picks, a draft with each recipient's reason

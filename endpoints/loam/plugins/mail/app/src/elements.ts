@@ -512,6 +512,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#waiting?.close();
 		this.#screening?.close();
 		this.#stories?.close();
+		this.#reading?.leave();
 		this.guard.pause();
 		this.#attach(false); // A held send is asked only while its editor is in the page (finding 57).
 		this.#paused = { route: this.route };
@@ -630,6 +631,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#say(null);
 		this.#clearChoice();
 		if (route.view !== 'thread') this.#reading?.close();
+		else this.#reading?.leave(); // The thread before stays shown until this one has come.
 		if (route.view !== 'waiting') this.#waiting?.close();
 		if (route.view !== 'screening') this.#screening?.close();
 		if (route.view !== 'stories' && route.view !== 'story') this.#stories?.close();
@@ -887,6 +889,21 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	/** The frame could not show a message's HTML: its text is shown instead. */
 	unframed(message: number): void {
 		this.#reading?.unframed(message);
+	}
+
+	/** Whether this Loam can give the person a file (#6082); an older one cannot, and the files are only named. */
+	get savesFiles(): boolean {
+		return this.context?.files !== undefined;
+	}
+
+	/** Saves a message's file where the person chooses. Called as their click is handled, which Loam requires. */
+	saveFile(message: number, place: string): void {
+		const files = this.context?.files;
+		if (files) this.#reading?.saveFile(message, place, files);
+	}
+
+	stopSaving(message: number, place: string): void {
+		this.#reading?.stopSaving(message, place);
 	}
 
 	withdrawRecord(record: number): void {

@@ -1,6 +1,6 @@
 {
 	"identifier": "main",
-	"description": "Loam's three mount commands, the copilot's two model commands, the inbound endpoint's reply, the minimal setup_open trigger, and the store file's four commands, for the main webview only. No core or plugin permission (phase 6 specification, 10.2 and 10.8; phase 5 specification, 4.2; no-terminal amendment, 3.1 and D165; phase 6 specification, 10.5).",
+	"description": "Loam's three mount commands, the copilot's two model commands, the inbound endpoint's reply, the minimal setup_open trigger, the store file's four commands, and file_save, which asks the person where a file goes, for the main webview only. No core or plugin permission (phase 6 specification, 10.2 and 10.8; phase 5 specification, 4.2; no-terminal amendment, 3.1 and D165; phase 6 specification, 10.5; D275).",
 	"local": true,
 	"webviews": ["main"],
 	"permissions": [
@@ -14,6 +14,7 @@
 		"allow-store-open",
 		"allow-store-read",
 		"allow-store-write",
-		"allow-store-move"
+		"allow-store-move",
+		"allow-file-save"
 	]
 }

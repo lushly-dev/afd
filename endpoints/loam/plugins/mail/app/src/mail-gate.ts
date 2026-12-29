@@ -20,7 +20,10 @@ import type { MailClient } from './reply.js';
 /** The code of a write refused because the element was out of the page: nothing of it reached Mail. */
 export const DETACHED = 'MAIL_NOT_IN_PAGE';
 
-/** The commands V2, V8 and V9 call that only read. Any other is a write, refused while detached. */
+/**
+ * The commands V2, V8 and V9 call that only read. Any other is a write, refused while detached. `mail-attachment-open` is
+ * left out though it reads: a file the person was saving when they left Mail is not asked about once they are back.
+ */
 const READS: ReadonlySet<string> = new Set([
 	'confirmation-get',
 	'mail-account-list',

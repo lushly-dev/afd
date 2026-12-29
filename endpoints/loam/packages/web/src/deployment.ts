@@ -58,7 +58,8 @@ export async function readOrNotice(
 	document: Document,
 	base: string,
 	loadView: () => Promise<ViewChunk>,
-	loadMount: () => Promise<MountChunk>
+	loadMount: () => Promise<MountChunk>,
+	invoke: DesktopInvoke | null = null
 ): Promise<AppsLoad> {
 	lastLoaded = undefined;
 	const check = checkProjection(raw);
@@ -74,7 +75,8 @@ export async function readOrNotice(
 			loadView,
 			loadMount,
 			read.projection.host?.kind === 'desktop',
-			read.projection.host?.kind === 'hosted'
+			read.projection.host?.kind === 'hosted',
+			invoke
 		);
 		lastLoaded = {
 			deployment: read.projection,
