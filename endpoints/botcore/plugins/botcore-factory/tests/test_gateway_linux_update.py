@@ -519,13 +519,19 @@ class UpdateWorld:
     # -- the synthetic world
 
     def tool(self, *args: str) -> str:
-        return subprocess.run(  # noqa: S603
+        done = subprocess.run(  # noqa: S603
             ["bash", "-c", f'{self.world_cmd} "$@"', "_", *args],  # noqa: S607
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
             env=self.env,
-        ).stdout.strip()
+        )
+        if done.returncode:
+            pytest.fail(
+                f"{args!r} exited with {done.returncode}\n"
+                f"stdout:\n{done.stdout}\nstderr:\n{done.stderr}"
+            )
+        return done.stdout.strip()
 
     def start_old(self, **release: object) -> int:
         self.release(PRIOR_REV, **release)
