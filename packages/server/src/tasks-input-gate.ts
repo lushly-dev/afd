@@ -381,3 +381,20 @@ export function allowsRequestElicitationMode(
 		? allowsUrlElicitation(capabilities)
 		: allowsFormElicitation(capabilities);
 }
+
+/**
+ * The `INSUFFICIENT_SCOPE` refusal for a task-creating call when no missing scope can be named
+ * (whether the resolver returned `'defer'` or `{ missing: [] }`).
+ */
+export function taskCreationUnconfirmedScope(): CommandError {
+	return {
+		code: ErrorCodes.INSUFFICIENT_SCOPE,
+		message:
+			'Could not confirm that this token may start this task with this input; no particular scope is known to be missing',
+		suggestion:
+			'Check the input for fields the command does not take and values the caller cannot use. Making the same call without a task may give the exact reason, though it can run the command if it is accepted.',
+		recovery: { kind: 'external' },
+		details: { scopes: [] },
+		retryable: false,
+	};
+}

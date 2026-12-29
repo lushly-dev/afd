@@ -17,7 +17,7 @@ from typing import Any, Literal, cast
 from afd.core.actor import Actor
 from afd.core.clock import Clock, system_clock
 from afd.core.commands import CommandContext, CommandDefinition
-from afd.core.errors import CommandError, ErrorCodes
+from afd.core.errors import CommandError, ErrorCodes, Recovery
 from afd.core.idempotency_keys import idempotency_fields
 from afd.core.result import CommandResult, failure
 from afd.server.approval import _canonical_json, _canonical_or_none, _plain_input
@@ -164,6 +164,26 @@ __all__ = [
 # ═══════════════════════════════════════════════════════════════════════════════
 # RUNTIME
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _task_creation_unconfirmed_scope() -> CommandError:
+    """``INSUFFICIENT_SCOPE`` refusal for a task-creating call when no missing scope can be named
+    (whether the resolver returned ``"defer"`` or ``ScopeMissing(())``)."""
+    return CommandError(
+        code=ErrorCodes.INSUFFICIENT_SCOPE,
+        message=(
+            "Could not confirm that this token may start this task with this input; "
+            "no particular scope is known to be missing"
+        ),
+        suggestion=(
+            "Check the input for fields the command does not take and values the caller cannot use. "
+            "Making the same call without a task may give the exact reason, though it can run the "
+            "command if it is accepted."
+        ),
+        recovery=Recovery(kind="external"),
+        details={"scopes": []},
+        retryable=False,
+    )
 
 
 class TaskRuntime:
@@ -503,6 +523,8 @@ class TaskRuntime:
                     )
                     decision = view.decide_task_input(command.name, resolver_input)
                     if decision != "proceed":
+                        if not decision.forbidden:
+                            return failure(_task_creation_unconfirmed_scope())
                         return failure(view.insufficient_scope(decision.forbidden))
 
             if is_host_verified:

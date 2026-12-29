@@ -1037,6 +1037,11 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 	[
 		'resolver-defers',
 		async () => {
+			const UNCONFIRMED_MESSAGE =
+				'Could not confirm that this token may start this task with this input; no particular scope is known to be missing';
+			const UNCONFIRMED_SUGGESTION =
+				'Check the input for fields the command does not take and values the caller cannot use. Making the same call without a task may give the exact reason, though it can run the command if it is accepted.';
+
 			let runs = 0;
 			let creates = 0;
 			const baseStore = new InMemoryTaskStore();
@@ -1057,13 +1062,25 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 				expose: { mcp: true },
 				task: 'required',
 				confirmPrompt: 'Delete?',
-				input: z.object({ id: z.string() }),
+				input: z.object({
+					id: z.string(),
+					case: z.string().default('defer'),
+					resolved: z.boolean().default(true),
+				}),
 				async handler() {
 					runs += 1;
 					return success({ ok: true });
 				},
 			});
-			const resolver = { resolve: () => 'defer' as const };
+			const resolver = {
+				resolve: (_cmd: string, input: unknown) => {
+					const obj = input as { case?: string; resolved?: boolean } | undefined;
+					if (obj?.resolved !== true) return 'defer' as const;
+					if (obj.case === 'empty') return { missing: [] as string[] };
+					if (obj.case === 'named') return { missing: ['items:admin'] };
+					return 'defer' as const;
+				},
+			};
 			const handler = createMcpHandler({
 				name: 'srv',
 				version: '1.0.0',
@@ -1084,8 +1101,54 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			);
 			const inline = unwrapInlineResult(res.body);
 			expect(inline.success).toBe(false);
+			const deferErr = inline.error as {
+				code?: unknown;
+				message?: unknown;
+				suggestion?: unknown;
+				retryable?: unknown;
+				recovery?: { kind?: unknown };
+				details?: { scopes?: unknown };
+			};
+			expect(deferErr.details?.scopes).toEqual([]);
+			expect(deferErr.message).toBe(UNCONFIRMED_MESSAGE);
+			expect(deferErr.suggestion).toBe(UNCONFIRMED_SUGGESTION);
+			expect(deferErr.retryable).toBe(false);
+			expect(deferErr.recovery?.kind).toBe('external');
+
+			// Missing([]) on task creation uses the exact same text as Defer.
+			const emptyRes = await rpc(
+				url,
+				'tools/call',
+				{ name: 'item-delete', arguments: { id: 'x', case: 'empty' } },
+				formAndTasks({ authorization: 'Bearer tok' })
+			);
+			const emptyInline = unwrapInlineResult(emptyRes.body);
+			expect(emptyInline.success).toBe(false);
+			const emptyErr = emptyInline.error as typeof deferErr;
+			expect(emptyErr.code).toBe('INSUFFICIENT_SCOPE');
+			expect(emptyErr.details?.scopes).toEqual([]);
+			expect(emptyErr.message).toBe(UNCONFIRMED_MESSAGE);
+			expect(emptyErr.suggestion).toBe(UNCONFIRMED_SUGGESTION);
+			expect(emptyErr.retryable).toBe(false);
+			expect(emptyErr.recovery?.kind).toBe('external');
+
+			// A task-creating refusal that names a missing scope keeps today's text.
+			const namedRes = await rpc(
+				url,
+				'tools/call',
+				{ name: 'item-delete', arguments: { id: 'x', case: 'named' } },
+				formAndTasks({ authorization: 'Bearer tok' })
+			);
+			const namedInline = unwrapInlineResult(namedRes.body);
+			expect(namedInline.success).toBe(false);
+			const namedErr = namedInline.error as typeof deferErr;
+			expect(namedErr.code).toBe('INSUFFICIENT_SCOPE');
+			expect(namedErr.details?.scopes).toEqual(['items:admin']);
+			expect(namedErr.message).toBe('The access token lacks a scope this call needs');
+			expect(String(namedErr.suggestion)).toContain('items:admin');
+
 			return {
-				inlineErrorCode: (inline.error as { code?: unknown } | undefined)?.code,
+				inlineErrorCode: deferErr.code,
 				tasksRecorded: creates,
 				handlerRuns: runs,
 			};
