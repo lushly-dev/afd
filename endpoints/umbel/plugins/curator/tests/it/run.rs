@@ -280,6 +280,37 @@ async fn a_run_drafts_at_most_max_proposals_in_candidate_id_order() {
 }
 
 #[tokio::test]
+async fn a_stale_candidate_past_the_withdrawal_cap_is_not_drafted_over() {
+    let mut fx = Fx::new();
+    fx.pack(|pack| pack.replace("max_proposals = 20", "max_proposals = 50"));
+    for n in 1..=51 {
+        plain(&mut fx, n);
+    }
+    fx.at(day(8));
+    assert_eq!(fx.report().await["counts"]["drafted"], 50);
+    assert_eq!(fx.report().await["counts"]["drafted"], 1);
+
+    // A refused key leaves a ready candidate with the old proposal and an advanced
+    // draft number. All 51 would draft again if the planner skipped no withdrawals.
+    for id in (1..=51).map(candidate) {
+        let mut body = fx.curator_body("candidate", &id).unwrap();
+        body["status"] = json!("ready");
+        body["drafts"] = json!(2);
+        fx.put_curator_record("candidate", &id, body, &["principal:human:local", "space"]);
+    }
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["withdrawn"], 50, "{report}");
+    assert_eq!(report["counts"]["drafted"], 0);
+    assert_eq!(report["refused"], json!([]));
+    assert_eq!(report["counts"]["remaining"], 1);
+
+    let report = fx.report().await;
+    assert_eq!(report["counts"]["withdrawn"], 1, "{report}");
+    assert_eq!(report["counts"]["drafted"], 50);
+    assert_eq!(report["refused"], json!([]));
+}
+
+#[tokio::test]
 async fn the_scan_rotates_so_every_record_is_reached_across_runs() {
     let mut fx = Fx::new();
     for n in 1..=5 {

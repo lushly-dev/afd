@@ -328,9 +328,10 @@ fn plan(_input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
         let Some(proposal) = review.open_draft() else {
             continue;
         };
-        let stale = refs
-            .get(&review.doc)
-            .is_none_or(|meta| meta.hash != review.base_hash)
+        let stale = review.status == ReviewStatus::Refused
+            || refs
+                .get(&review.doc)
+                .is_none_or(|meta| meta.hash != review.base_hash)
             || (review.status == ReviewStatus::Ready
                 && review
                     .drafts
