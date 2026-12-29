@@ -37,6 +37,27 @@ interface ServerCardHttpVector {
 	};
 }
 
+interface HostValidationVector {
+	id: string;
+	description: string;
+	allowedHosts?: string[];
+	host?: string;
+	hostParts?: {
+		prefix: string;
+		repeatChar: string;
+		repeatCount: number;
+		suffix: string;
+	};
+	expect: {
+		status?: number;
+		statusByLanguage?: {
+			typescript: number;
+			python: number;
+			rust: number;
+		};
+	};
+}
+
 interface ServerCardVectors {
 	schemaUrl: string;
 	schemaSha256: string;
@@ -50,6 +71,7 @@ interface ServerCardVectors {
 	}>;
 	etag: Array<{ id: string; ifNoneMatch: string; etag: string; expect: boolean }>;
 	http: ServerCardHttpVector[];
+	hostValidation: HostValidationVector[];
 }
 
 const VECTORS: ServerCardVectors = JSON.parse(
@@ -307,6 +329,43 @@ describe('spec/vectors/server-card.json http (SC3 to SC6)', () => {
 		expect(SERVER_CARD_NEGOTIATED_VERSIONS).toContain('2026-07-28');
 		expect(SERVER_CARD_NEGOTIATED_VERSIONS).toContain('2025-11-25');
 	});
+});
+
+function resolveVectorHost(tc: HostValidationVector): string {
+	if (tc.host !== undefined) return tc.host;
+	if (!tc.hostParts) throw new Error(`hostValidation vector ${tc.id} missing host/hostParts`);
+	return `${tc.hostParts.prefix}${tc.hostParts.repeatChar.repeat(tc.hostParts.repeatCount)}${tc.hostParts.suffix}`;
+}
+
+describe('spec/vectors/server-card.json hostValidation (SC6)', () => {
+	for (const tc of VECTORS.hostValidation) {
+		it(`${tc.id}: ${tc.description}`, async () => {
+			const hostHeader = resolveVectorHost(tc);
+			const expectedStatus = tc.expect.status ?? tc.expect.statusByLanguage?.typescript;
+			if (expectedStatus === undefined) {
+				throw new Error(`hostValidation vector ${tc.id} missing expected status`);
+			}
+			const serverOptions: McpHandlerOptions = {
+				...BASE_OPTIONS,
+				serverCard: SAMPLE_CARD,
+				...(tc.allowedHosts !== undefined ? { allowedHosts: tc.allowedHosts } : {}),
+			};
+			await withServer(serverOptions, async (port) => {
+				const head = Buffer.from(
+					`GET /mcp/server-card HTTP/1.1\r\nHost: ${hostHeader}\r\nConnection: close\r\n\r\n`,
+					'utf8'
+				);
+				const res = await sendRaw(port, head);
+				expect(res.status).toBe(expectedStatus);
+				if (expectedStatus === 200) {
+					expect(res.headers).toMatchObject(CORS_HEADERS);
+				} else {
+					expectNoCors(res.headers);
+					expect(res.headers.etag).toBeUndefined();
+				}
+			});
+		});
+	}
 });
 
 describe('server-card routing and request checks (SC1, SC4, SC6)', () => {

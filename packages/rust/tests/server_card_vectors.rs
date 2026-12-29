@@ -386,6 +386,86 @@ async fn http_vectors_plain_service() {
 }
 
 #[tokio::test]
+async fn host_validation_vectors() {
+    let data = vectors();
+    let server = base_server().with_server_card(sample_card()).unwrap();
+
+    for case in data["hostValidation"].as_array().unwrap() {
+        let id = case["id"].as_str().unwrap();
+        let host_value = if let Some(host) = case.get("host").and_then(Value::as_str) {
+            host.to_owned()
+        } else {
+            let parts = case["hostParts"].as_object().unwrap();
+            let prefix = parts["prefix"].as_str().unwrap();
+            let ch = parts["repeatChar"].as_str().unwrap();
+            let count = parts["repeatCount"].as_u64().unwrap() as usize;
+            let suffix = parts["suffix"].as_str().unwrap();
+            format!("{prefix}{}{suffix}", ch.repeat(count))
+        };
+        let opts = match case.get("allowedHosts").and_then(Value::as_array) {
+            Some(list) => HttpOptions {
+                allowed_hosts: list
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect(),
+                ..Default::default()
+            },
+            None => HttpOptions::default(),
+        };
+        let expected_status = case["expect"]
+            .get("status")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                case["expect"]
+                    .get("statusByLanguage")
+                    .and_then(|m| m.get("rust"))
+                    .and_then(Value::as_u64)
+            })
+            .unwrap_or_else(|| panic!("case {id}: missing expected status"))
+            as u16;
+
+        let service = server.try_streamable_http_service(opts).unwrap();
+        let req = http::Request::get("/mcp/server-card")
+            .header(
+                http::header::HOST,
+                http::HeaderValue::from_bytes(host_value.as_bytes()).unwrap(),
+            )
+            .body(Full::new(bytes::Bytes::new()))
+            .unwrap();
+        let res = service.oneshot(req).await.unwrap();
+        assert_eq!(
+            res.status().as_u16(),
+            expected_status,
+            "case {id}: host={:?}",
+            if host_value.len() > 64 {
+                let prefix: String = host_value.chars().take(32).collect();
+                format!("{prefix}...({} bytes)", host_value.len())
+            } else {
+                host_value.clone()
+            }
+        );
+        if expected_status == 200 {
+            assert_eq!(
+                res.headers()
+                    .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .and_then(|v| v.to_str().ok()),
+                Some("*"),
+                "case {id}: ACAO"
+            );
+        } else {
+            assert!(
+                res.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+                "case {id}: must not send Access-Control-Allow-Origin"
+            );
+            assert!(
+                res.headers().get(ETAG).is_none(),
+                "case {id}: must not send ETag"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn nested_mount_and_edge_cases() {
     let server = base_server().with_server_card(sample_card()).unwrap();
     let expected_etag = server.server_card().unwrap().etag();

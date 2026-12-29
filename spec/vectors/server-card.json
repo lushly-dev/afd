@@ -91,6 +91,72 @@
 			}
 		},
 		{
+			"id": "valid-zero-padded-port",
+			"description": "Zero-padded numeric port in card URLs is accepted",
+			"config": {
+				"name": "com.example/padded-port",
+				"description": "Server with a zero-padded port in its URLs",
+				"remoteUrl": "https://x.example:000443/mcp",
+				"websiteUrl": "https://x.example:000443/docs",
+				"repository": {
+					"source": "github",
+					"url": "https://x.example:000443/org/repo"
+				}
+			},
+			"expect": {
+				"accepted": true,
+				"path": "/mcp/server-card"
+			}
+		},
+		{
+			"id": "invalid-remote-url-port-over-65535",
+			"description": "Remote URL with a port above 65535 is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://x.example:65536/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-zero-padded-over-65535",
+			"description": "Remote URL with a zero-padded port above 65535 is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://x.example:00065536/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-empty-port",
+			"description": "Remote URL with an empty port is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://x.example:/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-signed-port",
+			"description": "Remote URL with a signed port is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://x.example:+443/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
 			"id": "invalid-name-no-slash",
 			"description": "Server name without namespace/name slash is rejected",
 			"config": {
@@ -600,6 +666,332 @@
 				"statusIn": [404, 405],
 				"cors": false,
 				"hasEtag": false
+			}
+		}
+	],
+	"hostValidation": [
+		{
+			"id": "loopback-bare",
+			"description": "Default loopback allows bare localhost",
+			"host": "localhost",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "loopback-port",
+			"description": "Default loopback allows localhost with a port",
+			"host": "localhost:8080",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "loopback-uppercase",
+			"description": "Default loopback matches hostnames case-insensitively",
+			"host": "LOCALHOST:8080",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "loopback-ipv4-port",
+			"description": "Default loopback allows 127.0.0.1 with a port",
+			"host": "127.0.0.1:3100",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "loopback-ipv6-bare",
+			"description": "Default loopback allows bracketed IPv6 loopback",
+			"host": "[::1]",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "loopback-ipv6-port",
+			"description": "Default loopback allows bracketed IPv6 loopback with a port",
+			"host": "[::1]:8080",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "zero-padded-port",
+			"description": "Zero-padded port in Host header is accepted",
+			"host": "localhost:000080",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "zero-padded-port-ipv6",
+			"description": "Zero-padded port on bracketed IPv6 Host header is accepted",
+			"host": "[::1]:000443",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "zero-padded-port-5000-zeros",
+			"description": "Very long leading-zero prefix before a valid port is accepted without error",
+			"hostParts": {
+				"prefix": "localhost:",
+				"repeatChar": "0",
+				"repeatCount": 5000,
+				"suffix": "80"
+			},
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "port-zero",
+			"description": "Port 0 is accepted as a valid u16 port",
+			"host": "localhost:0",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "port-zero-padded-zeros",
+			"description": "All-zero port longer than 5 digits is accepted as port 0",
+			"host": "localhost:000000",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "port-max",
+			"description": "Port 65535 is accepted",
+			"host": "localhost:65535",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "port-zero-padded-max",
+			"description": "Zero-padded port 65535 is accepted",
+			"host": "localhost:00065535",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "port-over-65535",
+			"description": "Port above 65535 is refused with 400",
+			"host": "localhost:65536",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-zero-padded-over-65535",
+			"description": "Zero-padded port above 65535 is refused with 400",
+			"host": "localhost:00065536",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-empty",
+			"description": "Empty port after colon is refused with 400",
+			"host": "localhost:",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-empty-ipv6",
+			"description": "Empty port after bracketed IPv6 colon is refused with 400",
+			"host": "[::1]:",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-plus-signed",
+			"description": "Plus-signed port is refused with 400",
+			"host": "localhost:+80",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-minus-signed",
+			"description": "Minus-signed port is refused with 400",
+			"host": "localhost:-80",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-non-numeric",
+			"description": "Non-numeric port is refused with 400",
+			"host": "localhost:abc",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-very-long",
+			"description": "Very long non-zero port is refused with 400",
+			"hostParts": {
+				"prefix": "localhost:",
+				"repeatChar": "9",
+				"repeatCount": 5000,
+				"suffix": ""
+			},
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "port-very-long-zero-padded-overflow",
+			"description": "Very long leading zeros before an out-of-range port is refused with 400",
+			"hostParts": {
+				"prefix": "localhost:",
+				"repeatChar": "0",
+				"repeatCount": 5000,
+				"suffix": "999999"
+			},
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "host-userinfo",
+			"description": "Host carrying userinfo is refused with 400",
+			"host": "user@localhost",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "host-non-ascii",
+			"description": "Non-ASCII Host header is refused with 400",
+			"host": "café.example",
+			"expect": {
+				"status": 400
+			}
+		},
+		{
+			"id": "host-disallowed",
+			"description": "Host outside default loopback allowlist is refused",
+			"host": "evil.example.net",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 421,
+					"rust": 403
+				}
+			}
+		},
+		{
+			"id": "allowed-bare-host-no-port",
+			"description": "Bare hostname entry in allowedHosts admits matching Host without port",
+			"allowedHosts": ["umbel.example.com"],
+			"host": "umbel.example.com",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "allowed-bare-host-with-port",
+			"description": "Bare hostname entry in allowedHosts admits matching Host with any port",
+			"allowedHosts": ["umbel.example.com"],
+			"host": "umbel.example.com:8443",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "allowed-bare-host-zero-padded-port",
+			"description": "Bare hostname entry in allowedHosts admits matching Host with a zero-padded port",
+			"allowedHosts": ["umbel.example.com"],
+			"host": "umbel.example.com:008443",
+			"expect": {
+				"status": 200
+			}
+		},
+		{
+			"id": "allowed-host-port-exact",
+			"description": "host:port entry matches that port in Python and Rust; TypeScript accepts hostnames without ports only",
+			"allowedHosts": ["localhost:8080"],
+			"host": "localhost:8080",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 200,
+					"rust": 200
+				}
+			}
+		},
+		{
+			"id": "allowed-host-port-zero-padded",
+			"description": "host:port entry matches the same numeric port when zero-padded in Python and Rust; refused in TypeScript",
+			"allowedHosts": ["localhost:8080"],
+			"host": "localhost:008080",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 200,
+					"rust": 200
+				}
+			}
+		},
+		{
+			"id": "allowed-host-port-wrong-port",
+			"description": "host:port entry refuses a different port in every language",
+			"allowedHosts": ["localhost:8080"],
+			"host": "localhost:9090",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 421,
+					"rust": 403
+				}
+			}
+		},
+		{
+			"id": "allowed-host-port-missing-port",
+			"description": "host:port entry refuses a Host header without a port in every language",
+			"allowedHosts": ["localhost:8080"],
+			"host": "localhost",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 421,
+					"rust": 403
+				}
+			}
+		},
+		{
+			"id": "allowed-wildcard-port-with-port",
+			"description": "host:* entry is Python-only; refused in TypeScript and Rust",
+			"allowedHosts": ["umbel.example.com:*"],
+			"host": "umbel.example.com:8443",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 200,
+					"rust": 403
+				}
+			}
+		},
+		{
+			"id": "allowed-wildcard-port-no-port",
+			"description": "host:* entry matches bare host in Python; refused in TypeScript and Rust",
+			"allowedHosts": ["umbel.example.com:*"],
+			"host": "umbel.example.com",
+			"expect": {
+				"statusByLanguage": {
+					"typescript": 403,
+					"python": 200,
+					"rust": 403
+				}
 			}
 		}
 	]
