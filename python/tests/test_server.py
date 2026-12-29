@@ -320,6 +320,33 @@ class TestMCPServer:
         assert result.data["echo"] == "hello"
 
     @pytest.mark.asyncio
+    async def test_reuse_execution_settings_until_hook_changes(self, monkeypatch):
+        from afd.server import factory
+
+        server = create_server("test-app")
+        configs = []
+        observed = []
+        execute = factory.execute_command
+
+        async def capture(*args, **kwargs):
+            configs.append(kwargs["config"])
+            return await execute(*args, **kwargs)
+
+        monkeypatch.setattr(factory, "execute_command", capture)
+
+        @server.command(name="message-echo", description="Echo input")
+        async def echo(input):
+            return success(input)
+
+        for value in (1, 2):
+            assert (await server.execute("message-echo", {"x": value})).data == {"x": value}
+        assert configs[0] is configs[1]
+
+        server.config.on_command = lambda name, data, result: observed.append(result.data)
+        await server.execute("message-echo", {"x": 3})
+        assert observed == [{"x": 3}]
+
+    @pytest.mark.asyncio
     async def test_execute_nonexistent(self):
         server = create_server("test-app")
         result = await server.execute("nonexistent", {})

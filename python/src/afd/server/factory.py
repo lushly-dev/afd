@@ -168,6 +168,7 @@ from afd.server.decorators import (
     validate_command_input,
 )
 from afd.server.elicitation import MAX_IN_BAND_ROUNDS, ElicitationRound
+from afd.server.execution_config import execution_config
 from afd.server.first_class import check_first_class_tools, normalize_first_class_tools
 from afd.server.handshake import (
     ToolList as _ToolList,
@@ -184,6 +185,8 @@ from afd.server.human_relay import (
     HumanRelayGate,
     bind_human_relay_channel,
     bind_relay_wire,
+    current_human_relay_channel,
+    current_relay_wire,
 )
 from afd.server.instance_state import (
     ServerInstances,
@@ -385,6 +388,7 @@ class MCPServer:
         self._metadata: dict[str, CommandMetadata] = {}
         self._mcp_server: Any = None
         self._stateless_http = False
+        self._execution_configs: dict[bool, CommandExecutionConfig] = {}
         self._middleware: list[CommandMiddleware] = list(config.middleware)
         self._context_state = SessionContextState()
         self._bootstrap_commands: list[CommandDefinition] | None = None
@@ -1210,6 +1214,15 @@ class MCPServer:
     ]:
         relay_dispatch = pop_relay_dispatch_admission(context)
         before_task_handler = pop_before_task_handler(context)
+        # Nested calls must mask ambient state. Admission itself is always per dispatch.
+        if (
+            current_human_relay_channel() is None
+            and current_relay_wire() is None
+            and _approver.current_approver_call() is None
+        ):
+            with admission_for(context, command) as record:
+                yield record, relay_dispatch, before_task_handler, context
+            return
         with (
             bind_human_relay_channel(None),
             bind_relay_wire(None),
@@ -1291,22 +1304,11 @@ class MCPServer:
         remote = (
             bool(context.extra.get("remote")) if context is not None and context.extra else False
         )
-        config = CommandExecutionConfig(
-            lookup=self._find_command,
-            lookup_apps=self._registry.get,
-            list_commands=lambda: list(self._get_command_index().values()),
-            middleware=self._middleware,
-            dev_mode=self.config.dev_mode,
-            call_grant=self.config.call_grant,
-            context_defaults=ContextDefaults(clock=self.config.clock, random=self.config.random),
-            default_timeout_ms=self._default_timeout_ms,
-            logger=logger,
-            stamp_metadata=True,
-            context_scope=self._context_scope_for_execution,
-            before_request=self._check_before_request if _check_before_request else None,
-            active_context_getter=lambda _ctx: self._context_state.get_active(),
-            is_hidden=self._is_hidden_for_execution,
-            is_shown=self._is_shown_for_execution,
+        result = await execute_command(
+            name,
+            input,
+            context,
+            config=execution_config(self, _check_before_request),
             not_found_builder=lambda unknown, names: command_not_found(
                 unknown,
                 names,
@@ -1318,21 +1320,6 @@ class MCPServer:
                     meta_tools=_meta_tools,
                 ),
             ),
-            validate_input=self._validate_for_execution,
-            post_validate=self._post_validate_for_execution,
-            admission_scope=self._admission_scope_for_execution,
-            check_admission=self._check_admission_for_execution,
-            invoke_handler=self._invoke_handler_for_execution,
-            after_execute=self._refresh_dynamic_tools,
-            idempotency=self._idempotency,
-            on_command=self.config.on_command,
-            on_error=self.config.on_error,
-        )
-        result = await execute_command(
-            name,
-            input,
-            context,
-            config=config,
             output_budget=output_budget,
         )
         # Already a CommandResult: the shared executor coerces a handler's or a middleware's
