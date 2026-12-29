@@ -24,7 +24,7 @@ import {
 	type ShellPage,
 	serveDeployment,
 } from '../harness';
-import { openMenu, seen } from './folder-support';
+import { newButton, openMenu, seen } from './folder-support';
 import { createNote, editorView, open } from './support';
 
 let browser: Browser;
@@ -208,6 +208,32 @@ interface Reached {
 const shown = () => shelf.calls.filter(({ command }) => command === 'clip-get');
 
 describe("D270: a connected app's document in a tab", () => {
+	it.each(['New', 'row'])('keeps focus in the %s menu when the page arrives', async (menu) => {
+		const { page, context, ids } = await begin('Lagoon');
+		let release = () => {};
+		shelf.pageGate = new Promise((resolve) => {
+			release = resolve;
+		});
+		try {
+			await row(page, 'Opening').click();
+			await seen(() => shown().length).toBe(1);
+			if (menu === 'New') await newButton(page).click();
+			else await openMenu(page, `doc:${ids.Opening}`);
+			const item = page.locator(
+				`${menu === 'New' ? 'loam-new-menu' : 'loam-documents-sidebar .menu'} [role="menuitem"]:visible:focus`
+			);
+			await item.waitFor();
+			const title = await item.textContent();
+			release();
+			await seen(async () => headed(await pageIn(page))).toBe('Opening');
+			expect(await item.allTextContents()).toEqual([title]);
+		} finally {
+			release();
+			shelf.pageGate = undefined;
+			await context.close();
+		}
+	});
+
 	it('shows its own page, one for each document, from a press, its address and Back', async () => {
 		const opened = await begin('Atlas');
 		const { page, project, ids } = opened;

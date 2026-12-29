@@ -20,6 +20,7 @@ import type { DocumentTypeV1, NewItemV1 } from '@lushly-dev/loam-sdk';
 import '@lushly-dev/violet-elements/menu/define';
 import '@lushly-dev/violet-elements/menu-item/define';
 import type { VioletMenu } from '@lushly-dev/violet-elements/menu';
+import { waits } from '../sections/late-answer.js';
 
 /** What this chunk reads of the shell, so it imports nothing first paint holds but FAST (2.4). */
 export interface NewHost {
@@ -115,14 +116,18 @@ export async function runNew(
 	at = call?.<{ scope: ScopeV1 }>('scope-get')
 ): Promise<void> {
 	if (!call) return;
+	// A second press can come while the first choice still loads its code.
+	const { goesOn, end } = waits();
 	try {
 		const { makeNew } = await import('./run-new.js');
-		await makeNew(host, item, call, (await at)?.data?.scope);
+		await makeNew(host, item, call, goesOn, (await at)?.data?.scope);
 	} catch {
 		await call('toast-show', {
 			tone: 'danger',
 			message: `${item.title} could not be created. Reload the page`,
 		});
+	} finally {
+		end();
 	}
 }
 

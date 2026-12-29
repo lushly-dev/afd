@@ -617,6 +617,43 @@ describe('D271: what New says when the app does not make it', () => {
 		await context.close();
 	});
 
+	it.each(['notes/blank', 'stationer-label/blank'])(
+		'keeps focus in New while %s opens its tab',
+		async (type) => {
+			const { page, context } = await begin('Lagoon');
+			await page.evaluate(() => {
+				type Call = (name: string, ...args: unknown[]) => Promise<unknown>;
+				const { kernel } = document.querySelector('loam-shell') as unknown as {
+					kernel: { personCall(): Call };
+				};
+				const personCall = kernel.personCall.bind(kernel);
+				kernel.personCall = () => {
+					const call = personCall();
+					return async (name, ...args) => {
+						if (name === 'document-open')
+							await new Promise<void>((resolve) => {
+								window.addEventListener('open-tab', () => resolve(), { once: true });
+								document.body.dataset.waiting = '';
+							});
+						return call(name, ...args);
+					};
+				};
+			});
+			await openNew(page);
+			await entry(page, type).click();
+			await page.locator('body[data-waiting]').waitFor();
+			await openNew(page);
+			await expect.poll(() => focused(page)).toBe('Card');
+			await page.evaluate(() => window.dispatchEvent(new Event('open-tab')));
+			await page.locator('loam-editor-frame').waitFor();
+			await editorIdle(page);
+			await settle(page);
+			expect(await focused(page)).toBe('Card');
+			expect(await newButton(page).getAttribute('aria-expanded')).toBe('true');
+			await context.close();
+		}
+	);
+
 	it('says that it is being made, and leaves who has gone on where they are', async () => {
 		const { page, context, project } = await begin('Gemini');
 		const release = hold();
