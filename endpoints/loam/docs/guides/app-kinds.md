@@ -59,6 +59,45 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   Give each tool the exact name its server uses, or it stays closed. A tool that deletes must report `destructive: true` from the server, or have `destructive = true` on its entry under `commands`. A tool that changes something and gives no `effects` asks every time. A plain MCP server's own hint counts here: `destructiveHint: true` asks, and with no hint a tool that changes something asks until its entry says `destructive = false`.
 
   An owner's yes is for one server. Loam can't see a changed address behind the same instance, so give a different server a new instance id.
+- **A command for people only (D276):** say that no agent may run a command, such as one that approves something, with `people_only` on its tool (manifest version 5 or later):
+
+  ```toml
+  [[mount.tools]]
+  tool = "picture-approve"
+  effects = ["store-write"]
+  people_only = true
+  ```
+
+  No agent can run the command, and neither can another app. A trusted app, an owner's yes and `expose = { agent = true }` don't change that. Loam offers it to no agent, and its search and its lists of commands leave it out for them. An agent that calls it by name is told to ask the person. A specialist or a document type that names the tool fails `loam app check`, and Settings offers no rule about agents for it.
+
+  Give the tool's name as your server lists it. A misspelled entry keeps nothing from agents. With `mount.only`, `loam app check` refuses an entry that `only` leaves out. Without it, Loam finds out when it connects: the console shows a warning on the app's panel, with the app's other warnings, and `app-instance-list` has it too. Look there after you connect the app.
+
+  Your page calls the command as it calls any other tool, and the deployment opens it to people in the usual way, with `expose = { palette = true }`. The shell's search then offers it too. Loam can't see a press inside your page, so it asks the person in its own dialog each time your page calls the command. An old yes never answers a later call. After a no, the same call is turned down for a minute without asking. The command can't take a file from the page: send the file with another command first, then name it here. The journal keeps the call with your app's page and the question the person answered.
+
+  If the person is looking at something else, the question waits in their inbox. Your page's call ends at once with `CONFIRMATION_PENDING`, and `error.details.notification` holds the question's id. The command runs when they say yes, without your page. To learn what became of it, call the same tool again with that id. Such a call asks nothing and runs nothing:
+
+  ```js
+  // `app` is the MCP Apps client your page already calls tools with
+  const learned = await app.callServerTool({
+    name: "picture-approve",
+    arguments: { picture: "pic_1" },
+    _meta: { "dev.loam/asked": id },
+  });
+  // learned.structuredContent.data: { state, result?, reason?, expiresAt }
+  ```
+
+  `state` is `pending`, `confirmed`, `declined`, `expired` or `withdrawn`. When it is `confirmed`, `result` says whether the command worked and what it answered. A call without the id is a new question. A question expires after 10 minutes.
+
+  To approve many things at once, make it one command that names them all, so the person is asked once. Loam puts at most five questions from one app in the inbox within 10 minutes, answered or not, and refuses the next with `RATE_LIMITED`. While its dialog is open, another call that needs one gets `OVERLAY_MODAL_BUSY`.
+
+  What this does not cover:
+  - Your server. Anyone who can reach it without Loam can call the tool, so it still checks who is calling.
+  - Its name. An agent may still read it in the deployment's settings, in a question that waits in the inbox or in how often the app is used.
+  - What your page and your server say. The dialog shows the title your server gives the command, so give it a clear one, and under it the command's own name. It shows what your page sends as well, so send a name the person knows beside an id: `d_81f3` alone doesn't say what they approve.
+  - An agent that controls the person's own screen, which can press what the person can.
+  - On a hosted Loam, the server takes the page's word for whether an agent is asking. The dialog is the page's.
+
+  A Loam from before this key refuses the whole manifest, with `MANIFEST_UNKNOWN_KEY`, so the app does not load there and nothing opens.
 - **Specialists (D253):** while the app is trusted, Loam's own agent can hand a whole task in it to a specialist. Without any work from you that is one with every command the app opens to agents, up to 124. Declare your own to narrow what each may use and to say how the work is done, with the server's tool names as `mount.only` or `[[mount.tools]]` lists them:
 
   ```toml

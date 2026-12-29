@@ -14,6 +14,8 @@ export interface CatalogCommandV1 extends CommandFlags {
 	trust?: TrustedCallV1;
 	/** Whether it sends something out, by its manifest or deployer (#5633, #6172). */
 	sends?: true;
+	/** Its manifest says that only a person may run it (#6402): closed to agents and apps, whatever opens the rest. */
+	peopleOnly?: true;
 	name: string;
 	/** The server's own name for it. */
 	tool: string;

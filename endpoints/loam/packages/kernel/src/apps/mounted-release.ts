@@ -386,11 +386,19 @@ export function createInstanceHold(
 
 export type InstanceHold = ReturnType<typeof createInstanceHold>;
 
-/** A read a preview may name: reported, no mutation, not destructive, and not itself held for approval. */
+/** A read a preview may name: reported, no mutation, not destructive, and not itself held for approval or a person. */
 export function releasableRead(
-	read: { mutation: boolean; destructive: boolean; approval?: 'required' } | undefined
+	read:
+		| { mutation: boolean; destructive: boolean; approval?: 'required'; peopleOnly?: true }
+		| undefined
 ): boolean {
-	return read !== undefined && !read.mutation && !read.destructive && read.approval !== 'required';
+	return (
+		read !== undefined &&
+		!read.mutation &&
+		!read.destructive &&
+		read.approval !== 'required' &&
+		!read.peopleOnly
+	);
 }
 
 /**

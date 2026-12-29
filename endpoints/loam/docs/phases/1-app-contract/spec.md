@@ -342,7 +342,7 @@ It has a refusal case for each closed object, in `manifest/src/profile-cases.jso
 | `plugin.id` | The core's pattern, and not a shell domain or `afd`: `SHELL_DOMAINS_V1` is the architecture's section 5 list with `status` added (D68), and `auth`, the domain of the `auth-*` commands it names. Otherwise `MANIFEST_ID_RESERVED` |
 | `native` | `{ entry }`, a relative path to a JavaScript file. Required when and only when `kind = "native"`, in `allOf` |
 | `view` | `{ handlers? }`, a relative path to a single HTML file. Allowed only when `kind = "view"`, in `allOf` |
-| `mount` | `{ prefix, transport, only?, tools? }`. The rules `mounted` and `mount-prefix` tie it to the kind and to `plugin.domains`. `transport` is `http` or `stdio`. `tools[]` admits `tool`, `name` and `effects` of the core's keys, the profile narrowing `confirm_prompt`, `approval` and `first_class` away: the shell has no gate to back the first two in phase 1, and no first-class list. `command`, `cwd`, `env`, `bearer`, `bind_space`, `url` and `bearer_env` are not admitted. From version 5 a tool also takes `sends` ([#5633](https://github.com/lushly-dev/afd/issues/5633)): whether running it sends something out of the app. `external` alone is taken to send; `sends = false` says the outside service only does the command's own work, such as making a picture. It takes `acts_on` too ([#5635](https://github.com/lushly-dev/afd/issues/5635)): the tool's input that holds the id of the one thing it acts on, so the app's open page can show where an agent works ([phase 5's 9.2](../5-copilot/spec.md#agents-at-work-5635-d255)) |
+| `mount` | `{ prefix, transport, only?, tools? }`. The rules `mounted` and `mount-prefix` tie it to the kind and to `plugin.domains`. `transport` is `http` or `stdio`. `tools[]` admits `tool`, `name` and `effects` of the core's keys, the profile narrowing `confirm_prompt`, `approval` and `first_class` away: the shell has no gate to back the first two in phase 1, and no first-class list. `command`, `cwd`, `env`, `bearer`, `bind_space`, `url` and `bearer_env` are not admitted. From version 5 a tool also takes `sends` ([#5633](https://github.com/lushly-dev/afd/issues/5633)): whether running it sends something out of the app. `external` alone is taken to send; `sends = false` says the outside service only does the command's own work, such as making a picture. It takes `acts_on` too ([#5635](https://github.com/lushly-dev/afd/issues/5635)): the tool's input that holds the id of the one thing it acts on, so the app's open page can show where an agent works ([phase 5's 9.2](../5-copilot/spec.md#agents-at-work-5635-d255)). And `people_only` ([#6402](https://github.com/lushly-dev/afd/issues/6402)): only a person may run the tool, never an agent or another app ([7.4](#74-exposure-and-trust)) |
 | `app` | `{ scope_levels? }`, each `workspace` or `project`, default `["workspace"]`. Recorded and shown in phase 1; phase 2 acts on it (D29) |
 | `grants[]` | `name`, `required` (default `true`), `reason`. The core refuses `targets` and `allow`. The name is checked at load against the [grant catalog](#43-grants), not by the schema (K6). A `mounted` manifest declares none: `GRANT_NOT_APPLICABLE` |
 | `commands[]` | Allowed when `kind` is `native` or `view`. A `mounted` manifest has none (the rule `mounted`) |
@@ -1607,6 +1607,31 @@ callee's declaration, which annotates D30.
     address, which never leaves the deployment. So Loam does not see a deployer give the same instance another
     address: a different server takes a new instance id, or an owner turns trust off.
   - A plugin's own manifest cannot say it is trusted.
+- **Amended by [#6402](https://github.com/lushly-dev/afd/issues/6402)** (D276, 2026-12-29): a **command for people only**. A tool with `people_only = true` in
+  the manifest's `mount.tools` is closed to agents and to other apps, whatever the entry, a command's override or trust opens.
+  - Discovery writes `peopleOnly: true` on the catalog command, with `expose.agent` false and no `trust` or `expose.apps`. One
+    entry that says so is enough: it counts by the tool's exact name, by the command name its tool comes to and by the name
+    it gives the command, whatever another entry says of the same tool. An entry that means none of the server's tools is
+    an `INSTANCE_OVERRIDE_UNKNOWN` warning, before the instance's others.
+  - For an agent, `palette-search` and `app-command-list` leave it out, the second counting it in `hidden`, and
+    `autonomy-get` answers as for a command that is not there. `autonomy-set` refuses a rule for it. Its name still shows in
+    `workspace-app-list`, which gives the deployment's own entries, in a waiting question and in `app-usage-get`.
+  - Any other caller is answered `HUMAN_REQUIRED`: "Only a person can run '<command>', never an agent, whatever the
+    settings say", with "Ask the person to do it in the page of '<instance>' in Loam". An outside agent's `afd-call` gets the
+    same, and a batch or a pipe that holds one runs nothing. A caller Loam does not know counts as an agent.
+  - A person's own press in the shell runs it, where `expose.palette` is true. A call from the app's own page proves no press,
+    since a page's script can make one by itself, so Loam asks each time: in its dialog where the app is the one the person
+    is looking at, else in their inbox. Only a person's press there answers, and only then does the server hear of the call.
+    The question has the server's title without hidden characters, and the command's own name.
+  - A stored yes, whether its run worked or failed, answers no later call. A question that still waits and a no from the last
+    minute do. A page's call with a question's id at `_meta["dev.loam/asked"]` asks and runs nothing, whatever the tool: it
+    answers `confirmation-get` for that id, for this app's own questions.
+  - It takes no file from the page, is no command's preview, and no menu, notice or automation offers it.
+  - `loam app check` refuses a specialist (`MANIFEST_SPECIALIST_TOOL_INVALID`) and a document type
+    (`DOCUMENT_COMMAND_INVALID`) that names it, in any spelling or by the name the entry gives it, and an entry that
+    `mount.only` leaves out (`MANIFEST_COMMAND_UNKNOWN`). The desktop refuses such a specialist and such an entry as well.
+  - A hosted relay refuses it to a call that the page says is an agent's, or that another app makes. It cannot check the dialog itself.
+  - A Loam from before this key refuses the manifest as a whole (`MANIFEST_UNKNOWN_KEY`), so the command is never open there.
 
 ### 7.5 A mapped space is pinned
 

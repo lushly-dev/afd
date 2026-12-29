@@ -40,6 +40,8 @@ export interface InboundRulesV1 {
 	now(): { person: string | undefined; usedAt: number };
 	/** The labels of what `tool` answered of the commands themselves, where it holds an app's own words. */
 	claims(tool: string, answer: unknown): readonly InboundLabelsV1[];
+	/** What an agent is answered for `command`, where only a person may run it (#6402). */
+	keeps(command: unknown): CommandError | undefined;
 	/** The error `command` answers in place of `data`, where `data` holds a unit (phase 5's 7.3). */
 	withholds(command: string, data: unknown): CommandError | undefined;
 }
@@ -139,6 +141,7 @@ export const inboundRules = ({
 		);
 		return sources.length > 0 ? [{ mode: 'per-part', sources }] : [];
 	},
+	keeps: (command) => apps.owners.get(command as string)?.peopleOnly,
 	// A unit goes to a writer that sees nothing else (phase 5's 7.3), which no agent outside Loam is: its own, or that
 	// of the task or confirmed call an answer reads back. Its marker is matched as a key, which text cannot spell once
 	// it is JSON, and by value, since `copilot/units.ts` is another chunk's.

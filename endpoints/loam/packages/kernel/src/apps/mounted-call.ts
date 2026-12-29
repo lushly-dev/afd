@@ -24,6 +24,7 @@ import { createLimitGuard } from './limit-guard.js';
 import { bytesOf, imageOf, MOUNTED_ASSET_LIMITS, mimeOf } from './mounted-asset.js';
 import type { CatalogCommandV1 } from './mounted-catalog.js';
 import { VIEW_TASK } from './mounted-view-task.js';
+import { ASKED, askedState } from './people-only.js';
 import { refuseRequest } from './support.js';
 import type { AppsHost } from './types.js';
 
@@ -182,6 +183,8 @@ export function withFiles(input: unknown, context: object): unknown {
 	return sent;
 }
 
+const ASK_LATER = `Tell the person it waits in Loam. To learn their answer, make this call again with the notification's id, from \`details\`, as \`_meta["${ASKED}"]\``;
+
 export interface ViewCallerOptions {
 	instance: string;
 	host: Pick<AppsHost, 'limits' | 'runAs' | 'clock' | 'owners'>;
@@ -229,12 +232,24 @@ export function createViewCaller(options: ViewCallerOptions) {
 				`This deployment does not offer '${command.tool}' to a person`,
 				`Ask the deployer to set expose.palette = true for "${command.name}" under the instance's commands`
 			);
+		const meta = (params as { _meta?: unknown })._meta;
+		if (isRecord(meta) && Object.hasOwn(meta, ASKED))
+			return toolCallResult(
+				askedState(
+					await host.runAs('confirmation-get', { notification: meta[ASKED] }, own, {
+						caller: instance,
+						surface: 'view',
+						scope,
+					} as KernelCallFields),
+					meta[ASKED]
+				)
+			);
 		if (!isRecord(given))
 			throw refused("A tool's arguments are an object", 'Pass `arguments` as {}');
 		const { input, files } = takeFiles(command.inputSchema, given);
 		const owner: CommandOwner | undefined = host.owners().get(command.name);
 		// An approval is answered later, by a run that holds the stored input alone: the bytes would be gone.
-		if (files.size > 0 && (owner?.approval === 'required' || owner?.release))
+		if (files.size > 0 && (owner?.approval === 'required' || owner?.release || owner?.peopleOnly))
 			throw refused(
 				`'${command.tool}' waits for a person's approval, which cannot carry a file`,
 				'Add the file with a tool that needs no approval, then name it by its id in this one'
@@ -259,6 +274,10 @@ export function createViewCaller(options: ViewCallerOptions) {
 			[VIEW_TASK]: instance,
 			...(files.size > 0 ? { [VIEW_FILES]: files } : {}),
 		} as KernelCallFields);
+		// Its answer goes to this question alone (#6402), so the page is told how to ask what became of it.
+		const { error } = result;
+		if (owner?.peopleOnly && error?.code === 'CONFIRMATION_PENDING' && error.details?.notification)
+			return toolCallResult({ ...result, error: { ...error, suggestion: ASK_LATER } });
 		return (options.plain() && ownAnswer(result)) || toolCallResult(result);
 	};
 }

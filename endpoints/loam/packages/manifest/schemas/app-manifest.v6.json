@@ -469,6 +469,10 @@
 					"minLength": 1,
 					"maxLength": 128
 				},
+				"people_only": {
+					"description": "Whether only a person may run this tool, such as one that approves something. No agent can run it, whatever the deployment or an owner opens, and neither can another app. Loam offers it to no agent, and its search and its lists of commands leave it out for them. A person runs it in the app's own page, where Loam asks them each time, or from the shell. Left out, the app's other rules decide.",
+					"type": "boolean"
+				},
 				"confirm_prompt": false,
 				"approval": false,
 				"first_class": false

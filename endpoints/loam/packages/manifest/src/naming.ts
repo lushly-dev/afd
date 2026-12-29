@@ -60,6 +60,23 @@ export function mountToolKey(
 	return typeof name === 'string' ? name : tool;
 }
 
+/**
+ * Whether an entry of `mount.tools` means the server's `tool`: by the command its own tool comes to, or by the name it
+ * gives that command, since discovery closes a `people_only` one under both (#6402).
+ */
+export function mountEntryMeans(
+	manifest: Parameters<typeof mountToolKey>[0],
+	entry: { tool: string; name?: string },
+	tool: string
+): boolean {
+	const prefix = manifest.mount?.prefix ?? manifest.plugin.id;
+	const key = mountToolKey(manifest, tool);
+	return (
+		mountToolKey(manifest, entry.tool) === key ||
+		(entry.name !== undefined && mountCommandName(prefix, prefix, tool, entry.name) === key)
+	);
+}
+
 /** What an entry's `caller_identity` may name (#5639), in the one order Loam writes them. */
 const CALLER_IDENTITY = ['account', 'calling-app'] as const;
 type Named = (typeof CALLER_IDENTITY)[number];

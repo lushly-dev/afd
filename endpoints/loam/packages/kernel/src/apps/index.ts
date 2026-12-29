@@ -50,6 +50,7 @@ import { createLimitGuard } from './limit-guard.js';
 import { createMountedHost, type MountedHost } from './mounted.js';
 import { createNativeHost, type NativeHost } from './native.js';
 import { type AppRecord, createOperations, createRefusalCommands } from './operations.js';
+import { peopleOnlyAsk, peopleOnlyGate } from './people-only.js';
 import { createAppPort, packageFile } from './port.js';
 import { loadRefusals } from './refusals-loader.js';
 import { createStoreQuota } from './store.js';
@@ -666,7 +667,9 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		const granted = new Set(
 			from.detail.grants.filter((grant) => grant.served).map((grant) => grant.name)
 		);
-		if (!appCallGranted(callee, command, caller, granted, from.manifest.calls)) return false;
+		// One only a person may run is open to no app (#6402): the port tells an app that was given it so, and refuses it.
+		const asked = callee.peopleOnly ? { ...callee, apps: true as const } : callee;
+		if (!appCallGranted(asked, command, caller, granted, from.manifest.calls)) return false;
 		const holder = (context as unknown as Record<symbol, AdmissionV1 | undefined>)[ADMISSION];
 		if (holder) holder.admitted = true;
 		return true;
@@ -995,6 +998,8 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		return record.mounted;
 	}
 
+	const people = peopleOnlyGate(owners);
+
 	return {
 		...ops,
 		installArtifact,
@@ -1009,9 +1014,18 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		keybindings,
 		appCallRegistry: (given, options) =>
 			createAppCallRegistry(docCalls.wrapCommands(given), { ...options, callGrant }),
-		documentAppsGate: docCalls.gate,
+		// First what only a person may run (#6402), so nobody is asked for a call that no answer could let through.
+		documentAppsGate: (name, input, context, next) =>
+			people.gate(name, input, context, () => docCalls.gate(name, input, context, next)),
+		keptFrom: people.keptFrom,
 		documentCallAllowed: docCalls.allowed,
-		documentAppAsk: docCalls.inactivePrompt,
+		async documentAppAsk(name, context, isActive) {
+			const { peopleOnly, instance } = owners.get(name) ?? {};
+			const command = peopleOnly && commands.find((each) => each.name === name);
+			return command
+				? peopleOnlyAsk(command, context, instance as string)
+				: docCalls.inactivePrompt(name, context, isActive);
+		},
 		callsGranted(caller, command) {
 			const detail = ops.detail(caller);
 			let calls: ReturnType<AppsRuntime['port']>['manifest']['calls'];

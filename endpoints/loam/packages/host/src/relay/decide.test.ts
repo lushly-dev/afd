@@ -204,6 +204,40 @@ describe('P6-E5: the effective command, through the meta-tools and the `grouped`
 		});
 	});
 
+	it('a command for people only passes for the person, and never for an agent or another app (#6402)', () => {
+		const person = { mutation: true, peopleOnly: true as const };
+		const catalog: InstanceCatalogV1 = {
+			...CATALOG,
+			commands: [
+				command('notes-approve', { ...person, expose: { palette: true, agent: false } }),
+				// Not what discovery writes: open to all, and trusted, it is refused all the same.
+				command('notes-publish', {
+					...person,
+					firstClass: true,
+					trust: 'runs',
+					expose: { palette: true, agent: true, apps: true },
+				}),
+			],
+		};
+		const agent = { _meta: { 'dev.loam/agentRequest': true } };
+		const ways = (named: string, extra: object = {}) => [
+			{ name: 'afd-call', arguments: { command: named }, ...extra },
+			...(named === 'notes-publish' ? [{ name: named, arguments: {}, ...extra }] : []),
+		];
+		for (const named of ['notes-approve', 'notes-publish']) {
+			for (const params of ways(named))
+				expect(decide(params, { catalog, trusted: true }), named).toMatchObject({
+					kind: 'command',
+				});
+			for (const params of ways(named, agent))
+				expect(decide(params, { catalog, trusted: true }), named).toMatchObject({
+					code: 'MOUNT_COMMAND_NOT_EXPOSED',
+					message: 'Only a person can run this command, never an agent or another app',
+					suggestion: "Ask the person to do it in the app's page in Loam",
+				});
+		}
+	});
+
 	it('P6-E5: `afd-call` with no or a non-string `command`, or a non-object `input`, REQUEST_INVALID', () => {
 		expect(codeOf({ name: 'afd-call', arguments: {} })).toBe('REQUEST_INVALID');
 		expect(codeOf({ name: 'afd-call', arguments: { command: 3 } })).toBe('REQUEST_INVALID');

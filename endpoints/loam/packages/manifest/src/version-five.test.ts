@@ -4,10 +4,24 @@
  * `frame`, or no runtime, `.html` pages as before. `manifest-version-keys` refuses `view.runtime` under versions 1 to 4.
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readSchema } from '../scripts/compile.mjs';
 import { VERSION_FIVE_KEYS } from './loam-rules.js';
 import { readManifest } from './read-manifest.js';
+
+const PEOPLE_ONLY = JSON.parse(
+	readFileSync(new URL('../test/fixtures/people-only-cases.json', import.meta.url), 'utf8')
+) as {
+	cases: Array<{
+		name: string;
+		version: number;
+		tools: object[];
+		only?: string[];
+		specialist: string | null;
+		admitted: boolean;
+	}>;
+};
 
 /** Groceries' version 5 manifest (`kernel/scenarios/p7-drafts.ts`, D212), with a view when `view` is set. */
 const groceries = (
@@ -56,6 +70,40 @@ it('keeps workspace-write out of native and view commands', () => {
 	}
 });
 
+/** An app connected to Pictures' server, with a specialist where one is named. */
+const approves = (
+	manifest_version: number,
+	tools: object[],
+	specialist: string | null = null,
+	only?: string[]
+) => ({
+	manifest_version,
+	protocol: 1,
+	afd_contract: '1.0',
+	plugin: {
+		id: 'pictures',
+		title: 'Pictures',
+		version: '0.1.0',
+		description: 'Makes and edits pictures.',
+		kind: 'mounted',
+		domains: ['pictures'],
+	},
+	mount: { prefix: 'pictures', transport: 'http', tools, ...(only ? { only } : {}) },
+	...(specialist === null
+		? {}
+		: {
+				agents: [
+					{
+						id: 'retoucher',
+						title: 'Retoucher',
+						description: 'Finishes a picture',
+						instructions: 'Read the picture, then change it.',
+						tools: [specialist],
+					},
+				],
+			}),
+});
+
 const withView = (path: string, view: Record<string, unknown>) =>
 	groceries(view, {
 		ui: {
@@ -84,6 +132,7 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			{ pointer: '/ui/documents/*/row_schema' },
 			{ pointer: '/mount/tools/*/sends' },
 			{ pointer: '/mount/tools/*/acts_on' },
+			{ pointer: '/mount/tools/*/people_only' },
 			{ pointer: '/ui/documents/*/list' },
 			{ pointer: '/ui/documents/*/open' },
 			{ pointer: '/ui/documents/*/create' },
@@ -233,6 +282,46 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 				'MANIFEST_SURFACE_UNAVAILABLE',
 				'mount.tools[0].acts_on',
 			]);
+	});
+
+	it('#6402: a mounted tool says that only a person may run it, from version 5', () => {
+		for (const people_only of [true, false]) {
+			const read = readManifest(approves(5, [{ tool: 'picture-approve', people_only }]));
+			expect(codes(read)).toEqual([]);
+			expect(read.ok && read.manifest.mount?.tools?.[0]).toMatchObject({ people_only });
+		}
+		for (const wrong of ['yes', 1, null])
+			expect(readManifest(approves(5, [{ tool: 'picture-approve', people_only: wrong }])).ok).toBe(
+				false
+			);
+		for (const version of [1, 2, 3, 4])
+			expect(
+				codes(
+					readManifest(approves(version, [{ tool: 'picture-approve', people_only: true }], null))
+				),
+				`${version}`
+			).toContainEqual(['MANIFEST_SURFACE_UNAVAILABLE', 'mount.tools[0].people_only']);
+	});
+
+	it('#6402: a specialist that names a tool for people only is refused, with what to change', () => {
+		const read = readManifest(
+			approves(5, [{ tool: 'picture-approve', people_only: true }], 'picture-approve')
+		);
+		expect(read.ok ? [] : read.refusals).toMatchObject([
+			{
+				code: 'MANIFEST_SPECIALIST_TOOL_INVALID',
+				key: 'agents[0].tools[0]',
+				message: expect.stringContaining('which only a person may run (`people_only = true`)'),
+				suggestion: expect.stringContaining("Remove it from the specialist's `tools`"),
+			},
+		]);
+	});
+
+	// The desktop's reader answers the same cases in `plugin_validate_tests.rs`.
+	it.each(PEOPLE_ONLY.cases)('#6402: people_only, shared with the desktop: $name', (each) => {
+		expect(readManifest(approves(each.version, each.tools, each.specialist, each.only)).ok).toBe(
+			each.admitted
+		);
 	});
 
 	it('P7-A8: a headless worker app, Groceries, reads with its .js handlers', () => {

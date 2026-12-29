@@ -112,6 +112,8 @@ export interface CommandOwner {
 	trust?: TrustedCallV1;
 	/** Whether a mounted command sends something out, by its manifest or deployer (#5633, #6172). */
 	sends?: true;
+	/** A mounted command only a person may run (#6402), as what anyone else is answered. */
+	peopleOnly?: CommandError;
 	/** A mounted command the shell may release for a person, by its entry's preview (phase 5 specification, 7.2). */
 	release?: MountReleaseV1;
 	/** Whether this mounted command supports MCP Tasks (`optional` | `required`), from `afd-detail` (F8, spec §6.7). */
@@ -181,6 +183,8 @@ export type AppCommandRowV1 = CommandSummary & {
 	replay?: 'recorded';
 	/** Reported by a mounted server. Displayed: enforcement is the server's own until phase 5 (7.4). */
 	approval?: 'required';
+	/** Only a person may run it (#6402), so no autonomy is set for it. */
+	peopleOnly?: true;
 };
 
 /** Full runtime specialist descriptor for a ready app (phase 5 specification, 9.5). */
@@ -301,6 +305,11 @@ export interface AppsRuntime {
 	): DirectCommandRegistry;
 	/** Per-call grant and scope gate for shell document mutations on `interface: 'apps'` (#882). */
 	documentAppsGate?: CommandMiddleware;
+	/** What `context` is told of `command` where only a person may run it and none may be behind it (#6402). */
+	keptFrom?(
+		command: string,
+		context: import('@lushly-dev/afd-core').CommandContext
+	): CommandError | undefined;
 	/** Whether `caller` holds a live `[[calls]].documents` grant for shell `command` in `scope` (#882), for `call`. */
 	documentCallAllowed?(
 		caller: string,

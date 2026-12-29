@@ -9,7 +9,8 @@
 //! `icu_normalizer` NFC/NFKC and `icu_properties` GeneralCategory (`Cc`, `Cf`, `L`, `N`).
 use crate::js_json::{self, Json};
 use crate::plugin_manifest::{
-    Approvals, AuthMode, PluginManifest, app_id, holds_null, optional_faults, plugin_id,
+    Approvals, AuthMode, PluginManifest, app_id, command_name, holds_null, optional_faults,
+    plugin_id,
 };
 use crate::plugin_schema::{
     format_key, valid_artifact_basename, valid_homepage, valid_semver, validate_schema_json,
@@ -641,6 +642,9 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
             };
         }
         validate_packed_agents(agents_val, &agent_allowed_tools)?;
+        if let Some(mount) = root.get("mount") {
+            validate_people_only_agents(agents_val, mount)?;
+        }
     }
     if let Some(cfg) = root.get("config")
         && matches!(cfg.get("schema"), Some(Json::Str(_)))
@@ -715,12 +719,23 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
             if !domains.iter().any(|d| d == &prefix) {
                 return Err("mount.prefix not listed in plugin.domains");
             }
-            // What a tool says of itself since version 5 (`loam-rules.ts`' `manifest-version-keys`, #5633, #5635).
+            // What a tool says of itself since version 5 (`loam-rules.ts`' `manifest-version-keys`, #5633, #5635,
+            // #6402).
             if let Some(Json::Arr(tools)) = mount.get("tools") {
+                if people_only_left_out(mount, tools) {
+                    return Err("mount.tools[].people_only names a tool mount.only leaves out");
+                }
                 for tool in tools {
                     let (sends, acts_on) = (tool.get("sends"), tool.get("acts_on"));
                     if manifest_version < 5 && (sends.is_some() || acts_on.is_some()) {
                         return Err("mount.tools[].sends and acts_on require manifest_version = 5");
+                    }
+                    let people_only = tool.get("people_only");
+                    if manifest_version < 5 && people_only.is_some() {
+                        return Err("mount.tools[].people_only requires manifest_version = 5");
+                    }
+                    if !matches!(people_only, None | Some(Json::Bool(_))) {
+                        return Err("invalid mount.tools[].people_only");
                     }
                     if !matches!(sends, None | Some(Json::Bool(_))) {
                         return Err("invalid mount.tools[].sends");
@@ -1138,6 +1153,93 @@ fn schema_declares_reserved_root_field(schema: &Json) -> bool {
     let defs = schema.get("$defs");
     let mut visited = HashSet::new();
     walk(schema, defs, &mut visited)
+}
+
+/// The command a mounted tool's name comes to (`naming.ts`' `mountToolKey`), or the name itself where it comes to none:
+/// `clip-list` and `Clip_List` are one.
+fn mount_tool_key(prefix: &str, tool: &str) -> String {
+    let mut words = String::new();
+    for letter in tool.to_lowercase().chars() {
+        if letter.is_ascii_lowercase() || letter.is_ascii_digit() {
+            if letter.is_ascii_digit() && (words.is_empty() || words.ends_with('-')) {
+                words.push('n');
+            }
+            words.push(letter);
+        } else if !words.is_empty() && !words.ends_with('-') {
+            words.push('-');
+        }
+    }
+    let words = words.trim_end_matches('-');
+    let own = words
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .unwrap_or(words);
+    let name = format!("{prefix}-{own}");
+    if command_name(&name) {
+        name
+    } else {
+        tool.to_owned()
+    }
+}
+
+/// The commands that entries with `people_only = true` close (`naming.ts`' `mountEntryMeans`, #6402), one list for each
+/// entry: what its tool comes to, and the name it gives that command.
+fn people_only_keys(prefix: &str, tools: &[Json]) -> Vec<Vec<String>> {
+    tools
+        .iter()
+        .filter(|entry| entry.get("people_only") == Some(&Json::Bool(true)))
+        .filter_map(|entry| {
+            let tool = entry.get("tool").and_then(Json::as_str)?;
+            let given = entry.get("name").and_then(Json::as_str);
+            let given = given.map(|name| format!("{prefix}-{name}"));
+            Some(
+                [mount_tool_key(prefix, tool)]
+                    .into_iter()
+                    .chain(given.filter(|name| command_name(name)))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Whether `mount.only` leaves out a tool for people only, so its entry keeps nothing (`loam-rules.ts`'
+/// `peopleOnlyRules`, #6402).
+fn people_only_left_out(mount: &Json, tools: &[Json]) -> bool {
+    let Some(Json::Arr(only)) = mount.get("only") else {
+        return false;
+    };
+    let prefix = mount.get("prefix").and_then(Json::as_str).unwrap_or("");
+    let listed: HashSet<String> = only
+        .iter()
+        .filter_map(Json::as_str)
+        .map(|tool| mount_tool_key(prefix, tool))
+        .collect();
+    people_only_keys(prefix, tools)
+        .iter()
+        .any(|keys| !keys.iter().any(|key| listed.contains(key)))
+}
+
+/// Refuses a specialist that names a tool only a person may run (`loam-rules.ts`' `agentRules`, #6402), in any spelling.
+fn validate_people_only_agents(agents_val: &Json, mount: &Json) -> Result<(), &'static str> {
+    let (Json::Arr(agents), Some(Json::Arr(tools))) = (agents_val, mount.get("tools")) else {
+        return Ok(());
+    };
+    let prefix = mount.get("prefix").and_then(Json::as_str).unwrap_or("");
+    let people: HashSet<String> = people_only_keys(prefix, tools)
+        .into_iter()
+        .flatten()
+        .collect();
+    for agent in agents {
+        if let Some(Json::Arr(named)) = agent.get("tools")
+            && named
+                .iter()
+                .filter_map(Json::as_str)
+                .any(|tool| people.contains(&mount_tool_key(prefix, tool)))
+        {
+            return Err("agents[].tools names a tool only a person may run");
+        }
+    }
+    Ok(())
 }
 
 fn validate_packed_agents(

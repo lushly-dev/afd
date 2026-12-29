@@ -12,6 +12,7 @@ import type { CommandFlags } from './exposure.js';
 import type { MountFailureCode } from './mounted.js';
 import type { CatalogCommandV1, InstanceCatalogV1, MountWarningV1 } from './mounted-catalog.js';
 import { withoutTokens } from './mounted-release.js';
+import { peopleOnlyOf, strayPeopleOnly } from './people-only.js';
 import { commandSends, mountOverrides, trustedCall } from './trusted-app.js';
 import { workspaceGrant } from './workspace-grant.js';
 
@@ -279,10 +280,11 @@ export async function discoverPlainMcp(
 			{ ...flags, destructive: flags.destructive || (listedOverride?.destructive ?? hint) },
 			listedOverride?.effects
 		);
+		const people = peopleOnlyOf(mount?.tools, { tool: toolName, name: named }, nameOf, flags);
 		const command: CatalogCommandV1 = {
 			...flags,
 			...grant,
-			...(trust ? { trust } : {}),
+			...(people ?? (trust ? { trust } : {})),
 			...(sends ? { sends: true as const } : {}),
 			name: named,
 			tool: toolName,
@@ -330,7 +332,10 @@ export async function discoverPlainMcp(
 		plainMcp: true as const,
 		...(views !== undefined ? { views } : {}),
 		commands,
-		warnings: warnings.slice(0, PLAIN_MCP_DISCOVERY_LIMITS.warnings),
+		warnings: [...strayPeopleOnly(mount?.tools, names, nameOf), ...warnings].slice(
+			0,
+			PLAIN_MCP_DISCOVERY_LIMITS.warnings
+		),
 	};
 }
 

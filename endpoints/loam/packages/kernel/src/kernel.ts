@@ -1093,6 +1093,9 @@ export async function createKernelParts(
 		// Without `late/` nothing else refuses a call to whoever came after the person it is for.
 		if (lateFailure && !(mutations.has(name) && (!held || held.behind || held.person === person())))
 			return failure(lateFailure);
+		// A command only a person may run (#6402), in the app's words for anyone else.
+		const kept = iface !== 'palette' && apps.owners.get(name)?.peopleOnly;
+		if (kept) return failure(kept);
 		// Only a call the caller's interface may make: one it is not exposed to runs, and is refused as it was live, so a
 		// replay never answers it from an entry its handler could not have reached (#859). An app's call to another app's
 		// command, on the `apps` registry, which the `apps` chunk builds: none before the apps load, when nothing runs.

@@ -116,12 +116,16 @@ export function trustedCall(
 		: 'unsaid';
 }
 
-/** Whether agents may call `command`: in a trusted app each listed one, unless the entry says `agent = false`. */
+/**
+ * Whether agents may call `command`: in a trusted app each listed one, unless the entry says `agent = false`, and one
+ * that only a person may run in none (#6402).
+ */
 export function openToAgents(
 	entry: Pick<ProjectionAppV1, 'expose' | 'commands'>,
-	command: { name: string; expose: { agent: boolean }; trust?: TrustedCallV1 },
+	command: { name: string; expose: { agent: boolean }; trust?: TrustedCallV1; peopleOnly?: true },
 	trusted: boolean
 ): boolean {
+	if (command.peopleOnly) return false;
 	if (!trusted || command.trust === undefined) return command.expose.agent;
 	const named =
 		entry.commands && Object.hasOwn(entry.commands, command.name)

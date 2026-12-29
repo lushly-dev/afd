@@ -19,6 +19,7 @@ import {
 } from './core-rules.js';
 import { documentRules } from './document-rules.js';
 import { experimentRules } from './experiments.js';
+import { mountEntryMeans } from './naming.js';
 import { needsBeyond } from './needs-input.js';
 import { keyOf, valueAt } from './pointers.js';
 import { settingRules } from './settings.js';
@@ -126,9 +127,9 @@ export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
 
 /**
  * The keys only a version 5 manifest may hold (phase 7 specification, 5.3, D194): `view.runtime`, whichever its value;
- * `ui.automations` (13.2, D230); a kit document type's `editor.kit` and `row_schema` (13.1, D229); and a mounted tool's
- * `sends` (#5633) and `acts_on` (#5635); and the commands and kinds of a connected app's document type (D263, D271).
- * `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
+ * `ui.automations` (13.2, D230); a kit document type's `editor.kit` and `row_schema` (13.1, D229); a mounted tool's
+ * `sends` (#5633), `acts_on` (#5635) and `people_only` (#6402); and the commands and kinds of a connected app's
+ * document type (D263, D271). `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
  */
 export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/view/runtime' },
@@ -138,6 +139,7 @@ export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/ui/documents/*/row_schema' },
 	{ pointer: '/mount/tools/*/sends' },
 	{ pointer: '/mount/tools/*/acts_on' },
+	{ pointer: '/mount/tools/*/people_only' },
 	{ pointer: '/ui/documents/*/list' },
 	{ pointer: '/ui/documents/*/open' },
 	{ pointer: '/ui/documents/*/create' },
@@ -1064,6 +1066,22 @@ function confirmRules(manifest: ManifestV6, found: Findings): void {
 	});
 }
 
+/** A tool for people only that `mount.only` leaves out is no command at all: a misspelt one keeps nothing (#6402). */
+function peopleOnlyRules({ mount, plugin }: ManifestV6, found: Findings): void {
+	const only = mount?.only;
+	if (!only) return;
+	(mount.tools ?? []).forEach((entry, index) => {
+		if (!entry.people_only || only.some((tool) => mountEntryMeans({ mount, plugin }, entry, tool)))
+			return;
+		found.refuse(
+			'MANIFEST_COMMAND_UNKNOWN',
+			`/mount/tools/${index}/tool`,
+			`\`${entry.tool}\` is for people only (\`people_only = true\`), and \`mount.only\` does not list it, so the entry keeps nothing from agents.`,
+			"Correct the tool's name, add it to `mount.only`, or remove the entry."
+		);
+	});
+}
+
 /** Whether a JSON value nests past `limit`, non-recursively. */
 function deeperThan(value: unknown, limit: number): boolean {
 	const stack: Array<[unknown, number]> = [[value, 1]];
@@ -1100,6 +1118,8 @@ function agentRules(manifest: ManifestV6, found: Findings): void {
 					.filter((command) => command.expose?.agent !== false)
 					.map((command) => command.name)
 	);
+	// By the command a name comes to, so another spelling of the tool is no way round it (#6402).
+	const people = (manifest.mount?.tools ?? []).filter((tool) => tool.people_only);
 	const seenIds = new Set<string>();
 	agents.forEach((agent, index) => {
 		const base = `/agents/${index}`;
@@ -1148,6 +1168,13 @@ function agentRules(manifest: ManifestV6, found: Findings): void {
 					mounted
 						? "Name the server's tools as `mount.only` lists them, or `[[mount.tools]]` where there is no `only`."
 						: 'List only `[[commands]]` names declared in this manifest whose `expose.agent` is not `false`.'
+				);
+			} else if (people.some((entry) => mountEntryMeans(manifest, entry, tool))) {
+				found.refuse(
+					'MANIFEST_SPECIALIST_TOOL_INVALID',
+					`${base}/tools/${toolIndex}`,
+					`Specialist \`${agent.id}\` names tool \`${tool}\`, which only a person may run (\`people_only = true\`).`,
+					"Remove it from the specialist's `tools`, and let the person do that step in the app's page."
 				);
 			}
 		});
@@ -1406,6 +1433,7 @@ export function loamRules(manifest: ManifestV6): { refusals: Finding[]; warnings
 	automationRules(manifest, found.refuse.bind(found));
 	textRules(manifest, found);
 	confirmRules(manifest, found);
+	peopleOnlyRules(manifest, found);
 	agentRules(manifest, found);
 	return found;
 }

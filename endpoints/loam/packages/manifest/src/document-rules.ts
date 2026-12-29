@@ -15,7 +15,7 @@
  */
 
 import { inputSchemaProblem } from './core-rules.js';
-import { deriveMutation, mountToolKey } from './naming.js';
+import { deriveMutation, mountEntryMeans, mountToolKey } from './naming.js';
 import { notPlainRead, notPlainWrite } from './plain-read.js';
 import type { ManifestRefusalCode, ManifestV6 } from './types.js';
 
@@ -211,6 +211,9 @@ const WRITTEN_FOR = Object.freeze({
 	restore: 'restore',
 } as const);
 
+/** Why neither kind is a person's alone (#6402), to follow "it". */
+const FOR_PEOPLE = 'is for a person to run themselves';
+
 /** The keys a connected app's type may hold (D263). */
 const CONNECTED_KEYS: ReadonlySet<string> = new Set([
 	'id',
@@ -250,27 +253,34 @@ function connectedRules(
 	/** What any entry that comes to the same command says against it, however it spells the tool (#6172). */
 	const against = (asked: string, why: (entry: MountTool) => string | undefined) =>
 		(tools ?? [])
-			.filter(({ tool }) => mountToolKey(manifest, tool) === mountToolKey(manifest, asked))
+			.filter((entry) =>
+				entry.people_only
+					? mountEntryMeans(manifest, entry, asked)
+					: mountToolKey(manifest, entry.tool) === mountToolKey(manifest, asked)
+			)
 			.map(why)
 			.find((each) => each !== undefined);
 	for (const part of ['list', 'open'] as const) {
 		const asked = type[part]?.command;
 		if (asked === undefined) continue;
-		const why = against(asked, ({ effects, sends }) =>
-			notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
+		const why = against(asked, ({ effects, sends, people_only }) =>
+			people_only
+				? FOR_PEOPLE
+				: notPlainRead({ mutation: effects !== undefined && deriveMutation(effects), sends })
 		);
 		if (why === undefined) continue;
 		refuse(
 			'DOCUMENT_COMMAND_INVALID',
 			`${at}/${part}/command`,
 			`\`${asked}\` ${why}, and Loam ${READ_BY_LOAM[part]} by itself, so it runs only a command that reads.`,
-			'Name a command that only reads, with `effects = ["inspect"]` and no `sends`.'
+			'Name a command that only reads, with `effects = ["inspect"]`, no `sends` and no `people_only`.'
 		);
 	}
 	for (const part of ['create', 'rename', 'remove', 'restore'] as const) {
 		const asked = type[part]?.command;
 		if (asked === undefined) continue;
-		const why = against(asked, ({ tool, effects, sends }) => {
+		const why = against(asked, ({ tool, effects, sends, people_only }) => {
+			if (people_only) return FOR_PEOPLE;
 			const external = effects?.includes('external');
 			return notPlainWrite(
 				{
@@ -288,7 +298,9 @@ function connectedRules(
 			`\`${asked}\` ${why}, so Loam does not run it to ${WRITTEN_FOR[part]} documents.`,
 			why === 'only reads'
 				? 'Name the command that does it, or correct its `effects`.'
-				: 'Name a command that changes the document and nothing else. Set `sends = false` where `external` only does its own work.'
+				: why === FOR_PEOPLE
+					? 'Name a command that is not `people_only`: an agent works with documents too.'
+					: 'Name a command that changes the document and nothing else. Set `sends = false` where `external` only does its own work.'
 		);
 	}
 	if (type.restore && !type.remove) {

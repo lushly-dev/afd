@@ -37,6 +37,47 @@ const files = (toml = NATIVE) => ({
 });
 
 describe('checkApp', () => {
+	it('refuses a specialist that names a tool for people only, and says what to change (#6402)', () => {
+		const app = (tool: string) => `manifest_version = 5
+protocol = 1
+
+[plugin]
+id = "pictures"
+title = "Pictures"
+version = "0.1.0"
+description = "Makes and edits pictures."
+kind = "mounted"
+domains = ["pictures"]
+
+[mount]
+prefix = "pictures"
+transport = "http"
+
+[[mount.tools]]
+tool = "picture-crop"
+
+[[mount.tools]]
+tool = "picture-approve"
+people_only = true
+
+[[agents]]
+id = "retoucher"
+title = "Retoucher"
+description = "Finishes a picture"
+instructions = "Read the picture, then change it."
+tools = ["${tool}"]
+`;
+		expect(checkApp({ 'loam-app.toml': app('picture-crop') }).refusals).toEqual([]);
+		expect(checkApp({ 'loam-app.toml': app('picture-approve') }).refusals).toMatchObject([
+			{
+				code: 'MANIFEST_SPECIALIST_TOOL_INVALID',
+				key: 'agents[0].tools[0]',
+				suggestion:
+					"Remove it from the specialist's `tools`, and let the person do that step in the app's page.",
+			},
+		]);
+	});
+
 	it('reads a schema under a folder named constructor', () => {
 		expect(
 			checkApp({

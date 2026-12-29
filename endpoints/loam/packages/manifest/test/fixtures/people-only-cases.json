@@ -1,0 +1,345 @@
+{
+	"description": "What a connected app may say with people_only on a tool, read by the manifest package and by the desktop's install check (#6402).",
+	"cases": [
+		{
+			"name": "a tool for people only",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"specialist": null,
+			"admitted": true
+		},
+		{
+			"name": "a tool that says it is not",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": false
+				}
+			],
+			"specialist": "picture-approve",
+			"admitted": true
+		},
+		{
+			"name": "version 6",
+			"version": 6,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"specialist": null,
+			"admitted": true
+		},
+		{
+			"name": "before version 5",
+			"version": 4,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"specialist": null,
+			"admitted": false
+		},
+		{
+			"name": "before version 5, saying no",
+			"version": 4,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": false
+				}
+			],
+			"specialist": null,
+			"admitted": false
+		},
+		{
+			"name": "a word in place of true",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": "true"
+				}
+			],
+			"specialist": null,
+			"admitted": false
+		},
+		{
+			"name": "a specialist beside it",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				},
+				{
+					"tool": "picture-crop"
+				}
+			],
+			"specialist": "picture-crop",
+			"admitted": true
+		},
+		{
+			"name": "a specialist that names it",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"specialist": "picture-approve",
+			"admitted": false
+		},
+		{
+			"name": "a specialist that names it, with only",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"only": ["picture-approve"],
+			"specialist": "picture-approve",
+			"admitted": false
+		},
+		{
+			"name": "another spelling in the entry",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "Picture_Approve",
+					"people_only": true
+				}
+			],
+			"only": ["picture-approve"],
+			"specialist": "picture-approve",
+			"admitted": false
+		},
+		{
+			"name": "another spelling in the specialist",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"only": ["Picture__Approve"],
+			"specialist": "Picture__Approve",
+			"admitted": false
+		},
+		{
+			"name": "the prefix said in one of the two",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "pictures-picture-approve",
+					"people_only": true
+				}
+			],
+			"only": ["picture-approve"],
+			"specialist": "picture-approve",
+			"admitted": false
+		},
+		{
+			"name": "a word that begins with a digit",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "approve_2",
+					"people_only": true
+				}
+			],
+			"only": ["approve-n2"],
+			"specialist": "approve-n2",
+			"admitted": false
+		},
+		{
+			"name": "marks at either end",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "__approve__",
+					"people_only": true
+				}
+			],
+			"only": ["approve"],
+			"specialist": "approve",
+			"admitted": false
+		},
+		{
+			"name": "a longer name that begins the same",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				},
+				{
+					"tool": "picture-approved"
+				}
+			],
+			"specialist": "picture-approved",
+			"admitted": true
+		},
+		{
+			"name": "names that come to no command, one of them for people",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "__",
+					"people_only": true
+				},
+				{
+					"tool": "--"
+				}
+			],
+			"specialist": "--",
+			"admitted": true
+		},
+		{
+			"name": "a name that comes to no command, for people",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "__",
+					"people_only": true
+				}
+			],
+			"specialist": "__",
+			"admitted": false
+		},
+		{
+			"name": "one that only leaves out",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"only": ["picture-crop"],
+			"specialist": null,
+			"admitted": false
+		},
+		{
+			"name": "one that only leaves out, misspelt",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-aprove",
+					"people_only": true
+				}
+			],
+			"only": ["picture-approve"],
+			"specialist": null,
+			"admitted": false
+		},
+		{
+			"name": "one that only leaves out, beside a specialist",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"only": ["picture-crop"],
+			"specialist": "picture-crop",
+			"admitted": false
+		},
+		{
+			"name": "one that says no and that only leaves out",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": false
+				}
+			],
+			"only": ["picture-crop"],
+			"specialist": null,
+			"admitted": true
+		},
+		{
+			"name": "another spelling in only",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"people_only": true
+				}
+			],
+			"only": ["Picture_Approve"],
+			"specialist": null,
+			"admitted": true
+		},
+		{
+			"name": "only lists the name the entry gives",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"name": "sign-off",
+					"people_only": true
+				}
+			],
+			"only": ["sign-off"],
+			"specialist": null,
+			"admitted": true
+		},
+		{
+			"name": "a specialist that names it by the given name, which only lists",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"name": "sign-off",
+					"people_only": true
+				}
+			],
+			"only": ["sign-off"],
+			"specialist": "sign-off",
+			"admitted": false
+		},
+		{
+			"name": "a specialist that names it by the name the entry gives",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"name": "sign-off",
+					"people_only": true
+				}
+			],
+			"only": ["sign-off", "picture-approve"],
+			"specialist": "sign-off",
+			"admitted": false
+		},
+		{
+			"name": "a given name that begins with the prefix",
+			"version": 5,
+			"tools": [
+				{
+					"tool": "picture-approve",
+					"name": "pictures-approve",
+					"people_only": true
+				}
+			],
+			"only": ["picture-approve", "approve"],
+			"specialist": "approve",
+			"admitted": true
+		}
+	]
+}
