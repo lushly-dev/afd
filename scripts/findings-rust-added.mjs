@@ -113,7 +113,10 @@ export function rustItems(source) {
 				const close = open === -1 ? -1 : closing(code, open);
 				cases.push({
 					name: [...names(), fn].join('::'),
-					text: source.slice(from, close === -1 ? source.length : close + 1),
+					// Git may check out the base with CRLF while the candidate uses LF.
+					text: source
+						.slice(from, close === -1 ? source.length : close + 1)
+						.replaceAll('\r\n', '\n'),
 					needs: around(attributes),
 				});
 				if (close !== -1) token.lastIndex = close + 1;

@@ -149,7 +149,8 @@ describe('proveAddedFiles & report-test-changes --prove-added', () => {
 		assertTools({ uv: hasUv, cargo: hasCargo });
 		// One branch adds cases in a source file, a target of its own and a module of tests/it.
 		const { commands, proof } = await proveRustAdded(
-			{},
+			// The proof worktree checks out CRLF while the candidate files below use LF.
+			{ '.gitattributes': '*.rs text eol=crlf\n' },
 			{
 				'ws/a/src/sum.rs': RUST_SUM(
 					'a + b',
