@@ -294,6 +294,11 @@ describe('D271: New with a type of several kinds', () => {
 		await expect
 			.poll(() => row(page, 'Postcard').locator('violet-icon').first().getAttribute('icon'))
 			.toBe('system/calendar');
+		// And with its kind's name on the project's page.
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		const listed = page.locator('loam-projects-section [aria-labelledby="card-documents"] li');
+		await listed.getByRole('img', { name: 'Postcard' }).waitFor();
+		expect(await listed.locator('violet-icon').getAttribute('icon')).toBe('system/calendar');
 		await context.close();
 	});
 

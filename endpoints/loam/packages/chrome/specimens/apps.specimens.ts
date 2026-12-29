@@ -821,8 +821,9 @@ export const [ProjectsSectionDocuments, ProjectsSectionDocumentsCompact] = both(
 		},
 		'document-list': {
 			documents: [
-				{ id: 'doc_plan', title: 'Plan', scope: ATLAS_SCOPE, updatedAt: AT },
-				{ id: 'doc_risk', title: '<b>Risks</b>', scope: ATLAS_SCOPE, updatedAt: AT },
+				{ id: 'doc_plan', type: 'jots', title: 'Plan', scope: ATLAS_SCOPE, updatedAt: AT },
+				{ id: 'doc_risk', type: 'jots', title: '<b>Risks</b>', scope: ATLAS_SCOPE, updatedAt: AT },
+				{ id: 'doc_off', type: 'gone', title: 'مراجعة الخطة', scope: ATLAS_SCOPE, updatedAt: AT },
 			],
 			total: 7,
 		},
