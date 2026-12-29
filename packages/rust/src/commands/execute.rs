@@ -143,17 +143,8 @@ impl CommandRegistry {
         };
         // A command that does not exist for the caller (one an authorized server's resolver
         // hides from it, `spec/authorization.md`, M6) is a missing one, before any other check.
-        let known = |candidate: &CommandDefinition| {
-            context
-                .server()
-                .known
-                .as_ref()
-                .is_none_or(|known| known.allows(candidate))
-        };
-        // A remote caller cannot tell an unexposed command from a missing one (D4).
         let command = self
-            .get(name)
-            .filter(|command| known(command))
+            .get_known(name, &context)
             .filter(|command| !context.server().remote || visible(command));
         let Some(command) = command else {
             // Suggest only names the caller could call: an interface caller must
@@ -166,8 +157,8 @@ impl CommandRegistry {
                 .tool_surface
                 .as_ref()
                 .and_then(|surface| surface.visible.as_ref());
-            let callable: Vec<String> = read_lock(&self.commands)
-                .ordered
+            let callable: Vec<String> = self
+                .command_snapshot()
                 .iter()
                 .filter(|candidate| visible(candidate))
                 .filter(|candidate| candidate.is_accessible_in_context(active_context.as_deref()))
@@ -205,9 +196,8 @@ impl CommandRegistry {
                     .as_ref()
                     .and_then(|surface| surface.visible.as_ref());
                 let can = |name: &str| {
-                    self.get(name).is_some_and(|tool| {
+                    self.get_known(name, &context).is_some_and(|tool| {
                         visible(&tool)
-                            && known(&tool)
                             && tool.is_accessible_in_context(Some(active))
                             && listed.is_none_or(|listed| listed.allows(&tool))
                     })

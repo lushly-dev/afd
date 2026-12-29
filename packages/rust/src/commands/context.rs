@@ -1,9 +1,9 @@
 //! The context a command runs in: [`CommandContext`], and the per-request filters the MCP server
 //! puts on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::actor::Actor;
 use crate::clock::{Clock, RandomSource, SYSTEM_CLOCK, SYSTEM_RANDOM};
@@ -15,7 +15,7 @@ use super::{CommandDefinition, CommandInterface};
 
 /// How an MCP server lists its tools, for `afd-help` (`spec/tool-strategies.md`, H8). Only the
 /// MCP server sets it, so `afd-help` run in process reports none of it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct ToolSurface {
     pub(crate) strategy: &'static str,
     /// The first-class tool names in list order, on a hybrid server.
@@ -25,18 +25,48 @@ pub(crate) struct ToolSurface {
     pub(crate) visible: Option<Visibility>,
 }
 
-/// A filter the MCP server sets for one request (which commands the caller may list, or which
-/// exist for it): the names it admits, decided once when the request arrives.
+type Names = HashSet<String>;
+type LoadNames = Box<dyn FnOnce() -> Names + Send + Sync>;
+
+/// The server can decide the requested name alone. Every clone shares the remaining
+/// answers, including nested calls that carry the context forward.
 #[derive(Clone)]
-pub(crate) struct Visibility(pub(crate) Arc<std::collections::HashSet<String>>);
+pub(crate) struct Visibility {
+    first: Option<Arc<CommandDefinition>>,
+    rest: Arc<LazyLock<Names, LoadNames>>,
+}
 
 impl Visibility {
+    #[cfg(any(feature = "server-auth", test))]
+    pub(crate) fn new(
+        first: Option<Arc<CommandDefinition>>,
+        load: impl FnOnce() -> Names + Send + Sync + 'static,
+    ) -> Self {
+        let rest = Arc::new(LazyLock::new(Box::new(load) as LoadNames));
+        if first.is_none() {
+            LazyLock::force(&rest);
+        }
+        Self { first, rest }
+    }
+
+    /// Finish while the host still has the request state. An ordinary inline call whose
+    /// context was dropped needs no further answers.
+    #[cfg(feature = "server")]
+    pub(crate) fn finish(&self, task: bool) {
+        if task || Arc::strong_count(&self.rest) > 1 {
+            LazyLock::force(&self.rest);
+        }
+    }
+
     pub(crate) fn allows(&self, command: &CommandDefinition) -> bool {
-        self.0.contains(&command.name)
+        self.allows_name(&command.name)
     }
 
     pub(crate) fn allows_name(&self, name: &str) -> bool {
-        self.0.contains(name)
+        self.first
+            .as_ref()
+            .is_some_and(|command| command.name == name)
+            || self.rest.contains(name)
     }
 
     /// `names` without those it does not admit, in order: a command's `requires` as this caller
@@ -309,7 +339,10 @@ impl fmt::Debug for ServerCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerCall")
             .field("remote", &self.remote)
-            .field("tool_surface", &self.tool_surface)
+            .field(
+                "tool_strategy",
+                &self.tool_surface.as_ref().map(|surface| surface.strategy),
+            )
             .field("known", &self.known)
             .field("scope_check", &self.scope_check)
             // Relay evidence names the caller: never print it.

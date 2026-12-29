@@ -1235,7 +1235,16 @@ impl ScopeResolver for InFlight {
 async fn a_task_runs_with_what_existed_when_it_was_created() {
     let gone = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(Seen::default());
-    let server = McpServer::new(registry(true, &seen), "notes", "1.0.0")
+    let registry = registry(true, &seen);
+    let contexts = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&contexts);
+    registry.add_middleware(Arc::new(move |name, _, context, next| {
+        if name == "vault-sync" || name == "notes-list" {
+            captured.lock().unwrap().push(context.clone());
+        }
+        next(context)
+    }));
+    let server = McpServer::new(Arc::clone(&registry), "notes", "1.0.0")
         .with_clock(afd::fixed_clock(NOW * 1000))
         .with_task_store(Flagging {
             store: InMemoryTaskStore::new(),
@@ -1251,13 +1260,149 @@ async fn a_task_runs_with_what_existed_when_it_was_created() {
         seen: Arc::clone(&seen),
         asked: Arc::new(Mutex::new(Vec::new())),
     };
+    let answer = send(
+        &main.server,
+        post("tools/call", call("notes-list", None), Some(&seer())),
+    )
+    .await;
+    assert_eq!(command_result(&answer.body)["success"], true);
     sync_task(&main).await;
     assert!(gone.load(Ordering::SeqCst));
     for _ in 0..2000 {
-        if seen.reached("vault-sync") {
+        if contexts.lock().unwrap().len() == 2 {
+            let saved = std::mem::take(&mut *contexts.lock().unwrap());
+            // Both the inline and task contexts carry the request's answers for other names.
+            for context in saved {
+                let help = registry
+                    .execute("afd-help", json!({}), Some(context.clone()))
+                    .await;
+                assert!(help.data.unwrap()["commands"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|command| command["name"] == "notes-read"));
+                let result = registry
+                    .execute("notes-read", json!({"space":"a"}), Some(context))
+                    .await;
+                assert!(result.success, "{result:?}");
+            }
+            assert!(seen.reached("vault-sync"));
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
     panic!("the task's command never ran");
+}
+
+#[tokio::test]
+async fn direct_call_checks_only_the_named_command() {
+    struct Counting(Arc<AtomicUsize>);
+    impl ScopeResolver for Counting {
+        fn resolve(&self, _: &str, _: &Value, _: &Credentials) -> ScopeDecision {
+            ScopeDecision::Allowed
+        }
+
+        // The default known() also calls visible().
+        fn visible(&self, name: &str, _: &Credentials) -> bool {
+            if name != "notes-list" && name != "notes-other0" && !HIDDEN.contains(&name) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            name != "notes-other0" && !HIDDEN.contains(&name)
+        }
+    }
+    let seen = Arc::new(Seen::default());
+    let registry = Arc::new(CommandRegistry::new());
+    let mut names = vec!["notes-list".to_owned()];
+    names.extend((0..64).map(|i| format!("notes-other{i}")));
+    for name in &names {
+        let mut command =
+            CommandDefinition::new(name, "List", vec![], Handle(seen.clone(), "notes-list"));
+        command.expose.mcp = true;
+        registry.register(command).unwrap();
+    }
+    let unrelated = Arc::new(AtomicUsize::new(0));
+    let server = McpServer::new(registry, "notes", "1").with_authorization(
+        authorization()
+            .with_resolver(Counting(unrelated.clone()))
+            .with_filter_tools_by_scope(true),
+    );
+    let token = reader();
+    let hybrid = server
+        .clone()
+        .with_tool_strategy(ToolStrategy::Hybrid)
+        .with_first_class_tools(["notes-list", "notes-other1"]);
+    for served in [server.clone(), hybrid] {
+        for meta in metas() {
+            let answer = send(
+                &served,
+                post_with("tools/call", call("notes-list", None), &meta, &token),
+            )
+            .await;
+            assert_eq!(
+                command_result(&answer.body)["success"],
+                true,
+                "{}",
+                answer.body
+            );
+        }
+    }
+    assert_eq!(unrelated.load(Ordering::Relaxed), 0);
+    let mut counts = Vec::new();
+    for name in ["notes-other0", "notes-absent"] {
+        let answer = send(&server, post("tools/call", call(name, None), Some(&token))).await;
+        assert_eq!(
+            command_result(&answer.body)["error"]["code"],
+            "COMMAND_NOT_FOUND"
+        );
+        counts.push(unrelated.swap(0, Ordering::Relaxed));
+    }
+    assert_eq!(counts[0], counts[1]);
+
+    counts.clear();
+    for hidden in [true, false] {
+        let served = Served::with(hidden, ToolStrategy::Individual, |auth| {
+            auth.with_resolver(Counting(unrelated.clone()))
+                .with_filter_tools_by_scope(true)
+        });
+        let answer = send(
+            &served.server,
+            post("tools/call", call("notes-nested", None), Some(&token)),
+        )
+        .await;
+        assert_eq!(
+            command_result(&answer.body)["data"]["inner"]["error"]["code"],
+            "COMMAND_NOT_FOUND"
+        );
+        counts.push(unrelated.swap(0, Ordering::Relaxed));
+    }
+    assert_eq!(counts[0], counts[1]);
+}
+
+#[tokio::test]
+async fn a_hidden_command_does_not_shadow_a_group() {
+    let token = reader();
+    for strategy in STRATEGIES {
+        let (main, twin) = Served::pair(strategy, || Hiding);
+        for served in [main, twin] {
+            let server = served.server.with_group_by(|command| {
+                (command.name == "notes-list").then(|| "notes-read".to_owned())
+            });
+            let missing = send(
+                &server,
+                post("tools/call", call("notes-read", None), Some(&token)),
+            )
+            .await;
+            let error = &command_result(&missing.body)["error"];
+            assert_eq!(error["code"], "INVALID_GROUPED_CALL");
+            assert!(error["suggestion"].as_str().unwrap().ends_with("list"));
+            let params = call("notes-read", Some(json!({"action":"list","params":{}})));
+            let answer = send(&server, post("tools/call", params, Some(&token))).await;
+            assert_eq!(
+                command_result(&answer.body)["data"]["ran"],
+                "notes-list",
+                "{strategy:?}: {}",
+                answer.body
+            );
+        }
+    }
 }

@@ -217,9 +217,13 @@ impl CommandHandler for AfdHelpHandler {
             filtered,
             grouped_by_category,
             tool_strategy: surface.map(|surface| surface.strategy.to_owned()),
-            first_class_tools: surface
-                .and_then(|surface| surface.first_class_tools.as_deref())
-                .cloned(),
+            first_class_tools: surface.and_then(|surface| {
+                let names = surface.first_class_tools.as_deref()?;
+                Some(match &surface.visible {
+                    Some(visible) => visible.admitted(names),
+                    None => names.clone(),
+                })
+            }),
             context_fields: Some(self.registry.context_fields())
                 .filter(|fields| !fields.is_empty()),
         };
