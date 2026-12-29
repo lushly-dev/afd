@@ -72,8 +72,13 @@ export async function runHarness(input: {
 	};
 	const waitFor = (check: () => Promise<boolean>, timeout: number) =>
 		poll(check, timeout, input.signal);
+	// An abort must interrupt pending page work immediately. Keep its close for finally
+	// to await instead of racing it with a second close of the same context (#994).
+	let closing: Promise<void> | undefined;
 	const stopBrowser = () => {
-		void browser?.close();
+		closing = browser?.close();
+		// Observe an early rejection until finally can report it as browser-close.
+		void closing?.catch(() => {});
 	};
 	input.signal.addEventListener('abort', stopBrowser, { once: true });
 	// A label is fixed text or an adapter state name, never a value: it reaches stderr on failure.
@@ -94,6 +99,9 @@ export async function runHarness(input: {
 		receipt.revision = config.revision;
 		browser = await chromium.launch({
 			headless: config.mode === 'local',
+			// run.mjs already routes both signals through the abort controller.
+			handleSIGINT: false,
+			handleSIGTERM: false,
 			timeout: config.operationTimeoutMs,
 		});
 		input.signal.throwIfAborted();
@@ -408,6 +416,13 @@ export async function runHarness(input: {
 	} finally {
 		input.signal.removeEventListener('abort', stopBrowser);
 		let step: CleanupStep = 'cleanup-request';
+		const fail = (error: unknown) => {
+			if (receipt.cleanupFailure) return;
+			receipt.cleanupFailure = step;
+			process.stderr.write(`cleanup failed at ${step}: ${safeReason(error, config?.controlKey)}\n`);
+			receipt.cleanup = 'failed';
+			receipt.result = 'failed';
+		};
 		try {
 			if (config) {
 				const cleanup = await request.newContext({
@@ -431,23 +446,30 @@ export async function runHarness(input: {
 					step = before;
 				}
 			}
+		} catch (error) {
+			fail(error);
+		}
+		try {
 			step = 'context-close';
-			await context?.close();
+			if (!closing && !context?.isClosed()) await context?.close();
+		} catch (error) {
+			fail(error);
+		}
+		try {
 			step = 'browser-close';
-			await browser?.close();
+			await (closing ?? browser?.close());
+			check(!browser?.isConnected(), 'browser still connected');
+		} catch (error) {
+			fail(error);
+		}
+		try {
 			step = 'provider-close';
 			await local?.close();
-			receipt.cleanup = config ? 'passed' : 'not-started';
 			if (local) receipt.resourceCleanup = 'passed';
 		} catch (error) {
-			// The receipt names the step; stderr says why, one line, with the control key never in it.
-			receipt.cleanupFailure = step;
-			process.stderr.write(`cleanup failed at ${step}: ${safeReason(error, config?.controlKey)}\n`);
-			receipt.cleanup = 'failed';
-			receipt.result = 'failed';
-			await browser?.close().catch(() => {});
-			await local?.close().catch(() => {});
+			fail(error);
 		}
+		if (!receipt.cleanupFailure) receipt.cleanup = config ? 'passed' : 'not-started';
 	}
 	process.stdout.write(`${receiptJSON(receipt)}\n`);
 	if (receipt.result === 'failed') process.exitCode = 1;

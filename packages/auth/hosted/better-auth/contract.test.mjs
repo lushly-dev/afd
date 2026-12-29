@@ -268,11 +268,11 @@ test('receipts whitelist output and strip OAuth query/fragment/credentials', () 
 	assert.equal(failed.cleanupFailure, 'cleanup-response');
 	assert.equal(failed.cleanupStatus, 503);
 });
-function run(args, env = {}, interruptAfterMs) {
+function run(args, env = {}, interruptAfterMs, nodeArgs = []) {
 	return new Promise((resolve, reject) => {
 		const child = spawn(
 			process.execPath,
-			[fileURLToPath(new URL('./run.mjs', import.meta.url)), ...args],
+			[...nodeArgs, fileURLToPath(new URL('./run.mjs', import.meta.url)), ...args],
 			{
 				env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
 				stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -402,6 +402,55 @@ test('SIGTERM during a real local run unwinds provider, browser, store and certi
 	});
 	assert.deepEqual(temp.left, []);
 	assert.match(result.errors, /^run failed at [a-z-]+: [^\n]+\n$/);
+});
+
+test('SIGTERM reports failed cleanup if closing the pages leaves Chromium connected', {
+	timeout: 15_000,
+	skip: process.platform === 'win32' && 'Windows does not deliver POSIX SIGTERM',
+}, async () => {
+	// Simulate a browser close that stops page work but leaves the browser running.
+	// Keep the real close for the test's own teardown after the runner writes its receipt.
+	const script = `
+		import { chromium } from 'playwright';
+		import { pathToFileURL } from 'node:url';
+		process.execArgv = [];
+		const launch = chromium.launch.bind(chromium);
+		let close;
+		chromium.launch = async options => {
+			const browser = await launch(options);
+			close = browser.close.bind(browser);
+			browser.close = async () => {
+				for (const context of browser.contexts()) {
+					// Hold the state after page shutdown but before disconnection. A
+					// competing context close would incorrectly win the failure verdict.
+					context.close = async () => {
+						throw new Error('Target page, context or browser has been closed');
+					};
+					await Promise.all(context.pages().map(page => page.close()));
+				}
+			};
+			return browser;
+		};
+		try {
+			await import(pathToFileURL(process.argv[1]));
+		} finally {
+			await close?.();
+		}
+	`;
+	const temp = await privateTemp();
+	const result = await run(['--local'], temp.env, 2000, [
+		'--input-type=module',
+		'-e',
+		script,
+	]).finally(temp.remove);
+	assert.ok(result.output, result.errors);
+	const receipt = JSON.parse(result.output);
+	assert.equal(result.readySeen, true, result.errors);
+	assert.equal(receipt.interrupted, true);
+	assert.equal(receipt.cleanup, 'failed');
+	assert.equal(receipt.cleanupFailure, 'browser-close');
+	assert.equal(receipt.resourceCleanup, 'passed');
+	assert.equal(result.code, 1);
 });
 
 test('external discovery rejects missing/insecure endpoints and issuer mismatch without network calls', () => {
