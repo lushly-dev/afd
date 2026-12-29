@@ -9,10 +9,10 @@
  */
 
 import { passkey } from '@better-auth/passkey';
-import { personIdFits } from '@lushly-dev/loam-kernel/person';
+import { personRefusal } from '@lushly-dev/loam-kernel/person-refusal';
 import type { IdentityMethodV1 } from '@lushly-dev/loam-manifest';
 import type { BetterAuthOptions } from 'better-auth';
-import { APIError, createAuthMiddleware } from 'better-auth/api';
+import { APIError, createAuthMiddleware, getOAuthState } from 'better-auth/api';
 import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { organization } from 'better-auth/plugins/organization';
 import type { AccountDeletedV1, ServerAccountExportSliceV1 } from './account-lifecycle.js';
@@ -32,7 +32,7 @@ import {
 	oauthPlugins,
 	refuseClientPolicy,
 } from './oauth.js';
-import { personIdTooLong } from './person-read.js';
+import { requirePerson } from './person-read.js';
 import { adapterOf, type LoamProviderState, loamServerPlugin } from './plugin.js';
 import { passkeyRegistration } from './registration.js';
 import { isOwnerRole, loamAccessControl, loamRoles } from './roles.js';
@@ -363,10 +363,14 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 					 * How the session was made (2.6, D99): by a passkey, a password or single sign-on, which 5.2's
 					 * freshness rule reads. A session made any other way is marked by none, so it is never a passkey's.
 					 *
-					 * Every way in makes its session here, so a person whose id is too long is refused here, once (#5783).
+					 * Every way in makes its session here, so a person whose id or email address is too long is refused here, once (#5783).
 					 */
 					async before(session, context) {
-						if (!personIdFits(session.userId)) throw personIdTooLong();
+						// Better Auth's internal reader uses the active transaction. Passkey joins
+						// create the user and session together on the same SQLite connection.
+						const person = await state.context?.internalAdapter.findUserById(session.userId);
+						if (!person) return false;
+						requirePerson(person);
 						const path = context?.path;
 						const method = methodOfPath(path);
 						// The single sign-on provider an `oidc` session came from, for 5.7's ceremony.
@@ -448,8 +452,21 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 								scopes: ['openid', 'email', 'profile'],
 								pkce: true,
 								requireIdTokenVerification: true,
-								mapProfileToUser(profile) {
+								async mapProfileToUser(profile) {
 									const raw = profile as { picture?: unknown; image?: unknown; email?: unknown };
+									// A linked OIDC subject keeps its stored address. Check the incoming one before
+									// Better Auth looks up or creates the account, while the callback still has it.
+									const refusal = personRefusal({ email: raw.email });
+									if (refusal) {
+										const errorURL = (await getOAuthState())?.errorURL;
+										const back = errorURL ? new URL(errorURL, url.origin) : undefined;
+										const message = `${refusal.message}. ${refusal.suggestion}`;
+										if (!back || back.origin !== url.origin)
+											throw APIError.from('FORBIDDEN', { code: refusal.code, message });
+										back.searchParams.set('error', refusal.code);
+										back.searchParams.set('error_description', message);
+										throw new APIError('FOUND', undefined, { location: back.href });
+									}
 									const picture =
 										typeof raw.picture === 'string' && raw.picture !== ''
 											? raw.picture

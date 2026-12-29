@@ -8,6 +8,7 @@
  */
 
 import { startTestOidcProvider, type TestOidcProvider } from '@lushly-dev/loam-identity/testing';
+import { personRefusal } from '@lushly-dev/loam-kernel/person-refusal';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -838,6 +839,40 @@ describe("P3-E20: the OAuth login page's single sign-on (9.4, D99), through a te
 		);
 		expect(new URL(page.url()).pathname).toMatch(/\/~\/oauth\/consent$/);
 		expect(linked()).toEqual({ n: 1 });
+	});
+});
+
+describe('#5783: a passkey picked from autofill', () => {
+	it.each([
+		['PERSON_ID_TOO_LONG', 'id of over 256 characters'],
+		['PERSON_EMAIL_TOO_LONG', 'email address of over 320 characters'],
+	])('shows the reason and next step for %s, with the dialog still open', async (code, reason) => {
+		const { page } = await open();
+		// The browser's picker is outside the page. Supply its completed sign-in result only to autofill.
+		await page.evaluate(
+			(error) => {
+				PublicKeyCredential.isConditionalMediationAvailable = async () => true;
+				const { kernel } = document.querySelector('loam-shell') as unknown as {
+					kernel: {
+						call(name: string, input?: { method?: string; autoFill?: boolean }): Promise<unknown>;
+					};
+				};
+				const call = kernel.call.bind(kernel);
+				kernel.call = async (name, input) => {
+					if (name !== 'auth-sign-in' || input?.method !== 'passkey' || !input.autoFill)
+						return call(name, input);
+					return { success: false, error };
+				};
+			},
+			personRefusal(null, code)
+		);
+		await shadow(page, 'loam-main .sign-in').click();
+		const message = shadow(page, 'loam-sign-in-dialog dialog[open] .message');
+		await expect.poll(() => message.textContent()).toContain(reason);
+		expect(await message.textContent()).toMatch(/Ask .*sign-in provider/);
+		expect(await accountOf(page)).toBe('');
+		await page.keyboard.press('Escape');
+		await expect.poll(() => message.count()).toBe(0);
 	});
 });
 

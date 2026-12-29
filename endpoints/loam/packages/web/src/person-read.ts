@@ -1,5 +1,5 @@
 /**
- * @fileoverview A person's id and name held to a length where the `auth` chunk reads them from the provider (phase 3
+ * @fileoverview A person's id, email address and name held to a length where the `auth` chunk reads them from the provider (phase 3
  * specification, 3.2; #5783): its session, its sign-ins and Loam's account capability. The server holds them too; the
  * page does not count on it. First paint's own read, `whoami`, is held by `readWhoami`.
  */
@@ -7,11 +7,7 @@
 import { AuthAdapterError, type BetterAuthAdapterOptions } from '@lushly-dev/afd-auth';
 import type { LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
 import { personIdFits, personName } from '@lushly-dev/loam-kernel/person';
-import {
-	PERSON_ID_TOO_LONG,
-	PERSON_ID_TOO_LONG_MESSAGE,
-	PERSON_ID_TOO_LONG_SUGGESTION,
-} from '@lushly-dev/loam-kernel/person-refusal';
+import { personRefusal } from '@lushly-dev/loam-kernel/person-refusal';
 
 type Client = BetterAuthAdapterOptions['client'];
 type Store = Extract<Client['useSession'], { get: unknown }>;
@@ -22,26 +18,21 @@ const named = <T extends { name?: string | null }>(person: T): T =>
 	typeof person.name === 'string' ? { ...person, name: personName(person.name) } : person;
 
 /** The refusal, with what to do. */
-const tooLong = (): AuthAdapterError =>
-	new AuthAdapterError({
-		// Loam's own code, which afd-auth's list, shared by every app, does not name.
-		code: PERSON_ID_TOO_LONG as never,
-		message: PERSON_ID_TOO_LONG_MESSAGE,
-		suggestion: PERSON_ID_TOO_LONG_SUGGESTION,
-	});
+const tooLong = (refusal: NonNullable<ReturnType<typeof personRefusal>>): AuthAdapterError =>
+	new AuthAdapterError({ ...refusal, code: refusal.code as never });
 
-/** What the session store holds: no session for a person whose id is too long. */
+/** What the session store holds: no session for a person whose id or email address is too long. */
 function heldValue(value: Value): Value {
 	const { data } = value;
 	if (!data) return value;
 	return {
 		...value,
-		data: personIdFits(data.user.id) ? { ...data, user: named(data.user) } : null,
+		data: personRefusal(data.user) ? null : { ...data, user: named(data.user) },
 	};
 }
 
 /**
- * The client `BetterAuthSessionAdapter` reads and signs in through. A sign-in the provider refuses for the id's length,
+ * The client `BetterAuthSessionAdapter` reads and signs in through. A sign-in the provider refuses for the length of an id or email address,
  * or one it lets through, which is signed out again, is refused with the code and what to do: the adapter answers any
  * other refusal's code as `PROVIDER_ERROR`, and an `AuthAdapterError` as it is.
  */
@@ -51,14 +42,14 @@ export function holdClient(client: Client): Client {
 	const signingIn = async <T>(asked: Promise<T>): Promise<T> => {
 		const result = await asked;
 		const { data, error } = (result ?? {}) as {
-			data?: { user?: { id?: unknown } } | null;
+			data?: { user?: { id?: unknown; email?: unknown } } | null;
 			error?: { code?: string } | null;
 		};
-		const id = data?.user?.id;
-		const long = typeof id === 'string' && !personIdFits(id);
-		if (!long && error?.code !== PERSON_ID_TOO_LONG) return result;
-		if (long) await client.signOut().catch(() => undefined);
-		throw tooLong();
+		const invalid = personRefusal(data?.user);
+		const refusal = invalid ?? personRefusal(null, error?.code);
+		if (!refusal) return result;
+		if (invalid) await client.signOut().catch(() => undefined);
+		throw tooLong(refusal);
 	};
 	return {
 		signIn: {
@@ -82,7 +73,8 @@ export function holdClient(client: Client): Client {
 
 /** The signed-in person's own record, held. */
 function own<T extends { id: string; name?: string | null }>(person: T): T {
-	if (!personIdFits(person.id)) throw tooLong();
+	const refusal = personRefusal(person);
+	if (refusal) throw tooLong(refusal);
 	return named(person);
 }
 
@@ -90,7 +82,7 @@ function own<T extends { id: string; name?: string | null }>(person: T): T {
 const unlessLong = (id: string): string => (personIdFits(id) ? id : '');
 
 /**
- * Loam's account capability with every person it answers held: the account's own id too long is refused, and one of
+ * Loam's account capability with every person it answers held: the account's own overlong id or email address is refused, and one of
  * anyone else is no member or sponsor it names.
  */
 export function holdAccount(account: LoamAccountAccessV1): LoamAccountAccessV1 {
@@ -99,7 +91,7 @@ export function holdAccount(account: LoamAccountAccessV1): LoamAccountAccessV1 {
 		get: async () => own(await account.get()),
 		async members(page) {
 			const read = await account.members(page);
-			return { ...read, people: read.people.filter(({ id }) => personIdFits(id)).map(named) };
+			return { ...read, people: read.people.filter((person) => !personRefusal(person)).map(named) };
 		},
 		...(account.agents
 			? {

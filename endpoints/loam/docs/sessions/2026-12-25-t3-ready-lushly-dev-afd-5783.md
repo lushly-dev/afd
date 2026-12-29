@@ -2,7 +2,7 @@
 
 - Date: 2026-12-25
 - Area: phase 3, identity
-- Pull request: PRLINK, on `t3/ready-lushly-dev-afd-5783`
+- Pull request: [#5865](https://github.com/lushly-dev/afd/pull/5865), on `t3/ready-lushly-dev-afd-5783`
 
 Loam took a person's id and name from the sign-in provider as they were
 ([#5783](https://github.com/lushly-dev/afd/issues/5783)). Both now have a length

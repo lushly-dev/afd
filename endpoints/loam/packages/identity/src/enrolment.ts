@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto';
 import type { AuthContext } from 'better-auth';
 import { APIError, createAuthEndpoint, getSessionFromCtx } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
+import { requirePerson } from './person-read.js';
 import { newToken, timeOf, tokenHash, tokenMatches } from './tokens.js';
 
 /** The plugin's join table, by its schema name. */
@@ -162,6 +163,7 @@ export async function readJoin(
 	});
 	if (!row || !tokenMatches(token, row.tokenHash) || row.consumedAt || timeOf(row.expiresAt) <= now)
 		throw invitationNotFound();
+	requirePerson({ id: row.pendingUserId, email: row.email });
 	if (row.bootstrap) return row;
 	const held = await adapter.findOne<InvitationRow>({
 		model: 'invitation',

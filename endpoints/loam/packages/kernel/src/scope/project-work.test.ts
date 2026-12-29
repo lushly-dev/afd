@@ -5,6 +5,7 @@ import type { DocumentRecordV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APP_TAINT_TABLE, createTaint } from '../copilot/taint.js';
+import { personName } from '../person.js';
 import {
 	createScopedWorkspace,
 	documentsDeployment,
@@ -697,10 +698,11 @@ describe('the work in each project', () => {
 			...PEOPLE[1],
 			id: index === 0 ? INES : `m${index}`,
 			// 200 characters of each are given, at six bytes a character: also of the last one, whose name alone is too long.
-			name:
+			name: personName(
 				index === 198
 					? `${'x'.repeat(199)}😀 and more`
-					: `${index} ${'\u0001'.repeat(index === 199 ? 200_000 : 500)}`,
+					: `${index} ${'\u0001'.repeat(index === 199 ? 200_000 : 500)}`
+			),
 		}));
 		made.members.mockImplementation((async () => ({ people: everyone, total: 200 })) as never);
 		for (const [index, { id }] of everyone.entries())

@@ -105,6 +105,107 @@ afterAll(async () => {
 	database.close();
 });
 
+describe('#5783: the provider email address', () => {
+	it('keeps 320 characters whole, then refuses a longer address even on a held session and a passkey', async () => {
+		const id = provider.people['ned@example.com'] as string;
+		const email = `${'n'.repeat(308)}@example.com`;
+		const change = (value: string) =>
+			database.prepare('UPDATE user SET email = ? WHERE id = ?').run(value, id);
+		const page = browser();
+		try {
+			change(email);
+			expect((await page.signIn(email, PASSWORD)).status).toBe(200);
+			expect((await page.call('/loam/whoami')).body).toMatchObject({ user: { email } });
+			const key = new SoftAuthenticator({ origin: ORIGIN });
+			expect((await page.registerPasskey(key, { name: 'Laptop' })).verified?.status).toBe(200);
+			change(`n${email}`);
+			const before = sessionsOf(id);
+			for (const answer of [
+				await browser().signIn(`n${email}`, PASSWORD),
+				await browser().signInWithPasskey(key),
+			]) {
+				expect(answer.status).toBe(403);
+				expect(answer.body).toMatchObject({
+					code: 'PERSON_EMAIL_TOO_LONG',
+					message: expect.stringMatching(/email address.*320 characters.*Ask .*sign-in provider/),
+				});
+			}
+			expect(sessionsOf(id)).toBe(before);
+			expect((await page.call('/loam/whoami')).body).toBeNull();
+			expect((await page.call('/get-session')).body).toBeNull();
+			const owner = browser();
+			await owner.signIn('olu@example.com', PASSWORD);
+			const team = (await owner.call('/loam/members')).body as { people: { id: string }[] };
+			expect(team.people.map((person) => person.id)).not.toContain(id);
+			database.prepare("UPDATE member SET role = 'owner' WHERE userId = ?").run(id);
+			const leave = await owner.call('/loam/leave', {
+				body: { organizationId: provider.organizationId },
+			});
+			expect(leave.body).toMatchObject({ code: 'MEMBER_LAST_OWNER' });
+		} finally {
+			change('ned@example.com');
+			database.prepare("UPDATE member SET role = 'member' WHERE userId = ?").run(id);
+		}
+	});
+
+	it('returns a single sign-on refusal for an overlong email to the page that asked', async () => {
+		const signIn = async (sub: string, email: string) => {
+			const page = browser();
+			oidc.as({ sub, email, name: 'Nia' });
+			const start = await page.call('/sign-in/social', {
+				body: { provider: 'corp', callbackURL: `${ORIGIN}/`, errorCallbackURL: `${ORIGIN}/back` },
+			});
+			const consent = await fetch((start.body as { url: string }).url, { redirect: 'manual' });
+			const finished = await page.fetch(consent.headers.get('location') as string);
+			return { page, back: new URL(finished.headers.get('location') as string) };
+		};
+		const long = `${'n'.repeat(309)}@example.com`;
+		const refused = async (sub: string) => {
+			const { page, back } = await signIn(sub, long);
+			expect(back.pathname).toBe('/back');
+			expect(back.searchParams.get('error')).toBe('PERSON_EMAIL_TOO_LONG');
+			expect(page.session).toBeUndefined();
+		};
+		await refused('corp-new');
+		// A linked provider can later return a different address for the very same subject.
+		expect((await signIn('corp-nia', 'nia@example.com')).page.session).toBeDefined();
+		await refused('corp-nia');
+	});
+
+	it('answers a direct single sign-on with the refusal and next step, without redirecting', async () => {
+		oidc.as({ sub: 'corp-ari', email: `${'a'.repeat(309)}@example.com`, name: 'Ari' });
+		const authorize = new URL('/authorize', oidc.issuer);
+		const nonce = 'test-sign-in';
+		authorize.search = new URLSearchParams({
+			client_id: oidc.clientId,
+			redirect_uri: ORIGIN,
+			nonce,
+		}).toString();
+		const consent = await fetch(authorize, { redirect: 'manual' });
+		const back = new URL(consent.headers.get('location') as string);
+		const tokens = await fetch(new URL('/token', oidc.issuer), {
+			method: 'POST',
+			body: new URLSearchParams({
+				client_id: oidc.clientId,
+				client_secret: oidc.clientSecret,
+				redirect_uri: ORIGIN,
+				code: back.searchParams.get('code') as string,
+			}),
+		});
+		const { id_token: token } = (await tokens.json()) as { id_token: string };
+		const page = browser();
+		const answer = await page.call('/sign-in/social', {
+			body: { provider: 'corp', idToken: { token, nonce } },
+		});
+		expect(answer.status).toBe(403);
+		expect(answer.body).toMatchObject({
+			code: 'PERSON_EMAIL_TOO_LONG',
+			message: expect.stringMatching(/email address.*320 characters.*Ask .*sign-in provider/),
+		});
+		expect(page.session).toBeUndefined();
+	});
+});
+
 describe('#5783: an id over 256 characters at the provider', () => {
 	it('refuses a password sign-in with a code and what to do, and makes no session', async () => {
 		const page = browser();

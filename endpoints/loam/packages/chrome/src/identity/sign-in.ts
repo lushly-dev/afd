@@ -317,10 +317,14 @@ export class LoamSignInDialog extends FASTElement {
 			method: 'passkey',
 			autoFill: true,
 		})) as Answer | undefined;
-		// A cancelled or superseded autofill says nothing: the person may still choose another way. An id too long is said,
+		// A cancelled or superseded autofill says nothing: the person may still choose another way. Say why sign-in was refused,
 		// since every way in refuses it (#5783).
 		if (answer?.success && this.dialog.open) this.dialog.close();
-		else if (answer?.error?.code === 'PERSON_ID_TOO_LONG') this.message = said(answer);
+		else if (
+			answer?.error?.code === 'PERSON_ID_TOO_LONG' ||
+			answer?.error?.code === 'PERSON_EMAIL_TOO_LONG'
+		)
+			this.message = said(answer);
 	}
 
 	/** Run one way in; on success close, otherwise say why, keeping focus where it is. */
