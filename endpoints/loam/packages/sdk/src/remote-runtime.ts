@@ -190,6 +190,15 @@ export interface RemoteV1 {
 type Level = 'debug' | 'info' | 'warn' | 'error';
 type Op = readonly unknown[];
 
+/** One run of connected appends into `to`, with where the node stood before entering it. */
+interface PendingAttach {
+	to: number;
+	count: number;
+	from?: number;
+	slot?: number;
+	fromCleared?: number;
+}
+
 interface Mirror {
 	/** An element's tag, or none for a text node. */
 	tag?: string;
@@ -207,6 +216,15 @@ interface Mirror {
 	opens?: number;
 	/** Whether the view's last word was to close it, so an `open-change` from before that does not open it again. */
 	closed?: boolean;
+	/** Monotonic placement order in its parent's `children`, so a refused move restores the exact sibling order. */
+	slot?: number;
+	/** Incremented when `setText` replaces children, so a refused move out of a cleared parent forgets the node. */
+	cleared?: number;
+	/**
+	 * Connected appends not yet refused, in order, with where the node stood before each run into a parent.
+	 * A refused `i` does not say which append it answers, so the node reverts only when none into that parent is left.
+	 */
+	attaches?: PendingAttach[];
 	events: Map<string, Set<(payload: WorkerEventPayloadV1) => void>>;
 	parent?: number;
 	children: number[];
@@ -385,6 +403,7 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 		[0, { attributes: new Map(), events: new Map(), children: [] }],
 	]);
 	let nextId = 1;
+	let nextSlot = 1;
 	let nextMethodCall = 1;
 	let ops: Op[] = [];
 	let outbox: Pending[] = [];
@@ -459,6 +478,7 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			node.shown = false;
 			node.closed = !node.attributes.has('open');
 			node.opens = node.closed ? 0 : 1;
+			node.attaches = undefined;
 		}
 		const size = REMOTE_LIMITS.batchOperations;
 		const parts = Math.max(1, Math.ceil(tree.length / size));
@@ -568,17 +588,38 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 				}
 			} else {
 				log('warn', `The renderer refused an operation (${String(a)}): ${textOf(b)}`);
-				// Refused for focus (4.4), a close leaves the element open in the frame and an open leaves it as it was, so the
-				// copy a resync builds from says the same.
-				if (a === 'focus' && Array.isArray(b) && b[0] === 'a' && b[2] === 'open') {
-					const node = nodes.get(b[1] as number);
-					if (node?.tag === undefined) return;
-					if (b[3] === null) {
-						node.shown = true;
-						node.attributes.set('open', '');
-					} else {
-						node.opens = Math.max(0, (node.opens ?? 0) - 1);
-						if (!node.shown && node.opens === 0) node.attributes.delete('open');
+				// Refused for focus (4.4), a close leaves the element open in the frame, an open leaves it as it was, and an
+				// attach leaves it where it stood, so the copy a resync builds from says the same.
+				if (a === 'focus' && Array.isArray(b)) {
+					if (b[0] === 'a' && b[2] === 'open') {
+						const node = nodes.get(b[1] as number);
+						if (node?.tag === undefined) return;
+						if (b[3] === null) {
+							node.shown = true;
+							node.attributes.set('open', '');
+						} else {
+							node.opens = Math.max(0, (node.opens ?? 0) - 1);
+							if (!node.shown && node.opens === 0) node.attributes.delete('open');
+						}
+					} else if (b[0] === 'i' && typeof b[1] === 'number' && typeof b[2] === 'number') {
+						const id = b[2];
+						const node = nodes.get(id);
+						const attaches = node?.attaches;
+						if (node?.tag === undefined || !attaches) return;
+						const index = attaches.findLastIndex((entry) => entry.to === b[1]);
+						if (index < 0) return;
+						const entry = attaches[index] as PendingAttach;
+						entry.count -= 1;
+						if (entry.count > 0) return;
+						attaches.splice(index, 1);
+						if (index === attaches.length) {
+							restore(id, entry.from, entry.slot, entry.fromCleared);
+							return;
+						}
+						const next = attaches[index] as PendingAttach;
+						next.from = entry.from;
+						next.slot = entry.slot;
+						next.fromCleared = entry.fromCleared;
 					}
 				}
 			}
@@ -611,6 +652,44 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 		const siblings = nodes.get(node.parent)?.children;
 		if (siblings) siblings.splice(siblings.indexOf(id), 1);
 		node.parent = undefined;
+	};
+	/** Whether `id` or any descendant is an element the renderer can refuse to attach open (`4.4`). */
+	const hasOpenable = (id: number): boolean => {
+		const stack = [id];
+		while (stack.length > 0) {
+			const node = nodes.get(stack.pop() as number);
+			if (!node) continue;
+			if (node.tag === 'violet-dialog' || node.tag === 'violet-select') return true;
+			for (const child of node.children) stack.push(child);
+		}
+		return false;
+	};
+	/** Puts `id` back where it stood before a refused attach: detached, back in `from`, or forgotten with a gone or cleared `from`. */
+	const restore = (
+		id: number,
+		from: number | undefined,
+		slot: number | undefined,
+		fromCleared: number | undefined
+	) => {
+		const node = nodes.get(id);
+		if (!node) return;
+		detach(id);
+		if (from === undefined) return;
+		const target = nodes.get(from);
+		if (!target || target.cleared !== fromCleared) {
+			forget(id);
+			return;
+		}
+		for (let at: number | undefined = from; at !== undefined; at = nodes.get(at)?.parent)
+			if (at === id) return;
+		node.parent = from;
+		node.slot = slot;
+		const at =
+			slot === undefined
+				? -1
+				: target.children.findIndex((child) => (nodes.get(child)?.slot ?? 0) > slot);
+		if (at >= 0) target.children.splice(at, 0, id);
+		else target.children.push(id);
 	};
 
 	class Element implements WorkerElementV1 {
@@ -663,6 +742,7 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 		setText(text: string): this {
 			const node = this.#own();
 			for (const child of node.children.splice(0)) forget(child);
+			node.cleared = (node.cleared ?? 0) + 1;
 			node.text = String(text);
 			queue(['t', this.#id, String(text)]);
 			return this;
@@ -671,12 +751,31 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			const parent = live(this.#id);
 			for (const child of flatten(children)) {
 				const id = typeof child === 'object' ? idOf(child) : text(String(child));
-				live(id);
-				for (let at: number | undefined = this.#id; at !== undefined; at = nodes.get(at)?.parent)
+				const node = live(id);
+				let attached = false;
+				for (let at: number | undefined = this.#id; at !== undefined; at = nodes.get(at)?.parent) {
 					if (at === id) throw new TypeError('An element cannot be appended into itself.');
+					if (at === 0) attached = true;
+				}
+				const from = node.parent;
+				const fromNode = from === undefined ? undefined : nodes.get(from);
+				const atEnd = from === this.#id && parent.children.at(-1) === id;
+				const slot = node.slot;
+				const fromCleared = fromNode?.cleared;
 				detach(id);
-				(nodes.get(id) as Mirror).parent = this.#id;
+				node.parent = this.#id;
+				node.slot = nextSlot++;
 				parent.children.push(id);
+				if (node.tag !== undefined) {
+					if (!attached || !hasOpenable(id)) node.attaches = undefined;
+					else {
+						if (!node.attaches) node.attaches = [];
+						const attaches = node.attaches;
+						const last = attaches.at(-1);
+						if (last && last.to === this.#id && atEnd) last.count += 1;
+						else attaches.push({ to: this.#id, count: 1, from, slot, fromCleared });
+					}
+				}
 				queue(['i', this.#id, id, null]);
 			}
 			return this;

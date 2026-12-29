@@ -750,6 +750,286 @@ describe('P7-A3: a worker view’s elements, events, methods and host context (4
 		expect(resync.ops.filter((op) => op[0] === 'a' && op[1] === 1)).toEqual([]);
 	});
 
+	/** Triggers a resync on a separate batch, as the renderer never emits both an op refusal and a rate refusal for one seq. */
+	const resyncViaNextBatch = async (
+		t: ReturnType<typeof harness>,
+		probe: WorkerElementV1
+	): Promise<Batch> => {
+		probe.setAttribute('title', String(t.batches().length));
+		await settle();
+		t.tree.deliver(['x', 'rate', { seq: t.batches().at(-1)?.seq }]);
+		await settle();
+		return t.batches().at(-1) as Batch;
+	};
+
+	it.each(['violet-dialog', 'violet-select'] as const)(
+		'P7-A3: a %s attached already open and refused for focus stays out through a rebuild, and later writes update the detached element (4.4)',
+		async (tag) => {
+			const t = harness();
+			t.startView();
+			let viewRoot: WorkerElementV1 | undefined;
+			t.remote.connectWorkerView((root) => {
+				viewRoot = root;
+			});
+			const element = t.remote.h(tag, { open: true });
+			const probe = t.remote.h('span', null);
+			await settle();
+			viewRoot?.append(element);
+			await settle();
+			t.tree.deliver(['x', 'focus', ['i', 0, 1, null]]);
+			const resync = await resyncViaNextBatch(t, probe);
+			expect(resync.part).toBe(1);
+			expect(resync.ops).not.toContainEqual(['i', 0, 1, null]);
+			expect(build(t.batches())).toBe('<root></>');
+			// The element stays live and detached: writes reach the frame and survive another rebuild.
+			element.setAttribute('aria-label', 'Confirm');
+			await settle();
+			expect(t.batches().at(-1)?.ops).toEqual([['a', 1, 'aria-label', 'Confirm']]);
+			const afterWrite = await resyncViaNextBatch(t, probe);
+			expect(afterWrite.part).toBe(1);
+			expect(afterWrite.ops).toContainEqual(['a', 1, 'aria-label', 'Confirm']);
+			expect(afterWrite.ops).not.toContainEqual(['i', 0, 1, null]);
+			// Closing and attaching it again succeeds with the earlier write intact.
+			element.removeAttribute('open');
+			viewRoot?.append(element);
+			await settle();
+			await resyncViaNextBatch(t, probe);
+			expect(build(t.batches())).toBe(`<root><${tag} aria-label="Confirm" @open-change></></>`);
+		}
+	);
+
+	it('P7-A3: a container holding an open dialog refused on attach stays detached with its subtree through a rebuild (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		let viewRoot: WorkerElementV1 | undefined;
+		t.remote.connectWorkerView((root) => {
+			viewRoot = root;
+		});
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		const wrapper = t.remote.h('div', null, dialog);
+		const probe = t.remote.h('span', null);
+		await settle();
+		viewRoot?.append(wrapper);
+		await settle();
+		t.tree.deliver(['x', 'focus', ['i', 0, 2, null]]);
+		const resync = await resyncViaNextBatch(t, probe);
+		expect(resync.part).toBe(1);
+		expect(resync.ops).not.toContainEqual(['i', 0, 2, null]);
+		expect(resync.ops).toContainEqual(['i', 2, 1, null]);
+		expect(build(t.batches())).toBe('<root></>');
+	});
+
+	it('P7-A3: a refused move of an open dialog keeps it in its previous parent, or forgets it if that parent was removed (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		const first = t.remote.h('p', null, 'first');
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		const last = t.remote.h('p', null, 'last');
+		const boxA = t.remote.h('div', { 'data-part': 'a' }, first, dialog, last);
+		const boxB = t.remote.h('div', { 'data-part': 'b' });
+		const probe = t.remote.h('span', null);
+		t.remote.connectWorkerView((root) => {
+			root.append(boxA, boxB);
+		});
+		await settle();
+		// Moving the open dialog into boxB is refused, so it stays in boxA in its original order.
+		boxB.append(dialog);
+		await settle();
+		const moveOp = t.batches().at(-1)?.ops.at(-1);
+		expect(moveOp?.[0]).toBe('i');
+		t.tree.deliver(['x', 'focus', moveOp]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><div data-part="a"><p>"first"</><violet-dialog open="" @open-change></><p>"last"</></><div data-part="b"></></>'
+		);
+		// If the move is refused after boxA was removed, the frame forgot the dialog with boxA, so the next write throws.
+		boxB.append(dialog);
+		boxA.remove();
+		await settle();
+		const secondMove = t
+			.batches()
+			.at(-1)
+			?.ops.find((op) => op[0] === 'i');
+		t.tree.deliver(['x', 'focus', secondMove]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe('<root><div data-part="b"></></>');
+		expect(() => dialog.setAttribute('aria-label', 'Confirm')).toThrow('cannot be used again');
+	});
+
+	it('P7-A3: a refused move out of a parent cleared by setText forgets the element and throws on the next write (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		const select = t.remote.h('violet-select', { open: true });
+		const boxA = t.remote.h('div', { 'data-part': 'a' }, select);
+		const boxB = t.remote.h('div', { 'data-part': 'b' });
+		const probe = t.remote.h('span', null);
+		t.remote.connectWorkerView((root) => {
+			root.append(boxA, boxB);
+		});
+		await settle();
+		boxB.append(select);
+		boxA.setText('replaced');
+		await settle();
+		const moveOp = t
+			.batches()
+			.at(-1)
+			?.ops.find((op) => op[0] === 'i');
+		t.tree.deliver(['x', 'focus', moveOp]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><div data-part="a">"replaced"</><div data-part="b"></></>'
+		);
+		expect(() => select.setAttribute('aria-label', 'Confirm')).toThrow('cannot be used again');
+	});
+
+	it('P7-A3: two refused sibling moves restore their original order even alongside later appends (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		const first = t.remote.h('violet-select', { open: true, 'data-part': 'first' });
+		const second = t.remote.h('violet-select', { open: true, 'data-part': 'second' });
+		const paragraph = t.remote.h('p', null, 'stay');
+		const boxA = t.remote.h('div', { 'data-part': 'a' }, first, second, paragraph);
+		const boxB = t.remote.h('div', { 'data-part': 'b' });
+		const probe = t.remote.h('span', null);
+		t.remote.connectWorkerView((root) => {
+			root.append(boxA, boxB);
+		});
+		await settle();
+		boxB.append(first);
+		boxB.append(second);
+		boxA.append(t.remote.h('p', null, 'later'));
+		await settle();
+		const moves = (t.batches().at(-1)?.ops ?? []).filter((op) => op[0] === 'i').slice(0, 2);
+		t.tree.deliver(['x', 'focus', moves[0]]);
+		t.tree.deliver(['x', 'focus', moves[1]]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><div data-part="a"><violet-select open="" data-part="first" @open-change></><violet-select open="" data-part="second" @open-change></><p>"stay"</><p>"later"</></><div data-part="b"></></>'
+		);
+	});
+
+	it('P7-A3: more than 64 alternating refused attaches still leave a detached open select out through a rebuild (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		const boxA = t.remote.h('div', { 'data-part': 'a' });
+		const boxB = t.remote.h('div', { 'data-part': 'b' });
+		const select = t.remote.h('violet-select', { open: true });
+		const probe = t.remote.h('span', null);
+		t.remote.connectWorkerView((root) => {
+			root.append(boxA, boxB);
+		});
+		await settle();
+		for (let i = 0; i < 65; i += 1) (i % 2 === 0 ? boxA : boxB).append(select);
+		await settle();
+		const ops = t.batches().at(-1)?.ops ?? [];
+		expect(ops).toHaveLength(65);
+		for (const op of ops) t.tree.deliver(['x', 'focus', op]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe('<root><div data-part="a"></><div data-part="b"></></>');
+	});
+
+	it('P7-A3: a refused reorder within the same parent or via another parent restores the open select’s previous sibling order (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		let viewRoot: WorkerElementV1 | undefined;
+		t.remote.connectWorkerView((root) => {
+			viewRoot = root;
+		});
+		const select = t.remote.h('violet-select', null);
+		const paragraph = t.remote.h('p', null, 'after');
+		const boxB = t.remote.h('div', { 'data-part': 'b' });
+		const probe = t.remote.h('span', null);
+		viewRoot?.append(select, paragraph, boxB);
+		await settle();
+		select.setAttribute('open', true);
+		await settle();
+		// Re-appending into the same parent moves select after paragraph; refusing restores [select, paragraph, boxB].
+		viewRoot?.append(select);
+		await settle();
+		t.tree.deliver(['x', 'focus', t.batches().at(-1)?.ops[0]]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><violet-select open="" @open-change></><p>"after"</><div data-part="b"></></>'
+		);
+		// Moving root -> boxB -> root with no intervening resync keeps select in root before paragraph when both are refused.
+		const t2 = harness();
+		t2.startView();
+		let root2: WorkerElementV1 | undefined;
+		t2.remote.connectWorkerView((root) => {
+			root2 = root;
+		});
+		const select2 = t2.remote.h('violet-select', { open: true });
+		const paragraph2 = t2.remote.h('p', null, 'after');
+		const box2 = t2.remote.h('div', { 'data-part': 'b' });
+		const probe2 = t2.remote.h('span', null);
+		root2?.append(select2, paragraph2, box2);
+		await settle();
+		box2.append(select2);
+		root2?.append(select2);
+		await settle();
+		const ops = t2.batches().at(-1)?.ops ?? [];
+		t2.tree.deliver(['x', 'focus', ops[0]]);
+		t2.tree.deliver(['x', 'focus', ops[1]]);
+		await resyncViaNextBatch(t2, probe2);
+		expect(build(t2.batches())).toBe(
+			'<root><violet-select open="" @open-change></><p>"after"</><div data-part="b"></></>'
+		);
+	});
+
+	it('P7-A3: a second append keeps an open dialog attached when only one is refused, two refusals detach it, and a stale refusal after a resync changes nothing (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		let viewRoot: WorkerElementV1 | undefined;
+		t.remote.connectWorkerView((root) => {
+			viewRoot = root;
+		});
+		const boxA = t.remote.h('div', { 'data-part': 'a' });
+		const boxB = t.remote.h('div', { 'data-part': 'b' });
+		viewRoot?.append(boxA, boxB);
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		const probe = t.remote.h('span', null);
+		await settle();
+		// Two refused moves across different parents leave the dialog detached, not in the intermediate parent.
+		boxA.append(dialog);
+		boxB.append(dialog);
+		await settle();
+		const ops = t.batches().at(-1)?.ops ?? [];
+		t.tree.deliver(['x', 'focus', ops[0]]);
+		t.tree.deliver(['x', 'focus', ops[1]]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe('<root><div data-part="a"></><div data-part="b"></></>');
+		// Two appends to the same parent: one refusal keeps it attached, a second detaches it.
+		viewRoot?.append(dialog);
+		await settle();
+		const attachOp = t.batches().at(-1)?.ops[0];
+		viewRoot?.append(dialog);
+		await settle();
+		t.tree.deliver(['x', 'focus', attachOp]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><div data-part="a"></><div data-part="b"></><violet-dialog open="" @open-change></></>'
+		);
+		// A stale refusal arriving after a resync does not detach the rebuilt dialog.
+		t.tree.deliver(['x', 'focus', attachOp]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><div data-part="a"></><div data-part="b"></><violet-dialog open="" @open-change></></>'
+		);
+		// Two refusals on a freshly detached dialog leave it detached.
+		const second = t.remote.h('violet-dialog', { open: true });
+		await settle();
+		viewRoot?.append(second);
+		viewRoot?.append(second);
+		await settle();
+		const secondAttach = t.batches().at(-1)?.ops[0];
+		t.tree.deliver(['x', 'focus', secondAttach]);
+		t.tree.deliver(['x', 'focus', secondAttach]);
+		await resyncViaNextBatch(t, probe);
+		expect(build(t.batches())).toBe(
+			'<root><div data-part="a"></><div data-part="b"></><violet-dialog open="" @open-change></></>'
+		);
+	});
+
 	it('P7-A3: the console goes to the app port as log lines, held before the start, an error by its name and message, cut at 2,000 characters', async () => {
 		const t = harness();
 		(t.console.info as (...args: unknown[]) => void)('Added', 'milk', { count: 1 });
