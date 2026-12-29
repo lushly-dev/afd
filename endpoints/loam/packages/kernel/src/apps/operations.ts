@@ -439,7 +439,12 @@ export function createOperations(
 			const commands: AppCommandRowV1[] = host.commandRows(instance).map((row) => {
 				if (!record.mounted) return row;
 				const approval = record.mounted.approvalOf(row.name);
-				return { ...row, replay: 'recorded', ...(approval ? { approval } : {}) };
+				return {
+					...row,
+					replay: 'recorded',
+					...(approval ? { approval } : {}),
+					...(host.owners().get(row.name)?.peopleOnly ? { peopleOnly: true } : {}),
+				};
 			});
 			return success({ commands, hidden: record.commands.length - commands.length });
 		},

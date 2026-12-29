@@ -122,20 +122,33 @@ export function choosesProject(tool: string, args: unknown): boolean {
 }
 
 /**
- * The refusal of a batch or a pipe that holds a set, whose other steps would run where the connection was; undefined for
- * any other call. It has the shape of the tool's own result, which AFD's client reads.
+ * The refusal of a call that names a command only a person may run, by `keeps` (#6402), and of a batch or a pipe that
+ * holds one, or a set, whose other steps would run where the connection was; undefined for any other call. It has the
+ * shape of the tool's own result, which AFD's client reads.
  */
 export function refusedInside(
 	tool: string,
-	{ commands, steps }: Record<string, unknown>
+	{ command, commands, steps }: Record<string, unknown>,
+	keeps: InboundRulesV1['keeps'] = () => undefined
 ): object | undefined {
 	const list = tool === 'afd-batch' ? commands : tool === 'afd-pipe' ? steps : undefined;
-	if (!Array.isArray(list) || !list.some((step) => step?.command === SET)) return undefined;
-	const error = {
-		code: 'VALIDATION_ERROR',
-		message: `Nothing ran, and this connection works where it did: ${SET} cannot be in a batch or a pipe`,
-		suggestion: `Call ${SET} by itself, then send the rest without it`,
-	};
+	if (!Array.isArray(list)) {
+		const kept = keeps(tool === 'afd-call' ? command : tool);
+		return kept && failure(kept);
+	}
+	const kept = list.map((step) => keeps(step?.command)).find((each) => each !== undefined);
+	if (!kept && !list.some((step) => step?.command === SET)) return undefined;
+	const error = kept
+		? {
+				...kept,
+				message: `Nothing ran. ${kept.message}`,
+				suggestion: `${kept.suggestion}, and send the rest without it`,
+			}
+		: {
+				code: 'VALIDATION_ERROR',
+				message: `Nothing ran, and this connection works where it did: ${SET} cannot be in a batch or a pipe`,
+				suggestion: `Call ${SET} by itself, then send the rest without it`,
+			};
 	return tool === 'afd-batch'
 		? createFailedBatchResult(error, {})
 		: {

@@ -481,13 +481,13 @@ export class LoamAutonomySection extends SettingsElement {
 			const choices =
 				instance === 'shell' && this.#listed?.shellCommands
 					? this.#listed.shellCommands.map((name) => ({ name, title: name }))
-					: ((
-							await this.#call<{ commands: Array<{ name: string; title?: string }> }>(
-								'app-command-list',
-								{ instance },
-								scope
-							)
-						).data?.commands ?? []);
+					: (
+							(
+								await this.#call<{
+									commands: Array<{ name: string; title?: string; peopleOnly?: true }>;
+								}>('app-command-list', { instance }, scope)
+							).data?.commands ?? []
+						).filter(({ peopleOnly }) => !peopleOnly);
 			if (app.value !== instance) return;
 			command.replaceChildren(
 				el('option', { value: '' }, 'Every command'),

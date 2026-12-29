@@ -1832,6 +1832,7 @@ export interface ManifestV5 {
 			];
 			sends?: boolean;
 			acts_on?: string;
+			people_only?: boolean;
 		}[];
 	};
 	grants?: {
@@ -2414,6 +2415,7 @@ export interface ManifestV6 {
 			];
 			sends?: boolean;
 			acts_on?: string;
+			people_only?: boolean;
 		}[];
 	};
 	grants?: {

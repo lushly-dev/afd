@@ -294,7 +294,8 @@ export function createAutonomy(deps: AutonomyDeps): Autonomy {
 		const owner = deps.apps().owners.get(name);
 		const shell = !owner && shellCommands().has(name);
 		const at = instance ?? owner?.instance ?? (shell ? 'shell' : undefined);
-		if (at === undefined) return undefined;
+		// No agent's mode for one that only a person may run (#6402): a person is told so before this (`people-only.ts`).
+		if (at === undefined || owner?.peopleOnly) return undefined;
 		if (
 			at === 'shell' ? !shell || shellTaken() : owner?.instance !== at || !instanceKnown(at, call)
 		)

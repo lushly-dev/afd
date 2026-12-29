@@ -254,6 +254,43 @@ mod v5 {
         );
     }
 
+    /// The cases `version-five.test.ts` answers too, and why each refused one is.
+    #[test]
+    fn a_tool_for_people_only_is_read_as_the_manifest_package_reads_it() {
+        const CASES: &str = include_str!("../../../manifest/test/fixtures/people-only-cases.json");
+        let shared: serde_json::Value = serde_json::from_str(CASES).unwrap();
+        let cases = shared["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let mut manifest: serde_json::Value =
+                serde_json::from_str(&packed_mounted(5, "", r#""picture-crop""#, "")).unwrap();
+            manifest["manifest_version"] = case["version"].clone();
+            manifest["mount"]["tools"] = case["tools"].clone();
+            if let Some(only) = case.get("only") {
+                manifest["mount"]["only"] = only.clone();
+            }
+            if case["specialist"].is_null() {
+                manifest.as_object_mut().unwrap().remove("agents");
+            } else {
+                manifest["agents"][0]["tools"] = serde_json::json!([case["specialist"]]);
+            }
+            let read = parse_packed_app_manifest(manifest.to_string().as_bytes());
+            let expected = if case["admitted"] == true {
+                None
+            } else if case["version"] == 4 {
+                Some("mount.tools[].people_only requires manifest_version = 5")
+            } else if name.starts_with("one that only leaves out") {
+                Some("mount.tools[].people_only names a tool mount.only leaves out")
+            } else if case["specialist"].is_null() {
+                Some("invalid mount.tools[].people_only")
+            } else {
+                Some("agents[].tools names a tool only a person may run")
+            };
+            assert_eq!(read.map(|summary| summary.kind).err(), expected, "{name}");
+        }
+    }
+
     #[test]
     fn a_mounted_app_declares_specialists_from_version_5_with_the_tools_it_lists() {
         const LISTED: &str =

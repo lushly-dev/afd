@@ -78,6 +78,13 @@ import {
 import * as viewTasks from './mounted-view-task.js';
 import type { AppRecord } from './operations.js';
 import {
+	forOwnPage,
+	isPerson,
+	peopleOnlyError,
+	peopleOnlyOf,
+	strayPeopleOnly,
+} from './people-only.js';
+import {
 	discoverMountedViews,
 	discoverPlainMcp,
 	type MountedViewEntry,
@@ -587,10 +594,11 @@ export async function discoverInstance(
 			{ ...flags, approval },
 			listedOverride?.effects
 		);
+		const people = peopleOnlyOf(mount?.tools, { tool, name: named }, nameOf, flags);
 		const command: CatalogCommandV1 = {
 			...flags,
 			...grant,
-			...(trust ? { trust } : {}),
+			...(people ?? (trust ? { trust } : {})),
 			...(sends ? { sends: true as const } : {}),
 			name: named,
 			tool,
@@ -640,7 +648,10 @@ export async function discoverInstance(
 		...(typeof data.toolStrategy === 'string' ? { toolStrategy: data.toolStrategy } : {}),
 		...(views !== undefined ? { views } : {}),
 		commands,
-		warnings: warnings.slice(0, DISCOVERY_LIMITS.warnings),
+		warnings: [...strayPeopleOnly(mount?.tools, names, nameOf), ...warnings].slice(
+			0,
+			DISCOVERY_LIMITS.warnings
+		),
 	};
 }
 
@@ -868,6 +879,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		const slug = scope?.project && host.scope.projects.get(scope.project)?.slug;
 		const refused = unlisted(slug, context.actor, scope?.workspace ?? '');
 		if (refused) return refused;
+		if (command.peopleOnly && !isPerson(context, instance))
+			return failure(peopleOnlyError(command.name, instance));
 		const live = transport;
 		if (record.state === 'failed' || !live) {
 			const { message, suggestion, retryable } = MOUNT_FAILURES.MOUNT_UNREACHABLE;
@@ -883,8 +896,11 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		if (!pinned.ok) return pinned.result;
 		// A view's files, which the input, the gates and the journal hold no bytes of (9.3's amendment for #4860).
 		const sentInput = withFiles(pinned.input, context);
+		// A yes given in the inbox leaves the page's own marks behind (#6402).
+		const ownPage = forOwnPage(command, context);
 		const viewTask =
-			viewTasks.isOwnViewCall(context, instance) && tasks.taskInfo(command.name).eligible;
+			(ownPage || viewTasks.isOwnViewCall(context, instance)) &&
+			tasks.taskInfo(command.name).eligible;
 		const deadline = AbortSignal.timeout(MOUNTED_CALL_DEADLINE_MS);
 		// A confirmed run's hold ends every call of it at the hold's deadline (7.2).
 		const releasing = (context as unknown as Record<symbol, unknown>)[RELEASING] as
@@ -961,7 +977,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			const token = takeToken(resultBody(answer));
 			const parseAnswer = (raw: McpToolCallResult) =>
 				plainMcp
-					? parsePlainMcpResult(raw, instance, parseMountedResult, surface === 'view')
+					? parsePlainMcpResult(raw, instance, parseMountedResult, ownPage || surface === 'view')
 					: parseMountedResult(raw, instance);
 			result = parseAnswer(answer);
 			if (result.error?.code === 'APPROVAL_REQUIRED') {
@@ -1101,6 +1117,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				...(command.page ? { page: command.page } : {}),
 				...(installed.trusted && command.trust ? { trust: command.trust } : {}),
 				...(command.sends === true ? { sends: true as const } : {}),
+				...(command.peopleOnly ? { peopleOnly: peopleOnlyError(name, instance) } : {}),
 				// A command the shell may release for a person, by the entry's preview (phase 5 specification, 7.2).
 				...(release ? { release } : {}),
 			});

@@ -104,6 +104,9 @@ export function createTaskRuns({ deps, definitionOf }: CreateTasksDeps, rows: Ta
 				),
 			};
 		}
+		// Said before any person is asked for it (#6402).
+		const kept = apps.keptFrom?.(commandName, context);
+		if (kept) return { ok: false, result: failure(kept) };
 		if (caller === undefined) {
 			const iface = context.interface === 'agent' ? 'agent' : 'palette';
 			if (deps.registryLookupRefusal) {

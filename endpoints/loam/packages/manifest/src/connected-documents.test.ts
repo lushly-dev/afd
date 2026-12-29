@@ -81,6 +81,7 @@ describe("D263: a connected app's document types", () => {
 			[{ effects: ['workspace-write'] }, 'changes something'],
 			[{ effects: ['external'] }, 'changes something'],
 			[{ sends: true }, 'sends something out'],
+			[{ people_only: true }, 'is for a person to run themselves'],
 		] as const)
 			expect(said(tool)).toMatchObject([
 				{
@@ -90,6 +91,23 @@ describe("D263: a connected app's document types", () => {
 					suggestion: expect.stringContaining('only reads'),
 				},
 			]);
+	});
+
+	it('refuses a command by the name that an entry for people only gives (#6402)', () => {
+		const { id, title } = PICTURE;
+		const said = (entry: object) => {
+			const mount = {
+				only: ['sign-off'],
+				tools: [{ tool: 'picture-approve', name: 'sign-off', ...entry }],
+			};
+			const list = { ...PICTURE.list, command: 'sign-off' };
+			return codes(pictures([{ id, title, list }], { mount }));
+		};
+		expect(said({ people_only: true })).toEqual([
+			['DOCUMENT_COMMAND_INVALID', 'ui.documents[0].list.command'],
+		]);
+		// What another entry says of its own tool is not said of this one.
+		expect(said({ sends: true })).toEqual([]);
 	});
 
 	describe('D270: the command that opens one', () => {
@@ -116,6 +134,7 @@ describe("D263: a connected app's document types", () => {
 			for (const [tool, why] of [
 				[{ effects: ['workspace-write'] }, 'changes something'],
 				[{ sends: true }, 'sends something out'],
+				[{ people_only: true }, 'is for a person to run themselves'],
 			] as const)
 				expect(opens({ command: 'picture-get' }, tool)).toMatchObject([
 					{
@@ -210,25 +229,34 @@ describe("D263: a connected app's document types", () => {
 			['rename', 'picture-rename'],
 			['remove', 'picture-delete'],
 			['restore', 'picture-restore'],
-		])('refuses a `%s` that only reads, or that sends something out', (part, tool) => {
-			const refused = [['DOCUMENT_COMMAND_INVALID', `ui.documents[0].${part}.command`]];
-			for (const says of [{ effects: ['inspect'] }, { sends: true }, { effects: ['external'] }])
-				expect(read({}, { [tool]: says }), JSON.stringify(says)).toEqual(refused);
-			// What an entry by another spelling says against it counts too, and what it says for it does not (#6172).
-			const like = tool.replace('-', '_');
-			for (const says of [
-				{ effects: ['inspect'] },
-				{ sends: true },
-				{ effects: ['external'], sends: false },
-			])
-				expect(read({}, {}, [{ tool: like, ...says }]), JSON.stringify(says)).toEqual(refused);
-			expect(read({}, {}, [{ tool: like, effects: ['store-write'] }])).toEqual([]);
-			expect(read({}, { [tool]: { sends: true } }, [{ tool: like, sends: false }])).toEqual(
-				refused
-			);
-			const other = { ...full[part as 'create'], command: 'picture-other' };
-			expect(read({ [part]: other })).toEqual(refused);
-		});
+		])(
+			'refuses a `%s` that only reads, that sends something out, or that is for people only',
+			(part, tool) => {
+				const refused = [['DOCUMENT_COMMAND_INVALID', `ui.documents[0].${part}.command`]];
+				for (const says of [
+					{ effects: ['inspect'] },
+					{ sends: true },
+					{ effects: ['external'] },
+					{ people_only: true },
+				])
+					expect(read({}, { [tool]: says }), JSON.stringify(says)).toEqual(refused);
+				// What an entry by another spelling says against it counts too, and what it says for it does not (#6172).
+				const like = tool.replace('-', '_');
+				for (const says of [
+					{ effects: ['inspect'] },
+					{ sends: true },
+					{ effects: ['external'], sends: false },
+					{ people_only: true },
+				])
+					expect(read({}, {}, [{ tool: like, ...says }]), JSON.stringify(says)).toEqual(refused);
+				expect(read({}, {}, [{ tool: like, effects: ['store-write'] }])).toEqual([]);
+				expect(read({}, { [tool]: { sends: true } }, [{ tool: like, sends: false }])).toEqual(
+					refused
+				);
+				const other = { ...full[part as 'create'], command: 'picture-other' };
+				expect(read({ [part]: other })).toEqual(refused);
+			}
+		);
 
 		it('refuses a `restore` of what nothing removes', () => {
 			expect(read({ remove: undefined })).toEqual([

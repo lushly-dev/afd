@@ -254,7 +254,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			(row) =>
 				now < row.confirmation.expiresAt &&
 				row.confirmation.state !== 'withdrawn' &&
-				row.cslot === undefined
+				row.cslot === undefined &&
+				// An old yes is no answer to a new call of a command that only a person may run (#6402).
+				!(row.confirmation.state === 'confirmed' && (ctx as { anew?: true }).anew)
 		);
 		if (!live) return undefined;
 		const state = stateNow(live.confirmation, now);

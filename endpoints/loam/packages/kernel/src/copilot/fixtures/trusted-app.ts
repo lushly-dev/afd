@@ -39,6 +39,8 @@ export async function disposeAll(): Promise<void> {
 export type Tool = {
 	name: string;
 	mutation: boolean;
+	/** What its server calls it. */
+	title?: string;
 	destructive?: boolean;
 	approval?: 'required';
 	/** What it answers, in place of a stranger's words. */
@@ -48,7 +50,14 @@ export type Tool = {
 	/** Its server can run it as a task. */
 	task?: 'optional';
 };
-export type Listed = { tool: string; effects?: string[]; sends?: boolean; acts_on?: string };
+export type Listed = {
+	tool: string;
+	name?: string;
+	effects?: string[];
+	sends?: boolean;
+	acts_on?: string;
+	people_only?: boolean;
+};
 
 /** Pictures: one tool of each kind, and `picture-count`, which its server reports and its manifest does not list. */
 export const PICTURES: Tool[] = [
@@ -297,6 +306,8 @@ export interface SetupOptions {
 	builtIn?: boolean;
 	/** Desk, beside the connected ones, with Pictures' list open to apps. */
 	desk?: boolean;
+	/** The commands of Pictures that Desk's manifest asks for, beside its list. */
+	deskCalls?: string[];
 	/** What Desk waits for after a call of its own: after each of `desk-insist`, and before `desk-look` answers. */
 	pause?: () => Promise<void>;
 	/** What `desk-drawer` waits for once the person agreed to it, before it answers. */
@@ -311,6 +322,10 @@ export interface SetupOptions {
 	extraListed?: Listed[];
 	/** The specialists Pictures' manifest declares. */
 	agents?: SpecialistManifestV1[];
+	/** Pictures has a page, `ui://pictures/main`, which Loam may show. */
+	page?: boolean;
+	/** Pictures is a plain MCP server, which says nothing of its commands but their names. */
+	plain?: boolean;
 	/** What runs the agent's runtime, for a test that is the runtime itself. */
 	launcher?: CopilotHostOptionsV1['launcher'];
 }
@@ -326,6 +341,28 @@ export async function setup(options: SetupOptions = {}) {
 			...(options.destructive?.includes(tool.name) ? { destructive: true } : {}),
 		}))
 	);
+	if (options.page) {
+		const uri = 'ui://pictures/main';
+		const mimeType = 'text/html';
+		pictures.transport.listResources = async () => [{ uri, mimeType }];
+		pictures.transport.readResource = async () => ({
+			contents: [{ uri, mimeType, text: '<!doctype html><p>Pictures</p>' }],
+		});
+	}
+	if (options.plain) {
+		const { transport, tools } = pictures;
+		const { callTool } = transport;
+		transport.listTools = async () =>
+			tools.map(({ name, destructive }) => ({
+				name,
+				inputSchema: { type: 'object' },
+				destructiveHint: destructive === true,
+			}));
+		transport.callTool = async (tool, args, ...rest) => {
+			if (tool.startsWith('afd-')) return { isError: true, content: [] };
+			return callTool(tool, args, ...rest);
+		};
+	}
 	const post = engine(MAIL);
 	const engines: Record<string, ReturnType<typeof engine>> = { pictures, post };
 	const ports: KernelPorts = {
@@ -350,7 +387,17 @@ export async function setup(options: SetupOptions = {}) {
 			...(options.desk
 				? {
 						'apps/desk/': {
-							manifest: DESK_MANIFEST,
+							manifest: options.deskCalls
+								? {
+										...DESK_MANIFEST,
+										calls: [
+											{
+												app: 'pictures',
+												commands: ['pictures-picture-list', ...options.deskCalls],
+											},
+										] as never,
+									}
+								: DESK_MANIFEST,
 							definition: deskDefinition(options.pause, options.opening),
 						},
 					}
@@ -374,7 +421,7 @@ export async function setup(options: SetupOptions = {}) {
 		deployment_version: 5,
 		generation: options.generation ?? 'one',
 		workspace: { id: 'personal', name: 'Personal' },
-		sandbox_origin: null,
+		sandbox_origin: options.page ? 'https://pages.test' : null,
 		host: { kind: 'desktop' },
 		apps: [
 			entry('pictures', {
@@ -382,6 +429,7 @@ export async function setup(options: SetupOptions = {}) {
 					? { commands: { 'pictures-picture-list': { expose: { apps: true } } } }
 					: {}),
 				...(options.asTask ? { tasks: true } : {}),
+				...(options.page ? { views: true } : {}),
 				...options.pictures,
 			}),
 			entry('post', options.post),

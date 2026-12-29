@@ -458,7 +458,9 @@ export function createInboundDispatcher(
 				...(scope === undefined || scope === null ? {} : { scope }),
 			};
 			result =
-				(refusedInside(params.name, args) as CommandResult | undefined) ??
+				(refusedInside(params.name, args, rulesOf(source.commands())?.keeps) as
+					| CommandResult
+					| undefined) ??
 				(await registry().registry.execute(
 					params.name,
 					args,

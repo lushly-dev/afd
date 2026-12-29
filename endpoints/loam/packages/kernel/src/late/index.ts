@@ -199,7 +199,7 @@ export async function createLateParts(
 	/** The registries `copy: 'preview'` reaches, by interface, built again once a preview opens or ends (7.2). */
 	let previewRegistries: Map<string, PreviewRegistry> | undefined;
 	const shellPersonOrLocal = personOrLocalOf(deps, () => shellPerson());
-	const humanOnly = humanOnlyOf(HUMAN_COMMANDS, OWNER_COMMANDS);
+	const humanOnly = humanOnlyOf(HUMAN_COMMANDS, OWNER_COMMANDS, deps.apps);
 	const appTitle = (instance: string) => ownerTitle(deps.summaries(), instance);
 	const isTypeGated = (type: string) => isManifestTypeGated(deps.apps(), experiments, type);
 	const checkOwner = (person: string | undefined, call: CommandContext) =>

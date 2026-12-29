@@ -309,6 +309,10 @@ export function createAppPort(options: AppPortOptions): {
 	): Promise<CommandResult<T>> {
 		const refuse = (internal: string): Promise<CommandResult<T>> =>
 			host.runAs<T>(internal, { command: command.slice(0, 256) }, rest, fields);
+		// Only a person may run it (#6402). This port tells that to an app that was given it, and another that it was not.
+		const error = host.owners().get(command)?.peopleOnly;
+		if (error && options.admits?.(command, fields.scope ?? host.scope.active(), input))
+			return { ...(await refuse('app-call-refuse')), error };
 		const mutation = host.isMutation(command);
 		if (mutation && (binding.parent !== undefined || binding.readOnly)) {
 			if (options.admits?.(command, fields.scope ?? host.scope.active(), input) !== true)

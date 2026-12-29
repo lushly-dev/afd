@@ -37,9 +37,17 @@ export function personOrLocalOf(deps: LateCommandDeps, shellPerson: () => string
 			: (shellPerson() ?? (deps.identity?.mode === 'provider' ? undefined : LOCAL_ACTOR));
 }
 
-/** A person's or an owner's command, which no agent, automation, menu or notice calls. */
-export function humanOnlyOf(human: readonly string[], owner: readonly string[]) {
-	return (name: string) => human.includes(name) || owner.includes(name);
+/**
+ * A person's or an owner's command, or an app's that only a person may run (#6402), which no agent, automation, menu or
+ * notice calls.
+ */
+export function humanOnlyOf(
+	human: readonly string[],
+	owner: readonly string[],
+	apps: LateCommandDeps['apps']
+) {
+	return (name: string) =>
+		human.includes(name) || owner.includes(name) || !!apps().owners.get(name)?.peopleOnly;
 }
 
 /** The automations' parts and where an app's publishes go once the trust wiring is known. */

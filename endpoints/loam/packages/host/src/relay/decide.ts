@@ -357,8 +357,17 @@ function withoutConfirm(
 function decideCommandAccess(
 	command: CatalogCommandV1,
 	scope: ScopeV1 | undefined,
-	context: DecideContext
+	context: DecideContext,
+	/** The page says that an agent asks. */
+	agent = false
 ): { ok: true; slug?: string; claimedCaller?: string } | DecideRefusal {
+	// First what only a person may run (#6402), whatever the entry exposes.
+	if (command.peopleOnly && (agent || context.caller !== undefined))
+		return notExposed(
+			false,
+			'Only a person can run this command, never an agent or another app',
+			"Ask the person to do it in the app's page in Loam"
+		);
 	// Exposure, as discovery computed it: never recomputed from annotations (D65); in a trusted app, a listed command is
 	// open to agents too, as the page's kernel opens it (#5633). A command the entry
 	// lets apps alone call (`expose.apps`, phase 5's 7.5; #3836) passes only when the server's own records
@@ -462,7 +471,7 @@ function decideToolCall(
 		via = 'first-class';
 	}
 	const scope = message.scope;
-	const checked = decideCommandAccess(command, scope, context);
+	const checked = decideCommandAccess(command, scope, context, message.agentRequest);
 	if (isRefusal(checked)) return checked;
 	const { slug, claimedCaller } = checked;
 	const decided = pinned(context, command, slug, input);

@@ -56,6 +56,7 @@ import { REPLAY_RECORDED_QUERIES, recordedCommand } from './replay-recorded.js';
 import type { MembershipV1 } from './scope/access.js';
 import { CALL_MARK } from './scope/runtime.js';
 import { createFixedEnvironment } from './session.js';
+import type { BusNotesV1 } from './settings/confirmation-parts.js';
 import { NOTIFICATION_TABLE } from './settings/notifications.js';
 import { createNestedAsks } from './testing-asks.js';
 import { stripPaths } from './testing-diff.js';
@@ -1078,10 +1079,12 @@ export async function replayKernel(
 				// decision its entry journaled, and the handler alone answers from the record, a refusal the page decided in
 				// the handler among them. A copilot call too: its entry journals its `trace` (and `copilotSession`, `turn`),
 				// which the replay restores to its context, so the gate reads the same trace for its key, its confirmation
-				// and its suggestion (#2118, #3581). Never a nested call or the run of a recorded act.
+				// and its suggestion (#2118, #3581). Never a nested call or the run of a recorded act. A page's call that raised
+				// a question in the gate too (#6402), so the person's answer to it finds it again.
 				const gated =
 					fromRecord &&
 					(hasGatedAutonomy(entry, options.gate) ||
+						(entry.context?.bus as BusNotesV1 | undefined)?.raised !== undefined ||
 						((entry.context?.trace !== undefined || entry.context?.copilotSession !== undefined) &&
 							entry.result.success === true)) &&
 					entry.context?.parent === undefined &&

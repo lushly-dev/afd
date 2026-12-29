@@ -4,7 +4,7 @@
  * `parseMountedResult` parsing. Kept apart from `mounted.ts` to keep that module under the file-size ceiling.
  */
 
-import type { Actor, CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import { type Actor, type CommandContext, type CommandResult, failure } from '@lushly-dev/afd-core';
 import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { MountedTaskHostV1 } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
@@ -16,6 +16,7 @@ import type { CatalogCommandV1, MountedReading, MountFailureCode, PinnedInput } 
 import { MOUNT_TIMEOUT_UNSETTLED } from './mounted-failures.js';
 import { previewSpecOf } from './mounted-release.js';
 import type { AppRecord } from './operations.js';
+import { isPerson, peopleOnlyError } from './people-only.js';
 import type { AppsHost } from './types.js';
 import { mountedCallMeta } from './workspace-grant.js';
 
@@ -209,6 +210,8 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 			if (record.state === 'failed' || !live || !hasTaskMethods(live) || !command) {
 				return { ok: false, result: unavailableResult() };
 			}
+			if (command.peopleOnly && !isPerson(context, instance))
+				return { ok: false, result: failure(peopleOnlyError(command.name, instance)) };
 			const deadline = createDeadline(callDeadlineMs);
 			const signal = context.signal
 				? AbortSignal.any([deadline.signal, context.signal])
