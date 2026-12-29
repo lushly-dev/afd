@@ -143,6 +143,23 @@ mod tests {
 `;
 
 describe('tests inside a Rust source file', () => {
+	it('compares a checked-out Rust case with its Git blob across line endings', async () => {
+		const { rustItems } = await import('./findings-rust-added.mjs');
+		const source = '#[test]\nfn kept() {\n    assert_eq!(1, 1);\n}\n';
+		const checkout = source.replaceAll('\n', '\r\n');
+		assert.deepEqual(rustItems(checkout).cases, rustItems(source).cases);
+		assert.notDeepEqual(rustItems(checkout.replace('1, 1', '1, 2')).cases, rustItems(source).cases);
+	});
+
+	it('ignores checkout line endings in Rust file and inline module proofs', () => {
+		const source = '#[test]\nfn kept() {}\n';
+		assert.match(
+			fileCases(source, source.replaceAll('\n', '\r\n')).reason,
+			/adds or changes no case/
+		);
+		assert.deepEqual(spliceTests(REVIEWED, FIXED.replaceAll('\n', '\r\n')).cases, ['adds_two']);
+	});
+
 	it('blanks comments, strings and character literals but keeps offsets', () => {
 		const source = `let a = "}"; // {\nlet b = '{'; let c = r#"}"#; /* { /* } */ */ x`;
 		const code = blank(source);

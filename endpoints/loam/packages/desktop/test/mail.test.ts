@@ -97,7 +97,6 @@ const MAIL_APP_CHANGES = [
 	'mail-record-withdraw',
 	'mail-story-dismiss',
 	'mail-thread-snooze',
-	'mail-outbound-settle',
 	'mail-draft-discard',
 	'mail-draft-restore',
 	'mail-replyset-create',
@@ -159,6 +158,7 @@ async function deployment(): Promise<string> {
 			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
 			...MAIL_APP_READS.flatMap(reachable),
 			...MAIL_APP_CHANGES.flatMap((name) => command(name, ['expose = { apps = true }'])),
+			...command('mail-outbound-settle', ['expose = { agent = false, apps = true }']),
 			...reachable('mail-draft-create'),
 			...reachable('mail-draft-update'),
 			'[apps.mailapp]',
@@ -941,6 +941,9 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		expect(listed.error?.code).not.toBe('COMMAND_NOT_EXPOSED');
 		const html = await agentCall('mail-message-render', { message: 10 });
 		expect(html.error?.code).toBe('COMMAND_NOT_EXPOSED');
+		// Only the person can report what happened to an uncertain send, even after trust.
+		const settlement = await agentCall('mail-outbound-settle', { outbound: 1, went: true });
+		expect(settlement.error?.code).toBe('COMMAND_NOT_EXPOSED');
 		dataOf(await call('workspace-app-set', { instance: 'mail', trusted: null }));
 		const asked = model.requests.length;
 		await turn('say hello');

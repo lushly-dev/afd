@@ -659,15 +659,14 @@ therefore reach the engine as one agent, the approver token's actor. That means:
   person's own bulk change fail with `POLICY_LIMIT`, until the person approves or dismisses one;
 - a proposal is listed as "proposed by the agent with the token "Loam"", whichever of them made it;
 - since step F7d (the app's amendment, E4), whatever reaches the engine through Loam may dismiss
-  any caller's open proposal or sender suggestion, so only Loam's entry keeps the copilot from it:
-  the entry names neither dismissal with `agent = true` (it names them for the app alone, or not
-  at all), so Loam gives neither to the copilot (M49). This cost was accepted with that
-  amendment's Q3 (b) on 2026-11-30, not with Q4 below;
-- since step F7h (the app's amendment, E7), whatever reaches the engine through Loam may settle a
-  send of unknown outcome with `mail-outbound-settle`, saying it went or did not, so again only
-  Loam's entry keeps the copilot from it: the mount package lists it as a `store-write` tool that
-  the entry does not name, which Loam gives neither the copilot nor the palette, and the entry
-  step F7i adds names it for the app alone (M49). A wrong answer sends nothing by itself:
+  any caller's open proposal or sender suggestion. The owner accepted this cost with that
+  amendment's Q3 (b) on 2026-11-30. Loam's entry limits both dismissals to the app by default
+  (M49). Trust opens both to agents (D251).
+- since step F7h (the app's amendment, E7), the engine accepts `mail-outbound-settle` through
+  Loam to record whether a send of unknown outcome went through.
+  The mount package lists it as a `store-write` tool. Loam's entry gives it to the app and
+  explicitly sets `agent = false` so trust cannot let an agent settle it (M49, D251).
+  A wrong answer sends nothing by itself:
   `went: false` reopens a draft or a reply, whose send needs a new approval; but a wrong
   `went: true` cannot be undone by any command, and suppresses that send, since a draft or a reply
   marked `sent` is never sent again. The approver token's summary says so (section 4.1);

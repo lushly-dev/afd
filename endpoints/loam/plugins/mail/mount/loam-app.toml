@@ -190,7 +190,7 @@ tool = "mail-operation-dismiss"
 effects = ["store-write"]
 
 # The person settles a send of unknown outcome (the app's amendment, E7). Named in Loam's
-# entry for apps alone since F7i, so neither the copilot nor the palette is given it (M49).
+# entry for apps with agent = false, so trust cannot open it to agents (M49, D251).
 [[mount.tools]]
 tool = "mail-outbound-settle"
 effects = ["store-write"]
