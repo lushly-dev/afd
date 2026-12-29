@@ -434,15 +434,22 @@ export async function editorIdle(page: Page): Promise<void> {
 export async function open(page: Page, id: string, options: Record<string, unknown> = {}) {
 	await kernelCall(page, 'document-open', { document: id, ...options });
 	await editorIdle(page);
-	await page.waitForFunction(() => {
-		const area = document
-			.querySelector('loam-shell')
-			?.shadowRoot?.querySelector('loam-main')
+	// The first editor import can still be in flight when the journal goes quiet.
+	await page.waitForFunction((documentId) => {
+		const shell = document.querySelector('loam-shell') as
+			| (HTMLElement & { editor?: unknown })
+			| null;
+		if (!shell?.editor) return false;
+		const area = shell.shadowRoot
+			?.querySelector('loam-main')
 			?.querySelector('loam-editor-area:not([hidden])');
-		return [...(area?.querySelectorAll('loam-editor-frame:not([hidden])') ?? [])].every(
-			(frame) => (frame as unknown as { state: string }).state !== 'loading'
+		type Frame = HTMLElement & { document: string; state: string };
+		const frames = [...(area?.querySelectorAll<Frame>('loam-editor-frame:not([hidden])') ?? [])];
+		return (
+			frames.some((frame) => frame.document === documentId) &&
+			frames.every((frame) => frame.state !== 'loading')
 		);
-	});
+	}, id);
 }
 
 /** What the seeded walk, and the tests that hold every save, leave on the page. */

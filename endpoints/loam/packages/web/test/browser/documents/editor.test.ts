@@ -53,6 +53,25 @@ const stored = async (page: Page, document: string) =>
 	((await agentCall(page, 'notes-content-get', { document })) as { data?: { text: string } }).data
 		?.text;
 
+it('open waits for the first note’s frame when the editor import is delayed (#6414)', async () => {
+	const { page, context } = await openShell(browser, site.root);
+	try {
+		const alpha = await createNote(page, 'Alpha');
+		let delayed = false;
+		await page.route(/\/assets\/editor-[\w-]{8}\.js$/, async (route) => {
+			delayed = true;
+			// Simulate a slow chunk while the journal and animation frames settle normally.
+			await new Promise((resolve) => setTimeout(resolve, 500));
+			await route.continue();
+		});
+		await open(page, alpha);
+		expect(delayed).toBe(true);
+		expect((await editorView(page))?.[0]?.editors).toMatchObject([{ hidden: false }]);
+	} finally {
+		await context.close();
+	}
+});
+
 describe('P2-D1: two notes side by side, restored after a reload', () => {
 	it('P2-D1: opens two notes beside each other, each in its own tablist with its editor, and restores both after a reload with no document-open journaled for it', async () => {
 		const opened = await openShell(browser, site.root);
