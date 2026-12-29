@@ -12,7 +12,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Bound;
 
-use tantivy::DateTime;
 use tantivy::Index;
 use tantivy::Term;
 use tantivy::columnar::NumericalValue;
@@ -27,12 +26,10 @@ use tantivy_query_grammar::{
     Delimiter, Occur as GrammarOccur, UserInputAst, UserInputBound, UserInputLeaf,
     UserInputLiteral, parse_query, parse_query_lenient,
 };
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use umbel_store::{IndexFilters, MAX_QUERY_CHARS, ReaderFilter, StoreError};
 
 use super::map_tantivy;
-use super::schema::{Fields, PLAIN, STEMMED};
+use super::schema::{Fields, PLAIN, STEMMED, parse_date};
 use super::stats::Readable;
 
 /// Leaf clauses a query may hold, counted as written (a default-field expansion is one).
@@ -326,7 +323,7 @@ fn filter_clauses(
         must.push((
             Occur::Must,
             Box::new(RangeQuery::new(
-                Bound::Included(Term::from_field_date_for_search(f.updated, at)),
+                Bound::Included(Term::from_field_i64(f.updated, at)),
                 Bound::Unbounded,
             )),
         ));
@@ -336,16 +333,6 @@ fn filter_clauses(
     } else {
         Ok(Some(Box::new(BooleanQuery::new(must))))
     }
-}
-
-fn parse_date(text: &str) -> Result<DateTime, StoreError> {
-    OffsetDateTime::parse(text, &Rfc3339)
-        .map(DateTime::from_utc)
-        .map_err(|_| {
-            StoreError::invalid(format!(
-                "`{text}` is not an RFC 3339 date-time such as 2026-01-01T00:00:00Z"
-            ))
-        })
 }
 
 fn parse(text: &str) -> Result<UserInputAst, StoreError> {
@@ -563,7 +550,7 @@ impl Walker<'_> {
                 }
                 Kind::Date(field) => {
                     plain_only(literal)?;
-                    let at = Term::from_field_date_for_search(field, parse_date(&literal.phrase)?);
+                    let at = Term::from_field_i64(field, parse_date(&literal.phrase)?);
                     Ok(Box::new(RangeQuery::new(
                         Bound::Included(at.clone()),
                         Bound::Included(at),
@@ -714,7 +701,7 @@ impl Walker<'_> {
         };
         let bound = |b: &UserInputBound| -> Result<Bound<Term>, StoreError> {
             let term = |text: &str| -> Result<Term, StoreError> {
-                Ok(Term::from_field_date_for_search(field, parse_date(text)?))
+                Ok(Term::from_field_i64(field, parse_date(text)?))
             };
             Ok(match b {
                 UserInputBound::Unbounded => Bound::Unbounded,

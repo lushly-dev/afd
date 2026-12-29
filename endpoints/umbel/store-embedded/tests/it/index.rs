@@ -42,19 +42,19 @@ fn commit(index: &dyn SearchIndex, chunks: Vec<IndexChunk>, applied: u64) {
 
 fn meta(dir: &std::path::Path) -> Value {
     let text =
-        std::fs::read_to_string(dir.join("index").join("v2").join("meta.json")).expect("meta.json");
+        std::fs::read_to_string(dir.join("index").join("v3").join("meta.json")).expect("meta.json");
     serde_json::from_str(&text).expect("json")
 }
 
 #[test]
-fn the_index_is_lz4_in_index_v2_with_the_revision_as_its_commit_payload() {
+fn the_index_is_lz4_in_index_v3_with_the_revision_as_its_commit_payload() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     // A schema 1 index left behind is removed: derived data that could hold forgotten text.
     let retired = dir.path().join("index").join("v1");
     std::fs::create_dir_all(&retired).expect("an old index");
     std::fs::write(retired.join("meta.json"), "{}").expect("an old file");
     let index = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).expect("opening");
-    assert_eq!(index.path(), dir.path().join("index").join("v2"));
+    assert_eq!(index.path(), dir.path().join("index").join("v3"));
     assert!(!retired.exists(), "the schema 1 index is gone");
     assert_eq!(
         meta(dir.path())["index_settings"]["docstore_compression"],
@@ -69,9 +69,9 @@ fn the_index_is_lz4_in_index_v2_with_the_revision_as_its_commit_payload() {
     let payload: Value =
         serde_json::from_str(meta(dir.path())["payload"].as_str().expect("a payload"))
             .expect("json");
-    assert_eq!(payload, serde_json::json!({"applied": 42, "schema": 2}));
+    assert_eq!(payload, serde_json::json!({"applied": 42, "schema": 3}));
     let info = index.info().expect("info");
-    assert_eq!((info.applied, info.schema_version, info.chunks), (42, 2, 1));
+    assert_eq!((info.applied, info.schema_version, info.chunks), (42, 3, 1));
     assert!(info.segments >= 1 && info.bytes > 0);
     assert!(
         index
@@ -125,7 +125,7 @@ fn a_damaged_segment_is_found_by_the_checksum_validation() {
         .into_iter()
         .find(|f| f.extension().is_some_and(|e| e == "idx"))
         .expect("a postings file");
-    let path = dir.path().join("index").join("v2").join(&victim);
+    let path = dir.path().join("index").join("v3").join(&victim);
     let mut bytes = std::fs::read(&path).expect("read");
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0xFF;
@@ -146,9 +146,9 @@ fn a_newer_schema_is_refused_with_what_this_build_serves() {
             TantivyIndex::open(dir.path(), "main", StoreOptions::default()).expect("opening");
         commit(&index, vec![chunk("a/one", "One", "note", &["space"])], 1);
     }
-    let path = dir.path().join("index").join("v2").join("meta.json");
+    let path = dir.path().join("index").join("v3").join("meta.json");
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).expect("read")).unwrap();
-    value["payload"] = Value::String(r#"{"applied":1,"schema":3}"#.to_owned());
+    value["payload"] = Value::String(r#"{"applied":1,"schema":4}"#.to_owned());
     std::fs::write(&path, serde_json::to_vec(&value).unwrap()).expect("write");
     let error = TantivyIndex::open(dir.path(), "main", StoreOptions::default())
         .err()
@@ -156,10 +156,25 @@ fn a_newer_schema_is_refused_with_what_this_build_serves() {
     assert_eq!(
         error,
         StoreError::VersionUnsupported {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         }
     );
+
+    // A legacy schema in the active directory is a mismatch, not a retired directory.
+    let mut value = meta(dir.path());
+    value["schema"] = serde_json::from_str(include_str!(
+        "../../../store-lexical/tests/fixtures/schema-v2.json"
+    ))
+    .unwrap();
+    value["payload"] = Value::String(r#"{"applied":1,"schema":2}"#.to_owned());
+    let bytes = serde_json::to_vec(&value).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        TantivyIndex::open(dir.path(), "main", StoreOptions::default()),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
 #[test]

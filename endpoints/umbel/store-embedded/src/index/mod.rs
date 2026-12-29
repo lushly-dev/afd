@@ -1,5 +1,5 @@
 //! `SearchIndex` on tantivy (phase 2 sections 3.1, 3.2 and 8.1; phase 6 D139): thin wrapper over
-//! [`umbel_store_lexical::LexicalIndex`] backed by tantivy's `MmapDirectory` under `index/v2/`
+//! [`umbel_store_lexical::LexicalIndex`] backed by tantivy's `MmapDirectory` under `index/v3/`
 //! (with cross-process `.managed.json` and `meta.json` guards on Windows).
 
 #[cfg(windows)]
@@ -24,7 +24,7 @@ pub use umbel_store_lexical::{
 
 use crate::StoreOptions;
 
-/// The directory under a space's state directory (`index/v2/`; the `v2` is the schema version).
+/// The directory under a space's state directory (`index/v3/`; the `v3` is the schema version).
 const INDEX_DIR: &str = "index";
 
 /// The file in the index directory whose lock keeps reading `meta.json` apart from replacing it.
@@ -106,7 +106,7 @@ impl IndexSlot {
         let meta = meta_lock(&self.dir);
         #[cfg(windows)]
         {
-            LexicalIndex::open(
+            LexicalIndex::open_versioned(
                 directory::GuardedDirectory::new(directory, &self.dir),
                 self.lock_timeout,
                 meta,
@@ -114,7 +114,7 @@ impl IndexSlot {
         }
         #[cfg(not(windows))]
         {
-            LexicalIndex::open(directory, self.lock_timeout, meta)
+            LexicalIndex::open_versioned(directory, self.lock_timeout, meta)
         }
     }
 
@@ -377,7 +377,7 @@ impl TantivyIndex {
     /// Several processes may do this at once: creation happens under tantivy's writer lock.
     ///
     /// Crosses `move_gate` (`GatePurpose::Open`) under `move.lock -> ConnectionLimit -> SQLite`
-    /// BEFORE creating `index/v2/` or removing retired index schema directories.
+    /// BEFORE creating `index/v3/` or removing retired index schema directories.
     ///
     /// # Errors
     /// `Busy` when the lock wait ran past the timeout, `VersionUnsupported` when the index is a
@@ -504,12 +504,14 @@ impl TantivyIndex {
                     .map_err(|e| {
                         StoreError::Io(format!("{}: {e}", space_dir.join(INDEX_DIR).display()))
                     })?;
-            let _pinned_v2 = umbel_windows::security::ensure_owner_only_subdir_in_dir(
+            let _pinned_v3 = umbel_windows::security::ensure_owner_only_subdir_in_dir(
                 &pinned_index,
                 INDEX_SCHEMA_DIR,
             )
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
         }
+        #[cfg(not(windows))]
+        Self::check_index_dirs(space_dir)?;
         #[cfg(not(windows))]
         crate::files::ensure_dir_private(&dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
@@ -532,7 +534,7 @@ impl TantivyIndex {
             prefix_terms_visited: AtomicU64::new(0),
         });
         // Validate or create the on-disk index immediately. On Windows, drop the initial reader
-        // handle so an idle process holds no mappings under `index/v2/` across calls.
+        // handle so an idle process holds no mappings under `index/v3/` across calls.
         let opened = slot.open_lexical()?;
         #[cfg(not(windows))]
         {
@@ -652,10 +654,27 @@ impl TantivyIndex {
         Ok(())
     }
 
-    /// Return the path of `space_dir`'s active lexical index directory (`index/v2/`).
+    /// Return the path of `space_dir`'s active lexical index directory (`index/v3/`).
     #[must_use]
     pub fn lexical_dir(space_dir: &Path) -> PathBuf {
         space_dir.join(INDEX_DIR).join(INDEX_SCHEMA_DIR)
+    }
+
+    fn check_index_dirs(space_dir: &Path) -> Result<(), StoreError> {
+        for path in [space_dir.join(INDEX_DIR), Self::lexical_dir(space_dir)] {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    return Err(StoreError::Corrupt(
+                        "expected a local index directory".into(),
+                    ));
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(StoreError::Io(e.to_string()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Return `true` if `space_dir`'s lexical index has no committed chunks and `applied == 0`,
@@ -664,6 +683,7 @@ impl TantivyIndex {
         space_dir: &Path,
         options: StoreOptions,
     ) -> Result<bool, StoreError> {
+        Self::check_index_dirs(space_dir)?;
         let dir = Self::lexical_dir(space_dir);
         let meta_path = dir.join("meta.json");
         match std::fs::metadata(&meta_path) {
@@ -677,13 +697,13 @@ impl TantivyIndex {
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
         let meta = meta_lock(&dir);
         #[cfg(windows)]
-        let inner = LexicalIndex::open(
+        let inner = LexicalIndex::open_versioned(
             directory::GuardedDirectory::new(directory, &dir),
             lock_timeout,
             meta,
         )?;
         #[cfg(not(windows))]
-        let inner = LexicalIndex::open(directory, lock_timeout, meta)?;
+        let inner = LexicalIndex::open_versioned(directory, lock_timeout, meta)?;
         if inner.applied()? > 0 {
             return Ok(false);
         }
@@ -691,7 +711,7 @@ impl TantivyIndex {
         Ok(docs.is_empty())
     }
 
-    /// The index directory (`index/v2/`).
+    /// The index directory (`index/v3/`).
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.dir

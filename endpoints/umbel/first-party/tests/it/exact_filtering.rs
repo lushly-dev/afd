@@ -254,13 +254,13 @@ async fn a_sealed_callers_answers_do_not_move_with_records_it_cannot_read() {
     assert_eq!(hit["locatorObject"]["version"], json!(3), "{hit}");
     let index_version = hit["locatorObject"]["indexVersion"].as_str().unwrap();
     assert!(index_version.starts_with("alpha@r1."), "{index_version}");
-    assert!(index_version.ends_with("/2"), "{index_version}");
+    assert!(index_version.ends_with("/3"), "{index_version}");
     let index = &search["metadata"]["dev.umbel/index"]["alpha"];
     assert!(
         index["applied"].as_str().unwrap().starts_with("r1."),
         "{index}"
     );
-    assert_eq!(index["schema"], json!(2));
+    assert_eq!(index["schema"], json!(3));
     for doc in data(&before[2])["documents"].as_array().unwrap() {
         assert!(doc["rev"].as_str().unwrap().starts_with("r1."), "{doc}");
     }

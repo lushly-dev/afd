@@ -1442,7 +1442,7 @@ fn r6_signed_record_json(
 
 /// R6 Group 1 (#82): direct `SqliteStore::open`, `SqliteMemoryStore::open`, and
 /// `TantivyIndex::open` MUST cross `move_gate` and reject an unauthenticated `copying` target
-/// without creating `index/v2/` or deleting retired index directories.
+/// without creating `index/v3/` or deleting retired index directories.
 #[test]
 fn r6_direct_store_memory_and_index_opens_reject_unauthenticated_copying_target() {
     let dir = tempfile::tempdir().expect("temp");
@@ -1471,7 +1471,7 @@ fn r6_direct_store_memory_and_index_opens_reject_unauthenticated_copying_target(
     assert!(sid.starts_with("mv:mv-r6-direct:"));
 
     // Plant an older retired index schema dir (`index/v1`) and verify `TantivyIndex::open` does
-    // not remove it or create `index/v2` when the target is an unauthenticated copying target.
+    // not remove it or create `index/v3` when the target is an unauthenticated copying target.
     let v1_dir = space_dir.join("index").join("v1");
     std::fs::create_dir_all(&v1_dir).expect("create v1 dir");
     std::fs::write(v1_dir.join("sentinel"), b"keep").expect("write sentinel");
@@ -1513,8 +1513,8 @@ fn r6_direct_store_memory_and_index_opens_reject_unauthenticated_copying_target(
         "failed TantivyIndex::open must not delete retired schema dirs"
     );
     assert!(
-        !space_dir.join("index").join("v2").exists(),
-        "failed TantivyIndex::open must not create index/v2"
+        !space_dir.join("index").join("v3").exists(),
+        "failed TantivyIndex::open must not create index/v3"
     );
 }
 

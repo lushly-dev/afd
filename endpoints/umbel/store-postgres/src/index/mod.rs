@@ -1,7 +1,7 @@
 //! PostgreSQL lexical search index (`PgIndex` over [`PgDirectory`] and `umbel-store-lexical`;
 //! phase 6 specification, section 4.8; D139).
 //!
-//! Runs the exact same tantivy schema 2, per-reader BM25 statistics, bounded per-token prefix
+//! Runs the exact same tantivy schema 3, per-reader BM25 statistics, bounded per-token prefix
 //! vocabularies (D232), total tie ordering, and snippet generator as `umbel-store-lexical`, over
 //! [`PgDirectory`]'s sealed 1 MiB PostgreSQL chunks, compare-and-set `index_meta.generation`,
 //! dedicated-connection `INDEX_WRITER_LOCK`, 10-minute deferred deletion with background purge
@@ -311,13 +311,25 @@ impl PgIndex {
         fire_open_after_pin_hook(ctx.schema().as_str());
         dir.clear_read_error();
         dir.clear_writer_error();
+        let mut deferred = false;
         let lexical = match LexicalIndex::open(dir.clone(), lock_timeout, Arc::new(NoopMetaLock)) {
             Ok(lex) => lex,
             Err(err) => {
-                return Err(dir
+                let error = dir
                     .take_writer_error()
                     .or_else(|| dir.take_read_error())
-                    .unwrap_or(err));
+                    .unwrap_or(err);
+                if !matches!(error, StoreError::Frozen) {
+                    return Err(error);
+                }
+                // A frozen space cannot create the new schema. Expose an unindexed
+                // reader until thaw. Never let a writer commit to the RAM directory.
+                deferred = true;
+                LexicalIndex::open(
+                    tantivy::directory::RamDirectory::create(),
+                    lock_timeout,
+                    Arc::new(NoopMetaLock),
+                )?
             }
         };
         let managed_gen = pin.current_generation();
@@ -332,7 +344,11 @@ impl PgIndex {
             ctx,
             dir,
             lock_timeout,
-            managed_gen: Arc::new(AtomicU64::new(managed_gen)),
+            managed_gen: Arc::new(AtomicU64::new(if deferred {
+                u64::MAX
+            } else {
+                managed_gen
+            })),
             inner: RwLock::new(LoadedIndex {
                 lexical,
                 generation: managed_gen,
@@ -388,6 +404,7 @@ impl PgIndex {
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
         let (target_gen, target_snap) = self.dir.sync_generation_snapshot()?;
+        self.refresh_deferred(target_gen)?;
         #[cfg(feature = "testkit")]
         fire_reload_before_lock_hook(self.ctx.schema().as_str(), target_gen);
 
@@ -431,6 +448,9 @@ impl PgIndex {
         reader: &ReaderFilter,
     ) -> Result<Option<u64>, StoreError> {
         umbel_store::blocking::check()?;
+        if self.managed_gen.load(Ordering::Acquire) == u64::MAX {
+            return count_readable_bare_at_snapshot(&self.ctx, target_snap, reader);
+        }
         let target_gen = u64::try_from(target_snap.generation).map_err(|_| {
             StoreError::Corrupt(format!("negative generation {}", target_snap.generation))
         })?;
@@ -487,6 +507,7 @@ impl PgIndex {
                 }
             };
             let target_gen = snap.generation;
+            self.refresh_deferred(target_gen)?;
             let live_bytes = snap.live_bytes;
             #[cfg(feature = "testkit")]
             fire_reload_before_lock_hook(self.ctx.schema().as_str(), target_gen);
@@ -499,7 +520,11 @@ impl PgIndex {
                         self.dir.clear_read_error();
                         return guard
                             .lexical
-                            .info(live_bytes)
+                            .info(if self.managed_gen.load(Ordering::Acquire) == u64::MAX {
+                                0
+                            } else {
+                                live_bytes
+                            })
                             .map_err(|err| self.dir.take_read_error().unwrap_or(err));
                     }
                     if guard.generation > target_gen {
@@ -644,6 +669,22 @@ impl PgIndex {
             .unwrap_or_else(PoisonError::into_inner)
             .lexical
             .reset_prefix_terms_visited();
+    }
+
+    // PostgreSQL generations fit in i64. The sentinel marks a frozen open
+    // with no writable index. A peer may have migrated it since the thaw.
+    fn refresh_deferred(&self, generation: u64) -> Result<(), StoreError> {
+        if self.managed_gen.load(Ordering::Acquire) == u64::MAX
+            && self
+                .inner
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .generation
+                < generation
+        {
+            self.refresh_for_writer(generation)?;
+        }
+        Ok(())
     }
 
     /// Reload the underlying [`LexicalIndex`] under a pinned snapshot so `ManagedDirectory`'s
@@ -896,19 +937,7 @@ pub(crate) fn count_readable_bare_at_snapshot(
         let dir = PgDirectory::new(ctx.clone(), cache, DEFAULT_DELETE_GRACE);
         let _pin = dir.pin_snapshot(snap);
         dir.clear_read_error();
-        let lex =
-            match LexicalIndex::open(dir.clone(), Duration::from_secs(5), Arc::new(NoopMetaLock)) {
-                Ok(lex) => lex,
-                Err(err) => {
-                    let effective = dir.take_read_error().unwrap_or(err);
-                    if matches!(effective, StoreError::NotFound) {
-                        return Ok(None);
-                    }
-                    return Err(effective);
-                }
-            };
-        dir.clear_read_error();
-        return match lex.count_readable(reader) {
+        return match LexicalIndex::count_snapshot(dir.clone(), reader) {
             Ok(c) => Ok(Some(c)),
             Err(err) => {
                 let effective = dir.take_read_error().unwrap_or(err);
@@ -921,22 +950,7 @@ pub(crate) fn count_readable_bare_at_snapshot(
     }
 
     let mem_dir = MemorySnapshotDirectory::new(ctx.clone(), snap);
-    let lex = match LexicalIndex::open(
-        mem_dir.clone(),
-        Duration::from_secs(5),
-        Arc::new(NoopMetaLock),
-    ) {
-        Ok(lex) => lex,
-        Err(err) => {
-            let effective = mem_dir.take_error().unwrap_or(err);
-            if matches!(effective, StoreError::NotFound) {
-                return Ok(None);
-            }
-            return Err(effective);
-        }
-    };
-    let _ = mem_dir.take_error();
-    match lex.count_readable(reader) {
+    match LexicalIndex::count_snapshot(mem_dir.clone(), reader) {
         Ok(c) => Ok(Some(c)),
         Err(err) => {
             let effective = mem_dir.take_error().unwrap_or(err);

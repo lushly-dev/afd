@@ -3,7 +3,7 @@
 //! processes may open one space's store at once; writers take turns under `BEGIN IMMEDIATE` and
 //! wait at most `store.lock_timeout_ms`. From schema version 2 the same database holds the record
 //! lane (the records host specification, section 5): a declared kind's terms, keys and lane rows. The lexical lane is [`TantivyIndex`], tantivy under
-//! `index/v2/` with LZ4 and English stems; the readable graph's petgraph form is cached per
+//! `index/v3/` with LZ4 and English stems; the readable graph's petgraph form is cached per
 //! process. Memory (phase 3) is [`SqliteMemoryStore`], its own database beside the store's.
 //!
 //! [`state`] holds the host-state stores over the host's own files (phase 6 specification,

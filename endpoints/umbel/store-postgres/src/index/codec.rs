@@ -386,6 +386,7 @@ pub(crate) fn reseal_deleted_file_mirror(
 /// Summary extracted from a tantivy `meta.json` payload without opening a full `LexicalIndex`.
 #[derive(Debug, Clone)]
 pub(crate) struct MetaSummary {
+    pub(crate) schema: u32,
     pub(crate) applied: Rev,
     pub(crate) segments: usize,
     pub(crate) chunks: u64,
@@ -409,7 +410,7 @@ const REQUIRED_SEGMENT_EXTENSIONS: &[&str] = &["term", "store", "idx", "fast", "
 pub(crate) fn parse_meta_summary(meta_bytes: &[u8]) -> Result<MetaSummary, StoreError> {
     let meta: Value = serde_json::from_slice(meta_bytes)
         .map_err(|e| StoreError::Corrupt(format!("malformed tantivy meta.json: {e}")))?;
-    let applied = parse_applied_from_value(&meta)?;
+    let (applied, schema) = parse_commit(&meta)?;
     let segments_arr = meta
         .get("segments")
         .and_then(Value::as_array)
@@ -503,6 +504,7 @@ pub(crate) fn parse_meta_summary(meta_bytes: &[u8]) -> Result<MetaSummary, Store
         }
     }
     Ok(MetaSummary {
+        schema,
         applied,
         segments: segments_arr.len(),
         chunks,
@@ -511,12 +513,12 @@ pub(crate) fn parse_meta_summary(meta_bytes: &[u8]) -> Result<MetaSummary, Store
     })
 }
 
-fn parse_applied_from_value(meta: &Value) -> Result<Rev, StoreError> {
+fn parse_commit(meta: &Value) -> Result<(Rev, u32), StoreError> {
     let Some(payload_val) = meta.get("payload") else {
-        return Ok(0);
+        return Ok((0, umbel_store_lexical::SCHEMA_VERSION));
     };
     if payload_val.is_null() {
-        return Ok(0);
+        return Ok((0, umbel_store_lexical::SCHEMA_VERSION));
     }
     let Some(payload_str) = payload_val.as_str() else {
         return Err(StoreError::Corrupt(
@@ -525,10 +527,18 @@ fn parse_applied_from_value(meta: &Value) -> Result<Rev, StoreError> {
     };
     let payload: Value = serde_json::from_str(payload_str)
         .map_err(|e| StoreError::Corrupt(format!("malformed index commit payload: {e}")))?;
-    payload
+    let applied = payload
         .get("applied")
         .and_then(Value::as_u64)
-        .ok_or_else(|| StoreError::Corrupt("index commit payload lacks numeric `applied`".into()))
+        .ok_or_else(|| {
+            StoreError::Corrupt("index commit payload lacks numeric `applied`".into())
+        })?;
+    let schema = payload
+        .get("schema")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| StoreError::Corrupt("index commit payload lacks numeric `schema`".into()))?;
+    Ok((applied, schema))
 }
 
 /// Extract the `applied` revision from a tantivy `meta.json` payload (returning `0` for an empty
@@ -536,7 +546,7 @@ fn parse_applied_from_value(meta: &Value) -> Result<Rev, StoreError> {
 pub(crate) fn parse_applied_rev_from_meta(meta_bytes: &[u8]) -> Result<Rev, StoreError> {
     let meta: Value = serde_json::from_slice(meta_bytes)
         .map_err(|e| StoreError::Corrupt(format!("malformed tantivy meta.json: {e}")))?;
-    parse_applied_from_value(&meta)
+    parse_commit(&meta).map(|(applied, _)| applied)
 }
 
 /// Parse tantivy's `.managed.json` (JSON array of relative filenames) into a set of filenames.
