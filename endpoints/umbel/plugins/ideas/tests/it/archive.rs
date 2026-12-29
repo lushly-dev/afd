@@ -348,6 +348,79 @@ async fn import_pages(fx: &Fx, pages: &[Value]) {
     }
 }
 
+#[test]
+fn shortened_tail_pages_compute_manifest_only_once() {
+    use umbel_store::lane::MAX_FIND_LIMIT;
+
+    let stub = support::stub::Stub::default();
+    {
+        let mut state = stub.state.lock().unwrap();
+        for i in 0..40 {
+            state.records.insert(
+                ("idea".into(), format!("i{i:02}")),
+                json!({"statement": "x".repeat(256)}),
+            );
+        }
+        // Only the initial fill and a manifest scan start at the first idea
+        // with the host's maximum limit. Every shortened refill asks for less.
+        state.on_find = Some(|state, query| {
+            if query.kind == "idea" && query.after.is_none() && query.limit == MAX_FIND_LIMIT {
+                state.logs.push("scan".into());
+            }
+        });
+    }
+    let mut input = json!({"limit": 1000});
+    let mut shortened = 0;
+    let mut seen = 0;
+    loop {
+        let page = stub.call_with_budget("ideas-export", input.clone(), 3000);
+        let d = data(&page);
+        seen += d["items"].as_array().unwrap().len();
+        if let Some(next) = d["next"].as_str() {
+            assert!(d.get("manifest").is_none());
+            assert!(seen < 40);
+            input["after"] = json!(next);
+            shortened += 1;
+        } else {
+            assert_eq!(d["manifest"]["counts"]["idea"], 40);
+            break;
+        }
+    }
+    assert_eq!(seen, 40);
+    assert!(shortened >= 3);
+    let state = stub.state.lock().unwrap();
+    let starts = state.logs.iter().filter(|line| *line == "scan").count();
+    assert_eq!(starts - 1, 1, "whole-archive scans");
+}
+
+#[test]
+fn streaming_manifest_digest_matches_canonical_array_hash() {
+    use umbel_store::{ContentHash, canonical_json};
+
+    let stub = support::stub::Stub::default();
+    let mut entries = Vec::new();
+    let check = |entries: &[Value]| {
+        let page = stub.call("ideas-export", json!({}));
+        let expected = ContentHash::of(canonical_json(&Value::Array(entries.to_vec())).as_bytes());
+        assert_eq!(data(&page)["manifest"]["digest"], expected.as_str());
+    };
+    check(&entries);
+    for (kind, body) in [
+        ("idea", json!({"nested": {"z": 1, "a": "雪\n\""}})),
+        ("wording", json!({"statement": "A seed"})),
+        ("review", json!({})),
+        ("proposal", json!({"state": "unstaged", "effect": null})),
+    ] {
+        stub.state
+            .lock()
+            .unwrap()
+            .records
+            .insert((kind.into(), "id".into()), body.clone());
+        entries.push(json!([kind, "id", body, false]));
+        check(&entries);
+    }
+}
+
 /// Build a stub with 1 idea, 1 wording, 1 review, and 1 proposal, then remove `drop_kind`.
 fn stub_without_kind(drop_kind: &str) -> support::stub::Stub {
     let stub = support::stub::Stub::default();
