@@ -1,6 +1,6 @@
 //! The provider interface (the specification's section 5.1): what sync asks
 //! of an account's provider, in words that name no protocol. iCloud
-//! implements it over IMAP ([`imap`]); Gmail will implement it over its API.
+//! implements it over IMAP ([`imap`]), Gmail over its API ([`gmail`]).
 //!
 //! Reading never changes the mailbox: a mailbox is opened for reading with
 //! [`Provider::open`]. Changing it (the specification's section 9) opens it
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use self::smtp::{MailSender, SendOutcome};
 use crate::parts::Structure;
 use crate::store::{AccountRow, HeaderSeen, Role};
 
@@ -29,8 +30,8 @@ pub enum ProviderError {
     /// The provider refused the stored credential (`SIGN_IN_REQUIRED`).
     SignIn,
     /// The stored sign-in lets the engine read the account but not change
-    /// it: a Gmail account signed in before phase D, with `gmail.readonly`
-    /// alone (`SIGN_IN_REQUIRED`, the specification's 5.5).
+    /// it or send from it: a Gmail account signed in before phase D, with
+    /// `gmail.readonly` alone (`SIGN_IN_REQUIRED`, the specification's 5.5).
     ReadOnly,
     /// There is no credential for the account.
     NoCredential,
@@ -75,7 +76,7 @@ impl fmt::Display for ProviderError {
             Self::SignIn => write!(f, "the provider refused the stored sign-in"),
             Self::ReadOnly => write!(
                 f,
-                "the stored sign-in may read the account but not change it"
+                "the stored sign-in may read the account but not change it or send from it"
             ),
             Self::NoCredential => write!(f, "there is no stored sign-in for the account"),
             Self::Keychain => write!(
@@ -233,6 +234,16 @@ pub struct Copied {
 /// mailbox it is in, and is in several at once (Gmail).
 #[must_use]
 pub fn labels_are_mailboxes(provider: &str) -> bool {
+    provider == "gmail"
+}
+
+/// Whether `provider` sends through its own API (Gmail). Such a provider
+/// takes the recipients from the message's headers, so the message handed to
+/// it names the `Bcc` ones too, and files the sent copy itself. Elsewhere the
+/// recipients are given apart from the message, which never names a `Bcc`
+/// one, and the engine appends the copy.
+#[must_use]
+pub fn sends_by_api(provider: &str) -> bool {
     provider == "gmail"
 }
 
@@ -494,5 +505,57 @@ impl Connector for RouterConnector {
             return Err(ProviderError::Refused("unsupported provider"));
         };
         connector.connect(account).await
+    }
+}
+
+/// Dispatches [`MailSender::send`] by `account.provider`, as
+/// [`RouterConnector`] dispatches connections.
+#[derive(Default)]
+pub struct RouterSender {
+    routes: HashMap<String, Arc<dyn MailSender>>,
+}
+
+impl fmt::Debug for RouterSender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouterSender")
+            .field("providers", &self.routes.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl RouterSender {
+    /// Creates an empty router.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `sender` for `provider` (e.g. `"icloud"` or `"gmail"`).
+    #[must_use]
+    pub fn with(mut self, provider: impl Into<String>, sender: Arc<dyn MailSender>) -> Self {
+        self.routes.insert(provider.into(), sender);
+        self
+    }
+}
+
+#[async_trait]
+impl MailSender for RouterSender {
+    async fn send(
+        &self,
+        account: &AccountRow,
+        envelope_from: &str,
+        envelope_to: &[String],
+        message: &[u8],
+        thread: Option<&str>,
+    ) -> SendOutcome {
+        // Only a test build's endpoints leave a provider out.
+        let Some(sender) = self.routes.get(&account.provider) else {
+            return SendOutcome::Failed(ProviderError::Unavailable(
+                "this build of the engine has nowhere to send this account's mail",
+            ));
+        };
+        sender
+            .send(account, envelope_from, envelope_to, message, thread)
+            .await
     }
 }

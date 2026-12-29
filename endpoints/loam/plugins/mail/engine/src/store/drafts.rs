@@ -316,7 +316,7 @@ pub struct OutboundRow {
     pub recipients: u64,
     /// Current state.
     pub state: OutboundState,
-    /// Whether a copy was appended to the sent mailbox.
+    /// Whether the sent mailbox has a copy: appended, or the provider's own.
     pub sent_copy: bool,
     /// Who ran the send.
     pub sender: Proposer,
@@ -421,13 +421,15 @@ fn outbound_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboundRow> {
     })
 }
 
-/// Threading headers read from the message a draft answers.
+/// What joins a reply to its thread, read from the message it answers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReplyHeaders {
     /// The answered message's `Message-ID` (without angle brackets).
     pub in_reply_to: Option<String>,
     /// The `References` chain (without angle brackets, capped at 20 ids).
     pub references: Vec<String>,
+    /// The provider's own id of the thread, where it has one (Gmail).
+    pub thread: Option<String>,
 }
 
 impl Store {
@@ -802,11 +804,16 @@ impl Store {
     }
 
     /// Reads the `Message-ID` and `References` of an answered message from its
-    /// held header block, sanitized for outgoing headers.
+    /// held header block, sanitized for outgoing headers, and the thread that
+    /// `account`'s provider has it in.
     ///
     /// # Errors
     /// When the database or log refuses.
-    pub fn reply_headers(&self, message_id: i64) -> Result<Option<ReplyHeaders>, StoreError> {
+    pub fn reply_headers(
+        &self,
+        message_id: i64,
+        account: AccountId,
+    ) -> Result<Option<ReplyHeaders>, StoreError> {
         let raw = match self.read_header_block(MessageId(message_id)) {
             Ok(bytes) => bytes,
             Err(StoreError::NotFound(_)) => return Ok(None),
@@ -833,9 +840,30 @@ impl Store {
             trimmed.extend_from_slice(&references[tail_start..]);
             references = trimmed;
         }
+        // Only while the account still shows the message: a thread the
+        // provider no longer has would refuse the reply. The thread itself
+        // may be read from a place that ended, since a change made here
+        // records the new place without it until the next sync.
+        let thread = self
+            .connection
+            .query_row(
+                "SELECT observation.provider_thread FROM observation
+                 JOIN mailbox ON mailbox.id = observation.mailbox_id
+                 WHERE observation.message_id = ?1 AND mailbox.account_id = ?2
+                   AND observation.provider_thread <> ''
+                   AND EXISTS (SELECT 1 FROM observation AS shown
+                               JOIN mailbox AS place ON place.id = shown.mailbox_id
+                               WHERE shown.message_id = ?1 AND place.account_id = ?2
+                                 AND shown.ended_at IS NULL)
+                 ORDER BY observation.id DESC LIMIT 1",
+                params![message_id, account.0],
+                |row| row.get(0),
+            )
+            .optional()?;
         Ok(Some(ReplyHeaders {
             in_reply_to,
             references,
+            thread,
         }))
     }
 

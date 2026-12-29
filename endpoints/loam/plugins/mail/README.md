@@ -25,7 +25,7 @@ It is built a step at a time from the specification's section 15. It answers `he
 JSON: `loam-mail <command> [input]`. It implements phases B through E and steps F0, F1, F2a, F2b,
 F3, F4 and F5: accounts, tokens (agent and approver), sync, threads/messages/attachments/search, senders
 and screening, stream/burst/proposed stories, selections, per-account policies, undoable mailbox
-changes and proposals, drafts, SMTP send, unsubscribe, grounded records, reply sets, and the Loam
+changes and proposals, drafts, sending (iCloud over SMTP, Gmail through its API), unsubscribe, grounded records, reply sets, and the Loam
 mount package. Whatever came from mail, a file's bytes included, sits in a part of a result
 labelled `"trust": "content"`. It syncs an iCloud account over IMAP. To add one, at a terminal on macOS or Windows, with an
 [app-specific password](https://support.apple.com/en-us/102654):

@@ -9,7 +9,7 @@
 //!   List-Unsubscribe=One-Click` is declared and a valid `https://` URL is
 //!   present (never `http://`, never following redirects, never private/local
 //!   IPs).
-//! - Otherwise, a plain-text email via SMTP to a single valid `mailto:`
+//! - Otherwise, a plain-text email from the account to a single valid `mailto:`
 //!   address in `List-Unsubscribe` (never adding `cc`/`bcc`/`to` parameters).
 //! - Never opens a link in a browser; refuses when no usable header exists.
 
@@ -29,9 +29,9 @@ use crate::commands::{released_exposure, store_failure};
 use crate::derive;
 use crate::drafts::{MOST_SUBJECT, address, unsafe_in_subject};
 use crate::engine::Engine;
-use crate::provider::ProviderError;
 use crate::provider::http::{UnsubscribeOutcome, is_allowed_https_url};
 use crate::provider::smtp::{OutgoingMessage, SendOutcome, build_message, new_message_id};
+use crate::provider::{ProviderError, sends_by_api};
 use crate::read::{
     MOST_BUDGET, budget, content, fits, integer, parameter, read_exposure, required,
 };
@@ -1156,7 +1156,13 @@ impl Unsubscribe {
         });
 
         let outcome = mail_sender
-            .send(&derived.account, &derived.account.address, &to, &wire_bytes)
+            .send(
+                &derived.account,
+                &derived.account.address,
+                &to,
+                &wire_bytes,
+                None,
+            )
             .await;
         let finished_at = context.clock().now();
 
@@ -1268,7 +1274,7 @@ fn outbound_finalize_failed() -> CommandError {
     .with_suggestion("Check the store and mail-status before deciding whether to try again.")
 }
 
-/// Maps an SMTP failure during `mail-unsubscribe` (`mailto:`) into
+/// Maps a failure to send during `mail-unsubscribe` (`mailto:`) into
 /// unsubscribe-specific engine words.
 fn mail_provider_failure(error: &ProviderError) -> CommandError {
     match error {
@@ -1303,6 +1309,9 @@ fn mail_provider_failure(error: &ProviderError) -> CommandError {
 }
 
 async fn append_sent_copy(engine: &Engine, account: &AccountRow, copy_bytes: &[u8]) -> bool {
+    if sends_by_api(&account.provider) {
+        return true;
+    }
     let Some(connector) = engine.connector().cloned() else {
         return false;
     };

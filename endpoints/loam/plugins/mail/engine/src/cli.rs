@@ -1626,7 +1626,7 @@ fn prepare_unsubscribe(
             text("/content/target")
         ));
     } else {
-        lines.push("Method: send mail via SMTP".to_string());
+        lines.push("Method: send mail from this account".to_string());
         lines.push(format!(
             "Recipient, as written in the message's header: {}",
             text("/content/mailto/to")

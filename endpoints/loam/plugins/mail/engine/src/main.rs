@@ -13,7 +13,7 @@ use loam_mail::provider::gmail::{
 };
 use loam_mail::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
 use loam_mail::provider::smtp::{SmtpEndpoint, SmtpSender};
-use loam_mail::provider::{Connector, ProviderError, RouterConnector};
+use loam_mail::provider::{Connector, ProviderError, RouterConnector, RouterSender};
 use loam_mail::secrets::{Keychain, Secrets, account_key};
 
 fn main() -> ExitCode {
@@ -60,29 +60,28 @@ fn main() -> ExitCode {
         }
     });
     let gmail_sign_in_endpoint = gmail_endpoint.clone();
+    // Each account sends as its provider does: iCloud over SMTP, Gmail through
+    // the API it is read by.
+    let mut senders = RouterSender::new();
     let gmail: Arc<dyn Connector> = match gmail_endpoint {
         Some(endpoint) => {
             let gmail_keychain = Arc::clone(&secrets);
-            Arc::new(GmailConnector::new(endpoint, move |account| {
+            let gmail = Arc::new(GmailConnector::new(endpoint, move |account| {
                 let key = account_key(&account.provider, &account.address);
                 match gmail_keychain.get(&key) {
                     Ok(Some(raw)) => parse_stored_credential(&raw),
                     Ok(None) => Err(ProviderError::NoCredential),
                     Err(_) => Err(ProviderError::Keychain),
                 }
-            }))
+            }));
+            senders = senders.with("gmail", Arc::clone(&gmail) as _);
+            gmail
         }
         None => Arc::new(RefusingGmailConnector),
     };
     let router = RouterConnector::new()
         .with("icloud", Arc::new(icloud))
         .with("gmail", gmail);
-    let mut engine = Engine::new(home.clone())
-        .with_connector(Arc::new(router))
-        .with_secrets(Arc::clone(&secrets))
-        .with_transport_tag(transport_tag)
-        // A change run at the terminal stops after the batch in hand on Ctrl-C.
-        .with_interrupts();
     if let Some(smtp_endpoint) = smtp_endpoint {
         let smtp_keychain = Arc::clone(&secrets);
         let smtp = SmtpSender::new(smtp_endpoint, move |account| {
@@ -96,8 +95,15 @@ fn main() -> ExitCode {
                 Err(_) => Err(ProviderError::Keychain),
             }
         });
-        engine = engine.with_sender(Arc::new(smtp));
+        senders = senders.with("icloud", Arc::new(smtp));
     }
+    let mut engine = Engine::new(home.clone())
+        .with_connector(Arc::new(router))
+        .with_sender(Arc::new(senders))
+        .with_secrets(Arc::clone(&secrets))
+        .with_transport_tag(transport_tag)
+        // A change run at the terminal stops after the batch in hand on Ctrl-C.
+        .with_interrupts();
     if let Some(poster) = unsubscribe_poster {
         engine = engine.with_unsubscribe_poster(poster);
     }

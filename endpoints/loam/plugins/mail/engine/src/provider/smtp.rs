@@ -98,13 +98,16 @@ pub enum SendOutcome {
 #[async_trait]
 pub trait MailSender: Send + Sync {
     /// Sends `message` for `account` from `envelope_from` to every address
-    /// in `envelope_to`.
+    /// in `envelope_to`; a provider that sends by its API takes both from
+    /// the message's headers ([`super::sends_by_api`]). `thread` is the
+    /// provider's own id of the thread the message joins, where it has one.
     async fn send(
         &self,
         account: &AccountRow,
         envelope_from: &str,
         envelope_to: &[String],
         message: &[u8],
+        thread: Option<&str>,
     ) -> SendOutcome;
 }
 
@@ -148,11 +151,10 @@ impl MailSender for SmtpSender {
         envelope_from: &str,
         envelope_to: &[String],
         message: &[u8],
+        _thread: Option<&str>,
     ) -> SendOutcome {
         if account.provider != "icloud" {
-            return SendOutcome::Failed(ProviderError::Refused(
-                "sending is not built for this provider yet",
-            ));
+            return SendOutcome::Failed(ProviderError::Refused("not an iCloud account"));
         }
         let credentials = match (self.credentials)(account) {
             Ok(credentials) => credentials,
@@ -734,8 +736,9 @@ pub struct OutgoingMessage<'a> {
     pub in_reply_to: Option<&'a str>,
     /// Optional `References` Message-IDs (without angle brackets).
     pub references: &'a [String],
-    /// Whether to include a `Bcc:` header (false for SMTP wire, true for Sent
-    /// mailbox copy).
+    /// Whether to include a `Bcc:` header: false for the SMTP wire, true for
+    /// the sent mailbox's copy and for a provider that takes the recipients
+    /// from the headers ([`super::sends_by_api`]).
     pub include_bcc: bool,
 }
 
@@ -1166,6 +1169,7 @@ mod tests {
                 "me@icloud.com",
                 &["a@example.org".to_string()],
                 b"Subject: hi\r\n\r\nok",
+                None,
             )
             .await;
         assert!(matches!(
