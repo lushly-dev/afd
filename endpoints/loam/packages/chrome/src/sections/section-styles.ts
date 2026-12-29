@@ -39,13 +39,13 @@ export const styles = css`
 		font-weight: var(--violet-type-heading-page-weight);
 		overflow-wrap: anywhere;
 	}
-	h1:focus-visible,
+	:is(h1, h2):focus-visible,
 	a:focus-visible,
 	input:focus-visible {
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 		outline-offset: var(--violet-space-inline-hairline);
 	}
-	h1:focus:not(:focus-visible) {
+	:is(h1, h2):focus:not(:focus-visible) {
 		outline: none;
 	}
 	h2 {
@@ -170,6 +170,43 @@ export const styles = css`
 		margin: 0;
 		padding-inline-start: var(--violet-space-inline-group);
 	}
+	.documents {
+		padding: 0;
+		list-style: none;
+	}
+	.documents li {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: start;
+		gap: var(--violet-space-inline-tight);
+	}
+	/* As wide as its title, so one written right to left stays beside its icon. */
+	.documents a {
+		justify-self: start;
+	}
+	/* One that leads nowhere is only its title. */
+	.documents a:not([href]) {
+		color: inherit;
+		text-decoration: none;
+	}
+	.documents[hidden],
+	.more[hidden] {
+		display: none;
+	}
+	.more {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--violet-space-inline-group);
+	}
+	.documents violet-icon {
+		--violet-icon-size: var(--violet-type-body-line);
+		color: var(--violet-color-text-secondary);
+	}
+	.documents time {
+		font-variant-numeric: tabular-nums;
+	}
 	.read-failure:not([hidden]) {
 		margin-block-start: var(--violet-space-stack-section);
 	}
@@ -196,7 +233,7 @@ export const styles = css`
 		a {
 			color: LinkText;
 		}
-		h1:focus-visible,
+		:is(h1, h2):focus-visible,
 		a:focus-visible,
 		input:focus-visible {
 			outline-color: Highlight;

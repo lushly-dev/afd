@@ -19,7 +19,7 @@ import type {
 	ProjectV1,
 	ResourceLinkV1,
 } from '@lushly-dev/loam-kernel';
-import type { CommandResult, DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
+import type { CommandResult } from '@lushly-dev/loam-sdk';
 import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/text-field/define';
 import '@lushly-dev/violet-elements/progress/define';
@@ -29,18 +29,9 @@ import { ONE_OFFS } from '../new/one-offs.js';
 import { oneOffs, PURPOSE, sayWhy } from '../new/shared-project.js';
 import { type ProjectLookup, resourceLinkUrl } from '../resource-link.js';
 import { formatRoute } from '../route-format.js';
-import {
-	type CardView,
-	cardOf,
-	type DocumentsCardView,
-	dateOf,
-	documentsCardOf,
-	isoOf,
-	numberOf,
-	REPORT,
-	sentences,
-} from './cards.js';
+import { type CardView, cardOf, dateOf, isoOf, numberOf, REPORT, sentences } from './cards.js';
 import { changesDocuments } from './dom.js';
+import type { DocumentsCard } from './project-documents.js';
 import type { HubChoices, HubHost, LoamProjectHub } from './project-hub.js';
 import type { LoamProjectReview, ReviewHost } from './project-review.js';
 import { styles } from './section-styles.js';
@@ -237,7 +228,7 @@ const home = html<LoamProjectsSection>`
 		html<LoamProjectsSection>`<violet-progress label="Loading the summaries…" value=""></violet-progress>`
 	)}
 	${when(
-		(x) => x.loaded && x.cards.length === 0 && x.parts === 0,
+		(x) => x.loaded && x.cards.length === 0 && x.parts === 0 && !x.documents,
 		html<LoamProjectsSection>`<p class="empty">No app summarizes this project yet</p>`
 	)}
 	<div class="cards" data-ref="cards"></div>
@@ -270,7 +261,7 @@ export class LoamProjectsSection extends FASTElement {
 	projects: ProjectV1[] = [];
 	declare cards: CardView[];
 	/** The home's `Documents` card, the shell's, not an app's summary (documents specification, 8.3). */
-	declare documents: DocumentsCardView | null;
+	declare documents: DocumentsCard | null;
 	/** How many parts the home's project is made of: with some, they say what is in it, in place of that card. */
 	declare parts: number;
 	declare loaded: boolean;
@@ -436,7 +427,14 @@ export class LoamProjectsSection extends FASTElement {
 				}
 				const parts = (await review) ?? this.parts;
 				if (read !== this.#reads) return;
-				const documents = parts > 0 ? null : await this.#readDocuments(kernel, this.project);
+				// Its documents, in a chunk of its own: a home that shows parts never asks for it.
+				const documents =
+					parts > 0
+						? null
+						: await (await import('./project-documents.js')).documentsCard(
+								{ kernel, project: this.project, base: this.base, lookup: this.#lookup() },
+								this.documents
+							);
 				if (read !== this.#reads) return;
 				this.parts = parts;
 				this.documents = documents;
@@ -499,48 +497,6 @@ export class LoamProjectsSection extends FASTElement {
 		return review;
 	}
 
-	/**
-	 * The `Documents` card: per type the project allows, its count and the five most recent, by
-	 * `document-list` at the project (documents specification, 8.3), without what its app no longer has; none when no type
-	 * is registered.
-	 */
-	async #readDocuments(kernel: LoamKernel, project: ProjectV1): Promise<DocumentsCardView | null> {
-		const scope = { workspace: this.workspace, project: project.id };
-		const types = await kernel.call<{ types: DocumentTypeV1[] }>(
-			'document-type-list',
-			{},
-			{ scope }
-		);
-		if (!types.success || !types.data || types.data.types.length === 0) return null;
-		const lookup = this.#lookup();
-		return {
-			types: await Promise.all(
-				types.data.types.map(async (type) => {
-					const listed = await kernel.call<{ documents: DocumentRecordV1[]; total: number }>(
-						'document-list',
-						{ type: type.id, limit: 5, gone: false },
-						{ scope }
-					);
-					return {
-						title: type.title,
-						icon: type.icon,
-						total: listed.data?.total ?? 0,
-						recent: (listed.data?.documents ?? []).map((record) => ({
-							label: record.title,
-							url: resourceLinkUrl(
-								{ kind: 'document', document: record.id, scope: record.scope },
-								this.base,
-								lookup
-							),
-							updated: dateOf(record.updatedAt),
-							iso: isoOf(record.updatedAt),
-						})),
-					};
-				})
-			),
-		};
-	}
-
 	/** One row's card, or its error alone: a row that cannot be shown never fails the others (T1). */
 	#safeCard(row: ProjectSummaryRow): CardView {
 		try {
@@ -563,9 +519,10 @@ export class LoamProjectsSection extends FASTElement {
 	async paint(): Promise<void> {
 		await Updates.next();
 		this.#ref('cards')?.replaceChildren(...this.cards.map(cardOf));
-		this.#ref('documents')?.replaceChildren(
-			...(this.documents ? [documentsCardOf(this.documents)] : [])
-		);
+		// Put in once: taking it out and in again would drop its focus.
+		const at = this.#ref('documents');
+		const card = this.documents?.element;
+		if (at && at.firstElementChild !== (card ?? null)) at.replaceChildren(...(card ? [card] : []));
 	}
 
 	cardsChanged(): void {

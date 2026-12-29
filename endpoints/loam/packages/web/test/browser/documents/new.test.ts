@@ -1092,7 +1092,7 @@ describe('P2-D8: the documents section', () => {
 		await opened.context.close();
 	});
 
-	it("P2-D8: a project's home shows its documents by type, and a link opens one", async () => {
+	it("P2-D8: a project's home shows its documents in one list, the last changed first, and a link opens one", async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await surfacesIdle(page);
@@ -1100,19 +1100,350 @@ describe('P2-D8: the documents section', () => {
 		const atlas = (await kernelCall(page, 'project-get', { project: 'atlas' })) as {
 			data: { id: string };
 		};
-		const id = await createNote(page, 'Atlas plan', atlas.data.id);
 		await kernelCall(page, 'scope-set', { project: 'atlas' });
 		await kernelCall(page, 'section-open', { section: 'projects' });
-		const card = page.locator('loam-projects-section article[aria-labelledby="card-documents"]');
-		await card.waitFor();
-		expect((await card.locator('h3').allTextContents()).sort()).toEqual(['Memo: 0', 'Note: 1']);
+		const home = page.locator('loam-projects-section');
+		const card = home.locator('article[aria-labelledby="card-documents"]');
+		await card.getByText('No documents yet', { exact: true }).waitFor();
+		// The card says it, so no other line does.
+		expect(await home.getByText('No app summarizes this project yet').count()).toBe(0);
+		// Each row: what its icon says, its title and its date. No type has a heading, with documents or without.
+		const today = await page.evaluate(() =>
+			new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date())
+		);
+		const list = async () => {
+			expect(await card.getByRole('heading').allTextContents()).toEqual(['Documents']);
+			return card.getByRole('listitem').evaluateAll((all) =>
+				all.map((row) => {
+					const text = (tag: string) => row.querySelector(tag)?.textContent;
+					return `${row.querySelector('violet-icon')?.getAttribute('label')}: ${text('a')}, ${text('time')}`;
+				})
+			);
+		};
+		const id = await createNote(page, 'Atlas plan', atlas.data.id);
+		await kernelCall(page, 'document-create', {
+			type: 'memos',
+			title: 'Atlas memo',
+			project: atlas.data.id,
+		});
+		await createNote(page, 'Atlas list', atlas.data.id);
+		await expect
+			.poll(list)
+			.toEqual([
+				`Note: Atlas list, ${today}`,
+				`Memo: Atlas memo, ${today}`,
+				`Note: Atlas plan, ${today}`,
+			]);
+		// What changes goes to the top.
+		await kernelCall(page, 'document-rename', { document: id, title: 'The Atlas plan' });
+		await expect
+			.poll(list)
+			.toEqual([
+				`Note: The Atlas plan, ${today}`,
+				`Note: Atlas list, ${today}`,
+				`Memo: Atlas memo, ${today}`,
+			]);
 		const link = card.locator('a', { hasText: 'Atlas plan' });
 		expect(await link.getAttribute('href')).toBe(`${site.root}personal/p/atlas/~/documents/${id}`);
 		await link.click();
 		await editorIdle(page);
 		await expect
 			.poll(async () => (await editorView(page))?.[0]?.tabs.map((tab) => tab.title))
-			.toEqual(['Atlas plan']);
+			.toEqual(['The Atlas plan']);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#6504: a home lists the ten documents changed last, and the rest at a press, with a tab open or not', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await surfacesIdle(page);
+		await kernelCall(page, 'project-create', { name: 'Atlas' });
+		const atlas = (await kernelCall(page, 'project-get', { project: 'atlas' })) as {
+			data: { id: string };
+		};
+		const long = `${'Weserbergland'.repeat(12)} plan`;
+		const others = ['Plan 3', 'Plan 4', 'Plan 5', 'Plan 6', 'Plan 7', 'Plan 8', 'Plan 9'];
+		const made = [];
+		for (const title of ['Plan 1', 'Plan 2', ...others, 'תוכנית השוק'])
+			made.push(await createNote(page, title, atlas.data.id));
+		// Of another project, so on no list here.
+		const other = (await kernelCall(page, 'project-create', { name: 'Harbor' })) as {
+			data: { id: string };
+		};
+		expect(await createNote(page, 'Elsewhere', other.data.id)).toBeTruthy();
+		await kernelCall(page, 'scope-set', { project: 'atlas' });
+		// With a tab open, main has no list of documents to lead to.
+		await kernelCall(page, 'document-open', { document: made[2] });
+		await editorIdle(page);
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		const home = page.locator('loam-projects-section');
+		const card = home.locator('article[aria-labelledby="card-documents"]');
+		const titles = () => card.locator('li a').allTextContents();
+		const more = card.getByRole('button', { name: 'Show more' });
+		await expect.poll(async () => (await titles()).length).toBe(10);
+		expect(await more.count()).toBe(0);
+		await createNote(page, long, atlas.data.id);
+		await expect.poll(async () => (await titles())[0]).toBe(long);
+		expect(await titles()).toHaveLength(10);
+		expect(await titles()).not.toContain('Plan 1');
+		await card.getByText('Showing 10 of 11', { exact: true }).waitFor();
+		// A title stands beside its icon, whichever way it is written, and the dates in line at the end. Nothing goes
+		// sideways in a narrow window.
+		for (const width of [1280, 320]) {
+			await page.setViewportSize({ width, height: 800 });
+			const { ends, over, far } = await card.evaluate((element) => {
+				const box = (one: Element | null) => (one as Element).getBoundingClientRect();
+				const rows = [...element.querySelectorAll('li')];
+				return {
+					ends: new Set(rows.map((row) => Math.round(box(row.querySelector('time')).right))).size,
+					over: element.scrollWidth - element.clientWidth,
+					far: rows.filter((row) => {
+						const words = document.createRange();
+						words.selectNodeContents(row.querySelector('a') as Element);
+						return (
+							words.getBoundingClientRect().left - box(row.querySelector('violet-icon')).right > 16
+						);
+					}).length,
+				};
+			});
+			expect([width, ends, over, far]).toEqual([width, 1, 0, 0]);
+		}
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await more.focus();
+		await page.keyboard.press('Enter');
+		await expect.poll(titles).toHaveLength(11);
+		// The button is gone, and the first row that it added has the focus.
+		expect(await more.count()).toBe(0);
+		expect(await card.locator('li a:focus').textContent()).toBe('Plan 1');
+		// The page reads again when something changes, and shows as many.
+		await kernelCall(page, 'document-rename', { document: made[1], title: 'The second plan' });
+		await expect.poll(async () => (await titles())[0]).toBe('The second plan');
+		expect(await titles()).toHaveLength(11);
+
+		// With every app of theirs off there is no type to name, and they are still the project's.
+		const { data } = (await kernelCall(page, 'document-type-list', { all: true })) as {
+			data: { types: Array<{ instance: string }> };
+		};
+		for (const instance of new Set(data.types.map((type) => type.instance)))
+			await kernelCall(page, 'workspace-app-set', { instance, enabled: false });
+		await expect.poll(() => card.locator('li violet-icon[decorative]').count()).toBe(11);
+		expect(await home.getByText('No app summarizes this project yet').count()).toBe(0);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#6504: the list keeps its rows and its focus while the page reads again, and says when it could not', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		await surfacesIdle(page);
+		await kernelCall(page, 'project-create', { name: 'Atlas' });
+		const atlas = (await kernelCall(page, 'project-get', { project: 'atlas' })) as {
+			data: { id: string };
+		};
+		await createNote(page, 'Plan', atlas.data.id);
+		await kernelCall(page, 'scope-set', { project: 'atlas' });
+		await kernelCall(page, 'section-open', { section: 'projects' });
+		const home = page.locator('loam-projects-section');
+		const card = home.locator('article[aria-labelledby="card-documents"]');
+		await card.getByRole('link', { name: 'Plan', exact: true }).waitFor();
+
+		// From here on the project has 410 documents, and a list of them waits or fails when the test says so.
+		interface Held {
+			titles: Map<number, string>;
+			order: number[];
+			/** The code of the failure, if there is to be one. */
+			fail: string;
+			asked: number;
+			wait?: Promise<void>;
+			go?: () => void;
+			read(): Promise<void>;
+			anew(): Promise<void>;
+		}
+		await home.evaluate((element) => {
+			type Listed = { data: { documents: Array<{ id: string }>; total: number } };
+			const section = element as unknown as {
+				kernel: { call(name: string, input: never, ...rest: unknown[]): Promise<unknown> };
+				documents: unknown;
+				read(): Promise<void>;
+			};
+			const real = section.kernel;
+			const held: Held = {
+				titles: new Map(),
+				order: Array.from({ length: 410 }, (_, index) => index + 1),
+				fail: '',
+				asked: 0,
+				read: () => section.read(),
+				anew: () => {
+					section.documents = null;
+					return section.read();
+				},
+			};
+			Object.assign(window, { held });
+			section.kernel = new Proxy(real, {
+				get: (_, key) =>
+					key !== 'call'
+						? Reflect.get(real, key, real)
+						: async (name: string, input: never, ...rest: unknown[]) => {
+								if (name !== 'document-list') return real.call(name, input, ...rest);
+								held.asked += 1;
+								await held.wait;
+								if (held.fail)
+									return {
+										success: false,
+										error: { code: held.fail, message: 'No', suggestion: 'No' },
+									};
+								const { limit, offset } = input as { limit: number; offset: number };
+								const one = (await real.call(name, { limit: 1 } as never, ...rest)) as Listed;
+								const documents = held.order.slice(offset, offset + limit).map((number) => ({
+									...one.data.documents[0],
+									id: `doc_${String(number).padStart(26, '0')}`,
+									title: held.titles.get(number) ?? `Plan ${number}`,
+								}));
+								return { success: true, data: { documents, total: held.order.length } };
+							},
+			});
+			return section.read();
+		});
+		const set = (change: { fail?: string; first?: [number, string] }) =>
+			page.evaluate(({ fail, first }) => {
+				const { held } = window as unknown as { held: Held };
+				if (fail !== undefined) held.fail = fail;
+				if (!first) return;
+				held.titles.set(...first);
+				held.order = [first[0], ...held.order.filter((number) => number !== first[0])];
+			}, change);
+		const read = () => page.evaluate(() => (window as unknown as { held: Held }).held.read());
+		/** Do `work` while every list waits, once `lists` of them do. */
+		const during = async (lists: number, work: () => Promise<unknown>) => {
+			await page.evaluate(() => {
+				const { held } = window as unknown as { held: Held };
+				held.asked = 0;
+				held.wait = new Promise((go) => {
+					held.go = go;
+				});
+			});
+			await work();
+			await expect
+				.poll(() => page.evaluate(() => (window as unknown as { held: Held }).held.asked))
+				.toBe(lists);
+			await page.evaluate(() => {
+				const { held } = window as unknown as { held: Held };
+				held.wait = undefined;
+				held.go?.();
+			});
+		};
+		const rows = card.locator('li a');
+		const focused = () => card.locator('li a:focus').allTextContents();
+		const more = card.getByRole('button', { name: 'Show more' });
+		const again = card.getByRole('button', { name: 'Try again' });
+		const failure = card.getByRole('alert');
+		await card.getByText('Showing 10 of 410', { exact: true }).waitFor();
+
+		// Another document goes to the top: the focused row is the very same one, a place further down.
+		await rows.nth(2).focus();
+		await rows.nth(2).evaluate((link) => Object.assign(link, { kept: true }));
+		await set({ first: [7, 'The seventh plan'] });
+		await read();
+		expect((await rows.allTextContents()).slice(0, 4)).toEqual([
+			'The seventh plan',
+			'Plan 1',
+			'Plan 2',
+			'Plan 3',
+		]);
+		expect(await focused()).toEqual(['Plan 3']);
+		expect(await rows.nth(3).evaluate((link) => 'kept' in link)).toBe(true);
+		// So does the focused one, and the focus goes with it. One that is gone leaves it to the next.
+		await set({ first: [3, 'The third plan'] });
+		await read();
+		expect(await rows.first().textContent()).toBe('The third plan');
+		expect(await focused()).toEqual(['The third plan']);
+		// Saved again where it is, it is not focused again, which a screen reader would say each time.
+		await card.evaluate((element) => {
+			element.addEventListener('focusin', () => element.setAttribute('data-again', ''));
+		});
+		await set({ first: [3, 'The third plan, longer'] });
+		await read();
+		expect(await focused()).toEqual(['The third plan, longer']);
+		expect(await card.getAttribute('data-again')).toBeNull();
+		await page.evaluate(() => (window as unknown as { held: Held }).held.order.shift());
+		await read();
+		expect(await focused()).toEqual(['The seventh plan']);
+		await card.getByText('Showing 10 of 409', { exact: true }).waitFor();
+
+		// A press while the page reads again is answered, and so is one that the page's next read overtakes.
+		await during(2, async () => {
+			void read();
+			await expect
+				.poll(() => page.evaluate(() => (window as unknown as { held: Held }).held.asked))
+				.toBe(1);
+			await more.focus();
+			await page.keyboard.press('Enter');
+		});
+		await card.getByText('Showing 200 of 409', { exact: true }).waitFor();
+		expect(await focused()).toEqual([await rows.nth(10).textContent()]);
+		// Two presses ask for one more part. Who has gone on to another row stays there.
+		await during(3, async () => {
+			await more.click();
+			await more.click();
+			await rows.nth(4).focus();
+			void read();
+		});
+		await card.getByText('Showing 400 of 409', { exact: true }).waitFor();
+		await expect.poll(() => rows.count()).toBe(400);
+		expect(await focused()).toEqual([await rows.nth(4).textContent()]);
+
+		// A press that fails says so each time, and leaves the rows and the focus.
+		await set({ fail: 'NO' });
+		await more.focus();
+		await page.keyboard.press('Enter');
+		await expect.poll(() => failure.textContent()).toBe('The documents could not be read');
+		await failure.evaluate((said) => Object.assign(said, { first: true }));
+		await page.keyboard.press('Enter');
+		await expect.poll(() => failure.evaluate((said) => 'first' in said)).toBe(false);
+		expect(await failure.textContent()).toBe('The documents could not be read');
+		expect(await again.evaluate((button) => button.matches(':focus'))).toBe(true);
+		expect(await rows.count()).toBe(400);
+		await set({ fail: '' });
+		await page.keyboard.press('Enter');
+		await expect.poll(() => rows.count()).toBe(409);
+		expect(await focused()).toEqual([await rows.nth(400).textContent()]);
+		expect(await failure.count()).toBe(0);
+		expect(await again.or(more).count()).toBe(0);
+		// The same for the page's own read, which the next one mends.
+		await set({ fail: 'NO' });
+		await read();
+		expect(await failure.textContent()).toBe('The documents could not be read');
+		expect(await rows.count()).toBe(409);
+		expect(await focused()).toEqual([await rows.nth(400).textContent()]);
+		await set({ fail: '' });
+		await read();
+		expect(await failure.count()).toBe(0);
+		expect(await rows.count()).toBe(409);
+
+		// What was never read is not said to be empty.
+		await set({ fail: 'NO' });
+		await page.evaluate(() => (window as unknown as { held: Held }).held.anew());
+		await failure.waitFor();
+		expect(await card.getByRole('heading').allTextContents()).toEqual(['Documents']);
+		expect(await rows.count()).toBe(0);
+		expect(
+			await home
+				.getByText(/^No (documents yet|app summarizes)/)
+				.filter({ visible: true })
+				.count()
+		).toBe(0);
+		await set({ fail: '' });
+		await again.click();
+		await expect.poll(() => rows.count()).toBe(10);
+		expect(await focused()).toEqual(['The seventh plan']);
+		// Of a project that is closed to them now a press leaves no row, and the page's next read no card.
+		await set({ fail: 'PROJECT_NOT_FOUND' });
+		await more.click();
+		await failure.waitFor();
+		expect(await rows.count()).toBe(0);
+		await read();
+		await expect.poll(() => card.count()).toBe(0);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});

@@ -259,7 +259,7 @@ types are contributions.
   first.
 - **The documents section** is the browser: by type, by project, recent,
   favorites; search through the palette; trash with undo. `project-summary`
-  shows a project's documents by type.
+  shows a project's documents.
 - **References are links and commands.** A document names another through a
   resource link; `document-link-add` records it so backlinks exist and
   agents can traverse; the `embed` surface lets a type render a read-only

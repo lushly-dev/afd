@@ -215,10 +215,10 @@ describe("D263: a connected app's documents on the page", () => {
 		await says(gone, 'No longer in Shelf.');
 		await untilInstance(page, 'shelf', 'ready');
 
-		// The project's page counts what there is.
+		// The project's page lists what there is.
 		await call(page, 'section-open', { section: 'projects' });
 		const card = page.locator('loam-projects-section article[aria-labelledby="card-documents"]');
-		await card.getByRole('heading', { name: 'Clip: 1' }).waitFor();
+		await card.getByRole('img', { name: 'Clip' }).waitFor();
 		expect(await card.getByRole('link').allTextContents()).toEqual(['Closing']);
 		await call(page, 'section-open', { section: 'documents' });
 		await words(page).waitFor();
@@ -239,6 +239,11 @@ describe("D263: a connected app's documents on the page", () => {
 				'Links',
 			]);
 			await page.keyboard.press('Escape');
+			// The project's page lists it too, with the common icon, since Loam has no name for its type now.
+			await call(page, 'section-open', { section: 'projects' });
+			await card.getByRole('link', { name: 'Closing' }).waitFor();
+			expect(await card.getByRole('link').allTextContents()).toEqual(['Closing']);
+			expect(await card.locator('li violet-icon[decorative]').count()).toBe(1);
 			await says(idOf('Closing'), 'Shelf is turned off.');
 		} finally {
 			await call(page, 'workspace-app-set', { instance: 'shelf', enabled: true });
