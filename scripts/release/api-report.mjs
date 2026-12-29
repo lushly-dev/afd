@@ -293,16 +293,22 @@ function sourcePaths(root, targets) {
 	return paths;
 }
 
+/** TypeScript's own `lib.*.d.ts` files, parsed once per process: no run can change them. */
+const libFiles = new Map();
+
 /**
  * Parsed source files shared between the programs of one run, keyed by what parsing depends on,
- * so the lib files and the reported packages' sources are parsed once rather than per package.
+ * so the reported packages' sources are parsed once rather than per package. Only TypeScript's own
+ * library files are shared between runs.
  */
-function sharedHost(options, cache) {
+function sharedHost(options, runFiles) {
 	const host = ts.createCompilerHost(options, true);
+	const libPrefix = `${host.getDefaultLibLocation()}/`;
 	const getSourceFile = host.getSourceFile.bind(host);
 	host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) => {
 		const settings = typeof languageVersion === 'object' ? languageVersion : { languageVersion };
 		const key = `${fileName}|${settings.languageVersion}|${settings.impliedNodeFormat}|${options.jsx}`;
+		const cache = fileName.startsWith(libPrefix) ? libFiles : runFiles;
 		if (!cache.has(key))
 			cache.set(key, getSourceFile(fileName, languageVersion, onError, shouldCreate));
 		return cache.get(key);
