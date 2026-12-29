@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.97"
 publish = false
 license = "MIT"
-description = "AFD Umbel lexical search index: tantivy schema 2, per-reader BM25 statistics, query builder and writer session generic over Directory"
+description = "AFD Umbel lexical search index: tantivy schema 3, per-reader BM25 statistics, query builder and writer session generic over Directory"
 repository = "https://github.com/lushly-dev/afd"
 
 [dependencies]

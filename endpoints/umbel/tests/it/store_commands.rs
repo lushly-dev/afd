@@ -200,7 +200,7 @@ async fn store_check_finds_a_corrupted_index() {
         let _host = seeded(dir.path(), T0).await;
     }
     // Flip a byte in a segment file; `meta.json` and the locks are left alone.
-    let index = dir.path().join("state/spaces/main/index/v2");
+    let index = dir.path().join("state/spaces/main/index/v3");
     let mut damaged = None;
     for entry in std::fs::read_dir(&index).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();

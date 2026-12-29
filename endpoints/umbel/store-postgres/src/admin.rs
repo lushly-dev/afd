@@ -473,6 +473,7 @@ struct ShowSnapshot {
     graph_applied: Rev,
     index_gen: i64,
     index_applied: Rev,
+    index_schema: u32,
     index_segments: usize,
     index_chunks: u64,
     index_bytes: u64,
@@ -550,7 +551,7 @@ impl StoreAdmin for PgSpaceAdmin {
                         &space_c,
                         &keys_c,
                     )?;
-                    let (index_segments, index_chunks, index_bytes, index_atomic) =
+                    let (index_schema, index_segments, index_chunks, index_bytes, index_atomic) =
                         if index_gen_i64 > 0 {
                             let bytes = manifests.files.get(META_FILE).ok_or_else(|| {
                                 StoreError::Corrupt(format!(
@@ -584,13 +585,14 @@ impl StoreAdmin for PgSpaceAdmin {
                             }
                             let committed_bytes: u64 = by_name.values().copied().sum();
                             (
+                                summary.schema,
                                 summary.segments,
                                 summary.chunks,
                                 committed_bytes,
                                 manifests.files,
                             )
                         } else {
-                            (0, 0, 0, HashMap::new())
+                            (umbel_store_lexical::SCHEMA_VERSION, 0, 0, 0, HashMap::new())
                         };
 
                     let db_bytes = schema_relation_bytes(&tx, &schema_c).await?;
@@ -609,6 +611,7 @@ impl StoreAdmin for PgSpaceAdmin {
                         graph_applied: parse_rev_i64(graph_rev_i64)?,
                         index_gen: index_gen_i64,
                         index_applied: parse_rev_i64(index_rev_i64)?,
+                        index_schema,
                         index_segments,
                         index_chunks,
                         index_bytes,
@@ -625,6 +628,7 @@ impl StoreAdmin for PgSpaceAdmin {
                     graph_applied,
                     index_gen,
                     index_applied,
+                    index_schema,
                     index_segments,
                     index_chunks,
                     index_bytes,
@@ -681,7 +685,7 @@ impl StoreAdmin for PgSpaceAdmin {
                     }
                     let index_show = IndexShow {
                         applied: index_applied,
-                        schema: umbel_store_lexical::SCHEMA_VERSION,
+                        schema: index_schema,
                         segments: index_segments,
                         chunks: index_chunks,
                         bytes: index_bytes,

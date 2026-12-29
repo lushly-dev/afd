@@ -27,8 +27,7 @@ use tantivy::schema::Value as _;
 use tantivy::snippet::SnippetGenerator;
 use tantivy::store::Compressor;
 use tantivy::{
-    Directory, Index, IndexBuilder, IndexReader, ReloadPolicy, Searcher, TantivyDocument,
-    TantivyError, Term,
+    Directory, Index, IndexReader, ReloadPolicy, Searcher, TantivyDocument, TantivyError, Term,
 };
 use umbel_store::{
     ChunkHit, IndexChunk, IndexQuery, IndexWriterSession, MAX_QUERY_LIMIT, ReaderFilter, Rev,
@@ -174,28 +173,101 @@ impl LexicalIndex {
     where
         D: Directory + Clone + 'static,
     {
-        let (tantivy_schema, fields) = schema::build();
-        let build = || {
-            IndexBuilder::new()
-                .schema(tantivy_schema.clone())
-                .settings(schema::settings())
-                .open_or_create(directory.clone())
-                .map_err(|e| map_tantivy(&e))
+        Self::open_inner(directory, lock_timeout, meta, true)
+    }
+
+    /// Open the current schema directory after the embedded backend has retired prior versions.
+    ///
+    /// # Errors
+    /// As for [`Self::open`], also refusing any older schema in the current directory.
+    pub fn open_versioned<D: Directory + Clone + 'static>(
+        directory: D,
+        lock_timeout: Duration,
+        meta: Arc<dyn MetaLock>,
+    ) -> Result<Self, StoreError> {
+        Self::open_inner(directory, lock_timeout, meta, false)
+    }
+
+    fn open_inner<D: Directory + Clone + 'static>(
+        directory: D,
+        lock_timeout: Duration,
+        meta: Arc<dyn MetaLock>,
+        migrate: bool,
+    ) -> Result<Self, StoreError> {
+        let (tantivy_schema, fields) = schema::build(false);
+        // Embedded indexes use versioned directories. A PostgreSQL directory instead
+        // keeps its name. Only replace a known v2 schema, and recheck under the writer
+        // lock because a competing opener may already have rebuilt it.
+        let open = || -> Result<Option<Index>, StoreError> {
+            if !Index::exists(&directory).map_err(|e| StoreError::Io(e.to_string()))? {
+                return Ok(None);
+            }
+            let index = Index::open(directory.clone()).map_err(|e| map_tantivy(&e))?;
+            if index.schema() == tantivy_schema {
+                // An interrupted upgrade may have published the empty schema before
+                // retiring its predecessor's segments. Retry under the writer lock.
+                if migrate
+                    && let metadata = index.load_metas().map_err(|e| map_tantivy(&e))?
+                    && metadata.segments.is_empty()
+                    && metadata.payload.is_none()
+                    && index
+                        .directory()
+                        .list_managed_files()
+                        .iter()
+                        .any(|path| path != std::path::Path::new("meta.json"))
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(index));
+            }
+            read_applied(&index)?;
+            if migrate
+                && index.schema() == schema::build(true).0
+                && index.settings() == &schema::settings()
+            {
+                return Ok(None);
+            }
+            Err(StoreError::Corrupt(
+                "unexpected lexical index schema".into(),
+            ))
         };
-        let exists = {
+        let existing = {
             let _meta = meta.reading()?;
-            Index::exists(&directory).map_err(|e| StoreError::Io(e.to_string()))?
+            open()?
         };
-        let index = if exists {
-            let _meta = meta.reading()?;
-            build()?
+        let index = if let Some(index) = existing {
+            index
         } else {
             let deadline = Instant::now() + lock_timeout;
             loop {
                 match directory.acquire_lock(&INDEX_WRITER_LOCK) {
                     Ok(_held) => {
                         let _meta = meta.writing()?;
-                        break build()?;
+                        if let Some(index) = open()? {
+                            break index;
+                        }
+                        let replacing =
+                            Index::exists(&directory).map_err(|e| StoreError::Io(e.to_string()))?;
+                        let mut fresh = Index::create(
+                            directory.clone(),
+                            tantivy_schema.clone(),
+                            schema::settings(),
+                        )
+                        .map_err(|e| map_tantivy(&e))?;
+                        if replacing {
+                            // Creating empty metadata leaves the old managed files registered.
+                            // Retire them under the same writer lock as the schema switch.
+                            let result = fresh
+                                .directory_mut()
+                                .garbage_collect(|| [PathBuf::from("meta.json")].into())
+                                .map_err(|e| map_tantivy(&e))?;
+                            if !result.failed_to_delete_files.is_empty() {
+                                return Err(StoreError::Io(
+                                    "could not retire previous index files".into(),
+                                ));
+                            }
+                        }
+                        break fresh;
                     }
                     Err(LockError::LockBusy) if Instant::now() < deadline => {
                         std::thread::sleep(LOCK_POLL);
@@ -275,12 +347,44 @@ impl LexicalIndex {
     /// `Io` or `Corrupt` if the index cannot be read.
     pub fn count_readable(&self, reader: &ReaderFilter) -> Result<u64, StoreError> {
         let searcher = self.searcher()?;
-        let query: Box<dyn tantivy::query::Query> = match query::reader_clause(&self.fields, reader)
-        {
+        Self::count_in(&searcher, &self.fields, reader)
+    }
+
+    /// Count readable chunks in a pinned PostgreSQL snapshot without creating or
+    /// upgrading the index. The access field has the same layout in v2 and v3.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable or unknown schemas.
+    pub fn count_snapshot<D: Directory + 'static>(
+        directory: D,
+        reader: &ReaderFilter,
+    ) -> Result<u64, StoreError> {
+        let index = Index::open(directory).map_err(|e| map_tantivy(&e))?;
+        read_applied(&index)?;
+        let (current, fields) = schema::build(false);
+        if index.schema() != current && index.schema() != schema::build(true).0 {
+            return Err(StoreError::Corrupt(
+                "unexpected lexical index schema".into(),
+            ));
+        }
+        let snapshot: IndexReader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .map_err(|e| map_tantivy(&e))?;
+        Self::count_in(&snapshot.searcher(), &fields, reader)
+    }
+
+    fn count_in(
+        searcher: &Searcher,
+        fields: &Fields,
+        reader: &ReaderFilter,
+    ) -> Result<u64, StoreError> {
+        let query: Box<dyn tantivy::query::Query> = match query::reader_clause(fields, reader) {
             Some(clause) => clause,
             None => Box::new(tantivy::query::AllQuery),
         };
-        let count = query.count(&searcher).map_err(|e| map_tantivy(&e))?;
+        let count = query.count(searcher).map_err(|e| map_tantivy(&e))?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
@@ -589,5 +693,57 @@ impl SearchIndex for LexicalIndex {
             }
         }
         Ok(docs.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tantivy::directory::RamDirectory;
+
+    #[test]
+    fn an_unversioned_directory_replaces_v2_once_and_keeps_v3_commits() {
+        for interrupted in [false, true] {
+            let dir = RamDirectory::create();
+            // Captured from a populated embedded v2 index before the schema change.
+            let legacy =
+                serde_json::from_str(include_str!("../tests/fixtures/schema-v2.json")).unwrap();
+            let old = Index::create(dir.clone(), legacy, schema::settings()).unwrap();
+            let mut writer = old.writer::<TantivyDocument>(WRITER_BUDGET).unwrap();
+            let mut doc = TantivyDocument::default();
+            doc.add_text(old.schema().get_field("access").unwrap(), "space");
+            writer.add_document(doc).unwrap();
+            let mut commit = writer.prepare_commit().unwrap();
+            commit.set_payload(r#"{"schema":2,"applied":42}"#);
+            commit.commit().unwrap();
+            let files = old.directory().list_managed_files();
+            assert!(files.len() > 1);
+            drop(writer);
+            let open = || {
+                LexicalIndex::open(dir.clone(), Duration::from_secs(5), Arc::new(NoopMetaLock))
+                    .unwrap()
+            };
+            if interrupted {
+                // A restart after publishing the new metadata but before retiring old files.
+                let current = LexicalIndex::open(
+                    RamDirectory::create(),
+                    Duration::from_secs(5),
+                    Arc::new(NoopMetaLock),
+                )
+                .unwrap();
+                Index::create(dir.clone(), current.index.schema(), schema::settings()).unwrap();
+            }
+            let index = open();
+            assert_eq!(index.applied().unwrap(), 0);
+            for file in files {
+                assert_eq!(
+                    dir.exists(&file).unwrap(),
+                    file == std::path::Path::new("meta.json")
+                );
+            }
+            let mut session = index.writer().unwrap();
+            session.commit(7).unwrap();
+            assert_eq!(open().applied().unwrap(), 7);
+        }
     }
 }

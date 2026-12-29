@@ -93,7 +93,7 @@ fn retained_snapshot_db_retire_without_moved_json_mismatched_retire_and_prepare_
 
     // `#227`: Prepare a fresh dir with `meta.move_record.state == "aborted"` and a pending
     // `meta.move_retired` / `moved.json` whose `aborted` flag is `false`, plus a stray file in
-    // `index/v2/` so `prepare_embedded_move_target` rolls forward the incomplete retire
+    // `index/v3/` so `prepare_embedded_move_target` rolls forward the incomplete retire
     // (preserving `aborted: true` in `moved.json`) and then refuses emptiness.
     let dir2 = tempfile::tempdir().unwrap();
     let backend2 = EmbeddedBackend::new(dir2.path(), opts());

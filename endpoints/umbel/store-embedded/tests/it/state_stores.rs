@@ -1115,5 +1115,5 @@ fn windows_keys_token_and_stores_get_owner_only_acls_under_widened_parent() {
     let _space = backend.open_space("main").unwrap();
     assert_private(&space_dir.join("store"));
     assert_private(&space_dir.join("store/store.sqlite3"));
-    assert_private(&space_dir.join("index/v2"));
+    assert_private(&space_dir.join("index/v3"));
 }

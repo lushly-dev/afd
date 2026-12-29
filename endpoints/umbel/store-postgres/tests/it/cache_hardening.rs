@@ -814,6 +814,91 @@ fn corrupted_generation_zero_refuses_orphan_deletion() {
 }
 
 #[test]
+fn bare_show_reads_v2_without_migrating_until_the_live_index_opens() {
+    let env = HardeningEnv::start();
+    let space = "idx-v2-upgrade";
+    let (schema, ctx) = env.provision_space(space);
+    let cache = tempfile::tempdir().unwrap();
+    let open = || PgIndex::open(ctx.clone(), cache.path(), Duration::from_secs(5)).unwrap();
+    let index = open();
+    let dir = index.directory();
+    // Write a real v2 segment using the previous date fields and the same access field.
+    let current = tantivy::Index::open(dir.clone()).unwrap();
+    let fields = serde_json::from_str(include_str!(
+        "../../../store-lexical/tests/fixtures/schema-v2.json"
+    ))
+    .unwrap();
+    let legacy = {
+        let _lock = dir
+            .acquire_lock(&tantivy::directory::INDEX_WRITER_LOCK)
+            .unwrap();
+        tantivy::Index::create(dir.clone(), fields, current.settings().clone()).unwrap()
+    };
+    let mut writer = legacy
+        .writer::<tantivy::TantivyDocument>(64 * 1024 * 1024)
+        .unwrap();
+    for token in ["group:alice", "group:bob"] {
+        let mut doc = tantivy::TantivyDocument::default();
+        doc.add_text(legacy.schema().get_field("access").unwrap(), token);
+        writer.add_document(doc).unwrap();
+    }
+    let mut commit = writer.prepare_commit().unwrap();
+    commit.set_payload(r#"{"schema":2,"applied":2}"#);
+    commit.commit().unwrap();
+    drop(writer);
+    drop(index);
+
+    let bare = PgSpaceContext::new(
+        env.content_pool.clone(),
+        Arc::clone(&env.keyring),
+        "main",
+        space,
+        schema,
+        DEFAULT_ROTATE_HOURS,
+    );
+    let alice = ReaderFilter::tokens(["group:alice"]).unwrap();
+    for context in [bare, ctx.clone()] {
+        let shown = PgSpaceAdmin::new(context).show(&alice, true).unwrap();
+        assert_eq!(
+            (
+                shown.index.schema,
+                shown.index.applied,
+                shown.index.chunks,
+                shown.counts.chunks
+            ),
+            (2, 2, 2, 1)
+        );
+    }
+    let admin = PgSpaceAdmin::new(ctx.clone());
+    admin
+        .freeze(umbel_store::admin::FreezeMark {
+            move_id: "mv-v2-upgrade".to_owned(),
+            target_backend: "embedded".to_owned(),
+            frozen_at: "2026-12-01T00:05:00.000Z".to_owned(),
+        })
+        .unwrap();
+    let frozen = open();
+    assert_eq!(frozen.applied().unwrap(), 0);
+    assert_eq!(frozen.info().unwrap().bytes, 0);
+    assert!(matches!(frozen.writer(), Err(StoreError::Frozen)));
+    admin.thaw().unwrap();
+    let updated = open();
+    assert_eq!(updated.applied().unwrap(), 0);
+    assert_eq!(updated.info().unwrap().bytes, 0);
+    let mut writer = updated.writer().unwrap();
+    writer
+        .replace(
+            &"notes/a".to_owned(),
+            vec![samples::chunk("notes/a", 0, "A", "body", &["group:alice"])],
+        )
+        .unwrap();
+    writer.commit(2).unwrap();
+    drop(writer);
+    assert_eq!(open().applied().unwrap(), 2);
+    assert_eq!(frozen.applied().unwrap(), 2);
+}
+
+#[test]
 fn bare_filtered_show_never_writes_tmpdir_and_stays_snapshot_consistent() {
     let env = HardeningEnv::start();
     let (schema, ctx_w) = env.provision_space("idx-bare-show-consistency");

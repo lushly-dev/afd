@@ -15,6 +15,95 @@ fn write_docs(fx: &Fx, count: usize) {
     }
 }
 
+async fn index_with_far_off_date(frontmatter: &str) {
+    let fx = Fx::new();
+    fx.handbook("ordinary.md", "# Ordinary\n\nzulu\n");
+    fx.handbook(
+        "future.md",
+        &format!("---\n{frontmatter}\n---\n# Future\n\nzulu\n"),
+    );
+    let sync = fx.cli("sources-sync", json!({})).await;
+    assert_eq!(sync["success"], true, "{sync}");
+    let run = fx.cli("knowledge-index", json!({})).await;
+    assert_eq!(data(&run)["documents"]["indexed"], 2, "{run}");
+    let mut ids = hit_ids(&fx.search(human("local"), json!({ "query": "zulu" })).await);
+    ids.sort();
+    assert_eq!(ids, ["handbook/future", "handbook/ordinary"]);
+}
+
+#[tokio::test]
+async fn far_off_dates_keep_their_order_and_offsets() {
+    let fx = Fx::new();
+    for (name, date) in [
+        ("early", "1200-01-01T01:00:00+01:00"),
+        ("late", "9999-12-31T00:00:00Z"),
+    ] {
+        fx.handbook(&format!("{name}.md"), &format!("---\nstale_after: {date}\ngenerated: {{ by: \"human:ada\", at: \"{date}\" }}\n---\n# Dates\n\nzulu\n"));
+    }
+    fx.refresh("main").await;
+    for field in ["updated", "stale_after"] {
+        for (range, expected) in [
+            ("[* TO 2300-01-01T00:00:00Z]", "early"),
+            ("[1500-01-01T00:00:00Z TO *]", "late"),
+            ("[1200-01-01T00:00:00Z TO 1200-01-01T00:00:00Z]", "early"),
+            ("\"9999-12-30T23:00:00-01:00\"", "late"),
+            ("{1200-01-01T00:00:00Z TO *]", "late"),
+        ] {
+            let query = format!("{field}:{range}");
+            let result = fx.search(human("local"), json!({ "query": query })).await;
+            assert_eq!(
+                hit_ids(&result),
+                [format!("handbook/{expected}")],
+                "{query}: {result}"
+            );
+        }
+    }
+    let result = fx
+        .search(
+            human("local"),
+            json!({"query":"zulu","filters":{"updatedAfter":"9999-12-31T00:00:00Z"}}),
+        )
+        .await;
+    assert_eq!(hit_ids(&result), ["handbook/late"]);
+}
+
+#[tokio::test]
+async fn a_retired_index_rebuilds_from_stored_documents() {
+    let mut fx = Fx::new();
+    write_docs(&fx, 3);
+    fx.refresh("main").await;
+    let root = fx.state_dir("main").join("index");
+    std::fs::rename(root.join("v3"), root.join("v2")).unwrap();
+    fx.reopen(CONFIG);
+    let search = || fx.search(human("local"), json!({"query":"alpha"}));
+    let empty = search().await;
+    assert!(hit_ids(&empty).is_empty(), "{empty}");
+    assert!(warning(&empty, "INDEX_STALE").is_some(), "{empty}");
+    assert!(!root.join("v2").exists());
+    let partial = fx.cli("knowledge-index", json!({"limit":1})).await;
+    assert_eq!(data(&partial)["remaining"], true);
+    let behind = search().await;
+    assert_eq!(hit_ids(&behind).len(), 1, "{behind}");
+    assert!(warning(&behind, "INDEX_STALE").is_some());
+    let rebuilt = fx.cli("knowledge-index", json!({"rebuild":true})).await;
+    assert_eq!(data(&rebuilt)["documents"]["indexed"], 3);
+    let fresh = search().await;
+    assert_eq!(hit_ids(&fresh).len(), 3);
+    assert!(warning(&fresh, "INDEX_STALE").is_none());
+}
+
+#[tokio::test]
+async fn far_off_stale_after_keeps_both_documents_searchable() {
+    index_with_far_off_date("stale_after: 9999-12-31T00:00:00Z").await;
+    index_with_far_off_date("stale_after: 9999-12-31T23:59:59-05:00").await;
+    index_with_far_off_date("stale_after: 0000-01-01T00:00:00+05:00").await;
+}
+
+#[tokio::test]
+async fn far_off_generated_at_keeps_both_documents_searchable() {
+    index_with_far_off_date(r#"generated: { by: "human:ada", at: "9999-12-31T00:00:00Z" }"#).await;
+}
+
 #[tokio::test]
 async fn an_index_run_reports_totals_and_is_idempotent() {
     let fx = Fx::new();

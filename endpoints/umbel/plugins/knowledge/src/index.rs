@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, SecondsFormat};
+use chrono::{DateTime, Datelike, SecondsFormat};
 use serde_json::{Map, Value, json};
 use umbel_okf::Structure;
 use umbel_okf::frontmatter::split;
@@ -1041,9 +1041,15 @@ pub(crate) fn index_chunks(
 
 /// A time as the index takes it: RFC 3339 in UTC, or `None` for text that is not one.
 fn rfc3339(text: &str) -> Option<String> {
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|time| time.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true))
+    DateTime::parse_from_rfc3339(text).ok().map(|time| {
+        let utc = time.to_utc();
+        // An offset can put UTC outside RFC 3339's four-digit years.
+        if (0..=9999).contains(&utc.year()) {
+            utc.to_rfc3339_opts(SecondsFormat::Secs, true)
+        } else {
+            time.to_rfc3339_opts(SecondsFormat::Secs, true)
+        }
+    })
 }
 
 #[cfg(test)]

@@ -844,7 +844,7 @@ deployer records one with `store-keyring-verify`, and warns when none is recorde
 
 ### 4.8 The index on PostgreSQL (D139)
 
-The index is **the same tantivy code** as the embedded backend (index schema 2, per-filter statistics, readable
+The index is **the same tantivy code** as the embedded backend (index schema 3, per-filter statistics, readable
 prefix expansion and snippets, the total tie order), moved to `umbel-store-lexical` and made generic over tantivy's
 `Directory`. The PostgreSQL backend supplies `PgDirectory`:
 - **Segment files** are rows of `index_files` (name lookup value, sealed name, size, epoch, deletion time) with their

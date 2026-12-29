@@ -1,5 +1,6 @@
-//! Index schema 2 (specification section 8.1; phase 5 section 9.1): one tantivy document per
-//! chunk. Schema 2 is schema 1 with a `u64` fast field per scored field (`len_title`,
+//! Index schema 3 (specification section 8.1; phase 5 section 9.1): one tantivy document per
+//! chunk. Dates are signed Unix seconds, covering the full RFC 3339 range. Schema 2 added
+//! a `u64` fast field per scored field (`len_title`,
 //! `len_body`, ...) holding the chunk's exact token count in that field, so the statistics of a
 //! search can be summed over the chunks its reader may read, never from the quantized field
 //! norms.
@@ -13,15 +14,17 @@ use tantivy::schema::{
 use tantivy::store::Compressor;
 use tantivy::tokenizer::{MAX_TOKEN_LEN, TokenizerManager};
 use tantivy::{IndexSettings, TantivyDocument};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use umbel_store::{IndexChunk, StoreError};
 
-/// The schema version, part of the directory name (`index/v2/`) and of every commit payload.
-pub const SCHEMA_VERSION: u32 = 2;
+/// The schema version, part of the directory name (`index/v3/`) and of every commit payload.
+pub const SCHEMA_VERSION: u32 = 3;
 /// The directory of this schema under a space's `index/`.
-pub const SCHEMA_DIR: &str = "v2";
+pub const SCHEMA_DIR: &str = "v3";
 /// The directories of earlier schemas, removed when this one opens: an index is derived data, and
 /// one left behind would keep the text of documents forgotten since.
-pub const RETIRED_DIRS: &[&str] = &["v1"];
+pub const RETIRED_DIRS: &[&str] = &["v1", "v2"];
 
 /// The tokenizer of the prose fields: lower-cased, split on non-alphanumerics, English stems.
 pub(crate) const STEMMED: &str = "en_stem";
@@ -89,8 +92,26 @@ fn raw() -> TextOptions {
     )
 }
 
+pub(crate) fn parse_date(text: &str) -> Result<i64, StoreError> {
+    OffsetDateTime::parse(text, &Rfc3339)
+        .map(|date| date.unix_timestamp())
+        .map_err(|_| {
+            StoreError::invalid(format!(
+                "`{text}` is not an RFC 3339 date-time such as 2026-01-01T00:00:00Z"
+            ))
+        })
+}
+
 /// Build the schema and its field handles.
-pub(crate) fn build() -> (Schema, Fields) {
+pub(crate) fn build(legacy_dates: bool) -> (Schema, Fields) {
+    // Recognize the exact old schema in backends without versioned directories.
+    let date = |b: &mut tantivy::schema::SchemaBuilder, name: &str| {
+        if legacy_dates {
+            b.add_date_field(name, DateOptions::default().set_indexed().set_fast())
+        } else {
+            b.add_i64_field(name, NumericOptions::default().set_indexed().set_fast())
+        }
+    };
     let mut b = Schema::builder();
     let mut fields = Fields {
         doc: b.add_text_field("doc", raw().set_stored().set_fast(RAW)),
@@ -117,11 +138,8 @@ pub(crate) fn build() -> (Schema, Fields) {
         lang: b.add_text_field("lang", raw()),
         path: b.add_text_field("path", text(PLAIN)),
         path_raw: b.add_text_field("path_raw", raw()),
-        updated: b.add_date_field("updated", DateOptions::default().set_indexed().set_fast()),
-        stale_after: b.add_date_field(
-            "stale_after",
-            DateOptions::default().set_indexed().set_fast(),
-        ),
+        updated: date(&mut b, "updated"),
+        stale_after: date(&mut b, "stale_after"),
         meta: b.add_json_field(
             "meta",
             JsonObjectOptions::default()
@@ -315,10 +333,10 @@ pub(crate) fn document(
     put("path", json!(chunk.path));
     put("path_raw", json!(chunk.path));
     if let Some(updated) = &chunk.updated {
-        put("updated", json!(updated));
+        put("updated", json!(parse_date(updated)?));
     }
     if let Some(stale_after) = &chunk.stale_after {
-        put("stale_after", json!(stale_after));
+        put("stale_after", json!(parse_date(stale_after)?));
     }
     if !chunk.meta.is_empty() {
         put("meta", Value::Object(chunk.meta.clone()));

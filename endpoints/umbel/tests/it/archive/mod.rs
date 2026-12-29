@@ -797,7 +797,7 @@ async fn d214_physical_backup_still_restores_into_embedded_space() {
     // Build a genuine D214 `store-backup.v1.json` physical backup directory.
     let ws_b = support::workspace(&store_config("", "", ALLOW_ALL));
     let phys_dir = ws_b.path().join("backups/d214-phys");
-    std::fs::create_dir_all(phys_dir.join("index/v2")).unwrap();
+    std::fs::create_dir_all(phys_dir.join("index/v3")).unwrap();
 
     let src_db = ws_a.path().join("state/spaces/main/store/store.sqlite3");
     let dst_db = phys_dir.join("store.sqlite3");
@@ -819,7 +819,7 @@ async fn d214_physical_backup_still_restores_into_embedded_space() {
         "bytes": db_bytes.len(),
         "sha256": format!("sha256:{}", hex_lower(&Sha256::digest(&db_bytes))),
     }));
-    let src_index = ws_a.path().join("state/spaces/main/index/v2");
+    let src_index = ws_a.path().join("state/spaces/main/index/v3");
     for entry in std::fs::read_dir(&src_index).unwrap() {
         let entry = entry.unwrap();
         if entry.file_type().unwrap().is_file() {
@@ -827,11 +827,11 @@ async fn d214_physical_backup_still_restores_into_embedded_space() {
             if name.starts_with(".tantivy-") {
                 continue;
             }
-            let to = phys_dir.join("index/v2").join(&name);
+            let to = phys_dir.join("index/v3").join(&name);
             std::fs::copy(entry.path(), &to).unwrap();
             let bytes = std::fs::read(&to).unwrap();
             manifest_files.push(json!({
-                "path": format!("index/v2/{name}"),
+                "path": format!("index/v3/{name}"),
                 "bytes": bytes.len(),
                 "sha256": format!("sha256:{}", hex_lower(&Sha256::digest(&bytes))),
             }));
