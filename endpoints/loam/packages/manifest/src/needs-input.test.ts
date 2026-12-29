@@ -36,12 +36,33 @@ describe('needsInputShape and needsInput', () => {
 			true,
 		],
 		['required two levels down', object({ allOf: [{ anyOf: [requires('a')] }] }), true],
+		[
+			'required through repeated references',
+			object({
+				$defs: { input: requires('a') },
+				anyOf: [{ $ref: '#/$defs/input' }, { $ref: '#/$defs/input' }],
+			}),
+			true,
+		],
 		['a path, read later', 'schemas/x.json', false],
 	];
 	it.each(table)('%s', (_name, schema, needs) => {
 		expect(inputSchemaProblem(schema)).toBeUndefined();
 		expect(needsInputShape(schema)).toBe(needs);
 		expect(needsInput(schema)).toBe(needs);
+	});
+
+	it('stops at a cycle and checks the other branches', () => {
+		expect(needsInputShape({ $ref: '#' })).toBe(false);
+		expect(needsInputShape({ allOf: [{ $ref: '#' }, requires('a')] })).toBe(true);
+	});
+
+	it('revisits a mutual reference when another branch requires input', () => {
+		const a = { $ref: '#/$defs/a' };
+		const b = { $ref: '#/$defs/b' };
+		expect(
+			needsInputShape({ $defs: { a: { allOf: [b, requires('a')] }, b: a }, anyOf: [a, b] })
+		).toBe(true);
 	});
 
 	it('adds the parse for what the shape cannot see: a `oneOf` that `{}` meets twice', () => {

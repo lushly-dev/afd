@@ -622,6 +622,29 @@ describe('manifest profile version 4: ui.route_reader (#3586)', () => {
 				},
 			],
 			[
+				'extra required property through a reference',
+				{
+					commands: [
+						routeCommand({
+							input_schema: {
+								type: 'object',
+								properties: { route: { type: 'string' }, id: { type: 'string' } },
+								required: ['route'],
+								$defs: {
+									extra: {
+										type: 'object',
+										properties: { id: { type: 'string' } },
+										required: ['id'],
+									},
+								},
+								allOf: [{ $ref: '#/$defs/extra' }],
+							},
+						}),
+					],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
 				'extra required property',
 				{
 					commands: [
