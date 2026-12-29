@@ -51,7 +51,7 @@ beforeAll(async () => {
 	);
 });
 afterAll(async () => {
-	await rm(modulesRoot, { recursive: true, force: true });
+	await rm(modulesRoot, { recursive: true, force: true, maxRetries: 10 });
 });
 
 const chunk = (

@@ -333,7 +333,7 @@ export const NotesAppCompact = createNotesMount('compact');
 
 	afterAll(async () => {
 		await bench?.close();
-		if (scratch) await rm(scratch, { recursive: true, force: true });
+		if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('captures multiple checkpoints in one fresh render with pin.clock, detects unchanged, and diffs identically across runs', async () => {

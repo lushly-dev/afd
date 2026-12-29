@@ -322,7 +322,7 @@ export const State = {
 
 	afterAll(async () => {
 		await bench?.close();
-		if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
+		if (tempRoot) await rm(tempRoot, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('passes the same synthetic State story under both bench.contract() and bench.run()', async () => {

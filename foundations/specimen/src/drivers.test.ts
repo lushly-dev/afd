@@ -95,7 +95,7 @@ describe('one context and lifecycle contract across drivers', () => {
 			await server?.close();
 			await bench?.close();
 		} finally {
-			if (artifacts) await rm(artifacts, { recursive: true, force: true });
+			if (artifacts) await rm(artifacts, { recursive: true, force: true, maxRetries: 10 });
 		}
 	});
 

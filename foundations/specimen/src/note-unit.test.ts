@@ -33,7 +33,9 @@ import type { ElementObservation, Note, Observation, Point } from './types.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
-	await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+	await Promise.all(
+		dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10 }))
+	);
 });
 
 async function tempDir(prefix: string): Promise<string> {

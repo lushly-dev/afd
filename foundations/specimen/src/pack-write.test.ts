@@ -53,7 +53,7 @@ describe('writePack refusals', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('refuses an edited copy with COPY_REVISION_STALE, its recovery and the copies named', async () => {

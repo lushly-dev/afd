@@ -89,6 +89,8 @@ One rule is not on the issues: an issue that adds a decision, note, job or patte
 
 ## Session log
 
+- **2026-12-29** ([#6413](https://github.com/lushly-dev/afd/issues/6413), in progress). Specimen tests now retry temporary directory removal up to ten times when Windows briefly locks a folder after the bench closes. Compared the 52 edited test files and their shared Vite fixture with the base and verified that only retry options and formatting changed.
+
 - **2026-12-25** ([#5788](https://github.com/lushly-dev/afd/issues/5788), in progress): replaced the "Open work" table of 2026-12-07 with the command that lists the issues, since 7 of its 13 had closed and newer ones were missing. The [table as it stood](https://github.com/lushly-dev/afd/blob/caab5d3e6ac2913284195fdcf6ed10aadc0a3bc4/foundations/specimen/docs/STATUS.md#open-work) keeps its notes on the closed ones. Checked on GitHub that every deferred issue gives its reason, apart from the Controls epic (#3741), where the label is a convention.
 
 - **2026-12-25** ([#5713](https://github.com/lushly-dev/afd/issues/5713), merged in [#5888](https://github.com/lushly-dev/afd/pull/5888)): the CLI refuses an empty argument, where it dropped one, so `specimen baseline ""` recorded a new baseline for every specimen (`parseSpecimenArgs` in `endpoints/specimen-cli/src/schema-cli.ts`). `endpoints/specimen-cli/src/empty-positional.test.ts` failed before the fix and passes after it.

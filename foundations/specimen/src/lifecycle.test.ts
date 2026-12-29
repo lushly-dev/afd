@@ -77,7 +77,7 @@ export const Probe = { render() {
 			await browser.close();
 		}
 	} finally {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	}
 });
 
@@ -130,7 +130,7 @@ it('removes the root only after an optimizer write that outlives the server (#80
 		await bundle('deps_temp_late');
 		expect(existsSync(root)).toBe(false);
 	} finally {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	}
 });
 
@@ -171,7 +171,7 @@ it('preserves a render failure when disposal also fails', async () => {
 		expect(String(error.errors[1])).toContain('cleanup-marker');
 	} finally {
 		await bench?.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	}
 });
 
@@ -364,7 +364,7 @@ export const Probe = { render() {
 		} finally {
 			transforms.mockRestore();
 			await server.close();
-			await rm(root, { recursive: true, force: true });
+			await rm(root, { recursive: true, force: true, maxRetries: 10 });
 		}
 	},
 	60_000
@@ -414,7 +414,7 @@ it.each(['typescript', 'external', 'inline'] as const)(
 			});
 		} finally {
 			await server.close();
-			await rm(root, { recursive: true, force: true });
+			await rm(root, { recursive: true, force: true, maxRetries: 10 });
 		}
 	},
 	60_000

@@ -214,7 +214,7 @@ describe('afd-defaults@1.0.0 portable gates in Chromium', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('passes every portable gate across all 10 afd-defaults@1.0.0 patterns on clean implementations', async () => {

@@ -34,7 +34,7 @@ describe('specimen-suggest', () => {
 	}, 60_000);
 	afterAll(async () => {
 		await bench.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('proposes for what a run leaves unverified, and calls all of it unverified', () => {
@@ -94,7 +94,7 @@ describe('specimen-suggest', () => {
 			expect(run.complete).toBe(false);
 		} finally {
 			await proposed.close();
-			await rm(scratch, { recursive: true, force: true });
+			await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 		}
 	}, 120_000);
 
@@ -112,7 +112,7 @@ describe('specimen-suggest', () => {
 			expect(run.complete).toBe(true);
 		} finally {
 			await corrected.close();
-			await rm(scratch, { recursive: true, force: true });
+			await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 		}
 	}, 120_000);
 

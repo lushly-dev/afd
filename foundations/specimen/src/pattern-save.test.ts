@@ -342,7 +342,7 @@ describe('Patterns B4: specimen-pattern-save', () => {
 
 	afterAll(async () => {
 		await bench?.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('job 6: refuses unknown patterns and duplicates, saves complete and draft copies, gates the copy and promotes in place', async () => {
@@ -802,7 +802,7 @@ describe('Patterns B4: fingerprints and refreshStale (job 7)', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('keeps the revision across a manifest-only change, names stale copies and refreshes them', async () => {
@@ -903,7 +903,7 @@ describe('Patterns B5 Slice 2: job 7 Specimen steps through the pack', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('packs the copy, names it stale after a rename with no browser, and is clean once re-saved and repacked', async () => {
@@ -1005,7 +1005,7 @@ describe('Patterns B5 Slice 2: what a saved copy does to the pack', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('packs a verified copy and refuses an unbound, failing or edited one', async () => {
@@ -1142,7 +1142,7 @@ describe('Patterns B4: consumer adapted-region case (job 10)', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('runs the external pattern gate against a tagless consumer case and reports kind: case coverage', async () => {
@@ -1221,7 +1221,7 @@ describe('Patterns B4: a retained-story origin', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('counts listeners a story module adds as it loads on both sides, and the render’s as lost', async () => {

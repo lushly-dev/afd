@@ -154,7 +154,7 @@ describe('specimen-contract', () => {
 			});
 		} finally {
 			await packed.close();
-			await rm(copy, { recursive: true, force: true });
+			await rm(copy, { recursive: true, force: true, maxRetries: 10 });
 		}
 	}, 300_000);
 });

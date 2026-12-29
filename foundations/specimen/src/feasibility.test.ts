@@ -57,7 +57,7 @@ describe('native specimen feasibility in Chromium', () => {
 
 	afterAll(async () => {
 		await bench?.close();
-		if (artifacts) await rm(artifacts, { recursive: true, force: true });
+		if (artifacts) await rm(artifacts, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('lists metadata and renders a selected case without executing unrelated modules', async () => {
@@ -593,7 +593,7 @@ export const MultiDocMotion = {
 			await browser?.close();
 			await server?.close();
 			await multiDocBench?.close();
-			await rm(project, { recursive: true, force: true });
+			await rm(project, { recursive: true, force: true, maxRetries: 10 });
 		}
 	});
 
@@ -657,7 +657,7 @@ export const Stream = {
 				await streamingBench?.close();
 			} finally {
 				await server.close();
-				await rm(project, { recursive: true, force: true });
+				await rm(project, { recursive: true, force: true, maxRetries: 10 });
 			}
 		}
 	});
@@ -723,7 +723,7 @@ export const Good = {
 			);
 		} finally {
 			await importBench?.close();
-			await rm(project, { recursive: true, force: true });
+			await rm(project, { recursive: true, force: true, maxRetries: 10 });
 		}
 	});
 

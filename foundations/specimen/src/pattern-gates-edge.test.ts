@@ -56,7 +56,7 @@ describe('pattern gate edge cases and review regressions (#2146)', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('covers native module bindings, sibling setup context isolation, external pack paths, absent event target errors, action timeout classification, and suggest safety', async () => {

@@ -75,7 +75,7 @@ export const Stable = { render: () => card('Stable', '8px') };
 	afterAll(async () => {
 		await browser?.close();
 		await bench?.close();
-		if (scratch) await rm(scratch, { recursive: true, force: true });
+		if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('renders open items, blocking rejections, and script-actor badges in review.html cleanly in light and dark themes', async () => {

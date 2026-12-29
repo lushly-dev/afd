@@ -19,7 +19,7 @@ let root: string;
 beforeEach(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specimen-page-check-')));
 });
-afterEach(() => rm(root, { recursive: true, force: true }));
+afterEach(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
 
 async function write(path: string, source: string): Promise<void> {
 	await mkdir(dirname(join(root, path)), { recursive: true });

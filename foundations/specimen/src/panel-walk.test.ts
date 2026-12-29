@@ -43,7 +43,7 @@ describe('panel-walk (Phase C1 unit & sandbox contracts)', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('satisfies Scenario 04 end-to-end (all 6 steps), strips YAML steps from prompt, and injects appDate', async () => {

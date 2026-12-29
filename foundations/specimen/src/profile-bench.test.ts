@@ -25,7 +25,7 @@ describe('profiling through the bench', () => {
 	});
 	afterAll(async () => {
 		await bench.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('explains that nothing has a baseline yet', async () => {

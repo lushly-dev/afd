@@ -146,7 +146,7 @@ describe('specimen pack', () => {
 				expect((await bumped.packCheck({ workers: 1 })).valid).toBe(true);
 			} finally {
 				await bumped.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -173,7 +173,7 @@ describe('specimen pack', () => {
 				await expect(broken.pack({ workers: 1 })).rejects.toThrow(/GUIDE_TEXT_TOO_LONG/);
 			} finally {
 				await broken.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -210,7 +210,7 @@ describe('specimen pack', () => {
 				);
 			} finally {
 				await broken.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -234,7 +234,7 @@ describe('specimen pack', () => {
 				expect(run.changed).toEqual(['data/example/components/example-field.json']);
 			} finally {
 				await changed.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -264,7 +264,7 @@ describe('specimen pack', () => {
 					]).toContain(path);
 			} finally {
 				await edited.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -292,7 +292,7 @@ describe('specimen pack', () => {
 				expect(run.components.map((item) => item.tag)).toEqual(['example-option']);
 			} finally {
 				await one.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -348,7 +348,7 @@ describe('specimen pack', () => {
 				]);
 			} finally {
 				await variants.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -389,7 +389,7 @@ describe('specimen pack', () => {
 				expect(await readPackFiles(join(root, 'pack/committed'))).toEqual(before);
 			} finally {
 				await missing.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -424,7 +424,7 @@ describe('specimen pack', () => {
 				expect(await readPackFiles(join(root, 'pack/committed'))).toEqual(before);
 			} finally {
 				await broken.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -537,7 +537,7 @@ export const PhotoBroken = {
 				expect(run.examples).toEqual({ kept: 5, leftOut: [] });
 			} finally {
 				await photo.close();
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS
@@ -608,7 +608,7 @@ export const PhotoBroken = {
 					await appBench.close();
 				}
 			} finally {
-				await rm(root, { recursive: true, force: true });
+				await rm(root, { recursive: true, force: true, maxRetries: 10 });
 			}
 		},
 		SEVERAL_BUILDS

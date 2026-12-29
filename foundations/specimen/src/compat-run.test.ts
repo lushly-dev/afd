@@ -176,7 +176,7 @@ beforeAll(async () => {
 	scratch = await mkdtemp(join(tmpdir(), 'specimen-compat-run-'));
 });
 afterAll(async () => {
-	if (scratch) await rm(scratch, { recursive: true, force: true });
+	if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 });
 
 describe('retained stories end the same way in both runners', () => {
