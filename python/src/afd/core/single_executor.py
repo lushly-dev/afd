@@ -559,6 +559,7 @@ async def execute_command(
     context: Any = None,
     *,
     config: CommandExecutionConfig,
+    not_found_builder: Callable[[str, list[str]], CommandResult[Any]] | None = None,
     output_budget: Any = None,
     skip_output_budget: bool = False,
 ) -> Any:
@@ -583,6 +584,7 @@ async def execute_command(
                 context,
                 exec_context,
                 config=config,
+                not_found_builder=not_found_builder,
                 output_budget=output_budget,
                 skip_output_budget=skip_output_budget,
             )
@@ -617,6 +619,7 @@ async def _execute_command_inner(
     exec_context: Any,
     *,
     config: CommandExecutionConfig,
+    not_found_builder: Callable[[str, list[str]], CommandResult[Any]] | None = None,
     output_budget: Any = None,
     skip_output_budget: bool = False,
 ) -> Any:
@@ -699,6 +702,8 @@ async def _execute_command_inner(
             and (config.is_hidden is None or not config.is_hidden(candidate, exec_context))
             and (config.is_shown is None or config.is_shown(candidate, exec_context))
         ]
+        if not_found_builder is not None:
+            return not_found_builder(name, callable_names)
         if config.not_found_builder is not None:
             return config.not_found_builder(name, callable_names)
         if config.suggest_tools and _is_allowed(exec_context, "afd-discover"):

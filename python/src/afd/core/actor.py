@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Literal, TypeVar
 
 from afd.core.clock import Clock, RandomSource, system_clock, system_random
@@ -94,6 +95,11 @@ class ContextDefaults:
 ContextT = TypeVar("ContextT")
 
 
+@lru_cache(maxsize=128)
+def _context_fields(cls: type[Any]) -> frozenset[str]:
+    return frozenset(field.name for field in dataclasses.fields(cls))
+
+
 def with_context_defaults(
     context: ContextT | None = None,
     defaults: ContextDefaults | None = None,
@@ -122,10 +128,16 @@ def with_context_defaults(
         "random": getattr(resolved, "random", None) or defaults.random or system_random,
         "actor": copy.copy(actor) if actor is not None else None,
     }
-    if dataclasses.is_dataclass(resolved) and values.keys() <= {
-        field.name for field in dataclasses.fields(resolved)
-    }:
-        return dataclasses.replace(resolved, **values)  # type: ignore[type-var]
+    if dataclasses.is_dataclass(resolved):
+        cls: Any = type(resolved)
+        # A custom metaclass may override equality or make its classes unhashable.
+        names = (
+            _context_fields(cls)
+            if type(cls) is type
+            else frozenset(field.name for field in dataclasses.fields(resolved))
+        )
+        if values.keys() <= names:
+            return dataclasses.replace(resolved, **values)  # type: ignore[type-var]
     # A caller's own context type (TypeScript accepts any object here).
     filled = copy.copy(resolved)
     try:
