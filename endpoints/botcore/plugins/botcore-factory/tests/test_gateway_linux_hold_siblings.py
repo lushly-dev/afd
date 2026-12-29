@@ -84,8 +84,8 @@ SIBLING_WORLD = _patch(
     SIBLING_WORLD,
     '    if name == "before-hold" and world["hooks"].pop("foreign-hold", None):\n',
     '    if name == "before-hold" and world["hooks"].pop("malformed-hold", None):\n'
-    '        (BASE / "var-lib" / "maintenance" / "hold.json").write_text(\n'
-    f'            json.dumps({{"id": {MALFORMED_ID!r}, "revision": "{PRIOR_REV}"}}))\n'
+    '        publish(BASE / "var-lib" / "maintenance" / "hold.json",\n'
+    f'            {{"id": {MALFORMED_ID!r}, "revision": "{PRIOR_REV}"}})\n'
     '    if name == "before-hold" and world["hooks"].pop("foreign-hold", None):\n',
 )
 # An operator's hold placed after the check, with the id the hook names.
