@@ -424,9 +424,8 @@ fn context_commands_are_bootstrap_commands_exposed_to_mcp() {
 
 /// `names` as one of the server's per-caller filters.
 fn admitting(names: &[&str]) -> crate::commands::Visibility {
-    crate::commands::Visibility(Arc::new(
-        names.iter().map(|name| (*name).to_owned()).collect(),
-    ))
+    let names: std::collections::HashSet<_> = names.iter().map(|name| (*name).to_owned()).collect();
+    crate::commands::Visibility::new(None, move || names)
 }
 
 /// A session on `stack` whose caller the server's filters let call only `names` (with

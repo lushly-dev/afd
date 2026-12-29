@@ -143,6 +143,8 @@ fn counted(run: impl FnOnce()) -> (u64, u64) {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    #[cfg(feature = "server-auth")]
+    direct_tools().await;
     let input = input();
     measure("0 middleware", &registry(0, false), &input).await;
     measure("4 middleware", &registry(4, false), &input).await;
@@ -177,4 +179,66 @@ async fn main() {
         call(&nested, &rows).await
     })
     .await;
+}
+
+#[cfg(feature = "server-auth")]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+/// Run with --features server-auth. Reuse the service and a synthetic signed token across calls.
+#[cfg(feature = "server-auth")]
+async fn direct_tools() {
+    use afd::server::auth::{Credentials, ScopeDecision, ScopeResolver};
+    use afd::server::{HttpOptions, McpServer};
+    use common::auth::{authorization, post, send_to, token_with_scope};
+
+    struct Reader;
+    impl ScopeResolver for Reader {
+        fn resolve(&self, _: &str, _: &Value, _: &Credentials) -> ScopeDecision {
+            ScopeDecision::Allowed
+        }
+        fn visible(&self, _: &str, _: &Credentials) -> bool {
+            true
+        }
+    }
+
+    let token = token_with_scope(Some("todo:read"));
+    for size in [10, 200] {
+        let registry = Arc::new(CommandRegistry::new());
+        for i in 0..size {
+            let mut command =
+                CommandDefinition::new(format!("bench-read{i}"), "Read", vec![], Echo);
+            command.expose.mcp = true;
+            registry.register(command).unwrap();
+        }
+        let server = McpServer::new(registry, "bench", "1");
+        let params = json!({"name":format!("bench-read{}", size - 1),"arguments":{}});
+        let plain = server.streamable_http_service(HttpOptions::default());
+        let signed = server
+            .with_authorization(
+                authorization()
+                    .with_resolver(Reader)
+                    .with_filter_tools_by_scope(true),
+            )
+            .authorized_http_service(HttpOptions::default())
+            .unwrap();
+        for auth in [false, true] {
+            let label = format!("tools/call {size}, auth {auth}");
+            benchmark(&label, &params, 500, async || {
+                let request = post("tools/call", params.clone(), auth.then_some(token.as_str()));
+                let answer = if auth {
+                    send_to(signed.clone(), request).await
+                } else {
+                    send_to(plain.clone(), request).await
+                };
+                assert_eq!(
+                    common::command_result(&answer.body)["success"],
+                    true,
+                    "{}",
+                    answer.body
+                );
+            })
+            .await;
+        }
+    }
 }

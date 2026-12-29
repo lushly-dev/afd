@@ -162,7 +162,7 @@ pub(super) fn call_not_granted() -> CommandError {
 #[derive(Default)]
 pub(super) struct RegisteredCommands {
     pub(super) by_name: HashMap<String, Arc<CommandDefinition>>,
-    pub(super) ordered: Vec<Arc<CommandDefinition>>,
+    pub(super) ordered: Arc<Vec<Arc<CommandDefinition>>>,
     /// Compiled input validators for every registered command (both legacy `parameters` and whole
     /// schemas), built once at registration and shared in an `Arc`.
     pub(super) validators: HashMap<String, Arc<crate::schema_validation::CompiledSchema>>,
@@ -389,7 +389,7 @@ impl CommandRegistry {
         commands
             .by_name
             .insert(command.name.clone(), Arc::clone(&command));
-        commands.ordered.push(command);
+        Arc::make_mut(&mut commands.ordered).push(command);
         Ok(())
     }
 
@@ -444,7 +444,7 @@ impl CommandRegistry {
         commands
             .by_name
             .insert(command.name.clone(), Arc::clone(&command));
-        commands.ordered.push(command);
+        Arc::make_mut(&mut commands.ordered).push(command);
         Ok(())
     }
 
@@ -696,14 +696,9 @@ impl CommandRegistry {
         let Some(grant) = read_lock(&self.call_grant).clone() else {
             return false;
         };
-        let exposed = self.get(name).is_some_and(|command| {
-            command.expose.apps
-                && context
-                    .server()
-                    .known
-                    .as_ref()
-                    .is_none_or(|known| known.allows(&command))
-        });
+        let exposed = self
+            .get_known(name, context)
+            .is_some_and(|command| command.expose.apps);
         exposed
             && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| grant(name, context)))
                 .unwrap_or(false)
@@ -730,6 +725,23 @@ impl CommandRegistry {
         read_lock(&self.commands).by_name.get(name).cloned()
     }
 
+    /// Apply the request's name filter before lookup, including for nested calls.
+    pub(super) fn get_known(
+        &self,
+        name: &str,
+        context: &CommandContext,
+    ) -> Option<Arc<CommandDefinition>> {
+        if context
+            .server()
+            .known
+            .as_ref()
+            .is_some_and(|known| !known.allows_name(name))
+        {
+            return None;
+        }
+        self.get(name)
+    }
+
     /// Check if a command exists.
     pub fn has(&self, name: &str) -> bool {
         read_lock(&self.commands).by_name.contains_key(name)
@@ -737,7 +749,13 @@ impl CommandRegistry {
 
     /// Get all registered commands, in registration order.
     pub fn list(&self) -> Vec<Arc<CommandDefinition>> {
-        read_lock(&self.commands).ordered.clone()
+        self.command_snapshot().as_ref().clone()
+    }
+
+    /// Keep registration order and membership stable across a request without holding the
+    /// registry lock while calling a host's scope resolver.
+    pub(crate) fn command_snapshot(&self) -> Arc<Vec<Arc<CommandDefinition>>> {
+        Arc::clone(&read_lock(&self.commands).ordered)
     }
 
     fn list_where(&self, keep: impl Fn(&CommandDefinition) -> bool) -> Vec<Arc<CommandDefinition>> {

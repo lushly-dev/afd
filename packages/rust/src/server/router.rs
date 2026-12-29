@@ -273,20 +273,6 @@ impl Call<'_> {
         // `with_default_timeout_ms(None)` overrides any registry-level default.
         context.default_timeout_override = Some(self.server.inner.default_timeout_ms);
         let mut surface = self.server.tool_surface();
-        // `afd-help` reports the first-class tools: only those this caller's list shows.
-        if let (Some(names), Some(visible)) = (&surface.first_class_tools, &self.visible) {
-            let registry = &self.server.inner.registry;
-            let shown: Vec<String> = names
-                .iter()
-                .filter(|name| {
-                    registry
-                        .get(name)
-                        .is_some_and(|command| visible.allows(&command))
-                })
-                .cloned()
-                .collect();
-            surface.first_class_tools = Some(Arc::new(shown));
-        }
         surface.visible = self.visible.clone();
         let scope_check = authz::execution_check(self.server, context.credentials.as_ref());
         let server = context.server_mut();
@@ -302,8 +288,15 @@ impl Call<'_> {
     /// task's own `ttl_ms` govern execution rather than the inline server `default_timeout_ms`.
     fn task_execution_context(&self) -> CommandContext {
         let mut context = self.execution_context();
+        self.finish_filters(true);
         context.default_timeout_override = Some(None);
         context
+    }
+
+    fn finish_filters(&self, task: bool) {
+        for filter in self.known.iter().chain(&self.visible) {
+            filter.finish(task);
+        }
     }
 
     /// The call's principal binding (#532): who is calling, as the hook (and the verified
@@ -502,6 +495,11 @@ impl Call<'_> {
                 RelayDecision::Ask(response) => Ok(response),
                 RelayDecision::Internal => Err(confirmation_internal()),
             };
+        }
+        if self.server.inner.confirmations.mode == confirmations::ConfirmationMode::Off
+            && !self.can_elicit()
+        {
+            return self.execute(name, input).await;
         }
         let principal = self.principal();
         let steps = [Step::new(name, input.clone())];
@@ -1258,7 +1256,8 @@ pub(crate) async fn route(
     // prompt nor the unknown-tool answer.
     // Which commands exist for this caller (M6, "Hidden commands"), from the verified
     // credentials alone, which the hook cannot change.
-    let known = authz::known(server, credentials.as_ref());
+    let inline = Some(name);
+    let known = authz::known(server, credentials.as_ref(), inline);
     let mut base = server.base_context();
     match trace_id() {
         Ok(Some(id)) => base = base.with_trace_id(id),
@@ -1375,7 +1374,7 @@ pub(crate) async fn route(
         ApproverDecision::Unbindable => return Err(confirmation_internal()),
     };
     let scope = server.request_scope(context)?;
-    let visible = authz::visibility(server, base.credentials.as_ref());
+    let visible = authz::visibility(server, base.credentials.as_ref(), inline);
     let call = Call {
         server,
         request,
@@ -1386,7 +1385,7 @@ pub(crate) async fn route(
         known,
         approver,
     };
-    match name {
+    let result = match name {
         "afd-call" => call.afd_call(&args).await,
         "afd-discover" => call.afd_discover(&args),
         "afd-detail" => call.afd_detail(&args),
@@ -1395,12 +1394,15 @@ pub(crate) async fn route(
         _ => {
             if routes_group(server, name, &|command| call.knows(command)) {
                 if let Some(response) = call.grouped(name, &args).await {
+                    call.finish_filters(false);
                     return response;
                 }
             }
             call.direct(name, args).await
         }
-    }
+    };
+    call.finish_filters(false);
+    result
 }
 
 #[cfg(test)]

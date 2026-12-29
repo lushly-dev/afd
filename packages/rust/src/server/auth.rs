@@ -764,20 +764,34 @@ pub(crate) fn task_input_refusal(
     Some(error_data(auth, &Refused::MissingScopes(missing)))
 }
 
-/// The names of `registry`'s commands that `admits`, as a filter: each command is decided once,
-/// when the request arrives, so a filter consulted many times (and by a task's runner after the
-/// request is answered) never asks the resolver again.
+/// Decide the requested command first. A nested call, listing or suggestion can need other
+/// names, so retain the registry as it was at this point and decide the rest once on demand.
+/// Listings ask for all names upfront. Task creation freezes both filters before dispatch.
 fn snapshot(
     registry: &crate::CommandRegistry,
-    admits: impl Fn(&crate::CommandDefinition) -> bool,
+    inline: Option<&str>,
+    admits: impl Fn(&crate::CommandDefinition) -> bool + Send + Sync + 'static,
 ) -> Visibility {
-    let names: std::collections::HashSet<String> = registry
-        .list()
-        .into_iter()
+    let candidate = inline
+        .and_then(|name| registry.get(name))
+        .filter(|command| command.expose.mcp);
+    let commands = registry.command_snapshot();
+    let first = candidate
+        .as_ref()
         .filter(|command| admits(command))
-        .map(|command| command.name.clone())
-        .collect();
-    Visibility(Arc::new(names))
+        .cloned();
+    Visibility::new(first, move || {
+        commands
+            .iter()
+            .filter(|command| {
+                !candidate
+                    .as_ref()
+                    .is_some_and(|first| Arc::ptr_eq(first, command))
+            })
+            .filter(|command| admits(command))
+            .map(|command| command.name.clone())
+            .collect()
+    })
 }
 
 /// Whether a task's `command` still exists for its owner (M6, "Hidden commands"): a task whose
@@ -789,16 +803,18 @@ pub(crate) fn task_known(auth: &Authorization, command: &str, credentials: &Cred
 /// The listing filter for a caller, when the server filters listings and the caller has
 /// credentials: decided once per request ([`snapshot`]).
 pub(crate) fn visibility(
-    auth: &Authorization,
+    auth: &Arc<Authorization>,
     registry: &crate::CommandRegistry,
     credentials: Option<&Arc<Credentials>>,
+    inline: Option<&str>,
 ) -> Option<Visibility> {
     if !auth.filter_tools_by_scope {
         return None;
     }
-    let credentials = credentials?;
-    Some(snapshot(registry, |command| {
-        scopes::visible(auth, command, credentials)
+    let credentials = Arc::clone(credentials?);
+    let auth = Arc::clone(auth);
+    Some(snapshot(registry, inline, move |command| {
+        scopes::visible(&auth, command, &credentials)
     }))
 }
 
@@ -808,14 +824,16 @@ pub(crate) fn visibility(
 /// ([`snapshot`]), so a task created by the request runs with the answer given while it was in
 /// flight.
 pub(crate) fn known(
-    auth: &Authorization,
+    auth: &Arc<Authorization>,
     registry: &crate::CommandRegistry,
     credentials: Option<&Arc<Credentials>>,
+    inline: Option<&str>,
 ) -> Option<Visibility> {
     scopes::hider(auth)?;
-    let credentials = credentials?;
-    Some(snapshot(registry, |command| {
-        scopes::knows(auth, &command.name, credentials)
+    let credentials = Arc::clone(credentials?);
+    let auth = Arc::clone(auth);
+    Some(snapshot(registry, inline, move |command| {
+        scopes::knows(&auth, &command.name, &credentials)
     }))
 }
 

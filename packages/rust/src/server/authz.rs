@@ -225,11 +225,13 @@ pub(crate) fn task_known(
 pub(crate) fn visibility(
     server: &McpServer,
     credentials: Option<&Arc<Credentials>>,
+    inline: Option<&str>,
 ) -> Option<Visibility> {
     super::auth::visibility(
         server.inner.auth.as_ref()?,
         &server.inner.registry,
         credentials,
+        inline,
     )
 }
 
@@ -237,6 +239,7 @@ pub(crate) fn visibility(
 pub(crate) fn visibility(
     _server: &McpServer,
     _credentials: Option<&Arc<Credentials>>,
+    _inline: Option<&str>,
 ) -> Option<Visibility> {
     None
 }
@@ -247,11 +250,13 @@ pub(crate) fn visibility(
 pub(crate) fn known(
     server: &McpServer,
     credentials: Option<&Arc<Credentials>>,
+    inline: Option<&str>,
 ) -> Option<Visibility> {
     super::auth::known(
         server.inner.auth.as_ref()?,
         &server.inner.registry,
         credentials,
+        inline,
     )
 }
 
@@ -259,6 +264,7 @@ pub(crate) fn known(
 pub(crate) fn known(
     _server: &McpServer,
     _credentials: Option<&Arc<Credentials>>,
+    _inline: Option<&str>,
 ) -> Option<Visibility> {
     None
 }

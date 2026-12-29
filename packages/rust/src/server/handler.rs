@@ -84,11 +84,11 @@ impl ServerHandler for McpServer {
                     .and_then(|scope| scope.active());
                 // The context hook does not run here, so filtering reads the credentials the bearer
                 // layer verified (`spec/authorization.md`, M6, "Listing").
-                let visible = authz::visibility(self, credentials.as_ref());
+                let visible = authz::visibility(self, credentials.as_ref(), None);
                 let mut listed = self.tools_in(active.as_deref(), visible.as_ref());
                 // A command's `requires` names only commands that exist for the caller
                 // (`spec/authorization.md`, M6, "Hidden commands").
-                if let Some(known) = authz::known(self, credentials.as_ref()) {
+                if let Some(known) = authz::known(self, credentials.as_ref(), None) {
                     admit_requires(&mut listed, &known);
                 }
                 let tools: Vec<Tool> =

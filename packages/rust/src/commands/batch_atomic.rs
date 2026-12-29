@@ -58,16 +58,8 @@ impl CommandRegistry {
                 .interface
                 .is_none_or(|interface| candidate.expose.is_exposed_to(interface))
         };
-        let known = |candidate: &CommandDefinition| {
-            context
-                .server()
-                .known
-                .as_ref()
-                .is_none_or(|known| known.allows(candidate))
-        };
         let command = self
-            .get(name)
-            .filter(|command| known(command))
+            .get_known(name, &context)
             .filter(|command| !context.server().remote || visible(command));
         let Some(command) = command else {
             let listed = context
@@ -75,8 +67,8 @@ impl CommandRegistry {
                 .tool_surface
                 .as_ref()
                 .and_then(|surface| surface.visible.as_ref());
-            let callable: Vec<String> = read_lock(&self.commands)
-                .ordered
+            let callable: Vec<String> = self
+                .command_snapshot()
                 .iter()
                 .filter(|candidate| visible(candidate))
                 .filter(|candidate| candidate.is_accessible_in_context(active_context.as_deref()))
@@ -108,9 +100,8 @@ impl CommandRegistry {
                     .as_ref()
                     .and_then(|surface| surface.visible.as_ref());
                 let can = |tool_name: &str| {
-                    self.get(tool_name).is_some_and(|tool| {
+                    self.get_known(tool_name, &context).is_some_and(|tool| {
                         visible(&tool)
-                            && known(&tool)
                             && tool.is_accessible_in_context(Some(active))
                             && listed.is_none_or(|listed| listed.allows(&tool))
                     })
