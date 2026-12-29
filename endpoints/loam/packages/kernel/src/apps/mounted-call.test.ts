@@ -20,7 +20,8 @@ const marked = (...names: string[]) => ({
 
 describe('P5-B3: a mounted view’s caller (#4860)', () => {
 	it('takes as files only the top-level arguments a schema marks', () => {
-		expect(fileArgumentsOf(marked('a', 'b'))).toEqual(['a', 'b']);
+		const names = (schema: unknown) => [...fileArgumentsOf(schema).keys()];
+		expect(names(marked('a', 'b'))).toEqual(['a', 'b']);
 		for (const schema of [
 			undefined,
 			{},
@@ -28,7 +29,7 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 			{ properties: { a: { type: 'object' }, b: { 'x-mcp-file': true }, c: null } },
 			{ properties: { a: { type: 'object', properties: { b: { 'x-mcp-file': {} } } } } },
 		])
-			expect(fileArgumentsOf(schema)).toEqual([]);
+			expect(names(schema)).toEqual([]);
 		// Marked through a shared definition or a branch, as a nullable or a reused one is written; a loop ends.
 		const $defs = {
 			Picture: { type: 'object', 'x-mcp-file': {} },
@@ -43,7 +44,7 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 				d: { $ref: '#/$defs/constructor' },
 			},
 		};
-		expect(fileArgumentsOf(shared)).toEqual(['a', 'b']);
+		expect(names(shared)).toEqual(['a', 'b']);
 		// What is no file is the server's to judge: none, or the id of one it holds.
 		for (const b of [null, 'img_1'])
 			expect(takeFiles(shared, { b })).toEqual({ input: { b }, files: new Map() });
@@ -51,10 +52,10 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 		const X = { anyOf: Array.from({ length: 1_000 }, () => ({ $ref: '#/$defs/X' })) };
 		const reads = vi.spyOn(Object, 'hasOwn');
 		const hostile = Object.fromEntries(X.anyOf.map((each, index) => [`p${index}`, each]));
-		expect(fileArgumentsOf({ $defs: { X }, properties: hostile })).toEqual([]);
+		expect(names({ $defs: { X }, properties: hostile })).toEqual([]);
 		expect(reads).toHaveBeenCalledTimes(1);
 		reads.mockRestore();
-		expect(fileArgumentsOf({ properties: { a: { $ref: { toString: 1 } } } })).toEqual([]);
+		expect(names({ properties: { a: { $ref: { toString: 1 } } } })).toEqual([]);
 		// Unmarked, the same value is an ordinary argument: kept whole, and so held to `inputBytes`.
 		const given = { a: { mimeType: 'image/png', data: PNG } };
 		expect(takeFiles({}, given)).toEqual({ input: given, files: new Map() });
@@ -77,6 +78,100 @@ describe('P5-B3: a mounted view’s caller (#4860)', () => {
 		expect(() => takeFiles(marked('a', 'b'), { a: five, b: five })).toThrow(
 			expect.objectContaining({ code: 'INPUT_TOO_LARGE' })
 		);
+	});
+
+	it('misses no mark behind definitions that refer to each other (#6453)', () => {
+		const names = (schema: unknown) => [...fileArgumentsOf(schema).keys()];
+		// Whichever is read first, and wherever the mark is.
+		const [A, B, mark] = [{ $ref: '#/$defs/A' }, { $ref: '#/$defs/B' }, { 'x-mcp-file': {} }];
+		for (const anyOf of [
+			[mark, B],
+			[B, mark],
+		])
+			for (const properties of [
+				{ a: A, b: B },
+				{ b: B, a: A },
+			])
+				expect(
+					names({ $defs: { A: { anyOf }, B: { anyOf: [A, { type: 'null' }] } }, properties }).sort()
+				).toEqual(['a', 'b']);
+		// A chain of any length is followed to its end.
+		const chain = Object.fromEntries(
+			Array.from({ length: 50_000 }, (_, at) => [`d${at}`, { $ref: `#/$defs/d${at + 1}` }])
+		);
+		const long = { ...chain, d50000: mark };
+		expect(names({ $defs: long, properties: { a: { $ref: '#/$defs/d0' } } })).toEqual(['a']);
+	});
+
+	it('takes plain bytes where the mark names them, and nowhere else (#6453)', () => {
+		const PLAIN = 'application/octet-stream';
+		const of = (property: unknown, $defs?: unknown) => ({ $defs, properties: { part: property } });
+		const asks = { 'x-mcp-file': { accept: ['image/png', PLAIN] } };
+		// The middle of a file, which starts as nothing does, and an empty one.
+		const part = { mimeType: PLAIN, data: btoa('\0ny'), name: '../film.mp4' };
+		const shared = { Part: asks, Picture: { 'x-mcp-file': {} } };
+		for (const schema of [
+			of(asks),
+			of({ $ref: '#/$defs/Part' }, shared),
+			of({ anyOf: [{ type: 'null' }, { $ref: '#/$defs/Part' }] }, shared),
+			// A mark that names them holds beside one that does not, whichever is first.
+			of({ oneOf: [{ $ref: '#/$defs/Picture' }, { $ref: '#/$defs/Part' }] }, shared),
+			of({ oneOf: [{ $ref: '#/$defs/Part' }, { $ref: '#/$defs/Picture' }] }, shared),
+			of({ allOf: [{ $ref: '#/$defs/Picture' }, { $ref: '#/$defs/Part' }] }, shared),
+		]) {
+			expect(takeFiles(schema, { part, at: 3 })).toEqual({
+				input: { part: { id: 'file-1', name: 'file-1.bin', mimeType: PLAIN, size: 3 }, at: 3 },
+				files: new Map([['part', part.data]]),
+			});
+			expect(takeFiles(schema, { part: { ...part, data: '' } }).input.part).toMatchObject({
+				size: 0,
+			});
+			// A picture is still held to its own signature there, and any other type is still refused.
+			expect(() => takeFiles(schema, { part: { mimeType: 'image/png', data: part.data } })).toThrow(
+				'do not start as image/png'
+			);
+			expect(() => takeFiles(schema, { part: { ...part, mimeType: 'video/mp4' } })).toThrow(
+				'its type is not'
+			);
+			// The type is compared as a picture's is.
+			const loud = { ...part, mimeType: 'Application/Octet-Stream ' };
+			expect(takeFiles(schema, { part: loud }).input.part).toMatchObject({ mimeType: PLAIN });
+		}
+		// The argument's own mark holds over the one it refers to.
+		for (const accept of [
+			undefined,
+			PLAIN,
+			['*/*'],
+			['application/*'],
+			['image/png', { type: PLAIN }],
+		])
+			expect(() =>
+				takeFiles(of({ 'x-mcp-file': { accept }, $ref: '#/$defs/Part' }, shared), { part })
+			).toThrow('its type is not');
+		// The same bounds as a picture's, in words for a file that has more parts.
+		const most = 'A'.repeat(Math.ceil((8 * 1024 * 1024) / 3) * 4);
+		for (const [data, message, suggestion] of [
+			[most, 'larger than 8 MiB', 'a larger file in parts'],
+			[`${part.data}\n`, 'not base64', 'Encode the bytes'],
+		] as const)
+			expect(() => takeFiles(of(asks), { part: { ...part, data } })).toThrow(
+				expect.objectContaining({
+					code: 'VIEW_CALL_REFUSED',
+					message: expect.stringContaining(message),
+					suggestion: expect.stringContaining(suggestion),
+				})
+			);
+	});
+
+	it('says which type to send, where a tool takes plain bytes and where it takes pictures alone (#6453)', () => {
+		const part = { mimeType: 'video/mp4', data: btoa('film') };
+		for (const [accept, suggestion] of [
+			[['application/octet-stream'], 'Send any other file with the type application/octet-stream'],
+			[['image/png'], 'Use one of image/png'],
+		] as const)
+			expect(() =>
+				takeFiles({ properties: { part: { 'x-mcp-file': { accept } } } }, { part })
+			).toThrow(expect.objectContaining({ suggestion: expect.stringContaining(suggestion) }));
 	});
 
 	it('answers a plain MCP tool’s own content, and refuses a call over the instance’s rate', async () => {

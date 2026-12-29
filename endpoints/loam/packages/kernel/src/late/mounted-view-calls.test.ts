@@ -59,15 +59,14 @@ function pictures(): Pictures {
 		for (const finish of rendering.splice(0)) finish();
 	};
 	// The file argument as MCP's draft declares one: an object marked `x-mcp-file`.
-	const file = z
-		.strictObject({
-			id: z.string(),
-			name: z.string(),
-			mimeType: z.string(),
-			size: z.number(),
-			data: z.string(),
-		})
-		.meta({ 'x-mcp-file': { accept: ['image/png'] } });
+	const handed = z.strictObject({
+		id: z.string(),
+		name: z.string(),
+		mimeType: z.string(),
+		size: z.number(),
+		data: z.string(),
+	});
+	const file = handed.meta({ 'x-mcp-file': { accept: ['image/png'] } });
 	const expose = { mcp: true, palette: true, agent: true };
 	const commands = [
 		defineCommand({
@@ -80,6 +79,22 @@ function pictures(): Pictures {
 				const id = `pic_${kept.size + 1}`;
 				kept.set(id, picture);
 				return success({ id, bytes: atob(picture.data).length });
+			},
+		}),
+		defineCommand({
+			name: 'mailfix-film-add',
+			description: 'Join the parts of a film, whichever part a call carries',
+			mutation: true,
+			expose,
+			input: z.strictObject({
+				from: z.number(),
+				part: handed.meta({ 'x-mcp-file': { accept: ['application/octet-stream'] } }),
+			}),
+			handler: async ({ from, part }) => {
+				const film = kept.get('film') ?? { ...part, data: '', size: 0 };
+				if (from === film.size)
+					kept.set('film', { ...part, data: film.data + part.data, size: from + part.size });
+				return success({ size: kept.get('film')?.size });
 			},
 		}),
 		defineCommand({
@@ -193,6 +208,7 @@ async function opened(
 			commands: {
 				...(mailfixEntry(900).commands as Record<string, unknown>),
 				'mailfix-picture-add': PALETTE,
+				'mailfix-film-add': PALETTE,
 				'mailfix-picture-wait': PALETTE,
 				'mailfix-picture-render': PALETTE,
 				'mailfix-picture-look': PALETTE,
@@ -368,6 +384,42 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 			store,
 		});
 		expect(replayed.report.diverged).toBe(false);
+		expect(app.kept.size).toBe(1);
+	});
+
+	it('P5-B3: a view hands a film over in parts of plain bytes, and the journal holds none (#6453)', async () => {
+		const { app, made, call } = await opened();
+		const mimeType = 'application/octet-stream';
+		const [first, second] = [btoa('film part one '), btoa('and part two')];
+		for (const [from, data, size] of [
+			[0, first, 14],
+			[14, second, 26],
+		] as const) {
+			const part = { mimeType, data, name: '../films/harbour.mp4' };
+			expect(answered(await call('mailfix-film-add', { from, part }))).toMatchObject({
+				success: true,
+				data: { size },
+			});
+		}
+		// No first bytes are asked of a part, and the instance gets each as the view sent it, under the kernel's name.
+		expect(app.kept.get('film')).toMatchObject({ mimeType, name: 'file-1.bin', size: 26 });
+		expect(app.kept.get('film')?.data).toBe(`${first}${second}`);
+		const entries = (await made.journal.read()).filter(
+			(each) => each.command === 'mailfix-film-add'
+		);
+		expect(entries.map((each) => each.input)).toEqual([
+			{ from: 0, part: { id: 'file-1', name: 'file-1.bin', mimeType, size: 14 } },
+			{ from: 14, part: { id: 'file-1', name: 'file-1.bin', mimeType, size: 12 } },
+		]);
+		for (const kept of [first, second, 'harbour'])
+			expect(JSON.stringify(entries)).not.toContain(kept);
+		// A tool that asks for a picture still gets nothing else.
+		await expect(
+			call('mailfix-picture-add', { picture: { mimeType, data: first } })
+		).rejects.toMatchObject({
+			code: 'VIEW_CALL_REFUSED',
+			message: expect.stringContaining('its type is not PNG'),
+		});
 		expect(app.kept.size).toBe(1);
 	});
 
