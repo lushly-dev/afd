@@ -50,7 +50,14 @@ pub(crate) struct State {
     dirty: BTreeSet<usize>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn shard_of(path: &str) -> usize {
+    #[cfg(test)]
+    HASHES.set(HASHES.get() + 1);
     let hash = ContentHash::of(path.as_bytes()).to_string();
     hash.strip_prefix("sha256:")
         .and_then(|hex| hex.get(..2))
@@ -105,10 +112,10 @@ fn parse_sensitivity(name: &str) -> Option<Sensitivity> {
 }
 
 /// A shard's body: `{ version, sets, files: { path: [size, mtime, hash, skip, set, inherit, cfg] } }`.
-fn encode(files: &BTreeMap<String, Entry>, shard: usize) -> Value {
+fn encode(files: Vec<(&String, &Entry)>) -> Value {
     let mut sets: Vec<(Vec<String>, Sensitivity)> = Vec::new();
     let mut body = serde_json::Map::new();
-    for (path, entry) in files.iter().filter(|(path, _)| shard_of(path) == shard) {
+    for (path, entry) in files {
         let set = entry.stored.as_ref().map(|stored| {
             sets.iter()
                 .position(|known| known == stored)
@@ -245,6 +252,23 @@ impl State {
         }
     }
 
+    fn dirty_shards(&mut self) -> impl Iterator<Item = (usize, Value)> + '_ {
+        // Seed even empty shards so deleting the last file overwrites its old record.
+        let mut groups: BTreeMap<_, Vec<_>> = std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|shard| (shard, Vec::new()))
+            .collect();
+        // Path order determines the access set indices in each shard.
+        for (path, entry) in &self.files {
+            if let Some(group) = groups.get_mut(&shard_of(path)) {
+                group.push((path, entry));
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(shard, files)| (shard, encode(files)))
+    }
+
     /// Write the shards that changed and the collection's summary; returns the revisions the
     /// records took.
     pub(crate) fn save(
@@ -261,12 +285,12 @@ impl State {
             return Ok(revs);
         }
         let now = "1970-01-01T00:00:00.000Z";
-        for shard in std::mem::take(&mut self.dirty) {
+        for (shard, body) in self.dirty_shards() {
             let meta = cx.record_put(
                 space,
                 SHARD_KIND,
                 &shard_id(collection, shard),
-                encode(&self.files, shard),
+                body,
                 bookkeeping(Sensitivity::Internal, now),
                 Expect::Any,
             )?;
@@ -294,4 +318,59 @@ pub(crate) fn last_sync(
     Ok(cx
         .record_get(space, STATE_KIND, collection)?
         .map(|record| (record.rev, record.envelope.observed_at, record.body)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_shards_preserve_bytes_and_hash_each_path_at_most_once() {
+        let mut state = State::default();
+        let entry = Entry {
+            size: 7,
+            mtime_ms: 10,
+            hash: Some("hash".into()),
+            skip: None,
+            stored: Some((vec!["space".into()], Sensitivity::Internal)),
+            inherit: "key".into(),
+            cfg: "cfg".into(),
+        };
+        // These three paths share shard 00. Access sets are numbered in path order.
+        state.set(
+            "0220.md",
+            Entry {
+                stored: Some((vec!["team".into()], Sensitivity::Restricted)),
+                ..entry.clone()
+            },
+        );
+        state.set("0178.md", entry.clone());
+        state.set("0087.md", entry.clone());
+        state.set("0000.md", entry.clone());
+        state.remove("0000.md");
+
+        HASHES.set(0);
+        let shards: Vec<_> = state.dirty_shards().collect();
+        assert!(
+            HASHES.get() <= 3,
+            "{} path hashes for three files",
+            HASHES.get()
+        );
+        assert_eq!(shards.len(), 2);
+        assert_eq!(shards[0].0, 0);
+        assert_eq!(shards[0].1.to_string().as_bytes(),
+            br#"{"files":{"0087.md":[7,10,"hash",null,0,"key","cfg"],"0178.md":[7,10,"hash",null,0,"key","cfg"],"0220.md":[7,10,"hash",null,1,"key","cfg"]},"sets":[[["space"],"internal"],[["team"],"restricted"]],"version":1}"#);
+        assert_eq!(shards[1].0, 0x86);
+        assert_eq!(
+            shards[1].1.to_string().as_bytes(),
+            br#"{"files":{},"sets":[],"version":1}"#
+        );
+
+        // The three files in shard 00 are still present but no longer dirty.
+        state.set("0000.md", entry);
+        assert_eq!(
+            state.dirty_shards().map(|(id, _)| id).collect::<Vec<_>>(),
+            [0x86]
+        );
+    }
 }

@@ -465,8 +465,8 @@ pub(crate) fn sync_collection(
             let key = inherit
                 .as_ref()
                 .map_or(INVALID_KEY, |inherit| inherit.key.as_str());
-            let seen = work.state.get(&candidate.path).cloned();
-            if let Some(seen) = &seen
+            let seen = work.state.get(&candidate.path);
+            if let Some(seen) = seen
                 && seen.size == candidate.size
                 && seen.mtime_ms == candidate.mtime_ms
                 && seen.cfg == run.digest
@@ -487,6 +487,7 @@ pub(crate) fn sync_collection(
                 previous = Some(&candidate.path);
                 continue;
             }
+            let seen = seen.cloned();
             // Check the collection's size cap before the run's budget: an oversized file is never read,
             // costs no budget, and must not block later files or deletion cleanup.
             if candidate.size > collection.info.max_file_bytes {
