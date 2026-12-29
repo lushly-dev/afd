@@ -356,10 +356,6 @@ export async function runShellPreflight(
 		type: RegisteredTypeV1,
 		at: ScopeV1
 	): CommandResult<never> | undefined => {
-		const proj = at.project === undefined ? undefined : scope.projects.get(at.project);
-		if (proj && !unarchived(context, proj)) {
-			return archivedRefusal(named(proj));
-		}
 		return type.scopeLevels.includes(at.project === undefined ? 'workspace' : 'project')
 			? documents.opens(type, at, context)
 			: // As `documents.ts`'s `levelRefusal` says it.
@@ -376,11 +372,19 @@ export async function runShellPreflight(
 	 * The project of `at` as the shared store has it, or why it is closed to the caller or archived, by this window's copy or
 	 * by the store's (#6170), as `documents.ts` says both.
 	 */
-	const storedAt = async (at: ScopeV1): Promise<ProjectV1 | CommandResult<never> | undefined> => {
-		if (!(await documents.allows(actor, at, context))) return projectNotFound();
+	const storedAt = async (
+		at: ScopeV1,
+		accessChecked = false
+	): Promise<ProjectV1 | CommandResult<never> | undefined> => {
+		if (!accessChecked && !(await documents.allows(actor, at, context))) return projectNotFound();
 		if (at.project === undefined) return undefined;
 		const cached = scope.projects.get(at.project);
-		if (!unarchived(context, cached)) return archivedRefusal(cached && named(cached));
+		// Known archives keep the original text-before-parts validation below.
+		if (name === 'project-update' && cached?.status === 'archived') return cached;
+		if (!unarchived(context, cached)) {
+			documents.order(context, 'record:project')?.read(true);
+			return archivedRefusal(cached && named(cached));
+		}
 		const stored = await documents.project(at.project, context);
 		if (unarchived(context, stored)) return stored;
 		(context as KernelFieldContext).replay = 'recorded';
@@ -436,6 +440,12 @@ export async function runShellPreflight(
 
 	if (PROJECT_PREFLIGHT.has(name)) {
 		const found = typeof arg.project === 'string' ? scope.project(arg.project) : undefined;
+		if (found && name === 'project-update') {
+			const stored = await storedAt({ workspace: ws, project: found.id });
+			if (stored && isRefusal(stored)) return stored;
+			// Only the handler applies edits to stored parts. The journal can replay
+			// preflight validation against this window's folders alone.
+		}
 		const refusal =
 			found && scope.allows(actor, { workspace: ws, project: found.id })
 				? (projectTextRefusal(arg, kernelFailure) ??
@@ -540,7 +550,8 @@ export async function runShellPreflight(
 			}
 		}
 		const making = name === 'document-create' && type.connected;
-		const stored = making ? await storedAt(at) : undefined;
+		// Keep the earlier type and envelope refusals in their journal order.
+		const stored = await storedAt(at, true);
 		if (stored && isRefusal(stored)) return stored;
 		const refused = checkTargetAndType(type, at);
 		if (refused) return refused;

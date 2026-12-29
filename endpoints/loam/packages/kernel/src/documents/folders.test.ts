@@ -201,6 +201,31 @@ describe('a folder of a project', () => {
 			).error;
 		expect((await made('none-such'))?.code).toBe('PROJECT_NOT_FOUND');
 		expect(await made('none-such')).toEqual(await made(fonts));
+		const rename = await mine.kernel.call('project-update', {
+			project: 'atlas',
+			parts: [{ id: fonts, title: 'Typefaces' }],
+		});
+		expect(rename.error?.code).toBe('PROJECT_NOT_FOUND');
+		expect(await store.get('project', mine.scopes.atlas.project as string)).toEqual(closed.data);
+	});
+
+	it('keeps another window’s edits and refuses folder changes after it archives the project (#6207)', async () => {
+		const store = new MemoryAdapter();
+		const mine = await createScopedWorkspace({ ...probe(), store });
+		const theirs = await createScopedWorkspace({ ...probe(), store, empty: true });
+		kernels.push(mine.kernel, theirs.kernel);
+		const project = 'atlas';
+		const changed = await theirs.kernel.call('project-update', {
+			project,
+			purpose: 'Shared',
+			parts: [{ title: 'Fonts', onPage: false }],
+		});
+		expect(changed.success).toBe(true);
+		const renamed = await mine.kernel.call<ProjectV1>('project-update', { project, name: 'Maps' });
+		expect(renamed.data).toMatchObject({ purpose: 'Shared', parts: [{ title: 'Fonts' }] });
+		expect((await theirs.kernel.call('project-archive', { project })).success).toBe(true);
+		const edited = await mine.kernel.call('project-update', { project, parts: [{ title: 'New' }] });
+		expect(edited.error?.code).toBe('PROJECT_ARCHIVED');
 	});
 });
 

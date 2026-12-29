@@ -79,10 +79,6 @@ const CALLS = [
 ] as const;
 const WHO = ['a person', 'an agent that asks', 'an agent that acts'] as const;
 
-/** An agent that asks is not told no here: the question comes first, and its answer finds the project as it is. */
-const asks = (who: string, command: string) =>
-	who === 'an agent that asks' && command === 'document-create';
-
 const callOf = (made: Windows, who: (typeof WHO)[number]) =>
 	who === 'a person' ? made.kernel : made.kernel.agent;
 
@@ -99,9 +95,7 @@ describe('#5933, #6170: a call refused for what another window did to its projec
 	it.each(
 		CHANGES.flatMap(([what, name, input]) =>
 			WHO.flatMap((who) =>
-				CALLS.flatMap(([command, given]) =>
-					asks(who, command) ? [] : [[who, command, what, name, input, given] as const]
-				)
+				CALLS.map(([command, given]) => [who, command, what, name, input, given] as const)
 			)
 		)
 	)(
@@ -123,6 +117,48 @@ describe('#5933, #6170: a call refused for what another window did to its projec
 			// The other window's change is in no entry here: the project is open again, or gone.
 			expect(await replayed(made, made.open)).toEqual([]);
 			expect(await replayed(made, new MemoryAdapter())).toEqual([]);
+		}
+	);
+
+	it.each(CHANGES)(
+		'checks project edits and document targets before asking once Atlas is %s',
+		async (...row) => {
+			const [what, name, input] = row;
+			const made = await windows();
+			const project = 'atlas';
+			const source = good(
+				await made.kernel.call<{ id: string }>('document-create', {
+					project: 'beacon',
+					type: 'probe',
+					title: 'Source',
+				})
+			);
+			good(await made.other.kernel.call(name, input));
+			const code = what === 'closed' ? 'PROJECT_NOT_FOUND' : 'PROJECT_ARCHIVED';
+			const edit = { project, purpose: what === 'closed' ? '' : 'Maps' };
+			expect((await made.kernel.call('project-update', edit)).error?.code).toBe(code);
+			for (const [command, args] of [
+				['document-move', { project, document: source.id }],
+				[
+					'document-import',
+					{
+						project,
+						type: 'probe',
+						envelope: {
+							loam_document: 1,
+							type: 'probe',
+							content_version: 2,
+							title: 'Import',
+							tags: [],
+							content: { text: 'Note' },
+						},
+					},
+				],
+				['project-update', edit],
+			] as const) {
+				expect((await made.kernel.agent.call(command, args)).error?.code, command).toBe(code);
+			}
+			expect(await replayed(made, made.open)).toEqual([]);
 		}
 	);
 
