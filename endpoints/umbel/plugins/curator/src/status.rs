@@ -44,7 +44,9 @@ fn status(cx: &Cx) -> Result<Outcome, Outcome> {
         finished.map(|at| at.saturating_add(2 * Millis::from(call.settle.every_hours) * HOUR_MS));
     let overdue = overdue_after.is_none_or(|after| now > after);
 
-    let Found { evaluation, .. } = find(cx, &call)?;
+    let Found {
+        evaluation, stored, ..
+    } = find(cx, &call)?;
     let promotable: Vec<Value> = evaluation
         .candidates
         .iter()
@@ -62,19 +64,26 @@ fn status(cx: &Cx) -> Result<Outcome, Outcome> {
 
     // After an apply, the caller's own sources that still stand may be closed by their owner.
     let mut invalidatable = Vec::new();
-    for stored in records::stored(cx, space, principal)? {
-        if stored.status != Status::Applied {
-            continue;
-        }
+    let applied = stored.iter().filter(|s| s.status == Status::Applied);
+    let mut wanted: std::collections::BTreeSet<&str> = applied
+        .clone()
+        .flat_map(|s| s.sources.iter().map(|source| source.id.as_str()))
+        .collect();
+    let unreadable = read::remove_live(cx, space, principal, now, &mut wanted)?;
+    for stored in applied {
         for source in &stored.sources {
             if invalidatable.len() >= MAX_LISTED {
                 break;
             }
-            if let Some(record) = read::get(cx, space, &source.id, now)?
-                && record.scope.principal == principal
+            // A listing counts unreadable rows without naming them. Recover the
+            // original error only if an unresolved source was one of those rows.
+            if !wanted.contains(source.id.as_str())
+                || (unreadable
+                    && read::get(cx, space, &source.id, now)?
+                        .is_some_and(|r| r.scope.principal == principal))
             {
                 invalidatable.push(json!({
-                    "memory": record.id,
+                    "memory": source.id,
                     "candidate": stored.id,
                     "doc": stored.promoted_to,
                 }));

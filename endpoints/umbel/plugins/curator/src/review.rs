@@ -33,13 +33,16 @@ use serde_json::{Value, json};
 use umbel_okf::links::{self, Target};
 use umbel_sdk::{Cx, HostError, Outcome};
 use umbel_store::memory::{DAY_MS, HOUR_MS, Millis, format_instant, parse_instant};
-use umbel_store::{ContentHash, Document, Flag, ListQuery, Sensitivity, Status as DocStatus};
+use umbel_store::{
+    ContentHash, DocMeta, Document, Flag, ListQuery, MAX_DOC_META_LOOKUP, Sensitivity,
+    Status as DocStatus,
+};
 
 use crate::fail;
 use crate::pack::Settle;
 use crate::records::{self, REVIEW, VERSION};
 
-/// The most documents one run reads in full.
+/// The most eligible documents one run considers, including those it skips.
 pub const MAX_DOCUMENTS: usize = 2000;
 /// A document list page.
 const PAGE: u32 = 250;
@@ -332,11 +335,18 @@ impl Facts {
             }
         }
         Self {
-            id: document.id.clone(),
+            sources,
+            ..Self::from_meta(document.write.meta(document.rev))
+        }
+    }
+
+    fn from_meta(document: DocMeta) -> Self {
+        Self {
+            id: document.id,
             hash: document.content_hash.as_str().to_owned(),
             deprecated: document.status == DocStatus::Deprecated,
-            stale_after: document.stale_after.clone(),
-            superseded_by: document.superseded_by.clone(),
+            stale_after: document.stale_after,
+            superseded_by: document.superseded_by,
             broken_links: document.flags.contains(&Flag::BrokenLinks),
             flagged: document.flags.iter().any(|flag| {
                 matches!(
@@ -344,7 +354,7 @@ impl Facts {
                     Flag::HiddenText | Flag::InstructionLike | Flag::SchemaInvalid
                 )
             }),
-            sources,
+            sources: Vec::new(),
         }
     }
 }
@@ -372,10 +382,7 @@ pub fn assess(
     {
         return Finding::Deprecate(successor.clone());
     }
-    // Due when `now >= stale_after - lead_days`, that is, stale at `now + lead_days`; a document
-    // without a `stale_after` that reads is never due.
-    let lead = Millis::from(settle.reverify.lead_days) * DAY_MS;
-    if !umbel_okf::is_stale(facts.stale_after.as_deref(), now.saturating_add(lead)) {
+    if !due(facts.stale_after.as_deref(), now, settle) {
         return Finding::Nothing;
     }
     let mut failed = Vec::new();
@@ -475,49 +482,53 @@ pub(crate) struct Scanned {
     pub(crate) next: Option<String>,
 }
 
-/// A document as the caller reads it, or `None`.
-pub(crate) fn document(cx: &Cx, space: &str, id: &str) -> Result<Option<Document>, Outcome> {
-    match cx.doc_get(space, id) {
-        Ok(document) => Ok(document),
-        Err(HostError::NotFound(_)) => Ok(None),
-        Err(error) => Err(fail::host(&error)),
-    }
+fn due(stale_after: Option<&str>, now: Millis, settle: &Settle) -> bool {
+    let lead = Millis::from(settle.reverify.lead_days) * DAY_MS;
+    umbel_okf::is_stale(stale_after, now.saturating_add(lead))
 }
 
-fn read_one(
-    cx: &Cx,
-    space: &str,
-    document: &Document,
-    now: Millis,
-    settle: &Settle,
-    collections: &[String],
-) -> Result<Read, Outcome> {
-    let facts = Facts::of(document, collections);
-    let successor = match facts
-        .superseded_by
-        .as_deref()
-        .and_then(|value| links::successor(value, &facts.id, collections))
-    {
-        Some(id) => self::document(cx, space, &id)?.map(|found| Successor {
-            id: found.id.clone(),
-            hash: found.content_hash.as_str().to_owned(),
-            deprecated: found.status == DocStatus::Deprecated,
-        }),
-        None => None,
-    };
-    let mut hashes: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for (id, _) in &facts.sources {
-        if let Some(id) = id
-            && !hashes.contains_key(id)
-        {
-            let hash = self::document(cx, space, id)?.map(|d| d.content_hash.as_str().to_owned());
-            hashes.insert(id.clone(), hash);
+/// One lookup per referenced id across open reviews, replacements and citations.
+/// Keep misses too, under the same reader filter as the scan.
+#[derive(Default)]
+pub(crate) struct References(BTreeMap<String, Option<Successor>>);
+
+impl References {
+    pub(crate) fn load<'a>(
+        &mut self,
+        cx: &Cx,
+        space: &str,
+        ids: impl Iterator<Item = &'a String>,
+    ) -> Result<(), Outcome> {
+        let mut pending = Vec::new();
+        for id in ids {
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.0.entry(id.clone()) {
+                slot.insert(None);
+                pending.push(id.clone());
+            }
         }
+        for chunk in pending.chunks(MAX_DOC_META_LOOKUP) {
+            let metas = match cx.doc_metas(space, chunk) {
+                Ok(metas) => metas,
+                Err(HostError::NotFound(_)) => break,
+                Err(error) => return Err(fail::host(&error)),
+            };
+            for (id, meta) in metas {
+                self.0.insert(
+                    id,
+                    Some(Successor {
+                        id: meta.id,
+                        hash: meta.content_hash.as_str().to_owned(),
+                        deprecated: meta.status == DocStatus::Deprecated,
+                    }),
+                );
+            }
+        }
+        Ok(())
     }
-    let finding = assess(&facts, now, settle, successor.as_ref(), |id| {
-        hashes.get(id).cloned().flatten()
-    });
-    Ok(Read { facts, finding })
+
+    pub(crate) fn get(&self, id: &str) -> Option<&Successor> {
+        self.0.get(id)?.as_ref()
+    }
 }
 
 /// The caller's readable markdown documents in `space`, read from just after `start` and wrapping
@@ -530,8 +541,10 @@ pub(crate) fn scan(
     settle: &Settle,
     start: Option<&str>,
     (markdown, collections): (&[String], &[String]),
+    refs: &mut References,
 ) -> Result<Scanned, Outcome> {
     let mut scanned = Scanned::default();
+    let mut pending = Vec::new();
     let mut after = start.map(str::to_owned);
     let mut wrapped = start.is_none();
     let mut read = 0usize;
@@ -550,7 +563,7 @@ pub(crate) fn scan(
             Err(HostError::NotFound(_)) => break,
             Err(error) => return Err(fail::host(&error)),
         };
-        for meta in &page.items {
+        for meta in page.items {
             let id = meta.id.as_str();
             if wrapped && start.is_some_and(|begin| id > begin) {
                 scanned.next = None;
@@ -567,11 +580,17 @@ pub(crate) fn scan(
                 continue;
             }
             read += 1;
-            if let Some(document) = document(cx, space, id)? {
-                scanned
-                    .documents
-                    .push(read_one(cx, space, &document, now, settle, collections)?);
+            if meta.status != DocStatus::Deprecated
+                && meta.superseded_by.is_none()
+                && !due(meta.stale_after.as_deref(), now, settle)
+            {
+                continue;
             }
+            let successor = meta
+                .superseded_by
+                .as_deref()
+                .and_then(|value| links::successor(value, id, collections));
+            pending.push((meta, successor));
         }
         if page.next.is_none() {
             if wrapped {
@@ -582,6 +601,49 @@ pub(crate) fn scan(
             after = None;
             continue;
         }
+    }
+    refs.load(cx, space, pending.iter().filter_map(|(_, id)| id.as_ref()))?;
+    let mut checks = Vec::new();
+    for (meta, mut id) in pending {
+        let successor = id.as_deref().and_then(|id| refs.get(id));
+        // Deprecation takes precedence over verification, even for a due document.
+        let facts =
+            if meta.status == DocStatus::Deprecated || successor.is_some_and(|s| !s.deprecated) {
+                Facts::from_meta(meta)
+            } else if due(meta.stale_after.as_deref(), now, settle) {
+                match cx.doc_get(space, &meta.id) {
+                    Ok(Some(document)) => {
+                        // The document may have changed since the list page was read.
+                        if document.superseded_by != meta.superseded_by {
+                            id = document.superseded_by.as_deref().and_then(|value| {
+                                links::successor(value, &document.id, collections)
+                            });
+                        }
+                        Facts::of(&document, collections)
+                    }
+                    Ok(None) | Err(HostError::NotFound(_)) => continue,
+                    Err(error) => return Err(fail::host(&error)),
+                }
+            } else {
+                continue;
+            };
+        checks.push((facts, id));
+    }
+    refs.load(
+        cx,
+        space,
+        checks.iter().flat_map(|(facts, successor)| {
+            successor
+                .iter()
+                .chain(facts.sources.iter().filter_map(|(id, _)| id.as_ref()))
+        }),
+    )?;
+    for (facts, id) in checks {
+        let successor = id.as_deref().and_then(|id| refs.get(id));
+        let finding = assess(&facts, now, settle, successor, |id| {
+            refs.get(id).map(|s| s.hash.clone())
+        });
+        scanned.documents.push(Read { facts, finding });
     }
     scanned
         .documents

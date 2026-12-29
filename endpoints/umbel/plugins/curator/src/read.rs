@@ -3,8 +3,9 @@
 //! oldest first, for the content hash, observations, constraints, confirmation and text. Never a
 //! derivation read: what the caller cannot read, the curator never sees.
 //!
-//! A call lists at most the pack's `max_records` and reads at most `max_gets`, a bounded cost
+//! Candidate evaluation lists at most the pack's `max_records` and reads at most `max_gets`, a bounded cost
 //! stated rather than a new store projection; what the bounds leave out is counted.
+//! Applied sources are checked separately against the caller’s live ids (see [`remove_live`]).
 //!
 //! `curator-candidates` lists from the newest record each time ([`memory`]). A run continues a
 //! **rotating** scan instead ([`scan`], section 7.3): it starts after the state's `scanAfter`,
@@ -189,4 +190,49 @@ pub(crate) fn get(
         Err(HostError::NotFound(_) | HostError::NotProvisioned) => Ok(None),
         Err(error) => Err(fail::host(&error)),
     }
+}
+
+/// Remove the caller's current ids from the requested set, including classes and
+/// authorities outside the settle pack. Return whether any rows could not open.
+pub(crate) fn remove_live(
+    cx: &Cx,
+    space: &str,
+    principal: &str,
+    now: Millis,
+    wanted: &mut std::collections::BTreeSet<&str>,
+) -> Result<bool, Outcome> {
+    let mut query = MemoryList {
+        scope: ScopeQuery {
+            principal: Some(principal.to_owned()),
+            ..ScopeQuery::default()
+        },
+        classes: vec![],
+        tags: vec![],
+        authorities: vec![],
+        push: None,
+        as_of: AsOf::at(now),
+        flags: ReadFlags::at(now),
+        order: MemoryOrder::Recorded,
+        after: None,
+        limit: PAGE,
+    };
+    let mut unreadable = false;
+    while !wanted.is_empty() {
+        let page = match cx.memory_list(space, &query) {
+            Ok(page) => page,
+            Err(HostError::NotProvisioned) => break,
+            Err(error) => return Err(fail::host(&error)),
+        };
+        unreadable |= page.unreadable > 0;
+        for meta in page.items {
+            if meta.scope.principal == principal {
+                wanted.remove(meta.id.as_str());
+            }
+        }
+        query.after = page.next;
+        if query.after.is_none() {
+            break;
+        }
+    }
+    Ok(unreadable)
 }
