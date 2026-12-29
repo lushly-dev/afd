@@ -19,6 +19,7 @@ import {
 } from './core-rules.js';
 import { documentRules } from './document-rules.js';
 import { experimentRules } from './experiments.js';
+import { needsBeyond } from './needs-input.js';
 import { keyOf, valueAt } from './pointers.js';
 import { settingRules } from './settings.js';
 import { saysShellName } from './shell-name.js';
@@ -866,23 +867,6 @@ function summaryRules(manifest: ManifestV6, found: Findings): void {
 	}
 }
 
-/** True when `route` alone cannot meet the schema's shape, its branches read as `needsInputShape` reads them. */
-const needsBeyondRoute = (schema: unknown): boolean => {
-	const { required, minProperties, allOf, anyOf, oneOf } = (schema ?? {}) as Record<
-		string,
-		unknown
-	>;
-	return (
-		(Array.isArray(required) && required.some((name) => name !== 'route')) ||
-		Number(minProperties) > 1 ||
-		(Array.isArray(allOf) && allOf.some(needsBeyondRoute)) ||
-		[anyOf, oneOf].some(
-			(branches) =>
-				Array.isArray(branches) && branches.length > 0 && branches.every(needsBeyondRoute)
-		)
-	);
-};
-
 /**
  * `ui.route_reader` (#3586): a declared command of a native or view app with `effects = ["inspect"]`,
  * no `confirm_prompt`, no view resource, not hidden from `palette`, whose packed input schema requires a
@@ -906,7 +890,7 @@ function routeReaderRules(manifest: ManifestV6, found: Findings): void {
 		(schema.properties?.route?.type === 'string' &&
 			Array.isArray(schema.required) &&
 			schema.required.includes('route') &&
-			!needsBeyondRoute(schema));
+			!needsBeyond(schema, 'route'));
 	const why =
 		manifest.plugin.kind === 'mounted'
 			? 'A mounted app has no route reader'

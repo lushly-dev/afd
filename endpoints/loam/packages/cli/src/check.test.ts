@@ -37,6 +37,29 @@ const files = (toml = NATIVE) => ({
 });
 
 describe('checkApp', () => {
+	it('reads a schema under a folder named constructor', () => {
+		expect(
+			checkApp({
+				...files(NATIVE.replace('schemas/in.json', 'constructor/in.json')),
+				'constructor/in.json': SCHEMA,
+			}).refusals
+		).toEqual([]);
+	});
+
+	it('treats a missing file named constructor as absent, even through a link', () => {
+		const view = NATIVE.replace('kind = "native"', 'kind = "view"').replace(
+			'[native]\nentry = "dist/native.js"',
+			'[view]\nhandlers = "constructor"'
+		);
+		expect(checkApp(files(view)).warnings).toContainEqual(
+			expect.objectContaining({ code: 'ENTRY_NOT_BUILT' })
+		);
+		const linked = checkApp(files(), { symlinks: { 'schemas/in.json': '../constructor' } });
+		expect(linked.refusals).toContainEqual(
+			expect.objectContaining({ code: 'MANIFEST_PATH_ESCAPE' })
+		);
+	});
+
 	it("G2: refuses a project summary against ui.project_summary's rule, through readManifest", () => {
 		const summarized = (levels: string) =>
 			NATIVE.replace('manifest_version = 1', 'manifest_version = 2').concat(

@@ -5,14 +5,6 @@
  * validator's own parse of `{}` (documents specification, 2.1: New calls a creator with `{}`).
  */
 
-type Shape = {
-	required?: unknown[];
-	minProperties?: number;
-	allOf?: unknown[];
-	anyOf?: unknown[];
-	oneOf?: unknown[];
-};
-
 /**
  * True when `{}` cannot meet the schema's shape: a `required` property or `minProperties` above 0 at its
  * root, in any `allOf` branch, or in every branch of an `anyOf` or `oneOf`, at any depth. An app's manifest
@@ -20,20 +12,47 @@ type Shape = {
  * one, and `schema-fidelity.test.ts` holds this answer to that validator's on every schema the input-schema
  * rule accepts there; a mounted server's schema meets no such rule, so this stays the cautious answer.
  */
-export const needsInputShape = (schema: unknown): boolean => {
-	const shape = schema as Shape | null;
-	return (
-		typeof shape === 'object' &&
-		shape !== null &&
-		(Number(shape.required?.length) > 0 ||
-			Number(shape.minProperties) > 0 ||
-			(Array.isArray(shape.allOf) && shape.allOf.some(needsInputShape)) ||
-			[shape.anyOf, shape.oneOf].some(
-				(branches) =>
-					Array.isArray(branches) && branches.length > 0 && branches.every(needsInputShape)
-			))
-	);
-};
+export const needsInputShape = (schema: unknown): boolean => needsBeyond(schema);
+
+/** Check the same branches with either no input or the route supplied by Loam. */
+export function needsBeyond(schema: unknown, supplied?: 'route'): boolean {
+	if (!isPlainObject(schema)) return false;
+	const defs = isPlainObject(schema.$defs) ? schema.$defs : {};
+	const results = new WeakMap<object, boolean | 'visiting'>();
+	let cycles = 0;
+	function visit(node: unknown): boolean {
+		if (!isPlainObject(node)) return false;
+		const cached = results.get(node);
+		if (cached === 'visiting') {
+			cycles++;
+			return false;
+		}
+		if (cached !== undefined) return cached;
+		const before = cycles;
+		results.set(node, 'visiting');
+		const { required, minProperties, allOf, anyOf, oneOf, $ref } = node;
+		const needs =
+			(Array.isArray(required) && required.some((name) => name !== supplied)) ||
+			Number(minProperties) > (supplied ? 1 : 0) ||
+			(Array.isArray(allOf) && allOf.some(visit)) ||
+			[anyOf, oneOf].some(
+				(branches) => Array.isArray(branches) && branches.length > 0 && branches.every(visit)
+			) ||
+			(typeof $ref === 'string' && visit(target($ref)));
+		// A false answer that relied on an unfinished ancestor can change in a sibling branch.
+		if (!needs && cycles !== before) results.delete(node);
+		else results.set(node, needs);
+		return needs;
+	}
+	// Match the local references admitted by schema-fidelity.
+	function target(ref: string): unknown {
+		if (ref === '#') return schema;
+		if (!ref.startsWith('#/$defs/')) return undefined;
+		const name = ref.slice(8).replaceAll('~1', '/').replaceAll('~0', '~');
+		return Object.hasOwn(defs, name) ? defs[name] : undefined;
+	}
+	return visit(schema);
+}
 
 const ALLOWED_DOCUMENT_KEYS = new Set([
 	'type',

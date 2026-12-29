@@ -543,6 +543,30 @@ describe("P4-E1: step 2's reviews", () => {
 		await page.close();
 	});
 
+	it('keeps emoji intact and reports an overlong sign-off on blur', async () => {
+		const { page } = await openShell(browser, site.origin);
+		await kernelCall(page, 'section-open', {
+			section: 'settings',
+			target: 'hello.general.signoff',
+		});
+		const view = section(page);
+		const field = view.locator('#field-signoff');
+		const limit = 'Thanks for visiting our project today! 👋';
+		await field.fill('');
+		await page.keyboard.insertText(limit);
+		expect(await field.inputValue()).toBe(limit);
+		await field.press('!');
+		await field.press('Tab');
+		await expect.poll(() => view.locator('#field-signoff-error').textContent()).toContain('40');
+		await field.fill(limit);
+		await field.press('Tab');
+		await expect.poll(() => view.locator('.status').textContent()).toBe('Sign-off is saved.');
+		expect(
+			await kernelCall(page, 'setting-get', { section: 'hello.general', key: 'signoff' })
+		).toMatchObject({ data: { value: limit } });
+		await page.close();
+	});
+
 	it('9: hello says no board outside a project, and a free string may be set empty', async () => {
 		const { page } = await openShell(browser, site.origin);
 		await openApp(page, 'hello');

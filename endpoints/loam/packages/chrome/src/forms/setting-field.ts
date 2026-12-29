@@ -64,7 +64,7 @@ function controlOf(field: FormField, id: string): SettingField['control'] {
 		...(field.control === 'number'
 			? { inputmode: (field.rules.minimum ?? -1) >= 0 ? 'decimal' : 'text' }
 			: {}),
-		...(field.rules.maxLength !== undefined ? { maxlength: String(field.rules.maxLength) } : {}),
+		// Let readForm count characters. Native maxlength truncates by UTF-16 code unit.
 		...(multiline ? { rows: '4' } : {}),
 	}) as HTMLInputElement | HTMLTextAreaElement;
 	text.value = typeof field.initial === 'string' ? field.initial : '';

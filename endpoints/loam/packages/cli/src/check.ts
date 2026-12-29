@@ -15,6 +15,7 @@ import {
 	builtFileFindings,
 	type FileFinding,
 	inlineSchemas,
+	pathEntry,
 	skillContentFindings,
 } from './file-rules.js';
 
@@ -233,7 +234,7 @@ export function checkApp(
 		warnings: [],
 		exposure: {},
 	});
-	const source = files[manifestPath];
+	const source = pathEntry(files, manifestPath);
 	if (source === undefined) {
 		return fail({
 			code: 'APP_MANIFEST_MISSING',

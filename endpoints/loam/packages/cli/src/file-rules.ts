@@ -53,6 +53,14 @@ interface Resolved {
 	linked: boolean;
 }
 
+// File and link names can also be Object.prototype keys.
+export function pathEntry(
+	entries: Readonly<Record<string, string>>,
+	path: string
+): string | undefined {
+	return Object.hasOwn(entries, path) ? entries[path] : undefined;
+}
+
 /** Follows every link on the way, as `realpath` does. Undefined when a cycle never ends. */
 function resolve(path: string, symlinks: AppTree['symlinks']): Resolved | undefined {
 	let pending = path.split('/');
@@ -67,7 +75,7 @@ function resolve(path: string, symlinks: AppTree['symlinks']): Resolved | undefi
 			else done.push('..');
 			continue;
 		}
-		const target = symlinks[[...done, part].join('/')];
+		const target = pathEntry(symlinks, [...done, part].join('/'));
 		if (target === undefined) {
 			done.push(part);
 			continue;
@@ -87,7 +95,7 @@ export const packedPath = (path: string): string => (resolve(path, {}) as Resolv
 
 function exists(tree: AppTree, path: string): boolean {
 	if (path === '') return true;
-	if (tree.files[path] !== undefined) return true;
+	if (pathEntry(tree.files, path) !== undefined) return true;
 	const prefix = `${path}/`;
 	return Object.keys(tree.files).some((file) => file.startsWith(prefix));
 }
@@ -152,7 +160,7 @@ function readSchema(
 	}
 	const checked = checkPath(tree, path, pointer);
 	if ('finding' in checked) return checked;
-	const text = tree.files[checked.resolved.path];
+	const text = pathEntry(tree.files, checked.resolved.path);
 	if (text === undefined) {
 		return {
 			finding: missingFinding(
@@ -186,7 +194,8 @@ function skillFindings(tree: AppTree, path: string, pointer: string): FileFindin
 	const checked = checkPath(tree, path, pointer);
 	if ('finding' in checked) return [checked.finding];
 	const manifest = resolve(`${withoutTrailingSlashes(path)}/SKILL.md`, tree.symlinks);
-	if (manifest && !isOutside(manifest.path) && tree.files[manifest.path] !== undefined) return [];
+	if (manifest && !isOutside(manifest.path) && pathEntry(tree.files, manifest.path) !== undefined)
+		return [];
 	return [
 		missingFinding(
 			pointer,
@@ -296,7 +305,7 @@ export function builtFileFindings(
 			refusals.push(checked.finding);
 			continue;
 		}
-		const text = tree.files[checked.resolved.path];
+		const text = pathEntry(tree.files, checked.resolved.path);
 		if (text === undefined) {
 			warnings.push({
 				code: 'ENTRY_NOT_BUILT',
@@ -370,7 +379,7 @@ export function skillContentFindings(raw: unknown, tree: AppTree): FileFinding[]
 		let prefix = '';
 		for (const segment of segments) {
 			prefix = prefix ? `${prefix}/${segment}` : segment;
-			if (tree.symlinks[prefix] !== undefined) {
+			if (Object.hasOwn(tree.symlinks, prefix)) {
 				findings.push({
 					code: 'SKILL_SYMLINK_REFUSED',
 					pointer,
