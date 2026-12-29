@@ -315,14 +315,22 @@ fn plan(_input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
         .collect();
     let all: Vec<String> = collections.iter().map(|c| c.id.clone()).collect();
     let mut review_writes: Vec<Review> = Vec::new();
+    let mut refs = review::References::default();
+    refs.load(
+        cx,
+        space,
+        reviews
+            .values()
+            .filter(|r| r.open_draft().is_some())
+            .map(|r| &r.doc),
+    )?;
     for review in reviews.values() {
         let Some(proposal) = review.open_draft() else {
             continue;
         };
-        let now_hash = review::document(cx, space, &review.doc)?.map(|d| d.write.content_hash);
-        let stale = now_hash
-            .as_ref()
-            .is_none_or(|h| h.as_str() != review.base_hash)
+        let stale = refs
+            .get(&review.doc)
+            .is_none_or(|meta| meta.hash != review.base_hash)
             || (review.status == ReviewStatus::Ready
                 && review
                     .drafts
@@ -346,6 +354,7 @@ fn plan(_input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
         &call.settle,
         before.cursors.review_after.as_deref(),
         (&markdown, &all),
+        &mut refs,
     )?;
     let most_reviews = usize::try_from(call.settle.reverify.max_per_run).unwrap_or(MAX_ITEMS);
     let mut reviewed = 0usize;

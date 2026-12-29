@@ -47,6 +47,7 @@ pub(crate) fn run(input: &Value, cx: &Cx) -> Outcome {
 pub(crate) struct Found {
     pub(crate) evaluation: evaluate::Evaluation,
     pub(crate) read: read::Read,
+    pub(crate) stored: Vec<Stored>,
 }
 
 /// Batch-check which document ids exist and are readable in `space`, without loading bodies.
@@ -81,7 +82,11 @@ pub(crate) fn find(cx: &Cx, call: &Call) -> Result<Found, Outcome> {
         consents: &consents,
     };
     let evaluation = evaluate::evaluate_batch(inputs, |docs| docs_exist(cx, &call.space, docs))?;
-    Ok(Found { evaluation, read })
+    Ok(Found {
+        evaluation,
+        read,
+        stored,
+    })
 }
 
 /// One candidate as the list shows it: ids, counts and labels, never memory text.
@@ -160,7 +165,9 @@ fn list(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
         return Err(fail::invalid("limit is from 1 to 500"));
     }
     let call = Call::open(cx)?;
-    let Found { evaluation, read } = find(cx, &call)?;
+    let Found {
+        evaluation, read, ..
+    } = find(cx, &call)?;
 
     let mut rows: Vec<(String, Status, Value)> = evaluation
         .candidates
@@ -247,6 +254,7 @@ mod tests {
             StoreError::Invalid(m) => HostError::Invalid(m),
             StoreError::Busy => HostError::Busy("busy".to_owned()),
             StoreError::Corrupt(m) => HostError::Corrupt(m),
+            StoreError::NotProvisioned => HostError::NotProvisioned,
             StoreError::Io(m) => HostError::Io(m),
             StoreError::NotFound => HostError::NotFound("not found".to_owned()),
             StoreError::TooLarge(m) => HostError::TooLarge(m),
@@ -257,6 +265,9 @@ mod tests {
 
     #[derive(Default)]
     struct Counts {
+        candidates: AtomicUsize,
+        gets: AtomicUsize,
+        metas: Mutex<Vec<String>>,
         doc_get_calls: AtomicUsize,
         doc_exists_calls: AtomicUsize,
         doc_exists_batches: Mutex<Vec<Vec<String>>>,
@@ -269,6 +280,8 @@ mod tests {
         reader: ReaderFilter,
         now_ms: i64,
         counts: Arc<Counts>,
+        changed: bool,
+        unreadable: Option<String>,
     }
 
     impl ConfigServices for CountingHost {
@@ -301,7 +314,21 @@ mod tests {
     impl DeriveServices for CountingHost {}
     impl MaintenanceServices for CountingHost {}
     impl ReaderServices for CountingHost {}
-    impl RecordWriteServices for CountingHost {}
+    impl RecordWriteServices for CountingHost {
+        fn record_put(
+            &self,
+            _: &str,
+            kind: &str,
+            id: &str,
+            body: Value,
+            envelope: umbel_store::Envelope,
+            expect: Expect,
+        ) -> Result<umbel_store::RecordMeta, HostError> {
+            self.docs
+                .put_record("curator", kind, id, body, envelope, expect)
+                .map_err(map_err)
+        }
+    }
     impl MemoryWriteServices for CountingHost {}
 
     impl PackServices for CountingHost {
@@ -325,7 +352,26 @@ mod tests {
     impl DocumentServices for CountingHost {
         fn doc_get(&self, _space: &str, id: &str) -> Result<Option<Document>, HostError> {
             self.counts.doc_get_calls.fetch_add(1, Ordering::Relaxed);
-            self.docs.get_document(id, &self.reader).map_err(map_err)
+            let mut doc = self.docs.get_document(id, &self.reader).map_err(map_err)?;
+            if self.changed
+                && let Some(doc) = &mut doc
+            {
+                doc.write.superseded_by = Some("handbook/doc-1".into());
+            }
+            Ok(doc)
+        }
+
+        fn doc_metas(
+            &self,
+            _: &str,
+            ids: &[String],
+        ) -> Result<BTreeMap<String, DocMeta>, HostError> {
+            self.counts
+                .metas
+                .lock()
+                .expect("lock")
+                .extend_from_slice(ids);
+            self.docs.documents_meta(ids, &self.reader).map_err(map_err)
         }
 
         fn doc_exists(
@@ -361,6 +407,12 @@ mod tests {
     }
 
     impl RecordServices for CountingHost {
+        fn record_get(&self, _: &str, kind: &str, id: &str) -> Result<Option<Record>, HostError> {
+            self.docs
+                .get_record("curator", kind, id, &self.reader)
+                .map_err(map_err)
+        }
+
         fn record_list(
             &self,
             _space: &str,
@@ -368,6 +420,9 @@ mod tests {
             after: Option<&str>,
             limit: u32,
         ) -> Result<Page<Record>, HostError> {
+            if kind == "candidate" {
+                self.counts.candidates.fetch_add(1, Ordering::Relaxed);
+            }
             self.docs
                 .list_records("curator", kind, after, limit, &self.reader)
                 .map_err(map_err)
@@ -375,8 +430,30 @@ mod tests {
     }
 
     impl MemoryServices for CountingHost {
+        fn memory_changes(
+            &self,
+            _: &str,
+            after: u64,
+            limit: u32,
+            trace: Option<&str>,
+        ) -> Result<Vec<umbel_store::memory::MemoryChange>, HostError> {
+            self.memory
+                .changes(after, limit, &self.reader, trace)
+                .map_err(map_err)
+        }
+
         fn memory_list(&self, _space: &str, query: &MemoryList) -> Result<MemoryPage, HostError> {
-            self.memory.list(query, &self.reader).map_err(map_err)
+            // Force more than one page for the applied-source test.
+            let mut query = query.clone();
+            query.limit = query.limit.min(50);
+            let mut page = self.memory.list(&query, &self.reader).map_err(map_err)?;
+            if let Some(id) = &self.unreadable
+                && let Some(pos) = page.items.iter().position(|m| &m.id == id)
+            {
+                page.items.remove(pos);
+                page.unreadable += 1;
+            }
+            Ok(page)
         }
 
         fn memory_get(
@@ -386,6 +463,10 @@ mod tests {
             as_of: AsOf,
             flags: ReadFlags,
         ) -> Result<Option<MemoryRecord>, HostError> {
+            self.counts.gets.fetch_add(1, Ordering::Relaxed);
+            if self.unreadable.as_deref() == Some(id) {
+                return Err(HostError::SealInvalid { id: id.to_owned() });
+            }
             self.memory
                 .get(id, as_of, flags, &self.reader)
                 .map_err(map_err)
@@ -402,8 +483,7 @@ mod tests {
             .expect("write memory");
     }
 
-    #[test]
-    fn curator_candidates_checks_targets_with_doc_exists_without_doc_get() {
+    fn fixture() -> (tempfile::TempDir, CountingHost, CallContext) {
         let dir = tempfile::tempdir().expect("tempdir");
         let docs = Arc::new(
             SqliteStore::open(
@@ -424,18 +504,180 @@ mod tests {
 
         let now = samples::MEMORY_AT + 10 * DAY_MS;
 
+        let host = CountingHost {
+            docs,
+            memory,
+            reader: ReaderFilter::tokens(["space", "principal:human:ada"]).expect("reader"),
+            now_ms: now,
+            counts: Arc::default(),
+            changed: false,
+            unreadable: None,
+        };
+        let call = CallContext {
+            space: Some("main".to_owned()),
+            spaces: vec!["main".to_owned()],
+            actor_kind: "human".to_owned(),
+            actor_id: Some("ada".to_owned()),
+            pipeline: Some(umbel_sdk::PipelineAttestation {
+                plugin: "curator".into(),
+                instance: "curator".into(),
+                pipeline: "curator-run".into(),
+                run: "test".into(),
+            }),
+            ..CallContext::default()
+        };
+        (dir, host, call)
+    }
+
+    fn seed_docs(host: &CountingHost, total: usize, due: usize) {
+        for n in 0..total {
+            let mut doc =
+                samples::document(&format!("handbook/doc-{n}"), &["space"], "# Note", "t");
+            if n < due {
+                doc.stale_after = Some(umbel_store::memory::format_instant(host.now_ms));
+            }
+            doc.frontmatter.insert(
+                "sources".into(),
+                json!([{"resource":"doc-299","contentHash":doc.content_hash}]),
+            );
+            host.docs
+                .put_document(doc, Expect::Absent)
+                .expect("put note");
+        }
+    }
+
+    fn seed_applied(host: &CountingHost, total: u64) {
+        for n in 1..=total {
+            // Agent sources are live but outside the settle pack's authority filter.
+            let owner = if n == 2 { "human:lin" } else { "human:ada" };
+            let entry =
+                samples::memory_entry(n, owner, &["space"], &format!("Fact {n}"), "Example");
+            host.memory
+                .write(samples::memory_batch(samples::MEMORY_AT, vec![entry]))
+                .expect("write source");
+            let id = format!("c-{n:020x}");
+            let body = json!({
+                "version":1, "kind":"candidate", "space":"main", "principal":"human:ada",
+                "id":id, "class":"semantic", "status":"applied", "drafts":1,
+                "access":["space"], "sensitivity":"internal", "promotedTo":"handbook/note",
+                "sources":[{"id":samples::memory_id(n),"recordVersion":1}]
+            });
+            host.docs
+                .put_record(
+                    "curator",
+                    "candidate",
+                    &id,
+                    body,
+                    samples::envelope(&["space"], "test", "2026-11-02T10:00:00.000Z"),
+                    Expect::Absent,
+                )
+                .expect("put applied candidate");
+        }
+    }
+
+    #[test]
+    fn plan_opens_only_due_documents() {
+        let (_dir, host, call) = fixture();
+        seed_docs(&host, 305, 5);
+        let counts = host.counts.clone();
+        let out = crate::plugin()
+            .handle("curator-plan", json!({}), &mut Cx::new(call, host))
+            .into_value();
+        assert_eq!(out["success"], true, "{out}");
+        assert_eq!(
+            out["data"]["submit"].as_array().expect("submissions").len(),
+            5
+        );
+        assert_eq!(counts.doc_get_calls.load(Ordering::Relaxed), 5);
+        assert_eq!(*counts.metas.lock().expect("lock"), ["handbook/doc-299"]);
+    }
+
+    #[test]
+    fn plan_uses_a_successor_added_between_listing_and_opening() {
+        let (_dir, mut host, call) = fixture();
+        seed_docs(&host, 2, 1);
+        host.changed = true;
+        let out = crate::plugin()
+            .handle("curator-plan", json!({}), &mut Cx::new(call, host))
+            .into_value();
+        assert_eq!(
+            out["data"]["submit"][0]["change"]["op"], "deprecate",
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn status_lists_candidates_once_and_looks_up_applied_sources_together() {
+        let (_dir, host, call) = fixture();
+        seed_applied(&host, 100);
+        host.memory
+            .invalidate(
+                umbel_store::memory::Invalidate {
+                    id: samples::memory_id(1),
+                    at: host.now_ms,
+                    valid_until: host.now_ms,
+                    by: "human:ada".into(),
+                    reason: umbel_store::memory::InvalidationReason::Outdated,
+                    note: None,
+                    expect_version: None,
+                    trace_id: None,
+                },
+                &host.reader,
+            )
+            .expect("invalidate first source");
+        let counts = host.counts.clone();
+        let out = crate::plugin()
+            .handle("curator-status", json!({}), &mut Cx::new(call, host))
+            .into_value();
+        assert_eq!(out["success"], true, "{out}");
+        let expected: Vec<_> = (3..=100).map(|n| json!({
+            "memory": samples::memory_id(n), "candidate": format!("c-{n:020x}"), "doc":"handbook/note"
+        })).collect();
+        assert_eq!(out["data"]["invalidatable"], json!(expected));
+        assert_eq!(
+            (
+                counts.candidates.load(Ordering::Relaxed),
+                counts.gets.load(Ordering::Relaxed)
+            ),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn status_reports_an_unreadable_applied_source() {
+        let (_dir, mut host, call) = fixture();
+        seed_applied(&host, 1);
+        host.unreadable = Some(samples::memory_id(1));
+        let out = crate::plugin()
+            .handle("curator-status", json!({}), &mut Cx::new(call, host))
+            .into_value();
+        assert_eq!(out["success"], false, "{out}");
+        assert!(
+            out["error"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("MEMORY_SEAL_INVALID")
+        );
+    }
+
+    #[test]
+    fn curator_candidates_checks_targets_with_doc_exists_without_doc_get() {
+        let (_dir, host, call) = fixture();
+        let counts = host.counts.clone();
+        let docs = &host.docs;
+        let memory = host.memory.as_ref();
         // Candidate 1 (existing readable target -> skipped: target-exists).
-        write_fact(&memory, 1, "Alpha", "Alpha fact.", "s1");
-        write_fact(&memory, 2, "Alpha", "Alpha fact.", "s2");
+        write_fact(memory, 1, "Alpha", "Alpha fact.", "s1");
+        write_fact(memory, 2, "Alpha", "Alpha fact.", "s2");
         // Candidate 2 (existing restricted target -> invisible to outsider -> ready).
-        write_fact(&memory, 3, "Beta", "Beta fact.", "s1");
-        write_fact(&memory, 4, "Beta", "Beta fact.", "s2");
+        write_fact(memory, 3, "Beta", "Beta fact.", "s1");
+        write_fact(memory, 4, "Beta", "Beta fact.", "s2");
         // Candidates 3 & 4 share one subject ("Gamma") with different texts -> same conflict_set
         // -> same target doc id (absent -> both ready, target id deduplicated in doc_exists).
-        write_fact(&memory, 5, "Gamma", "Gamma option one.", "s1");
-        write_fact(&memory, 6, "Gamma", "Gamma option one.", "s2");
-        write_fact(&memory, 7, "Gamma", "Gamma option two.", "s1");
-        write_fact(&memory, 8, "Gamma", "Gamma option two.", "s2");
+        write_fact(memory, 5, "Gamma", "Gamma option one.", "s1");
+        write_fact(memory, 6, "Gamma", "Gamma option one.", "s2");
+        write_fact(memory, 7, "Gamma", "Gamma option two.", "s1");
+        write_fact(memory, 8, "Gamma", "Gamma option two.", "s2");
 
         let cid_alpha = umbel_okf::draft::candidate_id("main", "human:ada", &samples::memory_id(1));
         let cid_beta = umbel_okf::draft::candidate_id("main", "human:ada", &samples::memory_id(3));
@@ -453,21 +695,6 @@ mod tests {
         )
         .expect("put beta restricted target");
 
-        let counts = Arc::new(Counts::default());
-        let host = CountingHost {
-            docs,
-            memory,
-            reader: ReaderFilter::tokens(["space"]).expect("outsider"),
-            now_ms: now,
-            counts: Arc::clone(&counts),
-        };
-        let call = CallContext {
-            space: Some("main".to_owned()),
-            spaces: vec!["main".to_owned()],
-            actor_kind: "human".to_owned(),
-            actor_id: Some("ada".to_owned()),
-            ..CallContext::default()
-        };
         let mut cx = Cx::new(call, host);
         let out = crate::plugin()
             .handle("curator-candidates", json!({}), &mut cx)
@@ -515,44 +742,15 @@ mod tests {
 
     #[test]
     fn docs_exist_chunks_above_max_doc_exists_lookup() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let docs = Arc::new(
-            SqliteStore::open(
-                &dir.path().join("space.sqlite3"),
-                "main",
-                StoreOptions::default(),
+        let (_dir, host, call) = fixture();
+        let counts = host.counts.clone();
+        host.docs
+            .put_document(
+                samples::document("handbook/d-1004", &["space"], "# Last\n", "t1"),
+                Expect::Absent,
             )
-            .expect("open sqlite"),
-        );
-        let memory = Arc::new(
-            SqliteMemoryStore::open(
-                &dir.path().join("memory.sqlite3"),
-                "main",
-                StoreOptions::default(),
-            )
-            .expect("open memory"),
-        );
-        docs.put_document(
-            samples::document("handbook/d-1004", &["space"], "# Last\n", "t1"),
-            Expect::Absent,
-        )
-        .expect("put last");
-        let counts = Arc::new(Counts::default());
-        let host = CountingHost {
-            docs,
-            memory,
-            reader: ReaderFilter::tokens(["space"]).expect("outsider"),
-            now_ms: samples::MEMORY_AT,
-            counts: Arc::clone(&counts),
-        };
-        let cx = Cx::new(
-            CallContext {
-                space: Some("main".to_owned()),
-                spaces: vec!["main".to_owned()],
-                ..CallContext::default()
-            },
-            host,
-        );
+            .expect("put last");
+        let cx = Cx::new(call, host);
         let ids: Vec<String> = (0..1005).map(|i| format!("handbook/d-{i:04}")).collect();
         let found = super::docs_exist(&cx, "main", &ids).expect("docs_exist chunked");
         assert_eq!(
@@ -567,5 +765,14 @@ mod tests {
             .map(Vec::len)
             .collect();
         assert_eq!(sizes, vec![1000, 5]);
+
+        // The store refuses oversized batches. Repeated hits and misses cost no more reads.
+        let mut refs = crate::review::References::default();
+        refs.load(&cx, "main", ids.iter())
+            .expect("chunked metadata");
+        refs.load(&cx, "main", ids.iter()).expect("cached metadata");
+        assert!(refs.get("handbook/d-1004").is_some());
+        assert!(refs.get("handbook/d-1003").is_none());
+        assert_eq!(*counts.metas.lock().expect("lock"), ids);
     }
 }
