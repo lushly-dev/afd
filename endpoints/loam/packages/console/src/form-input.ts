@@ -131,27 +131,30 @@ function matchesBranchType(field: FormField, data: unknown): boolean {
 	}
 }
 
-/** A field that takes one value only, such as a variant's `kind`. */
-const isFixed = ({ control, required, options }: FormField): boolean =>
-	control === 'select' && required && options?.length === 1;
+const isRequiredSelect = (field: FormField): boolean =>
+	field.control === 'select' && field.required;
 
-/** Whether `data` holds each value a variant fixes. */
-const holdsFixed = ({ fields = [] }: FormField, data: unknown): boolean =>
-	fields.every(
-		(child) =>
-			!isFixed(child) ||
-			(isObject(data) &&
-				Object.hasOwn(data, child.name) &&
-				data[child.name] === child.options?.[0]?.value)
+/** A fixed choice such as kind can still identify an object with an invalid secondary choice. */
+function holdsChoices({ fields = [] }: FormField, data: unknown, fixedOnly: boolean): boolean {
+	const choices = fields.filter(
+		(child) => isRequiredSelect(child) && (!fixedOnly || child.options?.length === 1)
 	);
+	if (!choices.length) return false;
+	return (
+		isObject(data) &&
+		choices.every(
+			(child) => Object.hasOwn(data, child.name) && matchesBranchType(child, data[child.name])
+		)
+	);
+}
 
 /**
- * What a loaded object's field shows when the object lacks it: its start, but with no fixed value filled in, which
+ * What a loaded object's field shows when the object lacks it: its start, but with no required choice filled in, which
  * would turn input the command refuses into input it accepts.
  */
 function lackingValueFor(field: FormField): FormValue {
 	if (field.required) {
-		if (isFixed(field)) return '';
+		if (isRequiredSelect(field)) return '';
 		if (field.control === 'object') {
 			return Object.fromEntries(
 				(field.fields ?? []).map((child) => [child.name, lackingValueFor(child)])
@@ -202,13 +205,19 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 					return { branch: i, value: candidate };
 				}
 			}
-			// Input no variant accepts goes to the first whose fixed values it holds, to be finished there.
-			const index = Math.max(
+			// Prefer a complete set of choices, then the fixed choices alone (e.g. shell-open's kind).
+			const matching = (fixedOnly: boolean) =>
 				branches.findIndex(
-					({ field }) => matchesBranchType(field, data) && holdsFixed(field, data)
-				),
-				0
-			);
+					({ field }) => matchesBranchType(field, data) && holdsChoices(field, data, fixedOnly)
+				);
+			const match = matching(false);
+			const choice = match >= 0 ? match : matching(true);
+			// A variant without choices can still hold unfinished input, such as a document without scope.
+			const untagged = ({ field }: FormBranch) =>
+				matchesBranchType(field, data) &&
+				!field.fields?.some(isRequiredSelect) &&
+				(!isObject(data) || field.fields?.some(({ name }) => Object.hasOwn(data, name)));
+			const index = choice >= 0 ? choice : Math.max(branches.findIndex(untagged), 0);
 			const fallbackBranch = branches[index];
 			return fallbackBranch
 				? { branch: index, value: valueFromData(fallbackBranch.field, data) }
@@ -235,7 +244,7 @@ export function valuesFromInput(
 			field.name,
 			Object.hasOwn(input, field.name)
 				? valueFromData(field, input[field.name])
-				: defaultValueFor(field),
+				: lackingValueFor(field),
 		])
 	);
 }

@@ -158,7 +158,7 @@ const variant = (properties: Record<string, unknown>) => ({
 	additionalProperties: false,
 });
 
-describe('loading an input into fields with one allowed value', () => {
+describe('loading an input into fields with constrained choices', () => {
 	const id = { type: 'string', minLength: 1 };
 	const scope = variant({ workspace: id });
 	const access = {
@@ -176,7 +176,113 @@ describe('loading an input into fields with one allowed value', () => {
 			{ richControls: true }
 		);
 
+	const levels = { type: 'string', enum: ['workspace', 'project'] };
+
+	it('keeps the person variant of autonomy-set without inventing a cap or a row level', () => {
+		const cap = { anyOf: [{ type: 'string', enum: ['suggest', 'ask', 'act'] }, { type: 'null' }] };
+		const form = renderForm(
+			{
+				type: 'object',
+				oneOf: [
+					variant({ level: levels }),
+					variant({ level: { type: 'string', enum: ['person'] }, cap }),
+				],
+			},
+			{ richControls: true }
+		);
+		for (const value of ['act', null]) {
+			const input = { level: 'person', cap: value };
+			expect(readForm(form, valuesFromInput(form, input))).toEqual({ ok: true, input });
+		}
+		const person = valuesFromInput(form, { level: 'person' });
+		expect(person.input).toMatchObject({ branch: 1 });
+		expect(readForm(form, person)).toMatchObject({
+			ok: false,
+			errors: { 'input.cap': expect.any(String) },
+		});
+		expect(readForm(form, valuesFromInput(form, {}))).toMatchObject({
+			ok: false,
+			errors: { 'input.level': expect.any(String) },
+		});
+	});
+
+	it('keeps an unfinished restricted variant after a multi-choice mode', () => {
+		const form = formOf('access', {
+			oneOf: [
+				variant({ mode: { type: 'string', enum: ['workspace', 'public'] } }),
+				access.anyOf[1],
+			],
+		});
+		const values = valuesFromInput(form, { access: { mode: 'restricted', members: [] } });
+		expect(values.access).toMatchObject({ branch: 1 });
+		expect(readForm(form, values)).toMatchObject({
+			ok: false,
+			errors: { 'access.members': expect.any(String) },
+		});
+	});
+
 	it.each([
+		variant({ kind: { const: 'document' }, document: id, scope }),
+		variant({ document: id, scope }),
+	])(
+		'keeps a section target and its path when the section choice needs correction (#%#)',
+		(first) => {
+			const form = formOf('target', {
+				oneOf: [
+					first,
+					variant({
+						kind: { const: 'section' },
+						section: { type: 'string', enum: ['projects', 'documents'] },
+						path: id,
+						scope,
+					}),
+				],
+			});
+			const target = { kind: 'section', path: 'keep', scope: { workspace: 'w1' } };
+			for (const loaded of [target, { ...target, section: 'unknown' }]) {
+				const values = valuesFromInput(form, { target: loaded });
+				expect(values.target).toMatchObject({ branch: 1, value: target });
+				expect(readForm(form, values)).toMatchObject({
+					ok: false,
+					errors: { 'target.section': expect.any(String) },
+				});
+			}
+		}
+	);
+
+	it('retains an unfinished document when the first variant requires a different kind', () => {
+		const form = formOf('target', {
+			oneOf: [variant({ kind: { const: 'section' }, scope }), variant({ document: id, scope })],
+		});
+		const target = { document: 'keep' };
+		const values = valuesFromInput(form, { target });
+		expect(values.target).toMatchObject({ branch: 1, value: target });
+		expect(readForm(form, values)).toMatchObject({ ok: false });
+	});
+
+	it('does not supply a missing required choice from a schema default', () => {
+		const level = { ...levels, default: 'project' };
+		const flat = formOf('level', level);
+		expect(flat.fields[0]?.initial).toBe('project');
+		expect(readForm(flat, valuesFromInput(flat, {}))).toMatchObject({ ok: false });
+		const form = formOf('row', variant({ level }));
+		expect(readForm(form, valuesFromInput(form, { row: {} }))).toMatchObject({ ok: false });
+		const input = { row: { level: 'workspace' } };
+		expect(readForm(form, valuesFromInput(form, input))).toEqual({ ok: true, input });
+	});
+
+	it.each([
+		[
+			'ids over a missing multi-choice level',
+			'pick',
+			{
+				oneOf: [
+					variant({ level: { type: 'string', enum: ['low', 'high'] } }),
+					variant({ ids: { type: 'array', items: { type: 'string' } } }),
+				],
+			},
+			{ ids: ['a'] },
+		],
 		[
 			'mounted-ui over app',
 			'target',
