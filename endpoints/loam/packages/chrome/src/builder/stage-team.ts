@@ -235,7 +235,9 @@ export class TeamView {
 		// Out of the stage, it lets the subscription go at the next event.
 		const unsubscribe = kernel.subscribe((event) => {
 			if (!this.element.isConnected) return unsubscribe();
-			if (event.success && (event.mutation || event.actorChanged === true)) void this.read();
+			// A new view for the next person, with nothing of the last one's in it.
+			if (event.actorChanged) this.element.replaceWith(new TeamView(kernel, root).element);
+			else if (event.success && event.mutation) void this.read();
 		});
 		void this.read();
 	}
@@ -260,7 +262,8 @@ export class TeamView {
 		this.#note = list.success
 			? 'Nothing has been offered to the team yet. Offer a version from its Export tab.'
 			: failed(list);
-		this.#me = { id: me.data?.id ?? '', owner: me.data?.workspace.owner === true };
+		// A read that failed says nothing new of the person: an owner keeps their buttons, and the focus on one.
+		if (me.data) this.#me = { id: me.data.id, owner: me.data.workspace.owner };
 		// An approval view whose version is no longer pending, or no longer shown, closes.
 		const open = this.#versions.find((each) => each.id === this.#reviewing);
 		if (open?.approval.state !== 'pending' || open.revoked) this.#close();

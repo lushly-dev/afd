@@ -295,7 +295,8 @@ describe('P7-B1: team publication on the hosted lane (10.9)', () => {
 		await ada.page.evaluate(() => window.dispatchEvent(new Event('online')));
 		await must(ada, 'section-open', { section: 'builder', path: 'team' });
 		const team = ada.page.locator('loam-main loam-builder');
-		const review = team.locator(`#team-review-${`${artifact}/2`.replace(/[^a-z0-9]/gi, '-')}`);
+		const reviewButton = `#team-review-${`${artifact}/2`.replace(/[^a-z0-9]/gi, '-')}`;
+		const review = team.locator(reviewButton);
 		await expect.poll(() => review.count(), { timeout: 15_000 }).toBe(1);
 		await review.click();
 		const heading = (text: string) => team.locator('.review h3', { hasText: text });
@@ -316,7 +317,8 @@ describe('P7-B1: team publication on the hosted lane (10.9)', () => {
 				.map((row) => row.approval.state);
 		expect(state()).toEqual(['pending']);
 
-		// Out of date once more, and this time its files cannot be read: that is said, and the old review is gone.
+		// Out of date once more, and this time its files cannot be read: that is said, and the old review is gone. Her
+		// account cannot be read either, as the list is drawn again.
 		await must(elsewhere, 'app-revoke', { artifact, version: 3, reason: 'It left the projects.' });
 		await ada.page.evaluate(() => {
 			const { kernel } = document.querySelector('loam-shell') as unknown as {
@@ -328,7 +330,7 @@ describe('P7-B1: team publication on the hosted lane (10.9)', () => {
 			Object.defineProperty(kernel, 'call', {
 				configurable: true,
 				value(name: string, ...rest: unknown[]) {
-					if (name !== 'app-version-files') return call(name, ...rest);
+					if (name !== 'app-version-files' && name !== 'account-get') return call(name, ...rest);
 					return Promise.resolve({
 						success: false,
 						error: {
@@ -348,13 +350,56 @@ describe('P7-B1: team publication on the hosted lane (10.9)', () => {
 		await expect.poll(() => said.textContent()).toContain('The files did not arrive');
 		expect(await said.textContent()).not.toContain('approve it again');
 		expect(await team.locator('.review, #team-do-approve').count()).toBe(0);
-		expect(await review.evaluate((button) => button.matches(':focus'))).toBe(true);
+		// Found and checked in one step: the list is drawn again as the settle lands, which replaces the button and keeps
+		// the focus on it, so a button found first and asked after can be the one just replaced (#6409).
+		const focused = () => team.locator(`${reviewButton}:focus`).count();
+		expect(await focused()).toBe(1);
+		// Drawn again with her account unread: she is an owner still, so the button and the focus on it stay.
+		expect(
+			await team
+				.locator('.versions')
+				.evaluateAll((lists) => lists.map((list) => list.classList.add('before')).length)
+		).toBe(1);
+		await must(ada, 'layout-set', { sidebar: { open: false } });
+		await expect.poll(() => team.locator('.versions.before').count()).toBe(0);
+		expect(await focused()).toBe(1);
 		expect(state()).toEqual(['pending']);
 		await ada.page.evaluate(() => (window as unknown as { back(): void }).back());
 		await review.click();
 		await expect.poll(() => heading('Changes since version 1').count()).toBe(1);
 		await team.locator('#team-do-approve').click();
 		await expect.poll(state).toEqual(['approved']);
+
+		// Another person signs in on this page, and their account cannot be read: the view is a new one, with nothing of
+		// Ada's in it, neither an owner's buttons nor the reason she was typing.
+		const revoke = reviewButton.replace('review', 'revoke');
+		await team.locator(revoke).click();
+		await team.locator(revoke.replace('revoke', 'revoke-reason')).fill('Ada’s draft');
+		await team
+			.locator('section.team')
+			.evaluateAll((views) => views.map((view) => view.classList.add('before')));
+		expect(await team.locator('section.team.before').count()).toBe(1);
+		await ada.page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, ...rest: unknown[]): Promise<unknown> };
+			};
+			const call = kernel.call.bind(kernel);
+			Object.defineProperty(kernel, 'call', {
+				configurable: true,
+				value: (name: string, ...rest: unknown[]) =>
+					name === 'account-get'
+						? Promise.resolve({ success: false, error: { code: 'UNREACHABLE' } })
+						: call(name, ...rest),
+			});
+		});
+		await must(ada, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'bea@acme.example',
+			password: PASSWORD,
+		});
+		await expect.poll(() => team.locator('.versions > li').count()).toBeGreaterThan(0);
+		expect(await team.locator('section.team.before, input[name="reason"]').count()).toBe(0);
+		expect(await team.locator('[id^="team-revoke"], [id^="team-do-"]').count()).toBe(0);
 	}, 180_000);
 });
 
