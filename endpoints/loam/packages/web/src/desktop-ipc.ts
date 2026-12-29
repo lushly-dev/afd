@@ -9,8 +9,15 @@
  * Tauri's own `invoke` implementation still reads `window.__TAURI_INTERNALS__.ipc` on each call.
  */
 
-/** Tauri's main-frame IPC invoker, bound to `__TAURI_INTERNALS__`. */
-export type DesktopInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+/**
+ * Tauri's main-frame IPC invoker, bound to `__TAURI_INTERNALS__`. It sends a `Uint8Array` given as `args` as bytes, and
+ * `options.headers` beside them (`file_save`, D275).
+ */
+export type DesktopInvoke = (
+	command: string,
+	args: Record<string, unknown>,
+	options?: { headers: Record<string, string> }
+) => Promise<unknown>;
 
 interface TauriHost {
 	__TAURI_INTERNALS__?: { invoke?: DesktopInvoke };

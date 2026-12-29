@@ -23,6 +23,8 @@ export default defineConfig({
 			// The content frame's policy and sizing (D267), which each engine applies its own way.
 			'test/browser/apps/content-frame.test.ts',
 			'test/browser/apps/native.test.ts',
+			// A download after a read that outlasts the click (D275), which each engine may refuse its own way.
+			'test/browser/apps/save-file.test.ts',
 			'test/browser/apps/view.test.ts',
 			'test/browser/apps/worker-app.test.ts',
 			'test/browser/copilot-load.test.ts',

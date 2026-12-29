@@ -8,6 +8,7 @@ export const READS = [
 	'mail-thread-list',
 	'mail-thread-open',
 	'mail-message-open',
+	'mail-attachment-open',
 	'mail-search',
 	'mail-sender-list',
 	'mail-sender-show',
@@ -77,7 +78,7 @@ export const PART_SENDS = ['mail-replyset-part-send'];
 
 /**
  * Commands the grant never names (3.1, 5.1, A-T1): the terminal's (accounts, tokens, the policy, rebuilds, a sender
- * decision by address, files), the unit composer's, agents' proposals, and the whole set's send, which the copilot and
+ * decision by address), the unit composer's, agents' proposals, and the whole set's send, which the copilot and
  * the terminal make: the app sends part of a set, always naming `replies` (E2, A-T11).
  */
 export const NEVER = [
@@ -89,7 +90,6 @@ export const NEVER = [
 	'mail-policy-set',
 	'mail-rebuild',
 	'mail-sender-screen',
-	'mail-attachment-open',
 	'mail-replyset-next',
 	'mail-replyset-submit',
 	'mail-record-propose',

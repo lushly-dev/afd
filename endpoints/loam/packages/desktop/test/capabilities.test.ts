@@ -1,9 +1,9 @@
 /**
  * P6-D4 (phase 6 specification, section 19, as amended 2026-11-16): the capabilities. No `core:*` and no
- * plugin JavaScript permission; the IPC allow-list is Loam's eleven commands (the three mount commands, from phase 5's
- * step 2 `model_send` and `model_cancel`, from step 11b 10.8's `inbound_reply`, phase 5 step 9d's `setup_open`, and
- * from step 11d 10.5's `store_open`, `store_read`, `store_write` and `store_move`); `invoke` of any other command an
- * app or plugin can register is refused from the main webview; Tauri's framework transport, the ACL-exempt
+ * plugin JavaScript permission; the IPC allow-list is Loam's twelve commands (the three mount commands, from phase 5's
+ * step 2 `model_send` and `model_cancel`, from step 11b 10.8's `inbound_reply`, phase 5 step 9d's `setup_open`,
+ * from step 11d 10.5's `store_open`, `store_read`, `store_write` and `store_move`, and D275's `file_save`); `invoke` of
+ * any other command an app or plugin can register is refused from the main webview; Tauri's framework transport, the ACL-exempt
  * channel fetch pinned in `src-tauri/tests/acl.rs`, hands out nothing, since Loam uses no `Channel`; neither
  * frame's `invoke` runs a command, nor does one with a forged `Origin` on Tauri's message fallback or a raw IPC
  * message, though the same message, with the key, from the main frame does; and the `loam` protocol answers 404 for a path
@@ -74,7 +74,7 @@ function invoke(
 }
 
 describe('P6-D4: the capabilities', () => {
-	it('P6-D4 & P5-S9-1: grants no core or plugin permission, 11 commands to main and 13 setup commands to host-setup', () => {
+	it('P6-D4 & P5-S9-1: grants no core or plugin permission, 12 commands to main and 13 setup commands to host-setup', () => {
 		const file = JSON.parse(readFileSync(join(SRC_TAURI, 'capabilities/main.json'), 'utf8'));
 		expect(file).toEqual({
 			identifier: 'main',
@@ -93,6 +93,7 @@ describe('P6-D4: the capabilities', () => {
 				'allow-store-read',
 				'allow-store-write',
 				'allow-store-move',
+				'allow-file-save',
 			],
 		});
 		const setupFile = JSON.parse(

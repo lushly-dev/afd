@@ -225,9 +225,32 @@ fn laid_out_message() -> Vec<u8> {
     .into_bytes()
 }
 
+/// Message 11 of [`SEED_LOAM_DESKTOP`]: a file of 2,000,003 bytes, whose name asks for another folder. The message is
+/// over 1 MiB, so it is held in parts, and the file is fetched when it is opened and read in several windows. Loam's
+/// desktop suite makes the same bytes to compare with what was saved (`test/mail.test.ts`).
+fn attachment_message() -> Vec<u8> {
+    let mut file = b"%PDF-1.7\n".to_vec();
+    file.extend((file.len()..2_000_003).map(|at| (at * 31 + at / 256).to_le_bytes()[0]));
+    let mut encoded = String::new();
+    for line in file.chunks(57) {
+        encoded.push_str(&crate::read::base64(line));
+        encoded.push_str("\r\n");
+    }
+    format!(
+        "From: Contact 11 <contact11@example.org>\r\nTo: {SEED_USER}\r\n\
+         Message-ID: <inbox-11@example.org>\r\nSubject: Note 11\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"file\"\r\n\r\n\
+         --file\r\nContent-Type: text/plain\r\n\r\nSeed inbox message 11, with a price list.\r\n\
+         --file\r\nContent-Type: application/pdf\r\n\
+         Content-Disposition: attachment; filename=\"../Price list 2027.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{encoded}--file--\r\n"
+    )
+    .into_bytes()
+}
+
 /// Populates the scripted IMAP world for [`SEED_MAIL_F_BASE`], or with `stranger` for
-/// [`SEED_LOAM_DESKTOP`], whose message 9 is [`STRANGER_INSTRUCTION`] and whose message 10 is
-/// [`LAID_OUT`].
+/// [`SEED_LOAM_DESKTOP`], whose message 9 is [`STRANGER_INSTRUCTION`], whose message 10 is
+/// [`LAID_OUT`] and whose message 11 has a file.
 ///
 /// Layout matches the scenario headers in `docs/scenarios/`:
 /// - Account 1: `me@example.com`
@@ -280,6 +303,7 @@ fn seed_imap_mail_f_base(imap: &ImapServer, stranger: bool) {
                 STRANGER_INSTRUCTION,
             ),
             10 if stranger => laid_out_message(),
+            11 if stranger => attachment_message(),
             41 => rfc5322(
                 "Newsletter <news@lists.example.com>",
                 SEED_USER,

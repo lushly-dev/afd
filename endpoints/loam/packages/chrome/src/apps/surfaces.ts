@@ -1011,6 +1011,7 @@ export class AppSurfaces implements ShellApps {
 			config,
 			registry,
 			kit: createKit(registry, port.sandboxOrigin ?? null),
+			...(port.saveFile ? { files: { save: port.saveFile } } : {}),
 			...surfaceCalls(port, port.call),
 		};
 	}

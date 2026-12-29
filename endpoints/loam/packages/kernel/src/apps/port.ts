@@ -382,6 +382,7 @@ export function createAppPort(options: AppPortOptions): {
 		config,
 		packageUrl,
 		...(options.sandboxOrigin ? { sandboxOrigin: options.sandboxOrigin } : {}),
+		...(ports.saveFile ? { saveFile: ports.saveFile } : {}),
 		load: options.load,
 		readResource,
 		reportActivationFailed(message) {

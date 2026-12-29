@@ -939,11 +939,33 @@ export interface AppContextV1 {
 	readonly notifications?: NotificationsV1;
 	/** The confirmations this app raised, read and withdrawn (phase 4 specification, 7.2, 12). */
 	readonly confirmations?: ConfirmationsV1;
+	/** Gives the person a file to save (D275). Native only. */
+	readonly files?: FilesV1;
 	/**
 	 * Moves this app's route, by `app-route-set`, so the URL follows (phase 2 specification, 11.3). Native
 	 * only: a view calls `app-route-set` through its client.
 	 */
 	navigate?(route: string): Promise<void>;
+}
+
+/** A file for the person to save (D275). */
+export interface SaveFileV1 {
+	/** The name to suggest, in anyone's words: Loam makes it a plain file name, and the person may change it. */
+	name: string;
+	/** The file's bytes, at most 64 MiB. Loam asks for them once. */
+	read(): Promise<Uint8Array>;
+}
+
+export interface FilesV1 {
+	/**
+	 * Gives the person a file to save. Call it as the person's click is handled, before anything is awaited: Loam
+	 * refuses a save nobody clicked for (`FILE_SAVE_NOT_ASKED`), and only then calls `read`, so a slow read does not
+	 * outlast the click. On the desktop the system asks where, and Loam marks the file as downloaded from the internet
+	 * on Windows and macOS; in a browser it is a download. `saved` is false when the person cancelled; in a browser it
+	 * is true once the browser has the file, which does not say what the person did with the download. An app is never
+	 * told where the file went. It rejects with what `read` rejects with.
+	 */
+	save(file: SaveFileV1): Promise<CommandResult<{ saved: boolean }>>;
 }
 
 export interface LoamClientV1 {

@@ -56,9 +56,11 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 # Native OS file/folder picker called strictly from Rust in `setup_plugin_pick` (phase 5 no-terminal
-# amendment, 3.3 & 13.2): NSOpenPanel on macOS, IFileOpenDialog on Windows, XDG Desktop Portal on
+# amendment, 3.3 & 13.2), and its save dialog in `file_save` (D275): NSOpenPanel on macOS, IFileOpenDialog on Windows, XDG Desktop Portal on
 # Linux (no Tauri JS dialog plugin or GTK3 conflict).
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
+# A file the person saves (D275) is written beside its place and moved there whole, at the version `Cargo.lock` pins.
+tempfile = "=3.27.0"
 # The store file (phase 6 specification, 10.5): SQLite bundled, with the online backup API for `store backup` and the
 # copy at each start, at the version `loam-mail`'s lock already holds.
 rusqlite = { version = "=0.43.0", features = ["bundled", "backup"] }
@@ -75,6 +77,8 @@ libc = "0.2"
 apple-native-keyring-store = { version = "=1.0.3", default-features = false, features = ["keychain"] }
 keyring-core = "=1.1.0"
 security-framework = "=3.7.0"
+# The quarantine a saved file carries (D275), at the version Tauri's own dependencies already lock.
+xattr = "=1.7.0"
 
 # A copilot provider's key from the Credential Manager (phase 5 specification, 4.2), owner-only ACL checks on open
 # file handles (`mounts::owner_only`), `inbound.json` created owner-only and the bridge's console (10.8), at the version
@@ -95,7 +99,6 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [dev-dependencies]
-tempfile = "3"
 # P6-D4's origin case drives the commands through Tauri's own IPC, on its mock runtime.
 tauri = { version = "=2.12.7", features = ["test"] }
 

@@ -9,6 +9,7 @@ pub mod connection;
 pub mod desktop_state;
 pub mod engine_run;
 pub mod era;
+pub mod file_save;
 pub mod inbound;
 pub mod js_json;
 pub mod keychain;
@@ -336,7 +337,7 @@ fn emitter<R: Runtime>(app: AppHandle<R>) -> Emit {
     })
 }
 
-/// The 11 `main` commands (`mount_*`, `model_*`, `inbound_reply`, `setup_open`, `store_*`) and the 13
+/// The 12 `main` commands (`mount_*`, `model_*`, `inbound_reply`, `setup_open`, `store_*`, `file_save`) and the 13
 /// `host-setup` commands (`setup_*`, granted exclusively in `capabilities/host-setup.json`).
 pub fn handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
@@ -350,6 +351,7 @@ pub fn handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + 
         store_ipc::store_read,
         store_ipc::store_write,
         store_ipc::store_move,
+        file_save::file_save,
         setup_ipc::setup_open,
         setup_ipc::setup_state_get,
         setup_ipc::setup_plugin_pick,
@@ -817,6 +819,7 @@ pub fn run() {
             let inbound_on = startup.inbound;
             app.manage(Arc::new(Mounts::new(startup.mounts)));
             app.manage(InboundState::default());
+            app.manage(file_save::FileSaves::for_app());
             app.manage(DataDirectory(data.clone()));
             app.manage(Arc::new(Models::new(startup.models)));
             let mut setup = setup_window::SetupState::new(bundled_factory, failed_closed);

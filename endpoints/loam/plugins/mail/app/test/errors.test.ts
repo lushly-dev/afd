@@ -14,6 +14,33 @@ const refused = (code: string, extra: Record<string, unknown> = {}) => ({
 
 /** Section 8's table: the code, what was being done, and the words and action the person gets. */
 const TABLE: Array<[string, Doing, string, Offer, Record<string, unknown>?, UndoRefusal?]> = [
+	[
+		'FILE_TOO_LARGE',
+		'save',
+		"It is over 64 MB, the most Loam saves. Get it from your provider's own app",
+		'none',
+	],
+	[
+		'FILE_SAVE_BUSY',
+		'save',
+		'Loam is still asking where another file goes; answer that first',
+		'none',
+	],
+	[
+		'FILE_SAVE_UNAVAILABLE',
+		'save',
+		'Loam could not do it. Reload Loam, then save it again',
+		'none',
+	],
+	[
+		'FILE_SAVE_FAILED',
+		'save',
+		'It could not be written there. Choose another folder, or make room on the drive',
+		'none',
+	],
+	['NOT_HELD', 'save', 'Your mail provider did not give this file', 'none'],
+	['MOUNT_TIMEOUT', 'save', 'Getting it from your mail provider took too long', 'none'],
+	['PART_NOT_FOUND', 'save', 'This file is no longer here', 'back'],
 	['CONFIRMATION_DECLINED', 'send', 'Not sent', 'none'],
 	['CONFIRMATION_DECLINED', 'approve', 'Not approved', 'none'],
 	['CONFIRMATION_DECLINED', 'unsubscribe', 'Not unsubscribed', 'none'],

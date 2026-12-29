@@ -173,7 +173,8 @@ sending it again is a new confirmation.
 | Proposing records and stories (`mail-record-propose`, `mail-story-propose`) | Agents | M28: an agent proposes, a person decides |
 | Accounts, tokens, the policy, rebuilds (`mail-account-add`, `-remove`, `mail-token-*`, `mail-policy-set`, `mail-rebuild`) | The terminal; pairing in Loam's `host-setup` | Phase 5's 7.2 and plugin 5.1: credentials and the person's rules |
 | Saying an address is the person's own (`mail-sender-screen` with `mine`), and deciding on an address no mail has come from | The terminal | E3's batch takes known senders and in, out or undecided only; `mail-sender-screen` stays a terminal command, unchanged |
-| Saving or opening an attachment (`mail-attachment-open`) | The terminal, which gets a path | Loam gives a native app no way to save a file and no frame to show one (section 11). The app lists each file by its name, labelled, and its size, from `mail-message-open`; `mail-attachment-open` is not in its grant (3.2) |
+| Opening a file of a message, or showing it inside Loam | The person's own programs, once they saved it | Loam has no frame that shows a file (section 11). The app lists each file by its name, labelled, its type and its size, from `mail-message-open`, and saves one with `mail-attachment-open` and Loam's `files.save` (N3) |
+| Sending a file with a draft | The provider's own app | Designed, not built: [#6441](https://github.com/lushly-dev/afd/issues/6441) says where its bytes are kept, what the approval shows and how large it may be |
 | Asking the copilot to do something with what is on screen | The copilot's panel | `copilot-message-send` is not callable by an app (`APP_CALLABLE_SHELL_COMMANDS_V3`); the copilot can open the app at a route with `shell-open` |
 | Deciding on a sender | The terminal today; Loam under Q1 (b) or (c) | Phase 5's 7.2 left the person's decisions on senders out of its released list, and plugin Q3 (a) kept them at the terminal until after milestone A |
 
@@ -205,6 +206,9 @@ sending it again is a new confirmation.
 - `mail-outbound-settle` (E7): it settles a send of unknown outcome, which needs the scripted SMTP
   server to drop a connection after the hand-over, which the runner cannot ask for (A-T15).
 - `mail-sender-accept`: Q1 (b)'s alternative, in the grant only if the owner chooses (b).
+- `mail-attachment-open`, in the grant from 2026-12-28 ([#6082](https://github.com/lushly-dev/afd/issues/6082)): saving a file ends in the
+  system's own dialog, which the scenario runner cannot answer, and the seed has no file. The app's
+  tests and the desktop suite save one (A-T17).
 
 **Codes no job shows,** and why:
 
@@ -226,7 +230,7 @@ sending it again is a new confirmation.
 **What writing them changed** (2026-11-29):
 
 - **`mail-attachment-open` left the grant:** no job used it, and with no file save and no frame
-  the app has nothing to do with an attachment's bytes (3.1).
+  the app had nothing to do with an attachment's bytes. It is back since Loam has a file save (N3).
 - **`mail-thread-list { snoozed: true }` names its mailbox:** the engine's input requires
   `mailbox` (`read.rs`), so the snoozed list is per mailbox (route `mailbox/<id>/snoozed`).
 - **E1, E3 and E5 gained their shapes and refusals** (section 10).
@@ -396,7 +400,7 @@ specified here.
 ### 5.1 `[[calls]]`
 
 It replaces 13.2's (M48). Commands marked new are section 10's; each joins the grant in the pull
-request that builds it. Forty-nine names, within the manifest's 64.
+request that builds it. Fifty-one names, within the manifest's 64.
 
 ```toml
 [[grants]]
@@ -412,7 +416,8 @@ app = "mail"
 commands = [
   # reading
   "mail-status", "mail-account-list", "mail-message-list", "mail-thread-list", "mail-thread-open",
-  "mail-message-open", "mail-search", "mail-sender-list", "mail-sender-show",
+  "mail-message-open", "mail-attachment-open",  # the second from #6082, for Loam's file save (N3)
+  "mail-search", "mail-sender-list", "mail-sender-show",
   "mail-story-list", "mail-story-open", "mail-story-changes", "mail-policy-show",
   "mail-operation-list", "mail-operation-show", "mail-record-list", "mail-draft-list",
   "mail-draft-show", "mail-unsubscribe-show", "mail-replyset-show", "mail-replyset-preview",
@@ -437,8 +442,7 @@ commands = [
 ```
 
 **Not in it:** `mail-replyset-next` and `mail-replyset-submit` (the composer's), `mail-record-propose`
-and `mail-story-propose` (agents'), `mail-sender-screen` (the terminal's), `mail-attachment-open`,
-which 13.2 had and no job uses (3.2), and every command the engine does not list over MCP. There is
+and `mail-story-propose` (agents'), `mail-sender-screen` (the terminal's), and every command the engine does not list over MCP. There is
 no `store` grant: a native surface cannot reach Loam's app store (M46, N5). The app's manifest
 version stays 2: `calls` and `events` are grants it already serves, and the app declares no command
 that would need version 3's `expose.apps`.
@@ -736,6 +740,14 @@ step's progress file lists the tests kept, rewritten and deleted.
   how many of the message's own pictures are left out, and that a long message's end is. A link in
   the frame does nothing when pressed, and says where it goes when pointed at; the list below the
   message still gives each link's target, its host and whether its text named another.
+- **A message's files** ([#6082](https://github.com/lushly-dev/afd/issues/6082)): each is listed by its name, type and size as text, and marked
+  when its bytes are not the type it claims, which the engine knows once it holds the file. Save reads
+  the file whole with `mail-attachment-open`, a window at a time, and gives it to Loam's `files.save`
+  (N3) in the person's click. Its name goes to Loam as it came: Loam makes it a plain file name. The
+  type chooses only what is suggested for a file without a name, `Message.eml` for a forwarded message
+  and `Attachment` for any other. The app never opens a file. Files asked for together are read one
+  after another; Stop, or leaving the thread or Mail, ends one that is still being read, so Loam never
+  asks about it. On a Loam without `files` they are only named, as before.
 - **Approval summaries** are the engine's own words, which hold no content.
 
 ## 7. What the app holds
@@ -785,6 +797,7 @@ nothing that sends.
 | `PREVIEW_TOO_LARGE` | "This is too long to send as one" | Shorten it |
 | `REPLYSET_INCOMPLETE` | "Some replies have no text yet" | Ask the copilot to write them |
 | `RECIPIENT_CHANGED` | "A reply is no longer addressed to its message's sender"; V9 names the replies (`details.replies`) | Leave them out, send the others, and make them again in a new set |
+| Saving a file: `FILE_TOO_LARGE`, `FILE_SAVE_BUSY`, `FILE_SAVE_FAILED`, `NOT_HELD`, `MOUNT_TIMEOUT`, `PART_NOT_FOUND` | "Not saved: " and why: it is over 64 MB, Loam is still asking about another file, it could not be written there, the provider did not give it, getting it took too long, or it is no longer here | Save again |
 | `SIGN_IN_REQUIRED` | "Your provider refused this account's password" | The terminal, where accounts are signed in |
 | `SELECTION_SPANS_ACCOUNTS`, `VALIDATION_ERROR`, any other `INVALID_INPUT` | "Mail couldn't do that" with the engine's message | Nothing: a defect of the app (A-T4, A-T8) |
 | Any other code | "Mail couldn't do that" with the engine's or Loam's message | Retry when `retryable` is true; otherwise nothing |
@@ -839,7 +852,7 @@ E8 and E9 only narrow what a change or a selection touches and change no exposur
 | --- | --- | --- | --- |
 | N1 | **A content frame for a native surface:** a kit element or an `AppContextV1` member that shows given HTML with no script, no network request, no navigation (a link click does nothing) and no access to its parent. Two choices are Loam's amendment's to make, named here as its questions: **its size** (a fixed height that scrolls inside, since a parent cannot measure an opaque frame without a script in it, or a measured height by a channel Loam controls), and **its style policy** (`style-src 'unsafe-inline'`, so a message reads as its sender laid it out, beside `default-src 'none'` and `data:` images only). Loam's amendment also chooses between an opaque `srcdoc` frame and the sandbox origin's frame | **Built** ([#6080](https://github.com/lushly-dev/afd/issues/6080), Loam's D267) as the kit element `loam-content-frame`: a page on the sandbox's origin, as tall as its content, with the message's own styles. Before it: `AppContextV1` (`sdk/src/index.ts`) has `kit`, `overlays`, `documents`, `settings`, `events`, `notifications` and `confirmations`, and no frame; `loam-view-frame` (`chrome/src/view/view-frame.ts`) shows a view app's own resources and a mounted `ui://` view only | F7m (Q2 (b)) |
 | N2 | **Phase 5's 7.2 list gains `mail-sender-screen-batch`** (Q1 (c)), and its "Not listed" line says the person's decisions on senders stay at the terminal one at a time | A text amendment; the kernel releases any held command with a declared preview, so no code changes. **Built by F7f** ([#4058](https://github.com/lushly-dev/afd/issues/4058)) | F7f |
-| N3 | A way for a native app to give the person a file | No (no such member in `AppContextV1`) | Not in this plan; attachments stay at the terminal (3.1) |
+| N3 | A way for a native app to give the person a file | **Built** ([#6082](https://github.com/lushly-dev/afd/issues/6082); Loam's D275): `context.files.save({ name, read })`, from the person's click alone. The system asks where, the name is made a plain one, and the file is marked as downloaded from the internet; at most 64 MiB | Saving a message's file (V2) |
 | N5 | **A store for a native surface:** `AppContextV1.store`, or app-callable store commands, journaled as any app write is | No: `AppPort.store` is "never given to an app's surface" (`kernel/src/types.ts`), and the app store reaches only a command handler (`AppCallContextV1`) | M46. Not blocking: the stories' cursor uses `localStorage` until N5 lands. F7k's finding 109 no longer needs it: the owner chose Loam's `confirmation-list` instead (D237, [#4358](https://github.com/lushly-dev/afd/issues/4358)), from which V9 finds its waiting questions after a reload |
 | N6 | **A preview's input that leaves out a key the held call omits:** `previewInput` drops a listed key the call does not carry, rather than reading no preview, for keys the entry marks optional (for example `preview = { command = "mail-replyset-preview", input = ["replyset", "revision", "replies"], optional = ["replies"] }`) | **Built by Loam N6** ([#4218](https://github.com/lushly-dev/afd/issues/4218)), in its own pull request before F7j: a named entry's `preview` takes `optional`, keys of its `input` a held call may leave out; `previewInput` (`kernel/src/apps/mounted-release.ts`) then leaves each out of the preview's input, and still reads nothing when a key `optional` does not name is absent. Every reader, the projection's and the desktop's installed manifest's included, refuses an `optional` key not in `input`, one listed twice, or a list of every key of `input`, naming it (`DEPLOYMENT_PREVIEW_INVALID`), and the kernel names no preview for such a declaration. F7j made E2's part send its own apps-only pair of commands instead; #4453 then marks `createdAt` optional on both reply-set sends' previews, so a call naming it, as V9's does, reads the preview of that copy alone, and one without it, as the copilot's, is asked as before. `loam-plugin.v1.json`, `deployment.v4.json`, `deployment.v5.json` and `projection.v2.json` to `projection.v5.json` admit it in place, and the desktop's reader and consent read it | Planned for E2's `replies` in the preview's input, which F7j no longer needed; used by #4453 for `createdAt` |
 | N4 | Nothing else. L3 (long-running commands) and L4 (batch review), both open in Loam's status, are not needed: the app reads an operation's progress with `mail-operation-show`, and every held call is one confirmation. The reserved `mount-notified` event is not needed: M45 reads `mail-status` instead | | |
@@ -929,6 +942,7 @@ needs them.
 | F7l | **Engine: `mail-message-render`** (E5); trust review. Built with F7m ([#6080](https://github.com/lushly-dev/afd/issues/6080)) | Q2 (b) |
 | Loam N1 | **The content frame** (N1), with N1's two questions answered. Built with F7m, in one pull request, so the frame is reviewed with the HTML it shows (Loam's D267) | Q2 (b); Loam's amendment |
 | F7m | **HTML in the thread view** (V2), in the content frame; A-T12, A-T13. Built ([#6080](https://github.com/lushly-dev/afd/issues/6080)) | F7l, Loam N1 |
+| Loam N3 | **A file for the person** (N3) and Save on each of a message's files (V2); trust review; A-T17. Built in one pull request ([#6082](https://github.com/lushly-dev/afd/issues/6082); Loam's D275), so the save is reviewed with the strangers' names and bytes it takes | Loam's amendment |
 | Loam N5 | **A surface store** (N5), Loam's pull request; the app then moves the stories' cursor to it | Loam's amendment; not blocking |
 
 **Order.** F7a, F7b, then F7c. With Q1 to Q4 answered as recommended, the engine pull requests
@@ -955,6 +969,7 @@ Q2 (a), F7l, Loam N1 and F7m are not built.
 | A-T13 | HTML for the app only | `mail-message-render` from an agent's token is `FORBIDDEN` (job 3); the copilot's tool list on the desktop lacks it, and Loam refuses it to an agent once Mail is trusted too; the app reads it whole |
 | A-T14 | Sender decisions | Under Q1 (c): a decision from the app raises one confirmation with `mail-sender-screen-batch-show`'s preview; the bound fits the shell's ceiling at its limit and one more is refused; the copilot's tool list lacks the batch; `mail-sender-screen` at the terminal is unchanged; under (a): the app offers only a suggestion |
 | A-T15 | Settling an unknown send | With the scripted SMTP server dropping after the hand-over: the send is `SEND_OUTCOME_UNKNOWN` and shows in V1; "it went" closes it; "it did not go" reopens the draft at a new revision, whose send raises a new confirmation; an unsubscribe of unknown outcome marked `sent` or `failed` reopens nothing, and the next unsubscribe asks again; an agent's token is `FORBIDDEN` |
+| A-T17 | A file saved | `saving.test.ts`: the file is read whole, window by window, a window out of its place is refused, files go one at a time, and Stop and leaving end one. On the desktop suite, against the real engine: a stranger's file of 2 MB, held in parts and named for another folder, is saved by the person's click with the same bytes, under a plain name, marked as downloaded |
 | Scenarios | Section 3's twelve files, in `scenarios/app/` | Each passes against `loam-mail serve` on `mail-f-base`, through `scripts/run-scenarios.mjs` in `loam-plugins.yml`: jobs 7, 10 and 12 (`slice`) from F7a, and each other from the pull request its tag names. Until then they are checked, not run, with the three checks of 3.2, whose output goes in each pull request's test plan |
 
 ## Questions for the owner

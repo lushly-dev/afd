@@ -396,6 +396,7 @@ describe('D266: a port of a version that is no longer the one installed', () => 
 		const { port } = createAppPort({
 			record: { instance: 'pantry', kind: 'view', scopeLevels: ['workspace'] },
 			manifest: { plugin: { id: 'pantry' } },
+			ports: {},
 			host: {
 				scope: {},
 				onBusEvent: (_instance: string, listener: (hint: unknown) => void) => {

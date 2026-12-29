@@ -7,8 +7,10 @@
  * fails here never touches the reply: a Loam whose entry does not expose these reads still lets the person reply.
  */
 
+import type { FilesV1 } from '@lushly-dev/loam-sdk';
 import { type Explained, explain } from './errors.js';
 import type { MailClient, ThreadMessage } from './reply.js';
+import { failedSave, readFile } from './saving.js';
 import {
 	bodyText,
 	dateOf,
@@ -34,6 +36,31 @@ export interface Evidence {
 	unsubscribe?: string;
 }
 
+/** One of a message's files as `mail-message-open` lists it. Its size is an estimate until the engine holds the file. */
+export interface ListedFile {
+	place?: string;
+	name?: string;
+	type?: string;
+	size?: number;
+	typeDiffers?: boolean;
+}
+
+/** One of a message's files as shown, with the save of it the person asked for. */
+export interface FileShown {
+	/** Where it is in its message: what the engine opens it by. */
+	place: string;
+	/** Its name, type and size on one line, made safe to show. */
+	line: string;
+	/** Its Save button's name for assistive technology: which file it is, and never the sender's name for it. */
+	label: string;
+	/** Where its save is: not asked, being read (it can be stopped), or at the system's own question of where it goes. */
+	saving: 'no' | 'reading' | 'asking';
+	/** What the save says to the person, if anything. */
+	note: string;
+	failed: boolean;
+	listed: ListedFile;
+}
+
 /** `mail-message-open`'s result, the fields the app reads. */
 export interface OpenedMessage {
 	message: number;
@@ -56,7 +83,7 @@ export interface OpenedMessage {
 		replyTo?: Person[];
 		subject?: string;
 		text?: string;
-		files?: Array<{ name?: string; type?: string; size?: number; typeDiffers?: boolean }>;
+		files?: ListedFile[];
 	};
 }
 
@@ -103,7 +130,7 @@ export interface MessageShown {
 	replyTo: string;
 	links: ShownLink[];
 	linksLeftOut: number;
-	files: string[];
+	files: FileShown[];
 	notes: string[];
 	/** The message as its sender laid it out, for Loam's content frame alone; empty when there is only its text. */
 	html: string;
@@ -218,6 +245,22 @@ export function recordOf(record: ListedRecord): RecordShown {
 
 const people = (list: Person[] | undefined): string => (list ?? []).map(who).join(', ');
 
+const fileLine = (file: ListedFile): string =>
+	`${oneLine(file.name) || 'Unnamed file'}, ${oneLine(file.type) || 'unknown type'}, ${sizeOf(file.size)}${file.typeDiffers ? ': not the type it claims' : ''}`;
+
+/** A file on its way to the person: being read, or, once `asking`, held by Loam as it asks them where it goes. */
+interface Save {
+	message: number;
+	place: string;
+	asking: boolean;
+	/** Lets the next file be read. */
+	ended(): void;
+}
+
+/** The name Loam is given for a file. The sender's, as it came: Loam makes it a plain file name. */
+const fileName = (file: ListedFile): string =>
+	file.name || (file.type === 'message/rfc822' ? 'Message.eml' : 'Attachment');
+
 /** What `mail-message-open` gave, as shown; `before` is the text of the windows read before it. */
 export function shownOf(opened: OpenedMessage, before = ''): MessageShown {
 	const content = opened.content ?? {};
@@ -234,10 +277,15 @@ export function shownOf(opened: OpenedMessage, before = ''): MessageShown {
 		replyTo: people(content.replyTo),
 		links,
 		linksLeftOut: Math.max(0, total - links.length),
-		files: (content.files ?? []).map(
-			(file) =>
-				`${oneLine(file.name) || 'Unnamed file'}, ${oneLine(file.type) || 'unknown type'}, ${sizeOf(file.size)}${file.typeDiffers ? ': not the type it claims' : ''}`
-		),
+		files: (content.files ?? []).map((file, index) => ({
+			place: file.place ?? '',
+			line: fileLine(file),
+			label: `file ${index + 1} of message ${opened.message}`,
+			saving: 'no',
+			note: '',
+			failed: false,
+			listed: file,
+		})),
 		notes,
 		html: '',
 		htmlNotes: [],
@@ -273,6 +321,10 @@ export class Reading {
 	#recordsToken = 0;
 	/** Each message's class from the thread's read, since `mail-message-open` gives none. */
 	#classes = new Map<number, string | undefined>();
+	/** The saves under way, by file: one no longer here was stopped, and gives up at its next step. */
+	readonly #saves = new Map<string, Save>();
+	/** The last save asked for, however it ends: the next one reads after it, so the person is asked once at a time. */
+	#lastSave: Promise<unknown> = Promise.resolve();
 
 	thread: number | null = null;
 	messages: MessageView[] = [];
@@ -311,6 +363,8 @@ export class Reading {
 	 */
 	async open(thread: number, messages: readonly ThreadMessage[]): Promise<void> {
 		const epoch = ++this.#epoch;
+		this.leave();
+		this.#saves.clear();
 		this.thread = thread;
 		this.recordsFailed = null;
 		this.#classes = new Map(messages.map((message) => [message.message, message.class]));
@@ -343,6 +397,8 @@ export class Reading {
 	/** Forgets the thread, when the view leaves it. */
 	close(): void {
 		this.#epoch++;
+		this.leave();
+		this.#saves.clear();
 		this.thread = null;
 		this.messages = [];
 		this.recordsFailed = null;
@@ -464,6 +520,8 @@ export class Reading {
 			reading: false,
 			opened: {
 				...shownOf(opened.data, shown?.text ?? ''),
+				// Reading on keeps each file's save as it is.
+				...(shown ? { files: shown.files } : {}),
 				html: laidOut.html,
 				htmlNotes: laidOut.htmlNotes,
 				htmlRemote: laidOut.htmlRemote,
@@ -475,6 +533,85 @@ export class Reading {
 				Math.max(opened.data.remoteReferences ?? 0, laidOut.htmlRemote)
 			),
 		});
+	}
+
+	/**
+	 * Gives the person one of a message's files to save where they choose (#6082). Loam's `files.save` is called before
+	 * anything is awaited, as it asks, so this is called as the person's click is handled. Files asked for together
+	 * are read one after another.
+	 */
+	saveFile(message: number, place: string, files: FilesV1): void {
+		const key = `${message}/${place}`;
+		const file = this.#file(message, place);
+		if (!file || this.#saves.has(key)) return;
+		const before = this.#lastSave;
+		let ended = () => {};
+		// A file that is stopped ends at once, whatever its last call still waits for, and the next one goes.
+		const end = new Promise<void>((resolve) => {
+			ended = resolve;
+		});
+		this.#lastSave = Promise.all([before, end]);
+		const save: Save = { message, place, asking: false, ended };
+		this.#saves.set(key, save);
+		const going = () => this.#saves.get(key) === save;
+		const show = (patch: Partial<FileShown>) => {
+			if (going()) this.#putFile(message, place, patch);
+		};
+		show({ saving: 'reading', note: 'Getting the file', failed: false });
+		const read = async () => {
+			await before;
+			const bytes = await readFile(this.#client, message, place, going, (window, held) => {
+				// Now that the engine holds the file it knows its size, and its type from its bytes.
+				const listed = { ...file.listed, size: window.size, typeDiffers: window.typeDiffers };
+				// In tens, so a screen reader is not told of every window.
+				const tens = Math.floor((held / Math.max(window.size ?? 0, 1)) * 10) * 10;
+				show({ listed, line: fileLine(listed), note: `Getting the file: ${tens}%` });
+			});
+			save.asking = true;
+			show({ saving: 'asking', note: 'Choose where to save it' });
+			return bytes;
+		};
+		const finish = (note: string, failed = false) => {
+			show({ saving: 'no', note, failed });
+			if (going()) this.#saves.delete(key);
+			ended();
+		};
+		const fail = (why: Explained | null) => finish(why ? `Not saved: ${why.text}` : '', !!why);
+		files.save({ name: fileName(file.listed), read }).then(
+			(result) => {
+				if (!result.success) fail(explain(result, 'save'));
+				else finish(result.data?.saved ? 'Saved' : '');
+			},
+			(cause: unknown) => fail(failedSave(cause))
+		);
+	}
+
+	/** Stops reading a file the person was saving. Nothing of it is kept. One Loam is asking about goes on. */
+	stopSaving(message: number, place: string, note = ''): void {
+		const key = `${message}/${place}`;
+		const save = this.#saves.get(key);
+		if (!save || save.asking) return;
+		this.#saves.delete(key);
+		save.ended();
+		this.#putFile(message, place, { saving: 'no', note, failed: false });
+	}
+
+	/** Stops every file still being read, as the person leaves: Loam's question would come up over what they left for. */
+	leave(): void {
+		for (const { message, place } of [...this.#saves.values()])
+			this.stopSaving(message, place, 'Not saved: you left before it was read');
+	}
+
+	#file(message: number, place: string): FileShown | undefined {
+		const opened = this.messages.find((each) => each.message === message)?.opened;
+		return opened?.files.find((each) => each.place === place);
+	}
+
+	#putFile(message: number, place: string, patch: Partial<FileShown>): void {
+		const opened = this.messages.find((each) => each.message === message)?.opened;
+		if (!opened) return;
+		const files = opened.files.map((each) => (each.place === place ? { ...each, ...patch } : each));
+		this.#put(message, { opened: { ...opened, files } });
 	}
 
 	/** Replaces one message's view with a new object, so the template binds what changed. */
