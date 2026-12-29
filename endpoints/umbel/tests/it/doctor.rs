@@ -388,10 +388,11 @@ fn state_lock_warns_after_a_second_and_fails_after_the_timeout() {
     let (_dir, root) = fresh();
     let workspace = Workspace::open(&root).unwrap();
 
-    // Held 1.4 s of a 10 s timeout: taken, but late.
+    // Leave room for slow startup and a wait over one second, well inside
+    // the ten-second lock timeout.
     let held = workspace.lock().unwrap();
     let release = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(1400));
+        thread::sleep(Duration::from_secs(5));
         drop(held);
     });
     let report = doctor::run(&root);
