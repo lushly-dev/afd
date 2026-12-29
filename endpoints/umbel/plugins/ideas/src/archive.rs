@@ -11,9 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use umbel_sdk::{Cx, HostError, Level, Outcome, success};
 use umbel_store::lane::{Decision, FindOrder, LaneRecord, MAX_FIND_LIMIT, RecordFind, RecordRef};
-use umbel_store::{ContentHash, Origin, canonical_json};
+use umbel_store::{Origin, canonical_json};
 
 use crate::capture::{MAX_TAGS, is_tag, statement_ok};
 use crate::pack::Pack;
@@ -130,7 +131,9 @@ fn page_of(
 
 /// The counts and digest of everything the caller may read, in the archive's order.
 fn manifest(cx: &Cx, call: &Call) -> Result<Value, HostError> {
-    let mut entries = Vec::new();
+    let mut hash = Sha256::new();
+    hash.update(b"[");
+    let mut first = true;
     let mut counts = Map::new();
     let mut affirmed_count = 0u64;
     for kind in KINDS {
@@ -144,12 +147,17 @@ fn manifest(cx: &Cx, call: &Call) -> Result<Value, HostError> {
                     affirmed_count += 1;
                 }
                 count += 1;
-                entries.push(json!([
+                if !first {
+                    hash.update(b",");
+                }
+                first = false;
+                let entry = json!([
                     kind,
                     record.record.id,
                     without_restored(&as_imported(kind, &record.record.body)),
                     is_affirmed
-                ]));
+                ]);
+                hash.update(canonical_json(&entry).as_bytes());
             }
             match page.next {
                 Some(next) if !page.items.is_empty() => after = Some(next),
@@ -159,12 +167,26 @@ fn manifest(cx: &Cx, call: &Call) -> Result<Value, HostError> {
         counts.insert(kind.to_owned(), json!(count));
     }
     counts.insert("affirmed".to_owned(), json!(affirmed_count));
-    let digest = ContentHash::of(canonical_json(&Value::from(entries)).as_bytes());
+    hash.update(b"]");
+    let digest = format!("sha256:{}", ids::hex(&hash.finalize()));
     Ok(json!({
         "format": FORMAT,
         "counts": counts,
-        "digest": digest.as_str(),
+        "digest": digest,
     }))
+}
+
+/// Size probe only. SHA-256 always contributes the same number of bytes.
+fn largest_manifest() -> Value {
+    let mut counts = Map::new();
+    for key in KINDS.into_iter().chain(["affirmed"]) {
+        counts.insert(key.to_owned(), json!(u64::MAX));
+    }
+    json!({
+        "format": FORMAT,
+        "counts": counts,
+        "digest": format!("sha256:{}", "0".repeat(64)),
+    })
 }
 
 /// The export's cursor: the kind's index and the host's cursor within it.
@@ -198,10 +220,6 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     };
     let (items, next) = fill(cx, call, start.clone(), limit).map_err(fill_error)?;
     let pending = pending(cx, call).map_err(host)?;
-    let page_manifest = match &next {
-        Some(_) => None,
-        None => Some(manifest(cx, call).map_err(host)?),
-    };
     let build = |items: &[Value], next: Option<&str>, manifest: Option<&Value>| {
         let mut data = json!({ "items": items });
         match (next, manifest) {
@@ -214,46 +232,70 @@ pub(crate) fn export(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     };
     let budget = cx.call().output_budget;
     let total = items.len();
-    let full = build(&items, next.as_deref(), page_manifest.as_ref());
-    let (outcome, logged_items, logged_last_page) = if total <= 1 || budget::fits(&full, budget) {
-        (full, items.len(), next.is_none())
-    } else {
-        let (candidate, _) = budget::fit_count(total - 1, budget, |kept| {
-            // A shortened page has a next page instead of the manifest.
-            budget::limited(build(&items[..kept], Some(""), None), total - kept, "items")
-        });
-        let mut kept = candidate.max(1);
-        loop {
-            // The page again with the limit that fits, for the cursor after its last item.
-            let (short_items, short_next) =
-                fill(cx, call, start.clone(), kept as u64).map_err(fill_error)?;
-            let page_manifest = match &short_next {
-                Some(_) => None,
-                None => Some(manifest(cx, call).map_err(host)?),
-            };
-            let shown = short_items.len();
-            let omitted = if short_next.is_some() {
-                total.saturating_sub(shown)
-            } else {
-                0
-            };
-            let outcome = budget::limited(
-                build(&short_items, short_next.as_deref(), page_manifest.as_ref()),
-                omitted,
-                "items",
-            );
-            if budget::fits(&outcome, budget) {
-                break (outcome, shown, short_next.is_none());
-            }
-            if shown <= 1 || kept <= 1 {
-                if budget::size(&outcome) >= budget::size(&full) {
-                    break (full, items.len(), next.is_none());
-                }
-                break (outcome, shown, short_next.is_none());
-            }
-            kept = (kept - 1).min(shown - 1);
-        }
+    let final_page = |items: &[Value]| -> Result<Outcome, Outcome> {
+        Ok(build(items, None, Some(&manifest(cx, call).map_err(host)?)))
     };
+    // A shortened refill can become the last page if records disappear.
+    // Use the same test for both reads, keeping the single-item fallback exact.
+    let candidate_page = |items: &[Value],
+                          next: Option<&str>|
+     -> Result<Option<Outcome>, Outcome> {
+        if let Some(cursor) = next {
+            return Ok(Some(budget::limited(
+                build(items, Some(cursor), None),
+                total.saturating_sub(items.len()),
+                "items",
+            )));
+        }
+        if let Some(limit) = budget
+            && items.len() > 1
+        {
+            let largest = budget::size(&build(items, None, Some(&largest_manifest())));
+            // Each kind and the affirmed count can shrink from 20 digits to one.
+            // When the count widths could decide the fit, use the real manifest.
+            let max_saving = (KINDS.len() as u64 + 1) * u64::from(u64::MAX.ilog10());
+            if largest.saturating_sub(max_saving) > limit.saturating_sub(budget::METADATA_HEADROOM)
+            {
+                return Ok(None);
+            }
+        }
+        final_page(items).map(Some)
+    };
+    let mut full = candidate_page(&items, next.as_deref())?;
+    let (outcome, logged_items, logged_last_page) =
+        if let Some(page) = full.take_if(|page| total <= 1 || budget::fits(page, budget)) {
+            (page, total, next.is_none())
+        } else {
+            let (candidate, _) = budget::fit_count(total - 1, budget, |kept| {
+                // A shortened page has a next page instead of the manifest.
+                budget::limited(build(&items[..kept], Some(""), None), total - kept, "items")
+            });
+            let mut kept = candidate.max(1);
+            loop {
+                // The page again with the limit that fits, for the cursor after its last item.
+                let (short_items, short_next) =
+                    fill(cx, call, start.clone(), kept as u64).map_err(fill_error)?;
+                let shown = short_items.len();
+                let Some(outcome) = candidate_page(&short_items, short_next.as_deref())? else {
+                    kept = (kept - 1).min(shown - 1);
+                    continue;
+                };
+                if budget::fits(&outcome, budget) {
+                    break (outcome, shown, short_next.is_none());
+                }
+                if shown <= 1 || kept <= 1 {
+                    let full = match full {
+                        Some(page) => page,
+                        None => final_page(&items)?,
+                    };
+                    if budget::size(&outcome) >= budget::size(&full) {
+                        break (full, items.len(), next.is_none());
+                    }
+                    break (outcome, shown, short_next.is_none());
+                }
+                kept = (kept - 1).min(shown - 1);
+            }
+        };
     cx.log(
         Level::Info,
         &format!("ideas-export: {logged_items} item(s), last page {logged_last_page}"),
