@@ -12,7 +12,7 @@
 
 import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
-import { accessChanged, ownerWords } from '../inbox/inbox-words.js';
+import { accessChanged } from '../inbox/inbox-words.js';
 
 /** Where the person finds a notice from an announcement (15): the title bar's button, or the palette. */
 export const INBOX_KEYBOARD_PATH = 'Open it from Inbox in the title bar, or from the palette.';
@@ -37,45 +37,61 @@ export const touchesInbox = (event: KernelEvent): boolean =>
 /** Keep `shell.unread` and announce new notices; returns its stop. */
 export function watchInbox(shell: InboxBellShell, kernel: LoamKernel): () => void {
 	let reads = 0;
-	/** The newest notice seen, so each is announced once, and none present when the watch began. */
+	/** Moved by each change of person or access: nothing read before it is counted or said after it. */
+	let people = 0;
+	/** The newest notice dealt with, so each is announced once, and none present when the watch began. */
 	let newest: string | undefined;
 	let started = false;
+	/** The notice to say once its words load: when they did not, the next read says it. */
+	let owed: string | undefined;
 
 	async function read(event?: KernelEvent): Promise<void> {
 		const mine = ++reads;
+		const whose = people;
 		const listed = await kernel.call<{ notifications: NotificationV1[]; unread: number }>(
 			'notification-list',
 			{ limit: 1, unread: true }
 		);
-		if (mine !== reads) return;
-		if (!listed.success || !listed.data) {
-			shell.unread = 0;
+		if (whose !== people) return;
+		// The count is the last read's. What this one found is said even when another has begun since.
+		if (mine === reads) shell.unread = listed.data?.unread ?? 0;
+		const top = listed.data?.notifications[0];
+		if (!listed.success || !top) {
+			started ||= listed.success;
 			return;
 		}
-		shell.unread = listed.data.unread;
-		const [top] = listed.data.notifications;
-		const fresh = started && top !== undefined && top.id !== newest;
-		newest = top?.id ?? newest;
+		if (!started) newest = top.id;
 		started = true;
-		if (!fresh) return;
-		// A confirmation raised for the person (7.2): announced with who asks, and where to answer it (10.3, 15).
-		if (top.kind === 'confirmation' && event?.inbox === true) {
-			const asker = ownerWords(top.from);
-			shell.announcement = `${asker ? `${asker}: ` : ''}confirm ${top.title}? ${INBOX_KEYBOARD_PATH}`;
+		if (top.id === newest) return;
+		const asks = top.kind === 'confirmation';
+		const raised = asks ? event?.inbox === true : event?.command === 'notification-push';
+		if (!raised && owed !== top.id) {
+			// Nothing to say of it, unless a read begun since knows what raised it.
+			if (mine === reads) newest = top.id;
 			return;
 		}
-		if (event?.command !== 'notification-push') return;
+		owed = top.id;
+		// What hides in a name or a title is said as it is shown (7.2, #6490), by words loaded with the first of them.
+		const { named, ownerLine } = await import('../preview-words.js');
+		// Another read may have said it while they loaded.
+		if (whose !== people || top.id === newest) return;
+		newest = top.id;
+		const [title, from] = [named(top.title), ownerLine(top.from)];
+		// A confirmation raised for the person (7.2): announced with who asks, and where to answer it (10.3, 15).
+		if (asks) {
+			shell.announcement = `${from ? `${from}: ` : ''}confirm ${title}? ${INBOX_KEYBOARD_PATH}`;
+			return;
+		}
 		if (top.kind === 'notice' && top.source !== 'shell' && !top.source.startsWith('agent:')) {
 			const muted = await kernel.call<{ value: unknown }>('setting-get', {
 				section: 'loam.notifications',
 				key: 'muted',
 			});
-			// A newer read, or a mute that cannot be checked: nothing is said.
-			if (mine !== reads || !muted.success || !Array.isArray(muted.data?.value)) return;
+			// Another person now, or a mute that cannot be checked: nothing is said.
+			if (whose !== people || !muted.success || !Array.isArray(muted.data?.value)) return;
 			if (muted.data.value.includes(top.source)) return;
 		}
-		const from = ownerWords(top.from);
-		shell.announcement = `New notice${from ? ` ${from.charAt(0).toLowerCase()}${from.slice(1)}` : ''}: ${top.title}. ${INBOX_KEYBOARD_PATH}`;
+		shell.announcement = `New notice${from ? ` ${from.charAt(0).toLowerCase()}${from.slice(1)}` : ''}: ${title}. ${INBOX_KEYBOARD_PATH}`;
 	}
 
 	void read().catch(reportError);
@@ -83,6 +99,8 @@ export function watchInbox(shell: InboxBellShell, kernel: LoamKernel): () => voi
 		if (accessChanged(event)) {
 			// Nothing of the person or scope before stays while the count is read again; and no announcement of theirs.
 			reads++;
+			people++;
+			owed = undefined;
 			shell.unread = 0;
 			started = false;
 			newest = undefined;

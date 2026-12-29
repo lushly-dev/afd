@@ -1339,7 +1339,7 @@ export interface OverlayV1 extends OverlayRefV1 {
 		command: string;
 		caller?: string;
 		kind?: 'input' | 'confirmation' | 'close';
-		/** A confirmation's input, as it will run, shown beneath the prompt (7.1's R15, 7.2). */
+		/** A confirmation's input as it will run, or the one a copilot suggested, shown beneath the prompt (7.1's R15, 7.2). */
 		input?: unknown;
 		/** A released mounted command's preview, for the person (phase 5 specification, 7.2). */
 		preview?: ConfirmationPreviewV1;

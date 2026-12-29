@@ -17,11 +17,11 @@ import type {
 import type { SpecimenDefinition } from '@lushly-dev/specimen';
 import { anchorOwnerOf } from '../dist/apps/anchors.js';
 import { defineAppElements, type LoamModal } from '../dist/apps/index.js';
-import { ownerLine } from '../dist/apps/overlay-surfaces.js';
 import { createPopoverLayer } from '../dist/apps/overlays.js';
 import { promptFields } from '../dist/apps/questions.js';
 import { LoamInbox } from '../dist/inbox/inbox.js';
 import type { LoamShell } from '../dist/index.js';
+import * as words from '../dist/preview-words.js';
 import { LoamSettingsSection } from '../dist/settings/settings.js';
 import { mediaKernel, themePart, until } from './support.js';
 
@@ -244,7 +244,7 @@ export const SettingsPopoverMenu = part(
 			kernel as unknown as LoamKernel,
 			() => anchor,
 			{
-				ownerLine,
+				ownerLine: words.ownerLine,
 				focusFallback: () => {},
 				anchorOwnerOf,
 				optionsOf: () => ({ kind: 'dialog' }),
@@ -308,7 +308,7 @@ export const SettingsPrompt = part(
 		return element.show(
 			'ovl-1',
 			{ title: 'How many?', schema },
-			{ kind: 'prompt', fields: promptFields(document, schema, undefined) }
+			{ kind: 'prompt', fields: promptFields(document, words, schema, undefined) }
 		);
 	})
 );

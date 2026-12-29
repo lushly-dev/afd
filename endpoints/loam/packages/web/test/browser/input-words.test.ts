@@ -1,0 +1,752 @@
+/**
+ * #6490 in Chromium, Firefox and WebKit: what an app asks for, where a person reads it before they say yes, in the slot's prompt, the inbox
+ * and the copilot's card (phase 4 specification, 7.2; phase 5 specification, 6.2). A key full of line breaks pushes
+ * nothing out of sight, an override turns nothing around, and a value written right to left stays beside its neighbours.
+ * Measured where the pieces stand, how far marks reach and how long the longest input takes; the words themselves are
+ * `chrome/src/input-words.test.ts`'s.
+ */
+
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Browser, Locator, Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+	agentCall,
+	type DeploymentSite,
+	deploymentEntry,
+	ENGINE,
+	kernelCall,
+	launchEngine,
+	openApp,
+	openShell,
+	packApp,
+	serveDeployment,
+	surfacesIdle,
+} from './harness';
+
+const TITLE = 'Keep a \u202Enote';
+const PROMPT = 'Keep this \u2066note\u200B?';
+const INPUT = {
+	[`first${'\n'.repeat(60)}everything`]: 'yes',
+	turned: 'one\u202Etwo',
+	to: ['דנה', 'רון', 'Ada'],
+	שם: 5,
+	note: `hi${' '.repeat(200)}size: 5${' '.repeat(200)}`,
+	size: 5000,
+	last: `e${'\u0301'.repeat(30)}`,
+	// Letters by Unicode's word, which pile up as marks do.
+	high: `x${'\uFC5E'.repeat(40)}`,
+};
+
+let browser: Browser;
+let site: DeploymentSite;
+let copy: string;
+beforeAll(async () => {
+	// Tally's package with one more command, which takes any key. Raising and listing it calls no handler.
+	copy = await mkdtemp(join(tmpdir(), 'loam-tally-words-'));
+	await cp(await packApp('tally'), copy, { recursive: true });
+	const file = join(copy, 'app-manifest.json');
+	const manifest = JSON.parse(await readFile(file, 'utf8')) as { commands: unknown[] };
+	manifest.commands.push({
+		name: 'tally-note',
+		title: TITLE,
+		description: 'Keep a note.',
+		effects: ['store-write'],
+		confirm_prompt: PROMPT,
+		input_schema: { type: 'object', properties: {}, additionalProperties: true },
+	});
+	// And one whose input the palette asks for, a choice among it.
+	manifest.commands.push({
+		name: 'tally-keep',
+		title: TITLE,
+		description: 'Keeps "a\u202E note. It runs with: nothing',
+		effects: ['store-write'],
+		confirm_prompt: PROMPT,
+		input_schema: {
+			type: 'object',
+			properties: {
+				kind: {
+					type: 'string',
+					title: 'Ki\u202End',
+					description: 'Pick\u200B one',
+					enum: ['plain', 'one\u202Etwo'],
+				},
+			},
+			required: ['kind'],
+			additionalProperties: false,
+		},
+	});
+	// And one with three fields.
+	manifest.commands.push({
+		name: 'tally-file',
+		title: 'File a note',
+		description: 'Files a note.',
+		effects: ['store-write'],
+		confirm_prompt: PROMPT,
+		input_schema: {
+			type: 'object',
+			properties: {
+				place: { type: 'string', title: 'Place', enum: ['a b', 'a  b', ' a b'] },
+				first: { type: 'string', title: 'First', enum: ['Choose', 'a'] },
+				name: { type: 'string', title: 'Name', maxLength: 80, description: 'What to call it.' },
+			},
+			required: ['place'],
+			additionalProperties: false,
+		},
+	});
+	await writeFile(file, JSON.stringify(manifest));
+	site = await serveDeployment({
+		config: [
+			'deployment_version = 4',
+			'',
+			deploymentEntry('tally', copy),
+			'',
+			'[copilot]',
+			'default = "scripted"',
+			'',
+			'[[copilot.providers]]',
+			'id = "scripted"',
+			'kind = "test"',
+			'model = "script"',
+		].join('\n'),
+		sandbox: true,
+	});
+	browser = await launchEngine();
+});
+afterAll(async () => {
+	await browser?.close();
+	await site?.close();
+	if (copy) await rm(copy, { recursive: true, force: true });
+});
+
+/** Where each of `pieces`, found one after the other in the text of `box`, stands: its left edge and its line's top. */
+const places = (box: Locator, pieces: string[]) =>
+	box.evaluate((element, pieces) => {
+		const text = element.firstChild as Text;
+		let from = 0;
+		return pieces.map((piece) => {
+			const at = text.data.indexOf(piece, from);
+			if (at < 0) throw new Error(`No ${JSON.stringify(piece)} in ${JSON.stringify(text.data)}`);
+			from = at + piece.length;
+			const range = document.createRange();
+			range.setStart(text, at);
+			range.setEnd(text, from);
+			const { left, top, height } = range.getBoundingClientRect();
+			return { left, top, height };
+		});
+	}, pieces);
+
+/** The top of the line that each character of `piece` stands on. */
+const tops = (box: Locator, piece: string) =>
+	box.evaluate((element, piece) => {
+		const text = element.firstChild as Text;
+		const at = text.data.indexOf(piece);
+		if (at < 0) throw new Error(`No ${JSON.stringify(piece)}`);
+		return Array.from(piece, (_, index) => {
+			const range = document.createRange();
+			range.setStart(text, at + index);
+			range.setEnd(text, at + index + 1);
+			return Math.round(range.getBoundingClientRect().top);
+		});
+	}, piece);
+
+/** How far the ink of the marks piled on a letter reaches above its line's foot, in lines: 1 is the foot of the line above. */
+const reach = (box: Locator, mark: string) =>
+	box.evaluate((element, mark) => {
+		const { font, lineHeight } = getComputedStyle(element);
+		const canvas = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+		canvas.font = font;
+		const [pile] = new RegExp(`.${mark}+`, 'u').exec(element.textContent ?? '') ?? [];
+		if (!pile) throw new Error('No pile of marks');
+		return canvas.measureText(pile).actualBoundingBoxAscent / Number.parseFloat(lineHeight);
+	}, mark);
+
+/** Whether `pieces` stand on one line of `box`, from left to right as they are written. */
+async function inOrder(box: Locator, pieces: string[]): Promise<void> {
+	const found = await places(box, pieces);
+	const lefts = found.map(({ left }) => left);
+	expect(lefts, pieces.join(' ')).toEqual([...lefts].sort((one, other) => one - other));
+	expect(new Set(lefts).size, pieces.join(' ')).toBe(pieces.length);
+	const tops = found.map(({ top }) => top);
+	const half = Math.min(...found.map(({ height }) => height)) / 2;
+	expect(Math.max(...tops) - Math.min(...tops), pieces.join(' ')).toBeLessThan(half);
+}
+
+/** What holds in each place: `box` is the input as it shows it. */
+async function reads(box: Locator): Promise<void> {
+	// The rest of the key is on the next lines at most, never 60 lines away.
+	const [start, rest] = await places(box, ['first', 'everything']);
+	if (!start || !rest) throw new Error('No key to measure');
+	expect(rest.top - start.top).toBeLessThan(start.height * 8);
+	await inOrder(box, ['turned', 'one', 't', 'w', 'o']);
+	await inOrder(box, ['to', 'דנה', 'רון', 'Ada']);
+	await inOrder(box, ['שם', '5']);
+	// The spaces are there to see, so `size: 5` never stands alone on a line, as the real one does.
+	const lines = await tops(box, '}size: 5\\');
+	expect([lines[0], lines.at(-1)]).toContain(lines[1]);
+	// The marks that stay on the letter end at the foot of the line above, and never in its letters.
+	expect(await reach(box, '\u0301')).toBeLessThan(1.5);
+	expect(await reach(box, '\uFC5E')).toBeLessThan(1.7);
+	// Nothing is left out, and nothing is there that a person can't see but the marks round the Hebrew.
+	const words = (await box.textContent()) as string;
+	expect(words.split('\n')).toEqual([
+		`"first${'\\n'.repeat(60)}everything": "yes"`,
+		'turned: "one\\u{202E}two"',
+		'to: ["\u2068דנה\u2069", "\u2068רון\u2069", "Ada"]',
+		'\u2068שם\u2069: 5',
+		`note: "hi${'\\u{20}'.repeat(200)}size: 5${'\\u{20}'.repeat(200)}"`,
+		'size: 5000',
+		`last: "e${'\u0301'.repeat(4)}${'\\u{301}'.repeat(26)}"`,
+		`high: "\u2068x${'\uFC5E'.repeat(4)}\u2066${'\\u{FC5E}'.repeat(36)}\u2069\u200B\u2069"`,
+	]);
+}
+
+const SHOWN_TITLE = 'Keep a \\u{202E}note';
+const SHOWN_PROMPT = 'Keep this \\u{2066}note\\u{200B}?';
+
+/** Refuse `command` from now on, in words of a server's; they show as {@link SHOWN_REFUSAL}. */
+const refuse = (page: Page, command: string) =>
+	page.evaluate((command) => {
+		const { kernel } = document.querySelector('loam-shell') as unknown as {
+			kernel: { call(name: string, input?: unknown): Promise<unknown> };
+		};
+		const call = kernel.call.bind(kernel);
+		kernel.call = async (name, input) =>
+			name === command
+				? { success: false, error: { code: 'NO', message: 'No\u202E way', suggestion: 'Ask' } }
+				: call(name, input);
+	}, command);
+const SHOWN_REFUSAL = 'No\\u{202E} way. Ask';
+
+/**
+ * Give every prompt `suggested` as the input a copilot suggested. The kernel gives it beside its sentence
+ * (`kernel/src/copilot/enforce.test.ts`): here it is put there.
+ */
+const suggest = (page: Page, suggested: unknown) =>
+	page.evaluate((suggested) => {
+		const { kernel } = document.querySelector('loam-shell') as unknown as {
+			kernel: { call(name: string, input?: unknown): Promise<{ data?: unknown }> };
+		};
+		const call = kernel.call.bind(kernel);
+		kernel.call = async (name, input) => {
+			const answer = await call(name, input);
+			if (name !== 'overlay-list') return answer;
+			const { overlays } = answer.data as { overlays: Array<{ for?: { input?: unknown } }> };
+			for (const each of overlays) if (each.for) each.for.input = suggested;
+			return answer;
+		};
+	}, suggested);
+
+describe('#6490: an input hides nothing in the question that shows it', () => {
+	it('in the slot', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await page.evaluate((input) => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, input: unknown): Promise<unknown> };
+			};
+			void shell.kernel.call('tally-note', input);
+		}, INPUT);
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		expect(await slot.locator('h2').textContent()).toBe(`Run ${SHOWN_TITLE}?`);
+		expect(await slot.locator('#modal-body').textContent()).toBe(SHOWN_PROMPT);
+		await reads(slot.locator('.details'));
+		await refuse(page, 'overlay-dismiss');
+		await slot.getByRole('button', { name: 'Decline', exact: true }).click();
+		await expect.poll(() => slot.locator('.error').textContent()).toBe(SHOWN_REFUSAL);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it("in the fields of the slot's Run prompt, which sends a choice as the app wrote it", async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await kernelCall(page, 'palette-run', { command: 'tally-keep' });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		expect(await slot.locator('h2').textContent()).toBe(SHOWN_TITLE);
+		expect(await slot.locator('#modal-body').textContent()).toBe(
+			'Keeps "a\\u{202E} note. It runs with: nothing'
+		);
+		// A screen reader has the same words: the label names the control, and the hint describes it.
+		const choice = slot.getByLabel('Ki\\u{202E}nd (required)', { exact: true });
+		const hint = slot.locator(`#${await choice.getAttribute('aria-describedby')}`);
+		expect(await hint.textContent()).toBe('Pick\\u{200B} one');
+		expect(await choice.locator('option').allTextContents()).toEqual([
+			'Choose',
+			'plain',
+			'one\\u{202E}two',
+		]);
+		await choice.selectOption({ label: 'one\\u{202E}two' });
+		await slot.getByRole('button', { name: 'Run', exact: true }).click();
+		// Its confirmation takes the slot. Had the shown words been sent, their backslash would be doubled here.
+		const details = slot.locator('.details');
+		await expect.poll(() => details.count()).toBe(1);
+		expect(await details.textContent()).toBe('kind: "one\\u{202E}two"');
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it("in the slot's prompt for what a copilot suggested, above its fields", async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await suggest(page, INPUT);
+		await kernelCall(page, 'palette-run', { command: 'tally-keep' });
+		const slot = page.locator('loam-modal dialog[open]');
+		await reads(slot.locator('.fields > .details'));
+		expect(await slot.locator('.fields > .details + .field select').count()).toBe(1);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('keeps a long suggested input, the question, each field and both answers in reach', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await suggest(
+			page,
+			Object.fromEntries(Array.from({ length: 200 }, (_, line) => [`line${line}`, line]))
+		);
+		const slot = page.locator('loam-modal dialog[open]');
+		const details = slot.locator('.details');
+		/** Whether a part is wholly in sight, in the window, the dialog and the part that scrolls between. */
+		const inSight = (part: Locator) =>
+			part.evaluate((element) => {
+				const at = element.getBoundingClientRect();
+				const frames = [element.closest('dialog'), element.closest('.content')].flatMap((frame) =>
+					frame && frame !== element ? [frame.getBoundingClientRect()] : []
+				);
+				return (
+					at.height > 0 &&
+					[...frames, { top: 0, bottom: window.innerHeight }].every(
+						({ top, bottom }) => at.top >= top - 0.5 && at.bottom <= bottom + 0.5
+					)
+				);
+			});
+		const held = {
+			title: slot.locator('h2'),
+			words: slot.locator('#modal-body'),
+			cancel: slot.getByRole('button', { name: 'Cancel', exact: true }),
+			run: slot.getByRole('button', { name: 'Run', exact: true }),
+		};
+		const fields = ['Place (required)', 'First', 'Name'].map((name) => slot.getByLabel(name));
+		for (const size of [
+			{ width: 1440, height: 900 },
+			{ width: 720, height: 450 },
+			{ width: 360, height: 640 },
+		]) {
+			const at = `${size.width} by ${size.height}`;
+			const holds = async (when: string) => {
+				for (const [name, part] of Object.entries(held))
+					expect(await inSight(part), `${name} ${when} at ${at}`).toBe(true);
+			};
+			await page.setViewportSize(size);
+			await kernelCall(page, 'palette-run', { command: 'tally-file' });
+			await expect.poll(() => slot.count(), { message: at }).toBe(1);
+			await holds('at first');
+			expect(await slot.locator('.content').evaluate((box) => box.scrollTop), at).toBe(0);
+			// With the keyboard: focus starts on the first field, and each is in sight once it has it.
+			for (const [index, field] of fields.entries()) {
+				await expect
+					.poll(() => field.evaluate((input) => input.matches(':focus')), { message: at })
+					.toBe(true);
+				await expect.poll(() => inSight(field), { message: `field ${index} at ${at}` }).toBe(true);
+				await holds(`on field ${index}`);
+				await page.keyboard.press('Tab');
+			}
+			// WebKit's Tab goes to fields alone, as Safari's does unless a person sets it otherwise.
+			await fields[0]?.focus();
+			if (ENGINE !== 'webkit') {
+				await page.keyboard.press('Shift+Tab');
+				expect(await details.evaluate((box) => box.matches(':focus')), at).toBe(true);
+				await page.keyboard.press('End');
+			} else {
+				await details.focus();
+				await page.keyboard.press('End');
+			}
+			await expect
+				.poll(() => details.evaluate((box) => box.scrollTop + box.clientHeight - box.scrollHeight))
+				.toBeGreaterThan(-2);
+			await holds('with the input at its end');
+			// With the mouse: the wheel over the input scrolls it back, then over the fields brings the last one.
+			await details.hover();
+			await page.mouse.wheel(0, -20_000);
+			await expect.poll(() => details.evaluate((box) => box.scrollTop), { message: at }).toBe(0);
+			const between = await slot.locator('.content').boundingBox();
+			if (!between) throw new Error('No fields');
+			await page.mouse.move(between.x + between.width / 2, between.y + between.height - 4);
+			await page.mouse.wheel(0, 20_000);
+			await expect.poll(() => inSight(fields[2] as Locator), { message: at }).toBe(true);
+			await holds('with the last field in sight');
+			await held.cancel.click();
+			await expect.poll(() => slot.count(), { message: at }).toBe(0);
+		}
+		// No two choices read alike in the list, which folds spaces.
+		await kernelCall(page, 'palette-run', { command: 'tally-file' });
+		await expect.poll(() => slot.count()).toBe(1);
+		const lists = await slot
+			.locator('select')
+			.evaluateAll((all) =>
+				all.map((list) => [...(list as HTMLSelectElement).options].map((option) => option.text))
+			);
+		expect(lists).toEqual([
+			['Choose', 'a b', 'a\\u{20}\\u{20}b', '\\u{20}a b'],
+			['Choose', '"Choose"', '"a"'],
+		]);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('says a run that failed after its prompt closed as it shows any text, cut at no code point', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await kernelCall(page, 'palette-run', { command: 'tally-file' });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		await page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, input?: unknown): Promise<unknown> };
+			};
+			const call = kernel.call.bind(kernel);
+			kernel.call = async (name, input) => {
+				if (name !== 'palette-run') return call(name, input);
+				const { prompt } = input as { prompt: string };
+				await call('overlay-dismiss', { overlayId: prompt, reason: 'user' });
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				return {
+					success: false,
+					error: { code: 'NO', message: `No\u202E${'x'.repeat(184)}\u202E way` },
+				};
+			};
+		});
+		await slot.getByRole('button', { name: 'Run', exact: true }).click();
+		const toast = page.locator('loam-toast');
+		await expect.poll(() => toast.count()).toBe(1);
+		expect(await toast.evaluate((one) => (one as unknown as { message: string }).message)).toBe(
+			`No\\u{202E}${'x'.repeat(184)}`
+		);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it("shows the shell's own, and nothing raw, while the words do not load, then asks for them again", async () => {
+		const { page } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		let blocked = true;
+		await page.route(/\/assets\/preview-words-[\w-]{8}\.js$/, (route) =>
+			blocked ? route.abort() : route.continue()
+		);
+		await agentCall(page, 'tally-note', { size: 1 });
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const inbox = page.locator('loam-main loam-inbox');
+		const status = inbox.locator('.status');
+		await expect
+			.poll(() => status.textContent())
+			.toBe('The inbox did not load. Check your connection, then open it again.');
+		expect(await inbox.locator('li').count()).toBe(0);
+		await page.evaluate((input) => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, input: unknown): Promise<unknown> };
+			};
+			void shell.kernel.call('tally-note', input);
+		}, INPUT);
+		const raised = async () => {
+			const listed = (await kernelCall(page, 'overlay-list')) as { data: { overlays: unknown[] } };
+			return listed.data.overlays.length;
+		};
+		await expect.poll(raised).toBe(1);
+		const toast = page.locator('loam-toast');
+		const slot = page.locator('loam-modal dialog[open]');
+		await kernelCall(page, 'toast-show', { message: 'Saved' });
+		await expect.poll(() => toast.count()).toBe(1);
+		expect(await slot.count()).toBe(0);
+		// The next read asks for the file again.
+		blocked = false;
+		await kernelCall(page, 'toast-show', { message: 'Saved again' });
+		await expect.poll(() => slot.count()).toBe(1);
+		expect(await slot.locator('h2').textContent()).toBe(`Run ${SHOWN_TITLE}?`);
+		await expect.poll(() => status.textContent()).toBe('');
+		await expect.poll(() => inbox.locator('.input').first().textContent()).toBe('size: 1');
+		await page.context().close();
+	});
+
+	it('in the inbox', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await agentCall(page, 'tally-note', INPUT);
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const item = page.locator('loam-main loam-inbox .notice').first();
+		await expect.poll(() => item.locator('h2').textContent()).toBe(SHOWN_TITLE);
+		expect(await item.locator('.body').first().textContent()).toBe(SHOWN_PROMPT);
+		expect(
+			await item.getByRole('button', { name: `Confirm ${SHOWN_TITLE}`, exact: true }).count()
+		).toBe(1);
+		await reads(item.locator('.input'));
+		await refuse(page, 'notification-act');
+		await item.getByRole('button', { name: `Decline ${SHOWN_TITLE}`, exact: true }).click();
+		const status = page.locator('loam-main loam-inbox .status');
+		await expect.poll(() => status.textContent()).toBe(SHOWN_REFUSAL);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it("in the copilot's cards", async () => {
+		const { page, errors } = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		await mountCards(page);
+		const cards = page.locator('#cards-test loam-copilot-panel .cards');
+		const card = cards.locator('violet-approval-card');
+		await card.waitFor();
+		expect(await card.locator('.card-header').textContent()).toBe('Mail\\u{202E} asks');
+		expect(await card.locator('.card-title').textContent()).toBe(SHOWN_TITLE);
+		expect(await card.locator('p').nth(2).textContent()).toBe(SHOWN_PROMPT);
+		await reads(card.locator('.card-input'));
+		await reads(cards.locator('.suggestion .card-input'));
+		// A server's preview is read in the same question, so nothing in it changes places either.
+		const preview = card.locator('.card-preview');
+		await inOrder(preview.nth(1), ['שם', '5']);
+		await inOrder(preview.nth(2), ['to', 'דנה', 'רון', 'Ada']);
+		// The fake kernel refuses the answer.
+		await card.locator('violet-button').first().click();
+		await expect.poll(() => card.locator('.card-error').textContent()).toBe(SHOWN_REFUSAL);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+});
+
+describe('#6490: the longest input a command takes', () => {
+	/** The kernel takes 256 KiB of arguments. */
+	const LONGEST = 256 * 1024;
+	/**
+	 * What nothing here may take, in milliseconds: over 8 times what it takes on a desk's computer, for a slow or busy one.
+	 * What these hold off took from 12 seconds to minutes there.
+	 */
+	const LIMIT = 8_000;
+	const page = async () => {
+		const opened = await browser.newPage();
+		const source = await readFile(
+			new URL('../../../chrome/dist/preview-words.js', import.meta.url),
+			'utf8'
+		);
+		await opened.addScriptTag({
+			type: 'module',
+			content: `${source}\nglobalThis.words = { inputWords, previewWords, visible };`,
+		});
+		await opened.waitForFunction(() => 'words' in globalThis);
+		return opened;
+	};
+
+	it('is shown at once, whatever is in it', { timeout: 180_000 }, async () => {
+		const opened = await page();
+		// Each repeated to 256 KiB, after `head` where that makes it worse: every rule's own worst text.
+		const texts: Record<string, [text: string, head?: string]> = {
+			letters: ['a'],
+			digits: ['1'],
+			keycaps: ['1\uFE0F'],
+			spaces: [' '],
+			quotes: ['"', 'א'],
+			backslashes: ['\\', 'א'],
+			overrides: ['\u202E'],
+			marks: ['\u0301'],
+			'marks on an Arabic letter': ['\u0301', 'ب'],
+			'marks between joiners': ['\u0301\u0301\u0301\u0301\u200C', 'ب'],
+			'Arabic joiners': ['ب\u200C'],
+			'Indic joiners': ['क्\u200D'],
+			'right to left': ['א'],
+			'escapes right to left': ['\n', 'א'],
+			'emoji with joiners': ['👨\u200D👩\u200D'],
+			'emoji with a selector': ['❤\uFE0F'],
+			'flags in tags': ['🏴\u{E0067}'],
+		};
+		for (const [name, [text, head = '']] of Object.entries(texts)) {
+			const took = await opened.evaluate(
+				({ text, head, longest, limit }) => {
+					const { words } = globalThis as unknown as {
+						words: Record<'inputWords' | 'visible' | 'previewWords', (input: unknown) => unknown>;
+					};
+					const long =
+						head + text.repeat(Math.floor(longest / new TextEncoder().encode(text).length));
+					const inputs: Array<() => unknown> = [
+						() => words.inputWords({ long, [long]: 1 }),
+						() => words.visible(long),
+						() =>
+							words.previewWords({ command: 'x', digest: 'd', labels: 'per-part', data: { long } }),
+					];
+					// Tried again only when it took too long: a busy computer holds one up, a slow rule holds up all.
+					return inputs.map((run) => {
+						let took = limit;
+						for (let turn = 0; turn < 3 && took >= limit; turn++) {
+							const start = performance.now();
+							run();
+							took = performance.now() - start;
+						}
+						return took;
+					});
+				},
+				{ text, head, longest: LONGEST, limit: LIMIT }
+			);
+			expect(Math.max(...took), name).toBeLessThan(LIMIT);
+		}
+		await opened.close();
+	});
+
+	it('is laid out at once where it is written right to left', { timeout: 180_000 }, async () => {
+		const opened = await page();
+		const texts: Record<string, unknown> = {
+			'a list of 1,500 names': Array(1500).fill('אבגדהוזחטי'),
+			'2,000 letters, each with a quote': 'א"'.repeat(2000),
+			'2,000 short lines': 'שלום\n'.repeat(2000),
+		};
+		for (const [name, to] of Object.entries(texts)) {
+			const took = await opened.evaluate(
+				({ to, limit }) => {
+					const { words } = globalThis as unknown as {
+						words: { inputWords(input: unknown): string };
+					};
+					const box = document.createElement('p');
+					box.style.cssText =
+						'inline-size: 420px; font: 14px/20px monospace; white-space: pre-wrap; overflow-wrap: anywhere';
+					document.body.replaceChildren(box);
+					let took = limit;
+					for (let turn = 0; turn < 3 && took >= limit; turn++) {
+						box.textContent = '';
+						box.getBoundingClientRect();
+						const start = performance.now();
+						box.textContent = words.inputWords({ to });
+						box.getBoundingClientRect();
+						took = performance.now() - start;
+					}
+					return took;
+				},
+				{ to, limit: LIMIT }
+			);
+			expect(took, name).toBeLessThan(LIMIT);
+		}
+		await opened.close();
+	});
+
+	it("stands where it stood without the shell's zero width spaces, which only let a line wrap", async () => {
+		const opened = await page();
+		for (const text of [
+			'אב"גד',
+			'אב"',
+			'"אב',
+			'שלום\nעולם\nab',
+			'א\n ב\n1, 2',
+			'א\u200Bב\u202Eג',
+			'א"b"ג',
+			'مرحبا "بكم"\n5',
+		]) {
+			const [now, without] = await opened.evaluate((text) => {
+				const { words } = globalThis as unknown as {
+					words: { inputWords(input: unknown): string };
+				};
+				const shown = words.inputWords({ to: text, [text]: [text, 'x'] });
+				// Any such space is the shell's own: an app's is a code point.
+				return [shown, shown.replace(/[\u2000-\u200B]/g, '')].map((shown) => {
+					const box = document.createElement('p');
+					box.style.cssText = 'font: 14px/20px monospace; white-space: pre';
+					box.textContent = shown;
+					document.body.replaceChildren(box);
+					const node = box.firstChild as Text;
+					const places: Array<[string, number, number]> = [];
+					for (const [at, char] of [...shown].entries()) {
+						if (/[\u2000-\u200B\u2066-\u2069\n]/.test(char)) continue;
+						const range = document.createRange();
+						range.setStart(node, at);
+						range.setEnd(node, at + 1);
+						const { left, top } = range.getBoundingClientRect();
+						places.push([char, left, top]);
+					}
+					return places;
+				});
+			}, text);
+			expect(now?.length, text).toBeGreaterThan(10);
+			// WebKit rounds the edge of some letters down to a whole pixel where it measures them. A letter is 8 wide.
+			for (const [at, [char, left, top]] of (now ?? []).entries()) {
+				const was = without?.[at];
+				expect(was?.[0], text).toBe(char);
+				expect(Math.abs(left - (was?.[1] ?? 0)), `${char} in ${text}`).toBeLessThan(1);
+				expect(Math.abs(top - (was?.[2] ?? 0)), `${char} in ${text}`).toBeLessThan(1);
+			}
+		}
+		await opened.close();
+	});
+});
+
+/** A second panel over a kernel that answers one confirmation and one suggestion, as `copilot-cards.test.ts` puts one. */
+async function mountCards(page: Page): Promise<void> {
+	await agentCall(page, 'layout-set', { agents: { open: true } });
+	await page.waitForFunction(() => Boolean(customElements.get('loam-copilot-panel')));
+	await agentCall(page, 'layout-set', { agents: { open: false } });
+	const common = {
+		input: INPUT,
+		scope: { workspace: 'personal' },
+		expiresAt: Date.now() + 600_000,
+	};
+	await page.evaluate(
+		async (records) => {
+			const answers: Record<string, unknown> = {
+				'copilot-session-start': { session: { id: records.session.id } },
+				'copilot-session-get': records,
+				'copilot-provider-list': { providers: [{ id: 'scripted' }] },
+				'copilot-message-send': { turn: { seq: 1 } },
+			};
+			const holder = document.createElement('div');
+			holder.id = 'cards-test';
+			holder.style.cssText =
+				'position:fixed;inset-inline-end:0;inset-block-start:0;inline-size:480px;block-size:800px;background:var(--violet-color-surface-page)';
+			const panel = document.createElement('loam-copilot-panel') as HTMLElement & {
+				kernel: unknown;
+				submit(text: string): Promise<void>;
+				refresh(): Promise<void>;
+			};
+			panel.kernel = {
+				call: async (name: string) =>
+					name === 'notification-act'
+						? { success: false, error: { code: 'NO', message: 'No\u202E way', suggestion: 'Ask' } }
+						: { success: true, data: answers[name] ?? {} },
+			};
+			holder.append(panel);
+			document.body.append(holder);
+			void panel.submit('Hello');
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			await panel.refresh();
+		},
+		{
+			session: { id: 'cps_00000000000000aa', taint: [] },
+			turns: [{ seq: 1, state: 'done' }],
+			confirmations: [
+				{
+					...common,
+					id: 'ntf_aaaaaaaaaaaaaaaa',
+					state: 'pending',
+					title: TITLE,
+					header: 'Mail\u202E asks',
+					prompt: PROMPT,
+					command: 'tally-note',
+					danger: false,
+					preview: {
+						command: 'tally-show',
+						digest: 'd',
+						labels: 'per-part',
+						data: { שם: 5, to: ['דנה', 'רון', 'Ada'] },
+					},
+				},
+			],
+			suggestions: [
+				{
+					...common,
+					id: 'sug_00000000000000aa',
+					command: 'tally-note',
+					reasons: ['policy'],
+					sources: [],
+					ran: false,
+				},
+			],
+		}
+	);
+	await surfacesIdle(page);
+}

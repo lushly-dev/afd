@@ -1,10 +1,17 @@
 /**
  * @fileoverview A prompt's fields (phase 4 specification, 6.4): one line of text with no schema, a single field, or an
  * object's named fields, each a native control on the field tokens, with a label. Built with the DOM API, since the
- * kernel checks the value it reads on confirm and answers what fails.
+ * kernel checks the value it reads on confirm and answers what fails. Titles, hints and choices are an app's or a
+ * server's, so what hides in them is shown (7.2, #6490); a choice's value is sent as it is.
  */
 
 import type { PromptFieldV1, PromptSchemaV1 } from '@lushly-dev/loam-sdk';
+
+/** The words for what an app or a server chose, which the slot has loaded. */
+type Words = Pick<
+	typeof import('../preview-words.js'),
+	'choiceWords' | 'inputWords' | 'named' | 'visible'
+>;
 
 /** The fields, and how to read their value as the kernel takes it. */
 export interface PromptFields {
@@ -16,8 +23,12 @@ export interface PromptFields {
 
 let counter = 0;
 
+/** The first line of a list where nothing is chosen yet. */
+const CHOOSE = 'Choose';
+
 function control(
 	doc: Document,
+	{ choiceWords, visible }: Words,
 	field: PromptFieldV1,
 	value: unknown,
 	label: string
@@ -36,14 +47,15 @@ function control(
 		if (!field.enum.includes(value as string | number)) {
 			const none = doc.createElement('option');
 			none.value = '';
-			none.textContent = 'Choose';
+			none.textContent = CHOOSE;
 			none.selected = true;
 			select.append(none);
 		}
+		const shown = choiceWords(field.enum, CHOOSE);
 		for (const [index, choice] of field.enum.entries()) {
 			const option = doc.createElement('option');
 			option.value = String(index);
-			option.textContent = String(choice);
+			option.textContent = shown[index] as string;
 			option.selected = choice === value;
 			select.append(option);
 		}
@@ -75,24 +87,37 @@ function control(
 		const hint = doc.createElement('p');
 		hint.className = 'hint';
 		hint.id = `${id}-hint`;
-		hint.textContent = field.description;
+		hint.textContent = visible(field.description);
 		input.setAttribute('aria-describedby', hint.id);
 		row.append(name, input, hint);
 	} else row.append(name, input);
 	return { row, read, input };
 }
 
-/** The controls for `schema`, starting from `value`. */
+/**
+ * The controls for `schema`, starting from `value`, below the input a copilot suggested, which is shown whole: `value` may
+ * hold what no field shows.
+ */
 export function promptFields(
 	doc: Document,
+	words: Words,
 	schema: PromptSchemaV1 | undefined,
-	value: unknown
+	value: unknown,
+	suggested?: unknown
 ): PromptFields {
 	const element = doc.createElement('div');
 	element.className = 'fields';
+	if (suggested !== undefined) {
+		const details = doc.createElement('p');
+		details.className = 'details';
+		details.setAttribute('role', 'region');
+		details.setAttribute('aria-label', 'Details');
+		details.textContent = words.inputWords(suggested);
+		element.append(details);
+	}
 	if (schema?.type !== 'object') {
 		const field: PromptFieldV1 = schema ?? { type: 'string', maxLength: 1000 };
-		const one = control(doc, field, value, field.title ?? 'Answer');
+		const one = control(doc, words, field, value, words.named(field.title ?? 'Answer'));
 		element.append(one.row);
 		return { element, read: one.read, first: one.input };
 	}
@@ -103,9 +128,10 @@ export function promptFields(
 		const required = schema.required?.includes(key) === true;
 		const each = control(
 			doc,
+			words,
 			field,
 			given[key],
-			`${field.title ?? key}${required ? ' (required)' : ''}`
+			`${words.named(field.title ?? key)}${required ? ' (required)' : ''}`
 		);
 		if (required) each.input.setAttribute('aria-required', 'true');
 		first ??= each.input;

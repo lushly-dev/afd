@@ -174,6 +174,23 @@ const styles = [
 			display: flex;
 			min-block-size: calc(var(--violet-type-body-line) + var(--violet-space-inline-tight) * 2);
 		}
+		/*
+		 * The input a copilot suggested stands above the fields it fills. It scrolls by itself too, and the fields with it,
+		 * so the question and the answers stay in sight here as well. The room at the sides is for a field's focus ring, and
+		 * the scroll padding for WebKit, which brings a field's text into sight and not its edge.
+		 */
+		.content:has(> .fields > .details) {
+			overflow: auto;
+			scroll-padding-block: var(--violet-type-body-line);
+			min-block-size: calc(var(--violet-type-body-line) * 6);
+			margin-inline: calc(var(--violet-space-inline-tight) * -1);
+			padding-inline: var(--violet-space-inline-tight);
+		}
+		.fields > .details {
+			max-block-size: 25dvh;
+			box-sizing: border-box;
+			margin-block-end: var(--violet-space-stack-group);
+		}
 		.details {
 			flex: 1;
 			overflow: auto;
@@ -414,6 +431,8 @@ export class LoamModal extends FASTElement {
 		// An input that scrolls can be reached by the keyboard. A short one is no stop on the way to the answers.
 		const details = this.content.querySelector<HTMLElement>('.details');
 		if (details && details.scrollHeight > details.clientHeight) details.tabIndex = 0;
+		// A browser may keep how far the last question's fields were scrolled.
+		this.content.scrollTop = 0;
 		(this.#fields?.first ?? first)?.focus();
 		// In a window too low for all of it, a confirmation still starts with what is asked.
 		if (options.asks === 'confirmation') this.dialog.scrollTop = 0;

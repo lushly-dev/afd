@@ -21,7 +21,6 @@ import { Updates } from '@lushly-dev/fast-element';
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type {
 	OverlayAnchorV1,
-	OverlayFromV1,
 	OverlayResultV1,
 	OverlayV1,
 	PromptInputV1,
@@ -44,7 +43,6 @@ import {
 	TOAST_INBOX_EVENT,
 	type ToastTone,
 } from '../elements/toast.js';
-import { previewWords, slotWords } from '../preview-words.js';
 import { type AnchorOwner, anchorOwnerOf } from './anchors.js';
 import { focusFallback } from './focus-fallback.js';
 import type { OverlayLayer } from './overlays.js';
@@ -64,7 +62,7 @@ export type OverlayMounter = (
 
 /** What the `overlays` chunk takes from this one, passed rather than imported, so neither parts a chunk of its own. */
 export interface LayerHelpers {
-	ownerLine: typeof ownerLine;
+	ownerLine(from: OverlayV1['from']): string;
 	focusFallback: typeof focusFallback;
 	anchorOwnerOf: typeof anchorOwnerOf;
 	/** How a question shows, and its private answer callback (step 4). */
@@ -73,23 +71,9 @@ export interface LayerHelpers {
 	bindAnswer(question: LoamModal): void;
 }
 
-/** A confirmation's input as it will run, one line per field, as text (phase 4 specification, 7.2, R15). */
-export function inputWords(input: unknown): string {
-	if (input === null || typeof input !== 'object' || Array.isArray(input))
-		return JSON.stringify(input) ?? 'No input';
-	const entries = Object.entries(input as Record<string, unknown>);
-	return entries.length === 0
-		? 'No input'
-		: entries.map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n');
-}
-
-/** The owner line the shell shows (6.6): none for the shell's own. */
-export function ownerLine(from: OverlayFromV1 | undefined): string {
-	if (!from) return '';
-	return from.kind === 'app'
-		? `From ${from.title}`
-		: `From ${from.agent}, for ${from.person ?? 'you'}`;
-}
+/** Whether an overlay holds words an app, an agent or a server chose. The close prompt's are the shell's own (7.3). */
+const needsWords = ({ from, for: asks, kind }: OverlayV1): boolean =>
+	from !== undefined || (asks ? asks.kind !== 'close' : kind === 'prompt');
 
 export class OverlaySurfaces {
 	readonly #shell: LoamShell;
@@ -97,6 +81,8 @@ export class OverlaySurfaces {
 	readonly #find: AnchorFinder;
 	readonly #mountOf: OverlayMounter;
 	#layer: Promise<OverlayLayer> | undefined;
+	/** The words for what an app or a server chose (7.2, #6490), loaded with the first overlay that has any, and kept. */
+	#words: typeof import('../preview-words.js') | undefined;
 	readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
 	readonly #durations = new Map<string, number>();
 	#waiting = false;
@@ -144,12 +130,13 @@ export class OverlaySurfaces {
 					if (!ran.error) return;
 					const { message, suggestion, code } = ran.error;
 					const words = suggestion ? `${message}. ${suggestion}` : message;
-					if (question.overlayId === overlayId) question.refuse(words);
+					if (question.overlayId === overlayId)
+						question.refuse(this.#words?.visible(words) ?? words);
 					// The prompt has gone, so the run itself failed: said as long as a toast may last. A person's own
 					// decline needs no word.
 					else if (code !== 'CONFIRMATION_DECLINED')
 						void this.#kernel.call('toast-show', {
-							message: words.slice(0, 200),
+							message: this.#toastWords(words),
 							tone: 'danger',
 							durationMs: 30_000,
 						});
@@ -181,7 +168,8 @@ export class OverlaySurfaces {
 				}
 				if (!answered.error || question.overlayId !== overlayId) return;
 				const { message, suggestion } = answered.error;
-				question.refuse(suggestion ? `${message}. ${suggestion}` : message);
+				const words = suggestion ? `${message}. ${suggestion}` : message;
+				question.refuse(this.#words?.visible(words) ?? words);
 			})();
 	}
 
@@ -268,7 +256,7 @@ export class OverlaySurfaces {
 		this.#layer ??= import('./overlays.js').then(
 			({ createPopoverLayer }) =>
 				createPopoverLayer(this.#shell, this.#kernel, this.#find, {
-					ownerLine,
+					ownerLine: (from) => this.#ownerLine(from),
 					focusFallback,
 					anchorOwnerOf,
 					optionsOf: (overlay) => this.#optionsOf(overlay),
@@ -286,7 +274,18 @@ export class OverlaySurfaces {
 		const read = ++this.#reads;
 		const result = await this.#kernel.call<{ overlays: OverlayV1[] }>('overlay-list');
 		if (read !== this.#reads || !result.success || !result.data) return;
-		const { overlays } = result.data;
+		let { overlays } = result.data;
+		if (!this.#words && overlays.some(needsWords)) {
+			try {
+				this.#words = await import('../preview-words.js');
+			} catch (cause) {
+				reportError(cause);
+			}
+			if (read !== this.#reads) return;
+			// They did not load, so what an app or a server chose would show raw: only the shell's own shows. The next read
+			// asks for them again, as every engine does for a module that failed (#5855).
+			if (!this.#words) overlays = overlays.filter((each) => !needsWords(each));
+		}
 		const slot = overlays.find(({ kind }) => kind === 'modal' || kind === 'prompt');
 		const dialogs = overlays.filter((each) => each.kind === 'dialog' && !each.state);
 		const strips = overlays.filter(({ kind }) => kind === 'global');
@@ -410,7 +409,7 @@ export class OverlaySurfaces {
 			toast.overlayId = overlayId;
 			toast.message = message;
 			toast.tone = (tone ?? 'info') as ToastTone;
-			toast.from = ownerLine(from);
+			toast.from = this.#ownerLine(from);
 			// A toast that also landed in the inbox offers "Open inbox" (phase 4 specification, 6.7).
 			toast.notification = notification ?? '';
 			if (link) void this.#linkOf(toast, link);
@@ -484,16 +483,42 @@ export class OverlaySurfaces {
 		if (asks) options.asks = asks;
 		// A confirmation and the close prompt ask for no value (7.2, 7.3): a confirmation shows its input as it will run.
 		// A released mounted command's preview follows, as text, its server's words marked as such (phase 5's 7.2).
+		const words = this.#words;
 		if (asks === 'confirmation')
-			options.details = slotWords(
-				inputWords(overlay.for?.input),
-				previewWords(overlay.for?.preview)
+			options.details = words?.slotWords(
+				words.inputWords(overlay.for?.input),
+				words.previewWords(overlay.for?.preview)
 			);
-		else if (overlay.kind === 'prompt' && asks !== 'close' && layer) {
+		else if (overlay.kind === 'prompt' && asks !== 'close' && layer && words) {
 			const prompt = overlay.input as PromptInputV1;
-			options.fields = layer.promptFields(this.#shell.ownerDocument, prompt.schema, prompt.value);
+			options.fields = layer.promptFields(
+				this.#shell.ownerDocument,
+				words,
+				prompt.schema,
+				prompt.value,
+				overlay.for?.input
+			);
 		}
-		await modal.show(overlay.overlayId, overlay.input as QuestionInput, options);
+		const input = overlay.input as QuestionInput;
+		await modal.show(
+			overlay.overlayId,
+			(overlay.for && words?.questionWords(input, overlay.for)) || input,
+			options
+		);
+	}
+
+	/** The start of a message a server may have written, as long as a toast's may be, with no code point cut in two. */
+	#toastWords(message: string): string {
+		const shown = this.#words?.visible;
+		if (!shown) return 'The command did not run. Try again.';
+		const start = Array.from(message.slice(0, 400)).slice(0, 200);
+		while (shown(start.join('')).length > 200) start.pop();
+		return shown(start.join(''));
+	}
+
+	/** Whose an overlay is (6.6): none for the shell's own, and any other has its words loaded by its read. */
+	#ownerLine(from: OverlayV1['from']): string {
+		return this.#words?.ownerLine(from) ?? '';
 	}
 
 	/** How a question shows: its kind, its owner line, and an app's own element, mounted for it (6.4, 6.6). */
@@ -501,7 +526,7 @@ export class OverlaySurfaces {
 		const { element } = overlay.input as { element?: string };
 		return {
 			kind: overlay.kind as 'modal' | 'dialog' | 'prompt',
-			from: ownerLine(overlay.from),
+			from: this.#ownerLine(overlay.from),
 			element:
 				element !== undefined && overlay.from?.kind === 'app'
 					? this.#mountOf(overlay.owner, element, overlay.scope)

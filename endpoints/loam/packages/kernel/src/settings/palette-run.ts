@@ -314,10 +314,8 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					// them; with none, the prompt asks nothing and runs it as shown. One too long to show whole is not offered.
 					const shownInput = JSON.stringify(record.input ?? {}, null, 2) ?? '{}';
 					const says = record.says ? ` ${record.says}` : '';
-					const body = schema
-						? `The copilot suggested this, and ran nothing.${says} It starts from:\n${shownInput}`
-						: `The copilot suggested this, and ran nothing.${says} It runs with:\n${shownInput}`;
-					if (body.length > 1000) {
+					const body = `The copilot suggested this, and ran nothing.${says} It ${schema ? 'starts from' : 'runs with'}:`;
+					if (body.length + 1 + shownInput.length > 1000) {
 						return fail(
 							'VALIDATION_ERROR',
 							`The suggested input for '${input.command}' is too long to show whole, so it is not run from here`,
@@ -336,7 +334,15 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 								: { schema: { type: 'object', properties: {} } }),
 							confirmLabel: 'Run',
 						} as PromptInputV1,
-						{ for: { command: definition.name, kind: 'input', scope: record.scope } }
+						// The input apart from the sentence, so the shell shows it as it shows every input (#6490).
+						{
+							for: {
+								command: definition.name,
+								kind: 'input',
+								scope: record.scope,
+								input: structuredClone(record.input ?? {}),
+							},
+						}
 					);
 					opened(context);
 					suggested.set(prompt.overlayId, {

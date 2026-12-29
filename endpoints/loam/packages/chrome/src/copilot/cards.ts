@@ -11,7 +11,7 @@ import type {
 	CopilotConfirmationCardV1,
 	CopilotSuggestionCardV1,
 } from '@lushly-dev/loam-kernel/copilot';
-import { previewWords } from '../preview-words.js';
+import { inputWords, named, previewWords, visible } from '../preview-words.js';
 import { chainWords } from '../settings/autonomy-words.js';
 import type { CopilotPanelKernelV1 } from './conversation.js';
 
@@ -30,16 +30,6 @@ export interface SessionRecordsV1 {
 	confirmations: CopilotConfirmationCardV1[];
 	suggestions: CopilotSuggestionCardV1[];
 }
-
-/** An input as text, one line per field (phase 4's 7.2, as the inbox shows it). */
-export const inputWords = (input: unknown): string => {
-	if (input === null || typeof input !== 'object' || Array.isArray(input))
-		return JSON.stringify(input) ?? '';
-	const entries = Object.entries(input as Record<string, unknown>);
-	return entries.length === 0
-		? 'No input'
-		: entries.map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n');
-};
 
 /** Why the copilot asked, in words (6.2): the chain of rows, and taint's line when it lowered the mode. */
 export function askedWords(
@@ -86,6 +76,10 @@ export const endedWords = (state: CopilotConfirmationCardV1['state']): string =>
 				: state === 'withdrawn'
 					? 'Withdrawn'
 					: 'Waiting for you';
+
+/** Why an answer failed, in the words of whoever answered, which may be a server. */
+const failureWords = (error: { message: string; suggestion?: string }): string =>
+	visible(`${error.message}. ${error.suggestion ?? ''}`.trim());
 
 /** Maximum confirmations answered by one `confirmation-group-act` call (phase 5 specification, 9.5). */
 export const CONFIRMATION_GROUP_MAX = 20;
@@ -173,8 +167,9 @@ export function renderCards(
 	records: SessionRecordsV1 | null,
 	kernel: CopilotPanelKernelV1,
 	answered: () => void,
-	titleOf: (instance: string) => string = (instance) => instance
+	appTitle: (instance: string) => string = (instance) => instance
 ): void {
+	const titleOf = (instance: string) => named(appTitle(instance));
 	const doc = region.ownerDocument;
 	const reasons = refused.get(region) ?? new Map<string, string>();
 	refused.set(region, reasons);
@@ -249,7 +244,7 @@ export function renderCards(
 			reasons.delete(id);
 			failures.delete(id);
 			const showError = (err: { message: string; suggestion?: string }) => {
-				const why = text('p', `${err.message}. ${err.suggestion ?? ''}`.trim(), 'card-error');
+				const why = text('p', failureWords(err), 'card-error');
 				why.setAttribute('role', 'status');
 				reasons.set(id, why.textContent ?? '');
 				const errorHost = holder?.classList.contains('group-actions')
@@ -303,7 +298,7 @@ export function renderCards(
 								| undefined
 						)?.results?.find((item) => item.state === 'failed' && item.error);
 						if (failed?.error) {
-							const msg = `${failed.error.message}. ${failed.error.suggestion ?? ''}`.trim();
+							const msg = failureWords(failed.error);
 							reasons.set(id, msg);
 							if (failed.confirmation) {
 								failures.set(failed.confirmation, msg);
@@ -393,10 +388,11 @@ export function renderCards(
 		);
 		const summary = doc.createElement('div');
 		summary.setAttribute('slot', 'summary');
-		summary.append(text('p', card.header, 'card-header'), text('p', card.title, 'card-title'));
+		const title = visible(card.title);
+		summary.append(text('p', visible(card.header), 'card-header'), text('p', title, 'card-title'));
 		const detail = doc.createElement('div');
 		detail.setAttribute('slot', 'detail');
-		detail.append(text('p', card.prompt), text('p', inputWords(card.input), 'card-input'));
+		detail.append(text('p', visible(card.prompt)), text('p', inputWords(card.input), 'card-input'));
 		// A released mounted command's preview, as text (phase 5 specification, 7.2).
 		for (const line of previewWords(card.preview)) detail.append(text('p', line, 'card-preview'));
 		for (const line of askedWords(card, titleOf)) detail.append(text('p', line, 'card-why'));
@@ -413,7 +409,7 @@ export function renderCards(
 		if (card.state === 'pending') {
 			const confirm = button(
 				card.id,
-				`Confirm ${card.title}`,
+				`Confirm ${title}`,
 				() => kernel.call('notification-act', { notification: card.id, answer: 'confirm' }),
 				true
 			);

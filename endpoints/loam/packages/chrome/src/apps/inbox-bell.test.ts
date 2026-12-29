@@ -7,7 +7,7 @@
 import { createScopedWorkspace, NOTIFICATION_TABLE } from '@lushly-dev/loam-kernel/testing';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { watchInbox } from './inbox-bell.js';
+import { INBOX_KEYBOARD_PATH, watchInbox } from './inbox-bell.js';
 
 // The browser's `reportError`, which Node lacks: a read that throws fails the test.
 vi.stubGlobal('reportError', (error: unknown) => {
@@ -85,5 +85,102 @@ describe('the bell with a 64 KiB preview waiting (#2801)', () => {
 		expect(answer?.success, JSON.stringify(answer)).toBe(true);
 		// The confirmation is the one unread notice: counted, never a refusal read as 0.
 		expect(shell.unread).toBe(1);
+	});
+});
+
+describe('what the bell says of a new notice (#6490)', () => {
+	const NOTICE = { id: 'ntf_a', kind: 'notice', source: 'shell', title: 'Old' };
+	const PUSHED = { success: true, mutation: true, command: 'notification-push' };
+	/** The bell over a kernel whose list holds `top`, once it has begun. */
+	async function bell() {
+		const { kernel } = await createScopedWorkspace({ empty: true });
+		disposals.push(() => kernel.dispose());
+		const list: { top: object } = { top: NOTICE };
+		vi.spyOn(kernel, 'call').mockImplementation((async () => ({
+			success: true,
+			data: { notifications: [list.top], unread: 1 },
+		})) as unknown as typeof kernel.call);
+		let tell: (event: object) => void = () => {};
+		vi.spyOn(kernel, 'subscribe').mockImplementation(((listener: typeof tell) => {
+			tell = listener;
+			return () => {};
+		}) as unknown as typeof kernel.subscribe);
+		const said: string[] = [];
+		const shell = {
+			kernel,
+			unread: 0,
+			get announcement() {
+				return said.at(-1) ?? '';
+			},
+			set announcement(words: string) {
+				said.push(words);
+			},
+		};
+		watchInbox(shell, kernel);
+		await until(() => shell.unread === 1);
+		return { list, said, tell: (event: object) => tell(event) };
+	}
+	/** Long enough for what should not be said. */
+	const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+	it('says what hides in a title and in who left it, as the shell shows them', async () => {
+		const { list, said, tell } = await bell();
+		const from = { kind: 'app', title: 'Mail\u200B' };
+		list.top = { ...NOTICE, id: 'ntf_b', title: 'Done\u202E', from };
+		tell(PUSHED);
+		await until(() => said.length === 1);
+		list.top = { ...NOTICE, id: 'ntf_c', kind: 'confirmation', title: 'Send\u202E', from };
+		tell({ ...PUSHED, command: 'note-clear', inbox: true });
+		await until(() => said.length === 2);
+		expect(said).toEqual([
+			`New notice from Mail\\u{200B}: Done\\u{202E}. ${INBOX_KEYBOARD_PATH}`,
+			`From Mail\\u{200B}: confirm Send\\u{202E}? ${INBOX_KEYBOARD_PATH}`,
+		]);
+	});
+
+	const QUESTION = { ...NOTICE, id: 'ntf_q', kind: 'confirmation', title: 'Send' };
+	const RAISED = { success: false, mutation: true, command: 'note-send', inbox: true };
+	const READ = { success: true, mutation: true, command: 'notification-read' };
+	const SAID = `confirm Send? ${INBOX_KEYBOARD_PATH}`;
+
+	it('says a question once, whatever else changes the inbox meanwhile', async () => {
+		for (const ticks of [0, 1, 4, 8]) {
+			const { list, said, tell } = await bell();
+			list.top = QUESTION;
+			tell(RAISED);
+			for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
+			tell(READ);
+			await until(() => said.length > 0);
+			await settled();
+			expect(said, `${ticks} ticks`).toEqual([SAID]);
+		}
+	});
+
+	it('says a question whose event comes after a read that found it', async () => {
+		const { list, said, tell } = await bell();
+		list.top = QUESTION;
+		tell(READ);
+		tell(RAISED);
+		await until(() => said.length > 0);
+		await settled();
+		expect(said).toEqual([SAID]);
+	});
+
+	it('says a question whose words did not load, once the next read loads them', async () => {
+		const errors: unknown[] = [];
+		vi.stubGlobal('reportError', (error: unknown) => errors.push(error));
+		vi.doMock('../preview-words.js', () => {
+			throw new Error('Failed to fetch');
+		});
+		const { list, said, tell } = await bell();
+		list.top = QUESTION;
+		tell(RAISED);
+		await until(() => errors.length > 0);
+		expect(said).toEqual([]);
+		vi.doUnmock('../preview-words.js');
+		vi.resetModules();
+		tell(READ);
+		await until(() => said.length > 0);
+		expect(said).toEqual([SAID]);
 	});
 });

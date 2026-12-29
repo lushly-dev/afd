@@ -15,9 +15,8 @@ import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
 import { edgeMark } from '../elements/edge-mark.js';
 import type { LoamShell } from '../elements/shell.js';
-import { previewWords, visible } from '../preview-words.js';
 import { cutWords } from './inbox-cut.js';
-import { accessChanged, ownerWords } from './inbox-words.js';
+import { accessChanged } from './inbox-words.js';
 
 interface Answer<T = unknown> {
 	success: boolean;
@@ -41,11 +40,16 @@ function el(
 	return element;
 }
 
+/** The words for what an app or a server chose (7.2, #6490), loaded with the first page or answer. */
+let words: typeof import('../preview-words.js');
+
 /** A failure in words: its message and what to do, never a code alone. */
 const failed = (answer: Answer): string =>
-	[answer.error?.message ?? 'That did not work', answer.error?.suggestion]
-		.filter(Boolean)
-		.join('. ');
+	words.visible(
+		[answer.error?.message ?? 'That did not work', answer.error?.suggestion]
+			.filter(Boolean)
+			.join('. ')
+	);
 
 /** A time as the person's locale writes it. */
 const when = (value: number): string => {
@@ -56,17 +60,6 @@ const when = (value: number): string => {
 	} catch {
 		return '';
 	}
-};
-
-/** A confirmation's input as text, one line per field, never markup (7.2). */
-const inputWords = (input: unknown): string => {
-	if (input === undefined) return '';
-	if (input === null || typeof input !== 'object' || Array.isArray(input))
-		return JSON.stringify(input) ?? '';
-	const entries = Object.entries(input as Record<string, unknown>);
-	return entries.length === 0
-		? 'No input'
-		: entries.map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n');
 };
 
 /** How a confirmation that is no longer waiting ended (7.2), in words. */
@@ -335,7 +328,7 @@ export class LoamInbox extends HTMLElement {
 		this.#target = path === '' ? undefined : path;
 		await this.#read();
 		const target = this.#target;
-		if (target === undefined) return;
+		if (target === undefined || !words) return;
 		const find = () => this.#list.querySelector<HTMLElement>(`[data-id="${CSS.escape(target)}"]`);
 		if (!find() && this.kernel) {
 			const cleared = this.#cleared;
@@ -378,11 +371,25 @@ export class LoamInbox extends HTMLElement {
 		return made;
 	}
 
+	/** Load {@link words}, without which nothing is listed. One that failed is asked for again by the next read. */
+	async #load(): Promise<void> {
+		if (words) return;
+		try {
+			words = await import('../preview-words.js');
+			this.#say('');
+		} catch (cause) {
+			reportError(cause);
+			this.#say('The inbox did not load. Check your connection, then open it again.');
+		}
+	}
+
 	/** Read the first page again, or with `more` the next one after it. */
 	async #read(more = false): Promise<void> {
 		const kernel = this.kernel;
 		if (!kernel) return;
 		const mine = ++this.#reads;
+		await this.#load();
+		if (!words) return;
 		const answer = (await kernel.call<Page>('notification-list', {
 			body: true,
 			limit: PAGE,
@@ -424,13 +431,15 @@ export class LoamInbox extends HTMLElement {
 
 	/** Who left a notice (6.6), the kernel's owner line as a toast shows it; nothing for the shell's own. */
 	#from(notice: NotificationV1): string {
-		return ownerWords(notice.from);
+		return words.ownerLine(notice.from);
 	}
 
 	#item(notice: NotificationV1): HTMLElement {
 		const unread = notice.readAt === undefined;
-		const heading = el('h2', {}, notice.title);
 		const asked = notice.kind === 'confirmation' ? notice.confirmation : undefined;
+		// A question's title is its command's, which an app or a server chose (#6490).
+		const title = asked ? words.visible(notice.title) : notice.title;
+		const heading = el('h2', {}, title);
 		const pending = waiting(notice);
 		const whole = asked ? this.#whole.get(notice.id) : undefined;
 		const cut = cutWords(asked, whole !== undefined);
@@ -451,42 +460,42 @@ export class LoamInbox extends HTMLElement {
 				class: 'notice',
 				tabindex: '-1',
 				'data-id': notice.id,
-				'aria-label': `${notice.title}${unread ? ', unread' : ''}`,
+				'aria-label': `${title}${unread ? ', unread' : ''}`,
 				...(unread ? { 'data-unread': '' } : {}),
 				...(notice.id === this.#target ? { 'data-target': '' } : {}),
 			},
 			// A confirmation's header is the shell's, above the app's own words (7.2).
-			...(asked ? [el('p', { class: 'meta' }, asked.header)] : []),
+			...(asked ? [el('p', { class: 'meta' }, words.visible(asked.header))] : []),
 			heading,
 			el('p', { class: 'meta' }, meta.join(' · ')),
 			...(notice.body ? [el('p', { class: 'body' }, notice.body)] : []),
 			...(asked
 				? [
-						el('p', { class: 'body' }, asked.prompt),
+						el('p', { class: 'body' }, words.visible(asked.prompt)),
 						el(
 							'p',
 							{ class: 'body input' },
 							cut.includes('input')
 								? `The input is too long to list (${(asked.input as { bytes: number }).bytes} bytes)${pending ? ': show it before you answer' : ''}`
-								: inputWords(whole?.input ?? asked.input)
+								: words.inputWords(whole?.input ?? asked.input)
 						),
 						// A released mounted command's preview, as text (phase 5 specification, 7.2); a list cuts a long one (#2801).
-						...previewWords(whole?.preview ?? asked.preview).map((line) =>
-							el('p', { class: 'body preview' }, line)
-						),
+						...words
+							.previewWords(whole?.preview ?? asked.preview)
+							.map((line) => el('p', { class: 'body preview' }, line)),
 						// An `app-preview`'s grants and commands (phase 7's section 6), the draft author's words shown as text.
 						...(asked.grants ?? []).map((grant) =>
 							el(
 								'p',
 								{ class: 'body preview' },
-								`Grant ${grant.name}: ${visible(grant.reason ?? '')}`
+								`Grant ${grant.name}: ${words.visible(grant.reason ?? '')}`
 							)
 						),
 						...(asked.commands ?? []).map((command) =>
 							el(
 								'p',
 								{ class: 'body preview' },
-								`Command ${command.name}${command.title ? `: ${visible(command.title)}` : ''}`
+								`Command ${command.name}${command.title ? `: ${words.visible(command.title)}` : ''}`
 							)
 						),
 						...(cut.includes('preview')
@@ -511,23 +520,23 @@ export class LoamInbox extends HTMLElement {
 					await this.#write(
 						'notification-act',
 						{ notification: notice.id, answer: given },
-						(data) => `${notice.title}: ${(data as unknown as { state?: string }).state ?? given}`
+						(data) => `${title}: ${(data as unknown as { state?: string }).state ?? given}`
 					);
 				} finally {
 					this.#acting.delete(notice.id);
 				}
 			};
 			const decline = this.#button('Decline', answer('decline'), false, true);
-			decline.setAttribute('aria-label', `Decline ${notice.title}`);
+			decline.setAttribute('aria-label', `Decline ${title}`);
 			// The person sees the whole input and preview before Confirm is offered (blocker 9, #2801): read by its id, as a
 			// list never shows a long one.
 			if (cut) {
 				const show = this.#button(`Show the full ${cut}`, () => this.#readWhole(notice.id));
-				show.setAttribute('aria-label', `Show the full ${cut} of ${notice.title}`);
+				show.setAttribute('aria-label', `Show the full ${cut} of ${title}`);
 				actions.append(decline, show);
 			} else {
 				const confirm = this.#button('Confirm', answer('confirm'), !asked.danger, true);
-				confirm.setAttribute('aria-label', `Confirm ${notice.title}`);
+				confirm.setAttribute('aria-label', `Confirm ${title}`);
 				if (asked.danger) confirm.classList.add('danger');
 				actions.append(decline, confirm);
 			}
@@ -608,6 +617,8 @@ export class LoamInbox extends HTMLElement {
 		input: Record<string, unknown>,
 		said: (data: Record<string, number>) => string
 	): Promise<void> {
+		await this.#load();
+		if (!words) return;
 		const answer = (await this.kernel?.call<Record<string, number>>(name, input)) as
 			| Answer<Record<string, number>>
 			| undefined;
