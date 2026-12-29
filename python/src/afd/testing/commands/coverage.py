@@ -169,7 +169,7 @@ def _format_terminal(report: Any) -> str:
         f"  Commands tested: {s.commands_tested}",
     ]
     if s.commands_known is not None:
-        pct = f"{s.commands_coverage:.0%}" if s.commands_coverage is not None else "N/A"
+        pct = f"{s.commands_coverage:.1f}%" if s.commands_coverage is not None else "N/A"
         lines.append(f"  Commands coverage: {pct} ({s.commands_tested}/{s.commands_known})")
     if s.commands_untested:
         lines.append(f"  Untested: {', '.join(s.commands_untested)}")
@@ -187,7 +187,7 @@ def _format_markdown(report: Any) -> str:
         f"- **Commands tested**: {s.commands_tested}",
     ]
     if s.commands_known is not None:
-        pct = f"{s.commands_coverage:.0%}" if s.commands_coverage is not None else "N/A"
+        pct = f"{s.commands_coverage:.1f}%" if s.commands_coverage is not None else "N/A"
         lines.append(f"- **Coverage**: {pct}")
     if s.commands_untested:
         lines.append(f"- **Untested**: {', '.join(s.commands_untested)}")

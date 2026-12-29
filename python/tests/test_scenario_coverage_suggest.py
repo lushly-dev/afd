@@ -197,6 +197,25 @@ class TestScenarioCoverage:
         assert "tags" in entry
         assert "avg_steps" in entry
 
+    @pytest.mark.parametrize("output_format", ["terminal", "markdown"])
+    @pytest.mark.parametrize(
+        ("known_commands", "coverage", "display"),
+        [
+            (["other-cmd"], 0.0, "0.0%"),
+            (["test-cmd", "other-cmd"], 50.0, "50.0%"),
+            (["test-cmd"], 100.0, "100.0%"),
+        ],
+    )
+    def test_coverage_percentage(self, tmp_path, output_format, known_commands, coverage, display):
+        if coverage:
+            _write_scenario(str(tmp_path), "test.scenario.yaml", VALID_SCENARIO_YAML)
+        result = scenario_coverage_cmd(
+            {"directory": str(tmp_path), "known_commands": known_commands, "format": output_format}
+        )
+        assert result.success
+        assert result.data["summary"]["commands_coverage"] == coverage
+        assert f": {display}" in result.data["formatted_output"]
+
     def test_coverage_terminal_format(self, tmp_path):
         """Terminal format produces non-empty formatted output."""
         _write_scenario(str(tmp_path), "test.scenario.yaml", VALID_SCENARIO_YAML)
