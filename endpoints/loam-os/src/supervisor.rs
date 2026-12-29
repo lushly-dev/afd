@@ -227,6 +227,10 @@ struct Shared {
     /// they do. Each is a run this supervisor still holds, so there are at most as many as runs in
     /// flight, one a machine.
     retries: VecDeque<(String, Value)>,
+    /// Settles taken off the queue for this beat whose calls have yet to answer.
+    retrying: usize,
+    /// Override the wait between initial attempts for a host with a simulated outage.
+    settle_backoff: Option<Duration>,
     /// Why each run this supervisor let go of unsettled was let go, for the rebuild's `reason`.
     deferred: BTreeMap<String, &'static str>,
     /// Whether a rebuild from the records and the runtime is due.
@@ -836,8 +840,7 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             log: job.dirs.log(&job.run.id),
         };
         let input = observed.into_input(&job.run.id);
-        supervision.note_settle();
-        match settle(&job.run.id, &input, settles) {
+        match settle(&job.run.id, &input, settles, supervision) {
             Settled::Took => supervision.finish(&job.run.id),
             Settled::Refused => supervision.defer(&job.run.id, crate::recover::LOST_TO_SETTLE),
             Settled::Failed => supervision.retry_later(&job.run.id, input),
@@ -1024,8 +1027,7 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     if unstopped {
         input["unstopped"] = json!(true);
     }
-    supervision.note_settle();
-    match settle(&job.run.id, &input, settles) {
+    match settle(&job.run.id, &input, settles, supervision) {
         Settled::Took => {
             supervision.forget_logs(&job.run.id);
             supervision.finish(&job.run.id);
@@ -1452,7 +1454,13 @@ enum Settled {
 }
 
 /// Hand the run's end to the loop's `run-settle`, trying again when it does not take.
-fn settle(id: &str, input: &Value, settles: &mpsc::UnboundedSender<Settle>) -> Settled {
+fn settle(
+    id: &str,
+    input: &Value,
+    settles: &mpsc::UnboundedSender<Settle>,
+    supervision: &Supervision,
+) -> Settled {
+    let backoff = supervision.note_settle();
     for attempt in 0..SETTLE_TRIES {
         let (reply, answer) = std::sync::mpsc::channel();
         if settles
@@ -1478,7 +1486,7 @@ fn settle(id: &str, input: &Value, settles: &mpsc::UnboundedSender<Settle>) -> S
             Err(_) => return Settled::Failed,
         }
         if attempt + 1 < SETTLE_TRIES {
-            std::thread::sleep(SETTLE_BACKOFF);
+            std::thread::sleep(backoff);
         }
     }
     eprintln!(

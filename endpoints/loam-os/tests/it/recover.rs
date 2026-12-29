@@ -1628,9 +1628,23 @@ async fn a_run_in_flight_stays_running_while_the_runtime_is_away_and_is_settled_
     assert!(status["host"].get("restartedAt").is_none(), "{status}");
 }
 
+// All five attempts still run. The simulated outage lasts until the test clears it.
+async fn wait_for_held_settle(seeded: &Seeded) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while seeded.supervision.settles_held() == 0 {
+        assert!(
+            std::time::Instant::now() < until,
+            "the settle was never held (settles begun: {})",
+            seeded.supervision.settles_begun()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn an_end_whose_record_could_not_be_written_is_written_once_it_can() {
     let seeded = fixture::seed(&fixture::read("host"));
+    seeded.supervision.set_settle_backoff(Duration::ZERO);
     seeded.started().await;
     let machine = ok(
         &seeded.host,
@@ -1655,15 +1669,7 @@ async fn an_end_whose_record_could_not_be_written_is_written_once_it_can() {
         .records
         .set_runs_unwritable(Some("No space left on device"));
     seeded.runtime.release_steps();
-    // The supervisor tries five times, two seconds apart, then holds it for its beats.
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while seeded.supervision.settles_held() == 0 {
-        assert!(
-            std::time::Instant::now() < until,
-            "the settle was never held"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_for_held_settle(&seeded).await;
     assert_eq!(
         seeded.records.run(&run).unwrap().unwrap().state,
         RunState::Running
@@ -1691,6 +1697,7 @@ async fn an_end_whose_record_could_not_be_written_is_written_once_it_can() {
                 .run(&run)
                 .unwrap()
                 .is_some_and(|run| run.state == RunState::Passed)
+                && seeded.supervision.settles_held() == 0
         },
     )
     .await;
@@ -2159,6 +2166,7 @@ async fn a_container_gone_between_the_look_and_its_restart_is_gone() {
 #[tokio::test]
 async fn a_timed_out_run_reads_as_ended_only_once_its_machine_holds_the_stop() {
     let seeded = fixture::seed(&fixture::read("host"));
+    seeded.supervision.set_settle_backoff(Duration::ZERO);
     seeded.runtime.reach_timeouts_at_once();
     seeded.started().await;
     let (run, machine) = hanging_run(&seeded, "fix/a", 60).await;
@@ -2168,14 +2176,7 @@ async fn a_timed_out_run_reads_as_ended_only_once_its_machine_holds_the_stop() {
         .records
         .set_machines_unwritable(Some("No space left on device"));
     seeded.runtime.release_steps();
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while seeded.supervision.settles_held() == 0 {
-        assert!(
-            std::time::Instant::now() < until,
-            "the settle was never held"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_for_held_settle(&seeded).await;
     // The run does not read as ended while its machine cannot hold the stop, so no stop of an
     // ended run can free the machine first.
     assert_eq!(
@@ -2382,6 +2383,7 @@ async fn a_restart_between_the_machines_write_and_the_runs_keeps_the_hosts_verdi
     // The host times a step out at its own deadline; its cleanup is not confirmed, so the settle
     // holds the machine with the verdict, then the run's own write fails.
     let seeded = fixture::seed(&fixture::read("host"));
+    seeded.supervision.set_settle_backoff(Duration::ZERO);
     seeded.runtime.reach_timeouts_at_once();
     seeded.started().await;
     let (run, machine) = hanging_run(&seeded, "fix/a", 60).await;
@@ -2390,14 +2392,7 @@ async fn a_restart_between_the_machines_write_and_the_runs_keeps_the_hosts_verdi
         .records
         .set_runs_unwritable(Some("No space left on device"));
     seeded.runtime.release_steps();
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while seeded.supervision.settles_held() == 0 {
-        assert!(
-            std::time::Instant::now() < until,
-            "the settle was never held"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_for_held_settle(&seeded).await;
     let held = seeded.records.machine(&machine).unwrap().unwrap();
     assert!(held.stop_pending, "{held:?}");
     assert_eq!(
@@ -2439,6 +2434,7 @@ fn left_over() -> Value {
 #[tokio::test]
 async fn a_stop_that_is_not_confirmed_or_recorded_still_holds_its_machine() {
     let seeded = fixture::seed(&fixture::read("host"));
+    seeded.supervision.set_settle_backoff(Duration::ZERO);
     seeded.started().await;
     let machine = ok(
         &seeded.host,
@@ -2471,14 +2467,7 @@ async fn a_stop_that_is_not_confirmed_or_recorded_still_holds_its_machine() {
     assert_eq!(error.code, "RECORDS_UNWRITABLE", "{error:?}");
     // The step ends; its supervisor settles the run as stopped, its cleanup not confirmed.
     seeded.runtime.release_steps();
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while seeded.supervision.settles_held() == 0 {
-        assert!(
-            std::time::Instant::now() < until,
-            "the settle was never held"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_for_held_settle(&seeded).await;
     let container = format!("loam-os-{machine}");
     let before = seeded
         .runtime
