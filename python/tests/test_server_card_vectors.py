@@ -267,6 +267,55 @@ def _card_app(**options: Any) -> Any:
     )
 
 
+def _resolve_vector_host(case: Mapping[str, Any]) -> bytes:
+    if "host" in case:
+        return str(case["host"]).encode("utf-8")
+    parts = case["hostParts"]
+    text = f"{parts['prefix']}{parts['repeatChar'] * parts['repeatCount']}{parts['suffix']}"
+    return text.encode("utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", VECTORS["hostValidation"], ids=lambda c: c["id"])
+async def test_host_validation_vector(case: dict[str, Any]) -> None:
+    allowed = case.get("allowedHosts")
+    options: dict[str, Any] = {}
+    if allowed is not None:
+        options["transport_security"] = TransportSecuritySettings(allowed_hosts=list(allowed))
+    status, out = await _call_asgi(
+        _card_app(**options),
+        "GET",
+        "/mcp/server-card",
+        [(b"host", _resolve_vector_host(case))],
+    )
+    want = case["expect"]
+    expected_status = want["status"] if "status" in want else want["statusByLanguage"]["python"]
+    assert status == expected_status, case["id"]
+    if expected_status == 200:
+        assert out["access-control-allow-origin"] == b"*"
+    else:
+        assert "access-control-allow-origin" not in out
+        assert "etag" not in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "host"),
+    [
+        ("x.example:000080", b"x.example:80"),
+        ("x.example:000080:*", b"x.example:4321"),
+    ],
+)
+async def test_configured_padded_port_in_allowed_hosts_stays_refused(
+    entry: str, host: bytes
+) -> None:
+    app = _card_app(transport_security=TransportSecuritySettings(allowed_hosts=[entry]))
+    status, out = await _call_asgi(app, "GET", "/mcp/server-card", [(b"host", host)])
+    assert status == 421
+    assert "access-control-allow-origin" not in out
+    assert "etag" not in out
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("label", "headers", "raw_path"),

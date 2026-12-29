@@ -87,9 +87,17 @@ def _require_str(what: str, value: object) -> str:
     return value
 
 
-def _is_strict_port(port: str) -> bool:
-    # The length check comes first: int() raises on a string of thousands of digits.
-    return port.isascii() and port.isdigit() and len(port) <= 5 and int(port) <= 65535
+def _parse_strict_port(port: str, *, allow_padded_port: bool = True) -> int | None:
+    """Parse an ASCII decimal port in ``0..=65535``."""
+    if not port or not port.isascii() or not port.isdigit():
+        return None
+    # Drop leading zeros before length and int() checks when zero-padded ports are allowed,
+    # so thousands of zeros cannot trip Python's int_max_str_digits limit.
+    digits = (port.lstrip("0") or "0") if allow_padded_port else port
+    if len(digits) > 5:
+        return None
+    value = int(digits)
+    return value if value <= 65535 else None
 
 
 def _validate_authority(what: str, url: str, authority: str) -> None:
@@ -112,7 +120,7 @@ def _validate_authority(what: str, url: str, authority: str) -> None:
             if not _IPVFUTURE.fullmatch(inner):
                 raise bad() from None
         after = authority[close + 1 :]
-        if after and not (after.startswith(":") and _is_strict_port(after[1:])):
+        if after and not (after.startswith(":") and _parse_strict_port(after[1:]) is not None):
             raise bad()
         return
     if "]" in authority:
@@ -120,7 +128,7 @@ def _validate_authority(what: str, url: str, authority: str) -> None:
     host, sep, port = authority.partition(":")
     if not host or not _REG_NAME.fullmatch(host):
         raise bad()
-    if sep and not _is_strict_port(port):
+    if sep and _parse_strict_port(port) is None:
         raise bad()
 
 
@@ -413,7 +421,7 @@ _Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
 _Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
 
-def _parse_host(raw: bytes) -> tuple[str, int | None] | None:
+def _parse_host(raw: bytes, *, allow_padded_port: bool = True) -> tuple[str, int | None] | None:
     """Strictly parse ``host[:port]``: no userinfo, a valid bracketed IPv6, a numeric port."""
     try:
         text = raw.decode("ascii")
@@ -434,29 +442,32 @@ def _parse_host(raw: bytes) -> tuple[str, int | None] | None:
         after = text[close + 1 :]
         if not after:
             return f"[{host}]", None
-        if not after.startswith(":") or not _is_strict_port(after[1:]):
+        if not after.startswith(":"):
             return None
-        return f"[{host}]", int(after[1:])
+        parsed_port = _parse_strict_port(after[1:], allow_padded_port=allow_padded_port)
+        return (f"[{host}]", parsed_port) if parsed_port is not None else None
     if "]" in text:
         return None
     host, sep, port = text.partition(":")
     if not _REG_NAME.fullmatch(host) or ":" in port:
         return None
     if sep:
-        return (host.lower(), int(port)) if _is_strict_port(port) else None
+        parsed_port = _parse_strict_port(port, allow_padded_port=allow_padded_port)
+        return (host.lower(), parsed_port) if parsed_port is not None else None
     return host.lower(), None
 
 
 def _host_allowed(host: str, port: int | None, allowed_hosts: Sequence[str]) -> bool:
-    """Match the SDK's ``allowed_hosts`` forms: ``host:*`` (any port), ``host:port``, ``host``."""
+    """Match ``allowed_hosts`` entries: bare ``host`` and ``host:*`` match any port or no port;
+    ``host:port`` matches only that exact port."""
     for entry in allowed_hosts:
         entry = entry.strip()
         if entry.endswith(":*"):
-            parsed = _parse_host(entry[:-2].encode())
+            parsed = _parse_host(entry[:-2].encode(), allow_padded_port=False)
             if parsed is not None and parsed[0] == host:
                 return True
             continue
-        parsed = _parse_host(entry.encode())
+        parsed = _parse_host(entry.encode(), allow_padded_port=False)
         if parsed is not None and parsed[0] == host and parsed[1] in (None, port):
             return True
     return False
@@ -530,9 +541,12 @@ def wrap_server_card(
 
     Requests to the card route answer before ``app`` and any authorization layer it holds,
     behind ``Host`` validation and ``max_body_bytes``; every other request reaches ``app``
-    unchanged. ``allowed_hosts`` takes the SDK's forms (``host:*``, ``host:port``); ``None``
-    fails closed to the loopback hosts. ``nested_mount`` also matches ``/server-card``, for an
-    app mounted under a prefix-stripping router.
+    unchanged. ``allowed_hosts`` entries match case-insensitively (with normalized IPv6
+    addresses): a bare ``host`` or ``host:*`` matches that host with any port or no port, while
+    ``host:port`` matches that host only when the request carries that exact numeric port (a
+    missing or different port is refused); ``None`` fails closed to the loopback hosts.
+    ``nested_mount`` also matches ``/server-card``, for an app mounted under a prefix-stripping
+    router.
 
     The route is matched on the raw request path. An absolute-form target for the card route
     that an ASGI server passes through in ``raw_path`` (uvicorn with h11) is refused with 400,

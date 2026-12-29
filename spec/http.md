@@ -60,6 +60,14 @@ request:
   same-origin where the host permits same-origin) **MUST** be refused with HTTP `403`. `devMode`
   **MUST NOT** disable Host or Origin validation.
 
+*Non-normative note:* Allowlist entry forms differ by implementation rather than being fixed by
+this profile: TypeScript (`allowedHosts`) takes host names only (without ports); Rust
+(`allowed_hosts`) also takes `host:port`, which matches only that port, while a bare host name
+matches any port or none; Python (`allowed_hosts`) also takes `host:port` (matching only that port)
+and `host:*` (Python-only)—on `/mcp`, the Python MCP SDK matches bare `host` and `host:port`
+literally and requires a port for `host:*`, whereas on `/mcp/server-card` AFD matches bare `host`
+and `host:*` with any port or none.
+
 ## H5. Request body size cap
 
 An HTTP server **MUST** enforce a configurable request body size cap (default 1 MiB in TypeScript
