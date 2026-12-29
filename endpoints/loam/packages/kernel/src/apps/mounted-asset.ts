@@ -120,34 +120,44 @@ export interface Refused {
 
 const READ_AGAIN = 'Read it again; if it keeps failing, check the instance';
 
+/** A type as it is compared: in lower case, with no spaces. */
+export const mimeOf = (type: unknown): string =>
+	typeof type === 'string' ? type.replace(/\s+/g, '').toLowerCase() : '';
+
+/** How many bytes `blob` is, as base64 of at most 8 MiB decoded, or why it is refused in `what`'s words. */
+export function bytesOf(
+	blob: string,
+	what = { whole: "the image's bytes", most: 'Use an image of at most 8 MiB' }
+): number | Refused {
+	const tooLarge = { why: 'it is larger than 8 MiB', suggestion: what.most };
+	if (blob.length > BASE64_MAX) return tooLarge;
+	if (blob.length % 4 !== 0 || !BASE64.test(blob))
+		return {
+			why: 'its blob is not base64',
+			suggestion: `Encode ${what.whole} as standard base64, with no whitespace`,
+		};
+	const padding = blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0;
+	const bytes = (blob.length / 4) * 3 - padding;
+	return bytes > MOUNTED_ASSET_LIMITS.bytes ? tooLarge : bytes;
+}
+
 /**
  * A base64 image within {@link MOUNTED_ASSET_LIMITS}, or why not: one of its types, at most its bytes decoded, whose
- * first bytes are its type's signature. An asset an instance serves and a file a view hands it (`mounted-call.ts`)
+ * first bytes are its type's signature. An asset an instance serves and a picture a view hands it (`mounted-call.ts`)
  * are held to the same rule.
  */
 export function imageOf(
 	mimeType: unknown,
 	blob: string
 ): { mimeType: string; blob: string; bytes: number } | Refused {
-	const mime = typeof mimeType === 'string' ? mimeType.replace(/\s+/g, '').toLowerCase() : '';
+	const mime = mimeOf(mimeType);
 	if (!MOUNTED_ASSET_LIMITS.mime.includes(mime))
 		return {
 			why: 'its type is not PNG, JPEG, WebP, GIF or AVIF',
 			suggestion: `Use one of ${MOUNTED_ASSET_LIMITS.mime.join(', ')}`,
 		};
-	const tooLarge = {
-		why: 'it is larger than 8 MiB',
-		suggestion: 'Use an image of at most 8 MiB',
-	};
-	if (blob.length > BASE64_MAX) return tooLarge;
-	if (blob.length % 4 !== 0 || !BASE64.test(blob))
-		return {
-			why: 'its blob is not base64',
-			suggestion: "Encode the image's bytes as standard base64, with no whitespace",
-		};
-	const padding = blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0;
-	const bytes = (blob.length / 4) * 3 - padding;
-	if (bytes > MOUNTED_ASSET_LIMITS.bytes) return tooLarge;
+	const bytes = bytesOf(blob);
+	if (typeof bytes !== 'number') return bytes;
 	const head = Uint8Array.from(atob(blob.slice(0, 16)), (char) => char.charCodeAt(0));
 	if (!imageSignatureMatches(mime, head))
 		return {

@@ -5,8 +5,9 @@
  * this instance's catalog is looked in, so the view reaches no other app and no shell command.
  *
  * A picture travels inside the call, as a file argument the tool declares with `x-mcp-file` (MCP's draft for file
- * inputs). Its bytes are checked here and set apart from the input, so the limits, the journal and the gates see the
- * file's facts alone; `mounted.ts` puts the bytes back as it sends the call.
+ * inputs), and so do plain bytes, such as a part of a recording, for a tool that asks for them (#6453). Its bytes are
+ * checked here and set apart from the input, so the limits, the journal and the gates see the file's facts alone;
+ * `mounted.ts` puts the bytes back as it sends the call.
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
@@ -20,7 +21,7 @@ import { takeCall } from './call-rate.js';
 import { claimsIdentity, refuseIdentityClaim } from './engine-account.js';
 import { toolCallResult } from './handler-frame.js';
 import { createLimitGuard } from './limit-guard.js';
-import { imageOf, MOUNTED_ASSET_LIMITS } from './mounted-asset.js';
+import { bytesOf, imageOf, MOUNTED_ASSET_LIMITS, mimeOf } from './mounted-asset.js';
 import type { CatalogCommandV1 } from './mounted-catalog.js';
 import { VIEW_TASK } from './mounted-view-task.js';
 import { refuseRequest } from './support.js';
@@ -36,38 +37,90 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** A mark MCP's draft puts on an argument that is a file, at the top of a tool's input schema. */
 const FILE_MARK = 'x-mcp-file';
 
+/** The type of bytes nobody looks into: a tool takes them where its mark's `accept` names it, in so many words. */
+const PLAIN = 'application/octet-stream';
+
 const LOCAL_REF = /^#\/(\$defs|definitions)\/([^/]+)$/;
 
+/** A property or a shared definition of a schema, and those that refer to it. */
+interface Place {
+	schema: unknown;
+	from: Place[];
+	/** Whether a mark that holds for it names plain bytes. Undefined: it is no file. */
+	plain?: boolean;
+}
+
 /**
- * The arguments `schema` declares as files: its own top-level properties marked `x-mcp-file`, themselves or through a
- * local `$ref` or a branch, as a shared or a nullable one is. Each definition is read once, so a schema that refers to
- * itself many times over costs no more than its size.
+ * The arguments `schema` declares as files, each with whether it takes plain bytes too: its own top-level properties
+ * marked `x-mcp-file`, themselves or through a local `$ref` or a branch, as a shared or a nullable one is. A mark on the
+ * argument itself holds over what it refers to. Of several it leads to, one that names plain bytes holds.
+ *
+ * Each definition is read once, and a mark then goes back to all that lead to it. So definitions that refer to each
+ * other hide no mark, and a schema that refers to itself many times over costs no more than its size.
  */
-export function fileArgumentsOf(schema: unknown): string[] {
-	if (!isRecord(schema) || !isRecord(schema.properties)) return [];
-	const read = new Map<string, boolean>();
+export function fileArgumentsOf(schema: unknown): Map<string, boolean> {
+	if (!isRecord(schema) || !isRecord(schema.properties)) return new Map();
 	const definition = (ref: string): unknown => {
 		const [, group = '', key = ''] = LOCAL_REF.exec(ref) ?? [];
 		const shared = schema[group];
 		return isRecord(shared) && Object.hasOwn(shared, key) ? shared[key] : undefined;
 	};
-	const marked = (property: unknown): boolean => {
-		if (!isRecord(property)) return false;
-		if (isRecord(property[FILE_MARK])) return true;
-		const { $ref } = property;
-		if (typeof $ref === 'string') {
-			if (!read.has($ref)) {
-				read.set($ref, false);
-				read.set($ref, marked(definition($ref)));
+	const named = Object.entries(schema.properties).map(
+		([name, property]) => [name, { schema: property, from: [] } as Place] as const
+	);
+	const shared = new Map<string, Place>();
+	const marked: { plain: Place[]; picture: Place[] } = { plain: [], picture: [] };
+	// Both lists grow as they are walked.
+	const places = named.map(([, place]) => place);
+	for (const place of places) {
+		const parts = [place.schema];
+		for (const part of parts) {
+			if (!isRecord(part)) continue;
+			const { [FILE_MARK]: mark, $ref } = part;
+			if (isRecord(mark)) {
+				const plain = Array.isArray(mark.accept) && mark.accept.includes(PLAIN);
+				marked[plain ? 'plain' : 'picture'].push(place);
+				continue;
 			}
-			if (read.get($ref)) return true;
+			if (typeof $ref === 'string') {
+				let to = shared.get($ref);
+				if (!to) {
+					to = { schema: definition($ref), from: [] };
+					shared.set($ref, to);
+					places.push(to);
+				}
+				to.from.push(place);
+			}
+			for (const branches of [part.anyOf, part.oneOf, part.allOf])
+				if (Array.isArray(branches)) for (const branch of branches) parts.push(branch);
 		}
-		return [property.anyOf, property.oneOf, property.allOf].some(
-			(branches) => Array.isArray(branches) && branches.some(marked)
-		);
-	};
-	const { properties } = schema;
-	return Object.keys(properties).filter((name) => marked(properties[name]));
+	}
+	for (const kind of ['plain', 'picture'] as const)
+		for (const place of marked[kind]) {
+			if (place.plain !== undefined) continue;
+			place.plain = kind === 'plain';
+			for (const from of place.from) marked[kind].push(from);
+		}
+	return new Map(
+		named.flatMap(([name, { plain }]) => (plain === undefined ? [] : [[name, plain]]))
+	);
+}
+
+/** A file's own type, its size and the ending of the name it gets, or why it is refused. */
+function fileOf(mimeType: unknown, data: string, plain: boolean) {
+	const mime = mimeOf(mimeType);
+	if (plain && mime === PLAIN) {
+		const bytes = bytesOf(data, {
+			whole: 'the bytes',
+			most: 'Send at most 8 MiB in one call, and a larger file in parts',
+		});
+		return typeof bytes === 'number' ? { mimeType: PLAIN, bytes, ending: 'bin' } : bytes;
+	}
+	const image = imageOf(mime, data);
+	if (!('why' in image)) return { ...image, ending: image.mimeType.slice('image/'.length) };
+	return plain && !MOUNTED_ASSET_LIMITS.mime.includes(mime)
+		? { ...image, suggestion: `Send any other file with the type ${PLAIN}` }
+		: image;
 }
 
 const refused = (
@@ -78,8 +131,8 @@ const refused = (
 
 /**
  * A call's arguments with each declared file's bytes set apart. What stays is the file as the kernel describes it: an
- * id and a name of its own making, so a name or path the view gives never reaches the app, and the type and size it
- * read from the bytes.
+ * id and a name of its own making, so a name or path the view gives never reaches the app, the size it measured, and
+ * the type: a picture's, which its bytes show, or plain bytes'.
  *
  * @throws LoamKernelError `VIEW_CALL_REFUSED`, or `INPUT_TOO_LARGE` when the files are over the limit
  */
@@ -90,7 +143,7 @@ export function takeFiles(
 	const input: Record<string, unknown> = { ...given };
 	const files = new Map<string, string>();
 	let total = 0;
-	for (const name of fileArgumentsOf(schema)) {
+	for (const [name, plain] of fileArgumentsOf(schema)) {
 		const file = Object.hasOwn(given, name) ? given[name] : undefined;
 		// No file: the server's schema says whether the argument may be left out, null or the id of one it holds.
 		if (typeof file !== 'object' || file === null) continue;
@@ -99,22 +152,22 @@ export function takeFiles(
 				`'${name}' is a file, and it holds no bytes`,
 				"Pass { mimeType, data } with the file's bytes as base64 in `data`"
 			);
-		const image = imageOf(file.mimeType, file.data);
-		if ('why' in image) throw refused(`'${name}' was not sent: ${image.why}`, image.suggestion);
-		total += image.bytes;
+		const taken = fileOf(file.mimeType, file.data, plain);
+		if ('why' in taken) throw refused(`'${name}' was not sent: ${taken.why}`, taken.suggestion);
+		total += taken.bytes;
 		if (total > MOUNTED_ASSET_LIMITS.bytes)
 			throw refused(
 				'The files of one call are over 8 MiB together',
 				'Send them in separate calls',
 				'INPUT_TOO_LARGE'
 			);
-		files.set(name, image.blob);
+		files.set(name, file.data);
 		const id = `file-${files.size}`;
 		input[name] = {
 			id,
-			name: `${id}.${image.mimeType.slice('image/'.length)}`,
-			mimeType: image.mimeType,
-			size: image.bytes,
+			name: `${id}.${taken.ending}`,
+			mimeType: taken.mimeType,
+			size: taken.bytes,
 		};
 	}
 	return { input, files };
