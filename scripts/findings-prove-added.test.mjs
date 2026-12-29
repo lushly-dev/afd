@@ -995,6 +995,8 @@ process.exit(0);
 					proveAddedFiles({
 						...args,
 						botcore: vitestBotcore,
+						// Fake pnpm builds nothing, so no make process needs the clock to catch up.
+						sleep: async () => {},
 						proofRoot: proofs,
 						env: {
 							...process.env,
