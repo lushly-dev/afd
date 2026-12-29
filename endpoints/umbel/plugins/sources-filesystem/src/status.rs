@@ -80,7 +80,7 @@ fn inspect(
     };
     let mut files = 0usize;
     let (mut new, mut modified, mut unchanged, mut skipped) = (0usize, 0usize, 0usize, 0usize);
-    let mut changed = Changes::default();
+    let mut pending = Vec::new();
     let mut new_paths: Vec<&str> = Vec::new();
     for candidate in &candidates {
         let key = directories
@@ -109,8 +109,8 @@ fn inspect(
             }
             Some(seen) => {
                 modified += usize::from(counts(Some(seen)));
-                if seen.stored.is_some() && readable(cx, space, id, &candidate.id)? {
-                    changed.add(&candidate.id, "modified");
+                if seen.stored.is_some() {
+                    pending.push((candidate.id.clone(), "modified"));
                 }
             }
         }
@@ -124,10 +124,15 @@ fn inspect(
             continue;
         }
         deleted += usize::from(counts(Some(seen)));
-        if let Ok(doc) = document_id(id, path, collection.kind)
-            && readable(cx, space, id, &doc)?
-        {
-            changed.add(&doc, "deleted");
+        if let Ok(doc) = document_id(id, path, collection.kind) {
+            pending.push((doc, "deleted"));
+        }
+    }
+    let visible = readable(cx, space, pending.iter().map(|(id, _)| id.clone()))?;
+    let mut changed = Changes::default();
+    for (id, change) in pending {
+        if visible.contains(&id) {
+            changed.add(&id, change);
         }
     }
     let (listed, more) = changed.json();

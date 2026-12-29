@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use umbel_okf::frontmatter::{Declared, Problem};
 use umbel_okf::{Ingest, Kind, analyze, document_id};
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
-use umbel_store::{AccessSet, ContentHash, Expect, Flag, Origin, Sensitivity};
+use umbel_store::{
+    AccessSet, ContentHash, DocMeta, Expect, Flag, MAX_DOC_EXISTS_LOOKUP, MAX_DOC_META_LOOKUP,
+    Origin, Sensitivity,
+};
 
 use crate::access::{self, Directories, INVALID_KEY, Inherit};
 use crate::collection::{self, Collection, MAX_FILES};
@@ -307,6 +310,8 @@ struct Sync<'a> {
     sealed: Option<&'a [String]>,
     /// An import's rules; none for a sync.
     import: Option<&'a Import>,
+    batch: &'a [Candidate],
+    metas: BTreeMap<String, DocMeta>,
 }
 
 impl Sync<'_> {
@@ -329,6 +334,40 @@ struct Work {
     state: State,
     /// The ids of the candidates that give no document: skipped, or gone before they were read.
     without: HashSet<String>,
+    // Skips can remove a stored document while walking a batch. Fetch its visibility
+    // before the delete, only if the batch actually encounters such a skip.
+    before_delete: Option<BTreeSet<String>>,
+    pending: Vec<Pending>,
+}
+
+struct Pending {
+    id: String,
+    change: &'static str,
+    warnings: Vec<&'static str>,
+}
+
+impl Work {
+    // Writes may change access. Resolve them after the batch, keeping the original order
+    // with deletions whose visibility was already checked before they were removed.
+    fn flush(&mut self, cx: &Cx, space: &str) -> Result<(), HostError> {
+        let visible = readable(
+            cx,
+            space,
+            self.pending
+                .iter()
+                .filter(|item| item.change != "deleted")
+                .map(|item| item.id.clone()),
+        )?;
+        for item in self.pending.drain(..) {
+            if item.change == "deleted" || visible.contains(&item.id) {
+                self.report.changes.add(&item.id, item.change);
+                for code in item.warnings {
+                    self.report.flagged.note_readable(code, &item.id);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -376,7 +415,7 @@ pub(crate) fn sync_collection(
             left.entry(doc).or_default().push(path.clone());
         }
     }
-    let run = Sync {
+    let mut run = Sync {
         cx,
         space,
         collection,
@@ -388,81 +427,103 @@ pub(crate) fn sync_collection(
         dry_run,
         sealed,
         import,
+        batch: &[],
+        metas: BTreeMap::new(),
     };
     let mut work = Work {
         report,
         state,
         without: HashSet::new(),
+        pending: Vec::new(),
+        before_delete: None,
     };
     let resume = import.and_then(|import| import.after.as_deref());
     let mut previous: Option<&str> = resume;
     let mut walked = true;
 
-    for candidate in &candidates {
-        if resume.is_some_and(|after| candidate.path.as_str() <= after) {
-            continue;
+    let start =
+        candidates.partition_point(|c| resume.is_some_and(|after| c.path.as_str() <= after));
+    'walk: for batch in candidates[start..].chunks(MAX_DOC_META_LOOKUP.min(MAX_DOC_EXISTS_LOOKUP)) {
+        work.flush(cx, space)?;
+        run.batch = batch;
+        work.before_delete = None;
+        if import.is_some() {
+            let ids: Vec<_> = batch
+                .iter()
+                .filter(|c| c.size <= collection.info.max_file_bytes)
+                .take(budget.files)
+                .map(|c| c.id.clone())
+                .collect();
+            run.metas = if ids.is_empty() {
+                BTreeMap::new()
+            } else {
+                cx.doc_metas(space, &ids)?
+            };
         }
-        let inherit = directories.inherit(&candidate.path, collection);
-        let key = inherit
-            .as_ref()
-            .map_or(INVALID_KEY, |inherit| inherit.key.as_str());
-        let seen = work.state.get(&candidate.path).cloned();
-        if let Some(seen) = &seen
-            && seen.size == candidate.size
-            && seen.mtime_ms == candidate.mtime_ms
-            && seen.cfg == run.digest
-            && seen.inherit == key
-        {
-            match &seen.skip {
-                Some(code) => {
-                    work.report.skips.add(code, &candidate.path);
-                    work.without.insert(candidate.id.clone());
-                }
-                None => {
-                    work.report.unchanged += 1;
-                    if run.reads_stored(Some(seen)) {
-                        work.report.readable.unchanged += 1;
+        for candidate in batch {
+            let inherit = directories.inherit(&candidate.path, collection);
+            let key = inherit
+                .as_ref()
+                .map_or(INVALID_KEY, |inherit| inherit.key.as_str());
+            let seen = work.state.get(&candidate.path).cloned();
+            if let Some(seen) = &seen
+                && seen.size == candidate.size
+                && seen.mtime_ms == candidate.mtime_ms
+                && seen.cfg == run.digest
+                && seen.inherit == key
+            {
+                match &seen.skip {
+                    Some(code) => {
+                        work.report.skips.add(code, &candidate.path);
+                        work.without.insert(candidate.id.clone());
+                    }
+                    None => {
+                        work.report.unchanged += 1;
+                        if run.reads_stored(Some(seen)) {
+                            work.report.readable.unchanged += 1;
+                        }
                     }
                 }
+                previous = Some(&candidate.path);
+                continue;
             }
-            previous = Some(&candidate.path);
-            continue;
-        }
-        // Check the collection's size cap before the run's budget: an oversized file is never read,
-        // costs no budget, and must not block later files or deletion cleanup.
-        if candidate.size > collection.info.max_file_bytes {
-            run.skip(
+            // Check the collection's size cap before the run's budget: an oversized file is never read,
+            // costs no budget, and must not block later files or deletion cleanup.
+            if candidate.size > collection.info.max_file_bytes {
+                run.skip(
+                    candidate,
+                    seen.as_ref(),
+                    "SOURCE_TOO_LARGE",
+                    None,
+                    key,
+                    &mut work,
+                )?;
+                previous = Some(&candidate.path);
+                continue;
+            }
+            // A sealed caller's budget is spent in `process`, on the files it can read alone.
+            if run.sealed.is_none() {
+                if budget.files == 0 || budget.bytes.saturating_add(candidate.size) > MAX_RUN_BYTES
+                {
+                    walked = false;
+                    break 'walk;
+                }
+                budget.files -= 1;
+            }
+            if run.process(
                 candidate,
                 seen.as_ref(),
-                "SOURCE_TOO_LARGE",
-                None,
+                inherit.as_ref(),
                 key,
+                budget,
                 &mut work,
-            )?;
-            previous = Some(&candidate.path);
-            continue;
-        }
-        // A sealed caller's budget is spent in `process`, on the files it can read alone.
-        if run.sealed.is_none() {
-            if budget.files == 0 || budget.bytes.saturating_add(candidate.size) > MAX_RUN_BYTES {
+            )? == Step::Stop
+            {
                 walked = false;
-                break;
+                break 'walk;
             }
-            budget.files -= 1;
+            previous = Some(&candidate.path);
         }
-        if run.process(
-            candidate,
-            seen.as_ref(),
-            inherit.as_ref(),
-            key,
-            budget,
-            &mut work,
-        )? == Step::Stop
-        {
-            walked = false;
-            break;
-        }
-        previous = Some(&candidate.path);
     }
 
     if !walked {
@@ -478,6 +539,13 @@ pub(crate) fn sync_collection(
             .filter(|(path, _)| !live.contains(path.as_str()))
             .map(|(path, entry)| (path.clone(), entry.clone()))
             .collect();
+        let visible = readable(
+            cx,
+            space,
+            gone.iter()
+                .filter(|(_, entry)| entry.stored.is_some())
+                .filter_map(|(path, _)| document_id(id, path, collection.kind).ok()),
+        )?;
         for (path, entry) in gone {
             // The document of a path that is gone stays when a file here holds its id now. A path
             // still in the state then is one whose document that file has yet to take over (a dry
@@ -486,10 +554,11 @@ pub(crate) fn sync_collection(
                 && document_id(id, &path, collection.kind)
                     .is_ok_and(|doc| run.ids.contains(&doc) && !work.without.contains(&doc));
             if !kept {
-                run.remove(&path, &entry, &mut work)?;
+                run.remove(&path, &entry, &visible, &mut work)?;
             }
         }
     }
+    work.flush(cx, space)?;
     if !dry_run && import.is_none() {
         let revs = work.state.save(
             cx,
@@ -544,7 +613,12 @@ impl Sync<'_> {
             && seen.stored.is_some()
             && self.import.is_none()
         {
-            self.remove(&candidate.path, seen, work)?;
+            let visible = match work.before_delete.take() {
+                Some(visible) => visible,
+                None => readable(self.cx, self.space, self.batch.iter().map(|c| c.id.clone()))?,
+            };
+            self.remove(&candidate.path, seen, &visible, work)?;
+            work.before_delete = Some(visible);
         }
         if !self.dry_run {
             work.state.set(
@@ -560,14 +634,20 @@ impl Sync<'_> {
     }
 
     /// Delete the document of a file that is gone (or is no longer a document).
-    fn remove(&self, path: &str, entry: &Entry, work: &mut Work) -> Result<(), HostError> {
+    fn remove(
+        &self,
+        path: &str,
+        entry: &Entry,
+        visible: &BTreeSet<String>,
+        work: &mut Work,
+    ) -> Result<(), HostError> {
         if entry.stored.is_some() {
             let Ok(id) = document_id(&self.collection.info.id, path, self.collection.kind) else {
                 work.state.remove(path);
                 return Ok(());
             };
             // Whether the caller may read it is decided before it is gone.
-            let visible = readable(self.cx, self.space, &self.collection.info.id, &id)?;
+            let visible = visible.contains(&id);
             if !self.dry_run {
                 let hash = entry
                     .hash
@@ -596,7 +676,11 @@ impl Sync<'_> {
             work.report.deleted += 1;
             if visible {
                 work.report.readable.deleted += 1;
-                work.report.changes.add(&id, "deleted");
+                work.pending.push(Pending {
+                    id,
+                    change: "deleted",
+                    warnings: Vec::new(),
+                });
             }
         }
         if !self.dry_run {
@@ -890,8 +974,8 @@ impl Sync<'_> {
             if is_person_at_cli(cx) && work.report.new_paths.len() < crate::report::LISTED_PATHS {
                 work.report.new_paths.push(candidate.path.clone());
             }
-        } else if readable(cx, space, &collection.info.id, &candidate.id)? {
-            work.report.changes.add(&candidate.id, change);
+        } else {
+            let mut warnings = Vec::new();
             for (flag, code) in [
                 (Flag::FieldsLimited, "FIELDS_LIMITED"),
                 (Flag::SchemaInvalid, "FRONTMATTER_SCHEMA"),
@@ -899,14 +983,17 @@ impl Sync<'_> {
                 (Flag::HiddenText, "CONTENT_FLAGGED"),
             ] {
                 if flags.contains(&flag) {
-                    work.report.flagged.note_readable(code, &candidate.id);
+                    warnings.push(code);
                 }
             }
             if analysis.okf_version_unknown {
-                work.report
-                    .flagged
-                    .note_readable("OKF_VERSION_UNKNOWN", &candidate.id);
+                warnings.push("OKF_VERSION_UNKNOWN");
             }
+            work.pending.push(Pending {
+                id: candidate.id.clone(),
+                change,
+                warnings,
+            });
         }
         Ok(Step::Go)
     }
@@ -930,7 +1017,7 @@ impl Sync<'_> {
         work: &mut Work,
     ) -> Result<Step, HostError> {
         let (cx, space) = (self.cx, self.space);
-        let stored = cx.doc_get(space, &candidate.id)?;
+        let stored = self.metas.get(&candidate.id);
         let remember = |work: &mut Work, rev: u64| {
             work.report.recorded.insert(
                 candidate.path.clone(),
@@ -949,10 +1036,10 @@ impl Sync<'_> {
         };
         // Unchanged only if the file decides the same access and sensitivity too: an operator who
         // tightens a rule and imports again changes the document.
-        if let Some(stored) = &stored
-            && stored.write.content_hash == *hash
-            && stored.write.access == *access
-            && stored.write.sensitivity == sensitivity
+        if let Some(stored) = stored
+            && stored.content_hash == *hash
+            && stored.access == *access
+            && stored.sensitivity == sensitivity
         {
             work.report.unchanged += 1;
             work.report.readable.unchanged += usize::from(readable_document);
@@ -962,7 +1049,7 @@ impl Sync<'_> {
         // Changed since the folder last agreed with it: moved to another revision, or deleted
         // (the sidecar records it, the store no longer has it). The person decides, by `force`.
         let recorded = import.recorded.get(&candidate.path);
-        let moved = match &stored {
+        let moved = match stored {
             Some(stored) => recorded != Some(&stored.rev),
             None => recorded.is_some(),
         };
@@ -972,9 +1059,7 @@ impl Sync<'_> {
         }
         let change = if stored.is_some() { "updated" } else { "added" };
         if !self.dry_run {
-            let expect = stored
-                .as_ref()
-                .map_or(Expect::Absent, |stored| Expect::Rev(stored.rev));
+            let expect = stored.map_or(Expect::Absent, |stored| Expect::Rev(stored.rev));
             match cx.doc_put(space, document, expect) {
                 Ok(meta) => {
                     work.report.revs.push(meta.rev);
