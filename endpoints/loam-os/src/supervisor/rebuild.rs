@@ -66,7 +66,8 @@ impl Supervision {
 
     /// How many `run-settle`s that did not take this supervisor holds, to call again.
     pub fn settles_held(&self) -> usize {
-        locked(&self.shared).retries.len()
+        let shared = locked(&self.shared);
+        shared.retries.len() + shared.retrying
     }
 
     /// Why this supervisor let go of the run `id` unsettled, if it did.
@@ -107,8 +108,15 @@ impl Supervision {
         locked(&self.shared).settles_begun
     }
 
-    pub(super) fn note_settle(&self) {
-        locked(&self.shared).settles_begun += 1;
+    /// Set the wait between a run's initial settle attempts before starting the run.
+    pub fn set_settle_backoff(&self, backoff: Duration) {
+        locked(&self.shared).settle_backoff = Some(backoff);
+    }
+
+    pub(super) fn note_settle(&self) -> Duration {
+        let mut shared = locked(&self.shared);
+        shared.settles_begun += 1;
+        shared.settle_backoff.unwrap_or(super::SETTLE_BACKOFF)
     }
 
     /// Ask for a rebuild: a stop the runtime did not confirm waits for one.
@@ -225,7 +233,18 @@ impl Supervision {
     }
 
     pub(super) fn take_retries(&self) -> Vec<(String, Value)> {
-        locked(&self.shared).retries.drain(..).collect()
+        let mut shared = locked(&self.shared);
+        shared.retrying += shared.retries.len();
+        shared.retries.drain(..).collect()
+    }
+
+    // A retryable end stays held continuously, including while the call is in progress.
+    fn retry_answered(&self, again: Option<(String, Value)>) {
+        let mut shared = locked(&self.shared);
+        shared.retrying -= 1;
+        if let Some(retry) = again {
+            shared.retries.push_back(retry);
+        }
     }
 }
 
@@ -253,10 +272,12 @@ impl Supervisor {
                 self.supervision.forget_logs(&id);
                 self.supervision.finish(&id);
             } else if retryable(&result) {
-                self.supervision.retry_later(&id, input);
+                self.supervision.retry_answered(Some((id, input)));
+                continue;
             } else {
                 self.supervision.defer(&id, crate::recover::LOST_TO_SETTLE);
             }
+            self.supervision.retry_answered(None);
         }
         if !self.supervision.rebuild_due() || !self.supervision.rebuild_may_try() {
             return;

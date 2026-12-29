@@ -212,3 +212,13 @@ fn a_missing_pass_line_is_the_branchs_unless_the_machine_cannot_be_reached() {
     assert_eq!(host.fault, Some("host"));
     assert!(host.reason.unwrap().contains("no such container"));
 }
+
+#[test]
+fn a_settle_stays_held_while_the_beat_tries_to_write_it() {
+    let (supervision, _supervisor) = supervision(Arc::default());
+    supervision.retry_later("r-1", json!({ "id": "r-1" }));
+    let batch = supervision.take_retries();
+    assert_eq!(batch.len(), 1);
+    // The write is still outstanding, even though the queue is empty.
+    assert_eq!(supervision.settles_held(), 1);
+}
