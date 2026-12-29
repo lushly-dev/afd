@@ -158,7 +158,7 @@ fn external_consumer_exercises_multi_caller_isolation_and_builder_helpers() {
                     quota: Quota::unlimited(),
                     retention: Retention::default(),
                     entries: vec![MemoryWrite {
-                        id: "mem-alice".to_owned(),
+                        id: "mem-000000000000000000000001".to_owned(),
                         class: MemoryClass::Semantic,
                         scope: MemoryScope {
                             space: "main".to_owned(),
@@ -178,7 +178,10 @@ fn external_consumer_exercises_multi_caller_isolation_and_builder_helpers() {
                         expires_at: expires,
                         supersedes: Vec::new(),
                         renew: None,
-                        envelope: sample_envelope("main", &["principal:human:alice"]),
+                        envelope: Envelope {
+                            valid_from: Some(umbel_store::memory::format_instant(now)),
+                            ..sample_envelope("main", &["principal:human:alice"])
+                        },
                     }],
                 },
             },
@@ -198,9 +201,14 @@ fn external_consumer_exercises_multi_caller_isolation_and_builder_helpers() {
         ..CallContext::default()
     });
     assert!(
-        bob.memory_get("main", "mem-alice", AsOf::at(now), ReadFlags::at(now))
-            .unwrap()
-            .is_none()
+        bob.memory_get(
+            "main",
+            "mem-000000000000000000000001",
+            AsOf::at(now),
+            ReadFlags::at(now)
+        )
+        .unwrap()
+        .is_none()
     );
     assert!(matches!(
         bob.doc_position_of("main", &alice_token),
@@ -332,7 +340,7 @@ fn edge_case_access_authority_and_token_precedence() {
                 quota: Quota::unlimited(),
                 retention: Retention::default(),
                 entries: vec![MemoryWrite {
-                    id: "mem-person".to_owned(),
+                    id: "mem-000000000000000000000002".to_owned(),
                     class: MemoryClass::Semantic,
                     scope: MemoryScope {
                         space: "main".to_owned(),
@@ -352,7 +360,10 @@ fn edge_case_access_authority_and_token_precedence() {
                     expires_at: expires,
                     supersedes: Vec::new(),
                     renew: None,
-                    envelope: sample_envelope("main", &["principal:human:alice"]),
+                    envelope: Envelope {
+                        valid_from: Some(umbel_store::memory::format_instant(now)),
+                        ..sample_envelope("main", &["principal:human:alice"])
+                    },
                 }],
             },
         },
@@ -377,7 +388,7 @@ fn edge_case_access_authority_and_token_precedence() {
     assert!(matches!(
         agent_on_behalf.memory_forget(
             "main",
-            umbel_sdk::umbel_store::ForgetSelector::Ids(vec!["mem-person".to_owned()])
+            umbel_sdk::umbel_store::ForgetSelector::Ids(vec!["mem-000000000000000000000002".to_owned()])
         ),
         Err(HostError::NotGranted(msg)) if msg.starts_with("MEMORY_AUTHORITY_TOO_LOW")
     ));
@@ -385,7 +396,7 @@ fn edge_case_access_authority_and_token_precedence() {
         agent_on_behalf.memory_confirm(
             "main",
             umbel_sdk::umbel_store::memory::Confirm {
-                id: "mem-person".to_owned(),
+                id: "mem-000000000000000000000002".to_owned(),
                 at: now + 10,
                 by: "human:alice".to_owned(),
                 equivalents: Vec::new(),

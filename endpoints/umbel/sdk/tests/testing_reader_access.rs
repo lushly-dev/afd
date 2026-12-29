@@ -74,7 +74,14 @@ fn reader_filter_hides_private_entries_across_families() {
     )
     .unwrap();
 
-    let mem = sample_memory_write("main", "mem-alice", "Secret", "Alice only", now, expires);
+    let mem = sample_memory_write(
+        "main",
+        "mem-000000000000000000000001",
+        "Secret",
+        "Alice only",
+        now,
+        expires,
+    );
     cx.memory_write(
         "main",
         MemoryWriteRequest {
@@ -101,9 +108,14 @@ fn reader_filter_hides_private_entries_across_families() {
     assert_eq!(cx.index_chunks("main", "docs/secret").unwrap().len(), 1);
     assert_eq!(cx.graph_subgraph("main").unwrap().nodes.len(), 1);
     assert!(
-        cx.memory_get("main", "mem-alice", AsOf::at(now), ReadFlags::at(now))
-            .unwrap()
-            .is_some()
+        cx.memory_get(
+            "main",
+            "mem-000000000000000000000001",
+            AsOf::at(now),
+            ReadFlags::at(now)
+        )
+        .unwrap()
+        .is_some()
     );
 
     let bob = cx.as_reader("human:bob").unwrap();

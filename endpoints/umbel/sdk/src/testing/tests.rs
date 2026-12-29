@@ -140,7 +140,11 @@ fn sample_memory_write(
         expires_at,
         supersedes: Vec::new(),
         renew: None,
-        envelope: sample_envelope(space, Some("agent")),
+        envelope: Envelope {
+            session: Some("sess-1".to_owned()),
+            valid_from: Some(umbel_store::memory::format_instant(at)),
+            ..sample_envelope(space, Some("agent"))
+        },
     }
 }
 
@@ -208,6 +212,14 @@ fn builder_configures_call_context_spaces_packs_config_clock_and_random() {
     assert_eq!(
         test_cx.pack_read("prompts", "greet.txt").unwrap(),
         b"Hello!"
+    );
+    assert_eq!(
+        test_cx.pack_read("prompts", "./greet.txt").unwrap(),
+        b"Hello!"
+    );
+    assert_eq!(
+        test_cx.pack_read("prompts", "bin/./raw.bin").unwrap(),
+        vec![1, 2, 3]
     );
     assert_eq!(
         test_cx.pack_read("prompts", "bin/raw.bin").unwrap(),
@@ -919,7 +931,15 @@ fn memory_and_memory_write_services_round_trip() {
             entries: vec![entry1.clone(), entry2.clone()],
         },
     };
-    let receipt = cx.memory_write("main", req.clone()).unwrap();
+    // A person can confirm an agent's capture on their behalf.
+    let agent = cx.with_call(CallContext {
+        actor_kind: "agent".into(),
+        actor_id: Some("bot".into()),
+        on_behalf_of: Some("human:ada".into()),
+        person: false,
+        ..cx.call().clone()
+    });
+    let receipt = agent.memory_write("main", req.clone()).unwrap();
     assert!(!receipt.replayed);
     assert_eq!(receipt.entries.len(), 2);
     assert_eq!(receipt.entries[0].state, EntryState::Created);
@@ -927,7 +947,7 @@ fn memory_and_memory_write_services_round_trip() {
     assert_eq!(cx.memory_key_file("main").unwrap(), KeyFileState::Present);
 
     // Idempotency replay.
-    let replay = cx.memory_write("main", req).unwrap();
+    let replay = agent.memory_write("main", req).unwrap();
     assert!(replay.replayed);
 
     // Get, history, list, recall, left_out, counts, usage, changes.
@@ -936,6 +956,8 @@ fn memory_and_memory_write_services_round_trip() {
         .unwrap()
         .unwrap();
     assert_eq!(rec.subject, "Editor preference");
+    assert_eq!(rec.scope.agent.as_ref().unwrap().id.as_deref(), Some("bot"));
+    assert_eq!(rec.provenance.agent, rec.scope.agent);
     assert_eq!(cx.memory_history("main", &entry1.id).unwrap().len(), 1);
 
     let list = cx

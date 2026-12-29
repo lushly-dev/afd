@@ -127,6 +127,10 @@ pub(crate) fn sample_memory_write(
         expires_at,
         supersedes: Vec::new(),
         renew: None,
-        envelope: sample_envelope(space, Some("agent")),
+        envelope: Envelope {
+            session: Some("sess-1".to_owned()),
+            valid_from: Some(umbel_store::memory::format_instant(at)),
+            ..sample_envelope(space, Some("agent"))
+        },
     }
 }

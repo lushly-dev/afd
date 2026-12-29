@@ -1,6 +1,6 @@
 //! Memory grant families for [`TestServices`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use umbel_store::memory::{
     ClassCounts, Confirm, EntryReceipt, EntryState, EraseTarget, ForgetReceipt, Invalidate,
@@ -8,7 +8,7 @@ use umbel_store::memory::{
     MAX_RECALL_LIMIT, MemoryChange, MemoryChangeKind, MemoryCounts, MemoryCursor, MemoryList,
     MemoryMeta, MemoryPage, MemoryReceipt, MemoryUsage, MemoryVersionMeta, Observations, Occur,
     QueryTerm, RecallHit, RecallPage, RecallQuery, ReindexReceipt, Retention, SweepReceipt,
-    TermField, WalState, content_hash_prefix_matches, erase_plan, memory_content_hash,
+    TermField, WalState, content_hash_prefix_matches, erase_plan,
 };
 use umbel_store::{
     AccessSet, AsOf, Authority, ForgetSelector, MemoryClass, MemoryRecord, Millis, ReadFlags,
@@ -131,6 +131,7 @@ fn derive_memory_access(
     share: Option<&str>,
     principal: &str,
     reader: &ReaderFilter,
+    sharing_writer: bool,
 ) -> Result<AccessSet, HostError> {
     let owner_token = format!("principal:{principal}");
     if path == MemoryPath::Capture {
@@ -138,10 +139,13 @@ fn derive_memory_access(
     }
     match share {
         None | Some("private") => AccessSet::new([owner_token]).map_err(store_error_to_host),
+        Some("space") if !sharing_writer => Err(HostError::NotGranted(
+            "MEMORY_SHARE_NOT_ALLOWED: sharing with the space needs a sharing writer".into(),
+        )),
         Some("space") => AccessSet::new(["space"]).map_err(store_error_to_host),
         Some(group) if group.starts_with("group:") => {
             let held = reader.token_list().unwrap_or_default();
-            if !held.iter().any(|token| token == group) {
+            if !sharing_writer || !held.iter().any(|token| token == group) {
                 return Err(HostError::NotGranted(format!(
                     "MEMORY_SHARE_NOT_ALLOWED: sharing with `{group}` needs a writer who holds it"
                 )));
@@ -163,6 +167,7 @@ fn derive_memory_authority(path: MemoryPath, person: bool) -> &'static str {
                 "agent"
             }
         }
+        MemoryPath::Capture if person => "transcript",
         MemoryPath::Capture => "agent",
         MemoryPath::Import => "import",
     }
@@ -547,7 +552,7 @@ impl MemoryWriteServices for TestServices {
     fn memory_write(
         &self,
         space: &str,
-        request: MemoryWriteRequest,
+        mut request: MemoryWriteRequest,
     ) -> Result<MemoryReceipt, HostError> {
         self.check_space_access(space)?;
         let mut state = lock_state(&self.state);
@@ -559,15 +564,23 @@ impl MemoryWriteServices for TestServices {
         } else {
             request.batch.at
         };
-        let space_state = state.space_mut(space)?;
-        let reader = self.reader_filter(space_state);
+        let reader = self.reader_filter(state.space(space)?);
+        let sharing_writer = self.person
+            || ((self.actor_kind == "human" || state.agents_may_share)
+                && reader
+                    .token_list()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|token| state.memory_writers.contains(token)));
         let derived_access = derive_memory_access(
             request.path,
             request.share.as_deref(),
             &caller_principal,
             &reader,
+            sharing_writer,
         )?;
-        // The host's order: every superseded record, then the replay, then the ids.
+        let space_state = state.space_mut(space)?;
+        // Check targets before batch validation, then replay before checking stored ids.
         for entry in &request.batch.entries {
             for old_id in &entry.supersedes {
                 let current = replaceable(self, space_state, old_id, &reader, &caller_principal)?;
@@ -579,21 +592,31 @@ impl MemoryWriteServices for TestServices {
                 }
             }
         }
-        if request.batch.entries.is_empty() {
-            return Err(HostError::Invalid(
-                "memory_write requires at least one entry".to_owned(),
-            ));
+        // Validate the host-derived fields, never the identity or authority sent by a plugin.
+        for entry in &mut request.batch.entries {
+            entry.scope.space = space.to_owned();
+            entry.scope.principal = caller_principal.clone();
+            entry.scope.agent = self.agent.clone();
+            entry.envelope.agent = self.agent.clone();
+            entry.access = derived_access.clone();
+            entry.envelope.space = space.to_owned();
+            entry.envelope.principal = Some(caller_principal.clone());
+            entry.envelope.authority = Some(derived_authority.to_owned());
+            entry.envelope.access = derived_access.tokens().to_vec();
+
+            entry.envelope.version = umbel_store::ENVELOPE_VERSION;
+            entry.envelope.delegation_chain = Some(self.delegation_chain.clone());
+            entry.envelope.confirmation = None;
+            entry.envelope.observed_at = umbel_store::memory::format_instant(at);
+            if entry.envelope.origin == umbel_store::Origin::Unspecified {
+                entry.envelope.origin = if derived_authority == "person" {
+                    umbel_store::Origin::UserStated
+                } else {
+                    umbel_store::Origin::AgentInferred
+                };
+            }
         }
-        if request
-            .batch
-            .entries
-            .iter()
-            .any(|entry| entry.supersedes.contains(&entry.id))
-        {
-            return Err(HostError::Invalid(
-                "memory write: a record cannot supersede itself".to_owned(),
-            ));
-        }
+        let (_, _, hashes) = request.batch.check(space).map_err(store_error_to_host)?;
         let idempotency = request
             .batch
             .idempotency
@@ -608,11 +631,8 @@ impl MemoryWriteServices for TestServices {
         }
 
         // Pre-validate every entry before mutating state so a failed batch writes nothing.
-        let mut seen_ids = BTreeSet::new();
         for entry in &request.batch.entries {
-            if space_state.memory_records.contains_key(&entry.id)
-                || !seen_ids.insert(entry.id.as_str())
-            {
+            if space_state.memory_records.contains_key(&entry.id) {
                 return Err(HostError::Conflict {
                     current: Some(entry.id.clone()),
                 });
@@ -623,57 +643,7 @@ impl MemoryWriteServices for TestServices {
         let mut superseded = Vec::new();
         let mut from_rev = None;
         let mut to_rev = None;
-        for mut entry in request.batch.entries {
-            for old_id in &entry.supersedes {
-                if let Some(versions) = space_state.memory_records.get_mut(old_id)
-                    && let Some(last) = versions.last_mut()
-                {
-                    let old_access = last.access.clone();
-                    let recorded = at.max(last.recorded_at);
-                    last.recorded_until = Some(recorded);
-                    let mut closed = last.clone();
-                    closed.record_version = closed.record_version.saturating_add(1);
-                    closed.recorded_at = recorded;
-                    closed.recorded_until = None;
-                    closed.valid_until =
-                        Some(entry.valid_from.max(last.valid_from.saturating_add(1)));
-                    // The mark by which `memory_sweep` finds it.
-                    closed.invalidation = Some(Invalidation {
-                        at: recorded,
-                        by: caller_principal.clone(),
-                        reason: InvalidationReason::Other,
-                        note: None,
-                    });
-                    closed.superseded_by = Some(entry.id.clone());
-                    let closed_version = closed.record_version;
-                    versions.push(closed);
-                    space_state.memory_rev = space_state.memory_rev.saturating_add(1);
-                    let rev = space_state.memory_rev;
-                    from_rev.get_or_insert(rev);
-                    space_state.memory_changes.push(StoredMemoryChange {
-                        change: MemoryChange {
-                            rev,
-                            kind: MemoryChangeKind::Invalidated,
-                            id: old_id.clone(),
-                            record_version: closed_version,
-                            trace_id: self.trace_id.clone(),
-                            principal: Some(caller_principal.clone()),
-                            at: recorded,
-                        },
-                        access: old_access,
-                    });
-                    superseded.push(old_id.clone());
-                }
-            }
-            entry.scope.space = space.to_owned();
-            entry.scope.principal = caller_principal.clone();
-            entry.access = derived_access.clone();
-            entry.envelope.space = space.to_owned();
-            entry.envelope.principal = Some(caller_principal.clone());
-            entry.envelope.authority = Some(derived_authority.to_owned());
-            entry.envelope.access = derived_access.tokens().to_vec();
-
-            let content_hash = memory_content_hash(&entry.subject, &entry.text);
+        for (entry, content_hash) in request.batch.entries.into_iter().zip(hashes) {
             let sessions = u64::from(entry.scope.session.is_some());
             let record = MemoryRecord {
                 id: entry.id.clone(),
@@ -707,7 +677,7 @@ impl MemoryWriteServices for TestServices {
             space_state.memory_rev = space_state.memory_rev.saturating_add(1);
             let rev = space_state.memory_rev;
             from_rev.get_or_insert(rev);
-            to_rev = Some(rev);
+
             space_state.memory_changes.push(StoredMemoryChange {
                 change: MemoryChange {
                     rev,
@@ -726,9 +696,51 @@ impl MemoryWriteServices for TestServices {
                 state: EntryState::Created,
                 expires_at: record.expires_at,
             });
+            for old_id in &record.supersedes {
+                if let Some(versions) = space_state.memory_records.get_mut(old_id)
+                    && let Some(last) = versions.last_mut()
+                {
+                    let old_access = last.access.clone();
+                    let recorded = at.max(last.recorded_at);
+                    last.recorded_until = Some(recorded);
+                    let mut closed = last.clone();
+                    closed.record_version = closed.record_version.saturating_add(1);
+                    closed.recorded_at = recorded;
+                    closed.recorded_until = None;
+                    closed.valid_until =
+                        Some(record.valid_from.max(last.valid_from.saturating_add(1)));
+                    // The mark by which `memory_sweep` finds it.
+                    closed.invalidation = Some(Invalidation {
+                        at: recorded,
+                        by: caller_principal.clone(),
+                        reason: InvalidationReason::Other,
+                        note: None,
+                    });
+                    closed.superseded_by = Some(record.id.clone());
+                    let closed_version = closed.record_version;
+                    versions.push(closed);
+                    space_state.memory_rev = space_state.memory_rev.saturating_add(1);
+                    let rev = space_state.memory_rev;
+
+                    space_state.memory_changes.push(StoredMemoryChange {
+                        change: MemoryChange {
+                            rev,
+                            kind: MemoryChangeKind::Invalidated,
+                            id: old_id.clone(),
+                            record_version: closed_version,
+                            trace_id: self.trace_id.clone(),
+                            principal: Some(caller_principal.clone()),
+                            at: recorded,
+                        },
+                        access: old_access,
+                    });
+                    superseded.push(old_id.clone());
+                }
+            }
             space_state
                 .memory_records
                 .insert(record.id.clone(), vec![record]);
+            to_rev = Some(space_state.memory_rev);
         }
         let receipt = MemoryReceipt {
             entries: receipts,
@@ -851,12 +863,20 @@ impl MemoryWriteServices for TestServices {
             .last_mut()
             .ok_or_else(|| memory_not_found(&request.id))?;
         if latest.scope.principal != caller {
-            return Err(HostError::NotGranted(format!(
-                "MEMORY_NOT_OWNED: `{caller}` does not own `{}`",
-                request.id
-            )));
+            return Err(HostError::Invalid(
+                "memory-confirm: a person confirms only their own records".into(),
+            ));
         }
-        check_memory_authority(self, latest)?;
+        if !latest.flags.is_empty()
+            || matches!(
+                latest.authority(),
+                Some(Authority::Person | Authority::Transcript)
+            )
+        {
+            return Err(HostError::Invalid(
+                "memory-confirm: flagged, transcript and person records are not confirmed".into(),
+            ));
+        }
         if !content_hash_prefix_matches(&latest.content_hash, &request.content_hash) {
             return Err(HostError::Conflict {
                 current: Some(latest.content_hash.as_str().to_owned()),
