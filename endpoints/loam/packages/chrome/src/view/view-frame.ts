@@ -339,7 +339,7 @@ export class LoamViewFrame extends FASTElement {
 			sandboxOrigin,
 			title: options.heading,
 			html: source.html,
-			...(broker.admit ? { admit: broker.admit } : {}),
+			admit: broker.admit,
 		});
 		this.#channel = channel;
 		this.#readDimensions();
@@ -349,8 +349,8 @@ export class LoamViewFrame extends FASTElement {
 			instance: options.port.instance,
 			hostVersion: options.hostVersion,
 			resource: options.resource,
-			...(options.command !== undefined ? { command: options.command } : {}),
-			...(options.mounted ? { quiet: true } : {}),
+			command: options.command,
+			quiet: options.mounted,
 			context: () => this.#context(),
 			// Only a document's editor, never its embed: an embed holds no draft and selects nothing (9.2).
 			...(options.document?.readOnly === false

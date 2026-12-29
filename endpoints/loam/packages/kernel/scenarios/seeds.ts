@@ -297,6 +297,8 @@ async function p4Base(
 		builder?: true;
 		/** Awaited each time the builder's check is loaded, before it is given: a test's turn between two awaits. */
 		appCheckGate?: () => Promise<void>;
+		/** The host's save of a file that a mounted app's page made (#6471). */
+		download?: KernelPorts['download'];
 	} = {}
 ): Promise<SeededKernel> {
 	const { mailfix, mailfixb } = extra;
@@ -327,6 +329,7 @@ async function p4Base(
 			}
 		: served.ports;
 	const builder = extra.builder ? await builderOptions(extra.appCheckGate) : undefined;
+	if (extra.download) Object.assign(ports, { download: extra.download });
 	if (builder) Object.assign(ports, { openHandlerWorker: builder.openHandlerWorker });
 	const store: DataAdapter = new MemoryAdapter();
 	const { summary } = await runBatch(store, [
@@ -504,6 +507,8 @@ export async function p5Base(options: {
 	builder?: true;
 	/** `p4-base`'s: awaited each time the builder's check is loaded. */
 	appCheckGate?: () => Promise<void>;
+	/** `p4-base`'s: the host's save of a file that a mounted app's page made (#6471). */
+	download?: KernelPorts['download'];
 }): Promise<SeededKernel> {
 	const provider = createScenarioProvider({
 		...(options.scripts ? { extra: options.scripts } : {}),
@@ -523,6 +528,7 @@ export async function p5Base(options: {
 		...(options.sandbox === false ? { sandbox: false as const } : {}),
 		...(options.builder ? { builder: true as const } : {}),
 		...(options.appCheckGate ? { appCheckGate: options.appCheckGate } : {}),
+		...(options.download ? { download: options.download } : {}),
 		extraProjects: [P5_RESTRICTED_PROJECT],
 		agentMembers: P5_AGENT_MEMBERS,
 		...(P5_OVERLAY_FILE.packs ? { packs: P5_OVERLAY_FILE.packs } : {}),

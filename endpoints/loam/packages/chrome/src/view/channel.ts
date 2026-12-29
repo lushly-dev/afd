@@ -26,7 +26,7 @@ export interface ChannelOptions {
 	 * 11's `messageBytes`): a refused request is answered with the refusal, a refused reply fails the request it answers,
 	 * and a refused notification is dropped.
 	 */
-	admit?: FrameAdmit;
+	admit?: FrameAdmit | undefined;
 }
 
 export type RequestHandler = (method: string, params: unknown) => Promise<unknown>;

@@ -8,6 +8,10 @@
  * private callback its renderer bound (`bindAnswer`), with its own id: no event carries an answer, so nothing else on the page, an
  * app's element inside it included, answers as the person (step 4's review). What the kernel accepted is told to
  * `hearAnswers`' listeners, and what it refused shows in place.
+ *
+ * It can open at any moment, under a pointer that is about to press something else. So its buttons take no pointer until it
+ * has been in sight for {@link HOLD_MS}, and a press meanwhile starts that time again (#6471). Keys and assistive technology
+ * wait for nothing.
  */
 
 import { css, FASTElement, html, observable, ref, Updates } from '@lushly-dev/fast-element';
@@ -21,6 +25,9 @@ import { actionButton } from '../apps/action-styles.js';
 import { deepActiveElement } from './events.js';
 import { trapTab } from './focus.js';
 import type { PromptFields } from './prompt-fields.js';
+
+/** How long a question is in sight before a pointer can answer it, as Chromium's own prompts have it. */
+const HOLD_MS = 500;
 
 /** What the shell shows: a modal's, a dialog's or a prompt's input. */
 export type QuestionInput = ModalInputV1 | DialogInputV1 | PromptInputV1;
@@ -51,6 +58,8 @@ const template = html<LoamModal>`
 		@cancel="${(x, c) => x.handleCancel(c.event)}"
 		@close="${(x) => x.handleClosed()}"
 		@keydown="${(x, c) => x.handleKeydown(c.event as KeyboardEvent)}"
+		@pointerdown="${(x) => x.handlePointer()}"
+		@mousedown="${(x, c) => x.handleMouse(c.event)}"
 	>
 		<p class="from" ?hidden="${(x) => !x.from}">${(x) => x.from}</p>
 		<h2 id="modal-title">${(x) => x.input?.title ?? ''}</h2>
@@ -228,7 +237,10 @@ const styles = [
 			display: flex;
 			flex-wrap: wrap;
 			justify-content: flex-end;
-			gap: var(--violet-space-inline-tight);
+			gap: var(--violet-space-inline-group);
+		}
+		.buttons[data-held] {
+			pointer-events: none;
 		}
 		@media (prefers-reduced-motion: reduce) {
 			dialog,
@@ -311,6 +323,7 @@ export class LoamModal extends FASTElement {
 	/** A `close` the shell's own `hide()` queued, which reports nothing whenever it arrives (the review's 6). */
 	#closing = false;
 	#opener: Element | null = null;
+	#held: ReturnType<typeof setTimeout> | undefined;
 
 	constructor() {
 		super();
@@ -382,6 +395,7 @@ export class LoamModal extends FASTElement {
 		first ??= this.buttons.querySelector<HTMLElement>(
 			`[data-answer="${danger ? 'cancel' : answers.some((each) => each.id === 'confirm') ? 'confirm' : 'cancel'}"]`
 		);
+		this.#hold();
 		this.#opener = deepActiveElement(doc);
 		if (options.kind === 'dialog') {
 			this.dialog.removeAttribute('aria-modal');
@@ -424,6 +438,29 @@ export class LoamModal extends FASTElement {
 			return true;
 		}
 		return false;
+	}
+
+	/** Let no pointer answer for {@link HOLD_MS}, counted from when it is drawn: in a window that is not in sight, never. */
+	#hold(): void {
+		const held = this.overlayId;
+		clearTimeout(this.#held);
+		this.buttons.dataset.held = '';
+		requestAnimationFrame(() => {
+			if (this.overlayId !== held) return;
+			clearTimeout(this.#held);
+			this.#held = setTimeout(() => delete this.buttons.dataset.held, HOLD_MS);
+		});
+	}
+
+	/** A press while it is held was meant for what was there before, and another may follow it. */
+	handlePointer(): boolean {
+		if (this.buttons.dataset.held !== undefined) this.#hold();
+		return true;
+	}
+
+	/** Such a press on a button reaches the dialog, and would take the focus from the first answer. A field still gets it. */
+	handleMouse(event: Event): boolean {
+		return this.buttons.dataset.held === undefined || event.target !== this.dialog;
 	}
 
 	/** What the kernel refused of an answer, shown in place, the prompt kept open. */

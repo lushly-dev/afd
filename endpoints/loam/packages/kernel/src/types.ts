@@ -539,6 +539,11 @@ export interface KernelPorts {
 	/** Gives the person a file a native app read, to save where they choose (D275). */
 	saveFile?: FilesV1['save'];
 	/**
+	 * Saves a file that a mounted app's page made, under a name the kernel made safe, as a browser does a download (#6471).
+	 * Absent where the host has no such way, and then no page is told that it may save one.
+	 */
+	download?: ((name: string, file: Blob) => Promise<void>) | undefined;
+	/**
 	 * Run `fn` at `at` on the kernel's clock, for the session's expiry timer and the membership
 	 * read's timeout; tests with a fake. Absent, `identity/` uses `setTimeout`.
 	 */
@@ -733,6 +738,14 @@ export interface ViewBroker {
 	 * instance (phase 5 §9.3 #4861). Absent on non-mounted views.
 	 */
 	resourcesUnsubscribe?(params: unknown): Promise<Record<string, never>>;
+	/**
+	 * MCP Apps' `ui/download-file`, `{ contents }`: save a file for the person, a mounted view's alone (phase 5's 9.3,
+	 * #6471). `pressed`: the person pressed something in this page a moment ago, as the sandbox's proxy says. `seen`: whether
+	 * the page is in sight now. Absent where this host saves none, and then the page is not told that it may.
+	 */
+	readonly downloadFile?:
+		| ((params: unknown, pressed: boolean, seen: () => boolean) => Promise<Record<string, never>>)
+		| undefined;
 	/** The kernel's gate on every message the view's frame sends, which the chrome's channel calls first. */
 	readonly admit?: FrameAdmit;
 }

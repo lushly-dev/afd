@@ -31,6 +31,7 @@ import type {
 	AppSelection,
 	AppSummary,
 	CommandSummary,
+	KernelPorts,
 	McpToolCallResult,
 } from './types.js';
 
@@ -360,6 +361,8 @@ export interface AppsRuntime {
 	 * `apps/` loads, when none is.
 	 */
 	trusted?(instance: string, held?: WorkspaceAppV1): boolean;
+	/** The host's way to save a file that a mounted app's page made (#6471). */
+	readonly download?: KernelPorts['download'];
 	/** Open or close each mounted instance's commands to agents after a change of trust, with no network (#5633). */
 	followTrust?(): void;
 	/** The selected id in `project`'s scope, the call's, and the level it was made at (7.4). */

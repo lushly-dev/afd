@@ -685,6 +685,8 @@ Anything else may only cancel or dismiss, with one exception (F6):
 
 A confirm from anyone but a human gesture gives `HUMAN_REQUIRED`, and nothing runs.
 
+**Amended 2026-12-29 ([#6471](https://github.com/lushly-dev/afd/issues/6471), D277): a pointer answers no question in its first half second.** An app or an agent chooses when a question opens, and a person's second click, meant for what was there before, would land on its button. So the buttons of every modal, prompt, dialog and confirmation take no pointer until it has been drawn for 500 ms, and a press on it meanwhile starts that time again, as Chromium's own prompts do. Keys and assistive technology wait for nothing.
+
 ### 6.6 Whose overlay it is
 
 - **App overlays** show "From <app>".

@@ -197,6 +197,10 @@ export function webPorts(
 						: {}
 			);
 		},
+		// Not on the desktop yet: `file_save` there has a smaller limit and a question of its own (#6471).
+		download: invoke
+			? undefined
+			: async (name, file) => (await import('./save-file.js')).download(document, name, file),
 		saveFile(file) {
 			// Read at once: the click is over by the time the chunk has loaded.
 			const clicked = navigator.userActivation?.isActive === true;

@@ -52,9 +52,9 @@ export interface ViewHostOptions {
 	/** The resource now rendered. */
 	resource: string;
 	/** `ui.surfaces.main.command`, which runs when the view opens. */
-	command?: string;
+	command?: string | undefined;
 	/** A mounted server's view (phase 5's 9.3): what it logs stays out of the page's console. */
-	quiet?: boolean;
+	quiet?: boolean | undefined;
 	context(): ViewHostContext;
 	onInitialized(): void;
 	/** A document's editor: `dev.loam/editor-dirty` and `dev.loam/editor-selection` (5.6). Absent, both are ignored. */
@@ -65,20 +65,19 @@ export interface ViewHostOptions {
 export const VIEW_SAVE_MS = 10_000;
 
 /** What phase 5 serves: the capabilities do not offer it, and a view that asks is told so. */
-const PHASE_5_METHODS: ReadonlySet<string> = new Set([
-	'ui/open-link',
-	'ui/message',
-	'ui/update-model-context',
-]);
+const PHASE_5_METHODS = /^ui\/(open-link|message|update-model-context)$/;
+
+/** What a broker may leave out, by the method that asks for it. */
+const OPTIONAL = new Map([
+	['resources/subscribe', 'resourcesSubscribe'],
+	['resources/unsubscribe', 'resourcesUnsubscribe'],
+	// The answer to the view's own question (phase 4 specification, 6.4); the broker refuses another's.
+	['dev.loam/overlay-result', 'overlayResult'],
+	['ui/download-file', 'downloadFile'],
+] as const);
 
 /** What would show over the next app, from a view already on its way out. */
-const OVERLAY_COMMANDS: ReadonlySet<unknown> = new Set([
-	'toast-show',
-	'modal-open',
-	'popover-open',
-	'dialog-open',
-	'prompt-open',
-]);
+const OVERLAY_COMMANDS = /^(toast-show|(modal|popover|dialog|prompt)-open)$/;
 
 const refusal = (rpcCode: number, message: string, suggestion: string) => ({
 	code: 'VIEW_CALL_REFUSED',
@@ -88,9 +87,8 @@ const refusal = (rpcCode: number, message: string, suggestion: string) => ({
 });
 
 function logged(data: unknown): string {
-	if (typeof data === 'string') return data.slice(0, 512);
 	try {
-		return String(JSON.stringify(data)).slice(0, 512);
+		return String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 512);
 	} catch {
 		return 'A message that cannot be read';
 	}
@@ -155,8 +153,8 @@ export class ViewHost {
 	async #request(method: string, params: unknown): Promise<unknown> {
 		const { broker, hostVersion, context } = this.#options;
 		// Loam alone says who is calling (#5639): refused for every request, whatever its broker reads of it.
-		const meta = (params as { _meta?: object | null } | null | undefined)?._meta;
-		if (meta && ('dev.loam/account' in Object(meta) || 'dev.loam/callingApp' in Object(meta)))
+		const meta = Object((params as { _meta?: unknown } | null | undefined)?._meta);
+		if ('dev.loam/account' in meta || 'dev.loam/callingApp' in meta)
 			throw refusal(
 				-32602,
 				'Loam alone says which account and app a request is from',
@@ -168,39 +166,48 @@ export class ViewHost {
 				return {
 					protocolVersion: PROTOCOL_VERSION,
 					hostInfo: { name: 'loam', version: hostVersion },
-					hostCapabilities: { serverTools: {}, serverResources: {}, logging: {}, sandbox: {} },
+					hostCapabilities: {
+						serverTools: {},
+						serverResources: {},
+						logging: {},
+						sandbox: {},
+						...(broker.downloadFile && { downloadFile: {} }),
+					},
 					hostContext: context(),
 				};
 			case 'tools/call':
 				// A view may save its state in teardown (MCP Apps), and it may not speak over the next app.
-				if (this.#leaving && OVERLAY_COMMANDS.has((params as { name?: unknown } | null)?.name)) {
+				if (
+					this.#leaving &&
+					OVERLAY_COMMANDS.test((params as { name: string } | null)?.name as string)
+				) {
 					throw refusal(-32600, 'This view is closing', 'Show this before the view is closed');
 				}
 				return broker.toolsCall(params);
 			case 'resources/read':
 				return broker.resourcesRead(params);
-			case 'resources/subscribe':
-				if (broker.resourcesSubscribe) return broker.resourcesSubscribe(params);
-				break;
-			case 'resources/unsubscribe':
-				if (broker.resourcesUnsubscribe) return broker.resourcesUnsubscribe(params);
-				break;
-			case 'dev.loam/overlay-result':
-				// The answer to the view's own question (phase 4 specification, 6.4); the broker refuses another's.
-				if (broker.overlayResult) return broker.overlayResult(params);
-				break;
 			case 'ping':
 				return {};
 			case 'ui/request-display-mode':
 				return { mode: 'inline' };
-			default:
-				if (PHASE_5_METHODS.has(method)) {
+			default: {
+				// `ui/notifications/sandbox-download-file` is the proxy's name for `ui/download-file` when the person has just
+				// pressed something in the view. A view can send no name that starts so, and any other is left as it is.
+				const plain = method.replace(/^ui\/notifications\/sandbox-/, 'ui/') as 'ui/download-file';
+				const optional = broker[OPTIONAL.get(plain) as 'downloadFile'];
+				if (optional)
+					return optional(params, plain !== method, () =>
+						// A document's page stays open, and unseen, behind another tab, and while it starts.
+						this.#options.channel.frame.checkVisibility({ visibilityProperty: true })
+					);
+				if (PHASE_5_METHODS.test(method)) {
 					throw refusal(
 						-32601,
 						`The shell does not answer ${method} yet`,
-						'Phase 5 serves it, and the capabilities do not offer it until then'
+						'Phase 5 serves it; leave it out'
 					);
 				}
+			}
 		}
 		throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
 	}
