@@ -91,6 +91,35 @@ const announced = (page: Page) =>
 			(shell) => shell.shadowRoot?.querySelector('.announce[role="status"]')?.textContent ?? ''
 		);
 
+/**
+ * Tally's package with one more command, a long note under a `confirm_prompt`: raising and listing it calls no
+ * handler.
+ */
+async function serveNotes(title = 'Keep a note', confirm_prompt = 'Keep this note?') {
+	const copy = await mkdtemp(join(tmpdir(), 'loam-tally-note-'));
+	await cp(await packApp('tally'), copy, { recursive: true });
+	const file = join(copy, 'app-manifest.json');
+	const manifest = JSON.parse(await readFile(file, 'utf8')) as { commands: unknown[] };
+	manifest.commands.push({
+		name: 'tally-note',
+		title,
+		description: 'Keep a long note.',
+		effects: ['store-write'],
+		confirm_prompt,
+		input_schema: {
+			type: 'object',
+			properties: { text: { type: 'string', maxLength: 100000 } },
+			required: ['text'],
+			additionalProperties: false,
+		},
+	});
+	await writeFile(file, JSON.stringify(manifest));
+	const long = await serveDeployment({
+		config: deploymentFile(deploymentEntry('tally', copy, { order: 10 })),
+	});
+	return { long, copy };
+}
+
 describe('P4-E8: confirmations', () => {
 	it("P4-E13: P4-E8: R9: an agent's reset waits in the inbox, announced, and runs once the person confirms it there", async () => {
 		const { page, errors } = await openShell(browser, site.origin);
@@ -340,30 +369,7 @@ describe('P4-E8: confirmations', () => {
 	});
 
 	it("second round's 10: a long input is shown whole before Confirm is offered", async () => {
-		// Tally's package with one more command, a long note under a `confirm_prompt`: raising and listing it calls no
-		// handler.
-		const packed = await packApp('tally');
-		const copy = await mkdtemp(join(tmpdir(), 'loam-tally-note-'));
-		await cp(packed, copy, { recursive: true });
-		const file = join(copy, 'app-manifest.json');
-		const manifest = JSON.parse(await readFile(file, 'utf8')) as { commands: unknown[] };
-		manifest.commands.push({
-			name: 'tally-note',
-			title: 'Keep a note',
-			description: 'Keep a long note.',
-			effects: ['store-write'],
-			confirm_prompt: 'Keep this note?',
-			input_schema: {
-				type: 'object',
-				properties: { text: { type: 'string', maxLength: 100000 } },
-				required: ['text'],
-				additionalProperties: false,
-			},
-		});
-		await writeFile(file, JSON.stringify(manifest));
-		const long = await serveDeployment({
-			config: deploymentFile(deploymentEntry('tally', copy, { order: 10 })),
-		});
+		const { long, copy } = await serveNotes();
 		const { page, errors } = await openShell(browser, long.origin);
 		try {
 			const text = `${'z'.repeat(5000)} the end`;
@@ -386,6 +392,147 @@ describe('P4-E8: confirmations', () => {
 			await page.context().close();
 			await long.close();
 			await rm(copy, { recursive: true, force: true });
+		}
+	});
+
+	const NOTE = Array.from({ length: 200 }, (_, line) => `Line ${line + 1} of the note`).join('\n');
+	/** What of the question is wholly in sight, in the window and in the dialog; and how far the input is scrolled. */
+	const seen = (page: Page) =>
+		slot(page).evaluate((box) => {
+			const frame = box.getBoundingClientRect();
+			const inSight = (element: Element) => {
+				const at = element.getBoundingClientRect();
+				return (
+					at.height > 0 &&
+					at.top >= Math.max(frame.top, 0) &&
+					at.bottom <= Math.min(frame.bottom, window.innerHeight)
+				);
+			};
+			const input = box.querySelector('.details') as HTMLElement;
+			return {
+				title: inSight(box.querySelector('#modal-title') as Element),
+				words: inSight(box.querySelector('#modal-body') as Element),
+				answers: [...box.querySelectorAll('.buttons button')].map(inSight),
+				input: inSight(input),
+				scrolls: input.scrollHeight > input.clientHeight,
+				scrolled: Math.round(input.scrollTop + box.scrollTop),
+				wide: box.scrollWidth > box.clientWidth,
+			};
+		});
+	const ALL = {
+		title: true,
+		words: true,
+		answers: [true, true],
+		input: true,
+		scrolls: true,
+		scrolled: 0,
+		wide: false,
+	};
+
+	it('#6485: a long input scrolls by itself, from its start, between the question and its answers', async () => {
+		const { long, copy } = await serveNotes();
+		const { page, errors } = await openShell(browser, long.origin);
+		try {
+			await openApp(page, 'tally');
+			const details = slot(page).getByRole('region', { name: 'Details' });
+			for (const [name, size] of [
+				['a window', { width: 1440, height: 900 }],
+				['the same at 200% zoom', { width: 720, height: 450 }],
+				['a phone', { width: 360, height: 640 }],
+			] as const) {
+				await page.setViewportSize(size);
+				await start(page, 'tally-note', { text: NOTE }, 'person');
+				await expect.poll(() => slot(page).count(), { message: name }).toBe(1);
+				await expect.poll(() => seen(page), { message: name }).toEqual(ALL);
+				// Focus is on Decline still. Back from it is the input, which the keyboard scrolls.
+				await expect.poll(async () => (await focused(page)).label).toBe('Decline');
+				await page.keyboard.press('Shift+Tab');
+				expect(await details.evaluate((box) => box.matches(':focus-visible')), name).toBe(true);
+				await page.keyboard.press('End');
+				await expect
+					.poll(async () => (await seen(page)).scrolled, { message: name })
+					.toBeGreaterThan(0);
+				expect(await seen(page), name).toMatchObject({
+					title: true,
+					words: true,
+					answers: [true, true],
+				});
+				expect(await axe(page), name).toEqual([]);
+				await page.keyboard.press('Escape');
+				await expect.poll(() => slot(page).count(), { message: name }).toBe(0);
+			}
+			// Too low for all of it: what is asked comes first, and the answers are a scroll away.
+			await page.setViewportSize({ width: 1440, height: 160 });
+			await start(page, 'tally-note', { text: NOTE }, 'person');
+			await expect.poll(() => slot(page).count()).toBe(1);
+			await expect.poll(() => seen(page)).toMatchObject({ title: true, scrolled: 0 });
+			await page.keyboard.press('Escape');
+			// A short input takes the one line it needs, and is no stop for Tab.
+			await page.setViewportSize({ width: 1440, height: 900 });
+			await expect.poll(() => slot(page).count()).toBe(0);
+			await start(page, 'tally-note', { text: 'x' }, 'person');
+			await expect.poll(() => slot(page).count()).toBe(1);
+			await expect.poll(() => seen(page)).toEqual({ ...ALL, scrolls: false });
+			const [box, line] = await details.evaluate((region) => {
+				const text = document.createRange();
+				text.selectNodeContents(region);
+				return [region.getBoundingClientRect().height, text.getBoundingClientRect().height];
+			});
+			expect(box).toBeLessThan((line as number) * 2);
+			await expect.poll(async () => (await focused(page)).label).toBe('Decline');
+			await page.keyboard.press('Shift+Tab');
+			expect((await focused(page)).label).toBe('Confirm');
+			// While it fades out, its answers stay below its name.
+			await slot(page).evaluate((box) => {
+				box.addEventListener('close', () => {
+					const at = (part: string) => box.querySelector(part)?.getBoundingClientRect() as DOMRect;
+					const { display } = getComputedStyle(box);
+					const below = at('.buttons').top >= at('#modal-title').bottom;
+					Object.assign(window, { fading: { shown: display !== 'none', below } });
+				});
+			});
+			await page.keyboard.press('Escape');
+			await expect
+				.poll(() => page.evaluate(() => (window as unknown as { fading?: unknown }).fading))
+				.toEqual({ shown: true, below: true });
+			expect(errors).toEqual([]);
+		} finally {
+			await page.context().close();
+			await long.close();
+			await rm(copy, { recursive: true, force: true });
+		}
+	});
+
+	it("#6485: an app's longest name and question leave the answers in sight, in a low window too", async () => {
+		// As long as a manifest lets them be: 80 characters and 200.
+		const words = 'Keep this long note of the meeting ';
+		for (const [name, title, question] of [
+			['words', words.repeat(3).slice(0, 80).trim(), words.repeat(6).slice(0, 200).trim()],
+			['one word', 'W'.repeat(80), 'Keep it?'],
+		] as const) {
+			const { long, copy } = await serveNotes(title, question);
+			const { page, errors } = await openShell(browser, long.origin);
+			try {
+				await openApp(page, 'tally');
+				for (const size of [
+					{ width: 1440, height: 900 },
+					{ width: 640, height: 360 },
+					{ width: 568, height: 320 },
+				]) {
+					const at = `${name} at ${size.width} by ${size.height}`;
+					await page.setViewportSize(size);
+					await start(page, 'tally-note', { text: NOTE }, 'person');
+					await expect.poll(() => slot(page).count(), { message: at }).toBe(1);
+					await expect.poll(() => seen(page), { message: at }).toEqual(ALL);
+					await page.keyboard.press('Escape');
+					await expect.poll(() => slot(page).count(), { message: at }).toBe(0);
+				}
+				expect(errors).toEqual([]);
+			} finally {
+				await page.context().close();
+				await long.close();
+				await rm(copy, { recursive: true, force: true });
+			}
 		}
 	});
 
