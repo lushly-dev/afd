@@ -109,6 +109,8 @@ export async function startViewServer(
 	prefix: string,
 	options: {
 		formAction?: string;
+		/** Another page in place of its first listed view, for a test whose page acts by itself. */
+		page?: string;
 		/** How long its render takes; past the 60 s a mounted call is given, a view gets it as a task (#4944). */
 		renderMs?: number;
 	} = {}
@@ -118,7 +120,7 @@ export async function startViewServer(
 	const pictures: ViewServer['pictures'] = new Map();
 	let openListenStreams = 0;
 	const served: Record<string, string> = {
-		[`ui://${prefix}/thread`]: viewHtml(options.formAction),
+		[`ui://${prefix}/thread`]: options.page ?? viewHtml(options.formAction),
 		[`ui://${prefix}/other`]: OTHER,
 		[`ui://${prefix}/secret`]: SECRET,
 	};

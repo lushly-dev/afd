@@ -19,6 +19,22 @@
 	if (!host || window.parent === window) return;
 
 	let inner = null;
+	/** How long a press counts, as browsers have it, and when the last one was used. */
+	const PRESS_MS = 5_000;
+	let pressedAt = -PRESS_MS;
+	/**
+	 * A view's request to save a file, under the sandbox's own name if the person has just pressed something in the view: the
+	 * browser tells this window so, and a view can neither press for them nor send that name. Every app's proxy has this one
+	 * origin, and Chromium tells them all of a press in any, so the focus has to be in this one too. One press is good for one
+	 * request, also one that is refused: nothing here can tell a second press from the first until the first no longer counts.
+	 */
+	function vouched(data) {
+		if (data?.method !== 'ui/download-file') return data;
+		if (!navigator.userActivation?.isActive || !document.hasFocus()) return data;
+		if (performance.now() - pressedAt < PRESS_MS) return data;
+		pressedAt = performance.now();
+		return { ...data, method: `${SANDBOX_MESSAGE}download-file` };
+	}
 	const aboutTheSandbox = (data) =>
 		typeof data?.method === 'string' && data.method.startsWith(SANDBOX_MESSAGE);
 
@@ -31,6 +47,13 @@
 		document.body.append(inner);
 	}
 
+	// The shell gives a view the focus through this window, which has nothing of its own to press. A moment later: while this
+	// window is still getting it, the view would not, and Tab would then leave both.
+	window.addEventListener('focus', () =>
+		setTimeout(() => {
+			if (document.hasFocus() && document.activeElement !== inner) inner?.focus();
+		})
+	);
 	window.addEventListener('message', (event) => {
 		if (event.source === window.parent && event.origin === host) {
 			if (event.data?.method === `${SANDBOX_MESSAGE}resource-ready`)
@@ -41,7 +64,7 @@
 				else if (ports) for (const port of ports) port.close();
 			}
 		} else if (inner && event.source === inner.contentWindow && !aboutTheSandbox(event.data)) {
-			window.parent.postMessage(event.data, host);
+			window.parent.postMessage(vouched(event.data), host);
 		}
 	});
 	window.parent.postMessage(

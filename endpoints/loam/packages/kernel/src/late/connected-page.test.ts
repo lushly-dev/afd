@@ -173,12 +173,15 @@ interface Options {
 	journal?: MemoryJournalSink;
 	open?: object | undefined;
 	mount?: object | undefined;
-	/** What the deployment says of the app. */
+	/** What the deployment says of the app, and the version it is written in. */
 	entry?: object;
+	deployed?: number;
 	sandbox?: string | null;
 	removed?: boolean;
 	begun?: boolean;
 	approves?: boolean;
+	/** The host's save of a file that the page made. */
+	download?: (name: string, file: Blob) => Promise<void>;
 }
 
 async function boot(shelf: Shelf, options: Options = {}) {
@@ -187,7 +190,7 @@ async function boot(shelf: Shelf, options: Options = {}) {
 		[PACKAGE]: { manifest: manifestOf('open' in options ? options.open : OPEN, options.mount) },
 	};
 	const deployment = {
-		deployment_version: 2,
+		deployment_version: options.deployed ?? 2,
 		generation: 'test',
 		workspace: { id: 'personal', name: 'Personal' },
 		sandbox_origin: options.sandbox === undefined ? 'http://127.0.0.1:4999' : options.sandbox,
@@ -216,7 +219,11 @@ async function boot(shelf: Shelf, options: Options = {}) {
 		environment: createFixedEnvironment(),
 		host: 'test',
 		deployment,
-		ports: { ...createFixturePorts(packages), mountTransport: async () => shelf.open() },
+		ports: {
+			...createFixturePorts(packages),
+			mountTransport: async () => shelf.open(),
+			download: options.download,
+		},
 	} as unknown as Parameters<typeof createKernelParts>[0]);
 	kernels.push(kernel);
 	if (options.begun !== false) await kernel.startInstances();
@@ -913,6 +920,28 @@ describe('D270: a page is given, and goes on, only as things stand in the store'
 		expect(shelf.watches).toMatchObject([{ closed: false }]);
 		await kernel.call('workspace-app-set', { instance: 'work', enabled: false });
 		await vi.waitFor(() => expect(shelf.watches).toMatchObject([{ closed: true }]));
+	});
+
+	it('saves a file for the person, until the tab closes (#6471)', async () => {
+		const saved: string[] = [];
+		const { kernel, documents } = await started([{ id: 'a', title: 'Opening' }], {
+			deployed: 5,
+			entry: { trusted: true },
+			download: async (name) => void saved.push(name),
+		});
+		const shown = await show(kernel, documents[0]);
+		const file = {
+			contents: [
+				{ type: 'resource', resource: { uri: 'a.png', mimeType: 'image/png', blob: 'AAAA' } },
+			],
+		};
+		expect(await shown.slot?.view.downloadFile?.(file, true, () => true)).toEqual({});
+		expect(saved).toEqual(['a.png']);
+		shown.end?.();
+		await expect(shown.slot?.view.downloadFile?.(file, true, () => true)).rejects.toMatchObject({
+			code: 'VIEW_RESOURCE_UNAVAILABLE',
+		});
+		expect(saved).toHaveLength(1);
 	});
 
 	it('says that an app is not connected only where Loam could not reach it', async () => {

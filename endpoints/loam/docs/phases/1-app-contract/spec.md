@@ -1258,7 +1258,12 @@ and "The Sandbox MUST have ... `allow-scripts`, `allow-same-origin`". D62 follow
   error in every view, so it is added to both once an engine does ([section 12](#12-security)).
 - **Messages.** The proxy forwards everything but `ui/notifications/sandbox-*`, in both
   directions, checking `event.source`: `window.parent` with `event.origin` equal to `host`,
-  or the inner window. The proxy creates no request of its own. The chrome accepts only
+  or the inner window. The proxy creates no request of its own. **Amended 2026-12-29**
+  ([#6471](https://github.com/lushly-dev/afd/issues/6471)): it sends a view's `ui/download-file` on as
+  `ui/notifications/sandbox-download-file` when the person has just pressed something in the view, and gives
+  the view the focus when the shell gives it to the proxy
+  ([phase 5's 9.3](../5-copilot/spec.md#amended-2026-12-29-a-mounted-view-saves-a-file-for-the-person-6471)).
+  The chrome accepts only
   `event.source === frame.contentWindow && event.origin === sandboxOrigin`.
 - **The shell's CSP.** `frame-src` in `index.html` is `'none'` from `vite build` and the
   sandbox origin after `deployment write`. `script-src` and `connect-src` do not change.
@@ -1290,6 +1295,7 @@ shell from the package and sent as `html`.
 | View → host | `ping` | Answered |
 | View → host | `notifications/message` | Logged through the host's `reportError` at `error` level, ignored otherwise |
 | View → host | `ui/notifications/size-changed` | Ignored: main's view has fixed dimensions |
+| View → host | `ui/download-file` | A mounted server's view alone ([phase 5's 9.3](../5-copilot/spec.md#amended-2026-12-29-a-mounted-view-saves-a-file-for-the-person-6471)). `hostCapabilities.downloadFile` says when it is there; elsewhere `-32601` |
 | View → host | `ui/open-link`, `ui/message`, `ui/update-model-context` | `-32601`, with data naming phase 5. The capabilities do not offer them |
 | View → host | `ui/request-display-mode` | Answers `{ mode: 'inline' }` |
 | View → host | Any other method | `-32601` |

@@ -10,12 +10,13 @@ import { LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { LinkedCall, McpToolCallResult, MountedUiSlotV1, ViewBroker } from '../types.js';
 import type { Bus } from './events.js';
+import type { PageSaveDeps } from './page-save.js';
 
 /** A `ui://` URI: 1 to 256 characters, printable ASCII with no space or control character, and that scheme alone. */
 export const UI_URI = /^ui:\/\/[!-~]{1,251}$/;
 
-/** What a slot reads of the kernel. */
-export interface MountedSlotDeps {
+/** What a slot reads of the kernel. One that saves a page's file has the rest of what that needs (`page-save.ts`). */
+export interface MountedSlotDeps extends Partial<PageSaveDeps> {
 	apps: () => AppsRuntime;
 	/** The kernel's limits, whose `messageBytes` gates the slot's frame, and its clock, for the slot's read window. */
 	limits?: { values(): { messageBytes: number } } | undefined;
@@ -73,6 +74,8 @@ export function openSlot(
 		(hint: { kinds: Array<'mount-mutated' | 'mount-notified'> }) => void
 	>();
 	let slotSubs: MountedSlotSubscriptionsV1 | undefined;
+	/** Loaded once, so requests keep their order: a second load may be ready before the first. */
+	let saves: Promise<typeof import('./page-save.js')> | undefined;
 	const pruneSlotSubs = () => {
 		if (slotSubs && slotSubs.recheck?.() === false) {
 			slotSubs = undefined;
@@ -128,6 +131,14 @@ export function openSlot(
 				},
 				subscribe: (uri) => subscriptions()?.subscribe(uri),
 				unsubscribe: (uri) => subscriptions()?.unsubscribe(uri),
+				save:
+					deps.apps().download &&
+					((params, pressed, seen) => {
+						saves ??= import('./page-save.js');
+						return saves.then(({ savePage }) =>
+							savePage(deps as PageSaveDeps, { instance, live, seen, ends: told }, params, pressed)
+						);
+					}),
 			},
 			deps.limits,
 			() => (deps.clock ?? Date).now(),
@@ -196,6 +207,7 @@ function slotBroker(
 		call: (params: unknown) => Promise<McpToolCallResult> | undefined;
 		subscribe: (uri: string) => Promise<void> | undefined;
 		unsubscribe: (uri: string) => Promise<void> | undefined;
+		save: ViewBroker['downloadFile'];
 	},
 	limits: MountedSlotDeps['limits'],
 	clock: () => number,
@@ -213,26 +225,15 @@ function slotBroker(
 	let reading = 0;
 	let calling = 0;
 	/** Each kind's window, by when it opened and what it counted, so a view cannot loop on them. */
+	const windowOf = (limit: number, what: string) => ({ limit, what, opened: 0, count: 0 });
 	const windows = {
-		view: { limit: SLOT_READS, what: `reads at most ${SLOT_READS} views`, opened: 0, count: 0 },
-		asset: {
-			limit: SLOT_ASSET_READS,
-			what: `reads at most ${SLOT_ASSET_READS} images`,
-			opened: 0,
-			count: 0,
-		},
-		large: {
-			limit: SLOT_LARGE_CALLS,
-			what: `sends at most ${SLOT_LARGE_CALLS} files`,
-			opened: 0,
-			count: 0,
-		},
-		subscription: {
-			limit: SLOT_SUBSCRIPTIONS,
-			what: `changes at most ${SLOT_SUBSCRIPTIONS} resource watches`,
-			opened: 0,
-			count: 0,
-		},
+		view: windowOf(SLOT_READS, `reads at most ${SLOT_READS} views`),
+		asset: windowOf(SLOT_ASSET_READS, `reads at most ${SLOT_ASSET_READS} images`),
+		large: windowOf(SLOT_LARGE_CALLS, `sends at most ${SLOT_LARGE_CALLS} files`),
+		subscription: windowOf(
+			SLOT_SUBSCRIPTIONS,
+			`changes at most ${SLOT_SUBSCRIPTIONS} resource watches`
+		),
 	};
 	/** Count one in `kind`'s window; over its limit, the refusal that says when to try again. */
 	const counted = (kind: keyof typeof windows) => {
@@ -263,6 +264,16 @@ function slotBroker(
 				'VIEW_RESOURCE_UNAVAILABLE'
 			);
 	};
+	/** Done when `running` is, unless the slot closed meanwhile: a dropped view hears only that it was closed. */
+	const settled = async (running: Promise<void>): Promise<Record<string, never>> => {
+		try {
+			await running;
+		} catch (refusal) {
+			throw live() ? refusal : gone();
+		}
+		if (!live()) throw gone();
+		return {};
+	};
 	/** A view's HTML, or why the view is refused: one refusal for any view it may not read (9.3). */
 	const viewOf = async (uri: string) => {
 		const html = UI_URI.test(uri)
@@ -291,13 +302,21 @@ function slotBroker(
 	};
 	return {
 		sandboxOrigin,
+		downloadFile: read.save,
 		// The gate on every message the frame sends, as a view app's guard's (phase 4's section 11).
 		admit(message) {
+			const { method } = (message ?? {}) as { method?: unknown };
+			// A file to save has a limit of its own, and is never written out as JSON to be measured (`page-save.ts`).
+			if (
+				read.save &&
+				(method === 'ui/download-file' || method === 'ui/notifications/sandbox-download-file')
+			)
+				return undefined;
 			// The owner's `loam.limits.messageBytes`, read live, as `createLimitGuard` reads it.
 			const limit = (limits?.values() ?? LIMIT_DEFAULTS).messageBytes;
 			if (!measureJson(message, limit).over) return undefined;
 			// A `tools/call` may be larger, for the file it carries; its other arguments keep `inputBytes` (9.3's amendment).
-			const call = (message as { method?: unknown } | null)?.method === 'tools/call';
+			const call = method === 'tools/call';
 			if (call && !measureJson(message, SLOT_CALL_BYTES).over) {
 				const many = counted('large');
 				return many && { ...many, rpcCode: -32602 };
@@ -388,13 +407,7 @@ function slotBroker(
 					'Enable resourceSubscriptions on the mounted server',
 					'VIEW_RESOURCE_UNAVAILABLE'
 				);
-			try {
-				await running;
-			} catch (refusal) {
-				throw live() ? refusal : gone();
-			}
-			if (!live()) throw gone();
-			return {};
+			return settled(running);
 		},
 		async resourcesUnsubscribe(params) {
 			const uri = (params as { uri?: unknown } | null)?.uri;
@@ -407,14 +420,7 @@ function slotBroker(
 			const many = counted('subscription');
 			if (many) throw { ...many, details: { ...many.details, rpcCode: -32602 } };
 			const running = read.unsubscribe(uri);
-			if (!running) return {};
-			try {
-				await running;
-			} catch (refusal) {
-				throw live() ? refusal : gone();
-			}
-			if (!live()) throw gone();
-			return {};
+			return running ? settled(running) : {};
 		},
 	};
 }

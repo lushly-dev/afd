@@ -57,6 +57,8 @@ export const BOOT_ONLY: readonly string[] = Object.freeze([
 	'trust-record-settle',
 	// The owners' notice of an app's first refusal by a limit in an hour (phase 4 specification, section 11).
 	'limit-notice-push',
+	// The record of a file saved for an app's page (phase 5 specification, 9.3): a replay saves none.
+	'page-save-settle',
 	// Mail step F8c (tasks/spec.md, 6.5): first finished or unreadable state of a mounted MCP Task.
 	'task-settle',
 ]);

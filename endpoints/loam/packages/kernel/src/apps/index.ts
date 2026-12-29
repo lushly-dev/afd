@@ -1046,6 +1046,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			const record = records.get(instance);
 			return record?.kind === 'mounted' ? record.mounted?.tasks : undefined;
 		},
+		download: ports.download,
 		async mountedView(instance, uri, scope) {
 			const mounted = mountedIn(instance, scope);
 			return 'success' in mounted ? mounted : mounted.view(uri);

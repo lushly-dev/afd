@@ -312,8 +312,38 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 		},
 	});
 
+	/**
+	 * Boot's own record of a file that Loam saved for an app's page (phase 5 specification, 9.3's amendment for #6471): the
+	 * facts, never the bytes. It saves nothing itself, so a replay doesn't either. Here, where `late-settings` has room.
+	 */
+	const savedInput = z.strictObject({
+		instance: boundedText(z, 64),
+		name: boundedText(z, 256),
+		mimeType: boundedText(z, 127),
+		bytes: z.int().check(z.minimum(0)),
+		asked: z.boolean(),
+	});
+	const saved = kit.define<typeof savedInput, { saved: true }>({
+		name: 'page-save-settle',
+		description: "Boot's own: record a file saved for an app's page",
+		...settingWrite,
+		category: 'app',
+		input: savedInput,
+		jsonSchema: strictJson(
+			{
+				instance: textJson(64),
+				name: textJson(256),
+				mimeType: textJson(127),
+				bytes: { type: 'integer', minimum: 0 },
+				asked: { type: 'boolean' },
+			},
+			['instance', 'name', 'mimeType', 'bytes', 'asked']
+		) as unknown as JsonSchema,
+		handler: async () => kit.success({ saved: true as const }),
+	});
+
 	return {
-		commands: [usage as unknown as ZodCommandDefinition],
+		commands: [usage, saved] as unknown as ZodCommandDefinition[],
 		settleCommand: settle as unknown as ZodCommandDefinition,
 		noticeCommand: notice as unknown as ZodCommandDefinition,
 		async usageChanges(now) {

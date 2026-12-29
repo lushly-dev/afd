@@ -49,7 +49,8 @@ function headerName(name: string): string {
 	return encodeURIComponent(short.toWellFormed());
 }
 
-function download(document: Document, name: string, bytes: Uint8Array): void {
+/** A browser's download. Its type is plain bytes, so nothing is shown in Loam's own page in place of being saved. */
+export function download(document: Document, name: string, bytes: Uint8Array | Blob): void {
 	const url = URL.createObjectURL(
 		new Blob([bytes as BlobPart], { type: 'application/octet-stream' })
 	);
