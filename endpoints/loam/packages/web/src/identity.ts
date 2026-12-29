@@ -7,7 +7,7 @@
 
 import { type AuthAdapter, type AuthSessionState, UNAUTHENTICATED } from '@lushly-dev/afd-auth';
 import type { KernelOptions, LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
-import { personIdFits, personName } from '@lushly-dev/loam-kernel/person';
+import { PERSON_EMAIL_MAX, personIdFits, personName } from '@lushly-dev/loam-kernel/person';
 
 /** Stage A waits at most this long for the probe, then paints signed out (4.2). */
 export const PROBE_WAIT_MS = 1_500;
@@ -29,7 +29,7 @@ const same = (a: AuthSessionState, b: AuthSessionState): boolean =>
 	JSON.stringify([a.status, a.user, a.session]) === JSON.stringify([b.status, b.user, b.session]);
 const text = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
-/** `whoami`'s answer read strictly: anything malformed is signed out (4.2), an id too long included (#5783). */
+/** `whoami`'s answer read strictly: anything malformed is signed out (4.2), an overlong id or email address included (#5783). */
 export function readWhoami(raw: unknown): WhoamiV1 {
 	const { session, user, membership, warning } = (raw ?? {}) as Record<
 		string,
@@ -41,6 +41,7 @@ export function readWhoami(raw: unknown): WhoamiV1 {
 		!text(user?.id) ||
 		!personIdFits(user.id) ||
 		!text(user?.email) ||
+		user.email.length > PERSON_EMAIL_MAX ||
 		Number.isNaN(+expires)
 	)
 		return SIGNED_OUT;

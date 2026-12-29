@@ -3,7 +3,7 @@
  * limit, so a read that must see every row of a person's or the workspace's goes through here.
  */
 
-import { personIdFits } from '@lushly-dev/loam-kernel/person';
+import { personRefusal } from '@lushly-dev/loam-kernel/person-refusal';
 import { rolesOf } from './roles.js';
 import { timeOf } from './tokens.js';
 
@@ -45,13 +45,23 @@ export async function allRows<T>(
 export const oldestFirst = (a: { createdAt?: unknown }, b: { createdAt?: unknown }): number =>
 	timeOf(a.createdAt) - timeOf(b.createdAt);
 
-/** How many `owner`s an organization has who can sign in: one whose id Loam does not take (#5783) keeps nothing running. */
+/** How many `owner`s an organization has who can sign in: one whose id or address Loam does not take (#5783) keeps nothing running. */
 export async function ownerCount(reader: PageReader, organizationId: string): Promise<number> {
 	// `contains` narrows the read to rows that may hold the role; `rolesOf` decides, since a row may hold several.
 	const rows = await allRows<{ role: string; userId: string }>(reader, 'member', [
 		{ field: 'organizationId', value: organizationId },
 		{ field: 'role', value: 'owner', operator: 'contains' },
 	]);
-	return rows.filter((row) => rolesOf(row.role).includes('owner') && personIdFits(row.userId))
-		.length;
+	const owners = rows.filter((row) => rolesOf(row.role).includes('owner')).map((row) => row.userId);
+	let count = 0;
+	// Read the addresses in bounded batches, including owners beyond the adapter's default page.
+	for (let start = 0; start < owners.length; start += PAGE) {
+		const users = await reader.findMany<{ id: string; email: string }>({
+			model: 'user',
+			where: [{ field: 'id', operator: 'in', value: owners.slice(start, start + PAGE) }],
+			limit: PAGE,
+		});
+		count += users.filter((user) => !personRefusal(user)).length;
+	}
+	return count;
 }

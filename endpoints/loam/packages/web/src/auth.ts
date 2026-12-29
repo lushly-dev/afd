@@ -20,8 +20,7 @@ import {
 } from '@lushly-dev/afd-auth';
 import type { LoamShell } from '@lushly-dev/loam-chrome';
 import type { LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
-import { personIdFits } from '@lushly-dev/loam-kernel/person';
-import { returnedError } from '@lushly-dev/loam-kernel/person-refusal';
+import { personRefusal, returnedError } from '@lushly-dev/loam-kernel/person-refusal';
 import { createAuthClient } from 'better-auth/client';
 import type { ProviderIdentity } from './identity.js';
 import { holdAccount, holdClient } from './person-read.js';
@@ -381,12 +380,11 @@ export function createOAuthProvider(authBase: string) {
 			),
 		async whoami() {
 			const read = (await request('/loam/whoami').catch(() => null)) as {
-				user?: { id?: string };
+				user?: { id?: string; email?: string };
 				membership?: { organization?: { name?: string } } | null;
 			} | null;
 			return {
-				signedIn:
-					read !== null && Object.keys(read).length > 0 && personIdFits(read.user?.id ?? ''),
+				signedIn: read !== null && Object.keys(read).length > 0 && !personRefusal(read.user),
 				organization: read?.membership?.organization?.name ?? null,
 			};
 		},

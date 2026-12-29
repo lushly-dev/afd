@@ -60,8 +60,6 @@ export interface ProjectWorkListV1 {
 
 /** The most members a read of the team gives, projects one call answers, and people it names on a project. */
 const PAGE = 200;
-/** The most of a person's name an answer gives, in characters. */
-const NAME = 200;
 /** The most an answer weighs: under the least an owner can have the journal keep of an entry, 256 KiB (section 11). */
 export const ANSWER_BYTES = 192 * 1024;
 /** Of which the names of what is closed to the caller take this much at most. */
@@ -179,10 +177,8 @@ export async function namesOf(
 			}
 		);
 		if (!read.success || !read.data) return { names, whole: false };
-		// As a provider has it, at any length: the rest of a very long one is worth less than the room it takes.
-		// A character of two halves is not cut in two.
-		for (const { id, name } of read.data.people)
-			names.set(id, name.slice(0, NAME).replace(/[\ud800-\udbff]$/, ''));
+		// The provider read already holds each name to 200 UTF-16 units.
+		for (const { id, name } of read.data.people) names.set(id, name);
 		// Somebody left or joined between two pages, so one who is still there may have been on neither.
 		if (total !== undefined && total !== read.data.total) return { names, whole: false };
 		total = read.data.total;

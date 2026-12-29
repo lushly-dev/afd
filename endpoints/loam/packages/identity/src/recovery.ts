@@ -10,13 +10,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { personIdFits } from '@lushly-dev/loam-kernel/person';
 import type { AuthContext } from 'better-auth';
 import { createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api';
 import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies';
 import { type ConnectionAdapter, suspendConnections } from './connected-agents.js';
 import { consumeOnce, type LinkAdapter, linkRefusal, signOutFirst } from './enrolment.js';
-import { personIdTooLong } from './person-read.js';
+import { requirePerson, signInPerson } from './person-read.js';
 import { newToken, timeOf, tokenHash } from './tokens.js';
 
 /** The plugin's recovery tables, by their schema names. */
@@ -104,7 +103,7 @@ export async function readRecovery(
 	if (!row || row.consumedAt || row.cancelledAt || timeOf(row.expiresAt) <= now)
 		throw recoveryInvalid();
 	// Before any write: the sign-in that ends a recovery would refuse them, their password already changed (#5783).
-	if (!personIdFits(row.userId)) throw personIdTooLong();
+	requirePerson(await signInPerson(adapter, row.userId));
 	return row;
 }
 

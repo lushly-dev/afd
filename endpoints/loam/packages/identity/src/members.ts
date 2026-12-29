@@ -5,11 +5,12 @@
  * `member-list` reads Loam's `/loam/members` instead (step 4's re-check of the organization routes).
  */
 
-import { personIdFits } from '@lushly-dev/loam-kernel/person';
+import { personRefusal } from '@lushly-dev/loam-kernel/person-refusal';
 import { createAuthEndpoint, sessionMiddleware } from 'better-auth/api';
 import { servedAvatarOrNull } from './avatar-import.js';
 import { type BindingAdapter, membershipDigest, readBinding } from './binding.js';
 import { linkRefusal } from './enrolment.js';
+import { requirePerson } from './person-read.js';
 import { isOwnerRole, loamRole } from './roles.js';
 import { allRows, oldestFirst } from './rows.js';
 
@@ -66,6 +67,7 @@ export async function readAccount(adapter: Reads, deps: MembersDeps, id: string)
 		where: [{ field: 'id', value: id }],
 	});
 	if (!user) throw notMember();
+	requirePerson(user);
 	const binding = await readBinding(adapter, deps.workspace);
 	const members = (
 		await allRows<MemberRow>(adapter, 'member', [{ field: 'userId', value: id }])
@@ -197,8 +199,8 @@ export async function readMembers(
 			model: 'user',
 			where: [{ field: 'id', value: row.userId }],
 		});
-		// Nobody with an id Loam does not take is signed in, named or written into a record (#5783).
-		if (!user || !personIdFits(user.id)) continue;
+		// Nobody with an id or address Loam does not take is signed in, named or written into a record (#5783).
+		if (!user || personRefusal(user)) continue;
 		people.push({
 			id: user.id,
 			memberId: row.id,

@@ -28,6 +28,7 @@ const STRADDLES = `${'a'.repeat(199)}\u{1F33F}${'b'.repeat(50)}`;
 const CONTROLS = '\u0001'.repeat(200_000);
 
 interface Person {
+	email?: string;
 	id: string;
 	name: string;
 }
@@ -38,14 +39,15 @@ const json = (body: unknown, status = 200) =>
 		headers: { 'content-type': 'application/json' },
 	});
 
-const sessionOf = ({ id, name }: Person) => ({
+const sessionOf = ({ id, name, email }: Person) => ({
 	session: { id: 's1', expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
-	user: { id, name, email: 'lea@example.com' },
+	user: { id, name, email: email ?? 'lea@example.com' },
 });
 
-const rowOf = ({ id, name }: Person, index: number) => ({
+const rowOf = ({ id, name, email }: Person, index: number) => ({
 	id,
 	memberId: `m${index}`,
+	email,
 	name,
 	image: null,
 	role: 'owner',
@@ -146,6 +148,38 @@ function expectRefused(refused: { code: string; message: string; suggestion: str
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+});
+
+describe('#5783: the provider email address in the page', () => {
+	const email = `${'n'.repeat(308)}@example.com`;
+	const person = { id: 'nia', name: 'Nia', email: `n${email}` };
+	const refusal = {
+		code: 'PERSON_EMAIL_TOO_LONG',
+		message: expect.stringMatching(/email address.*320 characters/),
+		suggestion: expect.stringMatching(/Ask .*sign-in provider/),
+	};
+
+	it('keeps the entire address at the limit and rejects a longer one on every session read', async () => {
+		expect(readWhoami(sessionOf({ ...person, email })).state.user?.email).toBe(email);
+		expect(readWhoami(sessionOf(person)).state).toEqual(UNAUTHENTICATED);
+		const provider = stubProvider(person);
+		provider.signedIn = true;
+		const adapter = page();
+		await adapter.refresh?.();
+		expect(adapter.getSession().status).toBe('unauthenticated');
+		expect((await createOAuthProvider(BASE).whoami()).signedIn).toBe(false);
+		await expect(adapter.account.get()).rejects.toMatchObject(refusal);
+		await expect(adapter.account.exportAccount?.()).rejects.toMatchObject(refusal);
+		expect((await adapter.account.members({})).people).toEqual([]);
+	});
+
+	it('signs out a provider that accepted a longer address, and keeps a provider refusal too', async () => {
+		const provider = stubProvider(person);
+		expect(await signIn(page())).toMatchObject(refusal);
+		expect(provider.signedIn).toBe(false);
+		stubProvider(person, [], { code: refusal.code, message: 'Provider refusal' });
+		expect(await signIn(page())).toMatchObject(refusal);
+	});
 });
 
 describe('#5783: an id over 256 characters, in the page', () => {

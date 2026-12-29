@@ -47,8 +47,11 @@ const built = (extra: Record<string, unknown> = {}): Built =>
 function memoryAdapter(
 	tables: Record<string, Row[]> = {}
 ): BindingAdapter & { tables: typeof tables } {
-	const matches = (row: Row, where: { field: string; value: string }[] = []) =>
-		where.every(({ field, value }) => row[field] === value);
+	type Filter = { field: string; value: unknown; operator?: string };
+	const matches = (row: Row, where: Filter[] = []) =>
+		where.every(({ field, value, operator }) =>
+			operator === 'in' ? Array.isArray(value) && value.includes(row[field]) : row[field] === value
+		);
 	return {
 		tables,
 		async findOne<T>({
@@ -60,13 +63,7 @@ function memoryAdapter(
 		}) {
 			return ((tables[model] ?? []).find((row) => matches(row, where)) ?? null) as T | null;
 		},
-		async findMany<T>({
-			model,
-			where,
-		}: {
-			model: string;
-			where?: { field: string; value: string }[];
-		}) {
+		async findMany<T>({ model, where }: { model: string; where?: Filter[] }) {
 			return (tables[model] ?? []).filter((row) => matches(row, where)) as T[];
 		},
 		async create({ model, data }: { model: string; data: Record<string, unknown> }) {
@@ -278,6 +275,7 @@ describe('P3-E6: the organization hooks (7.1, 7.5), as units', () => {
 	const owners = (roles: string[]) =>
 		memoryAdapter({
 			organization: [{ id: 'org_1', slug: 'acme', name: 'Acme' }],
+			user: roles.map((_, index) => ({ id: `u${index}`, email: `u${index}@example.com` })),
 			member: roles.map((role, index) => ({
 				id: `m${index}`,
 				organizationId: 'org_1',
