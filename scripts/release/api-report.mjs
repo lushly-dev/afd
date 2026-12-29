@@ -632,6 +632,32 @@ function violetBaseReport(root, base) {
 	}
 }
 
+/** What Violet's installed dependencies and compiler come from. */
+const INSTALL_INPUTS = ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'];
+
+/**
+ * Whether none of `changed` can alter what violetBaseReport reads: the Violet and FAST packages and
+ * their reports, any tsconfig, the release scripts and what is installed. A list git could not
+ * give, or a path it quoted (one with unusual characters), counts as changed.
+ */
+function violetInputsUnchanged(inventory, changed) {
+	if (!changed) return false;
+	const packages = inventory.units
+		.filter(({ id }) => ['violet-elements', 'fast-element'].includes(id))
+		.flatMap(({ distributions }) => distributions);
+	return ![...changed].some(
+		(path) =>
+			path.startsWith('"') ||
+			path.startsWith('scripts/release/') ||
+			INSTALL_INPUTS.includes(path) ||
+			/(^|\/)tsconfig[^/]*\.json$/.test(path) ||
+			packages.some(
+				({ name, manifest }) =>
+					path === reportPath(name) || path.startsWith(`${dirname(manifest)}/`)
+			)
+	);
+}
+
 /**
  * Checks (or with `write`, regenerates) every report. Returns `{ problems, notes, written }`;
  * a problem fails the gate.
@@ -723,7 +749,11 @@ export function checkApiReports({
 		}
 		let baseline = old;
 		if (violet) {
-			const original = violetBaseReport(root, base);
+			// Unchanged inputs would render the text just generated, so rebuild the merge base's
+			// source only when an input changed or its committed report is not that text.
+			const current =
+				before?.replace(/\r\n/g, '\n') === text && violetInputsUnchanged(inventory, changed);
+			const original = current ? text : violetBaseReport(root, base);
 			// The initial report has no predecessor. A deleted baseline is not another bootstrap.
 			if (
 				before === null &&
