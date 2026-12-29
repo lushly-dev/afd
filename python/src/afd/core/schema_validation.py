@@ -11,7 +11,7 @@ import copy
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any
 
@@ -137,6 +137,134 @@ def _format_valid(value: str, name: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+# A model plan returns only present fields, leaving defaults to Pydantic. MISSING
+# asks the full walker to produce the canonical errors or handle a rare shape.
+_ModelPlan = Callable[[Any], Any]
+_ANNOTATIONS = {"title", "description", "default", "examples", "$defs", "definitions"}
+
+
+def _model_plan(
+    root: dict[str, Any], node: Any, plans: dict[int, _ModelPlan | None]
+) -> _ModelPlan | None:
+    """Compile only shapes whose successful projection is unambiguous."""
+    if not isinstance(node, dict):
+        return None
+    if id(node) not in plans:
+        # An edge back to a node still being compiled needs the recursive walker.
+        plans[id(node)] = None
+        plans[id(node)] = _compile_node(root, node, plans)
+    return plans[id(node)]
+
+
+def _compile_node(
+    root: dict[str, Any], node: dict[str, Any], plans: dict[int, _ModelPlan | None]
+) -> _ModelPlan | None:
+    keys = node.keys() - _ANNOTATIONS
+    if keys == {"$ref"} and isinstance(node["$ref"], str):
+        try:
+            target = _reference(root, node["$ref"])
+        except ValueError:
+            return None  # Registration owns schema diagnostics.
+        return _model_plan(root, target, plans)
+    options = node.get("anyOf")
+    if (
+        keys == {"anyOf"}
+        and isinstance(options, list)
+        and len(options) == 2
+        and options[1] == {"type": "null"}
+    ):
+        branch = _model_plan(root, options[0], plans)
+        if branch is None:
+            return None
+        return lambda value: None if value is None else branch(value)
+
+    kind = node.get("type")
+    if kind == "object" and keys <= {"type", "properties", "required"} and "properties" in node:
+        fields = []
+        required = node.get("required", [])
+        properties = node["properties"]
+        if (
+            not isinstance(properties, dict)
+            or not isinstance(required, list)
+            or any(not isinstance(key, str) or key not in properties for key in required)
+        ):
+            return None
+        for key, child in properties.items():
+            plan = _model_plan(root, child, plans)
+            if plan is None:
+                return None
+            fields.append((key, plan, key in required and "default" not in child))
+
+        def project(value: Any) -> Any:
+            if type(value) is not dict:
+                return MISSING
+            result = {}
+            for name, check, mandatory in fields:
+                if name in value:
+                    parsed = check(value[name])
+                    if parsed is MISSING:
+                        return MISSING
+                    result[name] = parsed
+                elif mandatory:
+                    return MISSING
+            return result
+
+        return project
+
+    if kind == "array" and keys == {"type", "items"}:
+        item = _model_plan(root, node["items"], plans)
+        if item is None:
+            return None
+
+        def array(value: Any) -> Any:
+            if type(value) is not list:
+                return MISSING
+            result = []
+            for element in value:
+                parsed = item(element)
+                if parsed is MISSING:
+                    return MISSING
+                result.append(parsed)
+            return result
+
+        return array
+
+    if kind == "string" and keys <= {"type", "minLength", "maxLength", "pattern"}:
+        shortest = node.get("minLength")
+        longest = node.get("maxLength")
+        pattern = node.get("pattern")
+
+        def string(value: Any) -> Any:
+            if (
+                type(value) is str
+                and (shortest is None or len(value) >= shortest)
+                and (longest is None or len(value) <= longest)
+                and (not pattern or pattern_matches(pattern, value))
+            ):
+                return value
+            return MISSING
+
+        return string
+
+    if kind in ("integer", "number") and keys <= {"type", "minimum", "maximum"}:
+        lower = node.get("minimum")
+        upper = node.get("maximum")
+
+        def number(value: Any) -> Any:
+            if (
+                _matches_type(value, kind)
+                and (lower is None or value >= lower)
+                and (upper is None or value <= upper)
+            ):
+                return value
+            return MISSING
+
+        return number
+    if kind == "boolean" and keys == {"type"}:
+        return lambda value: value if type(value) is bool else MISSING
+    return None
 
 
 def validate_schema(
@@ -467,7 +595,15 @@ def validate_schema(
                     )
         return current
 
-    parsed = walk(schema, value, "", issues)
+    def release() -> None:
+        nonlocal walk_node
+        del walk_node
+
+    try:
+        parsed = walk(schema, value, "", issues)
+    finally:
+        # Break the mutual closure references even when a recursive ref raises.
+        release()
     if issues:
         total = len(issues)
         truncated = total > limit
