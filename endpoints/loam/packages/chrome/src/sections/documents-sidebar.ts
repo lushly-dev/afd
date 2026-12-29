@@ -18,6 +18,7 @@ import { registerVioletIcons } from '@lushly-dev/violet-elements/icon-registry';
 import { systemDeleteIcon } from '@lushly-dev/violet-elements/icons/system-delete';
 import type { LoamShell } from '../elements/shell.js';
 import { deepFocus } from '../elements/whose-focus.js';
+import { emptyWords } from '../rail/bands.js';
 import { actions, keepersOf, keptIn, openRow } from './documents-kept.js';
 import { documentsStyles } from './documents-styles.js';
 import { changesDocuments, resetsProjectAccess } from './dom.js';
@@ -308,7 +309,7 @@ export class LoamDocumentsSidebar extends FASTElement {
 		this.#stale = true;
 		const filter = this.shadowRoot?.querySelector('input');
 		if (filter) filter.value = '';
-		this.hint = '';
+		this.#hint();
 		this.archived = false;
 		this.#rows.clear();
 		this.#asked.abort();
@@ -400,9 +401,16 @@ export class LoamDocumentsSidebar extends FASTElement {
 		}
 	}
 
+	/** What the panel says in place of rows, and main where the project has no document to choose (#6307). */
+	#hint(text = '', main?: string | false): void {
+		this.hint = text;
+		this.host?.rail.sayEmpty(main);
+	}
+
 	/** Say in the list's place why it could not be read. */
 	#failed(error?: { message: string; suggestion?: string }): void {
 		this.#found = '';
+		this.#hint();
 		// Its row is out of sight.
 		this.#menu?.hide();
 		this.tree.busy = false;
@@ -443,8 +451,12 @@ export class LoamDocumentsSidebar extends FASTElement {
 			sort,
 			...(query ? { query } : project ? { part: null } : {}),
 		});
+		// With none to list, whether the project has any: in a folder, or that the words are not in.
+		const any = all.data?.total
+			? undefined
+			: await kernel.call<Listed>('document-list', { limit: 1 });
 		if (scope !== this.scope) return;
-		const failed = [types, held, all].find((each) => each && !each.data);
+		const failed = [types, held, all, any].find((each) => each && !each.data);
 		if (failed || !all.data) return this.#failed(failed?.error);
 		/** By list, what it shows, or `undefined` for one that could not be read. */
 		let lists = new Map<string, Listed | undefined>([[ROOT, all.data]]);
@@ -553,13 +565,11 @@ export class LoamDocumentsSidebar extends FASTElement {
 			this.#found += `${query && '. '}Some documents could not be read`;
 			void this.say(this.#found);
 		}
-		this.hint = this.archived
-			? 'This project is archived. Restore it on its page to change what is in it.'
-			: count
-				? ''
-				: query
-					? nothing
-					: 'No documents yet. Press New to make the first one.';
+		const bare = emptyWords(this.archived);
+		this.#hint(
+			this.archived || !(count || query) ? bare : count ? '' : nothing,
+			any?.data?.total === 0 && bare
+		);
 		this.#work?.mark();
 		await this.#follow();
 	}

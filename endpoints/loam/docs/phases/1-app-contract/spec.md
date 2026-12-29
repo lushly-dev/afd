@@ -936,7 +936,8 @@ open?, height? } }`, within `LAYOUT_DEFAULTS_V0`'s bounds.
   `overflow-inline: auto` and each entry at `size.target.comfortable`. There is no "More".
 - **Main.** With no app active: "No apps yet" when `app-list` is empty, as in phase 0;
   otherwise "Choose an app" with the same palette line. Where no app has an entry in the rail it
-  says "Choose a project", or in a project "Choose a document" (D272). The router seam is unchanged: an
+  says "Choose a project", or in a project "Choose a document" (D272). A project with no document has none
+  to choose, so there it says what the panel says of an empty one (#6307). The router seam is unchanged: an
   app has no URL until phase 2, and the active instance is the view-state record
   `loam.apps`, `{ active: string | null }`.
 
