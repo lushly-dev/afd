@@ -216,9 +216,14 @@ describe('A-T12: HTML someone else wrote is shown, and does nothing', () => {
 		await show(page, '<div style="height: 90000px">Endless</div>');
 		await expect.poll(() => heightOf(page)).toBe(20_000);
 
+		const before = (await said(page)).length;
 		await show(page, '<p>Short</p>');
-		await expect.poll(() => content(page).locator('p').textContent()).toBe('Short');
-		await expect.poll(() => axe(page)).toEqual([]);
+		await expect.poll(async () => (await said(page)).slice(before)).toEqual(['loam-content-ready']);
+		await page.locator('loam-content-frame iframe').waitFor({ state: 'visible' });
+		expect(await content(page).locator('p').textContent()).toBe('Short');
+		// Run axe directly rather than inside `expect.poll`: the cross-origin sandbox iframe does not run axe, so
+		// axe-core's 500 ms `pingWaitTime` plus Firefox evaluation under load exceeds Vitest's 1 s poll default (#6492).
+		expect(await axe(page)).toEqual([]);
 		expect(await page.locator('loam-content-frame iframe').getAttribute('title')).toBe('A message');
 		await opened.context.close();
 	});
