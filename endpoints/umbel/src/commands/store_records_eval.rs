@@ -7,7 +7,7 @@
 //! a digest keeping `["space", "plugin", "kind", "probes"]`. No error message ever holds a
 //! probe's text.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use umbel_store::lane::{
-    LaneState, MAX_LANE_TEXT_BYTES, MAX_MATCH_K, MatchVectors, MeaningState, NORMALISATION_VERSION,
-    OwnCollection, RecordDecl, RecordMatch, Standing, StandingView,
+    LaneState, MAX_LANE_TEXT_BYTES, MAX_MATCH_K, MAX_MATCH_TEXTS, MatchVectors, MeaningState,
+    NORMALISATION_VERSION, OwnCollection, RecordDecl, RecordMatch, Standing, StandingView,
 };
 use umbel_store::{DocumentStore, Embedder, ReaderFilter, StoreError, check_identifier};
 
@@ -462,11 +462,28 @@ fn evaluate_probes_with_status(
     let mut degraded_meaning: Option<MeaningState> = None;
     let k_usize = usize::try_from(k).unwrap_or(5);
 
+    // Start batches in probe order, so the first degraded batch still wins even
+    // when readers and exclusions are interleaved.
+    let mut batches: Vec<Vec<(&Probe, Vec<f32>)>> = Vec::new();
+    let mut current = HashMap::new();
     for (probe, vector) in probes.iter().zip(probe_vectors) {
+        let key = (probe.reader.as_str(), probe.self_id.as_deref());
+        let index = current.entry(key).or_insert(batches.len());
+        if *index == batches.len() || batches[*index].len() == MAX_MATCH_TEXTS {
+            *index = batches.len();
+            batches.push(Vec::new());
+        }
+        batches[*index].push((probe, vector));
+    }
+
+    let mut access = HashMap::new();
+    for batch in batches {
+        let probe = batch[0].0;
+        let expected = batch.len();
         let reader = filter_for(workspace, space.id.as_str(), &probe.reader);
         let query = RecordMatch {
             kind: decl.kind.clone(),
-            texts: vec![probe.text.clone()],
+            texts: batch.iter().map(|(p, _)| p.text.clone()).collect(),
             k: MAX_MATCH_K,
             keys: Vec::new(),
             standings: Vec::new(),
@@ -476,23 +493,26 @@ fn evaluate_probes_with_status(
         let words_page = store
             .match_records(plugin, decl, &query, None, &view, &reader)
             .map_err(|e| match e {
-                StoreError::Invalid(msg) => probes_invalid(format!("probe `{}`: {msg}", probe.id)),
+                StoreError::Invalid(msg) => {
+                    probes_invalid(format!("batch starting at probe `{}`: {msg}", probe.id))
+                }
                 other => command_error(&other),
             })?;
+        let (members, vectors): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
         let mv = MatchVectors {
             model: embedder.model().clone(),
             weight,
-            vectors: vec![vector],
+            vectors,
         };
         let fused_page = store
             .match_records(plugin, decl, &query, Some(&mv), &view, &reader)
             .map_err(|e| command_error(&e))?;
 
-        if words_page.results.len() != 1 || fused_page.results.len() != 1 {
+        if words_page.results.len() != expected || fused_page.results.len() != expected {
             return Err(CommandError::new(
                 afd::error_codes::INTERNAL_ERROR,
                 format!(
-                    "store returned {} words result(s) and {} fused result(s) for probe `{}` (expected 1 each)",
+                    "store returned {} words result(s) and {} fused result(s) for batch starting at probe `{}` (expected {expected} each)",
                     words_page.results.len(),
                     fused_page.results.len(),
                     probe.id
@@ -511,43 +531,55 @@ fn evaluate_probes_with_status(
             degraded_meaning = Some(fused_page.meaning.clone());
         }
 
-        let words_res = &words_page.results[0];
-        let fused_res = &fused_page.results[0];
-
-        // Check every returned id against `record_access` by a separate statement (`get_record`).
-        let mut returned_ids: BTreeSet<&str> = BTreeSet::new();
-        for res in [words_res, fused_res] {
-            for hit in res.identical.iter().chain(&res.nearest) {
-                returned_ids.insert(hit.id.as_str());
+        let readable_ids = access
+            .entry(probe.reader.as_str())
+            .or_insert_with(HashMap::new);
+        for ((probe, words_res), fused_res) in members
+            .into_iter()
+            .zip(&words_page.results)
+            .zip(&fused_page.results)
+        {
+            // Check every returned id against `record_access` by a separate statement (`get_record`).
+            let mut returned_ids: BTreeSet<&str> = BTreeSet::new();
+            for res in [words_res, fused_res] {
+                for hit in res.identical.iter().chain(&res.nearest) {
+                    returned_ids.insert(hit.id.as_str());
+                }
             }
-        }
-        for hit_id in returned_ids {
-            let readable = store
-                .get_record(plugin, &decl.kind, hit_id, &reader)
-                .map_err(|e| command_error(&e))?
-                .is_some();
-            if !readable {
-                leaks += 1;
+            for hit_id in returned_ids {
+                let readable = match readable_ids.get(hit_id) {
+                    Some(&cached) => cached,
+                    None => {
+                        let allowed = store
+                            .get_record(plugin, &decl.kind, hit_id, &reader)
+                            .map_err(|e| command_error(&e))?
+                            .is_some();
+                        readable_ids.insert(hit_id.to_owned(), allowed);
+                        allowed
+                    }
+                };
+                if !readable {
+                    leaks += 1;
+                }
             }
-        }
 
-        if !probe.duplicates.is_empty() {
-            n += 1;
-            bump_hits(
-                &mut words_hits,
-                &words_res.nearest,
-                &probe.duplicates,
-                k_usize,
-            );
-            bump_hits(
-                &mut fused_hits,
-                &fused_res.nearest,
-                &probe.duplicates,
-                k_usize,
-            );
+            if !probe.duplicates.is_empty() {
+                n += 1;
+                bump_hits(
+                    &mut words_hits,
+                    &words_res.nearest,
+                    &probe.duplicates,
+                    k_usize,
+                );
+                bump_hits(
+                    &mut fused_hits,
+                    &fused_res.nearest,
+                    &probe.duplicates,
+                    k_usize,
+                );
+            }
         }
     }
-
     let passed = rule_passes(n, words_hits.k, fused_hits.k, leaks);
     Ok((
         RecordEvalReport {
@@ -885,6 +917,8 @@ mod tests {
     struct LeakingStore {
         inner: umbel_store_embedded::SqliteStore,
         leaked_id: String,
+        searches: std::sync::atomic::AtomicUsize,
+        reads: std::sync::atomic::AtomicUsize,
     }
 
     impl DocumentStore for LeakingStore {
@@ -956,6 +990,8 @@ mod tests {
             id: &str,
             reader: &ReaderFilter,
         ) -> Result<Option<Record>, StoreError> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.inner.get_record(ns, kind, id, reader)
         }
         fn list_records(
@@ -1026,10 +1062,12 @@ mod tests {
             view: &StandingView,
             reader: &ReaderFilter,
         ) -> Result<MatchPage, StoreError> {
+            self.searches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut page = self
                 .inner
                 .match_records(ns, decl, query, vectors, view, reader)?;
-            if let Some(res) = page.results.first_mut() {
+            for res in &mut page.results {
                 res.nearest.push(MatchHit {
                     id: self.leaked_id.clone(),
                     rev: 1,
@@ -1183,6 +1221,8 @@ person = "human:ada"
         let leaking = LeakingStore {
             inner: sqlite,
             leaked_id: "secret-bo".to_owned(),
+            searches: Default::default(),
+            reads: Default::default(),
         };
         let probe = Probe {
             id: "p-01".to_owned(),
@@ -1191,21 +1231,52 @@ person = "human:ada"
             self_id: None,
             reader: "human:ada".to_owned(),
         };
-        let report = evaluate_probes(
-            &leaking,
-            &StubEmbedder(model),
-            &workspace,
-            &workspace.spaces()[0],
-            "notes",
-            &decl,
-            0.5,
-            5,
-            &[probe],
-            format!("sha256:{}", "a".repeat(64)),
-            "2026-11-22T12:00:00.000Z".to_owned(),
-        )
-        .unwrap();
-        assert_eq!(report.leaks, 1);
+        let probes: Vec<_> = (0..128)
+            .map(|i| Probe {
+                id: format!("p-{i}"),
+                ..probe.clone()
+            })
+            .collect();
+        let evaluate = |input: &[Probe]| {
+            evaluate_probes(
+                &leaking,
+                &StubEmbedder(model.clone()),
+                &workspace,
+                &workspace.spaces()[0],
+                "notes",
+                &decl,
+                0.5,
+                5,
+                input,
+                format!("sha256:{}", "a".repeat(64)),
+                "2026-11-22T12:00:00.000Z".to_owned(),
+            )
+            .unwrap()
+        };
+        let report = evaluate(&probes);
+        let searches = leaking.searches.load(std::sync::atomic::Ordering::Relaxed);
+        let reads = leaking.reads.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(report.leaks, 128);
+        assert_eq!(report.hits.words.k, 128);
+        assert_eq!(report.hits.fused.k, 128);
+        assert!(searches <= 4, "{searches} searches");
+        assert_eq!(reads, 1);
         assert!(!report.passed);
+
+        // A new run rechecks access. Interleaved exclusions share an access
+        // decision, but the owner of the secret must get a separate one.
+        let mut mixed = probes[..4].to_vec();
+        mixed[1].reader = "human:bo".to_owned();
+        mixed[2].self_id = Some("other".to_owned());
+        let report = evaluate(&mixed);
+        assert_eq!(report.leaks, 3);
+        assert_eq!(
+            leaking.reads.load(std::sync::atomic::Ordering::Relaxed) - reads,
+            2
+        );
+        assert_eq!(
+            leaking.searches.load(std::sync::atomic::Ordering::Relaxed) - searches,
+            6
+        );
     }
 }

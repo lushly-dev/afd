@@ -1161,6 +1161,8 @@ fn restore(
     // still-held locks, so no concurrent append can be overwritten by rollback.
     let mut checked = Vec::new();
     let mut warnings = Vec::new();
+    // The journal lock spans the merge and every check. Skip the read if no store opens.
+    let journal = std::cell::LazyCell::new(|| super::store_check::journaled_traces(workspace));
     for (id, index_retired) in &ids {
         if !layout
             .space_state_dir(id)
@@ -1190,8 +1192,16 @@ fn restore(
         let checks = match stores
             .space(id.as_str())
             .map_err(|error| command_error(&error))
-            .and_then(|_| super::store_check::run(workspace, stores, id.as_str(), now_ms, loaded))
-        {
+            .and_then(|opened| {
+                super::store_check::run_with_journal(
+                    workspace,
+                    &opened,
+                    id.as_str(),
+                    now_ms,
+                    loaded,
+                    &journal,
+                )
+            }) {
             Ok(checks) => checks,
             Err(error) => {
                 // Close what the checks opened first: a handle kept past its files would serve

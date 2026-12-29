@@ -33,15 +33,22 @@ struct Handler {
 
 /// Trace ids held by the retained journal segments, plus the retention floor timestamp if
 /// older segments have been pruned (`first_seq > 1`).
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct JournalTraceWindow {
     pub(super) traces: HashSet<String>,
     pub(super) retained_since_ms: Option<i64>,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static JOURNAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Stream the retained journal segments (or PostgreSQL `@state` event log in shared deployments)
 /// to gather trace ids and retention floor.
-fn journaled_traces(workspace: &Workspace) -> Result<JournalTraceWindow, String> {
+pub(super) fn journaled_traces(workspace: &Workspace) -> Result<JournalTraceWindow, String> {
+    #[cfg(test)]
+    JOURNAL_READS.set(JOURNAL_READS.get() + 1);
     if workspace.is_shared_deployment() {
         #[cfg(feature = "store-postgres")]
         {
@@ -108,6 +115,7 @@ fn missing_from_journal(
     now_ms: i64,
 ) -> Result<Vec<String>, String> {
     let mut missing = Vec::new();
+    let mut seen = HashSet::new();
     let mut after = 0;
     loop {
         let page = documents
@@ -132,7 +140,7 @@ fn missing_from_journal(
             if old_enough
                 && within_retention
                 && !journaled.traces.contains(trace)
-                && !missing.contains(trace)
+                && seen.insert(trace.clone())
             {
                 missing.push(trace.clone());
             }
@@ -268,8 +276,25 @@ pub(crate) fn run_opened(
     now_ms: i64,
     loaded: Option<&LoadedPlugins>,
 ) -> Result<Vec<Check>, CommandError> {
+    run_with_journal(
+        workspace,
+        opened,
+        space,
+        now_ms,
+        loaded,
+        &journaled_traces(workspace),
+    )
+}
+
+pub(super) fn run_with_journal(
+    workspace: &Workspace,
+    opened: &crate::store::SpaceStores,
+    space: &str,
+    now_ms: i64,
+    loaded: Option<&LoadedPlugins>,
+    journaled: &Result<JournalTraceWindow, String>,
+) -> Result<Vec<Check>, CommandError> {
     let mut checks = Vec::new();
-    let journaled = journaled_traces(workspace);
     let report = match opened.admin.check() {
         Ok(report) => report,
         Err(error) => {
@@ -289,8 +314,9 @@ pub(crate) fn run_opened(
     }
     // Host-level journal cross-check for documents/records.
     match journaled
-        .clone()
-        .and_then(|journaled| missing_from_journal(&journaled, opened.documents.as_ref(), now_ms))
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|journaled| missing_from_journal(journaled, opened.documents.as_ref(), now_ms))
     {
         Ok(missing) if missing.is_empty() => checks.push(Check::pass(
             "store.journal",

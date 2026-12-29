@@ -236,7 +236,7 @@ pub(crate) fn run_store_move(
                 let pre_snap = source_stores.admin.snapshot()?;
                 let sid = pre_snap.store_id().to_owned();
                 let heads = pre_snap.heads();
-                let digests = pre_snap.digests()?;
+                let digest = channel::move_content_digest(pre_snap.as_ref())?;
                 drop(pre_snap);
                 Ok((
                     sid,
@@ -244,7 +244,7 @@ pub(crate) fn run_store_move(
                         documents: heads.documents,
                         memory: heads.memory,
                     },
-                    digests.content.as_str().to_owned(),
+                    digest.as_str().to_owned(),
                 ))
             } else {
                 let src_pg = source_stores.pg_admin.as_ref().ok_or_else(|| {
