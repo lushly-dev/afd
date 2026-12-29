@@ -391,7 +391,9 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		const mine = writing.then(async () => {
 			const result = context.signal?.aborted
 				? unwritten(context, 'CALL_ABORTED', 'The call was aborted', 'Run it again')
-				: await write();
+				: scope.projectGate
+					? await scope.projectGate.write(write)
+					: await write();
 			// A refusal's entry follows the writes before it: one of them may have caused it, a slug now held, or made the
 			// project that a replay's gates look for before they reach the recorded answer.
 			if (!result.success) noteRefused(deps, context, 'project');

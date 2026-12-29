@@ -263,12 +263,29 @@ export function projectWrites({ deps, named, ownerOf, writerOf, published }: Pro
 			if (agent) return agent;
 			const owner = ownerOf(context);
 			// An owner may add themselves to any project, a restricted one they cannot see included (D96).
-			const project =
-				named(input.project, context) ??
-				(exemptOwner(context) && input.access !== undefined
-					? scope.project(input.project)
-					: undefined);
-			if (!project) return projectNotFound();
+			const exempt = input.access !== undefined && exemptOwner(context);
+			const cached =
+				named(input.project, context) ?? (exempt ? scope.project(input.project) : undefined);
+			if (!cached) return projectNotFound();
+			// inTurn holds the write gate. A gated read here would wait on this very write.
+			const project = deps.store
+				? await deps.store.get<ProjectV1>(PROJECT_TABLE, cached.id)
+				: cached;
+			if (
+				!project ||
+				project.workspace !== workspaceId ||
+				(!exempt &&
+					!scope.allows(context.actor, { workspace: workspaceId, project: cached.id }, project))
+			) {
+				(context as KernelFieldContext).replay = 'recorded';
+				return projectNotFound();
+			}
+			// An archive in another window is absent from this journal. Deliberate edits to the
+			// name or members of a known archive retain their existing rules.
+			if (project.status === 'archived' && cached.status !== 'archived') {
+				(context as KernelFieldContext).replay = 'recorded';
+				return archivedRefusal(project);
+			}
 			let selfExempt = false;
 			const repeated = duplicateRefusal(input.access);
 			if (repeated) return repeated;

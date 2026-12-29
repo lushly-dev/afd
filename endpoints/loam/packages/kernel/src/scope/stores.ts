@@ -91,9 +91,7 @@ export function createShellStores(store: DataAdapter, scope: ScopeRuntime): Shel
 		putWorkspace: (record, also) => put(WORKSPACE_TABLE, record, workspaces, also),
 		putWorkspaceApp: (record, onPublish) =>
 			put(WORKSPACE_APP_TABLE, record, scope.workspaceApps, [], onPublish),
-		putProject: (record, onPublish) => {
-			const write = () => put(PROJECT_TABLE, record, scope.projects, [], onPublish);
-			return scope.projectGate ? scope.projectGate.write(write) : write();
-		},
+		// The command holds projectGate through both the read and this publication.
+		putProject: (record, onPublish) => put(PROJECT_TABLE, record, scope.projects, [], onPublish),
 	};
 }
