@@ -723,23 +723,17 @@ impl Call<'_> {
             "Provide { command: \"command-name\" } or { command: [\"name-1\", \"name-2\"] } (max 10)",
         ) {
             Ok(args) => {
-                let commands: Vec<_> = self
-                    .callable()
-                    .into_iter()
-                    .map(|command| {
-                        let tool = self.server.command_tool(&command.name);
-                        (command, tool)
-                    })
-                    .collect();
+                let commands = self.callable();
                 let mut result = meta_tools::detail(
                     &commands,
+                    |command| self.server.command_tool(command),
                     &args,
                     self.known.as_ref(),
                     authz::scope_qualifier(self.server),
                 );
                 // What this server does with each command's `task` (`with_inline_gated_tasks`).
                 for entry in result.data.iter_mut().filter_map(Value::as_array_mut).flatten() {
-                    let overridden = commands.iter().any(|(command, _)| {
+                    let overridden = commands.iter().any(|command| {
                         entry["name"] == command.name.as_str()
                             && self.server.task_support(command) != command.task_support()
                     });
@@ -1166,7 +1160,12 @@ impl Call<'_> {
             .is_some_and(|command| command.confirm_prompt.is_some() && !command.is_host_verified());
         if gated && self.server.inner.confirmations.mode != confirmations::ConfirmationMode::Off {
             acknowledged = flag(input.get("confirm").unwrap_or(&Value::Null));
-            if !confirmations::declares_confirm(self.server.command_tool(name).as_ref()) {
+            if !confirmations::declares_confirm(
+                command
+                    .as_deref()
+                    .and_then(|command| self.server.command_tool(command))
+                    .as_ref(),
+            ) {
                 input.remove("confirm");
             }
         }

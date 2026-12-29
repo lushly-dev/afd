@@ -9,7 +9,7 @@ use rmcp::model::{
     ListResourcesResult, ListSkillsResult, ListToolsResult, MetaObject, PaginatedRequestParams,
     ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
     ReadResourceResponse, ResourcesCapability, ServerCapabilities, ServerConfig,
-    SubscribeRequestParams, SubscriptionFilter, Tool, ToolsCapability, UnsubscribeRequestParams,
+    SubscribeRequestParams, SubscriptionFilter, ToolsCapability, UnsubscribeRequestParams,
     UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
@@ -91,8 +91,6 @@ impl ServerHandler for McpServer {
                 if let Some(known) = authz::known(self, credentials.as_ref(), None) {
                     admit_requires(&mut listed, &known);
                 }
-                let tools: Vec<Tool> =
-                    serde_json::from_value(Value::Array(listed)).map_err(internal)?;
                 let ttl_ms = self.tools_list_ttl_ms();
                 // A list filtered by scope varies by authorization: private, in every strategy.
                 let cache_scope = if authz::filters_listing(self) {
@@ -100,13 +98,13 @@ impl ServerHandler for McpServer {
                 } else {
                     "public"
                 };
-                serde_json::from_value(json!({
+                let mut result = json!({
                     "resultType": "complete",
-                    "tools": tools,
                     "ttlMs": ttl_ms,
                     "cacheScope": cache_scope,
-                }))
-                .map_err(internal)
+                });
+                result["tools"] = Value::Array(listed);
+                serde_json::from_value(result).map_err(internal)
             })),
         )
         .await

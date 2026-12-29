@@ -489,13 +489,17 @@ impl CommandRegistry {
     pub fn get_tool(&self, name: &str) -> Option<serde_json::Value> {
         let commands = read_lock(&self.commands);
         let command = commands.by_name.get(name)?;
-        let mut tool = serde_json::to_value(command_to_mcp_tool(command)).expect("tool serializes");
-        if let Some(schema) = commands
+        let schema = commands
             .advertised
             .get(name)
-            .or_else(|| commands.schemas.get(name).map(|schema| &**schema))
-        {
-            tool["inputSchema"] = schema.clone();
+            .or_else(|| commands.schemas.get(name).map(AsRef::as_ref))?;
+        let mut tool = serde_json::json!({
+            "name": command.name,
+            "description": command.description,
+        });
+        tool["inputSchema"] = schema.clone();
+        if let Some(title) = &command.title {
+            tool["title"] = serde_json::Value::String(title.clone());
         }
         if let Some(annotations) = command_tool_annotations(command) {
             tool["annotations"] = annotations;
