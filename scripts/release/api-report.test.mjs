@@ -970,7 +970,15 @@ function violetFixture(inner) {
 			environment,
 			write,
 		}).problems;
-	return { root, git, check, report: reportPath(violetName), manifest, entries };
+	return {
+		root,
+		git,
+		check,
+		report: reportPath(violetName),
+		manifest,
+		entries,
+		inventory: preview,
+	};
 }
 
 test('Violet resolves more specific subpath exclusions before expanding icon exports', () => {
@@ -1043,6 +1051,54 @@ test('Violet preview compares actual exports at each entry point, even on the fi
 	git('rm', '--cached', '-q', report);
 	git('commit', '-qm', 'drop existing report');
 	assert.match(check().join('\n'), /missing at the merge base/);
+});
+
+test('Violet rebuilds the merge base only when one of its inputs changed or cannot be told', () => {
+	const {
+		root,
+		check,
+		report,
+		inventory: preview,
+	} = violetFixture('export type VioletColorSwatchSize = "md";');
+	check(true);
+	const text = readFileSync(join(root, report), 'utf8');
+	const fast = {
+		...inventory.units[1],
+		id: 'fast-element',
+		distributions: [{ name: '@fx/fast', registry: 'npm', manifest: 'packages/fast/package.json' }],
+	};
+	const withFast = { ...preview, units: [...preview.units, fast] };
+	// This base has no revision, so rebuilding from it throws.
+	const against = (changed, before = text) =>
+		checkApiReports({
+			root,
+			inventory: withFast,
+			units: ['violet-elements'],
+			base: { read: () => before, changed },
+		}).problems;
+	const rebuilds = /needs a readable merge base for source comparison/;
+	for (const changed of [[], ['docs/guide.md', 'packages/pkg-other/src/a.ts', '.changeset/a.md']])
+		assert.deepEqual(against(changed), []);
+	assert.deepEqual(against([], text.replace(/\n/g, '\r\n')), []);
+	for (const path of [
+		'packages/pkg/src/inner.ts',
+		'packages/pkg/package.json',
+		'packages/fast/src/index.ts',
+		report,
+		reportPath('@fx/fast'),
+		'tsconfig.json',
+		'packages/tsconfig.base.wc.json',
+		'scripts/release/api-report-render.mjs',
+		'scripts/release/inventory.json',
+		'package.json',
+		'pnpm-lock.yaml',
+		'pnpm-workspace.yaml',
+		'"packages/pkg/src/caf\\303\\251.ts"',
+	])
+		assert.throws(() => against(['docs/guide.md', path]), rebuilds, path);
+	assert.throws(() => against(null), rebuilds, 'a list git could not give');
+	assert.throws(() => against([], `${text}\n`), rebuilds, 'a stale base report');
+	assert.throws(() => against([], null), rebuilds, 'no base report');
 });
 
 function linkDir(relativeTarget, absoluteTarget, dest) {
