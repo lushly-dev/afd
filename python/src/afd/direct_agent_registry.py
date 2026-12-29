@@ -48,13 +48,21 @@ class DirectCommandRegistry:
     def list_command_names(self) -> list[str]:
         return [c.name for c in self.list_commands()]
 
+    def _lookup(self, name: str) -> _CoreCommandDefinition | None:
+        command: _CoreCommandDefinition | None = self._server.registry.get(name)
+        if command is not None and command.name == name:
+            return command
+        # A definition can be renamed after registration, leaving its original key behind.
+        return next((c for c in self._server.list_commands() if c.name == name), None)
+
     def has_command(self, name: str) -> bool:
-        return name in self.list_command_names()
+        command = self._lookup(name)
+        return command is not None and self._server._is_exposed_to(command, self._interface)
 
     def _can_call(self, name: str, context: Any) -> bool:
         """Whether this boundary's caller can call the registered command ``name``: exposed to
         the registry's interface, in the active context and admitted by any ``allow`` list."""
-        command = next((c for c in self._server.list_commands() if c.name == name), None)
+        command = self._lookup(name)
         if command is None or not _is_allowed(context, name):
             return False
         active = self._server._context_state.get_active()
@@ -88,7 +96,8 @@ class DirectCommandRegistry:
             return failure(_not_allowed(name))
         # server.execute also routes MCP meta-tools, which build a fresh MCP context.
         # Only registered commands may cross this direct boundary; never dispatch a router.
-        if not any(command.name == name for command in self._server.list_commands()):
+        definition = self._lookup(name)
+        if definition is None:
             # So afd-discover is never callable here; afd-help is when a registered command by
             # that name is exposed to this interface, in context and allowed (spec/recovery.md).
             help_callable = self._can_call("afd-help", context)
@@ -105,9 +114,6 @@ class DirectCommandRegistry:
                     recovery=Recovery(kind="call", command="afd-help") if help_callable else None,
                 )
             )
-        definition = next(
-            command for command in self._server.list_commands() if command.name == name
-        )
         if not self._server._is_exposed_to(definition, self._interface):
             return failure(
                 CommandError(

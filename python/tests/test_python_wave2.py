@@ -84,6 +84,29 @@ def command(name="item-read", **metadata):
     return read
 
 
+async def test_direct_call_does_not_enumerate_commands(monkeypatch):
+    registry = create_direct_registry([command(), command("item-list")])
+
+    def unexpected_listing(**kwargs):
+        pytest.fail("Calling a known command should not list the registry")
+
+    monkeypatch.setattr(registry._server, "list_commands", unexpected_listing)
+    assert (await DirectClient(registry).call("item-read", {})).success
+
+
+async def test_direct_lookup_follows_renames_without_exposing_bootstrap():
+    registry = create_direct_registry([command("afd-help")])
+    client = DirectClient(registry)
+    assert (await client.call("afd-help", {})).success
+
+    registry._server.config.bootstrap = True
+    registry._server.registry.get("afd-help").name = "app-help"
+
+    assert (await client.call("afd-help", {})).error.code == "UNKNOWN_TOOL"
+    assert (await registry.execute("afd-help", {})).error.code == "COMMAND_NOT_FOUND"
+    assert (await client.call("app-help", {})).success
+
+
 async def test_registry_execute_checks_exposure_even_if_discovery_is_bypassed():
     registry = create_direct_registry([command(expose=ExposeOptions(agent=False))])
     assert registry.list_command_names() == []
