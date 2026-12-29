@@ -321,6 +321,27 @@ class TestToolListCache:
 class TestSdkToolSchemas:
     """The schemas the SDK validates Mcp-Param headers against (#1756)."""
 
+    async def test_late_registrations_rebuild_once_at_first_schema_lookup(self):
+        server = _server()
+        sdk = server._create_mcp_server()
+        await sdk.list_tools()
+        counter = CountingToolsList()
+        with patch.object(handshake, "get_tools_list", counter):
+
+            @server.command(name="item-drop", description="Drop", expose=MCP)
+            async def item_drop(input: Any) -> Any:
+                return success({})
+
+            @server.command(name="item-find", description="Find", input_schema=Item, expose=MCP)
+            async def item_find(input: Item) -> Any:
+                return success({})
+
+            assert counter.calls == 0
+            assert sdk._tool_input_schema("item-find") == _advertised_schema(Item)
+            assert sdk._tool_input_schema("item-drop") is not None
+            assert counter.calls == 1
+        assert {"item-find", "item-drop"} <= {tool.name for tool in await sdk.list_tools()}
+
     def test_a_command_added_through_the_registry_gets_its_schema(self):
         from afd.core.commands import CommandDefinition
 

@@ -194,20 +194,18 @@ def cached_tool_list(server: MCPServer) -> ToolList:
     return cached
 
 
-def sync_tool_schemas(server: MCPServer) -> None:
-    """Record the input schema of every tool any session may list.
+def build_tool_schemas(server: MCPServer) -> dict[str, dict[str, Any]]:
+    """Collect the input schema of every tool any session may list.
 
     The SDK validates a 2026-07-28 HTTP request's ``Mcp-Param`` headers against the called
     tool's input schema before any middleware runs, so this is the whole list, in no
     context (``SessionMCPServer._tool_input_schema`` reads it). AFD does not register its
     tools with the SDK's tool manager: ``tools/list`` and ``tools/call`` are answered by
-    ``SessionMCPServer`` itself (#1756). It is rebuilt at ``register()`` and, for a command
+    ``SessionMCPServer`` itself (#1756). Rebuild on first read after registration or, for a command
     added through ``server.registry``, at the next request's checks: the SDK reads it
     before those run, so that request's headers are checked against the previous table.
     """
 
-    if not server._mcp_server:
-        return
     # Session context must never narrow what every session may call.
     definitions = get_tools_list(
         server.list_exposed_commands(interface="mcp", include_bootstrap=True),
@@ -218,7 +216,7 @@ def sync_tool_schemas(server: MCPServer) -> None:
         first_class_tools=server.config.first_class_tools,
         output_schema=server.config.advertise_output_schema,
     )
-    server._sdk_tool_schemas = {
+    return {
         **server._extra_tool_schemas,
         **{
             definition["name"]: definition.get("inputSchema", {"type": "object", "properties": {}})

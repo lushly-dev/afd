@@ -174,9 +174,9 @@ from afd.server.handshake import (
 )
 from afd.server.handshake import (
     build_instance_contract,
+    build_tool_schemas,
     cached_tool_list,
     subscriptions_supported_for,
-    sync_tool_schemas,
 )
 from afd.server.human_relay import (
     HumanRelay,
@@ -399,7 +399,7 @@ class MCPServer:
         # The MCP tool list per strategy, active context and listed commands (#1760).
         self._tool_lists: dict[tuple[Any, ...], _ToolList] = {}
         # The input schema of each tool the SDK may validate Mcp-Param headers against.
-        self._sdk_tool_schemas: dict[str, dict[str, Any]] = {}
+        self._cached_tool_schemas: dict[str, dict[str, Any]] | None = {}
         # Schemas of tools served beside AFD's own (Botcore's compatibility aliases).
         self._extra_tool_schemas: dict[str, dict[str, Any]] = {}
         self._scope_authority: ScopeAuthority | None = None
@@ -796,7 +796,8 @@ class MCPServer:
         if metadata is not None:
             self._metadata[definition.name] = metadata
         self._invalidate_caches()
-        self._sync_mcp_tool_definitions()
+        if self._mcp_server is not None:
+            self._cached_tool_schemas = None
 
     def _reserved_name_error(self, name: str) -> str | None:
         """Why ``name`` cannot be a command while its built-in is on, or ``None``."""
@@ -1751,8 +1752,16 @@ class MCPServer:
 
         return self.get_tool_definitions()
 
+    @property
+    def _sdk_tool_schemas(self) -> dict[str, dict[str, Any]]:
+        # The SDK can ask for a schema before request validation runs.
+        if self._cached_tool_schemas is None:
+            self._cached_tool_schemas = build_tool_schemas(self)
+        return self._cached_tool_schemas
+
     def _sync_mcp_tool_definitions(self) -> None:
-        sync_tool_schemas(self)
+        if self._mcp_server is not None:
+            self._cached_tool_schemas = build_tool_schemas(self)
 
     def _add_tool_input_schemas(self, definitions: Sequence[Mapping[str, Any]]) -> None:
         """Validate Mcp-Param headers for tools served beside AFD's own.
