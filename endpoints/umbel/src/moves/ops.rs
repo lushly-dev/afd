@@ -1256,9 +1256,9 @@ pub(crate) fn verify_backend_before_switch(
             } else {
                 opened
                     .admin
-                    .digest()
+                    .snapshot()
+                    .and_then(|snapshot| super::channel::move_content_digest(snapshot.as_ref()))
                     .map_err(|err| map_backend_connect_err(backend_id, err))?
-                    .content
             };
             if content_digest.as_str() != expected_digest {
                 let reason = format!(

@@ -173,3 +173,68 @@ fn workspace_backup_and_restore_refuse_shared_deployment_with_no_spaces_before_t
         "refused shared workspace-restore must not touch state/"
     );
 }
+
+#[test]
+fn restore_checks_three_spaces_with_one_journal_read() {
+    use crate::commands::store_check::JOURNAL_READS;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("umbel.toml"),
+        "config_version = 10\ndefault_space = \"one\"\n[spaces.one]\n[spaces.two]\n[spaces.three]\n").unwrap();
+    let ws = Arc::new(Workspace::open(dir.path()).unwrap());
+    let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
+    for name in ["one", "two", "three"] {
+        let opened = stores.space(name).unwrap();
+        for (index, trace) in ["zulu", "present", "alpha", "zulu"].iter().enumerate() {
+            let mut env = umbel_store::conformance::samples::envelope(
+                &["space"],
+                trace,
+                "2026-11-02T10:15:00.000Z",
+            );
+            env.space = name.to_owned();
+            opened
+                .documents
+                .put_record(
+                    "notes",
+                    "note",
+                    &format!("note-{index}"),
+                    json!({"index": index}),
+                    env,
+                    umbel_store::Expect::Absent,
+                )
+                .unwrap();
+        }
+    }
+    let entry = json!({
+        "seq": 1, "traceId": "present", "timestamp": "2026-11-02T10:15:00.000Z",
+        "command": "note-add", "input": {}, "contextDigest": {"hash": "sha256:00", "interface": "agent"},
+        "result": {"success": true, "data": {}}, "durationMs": 1
+    });
+    fs::write(ws.layout().journal_file(), format!("{entry}\n")).unwrap();
+    backup(&ws, &stores, "backup", "2026-12-01T00:00:00.000Z", false).unwrap();
+    drop(stores);
+    fs::rename(dir.path().join("state"), dir.path().join("original")).unwrap();
+    let ws = Arc::new(Workspace::open(dir.path()).unwrap());
+    let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
+    JOURNAL_READS.set(0);
+    let restored = restore(&ws, &stores, "backup", 1_800_000_000_000, None).unwrap();
+    let spaces = restored["spaces"].as_array().unwrap();
+    assert_eq!(spaces.len(), 3);
+    assert!(spaces.iter().all(|s| s["healthy"] == true));
+    for space in spaces {
+        let journal = space["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "store.journal")
+            .unwrap();
+        assert_eq!(journal["status"], "warn");
+        assert!(
+            journal["message"]
+                .as_str()
+                .unwrap()
+                .contains("zulu, alpha)"),
+            "{journal}"
+        );
+    }
+    assert_eq!(JOURNAL_READS.get(), 1);
+}

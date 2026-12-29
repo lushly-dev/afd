@@ -462,6 +462,13 @@ fn collect_pg_frozen_keys_and_digest(
 }
 
 #[cfg(feature = "store-postgres")]
+pub(super) fn move_content_digest(
+    snapshot: &dyn umbel_store::SpaceSnapshot,
+) -> Result<ContentHash, StoreError> {
+    snapshot.content_digest()
+}
+
+#[cfg(feature = "store-postgres")]
 fn copy_embedded_to_pg(
     workspace: &Workspace,
     space: &SpaceId,
@@ -474,7 +481,7 @@ fn copy_embedded_to_pg(
         StoreError::Io("target PostgreSQL space is missing its admin handle".to_owned())
     })?;
     let snapshot = source.admin.snapshot()?;
-    let source_digests = snapshot.digests()?;
+    let source_digest = move_content_digest(snapshot.as_ref())?;
     let heads = snapshot.heads();
 
     #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
@@ -526,7 +533,7 @@ fn copy_embedded_to_pg(
 
     let keys_arc = Arc::new(pg_keys);
     let space_owned = space.as_str().to_owned();
-    let expected_digest = source_digests.content.clone();
+    let expected_digest = source_digest.clone();
     let (tx, rx) =
         tokio::sync::mpsc::channel::<Result<Option<ArchiveItem>, StoreError>>(BOUNDED_CHANNEL_CAP);
     let count = AtomicU64::new(0);
@@ -577,7 +584,7 @@ fn copy_embedded_to_pg(
             "move left {pending} unreadable memory records on target"
         )));
     }
-    Ok((items_copied, source_digests.content, heads))
+    Ok((items_copied, source_digest, heads))
 }
 
 #[cfg(feature = "store-postgres")]
@@ -1310,4 +1317,45 @@ pub(crate) fn read_backend_graph_applied(
             .applied()
             .map_err(|err| super::ops::map_backend_connect_err(backend_id, err))
     }
+}
+
+#[cfg(all(test, feature = "store-postgres"))]
+#[test]
+fn move_reads_only_the_content_digest() {
+    use std::cell::Cell;
+    use umbel_store::SpaceSnapshot;
+    #[derive(Default)]
+    struct CountingSnapshot {
+        archive: Cell<usize>,
+        content: Cell<usize>,
+    }
+    impl SpaceSnapshot for CountingSnapshot {
+        fn heads(&self) -> ArchiveHeads {
+            unreachable!()
+        }
+        fn store_id(&self) -> &str {
+            unreachable!()
+        }
+        fn export(
+            &self,
+            _: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
+        ) -> Result<(), StoreError> {
+            unreachable!()
+        }
+        fn archive_digest(&self) -> Result<ContentHash, StoreError> {
+            self.archive.set(self.archive.get() + 1);
+            Ok(ContentHash::of(b"archive"))
+        }
+        fn content_digest(&self) -> Result<ContentHash, StoreError> {
+            self.content.set(self.content.get() + 1);
+            Ok(ContentHash::of(b"content"))
+        }
+    }
+    let snapshot = CountingSnapshot::default();
+    assert_eq!(
+        move_content_digest(&snapshot).unwrap(),
+        ContentHash::of(b"content")
+    );
+    assert_eq!(snapshot.content.get(), 1);
+    assert_eq!(snapshot.archive.get(), 0);
 }
