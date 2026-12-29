@@ -58,7 +58,7 @@ type Part = {
  * Whether a call worked, and the kernel's code when it did not, from its answer as the model is given it (5.2). Only a
  * `loam-result` is the kernel's word: a server's claim, or content, may hold any code.
  */
-function answerOf(output: unknown): { success?: unknown; error?: { code?: unknown } } {
+function answerOf(output: unknown): { success?: unknown; error?: string | { code?: unknown } } {
 	if (typeof output !== 'string') return Object(output);
 	const [open = '', json = '', close] = output.split('\n', 3);
 	const [tag] = /^<[\w-]+/.exec(open) ?? [];
@@ -78,8 +78,12 @@ export function toolState(
 	part: Part
 ): 'Starting' | 'Running' | 'Asked you' | 'Declined' | 'Done' | 'Failed' {
 	const { success, error } = answerOf(part.output);
-	if (success === false && error?.code === 'CONFIRMATION_PENDING') return 'Asked you';
-	if (success === false && error?.code === 'CONFIRMATION_DECLINED') return 'Declined';
+	// The panel port forwards the result content without TanStack's output-error state (#6479).
+	if (success === undefined && error === `Unknown tool: ${part.name}`) return 'Failed';
+	if (success === false && typeof error === 'object') {
+		if (error?.code === 'CONFIRMATION_PENDING') return 'Asked you';
+		if (error?.code === 'CONFIRMATION_DECLINED') return 'Declined';
+	}
 	if (part.state === 'error' || success === false) return 'Failed';
 	if (part.output !== undefined || part.state === 'complete') return 'Done';
 	if (part.state === 'input-complete') return 'Running';

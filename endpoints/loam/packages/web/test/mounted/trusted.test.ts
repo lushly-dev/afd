@@ -31,6 +31,9 @@ beforeAll(async () => {
 	({ site, ran, stop } = await servePictures());
 	await scriptTheModel(site, await bundlePage('scenario-model'), {
 		'give-pictures': [
+			// An ordinary session has no builder tools. The second command does not exist (#6479).
+			{ tools: [{ name: 'app-draft-read', input: {} }] },
+			{ tools: [{ name: 'pictures-picture-missing', input: {} }] },
 			{
 				tools: [
 					{ name: 'delegate__pictures__specialist', input: { prompt: 'script:new-picture' } },
@@ -124,6 +127,8 @@ describe('a trusted app in the shell (#5633)', () => {
 		await expect
 			.poll(() => panel.locator('p.tool').allTextContents(), POLL)
 			.toEqual([
+				'Command app-draft-read: Failed',
+				'Command pictures-picture-missing: Failed',
 				'Handed to Pictures specialist: Done',
 				'Command pictures-picture-list: Done',
 				'Command pictures-picture-make: Done',
