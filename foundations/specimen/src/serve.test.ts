@@ -14,7 +14,8 @@ const servers: SpecimenServer[] = [];
 
 afterEach(async () => {
 	for (const server of servers.splice(0)) await server.close();
-	for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+	for (const root of roots.splice(0))
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 });
 
 const specimen = (id: string) => ({
@@ -560,8 +561,9 @@ describe('bench cache close lifecycle (#5469)', { timeout: 60_000 }, () => {
 				if (fs.renameSync === barrierRenameSync) fs.renameSync = origRenameSync;
 				if (fsp.rm === observeRm) fsp.rm = origFspRm;
 				if (NetServer.prototype.close === observeNetClose) NetServer.prototype.close = origNetClose;
-				if (benchRoot) await origFspRm.call(fsp, benchRoot, { recursive: true, force: true });
-				await origFspRm.call(fsp, root, { recursive: true, force: true });
+				if (benchRoot)
+					await origFspRm.call(fsp, benchRoot, { recursive: true, force: true, maxRetries: 10 });
+				await origFspRm.call(fsp, root, { recursive: true, force: true, maxRetries: 10 });
 			};
 			onTestFinished(cleanup);
 
@@ -726,8 +728,9 @@ describe('bench cache close lifecycle (#5469)', { timeout: 60_000 }, () => {
 			if (bench) await bench.close().catch(() => undefined);
 			if (fs.rename === observeLateRename) fs.rename = origRename;
 			if (fsp.rm === observeRm) fsp.rm = origFspRm;
-			if (benchRoot) await origFspRm.call(fsp, benchRoot, { recursive: true, force: true });
-			await origFspRm.call(fsp, root, { recursive: true, force: true });
+			if (benchRoot)
+				await origFspRm.call(fsp, benchRoot, { recursive: true, force: true, maxRetries: 10 });
+			await origFspRm.call(fsp, root, { recursive: true, force: true, maxRetries: 10 });
 		};
 		onTestFinished(cleanup);
 
@@ -861,8 +864,8 @@ describe('bench cache close lifecycle (#5469)', { timeout: 60_000 }, () => {
 			if (writesA) await writesA.dispose().catch(() => undefined);
 			if (writesB) await writesB.dispose().catch(() => undefined);
 			if (fs.rename === barrierRename) fs.rename = origRename;
-			await origFspRm.call(fsp, rootA, { recursive: true, force: true });
-			await origFspRm.call(fsp, rootB, { recursive: true, force: true });
+			await origFspRm.call(fsp, rootA, { recursive: true, force: true, maxRetries: 10 });
+			await origFspRm.call(fsp, rootB, { recursive: true, force: true, maxRetries: 10 });
 		};
 		onTestFinished(cleanup);
 
@@ -983,8 +986,9 @@ describe('bench cache close lifecycle (#5469)', { timeout: 60_000 }, () => {
 				if (server) await server.close().catch(() => undefined);
 				if (fs.writeFileSync === observeWriteFileSync) fs.writeFileSync = origWriteFileSync;
 				if (fsp.rm === failingRm) fsp.rm = origFspRm;
-				if (benchRoot) await origFspRm.call(fsp, benchRoot, { recursive: true, force: true });
-				await origFspRm.call(fsp, root, { recursive: true, force: true });
+				if (benchRoot)
+					await origFspRm.call(fsp, benchRoot, { recursive: true, force: true, maxRetries: 10 });
+				await origFspRm.call(fsp, root, { recursive: true, force: true, maxRetries: 10 });
 			};
 			onTestFinished(cleanup);
 

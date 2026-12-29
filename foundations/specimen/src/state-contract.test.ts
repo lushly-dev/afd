@@ -689,7 +689,7 @@ describe('runContract with guides', () => {
 			await mkdir(join(project, 'src'));
 			await writeFile(join(project, 'src', 'x-field.stories.ts'), 'export default {};');
 		});
-		afterAll(() => rm(project, { recursive: true, force: true }));
+		afterAll(() => rm(project, { recursive: true, force: true, maxRetries: 10 }));
 
 		/** The contract on x-field's story file, with the page's schema for it from `page`. */
 		const settle = (

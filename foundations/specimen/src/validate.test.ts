@@ -691,7 +691,7 @@ describe('bench validation matches the Zod schemas', () => {
 			// On unprivileged Windows environments where file symlinks require developer mode
 			if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
 		} finally {
-			await rm(root, { recursive: true, force: true });
+			await rm(root, { recursive: true, force: true, maxRetries: 10 });
 		}
 	});
 });

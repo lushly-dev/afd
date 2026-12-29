@@ -67,7 +67,7 @@ beforeAll(async () => {
 	scratch = await mkdtemp(join(tmpdir(), 'specimen-static-build-'));
 });
 afterAll(async () => {
-	await rm(scratch, { recursive: true, force: true });
+	await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 });
 
 describe('the build accounting', () => {

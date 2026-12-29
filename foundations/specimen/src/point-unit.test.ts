@@ -29,7 +29,9 @@ import type { ElementObservation, Observation, SpecimenEntry } from './types.js'
 
 const dirs: string[] = [];
 afterEach(async () => {
-	await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+	await Promise.all(
+		dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10 }))
+	);
 });
 
 async function tempDir(prefix: string): Promise<string> {
@@ -650,8 +652,8 @@ describe('point helpers and pure contracts (§4.0–§4.4)', () => {
 			await expect(writePointFile(root, dummyPoint)).rejects.toThrow(/real directory|escapes/i);
 			await expect(readPointFile(root, ptId)).rejects.toMatchObject({ code: 'POINT_NOT_FOUND' });
 		} finally {
-			await rm(root, { recursive: true, force: true });
-			await rm(outside, { recursive: true, force: true });
+			await rm(root, { recursive: true, force: true, maxRetries: 10 });
+			await rm(outside, { recursive: true, force: true, maxRetries: 10 });
 		}
 	});
 });

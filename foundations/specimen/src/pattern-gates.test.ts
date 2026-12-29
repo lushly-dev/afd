@@ -108,7 +108,7 @@ describe('Patterns B3: setups, filtered list, native gate execution, patterns@1,
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('satisfies Job 4, byte-identical schema-partitions@1/guides@1, filtered list + pagination, and PA-8 capture skip', async () => {

@@ -100,7 +100,7 @@ export const Grouped = {
 	afterAll(async () => {
 		await browser?.close();
 		await bench?.close();
-		if (scratch) await rm(scratch, { recursive: true, force: true });
+		if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('captures variants with axe and screenshots, refuses unknown/theme-excluded variants, and renders compare.html cleanly', async () => {

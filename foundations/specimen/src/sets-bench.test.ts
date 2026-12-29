@@ -19,7 +19,7 @@ describe('capture sets end to end', () => {
 
 	afterAll(async () => {
 		await bench?.close();
-		if (scratch) await rm(scratch, { recursive: true, force: true });
+		if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('captures content-addressed sets with axe and screenshots, marks theme-limited entries unavailable, and diffs by { set, id }', async () => {

@@ -76,7 +76,7 @@ beforeAll(async () => {
 	scratch = await mkdtemp(join(tmpdir(), 'specimen-compat-'));
 });
 afterAll(async () => {
-	if (scratch) await rm(scratch, { recursive: true, force: true });
+	if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 });
 
 describe('CSF compatibility discovery agrees with Storybook', () => {

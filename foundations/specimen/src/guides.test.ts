@@ -20,7 +20,9 @@ async function project(): Promise<string> {
 	return root;
 }
 afterEach(async () => {
-	await Promise.all(projects.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+	await Promise.all(
+		projects.splice(0).map((root) => rm(root, { recursive: true, force: true, maxRetries: 10 }))
+	);
 });
 
 async function validate(root: string, target?: { id?: string; file?: string }) {

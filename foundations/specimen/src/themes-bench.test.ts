@@ -100,7 +100,7 @@ describe('theme support on the review page', () => {
 	afterAll(async () => {
 		await browser?.close();
 		await server?.close();
-		await rm(scratch, { recursive: true, force: true });
+		await rm(scratch, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('tags a declared entry on the index, with its reason', async () => {

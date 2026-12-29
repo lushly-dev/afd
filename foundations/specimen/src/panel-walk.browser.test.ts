@@ -182,7 +182,7 @@ describe('panel-walk real Chromium browser host (F1–F12 + cross-modality)', ()
 
 	afterAll(async () => {
 		await new Promise<void>((resolve) => server.close(() => resolve()));
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('passes clean page in all 4 modalities, stops on HTTP 404/500, and supports valid requestedTools subsets', async () => {

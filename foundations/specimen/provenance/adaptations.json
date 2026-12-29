@@ -851,11 +851,11 @@
       "upstream_sha256": "0af6a6ce3370540ce2ef1e14458de4e90bfdc053674b2ffeea4ac81dfd0d89be",
       "staged_path": "packages/specimen/src/feasibility.test.ts",
       "staged_sha256": "0af6a6ce3370540ce2ef1e14458de4e90bfdc053674b2ffeea4ac81dfd0d89be",
-      "current_import_sha256": "654f2ae384674fcd85297bb06e2026a3ca2c6b6c6684d179fc426d9eb322a9ed",
+      "current_import_sha256": "ad6eeb586afd9476f0f8b462da46ca00e68cf9ebbfe0b8115f3b220270894b75",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Imported exact staged candidate bytes; T03 driver context and lifecycle: common context probe across bench, static index and Vitest reference driver, context-mismatch labels, genuine TrustedHTML observation, static context URL and CLI locale/motion options; publication authority unchanged; T04 optimization rounds under the unchanged policy: bench tracing and cold-sample attribution; the native host (Rolldown bundling, in-memory serving, Chromium over CDP); page-side normalization and Zod-free bench validation; publication authority unchanged; Loam D53, phase 0 specification section 4: the high-contrast theme context (the light color scheme with prefers-contrast: more) in the schema, validation, bench host, capture mismatch check, static preview and context probe; publication authority unchanged; T06 step 6: budgets, the review page, the normalizer without parse5, the manifest check; T06 step 7: the seeded baseline and capture 0.5's manifest; Review page styling: the index grouped by component with a filter, the preview's layout, and the pages' own stylesheet with its ceiling; publication authority unchanged; Settle waits on each element's own registry (#707); the ARIA snapshot behind a modal dialog is the dialog's (#662); status reconciled after the preview and AFD 2.3.0 published; The review page applies a theme or preset viewport as it is picked; Apply remains only for a custom size; Component Briefs step B2a: capture 0.9, each accessible element's computed role and name; Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Wait for the static bench index before counting its heading and link (#1218); Pointing Slice 1.2 (#2042): add shared two-step meaningful-element climb, specimen: pointer URI parser/formatter (POINTER_INVALID), review page Pick mode, browser tests, and shell/total build ceiling adjustments; Keep Chromium's sandbox where it can start, refuse requests outside the bench's origin unless network.allow lists them, and pin Playwright to 1.64.1 with a mismatch check; Implement Patterns Phase B Step B2 (#2145): press action, capture 0.10 ARIA states, role sets/name matchers, and portable expectations with host-climb; Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Fix motion: 'settled' instrumentation throwing on multi-document scoped-registry shadow roots (#2384); Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state (also on a delegatesFocus host's control), follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly, YAML quoting of ~, .inf and .nan, and the locale override for dedicated workers, with tests; Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state (also on a delegatesFocus host's control), follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly, YAML quoting of ~, .inf and .nan, and the locale override for dedicated workers and out-of-process frames, with tests; Check a delegated fill's inner control for enabled and editable, name an unmet actionability state at the deadline, and report a __proto__ map key in checkPack (#3385, #3120); Check a delegated fill's inner control and its host for enabled and editable, name an unmet actionability state at the deadline, and report a __proto__ map key in checkPack (#3385, #3120); Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405); Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny"
+      "import_reason": "Imported exact staged candidate bytes; T03 driver context and lifecycle: common context probe across bench, static index and Vitest reference driver, context-mismatch labels, genuine TrustedHTML observation, static context URL and CLI locale/motion options; publication authority unchanged; T04 optimization rounds under the unchanged policy: bench tracing and cold-sample attribution; the native host (Rolldown bundling, in-memory serving, Chromium over CDP); page-side normalization and Zod-free bench validation; publication authority unchanged; Loam D53, phase 0 specification section 4: the high-contrast theme context (the light color scheme with prefers-contrast: more) in the schema, validation, bench host, capture mismatch check, static preview and context probe; publication authority unchanged; T06 step 6: budgets, the review page, the normalizer without parse5, the manifest check; T06 step 7: the seeded baseline and capture 0.5's manifest; Review page styling: the index grouped by component with a filter, the preview's layout, and the pages' own stylesheet with its ceiling; publication authority unchanged; Settle waits on each element's own registry (#707); the ARIA snapshot behind a modal dialog is the dialog's (#662); status reconciled after the preview and AFD 2.3.0 published; The review page applies a theme or preset viewport as it is picked; Apply remains only for a custom size; Component Briefs step B2a: capture 0.9, each accessible element's computed role and name; Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Wait for the static bench index before counting its heading and link (#1218); Pointing Slice 1.2 (#2042): add shared two-step meaningful-element climb, specimen: pointer URI parser/formatter (POINTER_INVALID), review page Pick mode, browser tests, and shell/total build ceiling adjustments; Keep Chromium's sandbox where it can start, refuse requests outside the bench's origin unless network.allow lists them, and pin Playwright to 1.64.1 with a mismatch check; Implement Patterns Phase B Step B2 (#2145): press action, capture 0.10 ARIA states, role sets/name matchers, and portable expectations with host-climb; Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Fix motion: 'settled' instrumentation throwing on multi-document scoped-registry shadow roots (#2384); Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state (also on a delegatesFocus host's control), follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly, YAML quoting of ~, .inf and .nan, and the locale override for dedicated workers, with tests; Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state (also on a delegatesFocus host's control), follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly, YAML quoting of ~, .inf and .nan, and the locale override for dedicated workers and out-of-process frames, with tests; Check a delegated fill's inner control for enabled and editable, name an unmet actionability state at the deadline, and report a __proto__ map key in checkPack (#3385, #3120); Check a delegated fill's inner control and its host for enabled and editable, name an unmet actionability state at the deadline, and report a __proto__ map key in checkPack (#3385, #3120); Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405); Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/index.ts",
@@ -875,11 +875,11 @@
       "upstream_sha256": "ddc2168f8868ca4d9e977230eee607f3cd926454dffb4b32eb94cb350151352b",
       "staged_path": "packages/specimen/src/lifecycle.test.ts",
       "staged_sha256": "ddc2168f8868ca4d9e977230eee607f3cd926454dffb4b32eb94cb350151352b",
-      "current_import_sha256": "48f2137e394050fff5fd44b82fd576b5c1be39150ca9d4cef5757073294933ec",
+      "current_import_sha256": "05acdeb3a92a2ef38d4549c6f7f26c2d124aef80a11f2eaa875d9fc0ef4fe715",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Imported exact staged candidate bytes; Post-import warm CPU investigation: opt-in profiler diagnostics, cached fallback sourcemaps, executable regressions and measured results; source/publisher authority unchanged; T05 step 1 retained-story discovery: Storybook-compatible static indexer in the native host, stories and preview configuration, static validation and specimen-validate, Storybook 10.6.2 as the reference indexer for the compat fixtures; publication authority unchanged; Teardown after the dependency optimizer's last write: per-build Rolldown write tracking so the bench server's root is removed only once no optimizer write is running, and again after a later one (#809); Support the native host and its prebuilt package on Windows x64; Allow 15 s for the lifecycle test's file-watch invalidation; 3 s failed on a loaded shared Mac; Split host target resolution errors into TARGET_NOT_FOUND and TARGET_AMBIGUOUS (#2046); Wait for Vite watcher registration and event-driven change notice with bounded mtime retry in lifecycle.test.ts (#2365)"
+      "import_reason": "Imported exact staged candidate bytes; Post-import warm CPU investigation: opt-in profiler diagnostics, cached fallback sourcemaps, executable regressions and measured results; source/publisher authority unchanged; T05 step 1 retained-story discovery: Storybook-compatible static indexer in the native host, stories and preview configuration, static validation and specimen-validate, Storybook 10.6.2 as the reference indexer for the compat fixtures; publication authority unchanged; Teardown after the dependency optimizer's last write: per-build Rolldown write tracking so the bench server's root is removed only once no optimizer write is running, and again after a later one (#809); Support the native host and its prebuilt package on Windows x64; Allow 15 s for the lifecycle test's file-watch invalidation; 3 s failed on a loaded shared Mac; Split host target resolution errors into TARGET_NOT_FOUND and TARGET_AMBIGUOUS (#2046); Wait for Vite watcher registration and event-driven change notice with bounded mtime retry in lifecycle.test.ts (#2365); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/normalize.test.ts",
@@ -1404,11 +1404,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "65c9eb92afa74cc973549dbe1f3522b7eb3513512366448a10f72740b9e2aabd",
+      "current_import_sha256": "3fb513ae8b556abd79e8b7829c7f95986b30b3476d684c4bcc1d13ce3efd01d4",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T03 driver context and lifecycle: common context probe across bench, static index and Vitest reference driver, context-mismatch labels, genuine TrustedHTML observation, static context URL and CLI locale/motion options; publication authority unchanged; Loam D53, phase 0 specification section 4: the high-contrast theme context (the light color scheme with prefers-contrast: more) in the schema, validation, bench host, capture mismatch check, static preview and context probe; publication authority unchanged; T06 step 7: the seeded baseline and capture 0.5's manifest"
+      "import_reason": "T03 driver context and lifecycle: common context probe across bench, static index and Vitest reference driver, context-mismatch labels, genuine TrustedHTML observation, static context URL and CLI locale/motion options; publication authority unchanged; Loam D53, phase 0 specification section 4: the high-contrast theme context (the light color scheme with prefers-contrast: more) in the schema, validation, bench host, capture mismatch check, static preview and context probe; publication authority unchanged; T06 step 7: the seeded baseline and capture 0.5's manifest; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/vitest.reference.config.ts",
@@ -1896,11 +1896,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "268111494e80ded6e0d70d6f836319d486312f369c56564c2a794e60d83e594e",
+      "current_import_sha256": "f66edf55d3fded2953287abea4815cb0072d88330c1b21628d9691399c4daaab",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T04 optimization rounds under the unchanged policy: bench tracing and cold-sample attribution; the native host (Rolldown bundling, in-memory serving, Chromium over CDP); page-side normalization and Zod-free bench validation; publication authority unchanged; Loam D53, phase 0 specification section 4: the high-contrast theme context (the light color scheme with prefers-contrast: more) in the schema, validation, bench host, capture mismatch check, static preview and context probe; publication authority unchanged; T05 step 1 retained-story discovery: Storybook-compatible static indexer in the native host, stories and preview configuration, static validation and specimen-validate, Storybook 10.6.2 as the reference indexer for the compat fixtures; publication authority unchanged; T05 step 2 running retained stories: Storybook field-specific composition, story-settled viewport and theme with browser-default media, plain-div canvas, play then axe-core 4.13.0 under the a11y policy, specimen-run, include/exclude/skip test tags, side-effectful source modules in the host bundle, and the two-runner agreement against Storybook 10.6.2's Vitest addon; publication authority unchanged; T05 step 3 plugins and inspection: the four plugin points (manifest schema source with plugin enrichment, context-provider themes, versioned token maps validated together, named command runners and command steps), a plain custom-element plugin fixture, specimen-inspect, and the FAST-AF plugin as a new private quarantined unit; publication authority unchanged; T06 step 1: the full suites through both runners; retained runs in one chain, the real keyboard, static directories and the bounded wait; T06 step 2: suites with filters, worker limits and the once-only retry; the macOS rebuild fix; T06 step 4: specimen-profile and baselines; T06 step 5: specimen-matrix and declared event history; T07 step 1: specimen-coverage; T07 step 2: claims, expectations and waivers; T07 step 3: the story contract, replacing Fastbot's rules beside them; T07 step 4: specimen-suggest and the Fastbot adapter; Added the settled accessibility check (test.settledAccessibility) and its fixtures (Specimens T08, owner decision of 2026-11-02); Component Briefs step B1: guide files (the guides key, schema, loader and static checks); Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Fix Batch 6 Specimen security bugs (#1876-#1877); Implement Patterns Phase B Step B1 (#2144): pattern.json schema, format-2 ASCII identifiers, patternSources offline resolution, guide implements/contexts, and static specimen-validate portability checks; Keep Chromium's sandbox where it can start, refuse requests outside the bench's origin unless network.allow lists them, and pin Playwright to 1.64.1 with a mismatch check; Add Design Decisions Phase 1 content-addressed capture sets, specimen-capture, and typed set-backed specimen-diff (#2209); Add capture sets, per-capture content hashes, specimen-capture, and typed set-backed specimen-diff (#2209); Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Implement Pointing Slice 1.3 commands (specimen-point, specimen-point-move, specimen-point-check) for #2043; Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Implement Screens from Jobs Phase 6 (#2041): add jobs@1 component coverage obligation set reading job captures from a named capture set with unreached:<partition> waivers and zero-browser set reads while leaving schema-partitions@1 and guides@1 unchanged; Implement Pointing Slice 2 pinned notes lifecycle and orphan detection (#2044); Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Patterns B3 (#2146): gate setups, filtered list, native gate execution, patterns@1 coverage, suggest stubs, and pack-library stub upgrades; Add afd-defaults@1.0.0 bundled result-state patterns and design-states command (Phase B1, #2558); Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Isolate diagnostics callback errors and verify parallel remount order and worker progress; Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214)"
+      "import_reason": "T04 optimization rounds under the unchanged policy: bench tracing and cold-sample attribution; the native host (Rolldown bundling, in-memory serving, Chromium over CDP); page-side normalization and Zod-free bench validation; publication authority unchanged; Loam D53, phase 0 specification section 4: the high-contrast theme context (the light color scheme with prefers-contrast: more) in the schema, validation, bench host, capture mismatch check, static preview and context probe; publication authority unchanged; T05 step 1 retained-story discovery: Storybook-compatible static indexer in the native host, stories and preview configuration, static validation and specimen-validate, Storybook 10.6.2 as the reference indexer for the compat fixtures; publication authority unchanged; T05 step 2 running retained stories: Storybook field-specific composition, story-settled viewport and theme with browser-default media, plain-div canvas, play then axe-core 4.13.0 under the a11y policy, specimen-run, include/exclude/skip test tags, side-effectful source modules in the host bundle, and the two-runner agreement against Storybook 10.6.2's Vitest addon; publication authority unchanged; T05 step 3 plugins and inspection: the four plugin points (manifest schema source with plugin enrichment, context-provider themes, versioned token maps validated together, named command runners and command steps), a plain custom-element plugin fixture, specimen-inspect, and the FAST-AF plugin as a new private quarantined unit; publication authority unchanged; T06 step 1: the full suites through both runners; retained runs in one chain, the real keyboard, static directories and the bounded wait; T06 step 2: suites with filters, worker limits and the once-only retry; the macOS rebuild fix; T06 step 4: specimen-profile and baselines; T06 step 5: specimen-matrix and declared event history; T07 step 1: specimen-coverage; T07 step 2: claims, expectations and waivers; T07 step 3: the story contract, replacing Fastbot's rules beside them; T07 step 4: specimen-suggest and the Fastbot adapter; Added the settled accessibility check (test.settledAccessibility) and its fixtures (Specimens T08, owner decision of 2026-11-02); Component Briefs step B1: guide files (the guides key, schema, loader and static checks); Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Fix Batch 6 Specimen security bugs (#1876-#1877); Implement Patterns Phase B Step B1 (#2144): pattern.json schema, format-2 ASCII identifiers, patternSources offline resolution, guide implements/contexts, and static specimen-validate portability checks; Keep Chromium's sandbox where it can start, refuse requests outside the bench's origin unless network.allow lists them, and pin Playwright to 1.64.1 with a mismatch check; Add Design Decisions Phase 1 content-addressed capture sets, specimen-capture, and typed set-backed specimen-diff (#2209); Add capture sets, per-capture content hashes, specimen-capture, and typed set-backed specimen-diff (#2209); Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Implement Pointing Slice 1.3 commands (specimen-point, specimen-point-move, specimen-point-check) for #2043; Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Implement Screens from Jobs Phase 6 (#2041): add jobs@1 component coverage obligation set reading job captures from a named capture set with unreached:<partition> waivers and zero-browser set reads while leaving schema-partitions@1 and guides@1 unchanged; Implement Pointing Slice 2 pinned notes lifecycle and orphan detection (#2044); Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Patterns B3 (#2146): gate setups, filtered list, native gate execution, patterns@1 coverage, suggest stubs, and pack-library stub upgrades; Add afd-defaults@1.0.0 bundled result-state patterns and design-states command (Phase B1, #2558); Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Isolate diagnostics callback errors and verify parallel remount order and worker progress; Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/validate.ts",
@@ -2256,11 +2256,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "6721439ff3d74d65f3a5872edc649047bc98a4d031130d29cd68f557ca41fa58",
+      "current_import_sha256": "067803dda40d7bdedd5b17105be9e53222a7930a9ee0ca43517c0853f6eac4f8",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T05 step 1 retained-story discovery: Storybook-compatible static indexer in the native host, stories and preview configuration, static validation and specimen-validate, Storybook 10.6.2 as the reference indexer for the compat fixtures; publication authority unchanged; T05 step 2 running retained stories: Storybook field-specific composition, story-settled viewport and theme with browser-default media, plain-div canvas, play then axe-core 4.13.0 under the a11y policy, specimen-run, include/exclude/skip test tags, side-effectful source modules in the host bundle, and the two-runner agreement against Storybook 10.6.2's Vitest addon; publication authority unchanged; T05 step 3 plugins and inspection: the four plugin points (manifest schema source with plugin enrichment, context-provider themes, versioned token maps validated together, named command runners and command steps), a plain custom-element plugin fixture, specimen-inspect, and the FAST-AF plugin as a new private quarantined unit; publication authority unchanged; Support the native host and its prebuilt package on Windows x64; Invoke compatibility CLIs directly through Node on every platform"
+      "import_reason": "T05 step 1 retained-story discovery: Storybook-compatible static indexer in the native host, stories and preview configuration, static validation and specimen-validate, Storybook 10.6.2 as the reference indexer for the compat fixtures; publication authority unchanged; T05 step 2 running retained stories: Storybook field-specific composition, story-settled viewport and theme with browser-default media, plain-div canvas, play then axe-core 4.13.0 under the a11y policy, specimen-run, include/exclude/skip test tags, side-effectful source modules in the host bundle, and the two-runner agreement against Storybook 10.6.2's Vitest addon; publication authority unchanged; T05 step 3 plugins and inspection: the four plugin points (manifest schema source with plugin enrichment, context-provider themes, versioned token maps validated together, named command runners and command steps), a plain custom-element plugin fixture, specimen-inspect, and the FAST-AF plugin as a new private quarantined unit; publication authority unchanged; Support the native host and its prebuilt package on Windows x64; Invoke compatibility CLIs directly through Node on every platform; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/stories.test.ts",
@@ -2412,11 +2412,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "2a490b86eae2ccce0892078e4f81ac823b73f0bb81a25b07778dfacfc7dd0cbb",
+      "current_import_sha256": "c46a0a34ae92e8d3d50eb93c21161697ce43c9963e1e81e4788f41e0d97c1882",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T05 step 2 running retained stories: Storybook field-specific composition, story-settled viewport and theme with browser-default media, plain-div canvas, play then axe-core 4.13.0 under the a11y policy, specimen-run, include/exclude/skip test tags, side-effectful source modules in the host bundle, and the two-runner agreement against Storybook 10.6.2's Vitest addon; publication authority unchanged; T05 step 5: Vite's import.meta.glob in the native host, the consumer two-runner harness and its record; T06 step 1: the full suites through both runners; retained runs in one chain, the real keyboard, static directories and the bounded wait; T06 step 2: suites with filters, worker limits and the once-only retry; the macOS rebuild fix; T07 step 2: claims, expectations and waivers; T07 step 3: the story contract, replacing Fastbot's rules beside them; T08 native helpers and types: test, preview and csf-types entries, the codemod's helpers option, fixtures and build accounting; Added the settled accessibility check (test.settledAccessibility) and its fixtures (Specimens T08, owner decision of 2026-11-02); The settled check's comparison accepts Storybook's racing verdict on the late-contrast story under Vitest 5 and Storybook 10.6.6; The settled comparison pins a racing story's Storybook failure to the one rule its settled state breaks, and requires Specimen's check at the same moment to pass it (#923); An uncaught error or unhandled rejection during a retained story fails it as `error`, under Vitest browser mode's rules, with the two-runner fixtures (#918); axe-core 4.14.0 (#971): the accessibility ceiling moves from 650,000 to 680,000 bytes, since axe-core 4.14.0's own minified file is 652,140; the engine pins in the tests and the README follow; Support the native host and its prebuilt package on Windows x64; Invoke compatibility CLIs directly through Node on every platform; Implement Patterns Phase B3 (#2146): gate setup bindings, filtered specimen-list, native portable gate execution, patterns@1 coverage, suggest setup stubs, and fixture stub upgrades"
+      "import_reason": "T05 step 2 running retained stories: Storybook field-specific composition, story-settled viewport and theme with browser-default media, plain-div canvas, play then axe-core 4.13.0 under the a11y policy, specimen-run, include/exclude/skip test tags, side-effectful source modules in the host bundle, and the two-runner agreement against Storybook 10.6.2's Vitest addon; publication authority unchanged; T05 step 5: Vite's import.meta.glob in the native host, the consumer two-runner harness and its record; T06 step 1: the full suites through both runners; retained runs in one chain, the real keyboard, static directories and the bounded wait; T06 step 2: suites with filters, worker limits and the once-only retry; the macOS rebuild fix; T07 step 2: claims, expectations and waivers; T07 step 3: the story contract, replacing Fastbot's rules beside them; T08 native helpers and types: test, preview and csf-types entries, the codemod's helpers option, fixtures and build accounting; Added the settled accessibility check (test.settledAccessibility) and its fixtures (Specimens T08, owner decision of 2026-11-02); The settled check's comparison accepts Storybook's racing verdict on the late-contrast story under Vitest 5 and Storybook 10.6.6; The settled comparison pins a racing story's Storybook failure to the one rule its settled state breaks, and requires Specimen's check at the same moment to pass it (#923); An uncaught error or unhandled rejection during a retained story fails it as `error`, under Vitest browser mode's rules, with the two-runner fixtures (#918); axe-core 4.14.0 (#971): the accessibility ceiling moves from 650,000 to 680,000 bytes, since axe-core 4.14.0's own minified file is 652,140; the engine pins in the tests and the README follow; Support the native host and its prebuilt package on Windows x64; Invoke compatibility CLIs directly through Node on every platform; Implement Patterns Phase B3 (#2146): gate setup bindings, filtered specimen-list, native portable gate execution, patterns@1 coverage, suggest setup stubs, and fixture stub upgrades; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/csf.test.ts",
@@ -2592,11 +2592,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "4106afcd784b13c16fdfb4d63302b9d5355e6c4af29bea571e51d645b7313b68",
+      "current_import_sha256": "5082860eb73fa690730893489ab0e66dd3e83cccbff5bfc5322f2f91d3025e1f",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T05 step 4 preview-first codemod: specimen-migrate proposes a meta component only when the manifest and file name make it unambiguous, keeps every metadata field, reports Storybook imports and manual tasks with a diff, and writes only with apply; publication authority unchanged"
+      "import_reason": "T05 step 4 preview-first codemod: specimen-migrate proposes a meta component only when the manifest and file name make it unambiguous, keeps every metadata field, reports Storybook imports and manual tasks with a diff, and writes only with apply; publication authority unchanged; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/compat/data/one.json",
@@ -2796,11 +2796,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "5d4630ac530b90b283a325a8d0a9fe4f9969321caa73c2a382dc320374051072",
+      "current_import_sha256": "d377d2a6fdcd85b0db1b02e1c9956edbdb15715bb11ab6504cb781d71fe548cc",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 4: specimen-profile and baselines"
+      "import_reason": "T06 step 4: specimen-profile and baselines; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/profile.test.ts",
@@ -2928,11 +2928,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "3516945ca163d31f2fcbba322e95db21643ad7c97efe016386432367d4920679",
+      "current_import_sha256": "cbc89fee9b5e3eb37efc5c0f40ed945619059e6e58868c747321b2a81472171d",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 6: budgets, the review page, the normalizer without parse5, the manifest check; T08 native helpers and types: test, preview and csf-types entries, the codemod's helpers option, fixtures and build accounting; Review page styling: the index grouped by component with a filter, the preview's layout, and the pages' own stylesheet with its ceiling; publication authority unchanged; The review page applies a theme or preset viewport as it is picked; Apply remains only for a custom size; Replace the static build's accessibility and total ceilings with named waste checks and module-level size reports (#1072); Gate interaction support on waste (eager-interaction) instead of its 615,000-byte ceiling, and render buildSizeDeltas as Markdown for the bench's per-PR size delta against main (#2633, #2634); Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup"
+      "import_reason": "T06 step 6: budgets, the review page, the normalizer without parse5, the manifest check; T08 native helpers and types: test, preview and csf-types entries, the codemod's helpers option, fixtures and build accounting; Review page styling: the index grouped by component with a filter, the preview's layout, and the pages' own stylesheet with its ceiling; publication authority unchanged; The review page applies a theme or preset viewport as it is picked; Apply remains only for a custom size; Replace the static build's accessibility and total ceilings with named waste checks and module-level size reports (#1072); Gate interaction support on waste (eager-interaction) instead of its 615,000-byte ceiling, and render buildSizeDeltas as Markdown for the bench's per-PR size delta against main (#2633, #2634); Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/experiments/inputs/parse5-normalize.d.mts",
@@ -3408,11 +3408,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "c67276e27fd0d46ffbc9d3a741feb673965950e8d23c11142a0d638686accfd1",
+      "current_import_sha256": "7f8ffd6009929d5f9cbf6cbb4c62d079b68fcef82cae9e19521b64a194f21e16",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T07 step 3: the story contract, replacing Fastbot's rules beside them; Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268)"
+      "import_reason": "T07 step 3: the story contract, replacing Fastbot's rules beside them; Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/contract.ts",
@@ -3492,11 +3492,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f40e4bd79f197fd0b032136336f7db890668ed9fadcad13c485d7983fed77fb0",
+      "current_import_sha256": "16351391314864f75eb21ce0ecb489ef86010c1a251a8dd4ef1ee659b86b467d",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T07 step 4: specimen-suggest and the Fastbot adapter"
+      "import_reason": "T07 step 4: specimen-suggest and the Fastbot adapter; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/suggest.ts",
@@ -3760,11 +3760,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "9ba1d8dac7b83fb0e1603d20c896e03c0b07bcf72751d42b6587c9acbd144c5a",
+      "current_import_sha256": "f0a3b261c75194ba4fad1bcce4efd0e2b74622d00d0e6ddae1324ac932415fb9",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "G13: prebuilt native host packages, one per platform, as optional dependencies of the core; host lookup and staging; the owner's 2026-11-02 decisions recorded; publication authority unchanged; Install sections, the host's missing-browser message, and the .1 preview's record; Windows: tests use the path delimiter and platform paths, skip the POSIX-permission case, and check the unsupported-system message where no native host is built; Support the native host and its prebuilt package on Windows x64; Split host target resolution errors into TARGET_NOT_FOUND and TARGET_AMBIGUOUS (#2046); Keep Chromium's sandbox where it can start, refuse requests outside the bench's origin unless network.allow lists them, and pin Playwright to 1.64.1 with a mismatch check; Vite and the test helpers become optional peers with OPTIONAL_PEER_MISSING errors, Playwright-copy files name the pinned release with a test, and G13 records it (#1787); Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state, follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly and YAML quoting of ~, .inf and .nan"
+      "import_reason": "G13: prebuilt native host packages, one per platform, as optional dependencies of the core; host lookup and staging; the owner's 2026-11-02 decisions recorded; publication authority unchanged; Install sections, the host's missing-browser message, and the .1 preview's record; Windows: tests use the path delimiter and platform paths, skip the POSIX-permission case, and check the unsupported-system message where no native host is built; Support the native host and its prebuilt package on Windows x64; Split host target resolution errors into TARGET_NOT_FOUND and TARGET_AMBIGUOUS (#2046); Keep Chromium's sandbox where it can start, refuse requests outside the bench's origin unless network.allow lists them, and pin Playwright to 1.64.1 with a mismatch check; Vite and the test helpers become optional peers with OPTIONAL_PEER_MISSING errors, Playwright-copy files name the pinned release with a test, and G13 records it (#1787); Move Specimen to Playwright 1.65.1 (#901): mirror its headless Chromium switches, the non-inert actionability state, follow-label retarget for option and optgroup, its fill and contenteditable focus, case-insensitive aria-readonly and YAML quoting of ~, .inf and .nan; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/browser/assets.d.ts",
@@ -5104,11 +5104,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "64621ecf0c4f9445da76cd52f7041fb0da3d2dd846739a6681a3ebc7ca902056",
+      "current_import_sha256": "84885b5be9584f535773fc7b53093cf78826c7d6d6adfdf594c0721d4991774c",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step B1: guide files (the guides key, schema, loader and static checks); Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Windows: tests use the path delimiter and platform paths, skip the POSIX-permission case, and check the unsupported-system message where no native host is built; Implement Patterns Phase B Step B1 (#2144): pattern.json schema, format-2 ASCII identifiers, patternSources offline resolution, guide implements/contexts, and static specimen-validate portability checks; Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Controls phase C2 (#4223): check a control state entry's property names against the manifest; Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275)"
+      "import_reason": "Component Briefs step B1: guide files (the guides key, schema, loader and static checks); Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Windows: tests use the path delimiter and platform paths, skip the POSIX-permission case, and check the unsupported-system message where no native host is built; Implement Patterns Phase B Step B1 (#2144): pattern.json schema, format-2 ASCII identifiers, patternSources offline resolution, guide implements/contexts, and static specimen-validate portability checks; Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Controls phase C2 (#4223): check a control state entry's property names against the manifest; Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/guides.ts",
@@ -5140,11 +5140,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "3276be2f3ccf2af06a7baf651da8a7556f974245192ba665601647d769130b96",
+      "current_import_sha256": "de77ca652439f785e336c5503bd10aa8912f0c5a58a410e26ad40c127ccbb988",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Report guide, guide-source and pattern load errors in exportPack before checking staleness (#3664)"
+      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Report guide, guide-source and pattern load errors in exportPack before checking staleness (#3664); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pack-files.ts",
@@ -5164,11 +5164,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "a88f9187c1d4a89b1c4a833e2bc7b069ba1c6a8ff8c79d49db2e0930461af53a",
+      "current_import_sha256": "90031d36a95ab3a91469d7709d397786a5860ca165643522a5ca4f45f5acf8fa",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: write a pack example's attributes in name order, so the same build keeps the same examples; the fixture pack's two changed records follow through the exported form and the invalid cases; the packed consumer expects defineGuideSource; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Take a component's default-state role from its open shadow tree (#1146); Component Briefs follow-up #1243: a guide error is a pack problem, so a dropped guide fails the build; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Check fixture pack freshness with two workers and retain the Windows sharing error on lock timeout; Isolate diagnostics callback errors and verify parallel remount order and worker progress; Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268)"
+      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: write a pack example's attributes in name order, so the same build keeps the same examples; the fixture pack's two changed records follow through the exported form and the invalid cases; the packed consumer expects defineGuideSource; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Take a component's default-state role from its open shadow tree (#1146); Component Briefs follow-up #1243: a guide error is a pack problem, so a dropped guide fails the build; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Check fixture pack freshness with two workers and retain the Windows sharing error on lock timeout; Isolate diagnostics callback errors and verify parallel remount order and worker progress; Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pack-run.ts",
@@ -5308,11 +5308,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "63fbfeea345bf9ea48bd40b15eba00aae2bb1d0996c28b5c4dea29db8524968a",
+      "current_import_sha256": "db4b5f747718498faf22c96f52c45e5129d8d6d535352dd7d98cb5654618034d",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes"
+      "import_reason": "Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/themes-run.ts",
@@ -5501,11 +5501,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "41e7ac548cbd4ad835b8222da483a13dcd2b23d2bdfe03cd4d978bdd59a88447",
+      "current_import_sha256": "06a0c4ab02f118d301821ae85cdb51284658925ce7f8654419e62410e11e05a8",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Implement Patterns Phase B Step B1 (#2144): pattern.json schema, format-2 ASCII identifiers, patternSources offline resolution, guide implements/contexts, and static specimen-validate portability checks; Fix CSF parameters.specimen extraction beside non-JSON siblings and spread overrides; tighten browser validateSpecimen checks (#2144); Keep browser validateSpecimen lightweight for patternSetup/contexts to stay within SHELL_BUDGET (#2144); Resolve the pattern test's temp root, which macOS links through /private/var; Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405)"
+      "import_reason": "Implement Patterns Phase B Step B1 (#2144): pattern.json schema, format-2 ASCII identifiers, patternSources offline resolution, guide implements/contexts, and static specimen-validate portability checks; Fix CSF parameters.specimen extraction beside non-JSON siblings and spread overrides; tighten browser validateSpecimen checks (#2144); Keep browser validateSpecimen lightweight for patternSetup/contexts to stay within SHELL_BUDGET (#2144); Resolve the pattern test's temp root, which macOS links through /private/var; Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/patterns.ts",
@@ -5609,11 +5609,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "566d21c489fe6ea341ffab155f85729c17751928a744a516540a3ada5fbb8799",
+      "current_import_sha256": "9716a4243e6c0a2620d01c276002854d80d3eb00677beb3c146de58739b47144",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Design Decisions Phase 1 content-addressed capture sets, specimen-capture, and typed set-backed specimen-diff (#2209); Add capture sets, per-capture content hashes, specimen-capture, and typed set-backed specimen-diff (#2209)"
+      "import_reason": "Add Design Decisions Phase 1 content-addressed capture sets, specimen-capture, and typed set-backed specimen-diff (#2209); Add capture sets, per-capture content hashes, specimen-capture, and typed set-backed specimen-diff (#2209); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/sets.test.ts",
@@ -5621,11 +5621,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "2f21373d091ebe23521b273c04b55d1fb51ca693bdf9be4a0ff71507bb3cf24f",
+      "current_import_sha256": "a7f2b13479d026bd6f75fc007353c03eb829f9720dd53bb91af04cf2e13399f8",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Design Decisions Phase 1 content-addressed capture sets, specimen-capture, and typed set-backed specimen-diff (#2209); Add capture sets, per-capture content hashes, specimen-capture, and typed set-backed specimen-diff (#2209); Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Align Pointing types, retry Windows lock contention, and report pack-check progress while parallelizing example remounts"
+      "import_reason": "Add Design Decisions Phase 1 content-addressed capture sets, specimen-capture, and typed set-backed specimen-diff (#2209); Add capture sets, per-capture content hashes, specimen-capture, and typed set-backed specimen-diff (#2209); Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Align Pointing types, retry Windows lock contention, and report pack-check progress while parallelizing example remounts; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/sets.ts",
@@ -5669,11 +5669,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "41ade6a7898c249e0fa23294a67faa6bba345925b9e318a5a43da7f7647acc6a",
+      "current_import_sha256": "f1935ac20b5b069e8d5a619538f1c6aaef9b0ca09baa6ed04f3c299ddaa31bbe",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Patterns B3 (#2146): gate setups, filtered list, native gate execution, patterns@1 coverage, suggest stubs, and pack-library stub upgrades"
+      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Patterns B3 (#2146): gate setups, filtered list, native gate execution, patterns@1 coverage, suggest stubs, and pack-library stub upgrades; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/jobs.test.ts",
@@ -5681,11 +5681,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "2e762f919c0e37f4800b0e516c9c4bac1442d72dab3290c9e12b69f301c850c2",
+      "current_import_sha256": "9f4fd0b08d78c918beebd5132eeacf07d370707399c10867e5a77cc35f246cf7",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Screens from Jobs Phase 4 (#2038): job commands, set-backed render/a11y, runner-backed capture, and drain-safe bench config lookup; Add failing-first regression for empty filter.ids refusal and omitted-ids whole-set check in set-backed a11y (#5915)"
+      "import_reason": "Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Screens from Jobs Phase 4 (#2038): job commands, CLI verbs, specimen-server wiring, set-backed render/a11y, capture job runner integration; Screens from Jobs Phase 4 (#2038): job commands, set-backed render/a11y, runner-backed capture, and drain-safe bench config lookup; Add failing-first regression for empty filter.ids refusal and omitted-ids whole-set check in set-backed a11y (#5915); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/jobs.ts",
@@ -5741,11 +5741,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "cd9433a6eba17a457a846879c04b8b5786079ef89d4fff49ec974569efc41cc2",
+      "current_import_sha256": "201b0b4596aee88f70cd6aac5b6cad4e51e15841f0c7e9180cebc7e31cfbde39",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Implement Pointing Slice 1.3 commands (specimen-point, specimen-point-move, specimen-point-check) for #2043; Hash point sources named under a symlinked root (#2416)"
+      "import_reason": "Implement Pointing Slice 1.3 commands (specimen-point, specimen-point-move, specimen-point-check) for #2043; Hash point sources named under a symlinked root (#2416); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/point.test.ts",
@@ -5753,11 +5753,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "0f6d3bac1ba8939cc26c5974f1acb67a3a06600f8ede7cb235dedb916d6e97c9",
+      "current_import_sha256": "3774ab4990812be1aa59c1604318fdf843c41a8bc32fc9b6193ad34d26921a7e",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Implement Pointing Slice 1.3 commands (specimen-point, specimen-point-move, specimen-point-check) for #2043"
+      "import_reason": "Implement Pointing Slice 1.3 commands (specimen-point, specimen-point-move, specimen-point-check) for #2043; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/point.ts",
@@ -5813,11 +5813,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "3c47e6950ca69ef28c4f67f32ea896645e55f8b31c7d5c3484204d1788103d16",
+      "current_import_sha256": "94f22d0a20b77a628cdcb2c245c08efb93ee787a6737e702a49e774d983b4339",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946)"
+      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/compare-page.ts",
@@ -5837,11 +5837,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "45bd50872a82a477fc9aba51e84287d71cea7bba673e94c790e3820bdc9c57e8",
+      "current_import_sha256": "dcb2b445d5b4cf9410edd5efeda08e275d3d8e2fc816818e0f6ab4e26c5a1f78",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210)"
+      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/compare.ts",
@@ -5885,11 +5885,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "a80b94edb2da642d29475f3bbf957b9737022eb39dbf41f164f84af4735f9016",
+      "current_import_sha256": "3d012b814f888f18d97a91abf968fa2e2c83069fe59ca7f8d3dae9014edfe865",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Implement Screens from Jobs Phase 6 (#2041): add jobs@1 component coverage obligation set reading job captures from a named capture set with unreached:<partition> waivers and zero-browser set reads while leaving schema-partitions@1 and guides@1 unchanged; Add jobs@1 coverage obligation set across Specimen packages (#2041)"
+      "import_reason": "Implement Screens from Jobs Phase 6 (#2041): add jobs@1 component coverage obligation set reading job captures from a named capture set with unreached:<partition> waivers and zero-browser set reads while leaving schema-partitions@1 and guides@1 unchanged; Add jobs@1 coverage obligation set across Specimen packages (#2041); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/job-coverage.ts",
@@ -5945,11 +5945,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "3ae54a2d22ceb2f6674d1ea7675d329bf4ce7fd4d67101680d1e1be241a5e2cc",
+      "current_import_sha256": "178bfb790ced07da5eaba7c4daee6f622a558e9efeb69b1873796383d47d4c5c",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Patterns B3 (#2146): gate setups, filtered list, native gate execution, patterns@1 coverage, suggest stubs, and pack-library stub upgrades; Address two-model review findings for Patterns Phase B3 (#2146): explicit gate capture, per-setup context isolation, native module setup extraction, authoritative story gate context, step timeout classification, event absent target validation, safe suggest generation, deterministic gate ordering, and cross-pair P0-4 coverage; Resolve Pass 2 verification blockers for #2146: run axe on explicit gate capture, remove unsupported meta contexts from native OXC extraction, fix omitted-gaps suggest without pack.library and library-wide keep collisions"
+      "import_reason": "Patterns B3 (#2146): gate setups, filtered list, native gate execution, patterns@1 coverage, suggest stubs, and pack-library stub upgrades; Address two-model review findings for Patterns Phase B3 (#2146): explicit gate capture, per-setup context isolation, native module setup extraction, authoritative story gate context, step timeout classification, event absent target validation, safe suggest generation, deterministic gate ordering, and cross-pair P0-4 coverage; Resolve Pass 2 verification blockers for #2146: run axe on explicit gate capture, remove unsupported meta contexts from native OXC extraction, fix omitted-gaps suggest without pack.library and library-wide keep collisions; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pattern-gates.ts",
@@ -6029,11 +6029,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "fb87862c092c3c331fd2d37734bdf21aef9036fe8a41c92bea8469da41092e90",
+      "current_import_sha256": "42989e28fd0372db43270f23b3f72d0a4720d2a866baaa8a0849c33549d12bbd",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Address two-model review findings for Patterns Phase B3 (#2146): explicit gate capture, per-setup context isolation, native module setup extraction, authoritative story gate context, step timeout classification, event absent target validation, safe suggest generation, deterministic gate ordering, and cross-pair P0-4 coverage; Resolve Pass 2 verification blockers for #2146: run axe on explicit gate capture, remove unsupported meta contexts from native OXC extraction, fix omitted-gaps suggest without pack.library and library-wide keep collisions; Resolve role targets inside top-layer modal dialogs when #specimen-root is inert, poll TARGET_NOT_FOUND within remaining expectation timeout, and keep layout checks on viewport-anchored modal dialogs instead of climbing to 0x0 shadow hosts (#2826); Check a delegated fill's inner control and its host for enabled and editable, name an unmet actionability state at the deadline, and report a __proto__ map key in checkPack (#3385, #3120)"
+      "import_reason": "Address two-model review findings for Patterns Phase B3 (#2146): explicit gate capture, per-setup context isolation, native module setup extraction, authoritative story gate context, step timeout classification, event absent target validation, safe suggest generation, deterministic gate ordering, and cross-pair P0-4 coverage; Resolve Pass 2 verification blockers for #2146: run axe on explicit gate capture, remove unsupported meta contexts from native OXC extraction, fix omitted-gaps suggest without pack.library and library-wide keep collisions; Resolve role targets inside top-layer modal dialogs when #specimen-root is inert, poll TARGET_NOT_FOUND within remaining expectation timeout, and keep layout checks on viewport-anchored modal dialogs instead of climbing to 0x0 shadow hosts (#2826); Check a delegated fill's inner control and its host for enabled and editable, name an unmet actionability state at the deadline, and report a __proto__ map key in checkPack (#3385, #3120); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/note-run.ts",
@@ -6077,11 +6077,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "d4db0c1ee0189340034bff2eea1af0fa33e6bc7a90224bbc5adb74f98ddd5b59",
+      "current_import_sha256": "3d20326b74a33ab9c910e59984dda2f1890145a7e3d4691f7cb23b468cd8da1e",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Implement Pointing Slice 2 pinned notes lifecycle and orphan detection (#2044)"
+      "import_reason": "Implement Pointing Slice 2 pinned notes lifecycle and orphan detection (#2044); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/note-validate.ts",
@@ -6173,11 +6173,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "a7b0e2f4cc0040abea38f35d82c51458ee55a584085378d40b41334d91a70133",
+      "current_import_sha256": "5827f777108b99dea1c488671a1ad50f6a07f5de1c06b566308d79bd069d1e67",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211)"
+      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/decisions.ts",
@@ -6533,11 +6533,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "d490cb6226cf8e5df4e8c75cbf73281b7cd4086cf1d480a9faf25fc360512a71",
+      "current_import_sha256": "8516e090669fee453df497ab85bb270bdf13f134bdeaaa731dc604277bc6e2bf",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212)"
+      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/review-page.ts",
@@ -6593,11 +6593,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "3c97ac3344524b2b92bb957e44f7376699b69b472567983df0f522b9789a4bdf",
+      "current_import_sha256": "e324a1354db4cf4e90349411467be3007cba1ab2b15f2ae9bb44a2687e9bee46",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212)"
+      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/review.ts",
@@ -6881,11 +6881,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "2d9ae95699a79d47c682ded26341677a638c4118645d810af7a5a26a0585007f",
+      "current_import_sha256": "ced5a50f72c82949474fd90e6850ce3595a2e12d2c5fae21e846a3a7a4b692c4",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add afd-defaults@1.0.0 bundled result-state patterns and design-states command (Phase B1, #2558)"
+      "import_reason": "Add afd-defaults@1.0.0 bundled result-state patterns and design-states command (Phase B1, #2558); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/defaults.test.ts",
@@ -6929,11 +6929,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "7d76a27d59128ef0fe5a0edccd31ef633ddb1db7d33d66d8f13dbd86e3af8811",
+      "current_import_sha256": "4ac115f06ecf9e789f69852aa2332ebd46c8b96ea467a2c025ff6064db8b419c",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add afd-defaults@1.0.0 bundled result-state patterns and design-states command (Phase B1, #2558)"
+      "import_reason": "Add afd-defaults@1.0.0 bundled result-state patterns and design-states command (Phase B1, #2558); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/design-states.ts",
@@ -7025,11 +7025,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "c047263408e6a8f73c991d67ea8629b4020a045706708f7cbb8cfec337e04813",
+      "current_import_sha256": "ff1171b4f139cfb66da529999a707eb430cb3c6808a86dbd3d7b3ae80a4fc6b4",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561)"
+      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/panel-walk.test.ts",
@@ -7037,11 +7037,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "c5260bffb0990871c8540edfc41b643f54dc425735ae67128a6913b7c72c2c2a",
+      "current_import_sha256": "7d830aaeceb9bf589b43701fe50564df7e6fdf54c8362ec7dcb31421565097eb",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946)"
+      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/panel-walk.ts",
@@ -7138,11 +7138,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "ab661841eaf41166fc15ddd49aae6e1f044d56dac7fe9fcbcd24fc27af615196",
+      "current_import_sha256": "88034f25459e18695f46ceef9fd94732979d731c9a7af7f20b824cb826f80c14",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405)"
+      "import_reason": "Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/cards.ts",
@@ -7222,11 +7222,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "0fb731c73b4f39c4066bcc7eaeb29aad1ac608f88cf54447a6e7752eafe25dd9",
+      "current_import_sha256": "9fd05a928e503e1fa838827f500ef4853908990acb9303817764da3d211ffcb0",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Phase B2 copied patterns: approvalStatus, derivedFrom, waivedKeep, patternBindings, specimen-pattern-{fork,compare,merge} and review hardening; Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405)"
+      "import_reason": "Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Phase B2 copied patterns: approvalStatus, derivedFrom, waivedKeep, patternBindings, specimen-pattern-{fork,compare,merge} and review hardening; Skip non-editable contenteditable elements in delegated fills (#3447) and refuse __proto__ map keys in authoring-time pattern readers (#3405); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pattern-fork.ts",
@@ -7294,11 +7294,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "fb4ef5722b388a086899857577fe51bbf1fbaed4cd70764fb28ef8cd4d13b874",
+      "current_import_sha256": "4c4c097dd614021ebe825b7b34b3e3f5573e8293d4faed3de560d53d440fdb91",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Replace the static build's accessibility and total ceilings with named waste checks and module-level size reports (#1072); Gate interaction support on waste (eager-interaction) instead of its 615,000-byte ceiling, and render buildSizeDeltas as Markdown for the bench's per-PR size delta against main (#2633, #2634)"
+      "import_reason": "Replace the static build's accessibility and total ceilings with named waste checks and module-level size reports (#1072); Gate interaction support on waste (eager-interaction) instead of its 615,000-byte ceiling, and render buildSizeDeltas as Markdown for the bench's per-PR size delta against main (#2633, #2634); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/build-waste.ts",
@@ -7330,11 +7330,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "cc9c2f20d26b02f43257b0bda0d7478c1de7dc9f0770dfd7063e13d1a0fb701d",
+      "current_import_sha256": "f2983e5678b15377f5742219547186c49538e3debd1e11252ba350480814c1bf",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add panel-review and panel-calibrate (Phase C3)"
+      "import_reason": "Add panel-review and panel-calibrate (Phase C3); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/panel-review-schema.ts",
@@ -7438,11 +7438,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "41bcc65fd75a0823f98a21657c0b7f4f06e2c6698e2030cf1d9f2b872a2b35e9",
+      "current_import_sha256": "16109ac8857b29444c960a13ba2cf841406c1eca208cafd45cc7ada55bb8c4df",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add design-observe and unmeasured adoption reports (Phase D1)"
+      "import_reason": "Add design-observe and unmeasured adoption reports (Phase D1); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/observe.ts",
@@ -7930,11 +7930,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "bfa7f2a617376c11a76b1d4e31dfed0aefb98ea214c083058bb3eafa03aa7d2f",
+      "current_import_sha256": "d7ae6d877897520e25d7935c0d04022db2e98493ca662f3eb3fa52b2102c4ed0",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment and batch recovery; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery and a tokenizer-faithful start-tag scanner; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the parsed DOM; Saved copies of custom elements keep their theme stylesheet and compare no place for parts without a box (#2827)"
+      "import_reason": "Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment and batch recovery; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery and a tokenizer-faithful start-tag scanner; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the parsed DOM; Saved copies of custom elements keep their theme stylesheet and compare no place for parts without a box (#2827); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pattern-copies.ts",
@@ -7978,11 +7978,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "50daee7953dbdf1612ea2b6e9980fb7c235765d1c1bb6381c1cab6fc5a9ac395",
+      "current_import_sha256": "e6b9b7532e2111f53e8381514acd42de4a21f23d02404fa6bf32896e0597794e",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment and batch recovery; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the parsed DOM; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the saved markup's parsed DOM; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the saved markup's parsed DOM, template content stripped and admitted; Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }"
+      "import_reason": "Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment and batch recovery; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the parsed DOM; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the saved markup's parsed DOM; Patterns B4 (#2822): specimen-pattern-save saved copies (capture, in-place verify, refreshStale), page-side region extraction, listener ledger, copy fingerprint and revision, copy gate cases and kind: copy coverage, config refresh for runs and coverage, and the pattern-save command through the schema-generated CLI; review fixes: isolated remount with page-style and dead-rule audit and region-width container, state/attribute/text comparison, counted remount handler diff with document/window delegation in the lazy region chunk, revision-stale copies, path containment, batch recovery, a tokenizer-faithful start-tag scanner and dependencies from the saved markup's parsed DOM, template content stripped and admitted; Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pattern-save.ts",
@@ -8014,11 +8014,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "a863d2c6933b9f3b93e5c977666c693d47a92fd676004e8e591537ce33b1e592",
+      "current_import_sha256": "e87a6c958adbf64d2eec084fef3857d1405572039e3adbb56684a66528c66e02",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }"
+      "import_reason": "Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/pack-fingerprints.ts",
@@ -8050,11 +8050,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "81d98f2f214f261e6746258808f23e16603a5baa20e529765d7c19c3754bcb95",
+      "current_import_sha256": "b8f3a792a1f3905c5e955e91173900849e0989a1ea71e1a6637d9121b9684aab",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }"
+      "import_reason": "Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "endpoints/specimen-cli/src/serve-cli.test.ts",
@@ -8074,11 +8074,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "e63d063a8df9ca5df81bfccd7172b4f75931458ca1f67d0834802e685cea9257",
+      "current_import_sha256": "ec9f2d5776817a512c596f871c972fd0e2f038b68fab67f9fe4c50dd540e394a",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921); serve.test.ts: accept the index page in place of 403 for a /@fs/ path on another Windows drive; serve.test.ts: accept the index page in place of 403 when Vite cannot reach the project through /@fs/ on Windows; Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Settle startup watcher echoes before counting reloads in serve.test.ts (#4246); Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469)"
+      "import_reason": "Expose the interactive bench as serveSpecimens() and specimen serve (#921); serve.test.ts: accept the index page in place of 403 for a /@fs/ path on another Windows drive; serve.test.ts: accept the index page in place of 403 when Vite cannot reach the project through /@fs/ on Windows; Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Settle startup watcher echoes before counting reloads in serve.test.ts (#4246); Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/serve.ts",
@@ -8110,11 +8110,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "91f7c1aaceb20a80ceafda33087abc3cfc7cd6035101ef86468fc673e487d75a",
+      "current_import_sha256": "900c1984c435c02148d4d8f97e03d3e9d0f1df24083aed01abd87c8834c0178d",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny"
+      "import_reason": "Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/fixtures/raw-fs-drive.ts",
@@ -8122,11 +8122,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f1eea506e6b90383b3f67cf779ff96b4d245ba6860c88996a2bd286e01a6f5df",
+      "current_import_sha256": "3275a02c9ee721201401bad9aecf693a53a7affa0f29d353524f38fe8a8a8f82",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny"
+      "import_reason": "Bug sweep (#4035, #4159): the pack remount waits until what it shows stops changing, raising the shell budget to 71,500; serveSpecimens serves a raw /@fs/ file on Windows from a drive other than the working directory's under Vite's fs.allow and fs.deny; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/vite-raw-fs-alias.test.ts",
@@ -8782,11 +8782,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "5b22d0400dc3e3edb2e3717421f40c149dd019ff112a2dc6ba5b3a76d9aa350d",
+      "current_import_sha256": "f147d26c53df88fdfcd0cc460dc09cc9c46d073a41463a23a701fec992ab3f2f",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
+      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/state-contract.ts",
@@ -8806,11 +8806,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "06f5a2e080277a7d3846ac1aa7e66dabe710d30384d4c6c4af4a11f552991b53",
+      "current_import_sha256": "6d0b3ea93a251aa84135f24ee2e85bed042f79d62593dfebdfbe0e0c7fbb1022",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Wait two animation frames in evidence helpers when no state recorder is installed (#5637)"
+      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/fixtures/state/src/s-form-entries.guide.json",
@@ -8962,11 +8962,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "7a1e5acd18fcc692547c20f76072c27a14841d3f6cffef9bab44265b1fbd21bf",
+      "current_import_sha256": "1cbfcac2a7d49c91b07323f651cb1f74d35a45fc5dd7ca306fda5a50d3f3fc42",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915)"
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",
@@ -9070,11 +9070,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "b17e17caaf2a0cede0b2675f6b41e5af61c3396b58bb4cac32d74da91cd309a8",
+      "current_import_sha256": "5afb75a2b0e17c67e1853d29ead8271678f86caa456ada067cc43daf7ee53d41",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "specimen brief: components from a pack with no server (#5568)"
+      "import_reason": "specimen brief: components from a pack with no server (#5568); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/brief.ts",
@@ -9130,11 +9130,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "6322c2e80a2369d6432da8715e220c04caafa7e70e0519feba8b7e5fa8b6180f",
+      "current_import_sha256": "78c4327b90762c104a5b32778e30b6e2c33b35889f2bcf9f57e6a028a0d44339",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; Two browser tests of the page check no longer use a script as a program, which Windows cannot start"
+      "import_reason": "Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; Two browser tests of the page check no longer use a script as a program, which Windows cannot start; Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/page-check.test.ts",
@@ -9142,11 +9142,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f7dc187286c0c63b27a79aaa3c057f24e8d96b8db7b190eb7bebc95c32e2887d",
+      "current_import_sha256": "05227ba6492b8302a972301593a32e7cd41d6092879a36430fe6309a68757b19",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569)"
+      "import_reason": "Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
     },
     {
       "path": "foundations/specimen/src/page-check.ts",

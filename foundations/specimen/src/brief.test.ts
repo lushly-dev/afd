@@ -15,7 +15,7 @@ beforeEach(async () => {
 	root = await realpath(await mkdtemp(join(tmpdir(), 'specimen-brief-')));
 	await mkdir(join(root, '.git'));
 });
-afterEach(() => rm(root, { recursive: true, force: true }));
+afterEach(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
 
 const write = async (path: string, content: unknown) => {
 	await mkdir(dirname(join(root, path)), { recursive: true });

@@ -464,7 +464,7 @@ export const Split = {
 				expect(cssStale.changed).toContain('src/styles/tokens.css');
 			} finally {
 				await extraBench?.close();
-				await rm(extraRoot, { recursive: true, force: true });
+				await rm(extraRoot, { recursive: true, force: true, maxRetries: 10 });
 			}
 		});
 

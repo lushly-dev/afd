@@ -21,7 +21,9 @@ import {
 
 const tempDirs: string[] = [];
 afterEach(async () => {
-	await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+	await Promise.all(
+		tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10 }))
+	);
 });
 
 async function makeTempDir(): Promise<string> {

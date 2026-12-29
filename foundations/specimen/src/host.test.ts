@@ -88,7 +88,7 @@ describe('hostBinaryPath', () => {
 	});
 	afterEach(() => {
 		vi.unstubAllEnvs();
-		rmSync(root, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('uses SPECIMEN_HOST_BINARY first, and fails when it points nowhere', () => {
@@ -153,7 +153,7 @@ describe('the Chromium headless shell', () => {
 					`install it with \`npx playwright@${version} install --only-shell chromium\``
 				);
 			} finally {
-				rmSync(empty, { recursive: true, force: true });
+				rmSync(empty, { recursive: true, force: true, maxRetries: 10 });
 			}
 		}
 	);

@@ -644,7 +644,7 @@ describe('manifests, stale copies and loading', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('reads the bench manifest first, then dependencies, pack roots and local elements', async () => {

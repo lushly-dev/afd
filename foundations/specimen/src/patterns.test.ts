@@ -48,7 +48,9 @@ async function makeProject(
 }
 
 afterEach(async () => {
-	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+	await Promise.all(
+		roots.splice(0).map((root) => rm(root, { recursive: true, force: true, maxRetries: 10 }))
+	);
 });
 
 async function validateProject(root: string, target?: { id?: string; file?: string }) {

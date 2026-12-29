@@ -122,7 +122,7 @@ describe('checkPage', () => {
 		root = join(parent, 'project');
 		await mkdir(root);
 	});
-	afterEach(() => rm(parent, { recursive: true, force: true }));
+	afterEach(() => rm(parent, { recursive: true, force: true, maxRetries: 10 }));
 
 	it('refuses a link that leads out of the project', async () => {
 		await writeFile(join(parent, 'outside.stories.ts'), 'export default {};');

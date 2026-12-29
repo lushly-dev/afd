@@ -176,7 +176,7 @@ describe('Patterns B5 Slice 2: copy records in Pack Format 2', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('packs complete, current copies with their keep bases and lists them on their pattern', async () => {

@@ -54,7 +54,7 @@ describe('a raw /@fs/ file on another drive', () => {
 			expect(names()).toContain('specimenServeRawFsMiddleware');
 		} finally {
 			await server.close();
-			await rm(root, { recursive: true, force: true });
+			await rm(root, { recursive: true, force: true, maxRetries: 10 });
 		}
 	});
 });

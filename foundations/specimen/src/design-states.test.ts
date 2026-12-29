@@ -15,7 +15,7 @@ describe('design-states', () => {
 	});
 
 	afterAll(async () => {
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 10 });
 	});
 
 	it('satisfies Scenario 01, Scenario 09 step 1, and Scenario 10 step 1 on commands-only configs', async () => {

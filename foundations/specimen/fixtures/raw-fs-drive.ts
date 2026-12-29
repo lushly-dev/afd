@@ -99,7 +99,7 @@ export async function rawFsBench(): Promise<RawFsBench> {
 		},
 		async close() {
 			await server.close();
-			await rm(base, { recursive: true, force: true });
+			await rm(base, { recursive: true, force: true, maxRetries: 10 });
 		},
 	};
 }
