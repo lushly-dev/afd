@@ -124,6 +124,7 @@ const waitingTemplate = html<Waiting, MailReply>`
 				class="approve"
 				appearance="primary"
 				aria-label="${(w) => `Approve change ${w.operation}`}"
+				:ariaLabel="${(w) => `Approve change ${w.operation}`}"
 				?disabled="${(w, c) => w.asking || c.parent.changing || c.parent.waitingBusy}"
 				@click="${(w, c) => c.parent.approve(w.operation)}"
 				>Approve</violet-button
@@ -132,6 +133,7 @@ const waitingTemplate = html<Waiting, MailReply>`
 				class="dismiss"
 				appearance="secondary"
 				aria-label="${(w) => `Dismiss change ${w.operation}`}"
+				:ariaLabel="${(w) => `Dismiss change ${w.operation}`}"
 				?disabled="${(w, c) => w.asking || c.parent.changing || c.parent.waitingBusy}"
 				@click="${(w, c) => c.parent.dismissWaiting(w.operation)}"
 				>Dismiss</violet-button
@@ -255,6 +257,7 @@ const proposalTemplate = html<WaitingProposal, MailReply>`
 				class="proposal-approve"
 				appearance="primary"
 				aria-label="${(p) => `Approve proposed change ${p.operation}`}"
+				:ariaLabel="${(p) => `Approve proposed change ${p.operation}`}"
 				?disabled="${(p, c) => !p.approvable || p.acting || !!p.notification || c.parent.waitingBusy || c.parent.changing}"
 				@click="${(p, c) => c.parent.approveProposal(p.operation)}"
 				>Approve</violet-button
@@ -263,6 +266,7 @@ const proposalTemplate = html<WaitingProposal, MailReply>`
 				class="proposal-dismiss"
 				appearance="secondary"
 				aria-label="${(p) => `Dismiss proposed change ${p.operation}`}"
+				:ariaLabel="${(p) => `Dismiss proposed change ${p.operation}`}"
 				?disabled="${(p, c) => p.acting || c.parent.waitingBusy || c.parent.changing}"
 				@click="${(p, c) => c.parent.dismissProposal(p.operation)}"
 				>Dismiss</violet-button
@@ -312,6 +316,7 @@ const suggestionTemplate = html<WaitingSuggestion, MailReply>`
 				class="suggestion-dismiss"
 				appearance="secondary"
 				aria-label="${(s) => `Dismiss sender suggestion ${s.suggestion}`}"
+				:ariaLabel="${(s) => `Dismiss sender suggestion ${s.suggestion}`}"
 				?disabled="${(s, c) => s.acting || c.parent.waitingBusy || c.parent.changing}"
 				@click="${(s, c) => c.parent.dismissSuggestion(s.suggestion)}"
 				>Dismiss</violet-button
@@ -331,6 +336,7 @@ const storyTemplate = html<WaitingStory, MailReply>`
 				class="story-dismiss"
 				appearance="secondary"
 				aria-label="${(s) => `Dismiss proposed story ${s.story}`}"
+				:ariaLabel="${(s) => `Dismiss proposed story ${s.story}`}"
 				?disabled="${(s, c) => s.acting || c.parent.waitingBusy || c.parent.changing}"
 				@click="${(s, c) => c.parent.dismissStory(s.story)}"
 				>Dismiss</violet-button
@@ -513,6 +519,7 @@ const recordTemplate = html<RecordShown, MessageView>`
 				class="withdraw-record"
 				appearance="quiet"
 				aria-label="${(r) => `Remove record ${r.record}`}"
+				:ariaLabel="${(r) => `Remove record ${r.record}`}"
 				?disabled="${(r) => r.withdrawing}"
 				@click="${(r, c) => hostOf(c)?.withdrawRecord(r.record)}"
 				>Remove</violet-button

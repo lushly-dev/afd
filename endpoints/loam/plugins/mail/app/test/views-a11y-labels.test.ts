@@ -3,7 +3,7 @@
  * distinct `aria-label`s built from engine facts alone (never mail content).
  */
 
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -18,6 +18,22 @@ const WRITING = readFileSync(
 );
 
 describe('views: distinct accessible labels on repeated action buttons', () => {
+	it('forwards every violet-button host label to the inner button via :ariaLabel', () => {
+		const src = new URL('../src/', import.meta.url);
+		const missing: string[] = [];
+		for (const file of globSync('**/*.ts', { cwd: src })) {
+			const source = readFileSync(new URL(file, src), 'utf8');
+			// A FAST binding can contain => or comparisons inside a quoted attribute.
+			for (const [tag] of source.matchAll(/<violet-button\b(?:[^>"']|"[^"]*"|'[^']*')*>/g)) {
+				const label = tag.match(/\saria-label\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/);
+				if (label && !/\s:ariaLabel\s*=/.test(tag)) {
+					missing.push(`${file}: ${label[1]}`);
+				}
+			}
+		}
+		expect(missing).toEqual([]);
+	});
+
 	it('gives record withdraw and V6 approve/dismiss buttons engine-fact aria-labels', () => {
 		expect(VIEWS).toContain('aria-label="${(r) => `Remove record ${r.record}`}"');
 		expect(VIEWS).toContain('aria-label="${(p) => `Approve proposed change ${p.operation}`}"');
