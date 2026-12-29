@@ -328,9 +328,11 @@ describe('mail loam-plugin.toml', () => {
 				palette: true,
 				apps: true,
 			});
-		// The changes no job needs the copilot to make: the app's alone, so the copilot is not given them (M49, A11).
-		for (const command of CHANGES)
-			expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+		// Trust opens ordinary mailbox changes (D251). Settlement has a stricter entry below.
+		for (const command of CHANGES) {
+			if (command !== 'mail-outbound-settle')
+				expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+		}
 		// A held command: the copilot may ask, the person confirms with its preview (5.3).
 		for (const command of HELD) {
 			expect(plugin.get(command)?.expose, command).toEqual({ agent: true, apps: true });
@@ -353,10 +355,9 @@ describe('mail loam-plugin.toml', () => {
 				input: ['decisions', 'digest'],
 			});
 		}
-		// What only the app may call: E7's settling, named since F7i, and E5's HTML, since F7m, so the copilot is given
-		// neither (5.2, A9, M49).
-		for (const command of ['mail-message-render', 'mail-outbound-settle'])
-			expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+		// D251 cannot open unlisted HTML. Settlement is listed, so its entry must explicitly refuse agents.
+		expect(plugin.get('mail-message-render')?.expose).toEqual({ apps: true });
+		expect(plugin.get('mail-outbound-settle')?.expose).toEqual({ agent: false, apps: true });
 		// The mount's list does not say that E5's is a read, so its entry does.
 		expect(plugin.get('mail-message-render')?.effects).toEqual(['inspect']);
 		// No exposure the copilot had before F7i changed: drafting stays its, and the send stays held with its preview.

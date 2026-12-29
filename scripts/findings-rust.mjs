@@ -146,7 +146,11 @@ export function moduleCases(source, module) {
 		const close = open === -1 ? -1 : closing(body, open);
 		const end = close === -1 ? body.length : close + 1;
 		const from = module.open + 1 + match.index;
-		cases.push({ name: fn[1], text: source.slice(from, module.open + 1 + end).trim() });
+		const text = source
+			.slice(from, module.open + 1 + end)
+			.trim()
+			.replaceAll('\r\n', '\n');
+		cases.push({ name: fn[1], text });
 		last = end; // A balanced function: the depth after it is the depth before it.
 	}
 	return cases;

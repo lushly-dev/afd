@@ -146,10 +146,11 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    naming the packed mount directory, bearer file, `labels = "per-part"`, `approvals = "shell"`,
    all six released MCP commands' previews (`mail-operation-approve`, `mail-draft-send`,
    `mail-unsubscribe`, `mail-replyset-send`, `mail-sender-screen-batch` and `mail-replyset-part-send`,
-   the last two for the mail app alone, with `mail-sender-screen-batch-show` and
+   the last two for the mail app by default, with `mail-sender-screen-batch-show` and
    `mail-replyset-part-preview`), `mail-replyset-submit` for fresh-context units,
    and every other command another app may call, the mail app's among them (`expose.apps` is set
-   per command):
+   per command). If you trust Mail, agents may also request batch screening and partial
+   reply-set sends. Both still require your confirmation.
 
    ```toml
    deployment_version = 4
@@ -186,12 +187,14 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    expose = { agent = true, apps = true }
    preview = { command = "mail-replyset-preview", input = ["replyset", "revision", "createdAt"], optional = ["createdAt"] }
 
-   # A decision on senders is the person's: the mail app's alone, so the copilot is not given it.
+   # Only the app can request batch screening by default. With trust, agents can ask too.
+   # The person still confirms the sender decisions.
    [apps.mail.commands."mail-sender-screen-batch"]
    expose = { apps = true }
    preview = { command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }
 
-   # Which replies of a set go now is the person's too: the mail app's alone, with its own preview.
+   # Only the app can request a partial send by default. With trust, agents can ask too.
+   # The person previews and confirms which replies go now.
    [apps.mail.commands."mail-replyset-part-send"]
    expose = { apps = true }
    preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies", "createdAt"], optional = ["createdAt"] }
@@ -286,7 +289,7 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    [apps.mail.commands."mail-sender-screen-batch-show"]
    expose = { agent = true, palette = true, apps = true }
 
-   # The mail app's changes, for `apps` alone: the copilot is not given them (the amendment's M49).
+   # These mailbox changes are app-only by default (M49). Trust opens them to agents (D251).
    [apps.mail.commands."mail-selection-create"]
    expose = { apps = true }
 
@@ -323,12 +326,13 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    [apps.mail.commands."mail-story-dismiss"]
    expose = { apps = true }
 
-   # Snoozing, settling a send of unknown outcome and putting drafts aside: the app's alone too.
+   # Trust lets agents snooze threads and manage drafts. Settlement stays with the person.
    [apps.mail.commands."mail-thread-snooze"]
    expose = { apps = true }
 
    [apps.mail.commands."mail-outbound-settle"]
-   expose = { apps = true }
+   # Even when Mail is trusted, only the person can say whether the message went.
+   expose = { agent = false, apps = true }
 
    [apps.mail.commands."mail-draft-discard"]
    expose = { apps = true }
@@ -336,7 +340,8 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    [apps.mail.commands."mail-draft-restore"]
    expose = { apps = true }
 
-   # Starting a reply set and writing in it, for the mail app alone: the copilot is not given either.
+   # Only the app can create and edit reply sets by default. With trust, agents can prepare
+   # answers too. Sending still requires the person's confirmation.
    [apps.mail.commands."mail-replyset-create"]
    expose = { apps = true }
 
@@ -459,7 +464,11 @@ and asked in Loam's slot with `mail-draft-show`'s preview. Loam shows a send who
 recipients and 64 KiB, so the view refuses Send past either before asking, and says how to fit.
 A thread can be snoozed until a day the person picks. The inbox lists each send whose outcome is
 not known, and the person settles it with "It went" or "It did not go"
-(`mail-outbound-settle`); the app never sends one again itself.
+(`mail-outbound-settle`). The app never sends one again itself. If you copied an older deployment
+entry by hand, add `agent = false` to this command's `expose` table before trusting Mail.
+Without it, trust lets an agent answer on your behalf.
+If you installed an older Mail plugin, rebuild and reinstall it with the updated entry
+before trusting it. Editing the source alone does not change an installed bundle.
 
 ```sh
 pnpm -F "@lushly-dev/loam-app-mail..." -F "!@lushly-dev/loam-host" build
