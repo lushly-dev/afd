@@ -657,13 +657,16 @@ class _CommandRegistryImpl:
         self._allow_task_input = allow_task_input
 
     def register(self, command: CommandDefinition) -> None:
+        self._register(command, schema_checked=False)
+
+    def _register(self, command: CommandDefinition, *, schema_checked: bool) -> None:
         if command.name in self._commands:
             raise ValueError(f"Command '{command.name}' is already registered")
         # define_command already warned about a decorated handler's own name.
         decorated = getattr(command.handler, "__afd_command__", None)
         if getattr(decorated, "name", None) != command.name:
-            warn_invalid_command_name(command.name)
-        if command.input_schema is not None:
+            warn_invalid_command_name(command.name, stacklevel=3)
+        if command.input_schema is not None and not schema_checked:
             from afd.core.schema_validation import check_schema
 
             check_schema(command.input_schema)

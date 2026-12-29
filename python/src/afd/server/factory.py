@@ -57,9 +57,9 @@ from afd.core.commands import (
     CommandRegistry,
     ExposeOptions,
     TaskSupport,
+    _CommandRegistryImpl,
     app_call_granted,
     call_not_granted,
-    create_command_registry,
     validate_command_scopes,
     validate_confirmation_mode,
     validate_secret,
@@ -88,7 +88,6 @@ from afd.core.result import (
 from afd.core.schema_validation import (
     DEFAULT_MAX_VALIDATION_ISSUES,
     SchemaValidationError,
-    check_schema,
     resolve_max_validation_issues,
 )
 from afd.core.single_executor import CommandExecutionConfig, execute_command, report_error_sync
@@ -377,7 +376,7 @@ class MCPServer:
         # person in a task, even when a host's store answers `keeps_input` through a property.
         # Unset, it follows the task store (spec/tasks.md, tasks 1.1).
         allow_task_input = task_input_allowed(config.task_options, config.task_store)
-        self._registry = create_command_registry(
+        self._registry = _CommandRegistryImpl(
             call_grant=config.call_grant,
             allow_task_input=allow_task_input,
         )
@@ -713,8 +712,6 @@ class MCPServer:
             checked_advertised = assert_advertised_input_schema(
                 func.name, func.advertised_input_schema
             )
-            if func.input_schema is not None:
-                check_schema(func.input_schema)
             normalized_scopes = validate_command_scopes(func.name, func.scopes)
             validate_secret(func.name, getattr(func, "secret", False))
             normalized_confirmation_mode = validate_confirmation_mode(
@@ -785,7 +782,12 @@ class MCPServer:
                 "to MCP (expose.mcp true): listing it would reveal a private command."
             )
 
-        self._registry.register(definition)
+        # Conversion copies a checked model schema. Raw dicts can change after
+        # decoration, and definitions supplied directly have no such guarantee.
+        self._registry._register(
+            definition,
+            schema_checked=metadata is not None and isinstance(metadata.input_schema, type),
+        )
         self._commands[definition.name] = handler_func
         if metadata is not None:
             self._metadata[definition.name] = metadata

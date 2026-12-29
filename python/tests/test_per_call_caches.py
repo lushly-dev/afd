@@ -142,6 +142,58 @@ class TestInputSchemaCache:
     def test_one_schema_per_model_shared_by_validation(self):
         assert _validation_schema(Item) is _validation_schema(Item)
 
+    def test_registration_checks_one_model_schema_and_copies_it_once_per_definition(self):
+        from afd.core import schema_validation
+        from afd.server import decorators
+
+        class Model(BaseModel):
+            tags: list[str] = []
+
+        server = create_server("copies")
+        with (
+            patch.object(decorators, "check_schema", wraps=decorators.check_schema) as decoration,
+            patch.object(
+                schema_validation, "check_schema", wraps=schema_validation.check_schema
+            ) as registration,
+            patch.object(decorators, "_advertised_schema", wraps=_advertised_schema) as copies,
+        ):
+            for name in ("item-add", "item-edit"):
+
+                @server.command(name=name, description="Save", input_schema=Model)
+                async def save(data: Model):
+                    return success({})
+
+        assert copies.call_count == 2
+        assert decoration.call_count + registration.call_count == 1
+        first, second = server.registry.list()
+        first.parameters[0].schema["items"]["type"] = "integer"
+        first.parameters[0].default.append("changed")
+        assert first.input_schema["properties"]["tags"]["items"]["type"] == "string"
+        assert first.input_schema["properties"]["tags"]["default"] == []
+        first.input_schema["properties"]["tags"]["default"].append("first")
+        assert second.input_schema == _validation_schema(Model)
+        assert second.input_schema["properties"]["tags"]["default"] == []
+
+    def test_registration_rechecks_changed_schemas(self):
+        class Model(BaseModel):
+            value: str
+
+        server = create_server("changed")
+        for schema in (Model, {"type": "object"}):
+            from afd.server import define_command
+
+            @define_command(name="item-add", description="Add", input_schema=schema)
+            async def add(data):
+                return success({})
+
+            if isinstance(schema, dict):
+                schema["unsupported"] = True
+            else:
+                Model.model_config["json_schema_extra"] = {"unsupported": True}
+                Model.model_rebuild(force=True)
+            with pytest.raises(ValueError, match="Unsupported schema keyword"):
+                server.register(add)
+
     def test_definitions_get_their_own_copy(self):
         advertised = _advertised_schema(Item)
         assert advertised == _validation_schema(Item)

@@ -211,8 +211,9 @@ class TestCommandNameRule:
 
     async def test_core_registry_warns_for_raw_definitions_and_registers(self):
         registry = create_command_registry()
-        with pytest.warns(UserWarning, match="'ping'"):
+        with pytest.warns(UserWarning, match="'ping'") as record:
             registry.register(CommandDefinition(name="ping", description="Ping", handler=_ok))
+        assert record[0].filename == __file__
         assert registry.has("ping")
         assert (await registry.execute("ping", {})).success
 

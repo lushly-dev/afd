@@ -237,8 +237,10 @@ def define_command(
     checked_advertised = assert_advertised_input_schema(name, advertised_input_schema)
     normalized_output_budget = validate_output_budget_declaration(name, output_budget)
     normalized_scopes = validate_command_scopes(name, scopes)
-    if input_schema is not None:
-        check_schema(_validation_schema(input_schema))
+    if isinstance(input_schema, dict):
+        check_schema(input_schema)
+    elif input_schema is not None:
+        _model_validation(input_schema)
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         # Build tags list, adding handoff tags if needed
@@ -413,6 +415,8 @@ def _model_validation(input_schema: type[BaseModel]) -> _ModelValidation:
     if cached is not None and cached[0] is core_schema and core_schema is not None:
         return cached
     generated = input_schema.model_json_schema()
+    # A rebuilt model must pass registration checks again before its schema is cached.
+    check_schema(generated)
     # model_json_schema() may complete a deferred build, which sets the core schema.
     entry = (
         input_schema.__dict__.get("__pydantic_core_schema__"),
@@ -464,16 +468,19 @@ def command_to_definition(func: Callable[..., Any]) -> CommandDefinition | None:
 
     # Generate parameters from the advertised schema when given, else the validation schema (V1).
     parameters = []
-    param_source = (
-        metadata.advertised_input_schema
-        if metadata.advertised_input_schema is not None
-        else (
-            _advertised_schema(metadata.input_schema) if metadata.input_schema is not None else None
-        )
+    input_schema = (
+        _advertised_schema(metadata.input_schema) if metadata.input_schema is not None else None
     )
+    param_source = metadata.advertised_input_schema
+    if param_source is None:
+        param_source = input_schema
     if param_source:
         raw_properties = param_source.get("properties")
         properties = raw_properties if isinstance(raw_properties, dict) else {}
+        # Parameters are mutable too. Only their properties need a separate copy, not
+        # the whole model schema (including $defs and root constraints).
+        if param_source is input_schema and not isinstance(metadata.input_schema, dict):
+            properties = copy.deepcopy(properties)
         raw_required = param_source.get("required")
         required = set(raw_required) if isinstance(raw_required, list) else set()
 
@@ -520,9 +527,7 @@ def command_to_definition(func: Callable[..., Any]) -> CommandDefinition | None:
         handler=func,
         category=metadata.category,
         parameters=parameters,
-        input_schema=_advertised_schema(metadata.input_schema)
-        if metadata.input_schema is not None
-        else None,
+        input_schema=input_schema,
         returns=returns_schema,
         tags=metadata.tags,
         mutation=metadata.mutation,
