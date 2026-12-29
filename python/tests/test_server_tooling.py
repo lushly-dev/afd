@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from afd import ExposeOptions, success
-from afd.server import ContextConfig, create_server
+from afd.server import ContextConfig, TaskOptions, create_server
 
 
 class MathInput(BaseModel):
@@ -765,6 +765,56 @@ def _raw_definition(name):
         return success({"mine": True})
 
     return CommandDefinition(name=name, description="Raw", handler=handler)
+
+
+async def test_unchanged_requests_preserve_the_validated_scope_list():
+    server = create_server("test-app")
+    _register(server, "app-read")
+    server.get_mcp_tools()
+    command = server.registry.get("app-read")
+    scopes = command.scopes
+    assert (await server.execute("app-read", {})).success
+    server.get_mcp_tools()
+    assert command.scopes is scopes
+
+
+@pytest.mark.parametrize(
+    ("field", "error"),
+    [
+        ("scopes", "scope token"),
+        ("output_budget", "defaultBytes"),
+        ("budget_in_place", "defaultBytes"),
+        ("confirmation_mode", "confirmation_mode"),
+        ("task", "task support"),
+        ("confirm_prompt", "confirm_prompt"),
+        ("approval", "approval"),
+    ],
+)
+async def test_changed_declaration_blocks_the_next_request(field, error):
+    server = create_server("test-app", task_options=TaskOptions(allow_input=False))
+    _register(server, "app-read")
+    _register(server, "app-other")
+    command = server.registry.get("app-other")
+    command.task = "optional"
+    command.output_budget = {"defaultBytes": 1, "maxBytes": 2}
+    server.get_mcp_tools()
+    if field == "scopes":
+        command.scopes.append("invalid scope")
+    elif field == "budget_in_place":
+        # Even a host bypassing the frozen dataclass must not pass True as 1.
+        object.__setattr__(command.output_budget, "default_bytes", True)
+    elif field == "output_budget":
+        command.output_budget = {"defaultBytes": 2, "maxBytes": 1}
+    elif field == "approval":
+        command.approval = "required"
+    elif field == "confirm_prompt":
+        command.confirm_prompt = "Proceed?"
+    else:
+        setattr(command, field, "invalid")
+    with pytest.raises(ValueError, match=error):
+        await server.execute("app-read", {})
+    with pytest.raises(ValueError, match=error):
+        server.get_mcp_tools()
 
 
 async def test_a_reserved_name_added_through_the_registry_is_refused_before_a_request():
