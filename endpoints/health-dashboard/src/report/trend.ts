@@ -212,7 +212,7 @@ export interface PlotGeometry {
 	markers: PlotMarker[];
 	/** Where each report falls on the time axis, gap or not. */
 	slots: { x: number; point: TrendPoint }[];
-	yTicks: { y: number; value: number }[];
+	yTicks: { y: number; value: number; label: string }[];
 	xTicks: { x: number; label: string }[];
 	plot: { left: number; right: number; top: number; bottom: number };
 }
@@ -280,6 +280,15 @@ export function plotGeometry(trend: Trend, size = PLOT_SIZE): PlotGeometry {
 	const roundTicks = niceTicks(low - pad, high + pad);
 	// With no round steps, label the extremes themselves: padded, they are no longer whole (#6288).
 	const ticks = roundTicks ?? [low, high];
+	// Keep noise removal unless rounding would merge or reverse the extremes.
+	const exactLabels = !roundTicks && cleanFloat(low) >= cleanFloat(high);
+	const label = exactLabels ? String : formatValue;
+	if (exactLabels) {
+		// Leave room for the rotated unit, 8 px per character and the gap before the axis.
+		plot.left = Math.max(plot.left, 20 + 8 * Math.max(label(low).length, label(high).length) + 8);
+		// Scale the SVG on narrow screens rather than losing the first date.
+		plot.right = Math.max(plot.right, plot.left + X_LABEL_SPACING);
+	}
 	const bottomValue = Math.min(ticks[0] as number, low);
 	const topValue = Math.max(ticks.at(-1) as number, high);
 	// Those labels leave no room of their own. The pad is added to the differences, because
@@ -314,11 +323,12 @@ export function plotGeometry(trend: Trend, size = PLOT_SIZE): PlotGeometry {
 		label: slot.point.generatedAt.slice(0, 10),
 	}));
 	return {
-		...size,
+		width: plot.right + MARGIN.right,
+		height: size.height,
 		runs,
 		markers,
 		slots,
-		yTicks: ticks.map((value) => ({ value, y: round(y(value)) })),
+		yTicks: ticks.map((value) => ({ value, label: label(value), y: round(y(value)) })),
 		xTicks,
 		plot,
 	};
