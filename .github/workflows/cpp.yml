@@ -36,6 +36,11 @@ permissions:
   contents: read
 
 env:
+  CMAKE_BUILD_PARALLEL_LEVEL: '4'
+  # MSBuild's project parallelism alone leaves large targets compiling one file at a time.
+  UseMultiToolTask: 'true'
+  EnforceProcessCountAcrossBuilds: 'true'
+  MultiProcMaxCount: '4'
   CLANG_FORMAT_VERSION: '22.1.8'
   EMSDK_VERSION: '6.0.10'
   LLVM_WINDOWS_VERSION: '22.1.8'
@@ -154,6 +159,9 @@ jobs:
           fi
 
       - name: Build
+        # Limit concurrent sanitizer compilations to keep peak memory down.
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ (matrix.preset == 'asan' || matrix.preset == 'tsan') && '2' || env.CMAKE_BUILD_PARALLEL_LEVEL }}
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
@@ -308,7 +316,7 @@ jobs:
           CXX: clang++
         run: |
           cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAFD_BUILD_FUZZERS=ON -DAFD_BUILD_MCP_STDIO=ON -DAFD_BUILD_TESTS=OFF -DAFD_WARNINGS_AS_ERRORS=ON
-          cmake --build build/fuzz --parallel
+          cmake --build build/fuzz --parallel 2
 
       # Each target runs for 60 s from a scratch copy combining its checked-in seed corpus and the
       # persisted corpus from previous runs, then minimizes the merged set back into the cache dir
@@ -427,7 +435,7 @@ jobs:
             -DAFD_WARNINGS_AS_ERRORS=ON \
             -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
             -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate"
-          cmake --build build/coverage --parallel
+          cmake --build build/coverage
 
       - name: Run tests and collect llvm-cov report
         shell: bash
