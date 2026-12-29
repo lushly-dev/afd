@@ -43,6 +43,25 @@ def test_unsupported_schema_fails_at_registration(schema, location):
         )(lambda *_: None)
 
 
+@pytest.mark.parametrize(
+    "extra,location",
+    [
+        ({"properties": []}, "#/properties"),
+        ({"required": [{}]}, "#/required"),
+        ({"properties": {"x": {"$ref": 123}}}, "#/properties/x/$ref"),
+        ({"properties": {"x": {"anyOf": {"a": 1, "b": 2}}}}, "#/properties/x/anyOf"),
+    ],
+)
+def test_model_schema_errors_keep_registration_location(extra, location):
+    class Model(BaseModel):
+        model_config = ConfigDict(json_schema_extra=extra)
+
+    with pytest.raises(ValueError, match=re.escape(location)):
+        create_server("schemas").command(
+            name="schema-check", description="Check schema", input_schema=Model
+        )(lambda *_: None)
+
+
 async def test_raw_registry_definition_enforces_schema_without_decorator():
     server = create_server("schemas")
     received = []

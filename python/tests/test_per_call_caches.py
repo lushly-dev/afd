@@ -7,14 +7,17 @@ MCP tool list is built once per strategy, active context and listed commands, no
 
 from __future__ import annotations
 
+import gc
+import weakref
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 import afd.server.handshake as handshake
 from afd import ExposeOptions, success
+from afd.core.schema_validation import SchemaValidationError
 from afd.server import ContextConfig, create_server
 from afd.server.decorators import _advertised_schema, _validation_schema, validate_command_input
 
@@ -64,6 +67,78 @@ class TestInputSchemaCache:
         assert invalid.error.code == "VALIDATION_ERROR"
         assert counter.calls == 0
 
+    def test_validation_reuses_property_checks(self):
+        class Properties(dict):
+            reads = 0
+
+            def items(self):
+                self.reads += 1
+                return super().items()
+
+        class Model(BaseModel):
+            value: int
+
+        schema = Model.model_json_schema()
+        properties = Properties(schema["properties"])
+        schema["properties"] = properties
+        with patch.object(Model, "model_json_schema", return_value=schema):
+            assert validate_command_input(Model, {"value": 1}).value == 1
+            reads = properties.reads
+            assert validate_command_input(Model, {"value": 2}).value == 2
+            assert properties.reads == reads
+
+    def test_fallback_releases_schema_without_cyclic_gc(self):
+        class Schema(dict):
+            pass
+
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            schema = Schema({"$id": "https://example.org/schema", "type": "object"})
+            ref = weakref.ref(schema)
+            assert validate_command_input(schema, {}) == {}
+            schema["$ref"] = "#"
+            with pytest.raises(ValueError, match="Non-progressing"):
+                validate_command_input(schema, {})
+            del schema
+            assert ref() is None
+        finally:
+            if enabled:
+                gc.enable()
+
+    def test_nested_model_checks_preserve_defaults_and_strict_types(self):
+        class Child(BaseModel):
+            code: str = Field(pattern="^A", max_length=2)
+            enabled: bool
+            amount: float = Field(ge=0)
+
+        class Parent(BaseModel):
+            children: list[Child] | None = []
+
+        child = {"code": "AB", "enabled": True, "amount": 1}
+        assert validate_command_input(Parent, {}).children == []
+        assert validate_command_input(Parent, {"children": None}).children is None
+        assert validate_command_input(Parent, {"children": [child]}).children == [Child(**child)]
+        for invalid in ({"enabled": 1}, {"amount": "1"}, {"code": "B"}, {"code": "ABC"}):
+            with pytest.raises(SchemaValidationError):
+                validate_command_input(Parent, {"children": [child | invalid]})
+
+    def test_recursive_and_resource_models_keep_nested_checks(self):
+        class Tree(BaseModel):
+            children: list[Tree] = []
+            count: int
+
+        class Resource(BaseModel):
+            model_config = ConfigDict(json_schema_extra={"$id": "https://example.org/schema"})
+            count: int
+
+        for model, raw in (
+            (Tree, {"count": 1, "children": [{"count": "2"}]}),
+            (Resource, {"count": "2"}),
+        ):
+            with pytest.raises(SchemaValidationError):
+                validate_command_input(model, raw)
+
     def test_one_schema_per_model_shared_by_validation(self):
         assert _validation_schema(Item) is _validation_schema(Item)
 
@@ -90,6 +165,10 @@ class TestInputSchemaCache:
         Later.model_rebuild(force=True)
         assert _validation_schema(Later) is not first
         assert _validation_schema(Later) == first
+        Later.model_config["json_schema_extra"] = {"required": ["other"]}
+        Later.model_rebuild(force=True)
+        with pytest.raises(SchemaValidationError):
+            validate_command_input(Later, {"value": 1})
 
     def test_a_dict_schema_is_used_as_given(self):
         schema = {"type": "object", "properties": {}}

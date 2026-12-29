@@ -59,7 +59,15 @@ from afd.core.idempotency import IdempotencySupport
 from afd.core.meta_keys import assert_advertised_input_schema, assert_tool_meta
 from afd.core.output_budget import OutputBudget, validate_output_budget_declaration
 from afd.core.result import CommandResult
-from afd.core.schema_validation import SchemaValidationError, check_schema, validate_schema
+from afd.core.schema_validation import (
+    MISSING,
+    SchemaValidationError,
+    _model_plan,
+    _ModelPlan,
+    check_schema,
+    resolve_max_validation_issues,
+    validate_schema,
+)
 from afd.server.validation import _input_validation_failure
 
 TInput = TypeVar("TInput", bound=BaseModel)
@@ -350,16 +358,21 @@ def validate_command_input(
         return raw_input
     if not isinstance(input_schema, dict) and isinstance(raw_input, input_schema):
         return raw_input
-    kwargs = {} if max_issues is None else {"max_issues": max_issues}
-    data = validate_schema(
-        _validation_schema(input_schema), {} if raw_input is None else raw_input, **kwargs
-    )
+    raw = {} if raw_input is None else raw_input
+    limit = resolve_max_validation_issues(max_issues)
     if isinstance(input_schema, dict):
-        return data
+        # Caller-owned dictionaries can change between calls.
+        return validate_schema(input_schema, raw, max_issues=limit)
+    _, schema, plan = _model_validation(input_schema)
+    if plan is not None:
+        present = plan(raw)
+        if present is not MISSING:
+            return input_schema.model_validate(present)
+    data = validate_schema(schema, raw, max_issues=limit)
     # Schema defaults are already trusted. Leave absent fields absent for the
     # native parser so Pydantic uses its defaults without treating them as user
     # input (and validating an intentionally unvalidated default a second time).
-    return input_schema.model_validate(_present_input(data, {} if raw_input is None else raw_input))
+    return input_schema.model_validate(_present_input(data, raw))
 
 
 def _present_input(parsed: Any, raw: Any) -> Any:
@@ -372,7 +385,8 @@ def _present_input(parsed: Any, raw: Any) -> Any:
     return parsed
 
 
-_MODEL_SCHEMAS: "weakref.WeakKeyDictionary[type[BaseModel], tuple[object, dict[str, Any]]]" = (
+_ModelValidation = tuple[object, dict[str, Any], _ModelPlan | None]
+_MODEL_SCHEMAS: weakref.WeakKeyDictionary[type[BaseModel], _ModelValidation] = (
     weakref.WeakKeyDictionary()
 )
 """Each input model's JSON Schema, with the core schema it was generated from (#1760)."""
@@ -388,19 +402,25 @@ def _validation_schema(input_schema: type[BaseModel] | dict[str, Any]) -> dict[s
     """
     if isinstance(input_schema, dict):
         return input_schema
+    return _model_validation(input_schema)[1]
+
+
+def _model_validation(input_schema: type[BaseModel]) -> _ModelValidation:
     if not isinstance(input_schema, type) or not issubclass(input_schema, BaseModel):
         raise TypeError("input_schema must be a JSON Schema object or a Pydantic model class")
     core_schema = input_schema.__dict__.get("__pydantic_core_schema__")
     cached = _MODEL_SCHEMAS.get(input_schema)
     if cached is not None and cached[0] is core_schema and core_schema is not None:
-        return cached[1]
+        return cached
     generated = input_schema.model_json_schema()
     # model_json_schema() may complete a deferred build, which sets the core schema.
-    _MODEL_SCHEMAS[input_schema] = (
+    entry = (
         input_schema.__dict__.get("__pydantic_core_schema__"),
         generated,
+        _model_plan(generated, generated, {}),
     )
-    return generated
+    _MODEL_SCHEMAS[input_schema] = entry
+    return entry
 
 
 def _advertised_schema(input_schema: type[BaseModel] | dict[str, Any]) -> dict[str, Any]:
