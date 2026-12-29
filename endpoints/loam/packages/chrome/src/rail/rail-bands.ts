@@ -55,6 +55,7 @@ export class RailBands {
 	#list: AppListV2 | undefined;
 	#state: MainStateV1 | undefined;
 	#icons = false;
+	#empty: string | false | undefined;
 	/** A change of scope not yet announced: a later read that renders over this one announces it. */
 	#change: ScopeChangeV2 | undefined;
 	#emphasis: readonly string[] = [];
@@ -160,7 +161,14 @@ export class RailBands {
 
 	/** Main's heading while nothing is open, for what the rail shows. */
 	get landing(): string {
-		return landingFor(this.#list?.apps, this.#state?.scope.project);
+		return landingFor(this.#list?.apps, this.#state?.scope.project, this.#empty);
+	}
+
+	/** What the project's panel says of a project with no document, or nothing: main says the same (#6307). */
+	sayEmpty(words?: string | false): void {
+		const before = this.landing;
+		this.#empty = words;
+		if (this.#shell.landing === before) this.#shell.landing = this.landing;
 	}
 
 	/** `ICONS_V1` has registered, with the app surfaces: entries show their icons now (2.4). */

@@ -52,19 +52,27 @@ export const railOrder = (
 	);
 };
 
+/** What the project's panel says of a project with nothing in it, and main of one with no document (#6307). */
+export const emptyWords = (archived: boolean): string =>
+	archived
+		? 'This project is archived. Restore it on its page to change what is in it.'
+		: 'No documents yet. Press New to make the first one.';
+
 /**
  * Main's heading while nothing is open: what a person can choose from here. Apps with no icon are not in the list under
- * it, so with none that has one it names what leads on: a project, or in one a document.
+ * it, so with none that has one it names what leads on: a project, or in one a document. `empty` is what the project's
+ * panel says of one with no document to choose (#6307).
  */
 export const landingFor = (
 	apps?: ReadonlyArray<Parameters<typeof bandFor>[0]>,
-	project?: string
+	project?: string,
+	empty?: string | false
 ): string =>
 	!apps?.length
 		? 'No apps yet'
 		: apps.some((app) => bandFor(app, project))
 			? 'Choose an app'
-			: `Choose a ${project ? 'document' : 'project'}`;
+			: (project && empty) || `Choose a ${project ? 'document' : 'project'}`;
 
 /** A dimmed entry's tooltip: why it cannot open here. */
 export const dimmedTip = (title: string, project: string | undefined): string =>

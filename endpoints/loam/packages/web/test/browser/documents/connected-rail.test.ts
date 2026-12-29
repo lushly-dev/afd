@@ -510,7 +510,8 @@ describe('D272: an app that Loam has make its documents', { timeout: 90_000 }, (
 			expect(await active(page)).toBe(null);
 			const { id: project } = await call<{ id: string }>(page, 'project-create', { name: 'Atlas' });
 			await call(page, 'scope-set', { project });
-			await seen(heading).toBe('Choose a document');
+			// It has none to choose (#6307).
+			await seen(heading).toBe('No documents yet. Press New to make the first one.');
 			await search(page);
 			await page.keyboard.press('Enter');
 			await seen(() => active(page)).toBe('stationer');

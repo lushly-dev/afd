@@ -500,8 +500,11 @@ describe('a filter of the project panel', { timeout: 60_000 }, () => {
 	});
 });
 
-/** Whether the panel's read of this folder alone is refused, or with `null` that of what is in none. */
-const refuse = (page: Page, part: string | null, on: boolean) =>
+/**
+ * Whether the panel's read of this folder alone is refused, or with `null` that of what is in none, or with `undefined`
+ * that of whether the project has any.
+ */
+const refuse = (page: Page, part: string | null | undefined, on: boolean) =>
 	panel(page).evaluate(
 		(host, { on, part }) => {
 			const held = host as unknown as { kernel: object; real?: object };
@@ -575,6 +578,25 @@ describe('a list that cannot be read', { timeout: 60_000 }, () => {
 		await refuse(page, null, false);
 		await kernelCall(page, 'document-update', { document: brief, tags: [] });
 		await seen(() => rows(page)).toEqual(['Brief', 'Sans', 'Trash']);
+		expect(errors).toEqual([]);
+		await context.close();
+	});
+
+	it('is so also where it is not known whether the project has any document, and main says nothing of that (#6307)', async () => {
+		const { page, sans, brief, context, errors } = await shop(browser, site);
+		const heading = () => page.locator('loam-main #landing-heading').textContent();
+		await kernelCall(page, 'document-trash', { document: brief });
+		await kernelCall(page, 'document-trash', { document: sans });
+		await seen(heading).toBe('No documents yet. Press New to make the first one.');
+		await refuse(page, undefined, true);
+		await kernelCall(page, 'document-restore', { document: sans });
+		await seen(() => rows(page)).toEqual(['Sans', 'Trash']);
+		await kernelCall(page, 'document-trash', { document: sans });
+		await panel(page).getByText('Down').waitFor();
+		await seen(heading).toBe('Choose a document');
+		await refuse(page, undefined, false);
+		await kernelCall(page, 'document-restore', { document: sans });
+		await seen(() => rows(page)).toEqual(['Sans', 'Trash']);
 		expect(errors).toEqual([]);
 		await context.close();
 	});

@@ -400,6 +400,61 @@ describe(`the project panel in ${ENGINE}`, {
 		await context.close();
 	});
 
+	it("heads the start page with the panel's words in an empty project, not a choice of documents (#6307)", async () => {
+		const { page, errors, context } = await openShell(browser, site.root);
+		page.setDefaultTimeout(30_000);
+		await surfacesIdle(page);
+		const heading = () => page.locator('loam-main h1').first().textContent();
+		const none = 'No documents yet. Press New to make the first one.';
+		await kernelCall(page, 'project-create', { name: 'Full' });
+		await kernelCall(page, 'scope-set', { project: 'full' });
+		await make(page, 'notes', 'Sans');
+		await kernelCall(page, 'project-create', { name: 'Empty' });
+		await kernelCall(page, 'scope-set', { project: 'empty' });
+		await panel(page).getByText(none).waitFor();
+		await seen(heading).toBe(none);
+		expect(await settledAxe(page)).toEqual([]);
+		// It is the project's, whatever the filter finds, and also when what comes does not match the filter.
+		const filter = panel(page).getByRole('searchbox', { name: 'Filter documents' });
+		await filter.fill('nowhere');
+		await seen(() => said(page)).toBe('Nothing here is called “nowhere”.');
+		expect(await heading()).toBe(none);
+		const brief = await make(page, 'notes', 'Brief');
+		await seen(heading).toBe('Choose a document');
+		expect(await rows(page)).toEqual(['Trash']);
+		await kernelCall(page, 'document-trash', { document: brief });
+		await seen(heading).toBe(none);
+		await filter.fill('');
+		await panel(page).getByText(none).waitFor();
+		// A folder is no document, and one in a folder that is closed is.
+		const part = (await folder(page, 'Fonts', 'empty')).slice('folder:'.length);
+		await seen(() => rows(page)).toEqual(['Fonts', 'Trash']);
+		expect(await heading()).toBe(none);
+		await kernelCall(page, 'document-restore', { document: brief });
+		await kernelCall(page, 'document-update', { document: brief, part });
+		await settle(page);
+		await seen(() => rows(page)).toEqual(['Fonts', 'Trash']);
+		await seen(heading).toBe('Choose a document');
+		await kernelCall(page, 'document-trash', { document: brief });
+		await seen(heading).toBe(none);
+		await kernelCall(page, 'scope-set', { project: 'full' });
+		await seen(() => rows(page)).toEqual(['Sans', 'Trash']);
+		await seen(heading).toBe('Choose a document');
+		// One that is archived has no New to press.
+		await kernelCall(page, 'scope-set', { project: 'empty' });
+		await seen(heading).toBe(none);
+		await kernelCall(page, 'project-archive', { project: 'empty' });
+		await seen(heading).toBe('Choose a project');
+		await kernelCall(page, 'scope-set', { project: 'empty' });
+		await seen(heading).toBe(
+			'This project is archived. Restore it on its page to change what is in it.'
+		);
+		await kernelCall(page, 'scope-set', { project: null });
+		await seen(heading).toBe('Choose a project');
+		expect(errors).toEqual([]);
+		await context.close();
+	});
+
 	it('keeps long names on one line each, and more than 200 documents 200 at a time', async () => {
 		const { page, context } = await shop(browser, site);
 		const long = 'A very long name for a document about the winter shop and its opening day';

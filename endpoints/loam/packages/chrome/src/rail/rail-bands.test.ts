@@ -81,6 +81,39 @@ it("keeps main's heading to what the rail shows, and leaves one that says what c
 	expect(rail.landing).toBe('Choose an app');
 });
 
+it("repeats the panel's words for an empty project, until an app has an icon there or they no longer hold (#6307)", async () => {
+	const project = { id: 'prj_atlas', slug: 'atlas', name: 'Atlas' };
+	const shell = Object.assign(shellAt(project), { landing: 'No apps yet' });
+	const { data } = await shell.kernel.call();
+	const has = (rail: boolean) => {
+		const apps = data.apps.map((app) => ({ ...app, rail }));
+		shell.kernel.call = async () => ({ success: true, data: { ...data, apps } });
+	};
+	const rail = new RailBands(shell as unknown as LoamShell);
+	has(false);
+	await rail.refresh();
+	expect(shell.landing).toBe('Choose a document');
+	rail.sayEmpty('No documents yet.');
+	expect(shell.landing).toBe('No documents yet.');
+	has(true);
+	await rail.refresh();
+	expect(shell.landing).toBe('Choose an app');
+	has(false);
+	await rail.refresh();
+	expect(shell.landing).toBe('No documents yet.');
+	rail.sayEmpty();
+	expect(shell.landing).toBe('Choose a document');
+	// What could not load stays said.
+	shell.landing = 'Apps could not load. Reload to try again.';
+	rail.sayEmpty('No documents yet.');
+	expect(shell.landing).toBe('Apps could not load. Reload to try again.');
+	expect(rail.landing).toBe('No documents yet.');
+	// With no project open, the words are about nothing.
+	shell.readState = shellAt(null).readState;
+	await rail.refresh();
+	expect(rail.landing).toBe('Choose a project');
+});
+
 it('discards a late app list across disconnect and reconnect', async () => {
 	const shell = shellAt(null);
 	const rail = new RailBands(shell as unknown as LoamShell);

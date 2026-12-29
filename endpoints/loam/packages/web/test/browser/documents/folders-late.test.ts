@@ -382,6 +382,22 @@ describe(`a part of the project panel that does not load, in ${ENGINE}`, {
 		await context.close();
 	});
 
+	it('leaves the start page saying nothing of a project whose list could not be read (#6307)', async () => {
+		const { page, context } = await openShell(browser, site.root);
+		page.setDefaultTimeout(30_000);
+		await surfacesIdle(page);
+		await part(page, 'panel-actions', 1);
+		const heading = () => page.locator('loam-main h1').first().textContent();
+		await kernelCall(page, 'project-create', { name: 'Empty' });
+		await kernelCall(page, 'scope-set', { project: 'empty' });
+		await seen(heading).toBe('No documents yet. Press New to make the first one.');
+		await panel(page).getByRole('searchbox').fill('san');
+		await panel(page).getByText('The documents could not be read').waitFor();
+		await seen(heading).toBe('Choose a document');
+		expect(await panel(page).getByText('No documents yet').isVisible()).toBe(false);
+		await context.close();
+	});
+
 	it('leaves rows that cannot be dragged, since nothing would take them, and their menus', async () => {
 		const { page, sans, context } = await late('panel-work', 1);
 		await settle(page);
