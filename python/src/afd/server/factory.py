@@ -213,6 +213,7 @@ from afd.server.relay_wire import (
 from afd.server.relay_wire import (
     validated_input_for_resolver as _validated_input_for_resolver,
 )
+from afd.server.request_validation import RequestValidation
 from afd.server.resource_subscriptions import (
     _UNSET as _UNSET_AUDIENCE,
 )
@@ -387,7 +388,7 @@ class MCPServer:
         self._middleware: list[CommandMiddleware] = list(config.middleware)
         self._context_state = SessionContextState()
         self._bootstrap_commands: list[CommandDefinition] | None = None
-        self._names_key: tuple[Any, ...] | None = None
+        self._validation: RequestValidation | None = None
         # Per-call caches, rebuilt after register() or a context change.
         self._command_index: dict[str, CommandDefinition] | None = None
         self._router: Callable[..., Awaitable[Any]] | None = None
@@ -806,46 +807,29 @@ class MCPServer:
             )
         return None
 
-    def _check_reserved_names(self) -> None:
-        """Refuse a registered command that has the name of a built-in that is on.
-
-        ``register`` refuses one at once. This check, run before each tools/list and
-        command call, also catches a command added through ``server.registry`` directly,
-        a built-in turned on (``config.bootstrap``, ``config.contexts``) after
-        registration, and a definition renamed after registration. When the options or
-        the registered names have changed since the last request, the built-ins, the
-        command index and the router are rebuilt, so no lookup uses a stale name.
-        """
+    def _check_before_request(self) -> None:
+        """Revalidate only when the registry, declarations or server options change."""
         commands = self._registry.list()
-        key = (
+        approvals = self._listed_approval_commands()
+        options = (
             self.config.bootstrap,
             tuple(context.name for context in self.config.contexts or ()),
-            tuple(id(command) for command in commands),
-            tuple(command.name for command in commands),
-            tuple(getattr(command, "confirmation_mode", None) for command in commands),
+            self._task_runtime.allow_input,
+            approvals,
         )
-        if key != self._names_key:
-            self._bootstrap_commands = None
-            self._invalidate_caches()
-            for command in commands:
-                assert_tool_meta(command.name, command.tool_meta)
-                assert_advertised_input_schema(command.name, command.advertised_input_schema)
-            self._names_key = key
-            # A command added through server.registry is callable from now on, so the SDK
-            # validates its Mcp-Param headers against its schema too.
-            self._sync_mcp_tool_definitions()
-        if not (self.config.bootstrap or self.config.contexts):
+        if self._validation is not None and self._validation.matches(commands, options):
+            self._check_first_class_tools()
             return
+
+        self._validation = None
+        self._bootstrap_commands = None
+        self._invalidate_caches()
         for command in commands:
+            assert_tool_meta(command.name, command.tool_meta)
+            assert_advertised_input_schema(command.name, command.advertised_input_schema)
             reserved = self._reserved_name_error(command.name)
             if reserved is not None:
                 raise ValueError(reserved)
-
-    def _check_before_request(self) -> None:
-        """The registration checks that must hold before the server answers a request."""
-        self._check_reserved_names()
-        commands = self._registry.list()
-        for command in commands:
             command.confirmation_mode = validate_confirmation_mode(
                 command.name, getattr(command, "confirmation_mode", None)
             )
@@ -856,9 +840,13 @@ class MCPServer:
         assert_valid_task_commands(
             commands,
             allow_input=self._task_runtime.allow_input,
-            listed_approval_commands=self._listed_approval_commands(),
+            listed_approval_commands=approvals,
         )
         self._check_first_class_tools()
+        validation = RequestValidation(commands, options)
+        # Direct registry additions also need SDK header validation.
+        self._sync_mcp_tool_definitions()
+        self._validation = validation
 
     def _invalidate_caches(self) -> None:
         self._command_index = None
@@ -920,7 +908,7 @@ class MCPServer:
         if self._command_index is None:
             index = {command.name: command for command in self._get_bootstrap_commands()}
             # No registered command has the name of a built-in that is on: register() and
-            # _check_reserved_names(), run before each request, refuse one.
+            # _check_before_request(), run before each request, refuse one.
             index.update({command.name: command for command in self._registry.list()})
             self._command_index = index
         return self._command_index
