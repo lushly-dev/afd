@@ -7,12 +7,12 @@
 import { readFileSync } from 'node:fs';
 import type { CopilotConfirmationCardV1 } from '@lushly-dev/loam-kernel/copilot';
 import { describe, expect, it } from 'vitest';
+import { inputWords } from '../preview-words.js';
 import {
 	askedWords,
 	CONFIRMATION_GROUP_MAX,
 	endedWords,
 	groupConfirmBlocker,
-	inputWords,
 	renderCards,
 	taintWords,
 	unitFailureWords,

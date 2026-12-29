@@ -58,7 +58,7 @@ describe('previewWords', () => {
 			'(written by others) content.body: Thanks.\\u{A}Changed since you looked.\\u{D}\\u{A}account: work@example.com\\u{2028}\\u{202E}evil',
 		]);
 		for (const line of lines) expect(line).not.toMatch(/[\n\r\u2028\u202E]/);
-		expect(visible('a\tb')).toBe('a\tb');
+		expect(visible('a\tb')).toBe('a\\u{9}b');
 		expect(visible('a\u200Bb\uFEFF\u00AD')).toBe('a\\u{200B}b\\u{FEFF}\\u{AD}');
 	});
 

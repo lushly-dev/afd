@@ -392,10 +392,18 @@ describe('P5-A5: "Run it" and a suggestion’s life (6.1)', () => {
 		const opened = data<{ prompt: { overlayId: string } }>(
 			await kernel.call('palette-run', { command: 'project-archive', suggestion })
 		);
-		const shown = data<{ overlays: Array<{ overlayId: string; input: { body?: string } }> }>(
-			await kernel.call('overlay-list', {})
-		).overlays.find((overlay) => overlay.overlayId === opened.prompt.overlayId);
-		expect(shown?.input.body).toContain('"project": "atlas"');
+		const shown = data<{
+			overlays: Array<{
+				overlayId: string;
+				input: { body?: string };
+				for?: { kind?: string; input?: unknown };
+			}>;
+		}>(await kernel.call('overlay-list', {})).overlays.find(
+			(overlay) => overlay.overlayId === opened.prompt.overlayId
+		);
+		// The input apart from the kernel's sentence, so the slot shows it as it shows every input (#6490).
+		expect(shown?.for).toMatchObject({ kind: 'input', input: { project: 'atlas' } });
+		expect(shown?.input.body).toBe('The copilot suggested this, and ran nothing. It starts from:');
 		// No agent opens it, and another command's name finds nothing.
 		expect(
 			(await kernel.agent.call('palette-run', { command: 'project-archive', suggestion })).error
