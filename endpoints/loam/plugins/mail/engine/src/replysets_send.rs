@@ -23,8 +23,8 @@ use super::{
 };
 use crate::commands::{released_exposure, store_failure};
 use crate::engine::Engine;
-use crate::provider::Provider;
 use crate::provider::smtp::{OutgoingMessage, SendOutcome, build_message, new_message_id};
+use crate::provider::{Provider, sends_by_api};
 use crate::read::{integer, parameter, required};
 use crate::screening::proposer_of;
 use crate::store::{
@@ -489,7 +489,7 @@ impl SendReplySet {
             let reply_headers = match reply.message {
                 Some(src_id) => self
                     .engine
-                    .with_store(|store| store.reply_headers(src_id))
+                    .with_store(|store| store.reply_headers(src_id, account.id))
                     .ok()
                     .flatten()
                     .unwrap_or_default(),
@@ -511,7 +511,13 @@ impl SendReplySet {
             });
 
             let outcome = mail_sender
-                .send(&account, &account.address, &to, &wire_bytes)
+                .send(
+                    &account,
+                    &account.address,
+                    &to,
+                    &wire_bytes,
+                    reply_headers.thread.as_deref(),
+                )
                 .await;
             let finished_at = context.clock().now();
 
@@ -725,7 +731,12 @@ impl<'a> SentCopySession<'a> {
         }
     }
 
+    /// Whether the sent mailbox has the copy: the provider's own where it
+    /// files one itself, else one appended now.
     async fn append(&mut self, message_bytes: &[u8]) -> bool {
+        if sends_by_api(&self.account.provider) {
+            return true;
+        }
         let (Some(connector), Some(mailbox_key)) = (
             self.engine.connector().cloned(),
             self.sent_mailbox_key.as_deref(),

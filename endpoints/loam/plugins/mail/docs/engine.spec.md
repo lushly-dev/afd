@@ -969,7 +969,9 @@ cost 20 units each — and no request refused for the rate.
 - **A send.** `messages.send` to the account's own address answered `200` with the labels
   `SENT`, `INBOX` and `UNREAD`, and the message was listed under `SENT` with no append. So Gmail
   keeps the sent copy itself; a send to oneself also lands unread in the inbox. Which of the two
-  scopes the send relied on is not told apart, since the token held both.
+  scopes the send relied on is not told apart, since the token held both. By [Google's reference
+  for `messages.send`](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send),
+  `gmail.modify` alone is enough.
 
 The design:
 
@@ -982,8 +984,10 @@ The design:
   `gmail.readonly` alone, still syncs; a change on it is refused before Gmail is asked, and a
   `403` for the scope (`insufficientPermissions`, a grant taken back) is refused the same way:
   `SIGN_IN_REQUIRED`, whose suggestion is to run `mail-account-add` for the account again and then
-  resume the stopped operation, which the server's work keeps too. `gmail.send` comes with Gmail
-  sending. When Google's token
+  resume the stopped operation, which the server's work keeps too. Sending
+  ([9.5](#95-drafts-and-sending)) asks for no other scope: Google lists `gmail.modify` among those
+  that may send, so an account signed in for step D2 sends with no new sign-in, and one with
+  `gmail.readonly` alone is refused in the same words. When Google's token
   endpoint refuses (`400` or `401` with `invalid_grant`, `invalid_client` or
   `unauthorized_client`), the sync reports `SIGN_IN_REQUIRED`: the token or the client is no
   longer good, and the person signs in again or fixes the client. A `429` is `PROVIDER_LIMIT`.
@@ -2284,9 +2288,9 @@ later command that deletes mail for good joins them.
   known, because the connection dropped after the message was handed over, is marked `unknown`
   and is never retried by the engine. The person sees it in `mail-status` and decides, and
   since step F7h settles it with `mail-outbound-settle` (below).
-- iCloud sends over SMTP and the engine appends a copy to the sent mailbox. Gmail's API keeps
-  the copy itself under `SENT` (step B0's write probe, [5.5](#55-gmail)), so a Gmail send appends
-  nothing.
+- iCloud sends over SMTP and the engine appends a copy to the sent mailbox. Gmail sends through
+  its API, which keeps the copy itself under `SENT` (step B0's write probe, [5.5](#55-gmail)), so
+  a Gmail send appends nothing.
 - `mail-unsubscribe` is a person's command. It uses only the message's `List-Unsubscribe`
   headers: a one-click HTTPS post where the message declares one, or else a mail to the address
   given. Its preview shows the target, and it never opens a link in a browser.
@@ -2422,6 +2426,39 @@ terminal, tested on scripted HTTPS and SMTP doubles.
   non-retryable `SEND_OUTCOME_UNKNOWN`. `mail` submits over SMTP and appends a best-effort `\Seen`
   copy to the sent mailbox, sharing the same handover and `SEND_OUTCOME_UNKNOWN` rules as
   `mail-draft-send`.
+
+**Sending from Gmail** ([#6081](https://github.com/lushly-dev/afd/issues/6081)): `mail-draft-send`,
+`mail-replyset-send`, `mail-replyset-part-send` and `mail-unsubscribe`'s mail form, through
+`messages.send`, with the approval, the recipient rule and the `outbound` record of an iCloud send.
+Tested on the scripted Gmail API; a send from the owner's account is not yet run.
+
+- **Each account's own way.** A send goes by the account's provider, so an account of one never
+  falls to the other's. Before a Gmail send the engine reads the profile, as a sync does, and
+  refuses (`SIGN_IN_REQUIRED`) a sign-in that is another address's.
+- **Recipients.** Gmail takes them from the message's `To`, `Cc` and `Bcc` headers, so the message
+  handed to it names the `Bcc` ones. Google's reference does not say that the other recipients'
+  copies leave that header out: not verified, and a send to one address with a second in `Bcc`,
+  read at the first, is owed before `Bcc` from Gmail is relied on.
+- **Threads.** A reply names Gmail's own thread of the message it answers, while the account still
+  shows that message, beside its `In-Reply-To` and `References`. A new message, and an answer to one
+  the account no longer shows, names none. A thread Gmail answers `404` for, gone since the last
+  sync, is left out and the send asked once more. Google asks for matching subjects too, and does
+  not say what becomes of a reply under a new one: not verified.
+- **The copy.** `sentCopy` is `true` and nothing is appended. The next sync brings the copy in.
+- **What Gmail refuses.** A `4xx` sent nothing: the attempt is `failed` and the draft, or the reply,
+  is open again (`PROVIDER_REFUSED`). A `403` or `429` for the rate is asked again, each request for
+  at most 15 seconds, and is then `PROVIDER_LIMIT`, which is also what the account's daily sending
+  limit reads as. So is the API's own limit for the day (`dailyLimitExceeded`), at once. A `401`
+  renews the access token and asks once more.
+- **An outcome not known.** Once the request is handed over, a lost connection, a timeout, an answer
+  cut short or a `5xx` is `SEND_OUTCOME_UNKNOWN`: Google does not say that a `5xx` sent nothing. The
+  engine asks no second time. Signing in has 20 seconds and a message's send 30, so a Gmail that
+  stops answering is told apart, before or after the hand-over, within the call's own 60. A reply
+  set has those 60 for all its replies: past them the call is `TIMEOUT`, with the reply in hand
+  recorded `unknown` ([#6506](https://github.com/lushly-dev/afd/issues/6506)).
+- **What `sent` rests on.** Gmail's `2xx`. Google [warns](https://developers.google.com/workspace/gmail/api/guides/handle-errors)
+  that past a sending limit a `200` may come for some minutes for mail that does not go, which the
+  engine cannot see.
 
 **As step F2b built it** (migration 23; `plugin.spec.md` sections 5–8, Q2 (a)):
 
@@ -2872,9 +2909,9 @@ says otherwise.
 | `mail-draft-create`, `mail-draft-update` | D | Local | cli, mcp | Step D3: an update names the revision it read ([9.5](#95-drafts-and-sending)) |
 | `mail-draft-discard`, `mail-draft-restore` | D | Local, undoable | cli, mcp | A discarded draft is held for 30 days (M29) |
 | `mail-draft-list`, `mail-draft-show` | D, F2b | Read | cli, mcp | `mail-draft-show` is the preview of a send (step D3: adds `state`, `recipientBasis` and `replyToDiffers`; step F2b: fixed stored bases via migration 23, optional `revision` check (`PREVIEW_CHANGED`), `MOST_BUDGET` / 3.5 MiB MCP cap (`PREVIEW_TOO_LARGE`)) |
-| `mail-draft-send` | D, F2b | Remote, destructive; a person (released) | cli, mcp | Step D3's second part ([9.5](#95-drafts-and-sending)): names the previewed `revision`, enforces the recipient rule, submits over SMTP, appends a sent copy with `Bcc:` and records `outbound`. Released over MCP in step F2b (`ApprovalPolicy::Required`, pre-hold + transactional check, Q2 (a) allows `new` recipients on approver-released sends) |
+| `mail-draft-send` | D, F2b | Remote, destructive; a person (released) | cli, mcp | Step D3's second part ([9.5](#95-drafts-and-sending)): names the previewed `revision`, enforces the recipient rule, submits over SMTP, appends a sent copy with `Bcc:` and records `outbound`; a Gmail account sends through its API, which keeps the copy (#6081). Released over MCP in step F2b (`ApprovalPolicy::Required`, pre-hold + transactional check, Q2 (a) allows `new` recipients on approver-released sends) |
 | `mail-unsubscribe-show` | D, F2b | Read | cli, mcp | Step D3's third part ([9.5](#95-drafts-and-sending)): previews the exact `List-Unsubscribe` target labelled as content with its `digest`; contacts nothing; step F2b enforces `PREVIEW_TOO_LARGE` over budget / 3.5 MiB MCP cap |
-| `mail-unsubscribe` | D, F2b | Remote, destructive; a person (released) | cli, mcp | Step D3's third part ([9.5](#95-drafts-and-sending)): names the previewed `digest`, sends RFC 8058 one-click HTTPS POST (no redirects) or RFC 2369 `mailto:` over SMTP, and records `outbound`. Released over MCP in step F2b (`ApprovalPolicy::Required`, pre-hold + handler digest check) |
+| `mail-unsubscribe` | D, F2b | Remote, destructive; a person (released) | cli, mcp | Step D3's third part ([9.5](#95-drafts-and-sending)): names the previewed `digest`, sends RFC 8058 one-click HTTPS POST (no redirects) or RFC 2369 `mailto:` as the account sends (SMTP, or Gmail's API), and records `outbound`. Released over MCP in step F2b (`ApprovalPolicy::Required`, pre-hold + handler digest check) |
 | `mail-outbound-settle` | F7h | Local; the person or an approver | cli, mcp | The app's amendment, E7 ([9.5](#95-drafts-and-sending), [10.3](#103-reply-sets)): `{ outbound, went }` for a send of unknown outcome; the attempt `sent`, or `failed` with its draft or reply open again at a new revision; an unsubscribe reopens nothing. Not held; `FORBIDDEN` for any caller but the person at a terminal or an approver over HTTP, before anything is read; `INVALID_INPUT` for an attempt not `unknown` |
 | `mail-policy-show` | D, F4 | Read | cli, mcp | Step D1 ([9.4](#94-the-policy)); step F4 adds `accounts` overrides list and optional `account` filter |
 | `mail-policy-set` | D, F4 | Local; a person | cli | Step D1: held for approval, its summary in numbers alone; returns the numbers before. Step F4: optional `account` and `reset: true` for per-account overrides (M36) |
@@ -2969,9 +3006,9 @@ Beside the crate's own codes:
 | `STORE_FAILED` | The data directory, the log or the database refused; the message is the engine's own |
 | `INDEX_STALE` | The search index is older than the tables, or gone; `mail-rebuild` makes it again |
 | `ACCOUNT_NOT_FOUND`, `MAILBOX_NOT_FOUND`, `MESSAGE_NOT_FOUND`, `THREAD_NOT_FOUND`, `SENDER_NOT_FOUND`, `STORY_NOT_FOUND`, `OPERATION_NOT_FOUND` | A named thing does not exist. `SENDER_NOT_FOUND` also when a suggestion's address has become one of the person's own, and for a batch's sender with no sender row (step F7f) |
-| `SIGN_IN_REQUIRED` | The provider refused the stored credential, or the credential may read the account but not change it |
+| `SIGN_IN_REQUIRED` | The provider refused the stored credential, or the credential may read the account but not change it or send from it |
 | `PROVIDER_UNAVAILABLE` | The provider could not be reached; retryable |
-| `PROVIDER_REFUSED` | The provider permanently refused a send (5xx); not retryable (step D3) |
+| `PROVIDER_REFUSED` | The provider permanently refused a send (SMTP's 5xx, Gmail's 4xx); not retryable (step D3) |
 | `PROVIDER_LIMIT` | The provider's rate or quota limit; retryable after the time given |
 | `NOT_HELD` | The bytes asked for are not in the log and could not be fetched now |
 | `PART_NOT_FOUND` | A message has no part at the place named |
@@ -3070,7 +3107,8 @@ It is in the data directory and is as private as the mail.
   CONDSTORE, QRESYNC, IDLE and MOVE.
 - A scripted SMTP submission server on loopback (step D3), recording envelopes and raw bytes and
   injecting pre- and post-handover faults, STARTTLS errors, stalls and malformed replies.
-- A scripted Gmail API with a history that expires.
+- A scripted Gmail API with a history that expires, which takes sends and can refuse one, or carry
+  it out and lose the answer.
 - A corpus of messages: ordinary mail, malformed mail, hidden-text cases, and the parser's fuzz
   findings. It holds no real person's mail.
 

@@ -479,6 +479,7 @@ fn starttls_refuses_missing_capability_and_injected_plaintext_before_auth() {
         USER,
         &["friend@example.org".to_string()],
         b"Subject: hi\r\n\r\nok",
+        None,
     ));
     assert!(
         matches!(no_starttls, SendOutcome::Failed(ProviderError::Refused(_))),
@@ -499,6 +500,7 @@ fn starttls_refuses_missing_capability_and_injected_plaintext_before_auth() {
         USER,
         &["friend@example.org".to_string()],
         b"Subject: hi\r\n\r\nok",
+        None,
     ));
     assert!(
         matches!(injected, SendOutcome::Failed(ProviderError::Protocol(_))),

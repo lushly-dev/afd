@@ -14,6 +14,9 @@
 //!   commands), with Gmail's rule, seen by step B0's write probe, that adding
 //!   `TRASH` takes `INBOX` off, a refusal of `SENT` and `DRAFT`, which Gmail
 //!   sets itself, and answers that can be lost after the change is made.
+//! - `POST /gmail/v1/users/me/messages/send`: the message filed under `SENT`,
+//!   in the thread it names when its subject matches, and in the inbox when
+//!   it is addressed to the account, as step B0's write probe saw.
 //! - Fault injection: `429`, `403 rateLimitExceeded` / `userRateLimitExceeded`,
 //!   sustained rate-limit refusals, `401` expired access token mid-pass,
 //!   unreturned messages (`404` on `messages.get`), and multi-label / custom
@@ -38,11 +41,15 @@ use tokio::net::TcpListener;
 #[cfg(feature = "test-doubles")]
 use crate::derive_metadata::{MetadataHeader, extract_header_block};
 #[cfg(feature = "test-doubles")]
-use crate::provider::gmail::{GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, base64url_encode};
+use crate::provider::gmail::{
+    GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, base64url_decode, base64url_encode,
+};
 #[cfg(not(feature = "test-doubles"))]
 use loam_mail::derive_metadata::{MetadataHeader, extract_header_block};
 #[cfg(not(feature = "test-doubles"))]
-use loam_mail::provider::gmail::{GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, base64url_encode};
+use loam_mail::provider::gmail::{
+    GMAIL_MODIFY_SCOPE, GMAIL_READONLY_SCOPE, base64url_decode, base64url_encode,
+};
 
 pub const CLIENT_ID: &str = "test-gmail-client-id.apps.googleusercontent.com";
 pub const CLIENT_SECRET: &str = "test-gmail-client-secret";
@@ -160,6 +167,29 @@ impl std::fmt::Debug for PendingAuthCode {
     }
 }
 
+/// Scripted fault for one `messages.send`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendFault {
+    /// Refused with this status and reason: nothing is sent.
+    Refused(u16, &'static str),
+    /// Sent, and answered with this status, as if the answer were lost
+    /// behind a gateway.
+    SentThenError(u16),
+    /// Sent, and the connection dropped with no answer.
+    SentThenDropped,
+    /// Sent, and never answered, with the connection left open.
+    SentThenStalled,
+}
+
+/// One `messages.send` the scripted server carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentMessage {
+    /// The message, decoded from `raw`.
+    pub raw: Vec<u8>,
+    /// The `threadId` it named.
+    pub thread: Option<String>,
+}
+
 /// Shared mutable state of the scripted Gmail API server.
 pub struct GmailWorld {
     pub email: String,
@@ -201,9 +231,16 @@ pub struct GmailWorld {
     /// A message deleted just before the next `messages.batchModify` that
     /// names it, as if another client emptied it from the trash in between.
     pub delete_before_modify: Option<String>,
-    /// When true, `messages.batchModify` answers `403` as Google does for
-    /// an access token without `gmail.modify`: a grant taken back to
-    /// read-only.
+    /// Each `messages.send` carried out.
+    pub sent: Vec<SentMessage>,
+    /// When true, a request for the profile is never answered, with the
+    /// connection left open.
+    pub stall_profile: bool,
+    /// Faults for the next `messages.send` requests.
+    pub send_faults: VecDeque<SendFault>,
+    /// When true, `messages.batchModify` and `messages.send` answer `403` as
+    /// Google does for an access token without `gmail.modify`: a grant taken
+    /// back to read-only.
     pub refuse_modify_scope: bool,
     /// When true, `history.list` leaves each message's `labelIds` out, as
     /// Gmail often does: a history message may carry only its id and thread.
@@ -271,6 +308,9 @@ impl Default for GmailWorld {
             modifies: Vec::new(),
             lose_modify_answers: 0,
             delete_before_modify: None,
+            sent: Vec::new(),
+            stall_profile: false,
+            send_faults: VecDeque::new(),
             refuse_modify_scope: false,
             history_without_labels: false,
         }
@@ -500,6 +540,7 @@ impl GmailServer {
                         "/gmail/v1/users/me/messages/batchModify",
                         post(handle_batch_modify),
                     )
+                    .route("/gmail/v1/users/me/messages/send", post(handle_send))
                     .route("/gmail/v1/users/me/history", get(handle_history_list))
                     .layer(axum::middleware::map_response_with_state(
                         Arc::clone(&shared),
@@ -762,6 +803,9 @@ async fn handle_profile(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
+    if shared.lock().unwrap().stall_profile {
+        return std::future::pending().await;
+    }
     let mut world = shared.lock().unwrap();
     record(&mut world, &method, &uri);
     if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
@@ -950,6 +994,127 @@ async fn handle_message_get(
     }
 }
 
+/// Google's `403` to an access token without the scope a request needs.
+fn scope_insufficient() -> Response {
+    json_response(
+        StatusCode::FORBIDDEN,
+        json!({ "error": {
+            "code": 403,
+            "message": "Request had insufficient authentication scopes.",
+            "errors": [{ "domain": "global", "reason": "insufficientPermissions" }],
+            "status": "PERMISSION_DENIED",
+            "details": [{ "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }]
+        } }),
+    )
+}
+
+/// `messages.send`: files the message under `SENT`, and in the inbox unread
+/// too when it is addressed to the account. A `threadId` no message has is
+/// `404`; the message joins the thread only when its subject matches.
+async fn handle_send(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let (sent, fault) = {
+        let mut world = shared.lock().unwrap();
+        record(&mut world, &method, &uri);
+        if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+            return resp;
+        }
+        if world.refuse_modify_scope {
+            return scope_insufficient();
+        }
+        let fault = world.send_faults.pop_front();
+        if let Some(SendFault::Refused(code, reason)) = fault {
+            return json_response(
+                StatusCode::from_u16(code).unwrap(),
+                json!({ "error": { "code": code, "errors": [{ "reason": reason }] } }),
+            );
+        }
+        let parsed: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let raw = parsed["raw"].as_str().and_then(base64url_decode);
+        let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": { "code": 400, "message": "'raw' RFC822 payload message string is required" } }),
+            );
+        };
+        let header = |wanted: &str| -> Option<String> {
+            parse_metadata_headers_from_raw(&raw)
+                .into_iter()
+                .find(|header| header.name.eq_ignore_ascii_case(wanted))
+                .map(|header| header.value)
+        };
+        let recipients = ["To", "Cc", "Bcc"]
+            .iter()
+            .filter_map(|name| header(name))
+            .collect::<Vec<_>>()
+            .join(",");
+        if recipients.is_empty() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": { "code": 400, "message": "Recipient address required" } }),
+            );
+        }
+        let thread = parsed["threadId"].as_str().map(str::to_string);
+        let named = thread.as_ref().map(|thread| {
+            world
+                .messages
+                .values()
+                .find(|message| message.thread_id == *thread)
+                .map(|message| message.raw.clone())
+        });
+        if named == Some(None) {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "error": { "code": 404, "status": "NOT_FOUND", "errors": [{ "reason": "notFound" }] } }),
+            );
+        }
+        let subject = |raw: &[u8]| -> String {
+            let subject = parse_metadata_headers_from_raw(raw)
+                .into_iter()
+                .find(|header| header.name.eq_ignore_ascii_case("Subject"))
+                .map(|header| header.value)
+                .unwrap_or_default();
+            subject.trim_start_matches("Re: ").to_string()
+        };
+        let joined = named
+            .flatten()
+            .is_some_and(|first| subject(&first) == subject(&raw));
+        let number = world.sent.len() + 1;
+        let id = format!("sent{number}");
+        let filed_in = match &thread {
+            Some(thread) if joined => thread.clone(),
+            _ => format!("sent-thread{number}"),
+        };
+        let mut labels = vec!["SENT"];
+        if recipients.contains(&world.email) {
+            labels.extend(["INBOX", "UNREAD"]);
+        }
+        world.sent.push(SentMessage {
+            raw: raw.clone(),
+            thread,
+        });
+        world.add_message(&id, &filed_in, &labels, 1_764_000_100_000, raw);
+        let answer = json!({ "id": id, "threadId": filed_in, "labelIds": labels });
+        (answer, fault)
+    };
+    match fault {
+        Some(SendFault::SentThenError(code)) => json_response(
+            StatusCode::from_u16(code).unwrap(),
+            json!({ "error": { "code": code, "message": "Backend Error" } }),
+        ),
+        // Unwinding ends the connection's task, and so the connection,
+        // without running the panic hook.
+        Some(SendFault::SentThenDropped) => std::panic::resume_unwind(Box::new(())),
+        Some(SendFault::SentThenStalled) => std::future::pending().await,
+        _ => json_response(StatusCode::OK, sent),
+    }
+}
+
 /// `messages.batchModify`: adds and removes labels on every message named
 /// that exists, and answers `204` with no body. Adding `TRASH` also takes
 /// `INBOX` off, as Gmail did in step B0's write probe.
@@ -966,16 +1131,7 @@ async fn handle_batch_modify(
         return resp;
     }
     if world.refuse_modify_scope {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            json!({ "error": {
-                "code": 403,
-                "message": "Request had insufficient authentication scopes.",
-                "errors": [{ "domain": "global", "reason": "insufficientPermissions" }],
-                "status": "PERMISSION_DENIED",
-                "details": [{ "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }]
-            } }),
-        );
+        return scope_insufficient();
     }
     let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
         return json_response(

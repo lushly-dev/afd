@@ -1,9 +1,10 @@
 //! Gmail API provider and OAuth Desktop app sign-in (the specification's
-//! sections 5.3, 5.4, 5.5, 5.7, 6.1, 9.2, 9.3 and 13): sync reads through the
-//! API, and the change commands of step D1 change labels with
-//! `messages.batchModify`.
+//! sections 5.3, 5.4, 5.5, 5.7, 6.1, 9.2, 9.3, 9.5 and 13): sync reads through
+//! the API, the change commands of step D1 change labels with
+//! `messages.batchModify`, and mail is sent with `messages.send`.
 
 mod oauth;
+mod send;
 
 pub use oauth::{
     BackoffConfig, DEFAULT_BACKOFF_CEILING, DEFAULT_BACKOFF_INITIAL, DEFAULT_BACKOFF_MAX_TOTAL,
@@ -67,6 +68,8 @@ struct GmailProvider {
 pub struct GmailConnector {
     endpoint: GmailEndpoint,
     backoff: BackoffConfig,
+    /// How long a send may take to sign in, and then to send.
+    send_limits: (Duration, Duration),
     credentials: GmailCredentialLookup,
     headers_only: bool,
 }
@@ -92,6 +95,7 @@ impl GmailConnector {
         Self {
             endpoint,
             backoff: BackoffConfig::default(),
+            send_limits: (send::SESSION_LIMIT, send::SEND_LIMIT),
             credentials: Arc::new(credentials),
             headers_only: false,
         }
@@ -112,19 +116,35 @@ impl GmailConnector {
         self.backoff = backoff;
         self
     }
-}
 
-#[async_trait]
-impl Connector for GmailConnector {
-    async fn connect(&self, account: &AccountRow) -> Result<Box<dyn Provider>, ProviderError> {
+    /// Overrides how long a send may take to sign in, and then to send (for
+    /// fast tests).
+    #[must_use]
+    pub fn with_send_limit(mut self, limit: Duration) -> Self {
+        self.send_limits = (limit, limit);
+        self
+    }
+
+    /// Signs in to `account` and checks that the sign-in is that account's.
+    /// With `to_change`, a sign-in that may only read is refused before
+    /// Google is asked anything.
+    async fn session(
+        &self,
+        account: &AccountRow,
+        backoff: BackoffConfig,
+        to_change: bool,
+    ) -> Result<GmailProvider, ProviderError> {
         if account.provider != "gmail" {
             return Err(ProviderError::Refused("not a Gmail account"));
         }
         let credential = (self.credentials)(account)?;
+        if to_change && !credential.may_change() {
+            return Err(ProviderError::ReadOnly);
+        }
         let access_token = refresh_access_token(&self.endpoint, &credential).await?;
         let mut provider = GmailProvider {
             endpoint: self.endpoint.clone(),
-            backoff: self.backoff,
+            backoff,
             credential,
             access_token,
             open_label: None,
@@ -142,10 +162,16 @@ impl Connector for GmailConnector {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         match authenticated {
-            Some(email) if email.eq_ignore_ascii_case(account.address.trim()) => {}
-            _ => return Err(ProviderError::SignIn),
+            Some(email) if email.eq_ignore_ascii_case(account.address.trim()) => Ok(provider),
+            _ => Err(ProviderError::SignIn),
         }
-        Ok(Box::new(provider))
+    }
+}
+
+#[async_trait]
+impl Connector for GmailConnector {
+    async fn connect(&self, account: &AccountRow) -> Result<Box<dyn Provider>, ProviderError> {
+        Ok(Box::new(self.session(account, self.backoff, false).await?))
     }
 }
 
@@ -174,8 +200,10 @@ impl GmailProvider {
     }
 
     /// A `GET`, or a `POST` of the JSON `body`, with the backoff and refresh
-    /// of [`Self::api_get`]. Only an idempotent `POST` is sent through it
-    /// (`messages.batchModify`), since a refused one is asked again.
+    /// of [`Self::api_get`]. A request Gmail refused, for the rate or the
+    /// access token, did nothing and is asked again. One whose answer was
+    /// lost is asked again only when twice is the same as once
+    /// ([`Self::api_request_once`]).
     async fn api_request(
         &mut self,
         path_and_query: &str,
@@ -262,7 +290,7 @@ impl GmailProvider {
         };
         // Sent again after a kept connection fails only when sending it twice
         // is the same as once: a `GET`, or `messages.batchModify`, which sets
-        // labels. Any other `POST` is sent once.
+        // labels. `messages.send` is sent once.
         let may_repeat = body.is_none() || path_and_query.starts_with("messages/batchModify");
         self.http
             .send(make, may_repeat, tls_host, loopback, MAX_API_BODY)
@@ -271,6 +299,9 @@ impl GmailProvider {
 
     async fn get_profile(&mut self) -> Result<ProfileResponse, ProviderError> {
         let (status, body) = self.api_get("profile").await?;
+        if over_daily_limit(status, &body) {
+            return Err(DAILY_LIMIT);
+        }
         if status != 200 {
             return Err(map_api_status(status));
         }
@@ -511,10 +542,20 @@ fn label_of_flag(flag: &str) -> Option<(&'static str, bool)> {
 /// Google's `insufficientPermissions`, or `ACCESS_TOKEN_SCOPE_INSUFFICIENT`.
 /// A grant taken back to read-only answers so.
 fn lacks_scope(answer: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(answer) else {
-        return false;
-    };
-    text.contains("insufficientPermissions") || text.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+    names(answer, "insufficientPermissions") || names(answer, "ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+}
+
+/// Whether Google refused a request for a limit of the day's, which waiting a
+/// little does not end.
+fn over_daily_limit(status: u16, answer: &[u8]) -> bool {
+    status == 403 && names(answer, "dailyLimitExceeded")
+}
+
+const DAILY_LIMIT: ProviderError = ProviderError::Limit("the Gmail API's daily limit was reached");
+
+/// Whether Gmail's `answer` names `reason`.
+fn names(answer: &[u8], reason: &str) -> bool {
+    std::str::from_utf8(answer).is_ok_and(|text| text.contains(reason))
 }
 
 fn map_api_status(status: u16) -> ProviderError {

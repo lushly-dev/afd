@@ -1,6 +1,6 @@
-//! `mail-draft-send` command, pre-approval check, approval summary, SMTP
-//! handover, and best-effort Sent-copy append (the specification's 9.5, M18
-//! amended, M29, and plugin.spec.md sections 5–8).
+//! `mail-draft-send` command, pre-approval check, approval summary, handover
+//! to the provider, and best-effort Sent-copy append (the specification's
+//! 9.5, M18 amended, M29, and plugin.spec.md sections 5–8).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use super::{SEND, address_list, draft_not_found, invalid};
 use crate::commands::{released_exposure, store_failure};
 use crate::engine::Engine;
-use crate::provider::ProviderError;
 use crate::provider::smtp::{OutgoingMessage, SendOutcome, build_message, new_message_id};
+use crate::provider::{ProviderError, sends_by_api};
 use crate::read::{integer, parameter, required};
 use crate::screening::proposer_of;
 use crate::store::{DraftRow, SendRefusal, SendState, normalize_domain};
@@ -358,7 +358,7 @@ impl CommandHandler for SendDraft {
         let reply_headers = match draft.answers {
             Some(answered_id) => self
                 .engine
-                .with_store(|store| store.reply_headers(answered_id))
+                .with_store(|store| store.reply_headers(answered_id, account.id))
                 .ok()
                 .flatten()
                 .unwrap_or_default(),
@@ -378,11 +378,17 @@ impl CommandHandler for SendDraft {
             message_id: &message_id,
             in_reply_to: in_reply_to.as_deref(),
             references: &references,
-            include_bcc: false,
+            include_bcc: sends_by_api(&account.provider),
         });
 
         let outcome = mail_sender
-            .send(&account, &account.address, &envelope_to, &wire_bytes)
+            .send(
+                &account,
+                &account.address,
+                &envelope_to,
+                &wire_bytes,
+                reply_headers.thread.as_deref(),
+            )
             .await;
         let finished_at = context.clock().now();
 
@@ -397,7 +403,7 @@ impl CommandHandler for SendDraft {
                     Err(_) => (None, false),
                 };
                 // Append a copy (including Bcc) to the provider's sent mailbox
-                // on a bounded best-effort basis: SMTP already accepted the message.
+                // on a bounded best-effort basis: the message has already gone.
                 let sent_copy = tokio::time::timeout(
                     SENT_COPY_TIMEOUT,
                     append_sent_copy(
@@ -499,7 +505,7 @@ impl CommandHandler for SendDraft {
 }
 
 /// Best-effort append of the sent message copy (with `Bcc:` when present) to
-/// the account's sent mailbox.
+/// the account's sent mailbox, unless the provider files it itself.
 async fn append_sent_copy(
     engine: &Engine,
     account: &crate::store::AccountRow,
@@ -509,6 +515,9 @@ async fn append_sent_copy(
     references: &[String],
     date_ms: i64,
 ) -> bool {
+    if sends_by_api(&account.provider) {
+        return true;
+    }
     let Some(connector) = engine.connector().cloned() else {
         return false;
     };

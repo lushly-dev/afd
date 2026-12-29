@@ -1,15 +1,17 @@
 //! Gmail over the Gmail REST API (the specification's section 5.5).
 //!
-//! Phase B read; phase D changes labels (step D2):
+//! Phase B read; phase D changes labels (step D2) and sends:
 //! - OAuth Desktop app sign-in through the system browser and a loopback
 //!   redirect on `127.0.0.1` with PKCE (`S256`), requesting `gmail.modify`
-//!   alone. A sign-in kept from phase B holds `gmail.readonly` and still
-//!   reads; a change on it is refused with [`ProviderError::ReadOnly`].
+//!   alone, which by Google's reference may send too. A sign-in kept from
+//!   phase B holds `gmail.readonly` and still reads; a change or a send on it
+//!   is refused with [`ProviderError::ReadOnly`].
 //! - Refresh tokens are kept in the keychain (or file-backed test secrets
 //!   under `test-doubles`) as JSON under `gmail:<address>`, never in the data
 //!   directory, logs, errors, or command journal.
-//! - The Gmail API (`/gmail/v1/users/me/...`) gets `GET` requests and one
-//!   `POST`, `messages.batchModify`; the OAuth token endpoint gets `POST`s.
+//! - The Gmail API (`/gmail/v1/users/me/...`) gets `GET` requests and two
+//!   `POST`s, `messages.batchModify` and `messages.send`; the OAuth token
+//!   endpoint gets `POST`s.
 //! - Regular mailboxes fetch `format=raw` (whole message regardless of size;
 //!   M20 applies to IMAP alone). Header-only mailboxes (`SPAM` and `TRASH`)
 //!   fetch `format=metadata` (headers by name/value with no raw header block)
@@ -48,8 +50,8 @@ use crate::provider::tls::{tls_config_read, tls_with};
 /// that holds it alone reads the account and changes nothing.
 pub const GMAIL_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
 
-/// The OAuth scope a sign-in asks for from phase D (section 5.5): it reads
-/// and changes labels, and deletes nothing for good.
+/// The OAuth scope a sign-in asks for from phase D (section 5.5): it reads,
+/// changes labels and sends, and deletes nothing for good.
 pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 
 /// Google's production OAuth 2.0 token endpoint.
@@ -126,7 +128,8 @@ pub struct GmailCredential {
 }
 
 impl GmailCredential {
-    /// Whether the sign-in lets the engine change the account's labels.
+    /// Whether the sign-in lets the engine change the account's labels and
+    /// send from it.
     #[must_use]
     pub fn may_change(&self) -> bool {
         self.scope
@@ -822,6 +825,8 @@ pub(super) async fn send_http(
 pub(super) struct ApiConnection {
     tls_config: Option<Arc<rustls::ClientConfig>>,
     open: Option<Open>,
+    /// Whether the last request was handed over and its answer not read.
+    unanswered: bool,
 }
 
 impl ApiConnection {
@@ -834,7 +839,14 @@ impl ApiConnection {
         Ok(Self {
             tls_config,
             open: None,
+            unanswered: false,
         })
+    }
+
+    /// Whether the last request may have reached the server though its answer
+    /// was not read whole: what it asked for may have been done.
+    pub(super) fn unanswered(&self) -> bool {
+        self.unanswered
     }
 
     /// Sends a request made by `make` on the kept connection, opening one
@@ -851,6 +863,7 @@ impl ApiConnection {
         loopback: Option<SocketAddr>,
         max_body: usize,
     ) -> Result<(u16, Vec<u8>), ProviderError> {
+        self.unanswered = false;
         loop {
             let reused = self.open.is_some();
             let mut open = match self.open.take() {
@@ -860,6 +873,7 @@ impl ApiConnection {
             let request = make()?;
             let sent = match open.sender.ready().await {
                 Ok(()) => {
+                    self.unanswered = true;
                     tokio::time::timeout(REQUEST_TIMEOUT, open.sender.send_request(request)).await
                 }
                 Err(_) if reused => continue,
@@ -872,6 +886,7 @@ impl ApiConnection {
                 Err(_) => return Err(ProviderError::Unavailable("request timed out")),
             };
             let (status, closes, body) = read_body(response, max_body).await?;
+            self.unanswered = false;
             if !closes {
                 self.open = Some(open);
             }
@@ -1098,6 +1113,40 @@ mod tests {
             assert_eq!((status, body.as_slice()), (200, b"ok".as_slice()));
         }
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// An answer cut short leaves the request unanswered: a send it was for
+    /// may have gone.
+    #[tokio::test]
+    async fn a_request_is_answered_only_once_its_answer_is_read_whole() {
+        for (answer, whole) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", true),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let _server = AbortOnDrop(tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+            }));
+            let mut connection = ApiConnection::new(&GmailEndpoint::Loopback(address))
+                .await
+                .unwrap();
+            let make = || {
+                hyper::Request::post("/gmail/v1/users/me/messages/send")
+                    .header(hyper::header::HOST, address.to_string())
+                    .body(Full::new(Bytes::new()))
+                    .map_err(|_| ProviderError::Unavailable("request"))
+            };
+            let read = connection
+                .send(make, false, None, Some(address), 1024)
+                .await;
+            assert_eq!(read.is_ok(), whole, "{read:?}");
+            assert_eq!(connection.unanswered(), !whole);
+        }
     }
 
     #[test]

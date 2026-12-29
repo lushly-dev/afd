@@ -956,6 +956,182 @@ mod with_feature {
         );
     }
 
+    /// `tools/call` of `name` at the server on `port`, as Loam makes it: the
+    /// command's result.
+    async fn call_as_approver(
+        port: u16,
+        secret: &str,
+        name: &str,
+        arguments: &Value,
+        approval: Option<&str>,
+    ) -> Value {
+        const PROTOCOL: &str = "2026-07-28";
+        let mut meta = json!({
+            "io.modelcontextprotocol/protocolVersion": PROTOCOL,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        if let Some(approval) = approval {
+            meta["dev.afd/approval"] = json!(approval);
+        }
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments, "_meta": meta },
+        });
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tcp))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let request = hyper::Request::post("/mcp")
+            .header("host", format!("127.0.0.1:{port}"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("authorization", format!("Bearer {secret}"))
+            .header("mcp-protocol-version", PROTOCOL)
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", name)
+            .body(http_body_util::Full::new(hyper::body::Bytes::from(
+                body.to_string(),
+            )))
+            .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        let bytes = http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let text = String::from_utf8_lossy(&bytes);
+        let reply: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+            text.lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .find_map(|data| serde_json::from_str(data).ok())
+                .unwrap_or_else(|| panic!("no answer in {text}"))
+        });
+        reply["result"]["structuredContent"].clone()
+    }
+
+    /// The program itself, not an engine a test put together, sends a Gmail
+    /// account's mail through the Gmail API (#6081). An iCloud account's, for
+    /// which its test endpoints name no SMTP server, goes nowhere.
+    #[tokio::test]
+    async fn the_built_program_sends_from_a_gmail_account_through_its_api() {
+        use loam_mail::doubles::gmail::{
+            CLIENT_ID, CLIENT_SECRET, GmailServer, REFRESH_TOKEN, USER_EMAIL,
+        };
+        use loam_mail::provider::gmail::{GMAIL_MODIFY_SCOPE, GmailCredential};
+
+        let gmail = GmailServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let home_dir = dir.path().join("home");
+        let home = Home::at(&home_dir);
+        let secrets = dir.path().join("secrets.json");
+        let endpoints = dir.path().join("endpoints.json");
+        let credential = GmailCredential {
+            client_id: CLIENT_ID.to_string(),
+            client_secret: CLIENT_SECRET.to_string(),
+            refresh_token: REFRESH_TOKEN.to_string(),
+            scope: GMAIL_MODIFY_SCOPE.to_string(),
+        };
+        std::fs::write(&secrets, "{}").unwrap();
+        FileSecrets::new(&secrets)
+            .set(
+                &account_key("gmail", USER_EMAIL),
+                &serde_json::to_string(&credential).unwrap(),
+            )
+            .unwrap();
+        std::fs::write(
+            &endpoints,
+            json!({
+                "imap": { "host": "127.0.0.1", "port": 10143 },
+                "gmail": { "host": "127.0.0.1", "port": gmail.address.port() },
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Two accounts, a draft from each and Loam's token, then the store is
+        // let go.
+        let (drafts, secret) = {
+            let engine = Arc::new(Engine::new(Some(home.clone())));
+            for (provider, address) in [("gmail", USER_EMAIL), ("icloud", "me@icloud.com")] {
+                engine
+                    .with_store(|store| store.add_account(provider, address, 0))
+                    .unwrap();
+            }
+            let registry = loam_mail::registry(&engine).unwrap();
+            let mut drafts = Vec::new();
+            for account in [1, 2] {
+                let input = json!({ "account": account, "to": [USER_EMAIL], "subject": "Note", "body": "To me." });
+                let made = Local(&registry)
+                    .run("mail-draft-create", input, true, None)
+                    .await;
+                drafts.push(made.data.unwrap()["draft"].clone());
+            }
+            let input = json!({ "name": "Loam", "role": "approver" });
+            let held = Local(&registry)
+                .run("mail-token-create", input.clone(), true, None)
+                .await;
+            let approval = held.error.unwrap().details.unwrap()["approvalToken"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let token = Local(&registry)
+                .run("mail-token-create", input, true, Some(approval))
+                .await;
+            let secret = token.data.unwrap()["secret"].as_str().unwrap().to_string();
+            (drafts, secret)
+        };
+
+        let _server = ChildGuard(
+            Command::new(env!("CARGO_BIN_EXE_loam-mail"))
+                .arg("serve")
+                .env("LOAM_MAIL_HOME", &home_dir)
+                .env(TEST_SECRETS_VAR, &secrets)
+                .env(TEST_ENDPOINTS_VAR, &endpoints)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("serve starts"),
+        );
+        for _ in 0..400 {
+            if running(&home).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let port = running(&home).expect("server.json written").port;
+
+        let mut answers = Vec::new();
+        for draft in drafts {
+            let input = json!({ "draft": draft, "revision": 1 });
+            let held = call_as_approver(port, &secret, "mail-draft-send", &input, None).await;
+            let approval = held["error"]["details"]["approvalToken"]
+                .as_str()
+                .unwrap_or_else(|| panic!("not held: {held}"));
+            answers.push(
+                call_as_approver(port, &secret, "mail-draft-send", &input, Some(approval)).await,
+            );
+        }
+        let [sent, refused] = answers.as_slice() else {
+            panic!("{answers:?}");
+        };
+        // Refused for want of a server, before its sign-in is looked for.
+        assert_eq!(refused["error"]["code"], "PROVIDER_UNAVAILABLE");
+        let why = refused["error"]["message"].as_str().unwrap();
+        assert!(why.contains("nowhere to send"), "{refused}");
+        assert_eq!(sent["success"], true, "{sent}");
+        assert_eq!(sent["data"]["sentCopy"], true, "{sent}");
+        let world = gmail.world();
+        assert_eq!(world.sent.len(), 1);
+        let text = String::from_utf8_lossy(&world.sent[0].raw).into_owned();
+        assert!(text.contains(&format!("To: {USER_EMAIL}\r\n")), "{text}");
+    }
+
     #[test]
     fn ft14_gmail_endpoint_validation_transport_tag_and_cli_omission_refusal() {
         // Non-loopback gmail endpoint is refused.
