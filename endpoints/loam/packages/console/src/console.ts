@@ -49,7 +49,7 @@ import {
 	rowTitle,
 } from './commands.js';
 import type { FormModel } from './form.js';
-import { bestEffortInput, readJsonInput, valuesFromInput } from './form-input.js';
+import { bestEffortInput, loadFormValues, readJsonInput } from './form-input.js';
 import { readForm, renderForm } from './form-rich.js';
 import { type FieldView, fieldView } from './form-view.js';
 import {
@@ -855,9 +855,12 @@ export class LoamConsole extends FASTElement {
 				this.#find<VioletTextArea>('.json-input')?.focus();
 				return;
 			}
+			if (!this.#populateForm(parsed.input)) {
+				this.#find<VioletTextArea>('.json-input')?.focus();
+				return;
+			}
 			this.jsonMode = false;
 			this.jsonError = '';
-			this.#populateForm(parsed.input);
 		}
 		this.#validationFailed = false;
 		this.status = '';
@@ -875,13 +878,18 @@ export class LoamConsole extends FASTElement {
 		return true;
 	}
 
-	#populateForm(input: Readonly<Record<string, unknown>>): void {
-		const values = valuesFromInput(this.#model, input);
+	#populateForm(input: Readonly<Record<string, unknown>>): boolean {
+		const values = loadFormValues(this.#model, input);
+		if (!values) {
+			this.#refused("This input can't be shown as a form. Edit it as JSON.");
+			return false;
+		}
 		for (const view of this.#views) {
 			if (Object.hasOwn(values, view.field.name)) {
 				view.write(values[view.field.name]);
 			}
 		}
+		return true;
 	}
 
 	// ─── Running ───────────────────────────────────────────────────────────────────
@@ -1034,21 +1042,14 @@ export class LoamConsole extends FASTElement {
 		}
 		this.activeTab = 'commands';
 		this.#select(command, true);
-		const modelKeys = new Set(this.#model.fields.map((field) => field.name));
-		const inputKeys = Object.keys(entry.input);
-		const hasUnknownKeys =
-			this.#model.fields.length === 0
-				? inputKeys.length > 0
-				: !this.#model.fields[0]?.whole && inputKeys.some((key) => !modelKeys.has(key));
-		if (hasUnknownKeys) {
+		if (this.#validationFailed) this.#clearResult();
+		const loaded = this.#populateForm(entry.input);
+		if (!loaded) {
 			this.jsonText = JSON.stringify(entry.input, null, 2);
-			this.jsonError = '';
 			this.jsonMode = true;
-		} else {
-			this.#populateForm(entry.input);
 		}
 		this.#typed = true;
-		this.actionStatus = `Loaded ${entry.command} input into form.`;
+		this.actionStatus = loaded ? `Loaded ${entry.command} input into form.` : '';
 		void Updates.next().then(() => {
 			if (this.jsonMode) this.#find<VioletTextArea>('.json-input')?.focus();
 			else this.#views[0]?.focus();

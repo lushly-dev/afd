@@ -233,7 +233,9 @@ function bareRichField(name: string, schema: unknown, required: boolean, depth: 
 }
 
 function richFieldOf(name: string, schema: unknown, required: boolean, depth = 0): FormField {
-	return withHints(bareRichField(name, schema, required, depth));
+	const field = withHints(bareRichField(name, schema, required, depth));
+	if (isSchemaObject(schema) && schema.default !== undefined) field.schemaDefault = schema.default;
+	return field;
 }
 
 /**
@@ -320,11 +322,11 @@ export function defaultValueFor(field: FormField): FormValue {
 	return field.initial;
 }
 
-/** The object values a loaded input held, which `readForm` sends even when they equal the form's initial ones. */
+/** The objects and lists a loaded input held, which `readForm` sends even when they equal the form's initial ones. */
 const loadedObjects = new WeakSet<object>();
 
-/** Record that a loaded input held this object. */
-export function markLoaded(value: FormObjectValue): FormObjectValue {
+/** Record that a loaded input held this object or list. */
+export function markLoaded<T extends FormObjectValue | readonly FormValue[]>(value: T): T {
 	loadedObjects.add(value);
 	return value;
 }
@@ -412,7 +414,9 @@ function readField(field: FormField, raw: FormValue, path: string): Reading {
 		if (!itemField) return { omit: true };
 		const items = Array.isArray(raw) ? raw : [];
 		if (items.length === 0) {
-			if (!field.required) return { omit: true };
+			if (!field.required) {
+				return loadedObjects.has(items) && !field.rules.minItems ? { value: [] } : { omit: true };
+			}
 			if (field.rules.minItems !== undefined && field.rules.minItems > 0) {
 				return {
 					errors: [

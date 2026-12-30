@@ -309,6 +309,8 @@ function arrayView(field: FormField): FieldView {
 	}
 
 	const rows: RowItem[] = [];
+	// Keep the loaded mark on an explicit [], distinct from an untouched list.
+	let empty: readonly FormValue[] = [];
 	let isConnected = false;
 
 	const announce = (message: string) => {
@@ -412,9 +414,10 @@ function arrayView(field: FormField): FieldView {
 	return {
 		field,
 		element: fieldset,
-		read: () => rows.map((row) => row.view.read()),
+		read: () => (rows.length ? rows.map((row) => row.view.read()) : empty),
 		write(value) {
 			rows.length = 0;
+			empty = Array.isArray(value) && !value.length ? value : [];
 			if (Array.isArray(value)) {
 				for (const item of value) addRow(item, false);
 			}

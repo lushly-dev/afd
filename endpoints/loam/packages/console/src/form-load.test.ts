@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FormField, FormObjectValue } from './form.js';
-import { valuesFromInput } from './form-input.js';
+import { loadFormValues, valuesFromInput } from './form-input.js';
 import { keepLoaded, readForm, renderForm } from './form-rich.js';
 
 const model = renderForm(
@@ -176,6 +176,70 @@ describe('loading an input into fields with constrained choices', () => {
 			{ richControls: true }
 		);
 
+	const sheet = variant({ file: id, sheet: id });
+	const target = { sheet: 'Totals', file: 'book' };
+
+	it.each([variant({ file: id }), variant({ all: { type: 'boolean' } })])(
+		'runs the same sheet call in either order, including inside an object (#%#)',
+		(other) => {
+			for (const oneOf of [
+				[other, sheet],
+				[sheet, other],
+			]) {
+				const direct = formOf('target', { oneOf });
+				const nested = formOf('options', variant({ target: { oneOf } }));
+				for (const [form, input] of [
+					[direct, { target }],
+					[nested, { options: { target } }],
+				] as const) {
+					expect(readForm(form, valuesFromInput(form, input))).toEqual({ ok: true, input });
+				}
+			}
+		}
+	);
+
+	it('keeps the first matching shape with an omitted optional field and a schema default', () => {
+		const first = {
+			...sheet,
+			properties: { ...sheet.properties, note: id, copies: { type: 'integer', default: 1 } },
+		};
+		const form = formOf('target', { anyOf: [first, sheet] });
+		const values = loadFormValues(form, { target });
+		expect(values?.target).toMatchObject({ branch: 0 });
+		expect(readForm(form, values ?? {})).toEqual({
+			ok: true,
+			input: { target: { ...target, copies: 1 } },
+		});
+	});
+
+	it('sends an explicitly empty optional list but omits a list that was never loaded', () => {
+		const pair = { type: 'array', items: { type: 'string' }, maxItems: 2 };
+		const form = renderForm({ type: 'object', properties: { pair } }, { richControls: true });
+		for (const input of [{ pair: [] }, {}]) {
+			const values = loadFormValues(form, input);
+			expect(values).toBeDefined();
+			expect(readForm(form, values ?? {})).toEqual({ ok: true, input });
+		}
+	});
+
+	it('keeps JSON when even the best shape would lose an extra property', () => {
+		const open = { ...sheet, additionalProperties: true };
+		const form = formOf('target', { anyOf: [variant({ file: id }), open] });
+		expect(loadFormValues(form, { target: { ...target, range: 'A1' } })).toBeUndefined();
+	});
+
+	it('keeps JSON when another shape would ask for a missing page in either order', () => {
+		const open = { ...sheet, additionalProperties: true };
+		const page = variant({ file: id, page: id });
+		for (const anyOf of [
+			[page, open],
+			[open, page],
+		]) {
+			const form = formOf('target', { anyOf });
+			expect(loadFormValues(form, { target: { ...target, range: 'A1' } })).toBeUndefined();
+		}
+	});
+
 	const levels = { type: 'string', enum: ['workspace', 'project'] };
 
 	it('keeps the person variant of autonomy-set without inventing a cap or a row level', () => {
@@ -240,7 +304,7 @@ describe('loading an input into fields with constrained choices', () => {
 			});
 			const target = { kind: 'section', path: 'keep', scope: { workspace: 'w1' } };
 			for (const loaded of [target, { ...target, section: 'unknown' }]) {
-				const values = valuesFromInput(form, { target: loaded });
+				const values = loadFormValues(form, { target: loaded }) ?? {};
 				expect(values.target).toMatchObject({ branch: 1, value: target });
 				expect(readForm(form, values)).toMatchObject({
 					ok: false,
