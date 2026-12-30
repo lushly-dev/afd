@@ -622,6 +622,22 @@ describe('D271: what New says when the app does not make it', () => {
 		await context.close();
 	});
 
+	it.each([
+		['notes/blank', 'Blank note'],
+		['stationer-label/blank', 'Label'],
+	])('numbers three documents made from New for %s', async (type, title) => {
+		const { page, context, project } = await begin('Orion');
+		const expected = [title, `${title} 2`, `${title} 3`];
+		for (let count = 1; count <= 3; count++) {
+			await openNew(page);
+			await entry(page, type).click();
+			await expect.poll(() => tabs(page)).toHaveLength(count);
+		}
+		expect(await tabs(page)).toEqual(expected);
+		expect((await listed(page, project)).map((doc) => doc.title).sort()).toEqual(expected);
+		await context.close();
+	});
+
 	it.each(['notes/blank', 'stationer-label/blank'])(
 		'keeps focus in New while %s opens its tab',
 		async (type) => {

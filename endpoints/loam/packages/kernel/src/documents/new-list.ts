@@ -19,7 +19,8 @@ import {
 	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
 import type { ViewStateHandler, ViewStateRegistry } from '@lushly-dev/afd-view-state';
-import type { NewItemV1 } from '@lushly-dev/loam-sdk';
+import type { DocumentRecordV1, NewItemV1 } from '@lushly-dev/loam-sdk';
+import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { callScope, EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
 import { type AccessActorV1, personOf } from '../scope/access.js';
@@ -27,8 +28,11 @@ import type { DocumentKit } from '../scope/command-kit.js';
 import { canOpen } from '../scope/main-state.js';
 import { projectNotFound } from '../scope/middleware.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
+import { scopeKeyOf } from '../scope/store-id.js';
+import { DOCUMENT_TABLE } from '../scope/tables.js';
 import type { ConnectedCommands } from './connected-sync.js';
 import type { DocumentCheck } from './document-types.js';
+import { newTitle } from './new-title.js';
 
 /** The recents records' prefix, each read-only through `view-state-set` (scope and projects specification, 3.4). */
 export const NEW_RECENT_ID = 'loam.new.recent';
@@ -47,6 +51,7 @@ export const NEW_RECENT_MAX = 5;
 type Recent = { type: string; template: string };
 
 export interface NewDeps {
+	store: DataAdapter;
 	viewState: ViewStateRegistry;
 	scope: ScopeRuntime;
 	apps(): AppsRuntime;
@@ -185,9 +190,43 @@ export function createNewParts(deps: NewDeps): NewParts {
 		recording: (create) => ({
 			...create,
 			async handler(input: unknown, context: CommandContext) {
-				const result = (await create.handler(input, context)) as CommandResult<unknown>;
-				const { type, template, recent: keep } = input as Recent & { recent?: boolean };
-				const id = template ?? check.types().types.get(type)?.templates[0]?.id;
+				const choice = input as Recent & {
+					recent?: boolean;
+					title?: string;
+					project?: string | null;
+				};
+				const { type, template, recent: keep, project } = choice;
+				const registered = keep ? check.types(context).types.get(type) : undefined;
+				const selected =
+					template === undefined
+						? registered?.templates[0]
+						: registered?.templates.find((item) => item.id === template);
+				const id = template ?? selected?.id;
+				// A connected app's choice belongs to its unanswered press (D271).
+				const make = async () => {
+					if (!keep || choice.title !== undefined || !selected || registered?.connected)
+						return create.handler(input, context);
+					const here = callScope(context);
+					const at =
+						project === undefined
+							? here
+							: project === null
+								? { workspace: here.workspace }
+								: { workspace: here.workspace, project: scope.project(project)?.id ?? project };
+					const scopeKey = scopeKeyOf(at);
+					return check.serial(`new:${scopeKey}:${type}`, async () => {
+						if (!(await check.allows(context.actor as AccessActorV1, at, context)))
+							return projectNotFound();
+						check.order(context)?.checked?.();
+						const { data } = await deps.store.list<DocumentRecordV1>(DOCUMENT_TABLE, {
+							workspace: at.workspace,
+							scopeKey,
+							type,
+						});
+						return create.handler({ ...choice, title: newTitle(selected.title, data) }, context);
+					});
+				};
+				const result = (await make()) as CommandResult<unknown>;
 				if (result.success && keep && id !== undefined) {
 					const recent = (await recentsOf(context)).items;
 					viewState.set(newRecentId(personOf(context)), {

@@ -1288,4 +1288,16 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/5197',
 		approvedOn: '2026-12-14',
 	},
+	{
+		row: 'lateMinified',
+		from: 230_000,
+		to: 233_000,
+		measured: 230_624,
+		reason:
+			'#6404: New reads the target project’s active documents and serializes presses to choose the first free title for the type',
+		amendment: 'endpoints/loam/docs/phases/2-documents/spec.md#122-numbering-documents-in-new',
+		approvedBy: 'owner',
+		approval: 'D278',
+		approvedOn: '2026-12-30',
+	},
 ]);

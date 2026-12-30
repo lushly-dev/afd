@@ -32,6 +32,7 @@ import {
 	usedBy,
 } from './connected-record.js';
 import { LIST_DEADLINE_MS } from './connected-sync.js';
+import { newTitle } from './new-title.js';
 
 /** How long Loam knows that it asked for a document and was never told of one. */
 export const ASKED_MS = 10 * 60_000;
@@ -54,6 +55,8 @@ interface AskedRowV1 {
 	of: string;
 	/** Loam's documents of that type there which are not the one asked for: each it had, and each changed since. */
 	known: string[];
+	/** The title sent to the app, even if a sync has listed it since. Absent on older rows. */
+	title?: string;
 }
 
 /** What says in the notes of what was asked for as `type` that somebody has dealt with the document `id`. */
@@ -96,7 +99,7 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 	const { callNow, kernelFailure, personOf, scopeKeyOf, success, table } = kit;
 	const { named, cardOf, say, run, answerOf, asking, unwritten, refusedBy } = tools;
 
-	/** What a press of the same thing is known by. */
+	/** Serialize both choices under the original key. Only choose the row once the previous press has finished. */
 	const keyOf = ({ at, type, template, title }: PreparedV1, context: CommandContext) =>
 		hashOf([at, personOf(context), type.instance, type.id, template, title]);
 
@@ -104,6 +107,13 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 	const unanswered = async (key: string, now: number) => {
 		const held = await store.get<AskedRowV1>(ASKED, key);
 		return held && held.last > now - ASKED_MS ? held : undefined;
+	};
+
+	/** Before numbering, New and a request for the template title shared a key and stored no title. */
+	const previous = async (key: string, numbered: boolean | undefined, now: number) => {
+		const old = await unanswered(key, now);
+		if (!numbered || (old && old.title === undefined)) return old;
+		return unanswered(`new:${key}`, now);
 	};
 
 	/** What is said where Loam cannot tell what became of it: an agent may not be able to look, and its person is. */
@@ -149,8 +159,10 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 		const key = await keyOf(prepared, context);
 		return inTurn(key, async () => {
 			// Not the call's clock, whose readings a replay takes in order: it does not come here.
-			const before = await unanswered(key, deps.clock?.now() ?? Date.now());
-			return before && !(await looks(prepared, context)) ? lostOf(prepared, context) : undefined;
+			const before = await previous(key, prepared.numbered, deps.clock?.now() ?? Date.now());
+			return before && !(await looks(prepared, context))
+				? lostOf({ ...prepared, title: before.title ?? prepared.title }, context)
+				: undefined;
 		});
 	}
 
@@ -162,14 +174,17 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 		signedIn: SignedIn,
 		words: ShownWords
 	): Promise<CommandResult<DocumentRecordV1>> {
-		const { at, type, template, title } = prepared;
+		const { at, type, template } = prepared;
+		let title = prepared.title;
 		const { instance, connected } = type;
 		const { create: to } = connected;
 		const app = named(instance);
 		const checks = asking('document-create', prepared, context, signedIn);
 		const person = personOf(context);
-		const key = await keyOf(prepared, context);
-		const lost = lostOf(prepared, context);
+		const lock = await keyOf(prepared, context);
+		const freshKey = prepared.numbered ? `new:${lock}` : lock;
+		let key = freshKey;
+		const lost = () => lostOf({ ...prepared, title }, context);
 
 		/** Loam's record of the app's document `id`, written with the note that it was asked for taken away. */
 		const written = async (
@@ -272,23 +287,25 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 			alone(connectedLock(at), false, async () => {
 				const held = before && (await store.get<AskedRowV1>(ASKED, key));
 				const now = callNow(context);
-				const row = held
-					? { ...held, last: now }
-					: {
-							id: key,
-							workspace: at.workspace,
-							at: now,
-							last: now,
-							request: `loam-${await hashOf([key, context.traceId])}`,
-							of: answerKey(at, type),
-							known: (
-								await store.list<DocumentRecordV1>(table, {
-									workspace: at.workspace,
-									scopeKey: scopeKeyOf(at),
-									type: type.id,
-								})
-							).data.map(({ id }) => id),
-						};
+				const fresh = async () => {
+					key = freshKey;
+					const { data } = await store.list<DocumentRecordV1>(table, {
+						workspace: at.workspace,
+						scopeKey: scopeKeyOf(at),
+						type: type.id,
+					});
+					return {
+						id: key,
+						workspace: at.workspace,
+						at: now,
+						last: now,
+						request: `loam-${await hashOf([key, context.traceId])}`,
+						of: answerKey(at, type),
+						known: data.map(({ id }) => id),
+						title: prepared.numbered ? newTitle(prepared.title, data) : prepared.title,
+					};
+				};
+				const row = held ? { ...held, last: now } : await fresh();
 				const { summary } = await check.batch([
 					{ op: 'put', table: ASKED, id: key, data: { ...row } },
 				]);
@@ -308,6 +325,7 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 		/** Have the app make it, with the key it was sent `before` where nobody knows what came of that. */
 		async function made(before?: AskedRowV1): Promise<CommandResult<DocumentRecordV1>> {
 			const row = await note(before);
+			title = row.title ?? prepared.title;
 			// Noting it took a while, so whoever asked is looked at with nothing left to wait for.
 			const did = await checks.may().catch(async (error) => {
 				await forget(before);
@@ -333,7 +351,7 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 				// Refused, this press made nothing, which says nothing of an earlier one that was never answered. One that
 				// says it did, and not what, may have made it.
 				if (!result.success && said) await forget(before);
-				return refusedBy(result, said && !result.success, lost);
+				return refusedBy(result, said && !result.success, lost());
 			}
 			let record: DocumentRecordV1 | null | undefined;
 			if (before) {
@@ -365,18 +383,20 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 			return written(entry, did, !!record).catch(() => unwritten(app));
 		}
 
-		return inTurn(key, async () => {
-			const before = await unanswered(key, callNow(context));
+		return inTurn(lock, async () => {
+			const before = await previous(lock, prepared.numbered, callNow(context));
+			key = before?.id ?? freshKey;
+			title = before?.title ?? prepared.title;
 			const search = before && !to?.request;
 			const seen = search && (await looks(prepared, context));
 			// Last, so nothing is waited for before the app is asked for its list (#6171).
 			const may = await checks.may();
 			if ('code' in may) return say(may);
 			if (search) {
-				if (!seen) return lost;
+				if (!seen) return lost();
 				// What the list holds is not known either where Loam then fails to read its own records.
 				const found = await earlier(before).catch(() => undefined);
-				if (!found || 'code' in found) return lost;
+				if (!found || 'code' in found) return lost();
 				if (found.entry) return written(found.entry, found.list, true).catch(() => unwritten(app));
 			}
 			return made(before);

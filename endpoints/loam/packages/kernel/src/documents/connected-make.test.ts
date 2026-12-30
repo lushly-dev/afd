@@ -216,6 +216,71 @@ describe('D271: a document that a connected app makes', () => {
 		await made.kernel.dispose();
 	});
 
+	it('can retry a second press that waited for a pre-numbering answer', async () => {
+		const made = await started({ type: KEYLESS });
+		const { app, store, kernel, atlas } = made;
+		app.silent = true;
+		await make(made);
+		// Before numbering, unanswered choices used the plain key and stored no title.
+		const table = 'connected-asked';
+		const [row] = (await store.list<{ id: string; title?: string }>(table, {})).data;
+		if (!row) throw new Error('Expected an unanswered choice');
+		delete row.title;
+		await store.batchTyped([
+			{ op: 'remove', table, id: row.id },
+			{ op: 'put', table, id: row.id, data: row },
+		]);
+		const press = () => make(made, { recent: true });
+		const { lists } = app;
+		let release = () => {};
+		app.listGate = new Promise((resolve) => {
+			release = resolve;
+		});
+		const first = press();
+		await vi.waitFor(() => expect(app.lists).toBeGreaterThan(lists));
+		const second = press();
+		await new Promise((resolve) => setImmediate(resolve));
+		app.listGate = undefined;
+		release();
+		expect((await first).data?.source?.id).toBe('card 1');
+		expect((await second).error?.code).toBe('DOCUMENT_OUTCOME_UNKNOWN');
+		app.silent = false;
+		expect((await press()).data?.source?.id).toBe('card 2');
+		expect(app.of(atlas)).toHaveLength(2);
+		await kernel.dispose();
+	});
+
+	it('keeps an explicit title separate from an unanswered numbered choice in New', async () => {
+		const made = await started();
+		const press = () => make(made, { recent: true });
+		await press();
+		made.app.silent = true;
+		expect((await press()).error?.code).toBe('DOCUMENT_OUTCOME_UNKNOWN');
+		made.app.silent = false;
+		const explicit = await make(made, { title: 'Postcard' });
+		expect(explicit.data).toMatchObject({ title: 'Postcard', source: { id: 'card 3' } });
+		expect((await press()).data).toMatchObject({ title: 'Postcard 2', source: { id: 'card 2' } });
+		await made.kernel.dispose();
+	});
+
+	it.each([undefined, KEYLESS])(
+		'keeps the numbered title after sync reveals a lost answer (%#)',
+		async (type) => {
+			const made = await started(type ? { type } : {});
+			const press = () => make(made, { recent: true, template: 'post-card' });
+			await press();
+			await make(made, { title: 'Postcard 3' });
+			made.app.silent = true;
+			expect((await press()).error?.code).toBe('DOCUMENT_OUTCOME_UNKNOWN');
+			made.app.silent = false;
+			await sync(made);
+			const found = await press();
+			expect(found.data).toMatchObject({ title: 'Postcard 2', source: { id: 'card 3' } });
+			expect(made.app.of(made.atlas)).toHaveLength(3);
+			await made.kernel.dispose();
+		}
+	);
+
 	it('is made once where the answer was lost and New is pressed again, by an app that takes a key', async () => {
 		const made = await started();
 		const { app, atlas, kernel } = made;
