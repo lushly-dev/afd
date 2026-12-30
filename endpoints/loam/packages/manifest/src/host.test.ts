@@ -118,6 +118,20 @@ describe('P6-E1: the deployment, version 4', () => {
 				expect(told(kind, ...list), `${kind} ${list}`).toEqual([]);
 	});
 
+	it("keeps people's own model keys on a static host of version 5 alone (#6509)", () => {
+		const kept = (host: Record<string, unknown>, deployment_version = 5) =>
+			findings({ ...file(host), deployment_version }).refusals;
+		expect(kept({ kind: 'static', keys: true })).toEqual([]);
+		expect(kept({ keys: true })).toEqual([]);
+		for (const kind of ['static', 'hosted', 'desktop'])
+			expect(kept({ kind, keys: false }), kind).toEqual([]);
+		for (const kind of ['hosted', 'desktop'])
+			expect(kept({ kind, keys: true }), kind).toEqual([
+				['DEPLOYMENT_KEYS_UNAVAILABLE', 'host.keys'],
+			]);
+		expect(kept({ kind: 'static', keys: true }, 4)).toEqual([['DEPLOYMENT_INVALID', 'host.keys']]);
+	});
+
 	it("P6-E1: reserves the workspace id the identity path's first segment takes, as version 3 does", () => {
 		expect(findings(file({ kind: 'hosted' }, { ...provider, path: 'acme/auth' })).refusals).toEqual(
 			[['DEPLOYMENT_IDENTITY_INVALID', 'identity.path']]
@@ -342,6 +356,30 @@ describe('P8-S3: optional host.skills boolean across v4 and v5 deployments and p
 				expect(readProjection(json).ok, `v${version} ${JSON.stringify(host)}`).toBe(
 					validate(json) === true
 				);
+			}
+		}
+	});
+});
+
+describe('#6509: host.keys, a static host of version 5 alone', () => {
+	it('the schema and readProjection agree on every case', () => {
+		const ajv = schemaAjv();
+		for (const version of [4, 5] as const) {
+			const validate = ajv.getSchema(readSchema('projection', version).$id);
+			if (!validate) throw new Error(`projection.v${version}.json is not compiled`);
+			for (const [host, admitted] of [
+				[{ kind: 'static', keys: true }, version === 5],
+				[{ kind: 'static', skills: false, keys: true }, version === 5],
+				[{ kind: 'static', keys: false }, false],
+				[{ kind: 'static', keys: 'yes' }, false],
+				[{ kind: 'desktop', keys: true }, false],
+				[{ kind: 'hosted', kernel: 'api/kernel', keys: true }, false],
+				[{ keys: true }, false],
+			] as const) {
+				const json = { ...PROJECTION, deployment_version: version, host };
+				const said = `v${version} ${JSON.stringify(host)}`;
+				expect(readProjection(json).ok, said).toBe(admitted);
+				expect(validate(json), said).toBe(admitted);
 			}
 		}
 	});

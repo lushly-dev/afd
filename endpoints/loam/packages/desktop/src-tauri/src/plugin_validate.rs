@@ -719,6 +719,12 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
             if !domains.iter().any(|d| d == &prefix) {
                 return Err("mount.prefix not listed in plugin.domains");
             }
+            if let Some(keys) = mount.get("keys") {
+                if manifest_version < 5 {
+                    return Err("mount.keys requires manifest_version = 5");
+                }
+                validate_mount_keys(keys)?;
+            }
             // What a tool says of itself since version 5 (`loam-rules.ts`' `manifest-version-keys`, #5633, #5635,
             // #6402).
             if let Some(Json::Arr(tools)) = mount.get("tools") {
@@ -1153,6 +1159,39 @@ fn schema_declares_reserved_root_field(schema: &Json) -> bool {
     let defs = schema.get("$defs");
     let mut visited = HashSet::new();
     walk(schema, defs, &mut visited)
+}
+
+/// The model services an app may ask for a key to, `mountKeys` in `app-manifest.v5.json` (#6509).
+const MODEL_SERVICES: [&str; 3] = ["anthropic", "openai", "gemini"];
+
+/// What a mounted app says of the keys it asks for: known services, each once, and what for (#6509).
+fn validate_mount_keys(keys: &Json) -> Result<(), &'static str> {
+    let Json::Obj(entries) = keys else {
+        return Err("invalid mount.keys");
+    };
+    if !entries
+        .iter()
+        .all(|(key, _)| matches!(key.as_str(), "services" | "use"))
+    {
+        return Err("unknown key in mount.keys");
+    }
+    let Some(Json::Arr(services)) = keys.get("services") else {
+        return Err("invalid mount.keys.services");
+    };
+    let named: HashSet<&str> = services
+        .iter()
+        .filter_map(Json::as_str)
+        .filter(|service| MODEL_SERVICES.contains(service))
+        .collect();
+    if services.is_empty() || named.len() != services.len() {
+        return Err("invalid mount.keys.services");
+    }
+    keys.get("use")
+        .and_then(Json::as_str)
+        .filter(|text| (1..=80).contains(&text.chars().count()))
+        .filter(|text| text.trim() == *text && !hides_text(text))
+        .map(|_| ())
+        .ok_or("invalid mount.keys.use")
 }
 
 /// The command a mounted tool's name comes to (`naming.ts`' `mountToolKey`), or the name itself where it comes to none:

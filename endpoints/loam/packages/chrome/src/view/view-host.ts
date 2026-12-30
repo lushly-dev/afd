@@ -74,6 +74,9 @@ const OPTIONAL = new Map([
 	// The answer to the view's own question (phase 4 specification, 6.4); the broker refuses another's.
 	['dev.loam/overlay-result', 'overlayResult'],
 	['ui/download-file', 'downloadFile'],
+	// The person's keys (app keys amendment, 9): the view's name for it, and the proxy's once the person has pressed.
+	['dev.loam/open-keys', 'openKeys'],
+	['ui/open-keys', 'openKeys'],
 ] as const);
 
 /** What would show over the next app, from a view already on its way out. */
@@ -201,11 +204,7 @@ export class ViewHost {
 						this.#options.channel.frame.checkVisibility({ visibilityProperty: true })
 					);
 				if (PHASE_5_METHODS.test(method)) {
-					throw refusal(
-						-32601,
-						`The shell does not answer ${method} yet`,
-						'Phase 5 serves it; leave it out'
-					);
+					throw refusal(-32601, `The shell does not answer ${method} yet`, 'Leave it out');
 				}
 			}
 		}

@@ -1243,6 +1243,10 @@ A page could make a file and had no way to give it to the person: its frame may 
 9. **The journal** has `page-save-settle`: the instance, the name, the type, the size, and whether the person was asked (`asked`). Never the bytes. It is written before the file is saved, and a replay saves nothing. No person, app or agent can call the command, so an agent cannot save a file this way, and it cannot answer the question.
 10. **Checked by** `late/saved-name.test.ts`, `late/code-in-xml.test.ts` (10 MB of the worst text for each thing it looks for), `late/page-save.test.ts` and, in Chromium from inside the page, `web/test/browser/apps/page-saves.test.ts`.
 
+#### Amended 2026-12-29: apps use a person's own key without seeing it (#6509)
+
+People add their keys for Anthropic, Google Gemini and OpenAI in Settings, then Keys. The host keeps them in the computer's password store and passes an app's request on with the key in it, so no app, page or agent is given one. A mounted app names the services it works with in `[mount.keys]`, and its page may ask Loam to open Keys, with `dev.loam/open-keys`, after the person's press. [The amendment](app-keys.amendment.md) holds the whole of it (D279).
+
 ### 9.4 Kernel interface 6, SDK, files, budgets and step 10 plan
 
 - **Kernel interface 6 (`endpoints/loam/packages/kernel/src/types.ts`):**

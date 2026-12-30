@@ -582,12 +582,29 @@ function packRefusals(deployment: DeploymentV5): DeploymentRefusal[] {
 /**
  * 3.3's rules between the host and the identity (phase 6 specification): a `provider` deployment for a static
  * host is a warning, since a static host serves no provider (phase 3's test-only auth host still serves one in
- * tests), and for the desktop a refusal, since the desktop joins no hosted workspace (10.1).
+ * tests), and for the desktop a refusal, since the desktop joins no hosted workspace (10.1). `keys = true` is a static
+ * host's alone (#6509).
  */
 function hostFindings(
 	host: HostKindV1,
-	identity: IdentityV1
+	identity: IdentityV1,
+	keys: boolean
 ): { refusals: DeploymentRefusal[]; warnings: DeploymentRefusal[] } {
+	// The hosted server's keys are its operator's (D177), and the desktop keeps its own copilot's (D166).
+	if (keys && host !== 'static') {
+		return {
+			refusals: [
+				{
+					code: 'DEPLOYMENT_KEYS_UNAVAILABLE',
+					key: 'host.keys',
+					message: `A \`${host}\` host does not keep people's own model keys for apps yet.`,
+					suggestion:
+						"Remove `keys` from `[host]`. A `static` host that is a companion on the person's own computer can set it.",
+				},
+			],
+			warnings: [],
+		};
+	}
 	if (identity.mode !== 'provider') return { refusals: [], warnings: [] };
 	if (host === 'desktop') {
 		return {
@@ -712,7 +729,8 @@ export function readDeployment(json: unknown): DeploymentRead {
 		const copilot = copilotRefusals(deployment, host);
 		if (copilot.length > 0) return { ok: false, refusals: copilot, warnings: [] };
 	}
-	const found = hostFindings(host, identity);
+	const keys = deployment.deployment_version === 5 && deployment.host?.keys === true;
+	const found = hostFindings(host, identity, keys);
 	if (found.refusals.length > 0) return { ok: false, refusals: found.refusals, warnings: [] };
 	return {
 		ok: true,

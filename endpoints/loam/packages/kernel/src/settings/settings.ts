@@ -1321,6 +1321,8 @@ export function createSettings(deps: SettingsDeps): Settings {
 		if (to === 'loam.experiments') return { path: to };
 		// The person's automations (phase 7's 13.2), which only `automation-*` writes, as a failure's notice opens them.
 		if (to === 'loam.automations') return { path: to };
+		// The person's own keys (#6509), which the host keeps, and no command writes.
+		if (to === 'loam.keys') return { path: to };
 		const known = sections().find(
 			(entry) => to === entry.fullId || to.startsWith(`${entry.fullId}.`)
 		);

@@ -1396,16 +1396,14 @@ export async function createKernelParts(
 			call: (name, input, callOptions) => run('agent', name, input, callOptions),
 			listCommands: () => summarize(registries.agent),
 		},
-		startApps,
-		appsReady,
-		get lateFailure() {
-			return lateFailure;
-		},
-		appPort: (instance) => apps.port(instance),
-		previewView: (artifact, scope) => lateParts?.previewView(artifact, scope),
-		previewEnd: (artifact) => lateParts?.previewEnd(artifact),
+		// In the order that compresses best: first paint is at its size limit.
 		listKeybindings: () => keybindings.list(state.activeApp()),
 		startInstances: async () => lateParts?.startInstances(),
+		startApps,
+		appsReady,
+		appPort: (instance) => apps.port(instance),
+		previewEnd: (artifact) => lateParts?.previewEnd(artifact),
+		previewView: (artifact, scope) => lateParts?.previewView(artifact, scope),
 		async flush() {
 			if (!disposed) await viewState.flush();
 		},
@@ -1417,6 +1415,12 @@ export async function createKernelParts(
 		},
 		get documentPage() {
 			return lateParts?.documentPage;
+		},
+		get modelKeys() {
+			return apps.modelKeys;
+		},
+		get lateFailure() {
+			return lateFailure;
 		},
 		async dispose() {
 			if (disposed) return;

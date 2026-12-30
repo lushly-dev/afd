@@ -76,12 +76,13 @@ export const STYLES = `
 		line-height: var(--violet-type-label-line);
 		font-weight: var(--violet-type-label-weight);
 	}
-	.section {
+	.section,
+	.columns {
 		display: grid;
+		align-content: start;
 		gap: var(--violet-space-stack-section);
 	}
 	.columns {
-		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--violet-space-layout-page);
 	}

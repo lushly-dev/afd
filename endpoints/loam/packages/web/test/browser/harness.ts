@@ -388,6 +388,8 @@ export async function serveDeployment(options: {
 	 * carry `Secure`. `config` names `[identity]` itself. Open pages with `launchForDevHost({ spki })`.
 	 */
 	authHost?: Omit<TestAuthHostOptions, 'origin' | 'path'>;
+	/** Answers some requests to the shell's own origin itself, as a host that keeps keys does; true when it did. */
+	answers?: (request: IncomingMessage, response: ServerResponse, origin: string) => boolean;
 }): Promise<DeploymentSite> {
 	const directory = await mkdtemp(join(tmpdir(), 'loam-deployment-'));
 	const tls = options.authHost ? await localhostCertificate(directory) : undefined;
@@ -442,6 +444,12 @@ export async function serveDeployment(options: {
 		...(options.basePath ? { base: options.basePath } : {}),
 		...(tls ? { tls: { cert: tls.cert, key: tls.key } } : {}),
 		...(tls ? { handle: authProxy(`${options.basePath ?? '/'}api/auth/`, () => authHost) } : {}),
+		...(options.answers
+			? {
+					handle: (request: IncomingMessage, response: ServerResponse) =>
+						options.answers?.(request, response, shellOrigin) === true,
+				}
+			: {}),
 	});
 	shellOrigin = site.origin;
 	relay?.setOrigin(site.origin);

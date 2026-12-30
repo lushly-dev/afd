@@ -1834,6 +1834,13 @@ export interface ManifestV5 {
 			acts_on?: string;
 			people_only?: boolean;
 		}[];
+		keys?: {
+			/**
+			 * @minItems 1
+			 */
+			services: ['anthropic' | 'openai' | 'gemini', ...('anthropic' | 'openai' | 'gemini')[]];
+			use: string;
+		};
 	};
 	grants?: {
 		name: string;
@@ -2417,6 +2424,13 @@ export interface ManifestV6 {
 			acts_on?: string;
 			people_only?: boolean;
 		}[];
+		keys?: {
+			/**
+			 * @minItems 1
+			 */
+			services: ['anthropic' | 'openai' | 'gemini', ...('anthropic' | 'openai' | 'gemini')[]];
+			use: string;
+		};
 	};
 	grants?: {
 		name: string;
@@ -4524,6 +4538,7 @@ export interface DeploymentV5 {
 		kind?: 'static' | 'hosted' | 'desktop';
 		inbound?: boolean;
 		skills?: boolean;
+		keys?: boolean;
 	};
 	copilot?: {
 		default?: string;
@@ -4862,6 +4877,7 @@ export interface ProjectionV5 {
 		kind: 'static' | 'hosted' | 'desktop';
 		kernel?: 'api/kernel';
 		skills?: boolean;
+		keys?: true;
 	};
 	copilot?: {
 		default: string;

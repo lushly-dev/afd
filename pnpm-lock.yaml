@@ -1146,6 +1146,9 @@ importers:
       '@lushly-dev/loam-app-tasks':
         specifier: workspace:*
         version: link:../../apps/tasks
+      '@lushly-dev/loam-deployment':
+        specifier: workspace:*
+        version: link:../deployment
       '@lushly-dev/loam-host':
         specifier: workspace:*
         version: link:../host

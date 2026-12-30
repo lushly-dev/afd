@@ -16,6 +16,9 @@ import type { AppSummary, CallOptions } from '../types.js';
 import { codeInXml } from './code-in-xml.js';
 import { type NotSavedV1, PLAIN_BYTES, savedName } from './saved-name.js';
 
+/** The other thing a page asks for as the person presses in it. */
+export { openKeys } from './open-keys.js';
+
 /** The largest file, in bytes: over nine minutes of stereo sound as a CD has it (the amendment says how it was measured). */
 export const SAVE_BYTES = 100_000_000;
 /** The largest file that is looked through for code, as an SVG and other XML are. */

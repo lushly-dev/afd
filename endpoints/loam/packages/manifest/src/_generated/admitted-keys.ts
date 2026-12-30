@@ -36,7 +36,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"prefix",
 			"transport",
 			"only",
-			"tools"
+			"tools",
+			"keys"
 		],
 		"/mount/only": [],
 		"/mount/tools": [],
@@ -49,6 +50,11 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"people_only"
 		],
 		"/mount/tools/*/effects": [],
+		"/mount/keys": [
+			"services",
+			"use"
+		],
+		"/mount/keys/services": [],
 		"/grants": [],
 		"/grants/*": [
 			"name",

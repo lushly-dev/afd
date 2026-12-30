@@ -291,6 +291,30 @@ mod v5 {
         }
     }
 
+    /// The cases `version-five.test.ts` answers too (#6509).
+    #[test]
+    fn the_keys_an_app_asks_for_are_read_as_the_manifest_package_reads_them() {
+        const CASES: &str = include_str!("../../../manifest/test/fixtures/model-key-cases.json");
+        let shared: serde_json::Value = serde_json::from_str(CASES).unwrap();
+        let cases = shared["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let mut manifest: serde_json::Value =
+                serde_json::from_str(&packed_mounted(5, "", r#""picture-crop""#, "")).unwrap();
+            manifest["manifest_version"] = case["version"].clone();
+            manifest["mount"]["keys"] = case["keys"].clone();
+            manifest.as_object_mut().unwrap().remove("agents");
+            let read = parse_packed_app_manifest(manifest.to_string().as_bytes());
+            assert_eq!(
+                read.is_ok(),
+                case["admitted"] == true,
+                "{name}: {:?}",
+                read.err()
+            );
+        }
+    }
+
     #[test]
     fn a_mounted_app_declares_specialists_from_version_5_with_the_tools_it_lists() {
         const LISTED: &str =

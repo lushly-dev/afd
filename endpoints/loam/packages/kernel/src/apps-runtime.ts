@@ -363,6 +363,8 @@ export interface AppsRuntime {
 	trusted?(instance: string, held?: WorkspaceAppV1): boolean;
 	/** The host's way to save a file that a mounted app's page made (#6471). */
 	readonly download?: KernelPorts['download'];
+	/** The person's own keys, where the host keeps them (#6509). */
+	readonly modelKeys?: KernelPorts['modelKeys'];
 	/** Open or close each mounted instance's commands to agents after a change of trust, with no network (#5633). */
 	followTrust?(): void;
 	/** The selected id in `project`'s scope, the call's, and the level it was made at (7.4). */

@@ -451,9 +451,36 @@
 					"items": {
 						"$ref": "#/$defs/mountTool"
 					}
+				},
+				"keys": {
+					"$ref": "#/$defs/mountKeys"
 				}
 			},
 			"unevaluatedProperties": false
+		},
+		"mountKeys": {
+			"type": "object",
+			"description": "The model services this app's server can work with, and what for (#6509). A person keeps their own key for a service in Loam. Loam passes the server's requests on with it, and never gives the key to the app.",
+			"properties": {
+				"services": {
+					"description": "The services that work, any one of them. Loam uses one that the person has a key for, and the person can change which.",
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"enum": ["anthropic", "openai", "gemini"]
+					}
+				},
+				"use": {
+					"description": "What the app does with it, in a few words that complete \"Asks for a key to\", such as `make and change pictures`.",
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80,
+					"pattern": "^\\S(.*\\S)?$"
+				}
+			},
+			"required": ["services", "use"],
+			"additionalProperties": false
 		},
 		"mountTool": {
 			"type": "object",

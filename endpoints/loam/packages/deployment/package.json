@@ -22,6 +22,10 @@
 			"types": "./dist/frame-policy.d.ts",
 			"import": "./dist/frame-policy.js"
 		},
+		"./keys": {
+			"types": "./dist/keys/index.d.ts",
+			"import": "./dist/keys/index.js"
+		},
 		"./skill-uri": {
 			"types": "./dist/skill-uri.d.ts",
 			"import": "./dist/skill-uri.js"

@@ -247,6 +247,44 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   The last row holds for every ending but `.svg`, `.mml`, `.xml` and `.rdf`, which open as XML, and `.txt`, `.csv`, `.css`, `.ics`, `.vcf`, `.vtt` and `.rtf`, which open as text. Nor is Markdown (`.md`, `.markdown`) looked through, since it may rightly begin with a tag, though Firefox runs a script in one that does. A link in an SVG may go to a web address, and a picture in it may come from one: the site is then asked for it each time the file is opened.
 
   Words in a comment or in the text, such as `<script>` in a comment, are no reason to refuse a file. The desktop app doesn't offer any of this yet ([the rules](../phases/5-copilot/spec.md#amended-2026-12-29-a-mounted-view-saves-a-file-for-the-person-6471)).
+- **Using the person's own AI key (D279):** a person can add a key for Anthropic, Google Gemini or OpenAI in Loam, under Settings, then Keys. Your server uses it through Loam and never sees it. Say in the manifest (version 5 or later) which services you work with, any one of which is enough, and what for:
+
+  ```toml
+  [mount.keys]
+  services = ["anthropic"]   # any of "anthropic", "gemini" and "openai"; one with a key is enough
+  use = "draft text"         # the person reads: Asks for a key to draft text.
+  ```
+
+  Loam then starts your server with `LOAM_KEYS_URL` and `LOAM_KEYS_TOKEN` in its environment. They are for that server alone, and new at each start. Ask which service to use, and send that service's own request to it through Loam:
+
+  ```js
+  const { LOAM_KEYS_URL: url, LOAM_KEYS_TOKEN: token } = process.env;
+  const authorization = `Bearer ${token}`;
+
+  const now = await (await fetch(url, { headers: { authorization } })).json();
+  // { version: 1, service: 'anthropic' }, or `service: null` with the reason in `error`.
+  if (!now.service) throw new Error(`${now.error.message} ${now.error.suggestion}`);
+
+  const answer = await fetch(`${url}/anthropic/v1/messages`, {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model, max_tokens: 1024, messages }),
+  });
+  ```
+
+  | Service | Requests Loam passes on, all `POST` | Your own headers it passes on |
+  | --- | --- | --- |
+  | `anthropic` | `/anthropic/v1/messages` | `anthropic-version`, `anthropic-workspace-id` |
+  | `gemini` | `/gemini/v1beta/interactions`, `/gemini/v1beta/models/<model>:generateContent`, `/gemini/v1beta/models/<model>:streamGenerateContent`, also with `?alt=sse` | `api-revision` |
+  | `openai` | `/openai/v1/responses` | None |
+
+  - **Ask again before each piece of work.** The person can choose another service, or none, at any time. The next request then gets an error, and nothing restarts.
+  - **An error with the header `x-loam-keys: error` is Loam's own**, with `code`, `message` and `suggestion` in `error`, ready to show. After `SERVICE_FAILED` the service may have done the work and charged for it, so don't send the request again by yourself.
+  - **Every request is charged to the person.** Send `store: false` where the service has it, and no `background: true`: through Loam nothing can fetch, stop or delete such work later.
+  - **A button that opens Keys:** your page sends `dev.loam/open-keys`, with no parameters, when the person presses it. Without a press Loam refuses. Show the button when your server says that there is no key.
+  - **Not everywhere.** Without `LOAM_KEYS_URL`, this Loam keeps no keys or did not start your server, so ask for a key in your own way. The desktop app and a hosted Loam don't keep any yet, and a Loam from before this key refuses the whole manifest.
+
+  [The rules](../phases/5-copilot/app-keys.amendment.md) say what Loam checks and what it can't.
 - **Emitted skills (D241):** Loam never proxies or re-emits `skills/*` from a remote mounted MCP server. To emit agent guidance for a mounted app, include `[[skills]]` files inside the deployer's local packed mount directory (checked by `loam app check` and `loam deployment check`).
 
 ## Scaffold and check each kind

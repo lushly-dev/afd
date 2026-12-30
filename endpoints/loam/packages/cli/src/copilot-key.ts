@@ -14,18 +14,14 @@
  * Keychain Access prompt on first read of a CLI-written item); on Linux a Secret Service item through `secret-tool`.
  */
 
-import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { type RunTool, STORE_NAME, systemPasswordStore } from '@lushly-dev/loam-deployment/keys';
 import { readDeployment } from '@lushly-dev/loam-manifest/validate';
 import { parseManifestToml } from './check.js';
 import { withoutTrailingSlashes } from './file-rules.js';
 
 /** A key: printable ASCII with no space, quote or backslash, as every provider's keys are. */
 export const KEY_PATTERN = /^[!#-[\]-~]{8,4096}$/;
-
-/** The service and account a keychain entry is stored under, as the deployment's schema has them. */
-const KEYCHAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export interface KeychainV1 {
 	/** Store `secret` under `service` and `account`, replacing any entry there. */
@@ -127,7 +123,7 @@ export async function copilotKeySet(
 				: 'This provider names no keychain entry.',
 			`Set \`key = { keychain = "loam-copilot", account = "${provider.id}" }\` in its table, or write the key into its owner-only file.`
 		);
-	if (!KEYCHAIN_NAME.test(where.keychain) || !KEYCHAIN_NAME.test(where.account))
+	if (!STORE_NAME.test(where.keychain) || !STORE_NAME.test(where.account))
 		return refusal(
 			'DEPLOYMENT_COPILOT_INVALID',
 			'The keychain entry’s name is not one Loam stores.',
@@ -238,177 +234,10 @@ export function readSecretFromTerminal(prompt: string): Promise<string> {
 	});
 }
 
-/**
- * Maximum encoded interactive command length accepted by macOS `/usr/bin/security -i` (`readline.c` reads into
- * a 4,096-byte buffer, capping commands at 4,095 bytes). Pre-checking prevents `-U` from truncating and
- * overwriting an existing credential before read-back detects the mismatch.
- */
-export const MACOS_SECURITY_LINE_MAX_BYTES = 4094;
-
-/** Output of one keychain helper invocation; callers must never log `stdout` or `stderr`. */
-export interface KeychainCommandResult {
-	code: number | null;
-	stdout: string;
-	stderr: string;
-}
-
-/** Injectable runner for OS keychain helper binaries (used by `systemKeychain` tests). */
-export type KeychainCommandRunner = (
-	program: string,
-	args: string[],
-	stdin?: string
-) => Promise<KeychainCommandResult>;
-
-/** Runs `program` with `stdin` as its whole input, failing on a non-zero exit. Its output is discarded. */
-function runWithInput(program: string, args: string[], stdin: string): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const child = spawn(program, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-		child.on('error', reject);
-		child.stdin.on('error', () => {});
-		child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
-		child.stdin.end(stdin);
-	});
-}
-
-/** Runs `program` capturing stdout and stderr so callers can detect silent errors and verify read-back. */
-function runCapturing(
-	program: string,
-	args: string[],
-	stdin?: string
-): Promise<KeychainCommandResult> {
-	return new Promise((resolve, reject) => {
-		const child = spawn(program, args, {
-			stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-			windowsHide: true,
-		});
-		const stdoutChunks: Buffer[] = [];
-		const stderrChunks: Buffer[] = [];
-		child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
-		child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
-		child.stdin?.on('error', () => {});
-		child.on('error', reject);
-		child.on('close', (code) => {
-			resolve({
-				code,
-				stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-				stderr: Buffer.concat(stderrChunks).toString('utf8'),
-			});
-		});
-		if (stdin !== undefined) {
-			child.stdin?.end(stdin);
-		}
-	});
-}
-
-/**
- * Windows' `CredWriteW`, from PowerShell with the key on standard input. The target is `<service>/<account>`, as
- * the Rust host reads it; the type a generic credential, kept for this user on this machine.
- */
-const WINDOWS_SCRIPT = `$ErrorActionPreference='Stop'
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class LoamCred {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
-  public struct CREDENTIAL { public int Flags; public int Type; public string TargetName; public string Comment;
-    public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist;
-    public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName; }
-  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
-  public static extern bool CredWriteW(ref CREDENTIAL credential, int flags);
-  public static void Write(string target, string user, string secret) {
-    byte[] blob = System.Text.Encoding.Unicode.GetBytes(secret);
-    IntPtr buffer = Marshal.AllocHGlobal(blob.Length);
-    try {
-      Marshal.Copy(blob, 0, buffer, blob.Length);
-      CREDENTIAL c = new CREDENTIAL();
-      c.Type = 1; c.TargetName = target; c.UserName = user; c.CredentialBlob = buffer;
-      c.CredentialBlobSize = blob.Length; c.Persist = 2; c.Comment = "Loam copilot key";
-      if (!CredWriteW(ref c, 0)) { throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
-    } finally { Marshal.FreeHGlobal(buffer); }
-  }
-}
-"@
-$secret = [Console]::In.ReadLine()
-[LoamCred]::Write($env:LOAM_KEY_TARGET, $env:LOAM_KEY_ACCOUNT, $secret)
-`;
-
-/** The OS keychain on this platform, written by its own tool with the key on standard input. */
-export function systemKeychain(
-	platform: NodeJS.Platform = process.platform,
-	run: KeychainCommandRunner = runCapturing
-): KeychainV1 {
-	return {
-		async set(service, account, secret) {
-			if (!KEYCHAIN_NAME.test(service) || !KEYCHAIN_NAME.test(account) || !KEY_PATTERN.test(secret))
-				throw new Error('Refused');
-			if (platform === 'win32') {
-				const root = process.env.SystemRoot ?? process.env.windir;
-				if (!root) throw new Error('No SystemRoot');
-				const powershell = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-				await new Promise<void>((resolve, reject) => {
-					const child = spawn(
-						powershell,
-						['-NoProfile', '-NonInteractive', '-Command', WINDOWS_SCRIPT],
-						{
-							stdio: ['pipe', 'ignore', 'ignore'],
-							windowsHide: true,
-							env: {
-								...process.env,
-								LOAM_KEY_TARGET: `${service}/${account}`,
-								LOAM_KEY_ACCOUNT: account,
-							},
-						}
-					);
-					child.on('error', reject);
-					child.stdin.on('error', () => {});
-					child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
-					child.stdin.end(`${secret}\n`);
-				});
-				return;
-			}
-			if (platform === 'darwin') {
-				// `security`'s interactive mode reads its command from standard input; the names and the key hold no
-				// quote, space or backslash, so each is one quoted word. Pre-check the encoded line length against
-				// Apple's 4,095-byte interactive buffer before spawning so `-U` can never overwrite an existing entry
-				// with a truncated value; then capture all stderr bytes and confirm the stored secret by read-back.
-				const commandLine = `add-generic-password -U -s "${service}" -a "${account}" -l "Loam copilot key" -w "${secret}"\n`;
-				if (Buffer.byteLength(commandLine, 'utf8') > MACOS_SECURITY_LINE_MAX_BYTES) {
-					throw new Error('macOS keychain command too long');
-				}
-				const written = await run('/usr/bin/security', ['-i'], commandLine);
-				if (written.code !== 0 || written.stderr.length > 0) {
-					throw new Error('macOS keychain write failed');
-				}
-				const verified = await run('/usr/bin/security', [
-					'find-generic-password',
-					'-s',
-					service,
-					'-a',
-					account,
-					'-w',
-				]);
-				const stored = verified.stdout.replace(/\r?\n$/, '');
-				if (verified.code !== 0 || verified.stderr.length > 0 || stored !== secret) {
-					throw new Error('macOS keychain verification failed');
-				}
-				return;
-			}
-			// `secret-tool` reads the secret from standard input when it is not a terminal, to its end.
-			await runWithInput(
-				'secret-tool',
-				[
-					'store',
-					'--label',
-					`Loam copilot key ${service}/${account}`,
-					'service',
-					service,
-					'account',
-					account,
-				],
-				secret
-			);
-		},
-	};
+/** The OS keychain on this platform, written by its own tool with the key on standard input (`password-store.ts`). */
+export function systemKeychain(platform?: NodeJS.Platform, run?: RunTool): KeychainV1 {
+	const store = systemPasswordStore('Loam copilot key', platform, run);
+	return { set: (service, account, secret) => store.write(service, account, secret) };
 }
 
 /** The real dependencies: this terminal, this platform's keychain, and Node's `fetch`. */

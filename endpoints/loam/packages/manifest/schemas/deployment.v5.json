@@ -144,6 +144,10 @@
 				},
 				"skills": {
 					"type": "boolean"
+				},
+				"keys": {
+					"description": "Whether this host keeps people's own model keys and lets apps use them (#6509). Only a `static` host that is a companion on the person's own computer can.",
+					"type": "boolean"
 				}
 			},
 			"additionalProperties": false

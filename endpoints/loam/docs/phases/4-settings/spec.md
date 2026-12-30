@@ -377,7 +377,7 @@ For key `k` of section `s`, for person `p` in scope `{ workspace, project? }`, t
 
 - **Where:** `section-open { section: 'settings' }`, at `~/settings` and `~/settings/<sectionFullId>#<key>`.
 - **What it shows:**
-  - A tree: the shell's sections first (Appearance, Keybindings, Autonomy, Experiments, Notifications, Limits, Documents), then each enabled app's.
+  - A tree: the shell's sections first (Appearance, Keybindings, Autonomy, Experiments, Notifications, Limits, Documents), then each enabled app's. **Amended 2026-12-29** ([#6509](https://github.com/lushly-dev/afd/issues/6509)): Keys comes after Automations where the host keeps a person's keys ([app keys, 8](../5-copilot/app-keys.amendment.md#8-the-section)).
   - A level switcher: **You, everywhere**, **Workspace** and, while a project is active, **Project <name>**.
   - Each field with where its value comes from, who set it and when, and **Reset**.
 - **A gated section** is absent while its experiment is off.

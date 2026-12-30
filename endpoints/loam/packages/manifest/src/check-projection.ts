@@ -52,8 +52,9 @@ function admitted(value: unknown): boolean {
 
 /**
  * Whether a version 4 projection's `host` is one `projection.v4.json` admits (phase 6 specification, 3.3):
- * none, or a kind, with `kernel: 'api/kernel'` exactly when the kind is `hosted`, and no other key but `skills` and, in
- * the desktop's version 4 alone, `unreadable_plugins` (#5670): the plugins it left out, at least one and none twice.
+ * none, or a kind, with `kernel: 'api/kernel'` exactly when the kind is `hosted`, and no other key but `skills`; in the
+ * desktop's version 4 alone, `unreadable_plugins` (#5670): the plugins it left out, at least one and none twice; and in
+ * version 5 of a static host alone, `keys: true` (#6509).
  */
 function hostAdmitted(value: unknown, version: unknown): boolean {
 	if (value === undefined) return true;
@@ -62,11 +63,13 @@ function hostAdmitted(value: unknown, version: unknown): boolean {
 		kind,
 		kernel,
 		skills,
+		keys,
 		unreadable_plugins: unreadable,
 		...rest
 	} = value as Record<string, unknown>;
 	if (Object.keys(rest).length > 0) return false;
 	if (skills !== undefined && typeof skills !== 'boolean') return false;
+	if (keys !== undefined && (keys !== true || version !== 5 || kind !== 'static')) return false;
 	if (unreadable !== undefined) {
 		if (version !== 4 || kind !== 'desktop' || !Array.isArray(unreadable)) return false;
 		if (unreadable.length === 0 || new Set(unreadable).size !== unreadable.length) return false;

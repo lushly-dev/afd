@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountedMailfix } from '../../scenarios/mailfix-mount.js';
 import { P4_PROJECTS, p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { replayKernel } from '../testing.js';
-import type { KernelEvent, MountedUiSlotV1 } from '../types.js';
+import type { KernelEvent, ModelKeysV1, MountedUiSlotV1 } from '../types.js';
 import {
 	type PageSaveDeps,
 	SAVE_BYTES,
@@ -584,7 +584,7 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 		seeded = undefined;
 	});
 
-	async function opened(saves = true) {
+	async function opened(saves = true, keeps = false) {
 		const saved: string[] = [];
 		seeded = await p5Base({
 			provider: false,
@@ -598,6 +598,7 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 			}),
 			mailfixEntry: { views: true },
 			...(saves ? { download: async (name: string) => void saved.push(name) } : {}),
+			...(keeps ? { modelKeys: async () => ({}) as ModelKeysV1 } : {}),
 		});
 		const made = seeded;
 		const events: KernelEvent[] = [];
@@ -728,5 +729,33 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 		await refused;
 		expect(await question()).toBeUndefined();
 		expect(saved).toEqual([]);
+	});
+
+	it('opens Keys for a page only as the person presses in it, and only where the host keeps keys (#6509)', async () => {
+		const { slot: without, made: plain } = await opened();
+		expect(without.view.openKeys).toBeUndefined();
+		expect(plain.kernel.modelKeys).toBeUndefined();
+		const commands = (kernel: typeof plain.kernel) =>
+			[kernel, kernel.agent].map((caller) => caller.listCommands().map(({ name }) => name));
+		const withoutKeys = commands(plain.kernel);
+		expect(withoutKeys.flat()).toContain('section-open');
+		await seeded?.dispose();
+		const { slot, made } = await opened(true, true);
+		expect(made.kernel.modelKeys).toBeTypeOf('function');
+		const section = async () =>
+			(await made.kernel.call<{ section: string | null; path?: string }>('section-get')).data;
+		const before = await section();
+		for (const [pressed, seen] of [
+			[false, true],
+			[true, false],
+		] as const)
+			await expect(slot.view.openKeys?.({}, pressed, () => seen)).rejects.toMatchObject({
+				code: 'VIEW_CALL_REFUSED',
+			});
+		expect(await section()).toEqual(before);
+		expect(await slot.view.openKeys?.({}, true, () => true)).toEqual({});
+		expect(await section()).toMatchObject({ section: 'settings', path: 'loam.keys' });
+		// K5: a host with keys gives an agent, an app and the palette no command more. Only the section asks it.
+		expect(commands(made.kernel)).toEqual(withoutKeys);
 	});
 });

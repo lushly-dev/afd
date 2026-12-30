@@ -515,6 +515,9 @@
 				},
 				"skills": {
 					"type": "boolean"
+				},
+				"keys": {
+					"const": true
 				}
 			},
 			"required": ["kind"],
@@ -535,6 +538,15 @@
 			"else": {
 				"properties": {
 					"kernel": false
+				}
+			},
+			"dependentSchemas": {
+				"keys": {
+					"properties": {
+						"kind": {
+							"const": "static"
+						}
+					}
 				}
 			}
 		},

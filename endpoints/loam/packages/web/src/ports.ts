@@ -129,7 +129,9 @@ export function webPorts(
 	/** `loam-host` serves this deployment, so its mounts are the relay's, which carries an approval (phase 5, 7.2). */
 	relayed = false,
 	/** The desktop's IPC, which asks the person where a file goes (D275); null in a browser, which downloads it. */
-	invoke: DesktopInvoke | null = null
+	invoke: DesktopInvoke | null = null,
+	/** The host keeps the person's own keys, and answers the page about them (`host.keys`, #6509). */
+	keys = false
 ): KernelPorts {
 	return {
 		baseUrl: base,
@@ -201,6 +203,9 @@ export function webPorts(
 		download: invoke
 			? undefined
 			: async (name, file) => (await import('./save-file.js')).download(document, name, file),
+		modelKeys: keys
+			? async () => (await import('./model-keys.js')).modelKeys(base, window)
+			: undefined,
 		saveFile(file) {
 			// Read at once: the click is over by the time the chunk has loaded.
 			const clicked = navigator.userActivation?.isActive === true;

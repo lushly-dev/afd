@@ -76,7 +76,8 @@ export async function readOrNotice(
 			loadMount,
 			read.projection.host?.kind === 'desktop',
 			read.projection.host?.kind === 'hosted',
-			invoke
+			invoke,
+			(read.projection.host as { keys?: boolean } | undefined)?.keys === true
 		);
 		lastLoaded = {
 			deployment: read.projection,

@@ -482,6 +482,18 @@
 			"suggestion": "Admitted keys"
 		},
 		{
+			"id": "closed-mountKeys",
+			"base": "mounted",
+			"set": {
+				"/manifest_version": 5,
+				"/mount/keys": { "services": ["gemini"], "use": "make pictures", "bogus": 1 }
+			},
+			"accepted": false,
+			"code": "MANIFEST_UNKNOWN_KEY",
+			"key": "mount.keys.bogus",
+			"suggestion": "Admitted keys"
+		},
+		{
 			"id": "closed-mountTool",
 			"base": "mounted",
 			"set": {

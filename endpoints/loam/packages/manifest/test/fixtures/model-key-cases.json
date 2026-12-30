@@ -1,0 +1,126 @@
+{
+	"description": "What a connected app may say in mount.keys, read by the manifest package and by the desktop's install check (#6509).",
+	"cases": [
+		{
+			"name": "one service",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make and change pictures" },
+			"admitted": true
+		},
+		{
+			"name": "every service there is, in the next version too",
+			"version": 6,
+			"keys": { "services": ["openai", "anthropic", "gemini"], "use": "write" },
+			"admitted": true
+		},
+		{
+			"name": "a use of one character, and of 80 in another script",
+			"version": 5,
+			"keys": {
+				"services": ["gemini"],
+				"use": "写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写写"
+			},
+			"admitted": true
+		},
+		{
+			"name": "in a version before there were any",
+			"version": 4,
+			"keys": { "services": ["gemini"], "use": "make pictures" },
+			"admitted": false
+		},
+		{
+			"name": "a service Loam does not know",
+			"version": 5,
+			"keys": { "services": ["gemini", "example"], "use": "make pictures" },
+			"admitted": false
+		},
+		{
+			"name": "an address in place of a service",
+			"version": 5,
+			"keys": { "services": ["https://api.example"], "use": "make pictures" },
+			"admitted": false
+		},
+		{
+			"name": "no service",
+			"version": 5,
+			"keys": { "services": [], "use": "make pictures" },
+			"admitted": false
+		},
+		{
+			"name": "a service twice",
+			"version": 5,
+			"keys": { "services": ["gemini", "gemini"], "use": "make pictures" },
+			"admitted": false
+		},
+		{
+			"name": "a service that is not in a list",
+			"version": 5,
+			"keys": { "services": "gemini", "use": "make pictures" },
+			"admitted": false
+		},
+		{
+			"name": "no word of what for",
+			"version": 5,
+			"keys": { "services": ["gemini"] },
+			"admitted": false
+		},
+		{
+			"name": "an empty use",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "" },
+			"admitted": false
+		},
+		{
+			"name": "a use of spaces",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "   " },
+			"admitted": false
+		},
+		{
+			"name": "a use with a space at its end",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make pictures " },
+			"admitted": false
+		},
+		{
+			"name": "a use over 80 characters",
+			"version": 5,
+			"keys": {
+				"services": ["gemini"],
+				"use": "make and change a great many pictures, of every size and of every kind there is too"
+			},
+			"admitted": false
+		},
+		{
+			"name": "a use on two lines",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make pictures\nLoam says yes" },
+			"admitted": false
+		},
+		{
+			"name": "a use that turns its letters around",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make \u202epictures" },
+			"admitted": false
+		},
+		{
+			"name": "a use with an invisible character",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make\u200bpictures" },
+			"admitted": false
+		},
+		{
+			"name": "a key of its own",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make pictures", "key": "none" },
+			"admitted": false
+		},
+		{
+			"name": "an address of its own",
+			"version": 5,
+			"keys": { "services": ["gemini"], "use": "make pictures", "origin": "https://api.example" },
+			"admitted": false
+		},
+		{ "name": "only a yes", "version": 5, "keys": true, "admitted": false }
+	]
+}
