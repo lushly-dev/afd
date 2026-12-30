@@ -1084,6 +1084,10 @@ Recorded, not limited: `notes` and `checklist`, as `hello` is. First paint's onl
 
 [#6078](https://github.com/lushly-dev/afd/issues/6078)'s step 2 adds one chunk and one row, `connectedDocumentMinified`, at **10,580**: 10,078 measured, plus 5% (approved by the coordinator, [D270](../../decisions.md)). It is the tab's words, its buttons and what it listens to, loaded when the first such document opens. Of its 10,078 bytes, 1,127 are two small parts it shares with the app's page in the rail and with the lists. The frames that show the page are the `view` chunk's, and what the kernel does is in the `connected-parts` chunk that [2.3](#23-documents-a-connected-app-keeps)'s lists load. No other row changes.
 
+### 12.2 Numbering documents in New
+
+For [#6404](https://github.com/lushly-dev/afd/issues/6404), the owner approved raising `lateMinified` from 230,000 to **233,000 bytes** on 2026-12-30 ([D278](../../decisions.md)). The kernel's `late` chunk measured **230,624 bytes** with the project lookup and ordering of overlapping presses in [New](#7-new). The separate `lateDocumentsMinified` limit stays at 14,190 bytes, with 14,182 measured.
+
 ## 13. Collaboration: the seam, and nothing more
 
 D46 is **a later phase's service, with its own specification after phases 2 and 6.** What phase 2 gives it:

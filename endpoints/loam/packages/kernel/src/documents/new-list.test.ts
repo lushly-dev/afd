@@ -123,6 +123,22 @@ describe('P2-D8: (kernel unit) new-list by scope, recents first', () => {
 		});
 	});
 
+	it('numbers overlapping presses in the chosen project independently of the workspace', async () => {
+		const { kernel, scopes } = await workspace();
+		const press = (project?: string) =>
+			kernel.call<DocumentRecordV1>(
+				'document-create',
+				{ type: 'probe', recent: true, project },
+				{ scope: WORKSPACE }
+			);
+		expect((await press()).data?.title).toBe('Blank probe');
+		const results = await Promise.all([press(scopes.atlas.project), press(scopes.atlas.project)]);
+		expect(results.map(({ data }) => data?.title).sort()).toEqual(['Blank probe', 'Blank probe 2']);
+		const first = results.find(({ data }) => data?.title === 'Blank probe');
+		await kernel.call('document-trash', { document: first?.data?.id }, { scope: scopes.atlas });
+		expect((await press(scopes.atlas.project)).data?.title).toBe('Blank probe');
+	});
+
 	it("puts the last five distinct types and templates first, written only by the New menu's create", async () => {
 		const held = await workspace();
 		const { kernel, scopes } = held;
@@ -574,6 +590,7 @@ describe("P2-D8: (kernel unit) a creator only runs its own app's command (T-B1)"
 			scopeLevels: ['workspace'],
 		};
 		const parts = createNewParts({
+			store: new MemoryAdapter(),
 			viewState: new ViewStateRegistry(),
 			connected: () => Promise.reject(new Error('No connected app')),
 			scope: {
@@ -619,6 +636,7 @@ describe('#6170: (kernel unit) a project that is closed while New waits for what
 	it('tells none of what its apps make there', async () => {
 		let open = true;
 		const parts = createNewParts({
+			store: new MemoryAdapter(),
 			viewState: new ViewStateRegistry(),
 			// Another window closes it as the chunk arrives.
 			connected: async (_context, use) => {

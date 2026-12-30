@@ -53,6 +53,7 @@ export interface ChangeInputV1 {
 	type?: string;
 	template?: string;
 	title?: string;
+	recent?: boolean;
 	project?: string | null;
 	part?: string;
 	forever?: boolean;
@@ -68,6 +69,7 @@ export interface PreparedV1 {
 	/** The kind to make, and what it is called. */
 	template?: string;
 	title: string;
+	numbered?: boolean;
 	deletes: boolean;
 }
 
@@ -200,6 +202,7 @@ export function changeTools(deps: MakeDeps, kit: DocumentKit) {
 					type,
 					template: template.id,
 					title,
+					numbered: input.recent === true && input.title === undefined,
 					deletes: false,
 				}
 			);
