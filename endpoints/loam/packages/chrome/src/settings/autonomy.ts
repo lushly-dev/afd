@@ -235,6 +235,7 @@ export class LoamAutonomySection extends SettingsElement {
 				read: () => this.read(),
 				root: this.shadowRoot,
 				el,
+				modelKeys: this.kernel?.modelKeys,
 			}) ?? [el('p', { class: 'error' }, 'The trusted apps could not be read.')]),
 			this.#level(
 				'Workspace',

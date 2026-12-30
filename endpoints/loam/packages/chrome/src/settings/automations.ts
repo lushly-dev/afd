@@ -42,7 +42,7 @@ interface RunRow {
 	startedAt: number;
 }
 
-export const AUTOMATIONS_SECTION_ELEMENT = 'loam-automations-section';
+const AUTOMATIONS_SECTION_ELEMENT = 'loam-automations-section';
 
 const failed = (answer: Answer): string =>
 	[answer.error?.message ?? 'That did not work', answer.error?.suggestion]
@@ -257,7 +257,9 @@ export class LoamAutomationsSection extends SettingsElement {
 	}
 }
 
-export function defineAutomationsSection(): void {
+/** Defines the panel once, and answers its tag. */
+export function definePanel(): string {
 	if (!customElements.get(AUTOMATIONS_SECTION_ELEMENT))
 		customElements.define(AUTOMATIONS_SECTION_ELEMENT, LoamAutomationsSection);
+	return AUTOMATIONS_SECTION_ELEMENT;
 }

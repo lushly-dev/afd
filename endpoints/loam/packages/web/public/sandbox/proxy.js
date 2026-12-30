@@ -19,21 +19,26 @@
 	if (!host || window.parent === window) return;
 
 	let inner = null;
-	/** How long a press counts, as browsers have it, and when the last one was used. */
+	/** How long a press counts, as browsers have it. */
 	const PRESS_MS = 5_000;
-	let pressedAt = -PRESS_MS;
+	/** What a view asks for the person, by the name this window gives it, and when the last press for it was used. */
+	const ASKED = new Map([
+		['ui/download-file', { name: 'download-file', pressedAt: -PRESS_MS }],
+		['dev.loam/open-keys', { name: 'open-keys', pressedAt: -PRESS_MS }],
+	]);
 	/**
-	 * A view's request to save a file, under the sandbox's own name if the person has just pressed something in the view: the
-	 * browser tells this window so, and a view can neither press for them nor send that name. Every app's proxy has this one
-	 * origin, and Chromium tells them all of a press in any, so the focus has to be in this one too. One press is good for one
-	 * request, also one that is refused: nothing here can tell a second press from the first until the first no longer counts.
+	 * A view's request to save a file or to open the person's keys, under the sandbox's own name if the person has just pressed
+	 * something in the view: the browser tells this window so, and a view can neither press for them nor send that name. Every
+	 * app's proxy has this one origin, and Chromium tells them all of a press in any, so the focus has to be in this one too.
+	 * One press is good for one request of each kind, also one that is refused: nothing here can tell a second press from the
+	 * first until the first no longer counts.
 	 */
 	function vouched(data) {
-		if (data?.method !== 'ui/download-file') return data;
-		if (!navigator.userActivation?.isActive || !document.hasFocus()) return data;
-		if (performance.now() - pressedAt < PRESS_MS) return data;
-		pressedAt = performance.now();
-		return { ...data, method: `${SANDBOX_MESSAGE}download-file` };
+		const asked = ASKED.get(data?.method);
+		if (!asked || !navigator.userActivation?.isActive || !document.hasFocus()) return data;
+		if (performance.now() - asked.pressedAt < PRESS_MS) return data;
+		asked.pressedAt = performance.now();
+		return { ...data, method: `${SANDBOX_MESSAGE}${asked.name}` };
 	}
 	const aboutTheSandbox = (data) =>
 		typeof data?.method === 'string' && data.method.startsWith(SANDBOX_MESSAGE);

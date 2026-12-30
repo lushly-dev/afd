@@ -4,6 +4,7 @@
  * Loaded with the section's first read, as `autonomy-health.ts` is, so the settings chunk does not hold it.
  */
 
+import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type { el as makeEl } from './parts.js';
 
 /** A `workspace-app` record, as far as this list reads it. */
@@ -60,6 +61,25 @@ export const trustWords = (row: TrustRowV1, on: boolean): string =>
 		? `${row.title} is trusted. Agents can use the commands it lists, unless this deployment keeps one closed.`
 		: `${row.title} is not trusted. Agents can mostly only read in it, and they usually ask first.`;
 
+/**
+ * An app that is no longer trusted gets none of the person's keys either, until they choose one for it (app keys amendment, 6).
+ * The host that keeps them does not hear of an owner's word, so it is told here, also for an app with no key yet: it would
+ * give a reviewed one the first key that fits. Answers what to say of it, if anything.
+ */
+export async function takeKey(
+	modelKeys: LoamKernel['modelKeys'],
+	instance: string
+): Promise<string> {
+	if (!modelKeys) return '';
+	try {
+		const { success, error } = await (await modelKeys()).choose(instance, null);
+		if (success) return ' It uses none of your keys.';
+		// It asks for none.
+		if (error?.code === 'REQUEST_NOT_ALLOWED') return '';
+	} catch {}
+	return ' It may still use one of your keys: look in Keys.';
+}
+
 type Answer = { success: boolean; data?: unknown };
 type Call = (name: string, input: unknown) => Promise<Answer>;
 
@@ -78,6 +98,8 @@ export interface TrustSectionV1 {
 	/** Where the section draws, to find a switch drawn anew. */
 	root: ShadowRoot | null;
 	el: typeof makeEl;
+	/** The person's own keys, where the host keeps them. */
+	modelKeys: LoamKernel['modelKeys'];
 }
 
 /** Read the workspace's apps with `call`, for the section to draw: undefined when they could not be read. */
@@ -103,7 +125,7 @@ function trustedApps(
 	const press = async (row: TrustRowV1, id: string, on: boolean): Promise<void> => {
 		const done = await call('workspace-app-set', trustInput(row, on));
 		section.status.textContent = done.success
-			? trustWords(row, on)
+			? `${trustWords(row, on)}${on ? '' : await takeKey(section.modelKeys, row.instance)}`
 			: `${row.title} was not changed. ${section.failed(done)}`;
 		const focused = root?.activeElement?.id === id;
 		await section.read();

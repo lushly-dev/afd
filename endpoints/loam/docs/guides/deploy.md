@@ -508,6 +508,34 @@ kind = "hosted"
 skills = false
 ```
 
+### People's own AI keys (`[host] keys`)
+
+A server of your own that serves a static Loam on a person's computer can keep their keys for AI
+services, and let the apps it starts use them without seeing them (D279). It needs
+`createKeyHost` from `@lushly-dev/loam-deployment/keys`, which uses Node alone:
+
+```js
+const keys = await createKeyHost({
+  apps, // each app with `[mount.keys]`: { instance, app, services, use, trusted, lent }
+  store: systemPasswordStore(),
+  name: keysName(), // `keysName(folder)` for a trial, so that it never touches the person's keys
+  file: join(stateFolder, 'keys.json'), // dates and choices, never a key
+});
+
+// Before your own routes, for each request to the shell's address:
+if (keys.shell(request, response, { origin: 'http://127.0.0.1:8080', base: '/' })) return;
+
+// For each start of an app's server:
+const lease = keys.lend('pictures');
+const server = spawn(command, args, { env: { ...env, ...lease.env } });
+server.on('exit', () => lease.end());
+```
+
+Then set `keys = true` under `[host]` in `loam.deployment.toml` (version 5), which shows Settings, then
+Keys. Without a server that does this, leave it out: the section would only say that the keys could not
+be read. Serve the shell on loopback alone. A hosted Loam and the desktop app refuse it
+(`DEPLOYMENT_KEYS_UNAVAILABLE`).
+
 ## 3. Desktop installers (`loam-desktop`)
 
 The `loam-desktop.yml` workflow builds unsigned installers and SHA-256 checksums for Linux (`.deb`,

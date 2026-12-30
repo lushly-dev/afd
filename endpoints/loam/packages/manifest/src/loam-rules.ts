@@ -128,8 +128,8 @@ export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
 /**
  * The keys only a version 5 manifest may hold (phase 7 specification, 5.3, D194): `view.runtime`, whichever its value;
  * `ui.automations` (13.2, D230); a kit document type's `editor.kit` and `row_schema` (13.1, D229); a mounted tool's
- * `sends` (#5633), `acts_on` (#5635) and `people_only` (#6402); and the commands and kinds of a connected app's
- * document type (D263, D271). `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
+ * `sends` (#5633), `acts_on` (#5635) and `people_only` (#6402); the keys it asks for (#6509); and the commands and
+ * kinds of a connected app's document type (D263, D271). `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
  */
 export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/view/runtime' },
@@ -140,6 +140,7 @@ export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
 	{ pointer: '/mount/tools/*/sends' },
 	{ pointer: '/mount/tools/*/acts_on' },
 	{ pointer: '/mount/tools/*/people_only' },
+	{ pointer: '/mount/keys' },
 	{ pointer: '/ui/documents/*/list' },
 	{ pointer: '/ui/documents/*/open' },
 	{ pointer: '/ui/documents/*/create' },
@@ -1066,6 +1067,17 @@ function confirmRules(manifest: ManifestV6, found: Findings): void {
 	});
 }
 
+/** What an app asks a key for stands beside the choice a person makes there, so it hides nothing (#6509). */
+function keyRules({ mount }: ManifestV6, found: Findings): void {
+	if (!mount?.keys || !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(mount.keys.use)) return;
+	found.refuse(
+		'MANIFEST_TEXT_INVALID',
+		'/mount/keys/use',
+		"It holds a control or invisible character, and it reaches a person's screen.",
+		'Remove that character.'
+	);
+}
+
 /** A tool for people only that `mount.only` leaves out is no command at all: a misspelt one keeps nothing (#6402). */
 function peopleOnlyRules({ mount, plugin }: ManifestV6, found: Findings): void {
 	const only = mount?.only;
@@ -1434,6 +1446,7 @@ export function loamRules(manifest: ManifestV6): { refusals: Finding[]; warnings
 	textRules(manifest, found);
 	confirmRules(manifest, found);
 	peopleOnlyRules(manifest, found);
+	keyRules(manifest, found);
 	agentRules(manifest, found);
 	return found;
 }

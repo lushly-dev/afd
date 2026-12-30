@@ -270,6 +270,12 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 						: `\`${key}\` is not an effect Loam admits.`,
 				suggestion: 'Declare `plugin-state`, `store-write` or `external` instead.',
 			};
+		case '/mount/keys/services/*':
+			return {
+				code: 'MANIFEST_INVALID',
+				message: `\`${key}\` is not a service Loam keeps keys for.`,
+				suggestion: 'Use `anthropic`, `openai` or `gemini`.',
+			};
 		case '/commands/*/approval':
 			return {
 				code: 'MANIFEST_APPROVAL_UNAVAILABLE',

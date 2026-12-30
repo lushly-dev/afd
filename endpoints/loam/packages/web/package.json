@@ -53,6 +53,7 @@
 		"@lushly-dev/loam-app-notes": "workspace:*",
 		"@lushly-dev/loam-app-tally": "workspace:*",
 		"@lushly-dev/loam-app-tasks": "workspace:*",
+		"@lushly-dev/loam-deployment": "workspace:*",
 		"@lushly-dev/loam-host": "workspace:*",
 		"@lushly-dev/loam-identity": "workspace:*",
 		"@lushly-dev/loam-sdk": "workspace:*",

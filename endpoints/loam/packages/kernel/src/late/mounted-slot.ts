@@ -75,7 +75,16 @@ export function openSlot(
 	>();
 	let slotSubs: MountedSlotSubscriptionsV1 | undefined;
 	/** Loaded once, so requests keep their order: a second load may be ready before the first. */
-	let saves: Promise<typeof import('./page-save.js')> | undefined;
+	let asks: Promise<typeof import('./page-save.js')> | undefined;
+	/** What the page may ask for as the person presses something in it. */
+	const ask =
+		(what: 'savePage' | 'openKeys'): NonNullable<ViewBroker['downloadFile']> =>
+		(params, pressed, seen) => {
+			asks ??= import('./page-save.js');
+			return asks.then((made) =>
+				made[what](deps as PageSaveDeps, { instance, live, seen, ends: told }, params, pressed)
+			);
+		};
 	const pruneSlotSubs = () => {
 		if (slotSubs && slotSubs.recheck?.() === false) {
 			slotSubs = undefined;
@@ -131,14 +140,8 @@ export function openSlot(
 				},
 				subscribe: (uri) => subscriptions()?.subscribe(uri),
 				unsubscribe: (uri) => subscriptions()?.unsubscribe(uri),
-				save:
-					deps.apps().download &&
-					((params, pressed, seen) => {
-						saves ??= import('./page-save.js');
-						return saves.then(({ savePage }) =>
-							savePage(deps as PageSaveDeps, { instance, live, seen, ends: told }, params, pressed)
-						);
-					}),
+				save: deps.apps().download && ask('savePage'),
+				keys: deps.apps().modelKeys && ask('openKeys'),
 			},
 			deps.limits,
 			() => (deps.clock ?? Date).now(),
@@ -208,6 +211,7 @@ function slotBroker(
 		subscribe: (uri: string) => Promise<void> | undefined;
 		unsubscribe: (uri: string) => Promise<void> | undefined;
 		save: ViewBroker['downloadFile'];
+		keys: ViewBroker['openKeys'];
 	},
 	limits: MountedSlotDeps['limits'],
 	clock: () => number,
@@ -303,6 +307,7 @@ function slotBroker(
 	return {
 		sandboxOrigin,
 		downloadFile: read.save,
+		openKeys: read.keys,
 		// The gate on every message the frame sends, as a view app's guard's (phase 4's section 11).
 		admit(message) {
 			const { method } = (message ?? {}) as { method?: unknown };

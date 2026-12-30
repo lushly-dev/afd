@@ -19,8 +19,9 @@ Every manifest-owned object in a Loam app manifest is closed (`additionalPropert
 | --- | --- |
 | `/` (root) | `manifest_version`, `protocol`, `afd_contract`, `plugin`, `mount`, `grants`, `commands`, `contexts`, `skills`, `config`, `ui`, `native`, `view`, `app`, `calls`, `agents` |
 | `/plugin` | `id`, `title`, `version`, `description`, `kind`, `domains`, `homepage`, `license` |
-| `/mount` | `prefix`, `transport`, `only`, `tools` |
+| `/mount` | `prefix`, `transport`, `only`, `tools`, `keys` |
 | `/mount/tools/*` | `tool`, `name`, `effects`, `sends`, `acts_on`, `people_only` |
+| `/mount/keys` | `services`, `use` |
 | `/grants/*` | `name`, `required`, `reason` |
 | `/commands/*` | `name`, `title`, `description`, `effects`, `input_schema`, `returns`, `category`, `tags`, `version`, `requires`, `contexts`, `confirm_prompt`, `destructive`, `undoable`, `approval`, `execution_time`, `expose`, `examples`, `errors`, `tool_meta` |
 | `/commands/*/expose` | `mcp`, `agent`, `cli`, `palette`, `apps` |

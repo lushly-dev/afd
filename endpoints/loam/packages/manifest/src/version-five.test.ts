@@ -23,6 +23,10 @@ const PEOPLE_ONLY = JSON.parse(
 	}>;
 };
 
+const MODEL_KEYS = JSON.parse(
+	readFileSync(new URL('../test/fixtures/model-key-cases.json', import.meta.url), 'utf8')
+) as { cases: Array<{ name: string; version: number; keys: unknown; admitted: boolean }> };
+
 /** Groceries' version 5 manifest (`kernel/scenarios/p7-drafts.ts`, D212), with a view when `view` is set. */
 const groceries = (
 	view: Record<string, unknown> = { runtime: 'worker', handlers: 'dist/handlers.js' },
@@ -133,6 +137,7 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 			{ pointer: '/mount/tools/*/sends' },
 			{ pointer: '/mount/tools/*/acts_on' },
 			{ pointer: '/mount/tools/*/people_only' },
+			{ pointer: '/mount/keys' },
 			{ pointer: '/ui/documents/*/list' },
 			{ pointer: '/ui/documents/*/open' },
 			{ pointer: '/ui/documents/*/create' },
@@ -322,6 +327,31 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 		expect(readManifest(approves(each.version, each.tools, each.specialist, each.only)).ok).toBe(
 			each.admitted
 		);
+	});
+
+	const asks = (version: number, keys: unknown) => {
+		const { agents: _none, ...app } = approves(version, [{ tool: 'picture-crop' }], null) as {
+			agents?: unknown;
+			mount: object;
+		};
+		return readManifest({ ...app, mount: { ...app.mount, keys } });
+	};
+
+	it.each(MODEL_KEYS.cases)('#6509: mount.keys, shared with the desktop: $name', (each) => {
+		const read = asks(each.version, each.keys);
+		expect(read.ok).toBe(each.admitted);
+		if (!read.ok) {
+			expect(read.refusals.map(({ key }) => key)).toEqual([expect.stringMatching(/^mount\.keys/)]);
+		}
+	});
+
+	it('#6509: an unknown service is refused with the names of those there are', () => {
+		const read = asks(5, { services: ['example'], use: 'make pictures' });
+		expect(read.ok === false && read.refusals).toMatchObject([
+			{ code: 'MANIFEST_INVALID', key: 'mount.keys.services[0]' },
+		]);
+		const said = JSON.stringify(read.ok === false && read.refusals);
+		for (const service of ['anthropic', 'openai', 'gemini']) expect(said).toContain(service);
 	});
 
 	it('P7-A8: a headless worker app, Groceries, reads with its .js handlers', () => {

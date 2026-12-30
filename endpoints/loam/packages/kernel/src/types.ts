@@ -185,7 +185,38 @@ export interface LoamKernel {
 		document: string,
 		options?: { look?: boolean }
 	) => Promise<DocumentPageV1>;
+	/** The person's own keys for AI services (#6509). Absent before stage B, and where the host keeps none. */
+	readonly modelKeys?: KernelPorts['modelKeys'];
 	dispose(): Promise<void>;
+}
+
+/** Which services have a key, and which key each app uses (app keys amendment, 5.1). No key is ever in it. */
+export interface ModelKeyListV1 {
+	version: 1;
+	/** `saved` is an ISO date while there is a key. `checked` is false for one its service was not asked about. */
+	services: Array<{ id: string; title: string; saved: string | null; checked: boolean }>;
+	/** `use` completes "Asks for a key to …". `picked` is true for the host's own first pick, which no person chose. `lent` is false for an app whose server the host does not start. */
+	apps: Array<{
+		instance: string;
+		services: string[];
+		use: string;
+		uses: string | null;
+		picked: boolean;
+		lent: boolean;
+	}>;
+}
+
+/**
+ * The person's own keys, which the host keeps: what the Keys section of Settings does with them. It is the chrome's alone. No
+ * command, app or agent reaches it, and the journal has no entry of it.
+ */
+export interface ModelKeysV1 {
+	read(): Promise<CommandResult<ModelKeyListV1>>;
+	/** Which service's key an app uses, or null for none. */
+	choose(instance: string, uses: string | null): Promise<CommandResult<ModelKeyListV1>>;
+	remove(service: string): Promise<CommandResult<ModelKeyListV1>>;
+	/** Opens the host's own window for a key. Call it while the person's click is handled, or the browser may stop it. */
+	add(service: string): void;
 }
 
 /**
@@ -543,6 +574,8 @@ export interface KernelPorts {
 	 * Absent where the host has no such way, and then no page is told that it may save one.
 	 */
 	download?: ((name: string, file: Blob) => Promise<void>) | undefined;
+	/** The person's own keys, where this host keeps them (app keys amendment, #6509). It loads with the first use. */
+	modelKeys?: (() => Promise<ModelKeysV1>) | undefined;
 	/**
 	 * Run `fn` at `at` on the kernel's clock, for the session's expiry timer and the membership
 	 * read's timeout; tests with a fake. Absent, `identity/` uses `setTimeout`.
@@ -744,6 +777,13 @@ export interface ViewBroker {
 	 * the page is in sight now. Absent where this host saves none, and then the page is not told that it may.
 	 */
 	readonly downloadFile?:
+		| ((params: unknown, pressed: boolean, seen: () => boolean) => Promise<Record<string, never>>)
+		| undefined;
+	/**
+	 * `dev.loam/open-keys`: open the Keys section for the person, a mounted view's alone (app keys amendment, 9). `pressed`
+	 * and `seen` as `downloadFile` has them. Absent where the host keeps no keys, and then the page is not told that it may.
+	 */
+	readonly openKeys?:
 		| ((params: unknown, pressed: boolean, seen: () => boolean) => Promise<Record<string, never>>)
 		| undefined;
 	/** The kernel's gate on every message the view's frame sends, which the chrome's channel calls first. */

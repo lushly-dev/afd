@@ -322,7 +322,12 @@ export function projectionOf(
 	const host: ProjectionV5['host'] = isHostVersion
 		? kind === 'hosted'
 			? { kind, kernel: 'api/kernel', ...(skillsDisabled ? { skills: false } : {}) }
-			: { kind, ...(skillsDisabled ? { skills: false } : {}) }
+			: {
+					kind,
+					...(skillsDisabled ? { skills: false } : {}),
+					// This host keeps people's own model keys and lends their use to apps (#6509).
+					...(deployment.deployment_version === 5 && deployment.host?.keys ? { keys: true } : {}),
+				}
 		: undefined;
 	// The copilot's providers: each one's id, kind and model, never its key or endpoint (phase 5 specification, 4.1).
 	const providers =

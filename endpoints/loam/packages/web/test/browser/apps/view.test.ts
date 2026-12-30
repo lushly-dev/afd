@@ -948,7 +948,7 @@ describe('P2-E13: E2: what a hostile view can reach', () => {
 			const answer = await rpc(inner, method);
 			expect(answer.error?.code, method).toBe(-32601);
 		}
-		expect((await rpc(inner, 'ui/open-link')).error?.data?.suggestion).toContain('Phase 5');
+		expect((await rpc(inner, 'ui/open-link')).error?.data?.suggestion).toBe('Leave it out');
 
 		// `resources/read` is its own resources, and not the handler frame's page beside them.
 		const own = await rpc(inner, 'resources/read', { uri: RESOURCE });

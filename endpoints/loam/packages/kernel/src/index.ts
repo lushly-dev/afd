@@ -209,6 +209,8 @@ export {
 	type McpTool,
 	type McpToolCallResult,
 	type McpToolList,
+	type ModelKeyListV1,
+	type ModelKeysV1,
 	type MountedUiSlotV1,
 	type MountResourceSubscribeOptions,
 	type MountResourceSubscription,
