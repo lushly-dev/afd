@@ -409,6 +409,44 @@ describe('Todo Adapter', () => {
 			expect(handler).not.toHaveBeenCalled();
 		});
 
+		it.each([
+			[{ clearFirst: 'false' }, ['clearFirst must be a boolean']],
+			[
+				{ clearFirst: 0, todos: 'bad' },
+				['clearFirst must be a boolean', "Fixture 'todos' must be an array"],
+			],
+			[{ todos: [{ title: 'A', completed: 0 }] }, ['todos[0].completed must be a boolean']],
+			[
+				{
+					clearFirst: 1,
+					todos: [
+						{ title: 'A', completed: 'false' },
+						{ title: 'B', completed: 1 },
+					],
+				},
+				[
+					'clearFirst must be a boolean',
+					'todos[0].completed must be a boolean',
+					'todos[1].completed must be a boolean',
+				],
+			],
+		])('rejects invalid flags before any command for %j', async (input, errors) => {
+			const fixture = { app: 'todo', ...input };
+			const handler = vi.fn().mockResolvedValue({ success: true, data: { id: 'test-1' } });
+			const message = `Invalid fixture: ${errors.join('; ')}`;
+
+			await expect(todoAdapter.fixture.apply(fixture, { cli: 'todo', handler })).rejects.toThrow(
+				message
+			);
+			expect(await applyFixture(fixture, handler)).toEqual({
+				success: false,
+				error: message,
+				appliedCommands: [],
+			});
+			expect(handler).not.toHaveBeenCalled();
+			expect(await validateFixture(todoAdapter, fixture)).toEqual({ valid: false, errors });
+		});
+
 		it('returns an error and runs nothing when todos is not an array', async () => {
 			const handler = vi.fn().mockResolvedValue({ success: true });
 
@@ -424,6 +462,21 @@ describe('Todo Adapter', () => {
 				"a custom adapter's app",
 				{ app: 'my-todo', todos: [{ title: 'A' }] },
 				['todo-clear', 'todo-create'],
+			],
+			[
+				'null flags',
+				{ app: 'todo', clearFirst: null, todos: [{ title: 'A', completed: null }] },
+				['todo-clear', 'todo-create'],
+			],
+			[
+				'false flags',
+				{ app: 'todo', clearFirst: false, todos: [{ title: 'A', completed: false }] },
+				['todo-create'],
+			],
+			[
+				'true flags',
+				{ app: 'todo', clearFirst: true, todos: [{ title: 'A', completed: true }] },
+				['todo-clear', 'todo-create', 'todo-toggle'],
 			],
 			['null todos', { app: 'todo', todos: null }, ['todo-clear']],
 			[

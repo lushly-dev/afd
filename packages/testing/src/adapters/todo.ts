@@ -229,19 +229,23 @@ function assertTodoSeeds(fixture: unknown): asserts fixture is Omit<TodoFixture,
 }
 
 /**
- * Name each bad entry. Null `todos`, `description` and `priority` pass, since fixtures
- * holding them apply. The app's own limits, such as a title's length, stay with `todo-create`.
+ * Treat null optional fields as omitted. The app's own limits, such as a title's
+ * length, stay with `todo-create`.
  */
 function findSeedErrors(fixture: unknown): string[] {
 	if (!isPlainRecord(fixture)) {
 		return ['Fixture must be an object'];
 	}
+	const errors: string[] = [];
+	if (typeof (fixture.clearFirst ?? true) !== 'boolean') {
+		errors.push('clearFirst must be a boolean');
+	}
 	const todos = fixture.todos ?? [];
 	if (!Array.isArray(todos)) {
-		return ["Fixture 'todos' must be an array"];
+		errors.push("Fixture 'todos' must be an array");
+		return errors;
 	}
 
-	const errors: string[] = [];
 	for (let i = 0; i < todos.length; i++) {
 		const todo: unknown = todos[i];
 		if (!isPlainRecord(todo)) {
@@ -253,6 +257,9 @@ function findSeedErrors(fixture: unknown): string[] {
 		}
 		if (typeof (todo.description ?? '') !== 'string') {
 			errors.push(`todos[${i}].description must be a string`);
+		}
+		if (typeof (todo.completed ?? false) !== 'boolean') {
+			errors.push(`todos[${i}].completed must be a boolean`);
 		}
 		if (!['low', 'medium', 'high'].includes((todo.priority ?? 'medium') as string)) {
 			errors.push(`todos[${i}].priority must be 'low', 'medium', or 'high'`);
