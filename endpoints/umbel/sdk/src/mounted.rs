@@ -289,12 +289,14 @@ impl LogServices for Services {
 impl PackServices for Services {
     fn pack_list(&self, pack: &str) -> Result<Vec<String>, HostError> {
         let directory = format!("{}/", self.pack_directory(pack)?);
-        Ok(self
+        let mut names: Vec<_> = self
             .shared
             .assets
             .iter()
             .filter_map(|asset| asset.path.strip_prefix(&directory).map(str::to_owned))
-            .collect())
+            .collect();
+        names.sort();
+        Ok(names)
     }
 
     fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
@@ -449,6 +451,14 @@ mod tests {
             }"#,
         },
         Asset {
+            path: "packs/starter/z.txt",
+            bytes: b"z",
+        },
+        Asset {
+            path: "packs/starter/pack.toml",
+            bytes: b"",
+        },
+        Asset {
             path: "packs/starter/data/file.txt",
             bytes: b"hi",
         },
@@ -482,7 +492,10 @@ mod tests {
     #[test]
     fn pack_paths_are_normalised_and_refused_as_the_host_does() {
         let services = services();
-        assert_eq!(services.pack_list("starter").unwrap(), ["data/file.txt"]);
+        assert_eq!(
+            services.pack_list("starter").unwrap(),
+            ["data/file.txt", "pack.toml", "z.txt"]
+        );
         for path in ["data/file.txt", "./data/file.txt", "data/.//file.txt"] {
             assert_eq!(
                 services.pack_read("starter", path).unwrap(),
