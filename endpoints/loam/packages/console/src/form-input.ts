@@ -166,6 +166,40 @@ function lackingValueFor(field: FormField): FormValue {
 	return defaultValueFor(field);
 }
 
+/** Compare JSON by value, allowing only schema defaults for keys absent from the saved call. */
+function preserves(data: unknown, sent: unknown, field?: FormField, raw?: FormValue): boolean {
+	if (data === sent) return true;
+	if (field?.control === 'union') {
+		const selected = raw as FormUnionValue;
+		return preserves(data, sent, field.branches?.[selected.branch]?.field, selected.value);
+	}
+	if (Array.isArray(data) && Array.isArray(sent)) {
+		return (
+			data.length === sent.length &&
+			data.every((item, i) =>
+				preserves(item, sent[i], field?.itemField, Array.isArray(raw) ? raw[i] : undefined)
+			)
+		);
+	}
+	if (!isObject(data) || !isObject(sent)) return false;
+	return preservesObject(data, sent, field?.fields, raw as FormObjectValue);
+}
+
+function preservesObject(
+	data: Schema,
+	sent: Schema,
+	fields?: readonly FormField[],
+	raw?: FormValues
+): boolean {
+	if (Object.keys(data).some((key) => !Object.hasOwn(sent, key))) return false;
+	return Object.keys(sent).every((key) => {
+		const child = fields?.find((candidate) => candidate.name === key);
+		return Object.hasOwn(data, key)
+			? preserves(data[key], sent[key], child, raw?.[key])
+			: preserves(child?.schemaDefault, sent[key]);
+	});
+}
+
 /** Convert an existing JSON value into the form value shape for `field` (for "Load into form"). */
 export function valueFromData(field: FormField, data: unknown): FormValue {
 	if (data === undefined) return defaultValueFor(field);
@@ -193,18 +227,22 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 		case 'array': {
 			if (!Array.isArray(data) || !field.itemField) return [];
 			const item = field.itemField;
-			return data.map((entry) => valueFromData(item, entry));
+			return markLoaded(data.map((entry) => valueFromData(item, entry)));
 		}
 		case 'union': {
 			const branches = field.branches ?? [];
+			let readable: FormUnionValue | undefined;
 			for (let i = 0; i < branches.length; i++) {
 				const branch = branches[i] as FormBranch;
 				const candidate = valueFromData(branch.field, data);
 				const probe = readForm({ fields: [branch.field] }, { [branch.field.name]: candidate });
-				if (probe.ok && matchesBranchType(branch.field, data)) {
-					return { branch: i, value: candidate };
-				}
+				if (!probe.ok || !matchesBranchType(branch.field, data)) continue;
+				const value = { branch: i, value: candidate };
+				if (preserves(data, probe.input[branch.field.name], branch.field, candidate)) return value;
+				readable ??= value;
 			}
+			// Let the caller detect a lossy read instead of mistaking it for an unfinished call.
+			if (readable) return readable;
 			// Prefer a complete set of choices, then the fixed choices alone (e.g. shell-open's kind).
 			const matching = (fixedOnly: boolean) =>
 				branches.findIndex(
@@ -247,6 +285,19 @@ export function valuesFromInput(
 				: lackingValueFor(field),
 		])
 	);
+}
+
+/** Keep unfinished fields editable, but never offer to run a different, valid call. */
+export function loadFormValues(model: FormModel, input: Schema): FormValues | undefined {
+	const values = valuesFromInput(model, input);
+	const whole = model.fields[0]?.whole ? model.fields[0] : undefined;
+	if (!whole && Object.keys(input).some((key) => !Object.hasOwn(values, key))) return undefined;
+	const reading = readForm(model, values);
+	if (!reading.ok) return values;
+	const same = whole
+		? preserves(input, reading.input, whole, values[whole.name])
+		: preservesObject(input, reading.input, model.fields, values);
+	return same ? values : undefined;
 }
 
 /** Validate raw JSON text from the explicit JSON fallback editor before dispatch. */

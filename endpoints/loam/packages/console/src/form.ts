@@ -64,6 +64,8 @@ export type FormValue =
 	| FormUnionValue;
 
 export interface FormField {
+	/** An explicit schema default, distinct from a control's initial value. */
+	schemaDefault?: unknown;
 	/** The property's name. */
 	name: string;
 	/** This field's value is the whole input, for a root that lists no properties. */
