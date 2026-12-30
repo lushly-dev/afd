@@ -50,6 +50,7 @@ export function nextCellLocationForKey<
   activeCell: VioletDataGridNavigationLocationLike | null;
   key: string;
   metaKey: boolean;
+  pageRows?: number | undefined;
 }): { rowId: string; columnId: string } | null {
   const fallback = firstCellLocation(options.rows, options.columns);
   const current = options.activeCell ?? fallback;
@@ -71,6 +72,14 @@ export function nextCellLocationForKey<
   let nextColumnIndex = columnIndex;
 
   switch (options.key) {
+    case "PageUp":
+    case "PageDown":
+      if (!options.pageRows) return null;
+      nextRowIndex =
+        options.key === "PageUp"
+          ? Math.max(0, rowIndex - options.pageRows)
+          : Math.min(lastRowIndex, rowIndex + options.pageRows);
+      break;
     case "ArrowUp":
       nextRowIndex = Math.max(0, rowIndex - 1);
       break;

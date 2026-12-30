@@ -14893,6 +14893,16 @@
               "default": "new WeakMap<HTMLElement, string | null>()"
             },
             {
+              "kind": "method",
+              "name": "#pageRows",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "number | undefined"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "#parkingFocusOnScrollContainer",
               "privacy": "private",
@@ -17315,7 +17325,7 @@
             {
               "name": "options",
               "type": {
-                "text": "{\n  rows: RowLike[];\n  columns: ColumnLike[];\n  activeCell: VioletDataGridNavigationLocationLike | null;\n  key: string;\n  metaKey: boolean;\n}"
+                "text": "{\n  rows: RowLike[];\n  columns: ColumnLike[];\n  activeCell: VioletDataGridNavigationLocationLike | null;\n  key: string;\n  metaKey: boolean;\n  pageRows?: number | undefined;\n}"
               }
             }
           ]

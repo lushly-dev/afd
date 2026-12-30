@@ -661,6 +661,14 @@ export class VioletDataGridFocusController {
     );
   }
 
+  #pageRows(): number | undefined {
+    const scroll = this.#deps.getScrollContainer();
+    if (!this.#grid.virtualize || !this.#grid.stickyHeader || !scroll) return undefined;
+    const headerHeight = scroll.querySelector("thead")?.offsetHeight ?? 0;
+    const rowHeight = this.getActiveCellElement()?.offsetHeight || this.#grid.estimatedRowHeight;
+    return Math.max(1, Math.floor((scroll.clientHeight - headerHeight) / rowHeight));
+  }
+
   #focusActions(): GridCellFocusActions {
     return {
       handleRowModeBodyKeydown: (e) => this.#handleRowModeBodyKeydown(e),
@@ -679,6 +687,10 @@ export class VioletDataGridFocusController {
           columns: this.#grid.presentedColumns,
           activeCell: this.#grid.activeCell,
           key: key ?? e.key,
+          pageRows:
+            !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "PageDown" || e.key === "PageUp")
+              ? this.#pageRows()
+              : undefined,
           metaKey: e.ctrlKey || e.metaKey,
         }) as VioletDataGridCellLocation | null,
       setActiveCell: (loc, opts) => this.setActiveCell(loc, opts),
