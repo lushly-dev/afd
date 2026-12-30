@@ -255,6 +255,7 @@ function formatAssertionFailures(failures: AssertionResult[]): string {
 }
 
 function formatAssertionFailure(failure: AssertionResult): string {
+	if (failure.matcher === 'array' && failure.description) return failure.description;
 	// Formatting the value again would run its getters and read inherited items in sparse results.
 	if (
 		['length', 'minLength', 'maxLength'].includes(failure.matcher) &&

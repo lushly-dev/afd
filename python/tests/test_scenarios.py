@@ -697,6 +697,19 @@ class TestInProcessExecutor:
         assert result.outcome == "fail"
         assert result.failed_steps == 1
 
+    async def test_report_list_type_at_step(self):
+        async def handler(cmd, inp):
+            return {"success": True, "data": {"items": "x"}}
+
+        executor = InProcessExecutor(InProcessExecutorConfig(handler=handler))
+        expect = Expectation(success=True, data={"items": [{"id": 1}]})
+        scenario = self._make_scenario(steps=[Step(command="item-list", expect=expect)])
+        result = await executor.execute(scenario)
+
+        assert (
+            result.step_results[0].error.message == "data.items expected an array, received string"
+        )
+
     async def test_stop_on_failure(self):
         call_count = 0
 
@@ -1647,12 +1660,49 @@ class TestArraysHoldingObjects:
         assert failed[0].description == "\u2717 data.violations.length equals 1 (got 2)"
         assert any(a.path == "data.violations[0].number" for a in result.assertions)
 
-    def test_fail_when_actual_is_not_a_list(self):
+    @pytest.mark.parametrize(
+        ("items", "kind"),
+        [
+            ("x", "string"),
+            ("none", "string"),
+            (None, "null"),
+            (1, "number"),
+            ({}, "object"),
+            (False, "boolean"),
+        ],
+    )
+    def test_fail_when_actual_is_not_a_list(self, items, kind):
         result = evaluate_result(
-            {"success": True, "data": {"violations": "none"}},
-            Expectation(success=True, data={"violations": [{"number": 203}]}),
+            {"success": True, "data": {"items": items}},
+            Expectation(success=True, data={"items": [{"id": 1}]}),
         )
         assert result.passed is False
+        assert [(a.path, a.description) for a in result.assertions if not a.passed] == [
+            ("data.items", f"data.items expected an array, received {kind}")
+        ]
+
+    @pytest.mark.parametrize("matcher", ["containsMatch", "every"])
+    def test_nested_list_items(self, matcher):
+        def check_nested(items):
+            return evaluate_result(
+                {"success": True, "data": {"groups": [{"items": items}]}},
+                Expectation(success=True, data={"groups": {matcher: {"items": [{"id": 1}]}}}),
+            ).passed
+
+        for items in ["x", None, 1, {}, [{"id": 2}]]:
+            assert check_nested(items) is False
+        assert check_nested([{"id": 1}]) is True
+
+    def test_item_match_and_explicit_text_length(self):
+        expected = Expectation(success=True, data={"items": [{"id": 1}]})
+        assert evaluate_result({"success": True, "data": {"items": [{"id": 1}]}}, expected).passed
+        assert not evaluate_result(
+            {"success": True, "data": {"items": [{"id": 2}]}}, expected
+        ).passed
+        assert evaluate_result(
+            {"success": True, "data": {"items": "x"}},
+            Expectation(success=True, data={"items": {"length": 1}}),
+        ).passed
 
     def test_plain_lists_and_equals_matcher_compare_whole(self):
         assert self._check({"ids": [1, 2]}).passed is True
