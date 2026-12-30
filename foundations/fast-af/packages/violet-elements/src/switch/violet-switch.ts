@@ -107,9 +107,9 @@ const styles = css`
         pointer-events: none;
         inline-size: var(--_track-inline-size);
         block-size: var(--_track-block-size);
-        border: var(--_track-border-width) solid var(--_border-strong);
+        border: var(--_track-border-width) solid color-mix(in srgb, var(--_field-border) 96%, var(--_field-text));
         border-radius: calc(var(--_radius-sm) + var(--_track-padding));
-        background: var(--_border-strong);
+        background: color-mix(in srgb, var(--_field-border) 96%, var(--_field-text));
         box-shadow: var(--_track-edge);
         transition:
             background-color var(--_duration-fast) var(--_easing-standard),

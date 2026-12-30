@@ -91,7 +91,7 @@ const styles = css`
         place-items: center;
         inline-size: var(--_control-size);
         block-size: var(--_control-size);
-        border: 1px solid var(--_border-strong);
+        border: 1px solid color-mix(in srgb, var(--_field-border) 96%, var(--_field-text));
         border-radius: var(--_radius-sm);
         background: var(--_surface-card);
         transition:

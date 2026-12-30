@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import "../button/violet-button.define";
 import "../calendar/violet-calendar.define";
 import "../card/violet-card.define";
+import "../checkbox/violet-checkbox.define";
 import "../conversation/violet-tool-result-card.define";
 import "../data-grid/violet-data-grid.define";
 import "../data-grid/violet-data-grid-attachment-cell.define";
@@ -12,7 +13,9 @@ import "../data-grid/violet-data-grid-pill-select.define";
 import "../data-grid/violet-data-grid-rating.define";
 import "../data-grid/violet-data-grid-reference-picker.define";
 import "../dialog/violet-dialog.define";
+import "../radio/violet-radio.define";
 import "../select/violet-select.define";
+import "../switch/violet-switch.define";
 import "../text/violet-text.define";
 import "../text-field/violet-text-field.define";
 import "./violet-theme.define";
@@ -213,6 +216,51 @@ describe("violet-token-defaults", () => {
         );
         expect(contrastRatio(border, bg), `${mode} ${selector}`).toBeGreaterThanOrEqual(3);
       }
+
+      if (mode === "unthemed") return;
+
+      const checkControls = async (...surfaces: string[]) => {
+        // Mount after applying the theme so transitions cannot mask the resting colors.
+        root.innerHTML = `
+                <violet-checkbox>Choice</violet-checkbox>
+                <violet-radio>Option</violet-radio>
+                <violet-switch>Setting</violet-switch>
+            `;
+        await nextFrame();
+        // Let the browser resolve translucent and mixed colors to sRGB pixels.
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        for (const tag of ["violet-checkbox", "violet-radio", "violet-switch"]) {
+          const host = root.querySelector(tag)!;
+          const control = getComputedStyle(host.shadowRoot!.querySelector('[part="control"]')!);
+          // The off track fills the switch up to its edge (zero-width border).
+          const color = tag === "violet-switch" ? control.backgroundColor : control.borderTopColor;
+          for (const surface of surfaces) {
+            const bg = compositeOver(resolveColor(surface, root), [255, 255, 255]);
+            ctx.fillStyle = `rgb(${bg.join(",")})`;
+            ctx.fillRect(0, 0, 1, 1);
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, 1, 1);
+            const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+            const ratio = contrastRatio([r!, g!, b!], bg);
+            expect.soft(ratio, `${mode} ${tag} ${color} on ${surface}`).toBeGreaterThanOrEqual(3);
+          }
+        }
+      };
+      await checkControls("var(--violet-color-surface-page)", "var(--violet-color-surface-card)");
+
+      // A theme can use quieter borders for decoration than for form fields.
+      const light = mode === "light";
+      const card = light ? "#fff" : "#1c1b18";
+      root.style.setProperty("--violet-color-surface-card", card);
+      root.style.setProperty(
+        "--violet-color-border-strong",
+        light ? "rgba(28, 26, 13, 0.35)" : "rgba(255, 248, 235, 0.26)",
+      );
+      root.style.setProperty(
+        "--violet-color-field-border",
+        light ? "rgba(28, 26, 13, 0.55)" : "rgba(255, 248, 235, 0.45)",
+      );
+      await checkControls(card);
     },
   );
 });
