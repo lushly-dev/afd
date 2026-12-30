@@ -2,9 +2,9 @@
   "path": "src/botcore/commands/skill/seed.py",
   "upstream_sha256": "493177197b3fc4aa0a0de00e5d1c8e25379df772261ed52a67417f1c7754197b",
   "staged_sha256": "493177197b3fc4aa0a0de00e5d1c8e25379df772261ed52a67417f1c7754197b",
-  "current_import_sha256": "085926fdcaca764cd47eb0912b85ea6f8976559a93d762caa8497264737dfd78",
+  "current_import_sha256": "65d224b18bc5d0b1af1f82bae25c3b4102ea0dd359a95a3f09a908af4aa3b3f9",
   "stage_classification": "unchanged-upstream",
   "stage_reason": "Staged bytes match the immutable upstream Git object",
   "import_classification": "modified-after-staging",
-  "import_reason": "Remove managed copies of retired skills; report copies seed must keep; Fix six skill and skill-usage faults (lushly-dev/afd#6034)"
+  "import_reason": "Remove managed copies of retired skills; report copies seed must keep; Fix six skill and skill-usage faults (lushly-dev/afd#6034); Remove the unused Windows type ignore in _is_link (#6520)"
 }

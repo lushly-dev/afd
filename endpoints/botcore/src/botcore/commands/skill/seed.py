@@ -266,7 +266,7 @@ def _is_link(path: Path) -> bool:
         return True
     if sys.platform == "win32":
         try:
-            attrs = path.lstat().st_file_attributes  # type: ignore[attr-defined]
+            attrs = path.lstat().st_file_attributes
         except (OSError, AttributeError):
             return False
         return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
