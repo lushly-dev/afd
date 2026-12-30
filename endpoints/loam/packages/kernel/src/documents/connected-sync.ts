@@ -366,14 +366,14 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 			const back = source?.goneAt !== null || record.status === 'trashed';
 			const renamed = title !== entry.title;
 			const moved = entry.updatedAt !== null && entry.updatedAt !== source?.updatedAt;
-			const sorted = entry.kind !== undefined && entry.kind !== source?.kind;
+			const sorted = entry.kind !== undefined && (entry.kind ?? undefined) !== source?.kind;
 			if ((!back && !renamed && !moved && !sorted) || leave(id)) continue;
 			if (back) done.returned += 1;
 			if (renamed || moved || sorted) done.changed += 1;
 			changes.set(id, (held) => {
 				// The app's own time, or now for a new title it gives no new time for. A later change here stays the latest.
 				const time = moved ? at_ : renamed ? now : 0;
-				const kind = entry.kind ?? held.source?.kind;
+				const kind = entry.kind === undefined ? held.source?.kind : entry.kind;
 				return {
 					title: entry.title,
 					writers: { ...held.writers, title: writer },
@@ -381,7 +381,7 @@ export function connectedSync(deps: DocumentCommandDeps, kit: DocumentKit) {
 						id: entry.id,
 						updatedAt: entry.updatedAt ?? held.source?.updatedAt ?? null,
 						goneAt: null,
-						...(kind === undefined ? {} : { kind }),
+						...(typeof kind === 'string' ? { kind } : {}),
 					},
 					...(time > held.updatedAt ? { updatedAt: time, updatedBy: by } : {}),
 					// One put in the trash once it was gone comes back out with it.

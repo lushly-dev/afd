@@ -614,6 +614,57 @@ describe('D263: what a connected app holds is listed in its project', () => {
 		await kernel.dispose();
 	});
 
+	it.each([
+		['sheet', 'chart', 'Book', 'chart', 1],
+		['sheet', 'future', 'Book', undefined, 1],
+		['sheet', 'future', 'Renamed', undefined, 1],
+		['future', 'sheet', 'Book', 'sheet', 1],
+		['sheet', undefined, 'Book', 'sheet', 0],
+		['sheet', undefined, 'Renamed', 'sheet', 1],
+		['future', 'future', 'Book', undefined, 0],
+	] as const)(
+		'syncs and replays a kind from %s to %s with title %s',
+		async (first, next, title, expected, changed) => {
+			const type = {
+				...TYPE,
+				list: { ...TYPE.list, kind: 'kind' },
+				kinds: [
+					{ id: 'sheet', title: 'Sheet' },
+					{ id: 'chart', title: 'Chart' },
+				],
+			};
+			const { kernel, app, atlas, journal, packages } = await started(undefined, {
+				documents: [type],
+			});
+			app.answer = { pictures: [{ id: 'b', title: 'Book', kind: first }] };
+			expect((await sync(kernel, atlas)).data?.types[0]?.added).toBe(1);
+			expect((await list(kernel, atlas))[0]?.source?.kind).toBe(
+				first === 'future' ? undefined : first
+			);
+			app.answer = {
+				pictures: [{ id: 'b', title, ...(next === undefined ? {} : { kind: next }) }],
+			};
+			expect((await sync(kernel, atlas)).data?.types[0]?.changed).toBe(changed);
+			const [record] = await list(kernel, atlas);
+			expect(record?.title).toBe(title);
+			expect(record?.source?.kind).toBe(expected);
+			await kernel.dispose();
+
+			// A missing kind still uses the three-field tuple saved by older versions.
+			const answer = (await journal.read()).findLast(
+				({ command }) => command === 'work-picture-list'
+			);
+			if (next === undefined)
+				expect(answer?.result.data).toEqual({
+					read: { pictures: { entries: [['b', title, null]] } },
+				});
+			expect(JSON.stringify(answer?.result.data)).not.toContain('future');
+			const again = new MemoryAdapter();
+			expect(await differs(journal, packages, { store: again })).toEqual([]);
+			expect((await again.list<DocumentRecordV1>('document', {})).data).toEqual([record]);
+		}
+	);
+
 	it('replays to the same records, a bad answer and one too large to keep among them', async () => {
 		const { kernel, app, atlas, journal, packages, store } = await started();
 		app.of(atlas).push({ id: 'My Film', title: 'Opening' }, { id: 'b', title: 'Closing' });

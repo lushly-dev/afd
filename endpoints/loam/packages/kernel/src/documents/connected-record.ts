@@ -77,7 +77,7 @@ export function recordOf(
 	at: ScopeV1,
 	{ id: type, instance }: Pick<RegisteredTypeV1, 'id' | 'instance'>,
 	id: string,
-	{ title, ...entry }: Pick<ListedDocumentV1, 'id' | 'title' | 'updatedAt' | 'kind'>,
+	{ title, kind, ...entry }: Pick<ListedDocumentV1, 'id' | 'title' | 'updatedAt' | 'kind'>,
 	now: number
 ): DocumentRecordV1 {
 	const by = appWriter(instance);
@@ -103,6 +103,6 @@ export function recordOf(
 		updatedAt: Math.min(entry.updatedAt ?? now, now),
 		updatedBy: by,
 		writers: { title: mountWriter(instance) },
-		source: { ...entry, goneAt: null },
+		source: { ...entry, ...(typeof kind === 'string' ? { kind } : {}), goneAt: null },
 	};
 }

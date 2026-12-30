@@ -34,8 +34,8 @@ export interface ListedDocumentV1 {
 	title: string;
 	/** The time as the app gave it, even one ahead of this clock, so the same answer always reads the same. */
 	updatedAt: number | null;
-	/** Which of the type's kinds it is, by its id, where the app says (D271). */
-	kind?: string;
+	/** A known id, null for an unknown id, or absent when the app gave no kind (D271). */
+	kind?: string | null;
 }
 
 /** What was read, or what is wrong with it, for a person to pass to who makes the app. */
@@ -158,21 +158,22 @@ export function readList(
 			// One with nothing to see in it is called what it is, so its row can be read and chosen.
 			title: shownText(named, LIST_LIMITS.title, words) ?? type.title,
 			updatedAt: changed,
-			// A kind the manifest does not name counts as none: the app may be newer than its manifest here.
-			...(type.kinds?.some((each) => each.id === is) ? { kind: is as string } : {}),
+			...(typeof is === 'string'
+				? { kind: type.kinds?.some((each) => each.id === is) ? is : null }
+				: {}),
 		});
 	}
 	return { entries, incomplete: incomplete === true };
 }
 
 /**
- * What was read for each type, by its id: each entry as its id, title and time, and its kind where it has one, so it is
- * never longer than the answer.
+ * Each entry holds its id, title and time. A fourth field of null clears the kind.
+ * Three fields, including older answers, leave the stored kind alone.
  */
 export interface KeptAnswerV1 {
 	read: Record<
 		string,
-		| { entries: Array<[string, string, number | null, string?]>; incomplete?: true }
+		| { entries: Array<[string, string, number | null, (string | null)?]>; incomplete?: true }
 		| Exclude<ReadListV1, { entries: unknown }>
 	>;
 }
