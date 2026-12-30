@@ -142,6 +142,8 @@ def _format_assertion_failures(failures: list[AssertionResult]) -> str:
 
 
 def _format_assertion_failure(failure: AssertionResult) -> str:
+    if failure.matcher == "array" and failure.description:
+        return failure.description
     # An unreadable recovery can look like the expected one, so say why it fails.
     if failure.matcher == "readable" and failure.description:
         return f"{failure.description}; got {_format_value_as_typescript(failure.actual)}"

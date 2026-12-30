@@ -152,6 +152,22 @@ describe('Evaluator', () => {
 				}
 			);
 
+			it('report a list type mismatch without reading the object', () => {
+				const getter = vi.fn(() => 1);
+				const object = Object.defineProperty({}, 'id', { get: getter, enumerable: true });
+				const step = {
+					command: 'item-list',
+					expect: { success: true, data: { items: [{ id: 1 }] } },
+				};
+				for (const items of ['x', object]) {
+					const result = evaluateStep(step, 'list', { success: true, data: { items } }, 1);
+					expect(result.error?.message).toBe(
+						`data.items expected an array, received ${typeof items}`
+					);
+				}
+				expect(getter).not.toHaveBeenCalled();
+			});
+
 			it('report a step length mismatch without reading inherited items', () => {
 				const { actual, getter } = sparseResult(2);
 				const step = {
@@ -192,13 +208,49 @@ describe('Evaluator', () => {
 				expect(result.assertions.some((a) => a.path === 'data.violations[0].number')).toBe(true);
 			});
 
-			it('fail when the actual value is not an array', () => {
+			it.each([
+				['x', 'string'],
+				['none', 'string'],
+				[null, 'null'],
+				[1, 'number'],
+				[{}, 'object'],
+				[false, 'boolean'],
+			] as const)('reject %j where an array of objects is expected', (items, type) => {
+				const expected = [{ id: 1 }];
 				const result = evaluateResult(
-					{ success: true, data: { violations: 'none' } },
-					{ success: true, data: { violations: [{ number: 203 }] } }
+					{ success: true, data: { items } },
+					{ success: true, data: { items: expected } }
 				);
-
 				expect(result.passed).toBe(false);
+				expect(result.assertions.filter((a) => !a.passed)).toMatchObject([
+					{ path: 'data.items', description: `data.items expected an array, received ${type}` },
+				]);
+			});
+
+			it.each(['containsMatch', 'every'])('check list items inside %s', (matcher) => {
+				const checkNested = (items: unknown) =>
+					evaluateResult(
+						{ success: true, data: { groups: [{ items }] } },
+						{ success: true, data: { groups: { [matcher]: { items: [{ id: 1 }] } } } }
+					).passed;
+				for (const items of ['x', null, 1, {}, [{ id: 2 }]]) expect(checkNested(items)).toBe(false);
+				expect(checkNested([{ id: 1 }])).toBe(true);
+			});
+
+			it('distinguish matching an item from checking text length', () => {
+				const expected = { success: true, data: { items: [{ id: 1 }] } };
+				expect(
+					evaluateResult({ success: true, data: { items: [{ id: 1 }] } }, expected).passed
+				).toBe(true);
+				expect(
+					evaluateResult({ success: true, data: { items: [{ id: 2 }] } }, expected).passed
+				).toBe(false);
+				expect(
+					evaluateResult(
+						{ success: true, data: { items: 'x' } },
+						{ success: true, data: { items: { length: 1 } } }
+					).passed
+				).toBe(true);
 			});
 
 			it('keep comparing arrays of plain values, and equals, as a whole', () => {

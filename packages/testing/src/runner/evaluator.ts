@@ -296,16 +296,28 @@ function checkArray(
 	expected: unknown[],
 	results?: AssertionResult[]
 ): boolean {
-	const items = Array.isArray(actual) ? actual : [];
-	if (!Array.isArray(actual) || actual.length !== expected.length) {
+	if (!Array.isArray(actual)) {
+		if (!results) return false;
+		const received = actual === null ? 'null' : typeof actual;
+		results.push({
+			path,
+			matcher: 'array',
+			passed: false,
+			expected,
+			actual,
+			description: `${path} expected an array, received ${received}`,
+		});
+		return true;
+	}
+	if (actual.length !== expected.length) {
 		if (!checkAssertion(path, actual, expected.length, 'length', results)) return false;
 	}
-	const shared = Math.min(items.length, expected.length);
+	const shared = Math.min(actual.length, expected.length);
 	for (let index = 0; index < shared; index++) {
 		const itemPath = results ? `${path}[${index}]` : path;
-		if (!Object.hasOwn(items, index)) {
+		if (!Object.hasOwn(actual, index)) {
 			if (!checkAssertion(itemPath, undefined, true, 'exists', results)) return false;
-		} else if (!checkValue(itemPath, items[index], expected[index], results)) return false;
+		} else if (!checkValue(itemPath, actual[index], expected[index], results)) return false;
 	}
 	return true;
 }

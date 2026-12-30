@@ -16,8 +16,10 @@ exercised through the TypeScript CLI and scenario runner over MCP).
 
 ## Partial list matching
 
-An expected array literal holding objects matches item-by-item with exact length and exact order,
-and an array of plain values compares whole. To assert properties of a list without pinning every
+When an expected array literal holds objects, the received value MUST be an array of the same
+length. Items match in order. A string of the same length fails at the array path, for example
+`data.items expected an array, received string`. An explicit `length` matcher still accepts strings.
+An array of plain values compares whole. To assert properties of a list without pinning every
 element or ordering, a data expectation MAY use a matcher object combining any of the following
 keys with existing matchers (`equals`, `contains`, `matches`, `exists`, `notExists`, `length`,
 `includes`, `gte`, `lte`, `between`):

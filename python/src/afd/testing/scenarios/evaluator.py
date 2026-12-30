@@ -257,13 +257,35 @@ def _evaluate_array_assertions(
     length, and each item is evaluated like any expected value, so an object item checks only
     the fields it names and may use matchers. A list of plain values is compared whole, and
     ``{ equals: [...] }`` compares any list literally."""
-    items = actual if isinstance(actual, list) else []
+    if not isinstance(actual, list):
+        if actual is _MISSING:
+            received = "undefined"
+        elif actual is None:
+            received = "null"
+        elif isinstance(actual, bool):
+            received = "boolean"
+        elif isinstance(actual, (int, float)):
+            received = "number"
+        elif isinstance(actual, str):
+            received = "string"
+        else:
+            received = "object"
+        return [
+            AssertionResult(
+                path=path,
+                matcher="array",
+                passed=False,
+                expected=expected,
+                actual=None if actual is _MISSING else actual,
+                description=f"{path} expected an array, received {received}",
+            )
+        ]
     results: list[AssertionResult] = []
-    if not isinstance(actual, list) or len(actual) != len(expected):
+    if len(actual) != len(expected):
         results.append(_evaluate_assertion(path, actual, len(expected), "length"))
-    shared = min(len(items), len(expected))
+    shared = min(len(actual), len(expected))
     for index in range(shared):
-        results.extend(_evaluate_value(f"{path}[{index}]", items[index], expected[index], keys))
+        results.extend(_evaluate_value(f"{path}[{index}]", actual[index], expected[index], keys))
     return results
 
 
