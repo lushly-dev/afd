@@ -1591,39 +1591,81 @@ async fn a_pre_collapse_workspace_backup_is_restored_then_migrated() {
         4,
         "journal, stream, store and memory: {swapped:?}"
     );
-    write_json(&manifest_path, &manifest);
-
-    // A workspace that holds none of the backup's files: this umbel's configuration and the key
-    // files, which a backup never holds.
     let temp = support::tempdir();
-    let dir = temp.path().join("workspace");
-    fs::create_dir_all(dir.join("state/spaces/main/store")).unwrap();
-    fs::copy(source.path().join("umbel.toml"), dir.join("umbel.toml")).unwrap();
-    copy_into(&old.join("state/keys"), &dir.join("state/keys"));
-    let memory_keys = old.join("state/spaces/main/store/memory.keys");
-    if memory_keys.is_file() {
+    let restore = async |dir: &Path, schema: &str, memory: bool| {
+        let store = dir.join("state/spaces/main/store");
+        fs::create_dir_all(&store).unwrap();
+        fs::copy(source.path().join("umbel.toml"), dir.join("umbel.toml")).unwrap();
+        copy_into(&old.join("state/keys"), &dir.join("state/keys"));
         fs::copy(
-            &memory_keys,
-            dir.join("state/spaces/main/store/memory.keys"),
+            old.join("state/spaces/main/store/memory.keys"),
+            store.join("memory.keys"),
         )
         .unwrap();
-    }
-    copy_into(&backup, &dir.join("old-backup"));
-    let restored = cli(&dir, &["call", "workspace-restore", "path=old-backup"])
-        .await
-        .json();
-    assert_eq!(restored["success"], true, "{restored}");
+
+        let copy = dir.join("old-backup");
+        copy_into(&backup, &copy);
+        let mut variant = manifest.clone();
+        let files = variant["files"].as_array_mut().unwrap();
+        if !memory {
+            let path = "spaces/main/memory.sqlite3";
+            files.retain(|file| file["path"] != path);
+            fs::remove_file(copy.join(path)).unwrap();
+        }
+        let path = format!("spaces/main/index/{schema}/segment");
+        let bytes = b"fixture index";
+        fs::create_dir_all(copy.join(&path).parent().unwrap()).unwrap();
+        fs::write(copy.join(&path), bytes).unwrap();
+        files.push(json!({"path": path, "bytes": bytes.len(), "sha256": sha256(bytes)}));
+        write_json(&copy.join("manifest.json"), &variant);
+
+        let restored = cli(dir, &["call", "workspace-restore", "path=old-backup"])
+            .await
+            .json();
+        assert_eq!(restored["success"], true, "{restored}");
+        let space = &restored["data"]["spaces"][0];
+        assert_eq!(space["migrationRequired"], true);
+        assert_eq!(space["checks"], json!([]));
+        assert!(space.get("healthy").is_none());
+        assert_eq!(
+            space["indexRetired"],
+            u64::from(schema != umbel_store_embedded::INDEX_SCHEMA_DIR)
+        );
+        restored
+    };
+
+    let current = restore(
+        &temp.path().join("current"),
+        umbel_store_embedded::INDEX_SCHEMA_DIR,
+        true,
+    )
+    .await;
+    let unused = restore(&temp.path().join("unused"), "retired", false).await;
+    let dir = temp.path().join("workspace");
+    let restored = restore(&dir, "retired", true).await;
+    let codes = |result: &Value| {
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning["code"].clone())
+            .collect::<Vec<_>>()
+    };
+    let migration = "WORKSPACE_MIGRATION_REQUIRED";
+    let retired = "STORE_RESTORE_INDEX_RETIRED";
+    assert_eq!(
+        [codes(&current), codes(&unused), codes(&restored)],
+        [
+            vec![migration],
+            vec![migration, "MEMORY_KEYS_MISMATCH", retired],
+            vec![migration, retired]
+        ]
+    );
     // Its warning names the migrator.
     assert!(
         restored
             .to_string()
             .contains("umbel workspace migrate backup="),
-        "{restored}"
-    );
-    assert!(
-        restored["data"]
-            .to_string()
-            .contains("\"migrationRequired\":true"),
         "{restored}"
     );
     // Until it is migrated, the restored space is refused, naming the migrator.

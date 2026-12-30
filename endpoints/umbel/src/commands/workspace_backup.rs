@@ -1164,14 +1164,16 @@ fn restore(
     // The journal lock spans the merge and every check. Skip the read if no store opens.
     let journal = std::cell::LazyCell::new(|| super::store_check::journaled_traces(workspace));
     for (id, index_retired) in &ids {
-        if !layout
-            .space_state_dir(id)
-            .join("store")
-            .join("store.sqlite3")
-            .is_file()
-        {
+        let store = layout.space_state_dir(id).join("store");
+        if !store.join("store.sqlite3").is_file() {
             continue;
         }
+        let memory = store.join(umbel_store_embedded::MEMORY_FILE).is_file();
+        let mut data = json!({
+            "space": id.as_str(),
+            "memoryKeys": memory_keys(memory, &store.join(KEYS_FILE)),
+            "indexRetired": index_retired,
+        });
         // A backup taken before the collapse to one version (D259) is restored as it was taken:
         // its stores open again only after `umbel workspace migrate`, which this restore names.
         if let Err(umbel_store::StoreError::MigrationRequired(what)) =
@@ -1181,54 +1183,39 @@ fn restore(
             )
         {
             warnings.push(migration_required(id.as_str(), &what));
-            checked.push(json!({
-                "space": id.as_str(),
-                "indexRetired": index_retired,
-                "migrationRequired": true,
-                "checks": [],
-            }));
-            continue;
+            data["migrationRequired"] = json!(true);
+            data["checks"] = json!([]);
+        } else {
+            let checks = match stores
+                .space(id.as_str())
+                .map_err(|error| command_error(&error))
+                .and_then(|opened| {
+                    super::store_check::run_with_journal(
+                        workspace,
+                        &opened,
+                        id.as_str(),
+                        now_ms,
+                        loaded,
+                        &journal,
+                    )
+                }) {
+                Ok(checks) => checks,
+                Err(error) => {
+                    // Close what the checks opened first: a handle kept past its files would serve
+                    // the removed ones to this process after a later restore.
+                    for (id, _) in &ids {
+                        stores.evict_space(id.as_str());
+                    }
+                    undo(&planned);
+                    if let Some(previous) = previous {
+                        unmerge_journal_locked(workspace, previous);
+                    }
+                    return Err(error);
+                }
+            };
+            data["healthy"] = json!(checks.iter().all(|check| check.status != CheckStatus::Fail));
+            data["checks"] = json!(checks);
         }
-        let checks = match stores
-            .space(id.as_str())
-            .map_err(|error| command_error(&error))
-            .and_then(|opened| {
-                super::store_check::run_with_journal(
-                    workspace,
-                    &opened,
-                    id.as_str(),
-                    now_ms,
-                    loaded,
-                    &journal,
-                )
-            }) {
-            Ok(checks) => checks,
-            Err(error) => {
-                // Close what the checks opened first: a handle kept past its files would serve
-                // the removed ones to this process after a later restore.
-                for (id, _) in &ids {
-                    stores.evict_space(id.as_str());
-                }
-                undo(&planned);
-                if let Some(previous) = previous {
-                    unmerge_journal_locked(workspace, previous);
-                }
-                return Err(error);
-            }
-        };
-        let keys = layout.space_state_dir(id).join("store").join(KEYS_FILE);
-        let memory = layout
-            .space_state_dir(id)
-            .join("store")
-            .join(umbel_store_embedded::MEMORY_FILE)
-            .is_file();
-        let data = json!({
-            "space": id.as_str(),
-            "memoryKeys": memory_keys(memory, &keys),
-            "indexRetired": index_retired,
-            "healthy": checks.iter().all(|check| check.status != CheckStatus::Fail),
-            "checks": checks,
-        });
         warnings.extend(restore_warnings(&data, id.as_str()));
         checked.push(data);
     }
