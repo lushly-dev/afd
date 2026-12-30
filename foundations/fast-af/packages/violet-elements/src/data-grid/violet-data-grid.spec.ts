@@ -138,6 +138,7 @@ async function renderVirtualGrid<RowData>(options: {
   rows: VioletDataGridRow<RowData>[];
   columns: VioletDataGridColumn<RowData>[];
   height?: number;
+  naturalSize?: number;
   focusMode?: "row" | "cell";
   sort?: VioletDataGridSort | null;
 }): Promise<VioletDataGrid> {
@@ -146,6 +147,9 @@ async function renderVirtualGrid<RowData>(options: {
   grid.style.display = "block";
   grid.style.blockSize = `${options.height ?? 640}px`;
   grid.style.setProperty("--violet-data-grid-virtualized-max-block-size", "none");
+  if (options.naturalSize) {
+    grid.style.setProperty("--violet-size-target-natural", `${options.naturalSize}px`);
+  }
   grid.columns = options.columns as VioletDataGridColumn[];
   grid.sort = options.sort ?? null;
   grid.sortMode = "local";
@@ -496,6 +500,60 @@ describe("violet-data-grid", () => {
     expect(firstRadio?.checked).toBe(false);
     expect(secondRadio?.checked).toBe(true);
   });
+
+  it.each([
+    { size: 32, height: 130, overflow: false },
+    { size: 28, height: 130, overflow: false },
+    { size: 32, height: 170, overflow: true },
+  ])(
+    "keeps keyboard focus visible under a sticky header at $size px (overflow $overflow)",
+    async ({ size, height, overflow }) => {
+      const grid = await renderVirtualGrid({
+        height,
+        naturalSize: size,
+        focusMode: "cell",
+        columns: [
+          { id: "name", label: "Name", width: "180px", value: (row) => row.name },
+          ...(overflow ? [{ id: "extra", label: "Extra", width: "360px", value: () => "" }] : []),
+        ],
+        rows: Array.from({ length: 4 }, (_, i) => ({ id: String(i), data: { name: `Row ${i}` } })),
+      });
+      grid.style.width = "400px";
+      await nextFrame();
+      const root = grid.shadowRoot!;
+      const scroll = root.querySelector<HTMLElement>(".table-scroll")!;
+      const header = root.querySelector('thead th[data-column-id="name"]')!;
+      await userEvent.click(root.querySelector('td[data-row-id="0"]')!);
+      if (overflow) expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+      const shortcut = new KeyboardEvent("keydown", {
+        key: "PageDown",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(root.activeElement!.dispatchEvent(shortcut)).toBe(true);
+      let previousRow = 0;
+      for (const [key, rowId] of [
+        ["ArrowDown", "1"],
+        ["ArrowDown", "2"],
+        ["PageDown", "3"],
+        ["PageUp", null],
+        ["ArrowUp", null],
+      ] as const) {
+        await userEvent.keyboard(`{${key}}`);
+        await nextFrames(4);
+        const cell = root.activeElement as HTMLTableCellElement;
+        expect(cell.dataset.rowId).toBe(grid.activeCell?.rowId);
+        if (rowId) expect(cell.dataset.rowId).toBe(rowId);
+        else expect(Number(cell.dataset.rowId), key).toBeLessThan(previousRow);
+        previousRow = Number(cell.dataset.rowId);
+        const rect = cell.getBoundingClientRect();
+        expect(rect.top, key).toBeGreaterThanOrEqual(header.getBoundingClientRect().bottom);
+        const top = scroll.getBoundingClientRect().top + scroll.clientTop;
+        expect(rect.bottom, key).toBeLessThanOrEqual(top + scroll.clientHeight);
+      }
+    },
+  );
 
   it.each([
     ["single", "violet-radio.selection-radio"],

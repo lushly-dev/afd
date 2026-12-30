@@ -322,6 +322,13 @@ export class VioletDataGridRenderSyncController {
   }
 
   public scrollToRowIndex(rowIndex: number): void {
+    // Row offsets start below the header, but the virtualizer sees the entire scrollport.
+    const scrollPaddingEnd = this.#grid.stickyHeader
+      ? (this.#deps.getScrollContainer()?.querySelector("thead")?.offsetHeight ?? 0)
+      : 0;
+    if (this.#rowVirtualizer.options.scrollPaddingEnd !== scrollPaddingEnd) {
+      this.#rowVirtualizer.setOptions({ ...this.#rowVirtualizer.options, scrollPaddingEnd });
+    }
     this.#rowVirtualizer.scrollToIndex(rowIndex, { align: "auto" });
   }
 
