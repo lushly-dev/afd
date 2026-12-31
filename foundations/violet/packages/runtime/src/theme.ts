@@ -58,7 +58,8 @@ export interface ThemeManagerOptions {
 export class ThemeManager {
 	private runtime: VioletRuntime;
 	private themes: Map<string, Theme> = new Map();
-	private currentTheme: Theme | null = null;
+	private readonly initialTheme: Theme | null;
+	private appliedTheme: Theme | null = null;
 	private storageKey: string | null;
 	private transitionDuration: number;
 	private transitionClass: string;
@@ -84,7 +85,7 @@ export class ThemeManager {
 		// Set initial theme from storage or default
 		// A stale saved preference (theme no longer registered) falls back to the default.
 		const saved = this.getSavedTheme();
-		this.currentTheme =
+		this.initialTheme =
 			(saved ? this.themes.get(saved) : undefined) ?? this.themes.get(options.defaultTheme) ?? null;
 	}
 
@@ -99,7 +100,7 @@ export class ThemeManager {
 	 * Get current theme.
 	 */
 	getCurrentTheme(): Theme | null {
-		return this.currentTheme;
+		return this.appliedTheme ?? this.initialTheme;
 	}
 
 	/**
@@ -153,7 +154,7 @@ export class ThemeManager {
 		// A newer apply()/switch() superseded this one: leave its state alone.
 		if (seq !== this.requestSeq) return;
 
-		this.currentTheme = theme;
+		this.appliedTheme = theme;
 		this.saveTheme(nodeId);
 		this.notifyListeners(theme);
 	}
@@ -167,9 +168,15 @@ export class ThemeManager {
 			throw new Error(`Theme not found: ${nodeId}`);
 		}
 
-		// Already on this theme, or already switching to it. Compared with the latest
-		// request, not the committed theme, so a quick A -> B -> A ends on A.
-		if ((this.requestedTheme ?? this.currentTheme?.nodeId) === nodeId) {
+		// A pending request supersedes the applied theme. Until the first successful
+		// apply or switch, the initial preference may differ from the loaded node.
+		const latest = this.requestedTheme ?? this.appliedTheme?.nodeId;
+		if (latest === nodeId) return;
+		if (
+			latest === undefined &&
+			this.initialTheme?.nodeId === nodeId &&
+			this.runtime.getCurrentNodeId() === nodeId
+		) {
 			return;
 		}
 
@@ -198,7 +205,7 @@ export class ThemeManager {
 		// A newer apply()/switch() superseded this one: leave its state alone.
 		if (seq !== this.requestSeq) return;
 
-		this.currentTheme = theme;
+		this.appliedTheme = theme;
 		this.saveTheme(nodeId);
 		this.notifyListeners(theme);
 	}
@@ -207,7 +214,8 @@ export class ThemeManager {
 	 * Toggle between two themes.
 	 */
 	async toggle(themeA: string, themeB: string): Promise<void> {
-		const nextTheme = this.currentTheme?.nodeId === themeA ? themeB : themeA;
+		const latest = this.requestedTheme ?? this.getCurrentTheme()?.nodeId;
+		const nextTheme = latest === themeA ? themeB : themeA;
 		await this.switch(nextTheme);
 	}
 
