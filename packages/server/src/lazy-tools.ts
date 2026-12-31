@@ -19,6 +19,8 @@ import type { AnyZodCommandDefinition } from './schema.js';
 // TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
 
+const utf8 = new TextEncoder();
+
 interface CommandSummary {
 	name: string;
 	description: string;
@@ -48,6 +50,7 @@ interface DetailResult {
 	errors?: string[];
 	inputSchema: JsonSchema;
 	outputSchema?: JsonSchema;
+	outputSchemaOmitted?: { reason: 'not-requested' | 'too-long'; bytes: number; suggestion: string };
 	destructive?: boolean;
 	confirmPrompt?: string;
 	undoable?: boolean;
@@ -222,6 +225,28 @@ export function executeDetail(
 	const commandMap = new Map(allRegisteredCommands.map((c) => [c.name, c]));
 	const allNames = allRegisteredCommands.map((c) => c.name);
 
+	const include = input.includeOutputSchema;
+	let remaining = 32_768;
+	function output(
+		name: string,
+		schema?: JsonSchema
+	): Pick<DetailResult, 'outputSchema' | 'outputSchemaOmitted'> {
+		if (!schema) return {};
+		if (include == null || (include && names.length === 1)) return { outputSchema: schema };
+		// Sorting object keys cannot change the UTF-8 length.
+		const bytes = utf8.encode(JSON.stringify(schema)).length;
+		if (include && bytes <= remaining) {
+			remaining -= bytes;
+			return { outputSchema: schema };
+		}
+		return {
+			outputSchemaOmitted: {
+				reason: include ? 'too-long' : 'not-requested',
+				bytes,
+				suggestion: `afd-detail ${JSON.stringify({ command: name, includeOutputSchema: true })}`,
+			},
+		};
+	}
 	const entries: DetailEntry[] = names.map((name) => {
 		const cmd = commandMap.get(name);
 		if (!cmd) {
@@ -248,7 +273,7 @@ export function executeDetail(
 			executionTime: cmd.executionTime,
 			...(cmd.errors?.length && { errors: cmd.errors }),
 			inputSchema: cmd.jsonSchema,
-			...(cmd.outputJsonSchema && { outputSchema: cmd.outputJsonSchema }),
+			...output(name, cmd.outputJsonSchema),
 			destructive: cmd.destructive,
 			confirmPrompt: cmd.confirmPrompt,
 			undoable: cmd.undoable,

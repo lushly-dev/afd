@@ -35,6 +35,11 @@ as `params.anyOf`, never at the top level, because some hosts reject top-level `
 
 ## Meta-tool behaviour
 
+- For several names, call `afd-detail` with `includeOutputSchema: false`. Follow an
+  `outputSchemaOmitted.suggestion` to fetch one full schema before chaining pipeline steps.
+  With `true`, multiple names share 32,768 bytes for whole output schemas. Omission or `null`
+  keeps all schemas.
+
 - An unknown name, by any route, is `COMMAND_NOT_FOUND`, suggesting at most three close matches the
   caller can call and ending "Use afd-discover to list all commands."
 - Invalid `afd-call`, `afd-discover` or `afd-detail` arguments are `VALIDATION_ERROR` with

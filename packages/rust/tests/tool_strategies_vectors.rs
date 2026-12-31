@@ -994,3 +994,50 @@ async fn a_panicking_first_class_handler_is_a_failure_and_the_server_keeps_servi
         assert_eq!(results["fine"]["success"], true, "{lane:?}");
     }
 }
+
+#[tokio::test]
+async fn detail_output_schema_vectors() {
+    let vectors = spec_vectors::load("detail-output-schema.json");
+    let registry = CommandRegistry::new();
+    let mut schemas = json!({});
+    for (name, size) in vectors["schemas"].as_object().unwrap() {
+        let mut command = CommandDefinition::new(name, "Test", vec![], Echo(Arc::default()));
+        if let Some(bytes) = size.as_u64() {
+            let schema = JsonSchema {
+                schema_type: Some(JsonSchemaType::String),
+                description: Some(format!("é{}", "x".repeat(bytes as usize - 36))),
+                ..Default::default()
+            };
+            schemas[name] = json!(schema);
+            command = command.with_returns(schema);
+        }
+        command.expose.mcp = true;
+        registry.register(command).unwrap();
+    }
+    let server = McpServer::new(Arc::new(registry), "detail", "1.0.0");
+    for case in vectors["cases"].as_array().unwrap() {
+        let result = call_tool(&server, "afd-detail", case["input"].clone()).await;
+        if let Some(error) = case.get("error") {
+            assert_eq!(&result["error"]["code"], error);
+            continue;
+        }
+        let entries = result["data"].as_array().unwrap();
+        let expected = case["expected"].as_array().unwrap();
+        assert_eq!(entries.len(), expected.len());
+        for (entry, want) in entries.iter().zip(expected) {
+            let name = entry["name"].as_str().unwrap();
+            assert_eq!(
+                entry.get("outputSchema"),
+                (want == "full").then(|| &schemas[name])
+            );
+            let note = (want != "full" && want != "absent").then(|| json!({
+                "reason":want, "bytes":vectors["schemas"][name],
+                "suggestion":format!(r#"afd-detail {{"command":"{name}","includeOutputSchema":true}}"#)
+            }));
+            assert_eq!(entry.get("outputSchemaOmitted"), note.as_ref());
+        }
+        if let Some(limit) = case["underBytes"].as_u64() {
+            assert!(result.to_string().len() < limit as usize);
+        }
+    }
+}

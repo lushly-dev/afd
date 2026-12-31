@@ -171,7 +171,7 @@ pub fn detail_tool() -> Value {
     json!({
         "name": "afd-detail",
         "title": "Describe commands",
-        "description": "Get the full input schema and metadata for one or more commands by name.",
+        "description": "Get input schemas and metadata by name. For several commands, set includeOutputSchema to false.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -179,6 +179,7 @@ pub fn detail_tool() -> Value {
                     "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
                     "description": "Command name or names (exact match, kebab-case). String or array of strings (max 10).",
                 },
+                "includeOutputSchema": {"type": "boolean", "description": "False omits output schemas. True returns one in full or up to 32768 bytes across several. Omit for all."},
                 "meta": { "type": "object", "description": META_ARGUMENT },
             },
             "required": ["command"],
@@ -275,7 +276,7 @@ fn check_schema(tool: &str) -> Value {
         }),
         _ => json!({
             "type": "object",
-            "properties": { "command": names },
+            "properties": { "command": names, "includeOutputSchema": {"type": "boolean"} },
             "required": ["command"],
         }),
     }
@@ -552,6 +553,8 @@ pub(crate) fn detail(
         .iter()
         .map(|command| command.name.clone())
         .collect();
+    let include = args["includeOutputSchema"].as_bool();
+    let mut remaining = 32_768;
     let entries: Vec<Value> = names
         .iter()
         .map(|name| match commands.iter().find(|command| command.name == *name) {
@@ -567,7 +570,25 @@ pub(crate) fn detail(
                     },
                 })
             }
-            Some(command) => detail_entry(command, tool_for(command).as_ref(), known, scope_qualifier),
+            Some(command) => {
+                let mut entry = detail_entry(command, tool_for(command).as_ref(), known, scope_qualifier);
+                if let Some(requested) = include.filter(|yes| !yes || names.len() > 1) {
+                    if let Some(schema) = entry.get("outputSchema") {
+                        let bytes = crate::canonical::nearest_len(schema);
+                        if requested && bytes <= remaining {
+                            remaining -= bytes;
+                        } else {
+                            entry.as_object_mut().unwrap().remove("outputSchema");
+                            let retry = json!({"command":name,"includeOutputSchema":true});
+                            entry["outputSchemaOmitted"] = json!({
+                                "reason": if requested { "too-long" } else { "not-requested" },
+                                "bytes": bytes, "suggestion": format!("afd-detail {retry}")
+                            });
+                        }
+                    }
+                }
+                entry
+            },
         })
         .collect();
     let found = entries

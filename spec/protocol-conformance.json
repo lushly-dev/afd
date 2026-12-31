@@ -151,6 +151,58 @@
 			}
 		},
 		{
+			"name": "detail_output_schema_omit",
+			"description": "afd-detail output schema option (omit)",
+			"setup": [],
+			"command": "afd-detail",
+			"input": {
+				"command": "todo-create",
+				"includeOutputSchema": false
+			},
+			"expect": {
+				"success": true,
+				"data.0.outputSchema": {
+					"exists": false
+				},
+				"data.0.outputSchemaOmitted.bytes": { "type": "number" },
+				"data.0.outputSchemaOmitted.reason": "not-requested",
+				"data.0.outputSchemaOmitted.suggestion": "afd-detail {\"command\":\"todo-create\",\"includeOutputSchema\":true}"
+			}
+		},
+		{
+			"name": "detail_output_schema_include",
+			"description": "afd-detail output schema option (include)",
+			"setup": [],
+			"command": "afd-detail",
+			"input": {
+				"command": "todo-create",
+				"includeOutputSchema": true
+			},
+			"expect": {
+				"success": true,
+				"data.0.outputSchema": {
+					"exists": true
+				},
+				"data.0.outputSchemaOmitted": {
+					"exists": false
+				}
+			}
+		},
+		{
+			"name": "detail_output_schema_invalid",
+			"description": "afd-detail output schema option (invalid)",
+			"setup": [],
+			"command": "afd-detail",
+			"input": {
+				"command": "todo-create",
+				"includeOutputSchema": "false"
+			},
+			"expect": {
+				"success": false,
+				"error.code": "VALIDATION_ERROR"
+			}
+		},
+		{
 			"name": "detail_unknown_command",
 			"description": "afd-detail reports found: false and COMMAND_NOT_FOUND for an unknown name",
 			"setup": [],

@@ -18,6 +18,8 @@
 #include <set>
 #include <utility>
 
+#include "detail/canonical_json.hpp"
+
 namespace afd {
 inline namespace v0_3 {
 namespace mcp::surface {
@@ -204,14 +206,20 @@ Json detail_tool() {
     Json command = names_schema();
     command["description"] = "Command name or names (exact match, kebab-case). String or array of "
                              "strings (max 10).";
-    return Json{
-        {"name", "afd-detail"},
-        {"title", "Describe commands"},
-        {"description", "Get the full input schema and metadata for one or more commands by name."},
-        {"inputSchema",
-         {{"type", "object"},
-          {"properties", {{"command", command}, {"meta", meta_object()}}},
-          {"required", Json::array({"command"})}}}};
+    return Json{{"name", "afd-detail"},
+                {"title", "Describe commands"},
+                {"description", "Get input schemas and metadata by name. For several commands, set "
+                                "includeOutputSchema to false."},
+                {"inputSchema",
+                 {{"type", "object"},
+                  {"properties",
+                   {{"command", command},
+                    {"includeOutputSchema",
+                     {{"type", "boolean"},
+                      {"description", "False omits output schemas. True returns one in full or up "
+                                      "to 32768 bytes across several. Omit for all."}}},
+                    {"meta", meta_object()}}},
+                  {"required", Json::array({"command"})}}}};
 }
 
 /// The schemas the arguments are checked against: the advertised ones, in the keywords the
@@ -237,9 +245,10 @@ Json check_schema(std::string_view tool) {
                       {"limit", {{"type", "number"}}},
                       {"offset", {{"type", "number"}}}}}};
     }
-    return Json{{"type", "object"},
-                {"properties", {{"command", names}}},
-                {"required", Json::array({"command"})}};
+    return Json{
+        {"type", "object"},
+        {"properties", {{"command", names}, {"includeOutputSchema", {{"type", "boolean"}}}}},
+        {"required", Json::array({"command"})}};
 }
 
 std::string lower(std::string_view text) {
@@ -593,6 +602,8 @@ CommandResult detail(const std::vector<const Listed*>& commands, const Json& arg
         by_name.emplace(listed->command->name, listed);
     }
     Json entries = Json::array();
+    const auto include = args.find("includeOutputSchema");
+    std::uint64_t remaining = 32768;
     std::size_t found = 0;
     for (const auto& name : names) {
         const auto it = by_name.find(name);
@@ -607,6 +618,21 @@ CommandResult detail(const std::vector<const Listed*>& commands, const Json& arg
             continue;
         }
         Json entry = afd::to_json(*it->second->command);
+        if (include != args.end() && (*include == false || names.size() > 1) &&
+            entry.contains("outputSchema")) {
+            const auto bytes =
+                afd::detail::canonical_json_byte_length_as_read(entry["outputSchema"]);
+            if (*include == true && bytes <= remaining) {
+                remaining -= bytes;
+            } else {
+                entry.erase("outputSchema");
+                const Json retry{{"command", name}, {"includeOutputSchema", true}};
+                entry["outputSchemaOmitted"] = {
+                    {"reason", *include == false ? "not-requested" : "too-long"},
+                    {"bytes", bytes},
+                    {"suggestion", "afd-detail " + retry.dump()}};
+            }
+        }
         entry["found"] = true;
         entry["inputSchema"] = object_schema(it->second->tool);
         // Every command afd-detail can see is exposed to MCP, so callable.

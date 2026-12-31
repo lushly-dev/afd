@@ -1,0 +1,123 @@
+{
+	"description": "For each byte count, use {\"type\":\"string\",\"description\":\"…\"} padded with ASCII x after one é to the exact UTF-8 size. null means no schema. Expected entries are full, absent or an omission reason.",
+	"schemas": {
+		"big-item0": 40000,
+		"big-item1": 40000,
+		"big-item2": 40000,
+		"big-item3": 40000,
+		"big-item4": 40000,
+		"big-item5": 40000,
+		"big-item6": 40000,
+		"big-item7": 40000,
+		"big-item8": 40000,
+		"big-item9": 40000,
+		"half-one": 16384,
+		"small-one": 36,
+		"none-one": null
+	},
+	"cases": [
+		{
+			"name": "ten large schemas",
+			"input": {
+				"command": [
+					"big-item0",
+					"big-item1",
+					"big-item2",
+					"big-item3",
+					"big-item4",
+					"big-item5",
+					"big-item6",
+					"big-item7",
+					"big-item8",
+					"big-item9",
+					"small-one"
+				],
+				"includeOutputSchema": false
+			},
+			"expected": [
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested",
+				"not-requested"
+			],
+			"underBytes": 8192
+		},
+		{
+			"name": "legacy",
+			"input": {
+				"command": ["big-item0", "big-item1"]
+			},
+			"expected": ["full", "full"]
+		},
+		{
+			"name": "null means unset",
+			"input": {
+				"command": ["big-item0", "big-item1"],
+				"includeOutputSchema": null
+			},
+			"expected": ["full", "full"]
+		},
+		{
+			"name": "single name array",
+			"input": {
+				"command": ["big-item0"],
+				"includeOutputSchema": true
+			},
+			"expected": ["full"]
+		},
+		{
+			"name": "order, exact fit and repeats",
+			"input": {
+				"command": ["half-one", "big-item0", "half-one", "small-one"],
+				"includeOutputSchema": true
+			},
+			"expected": ["full", "too-long", "full", "too-long"]
+		},
+		{
+			"name": "later small schema",
+			"input": {
+				"command": ["big-item0", "small-one", "none-one"],
+				"includeOutputSchema": true
+			},
+			"expected": ["too-long", "full", "absent"]
+		},
+		{
+			"name": "no schema",
+			"input": {
+				"command": ["none-one", "small-one"],
+				"includeOutputSchema": false
+			},
+			"expected": ["absent", "not-requested"]
+		},
+		{
+			"name": "single string",
+			"input": {
+				"command": "big-item0",
+				"includeOutputSchema": true
+			},
+			"expected": ["full"]
+		},
+		{
+			"name": "miss counts toward name limit",
+			"input": {
+				"command": ["big-item0", "missing-one"],
+				"includeOutputSchema": true
+			},
+			"expected": ["too-long", "absent"]
+		},
+		{
+			"name": "number is not boolean",
+			"input": {
+				"command": "small-one",
+				"includeOutputSchema": 1
+			},
+			"error": "VALIDATION_ERROR"
+		}
+	]
+}

@@ -86,6 +86,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 	'resource-subscriptions.json': { kind: 'authored' },
 	'server-card.json': { kind: 'authored' },
 	'streaming.json': { kind: 'authored' },
+	'detail-output-schema.json': { kind: 'authored' },
 	'tool-strategies.json': { kind: 'authored' },
 	'validation.json': {
 		kind: 'reference-generated',

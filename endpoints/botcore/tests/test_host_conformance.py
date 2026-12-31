@@ -29,6 +29,7 @@ from typing import Any
 import jsonschema
 import pytest
 from afd import PYTHON_SUPPORTED_PROFILES, ExposeOptions, error, success
+from afd.core.commands import CommandDefinition
 from afd.core.meta_keys import check_meta_entry
 from afd.server import ContextConfig, IdempotencyOptions, create_approval_middleware
 from afd.server.auth import McpAuthOptions
@@ -174,6 +175,26 @@ def _assert_wire_ok(raw: Any, command: str, label: str) -> dict[str, Any]:
     return body
 
 
+class _TodoHost(CommandHost):
+    """Declare the fixture's result schema on the AFD definition served over MCP."""
+
+    def definition(self, name: str, *, isolated: bool = False) -> CommandDefinition:
+        command = super().definition(name, isolated=isolated)
+        if name == "todo-create":
+            command.returns = {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "description": {"type": ["string", "null"]},
+                    "priority": {"type": "string"},
+                    "completed": {"type": "boolean"},
+                },
+                "required": ["id", "title", "description", "priority", "completed"],
+            }
+        return command
+
+
 def _build_todo_host(tmp_path: Path, *, profile: str = "trusted-local") -> CommandHost:
     """A Botcore ``CommandHost`` serving the todo conformance commands with explicit policies."""
     items: dict[str, dict[str, Any]] = {}
@@ -260,7 +281,7 @@ def _build_todo_host(tmp_path: Path, *, profile: str = "trusted-local") -> Comma
         """Private internal probe not exposed to MCP (D4)."""
         return success({"pong": True})
 
-    host = CommandHost("botcore-todo", ExecutionContext(tmp_path, profile=profile))
+    host = _TodoHost("botcore-todo", ExecutionContext(tmp_path, profile=profile))
     host.register(
         "todo-create",
         todo_create,
@@ -332,7 +353,13 @@ def _resolve_path(obj: Any, dotted: str) -> tuple[bool, Any]:
 def _assert_expectations(payload: dict[str, Any], expect: dict[str, Any], case_name: str) -> None:
     for key, expected in expect.items():
         found, actual = _resolve_path(payload, key)
-        if isinstance(expected, dict) and expected == {"exists": True}:
+        if expected == {"exists": False}:
+            assert not found, f"{case_name}: expected {key} to be absent, got {actual!r}"
+        elif expected == {"type": "number"}:
+            assert found and type(actual) in (int, float), (
+                f"{case_name}: expected a number at {key}, got {actual!r}"
+            )
+        elif expected == {"exists": True}:
             assert found and actual is not None, (
                 f"{case_name}: expected {key} to exist in {payload}"
             )

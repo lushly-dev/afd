@@ -223,6 +223,12 @@ const commands = [
 		expose: { mcp: true, agent: true },
 		contexts: EDIT_CONTEXTS,
 		input: z.object({ title: z.string().min(1), priority: z.enum(['low', 'medium', 'high']).default('medium') }),
+		output: z.object({
+			id: z.string(),
+			title: z.string(),
+			priority: z.enum(['low', 'medium', 'high']),
+			completed: z.boolean(),
+		}),
 		async handler(input) {
 			const id = 'todo-' + String(++seq);
 			const item = { id, title: input.title, priority: input.priority, completed: false };

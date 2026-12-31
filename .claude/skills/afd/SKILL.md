@@ -69,7 +69,7 @@ looking at the UI.
 | `afd-batch` | Runs several commands in one call |
 | `afd-pipe` | Chains steps; inputs reference `$prev`, `$steps.alias`, `$input` |
 | `afd-discover` | Lists commands by category, tag or search, paginated |
-| `afd-detail` | Full schemas, examples and metadata for 1 to 10 commands |
+| `afd-detail` | Input schemas and metadata for up to 10 commands. Set `includeOutputSchema: false` for several, then `true` for one to see its full output schema |
 | `afd-help`, `afd-docs`, `afd-schema` | Bootstrap tools: list, document, export schemas |
 | `afd-context-list`, `-enter`, `-exit` | Context scoping, when the server configures contexts |
 
