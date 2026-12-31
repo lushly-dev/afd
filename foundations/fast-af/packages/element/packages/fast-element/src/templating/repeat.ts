@@ -226,6 +226,8 @@ export class RepeatBehavior<TSource = any> implements ViewBehavior, Subscriber {
 
     private observeItems(force: boolean = false): void {
         if (!this.items) {
+            this.itemsObserver?.unsubscribe(this);
+            this.itemsObserver = null;
             this.items = emptyArray;
             return;
         }

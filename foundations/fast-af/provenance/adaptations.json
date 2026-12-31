@@ -2724,11 +2724,11 @@
       "upstream_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
       "staged_path": "packages/element/packages/fast-element/src/templating/repeat.ts",
       "staged_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
-      "current_import_sha256": "fefbdb44a7ca6de5701a6d8268165a9503bab0701f9bc2f9a7c35739d03c1aab",
+      "current_import_sha256": "7969506cc56366ae144cd32e8f75aa669f8fbfe8c24050822b24182c64da915d",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815); Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815); Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration; Stop repeat observing its previous array when items are cleared (#5733)."
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/slotted.pw.spec.ts",
@@ -5833,6 +5833,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/repeat-cleared-items.pw.spec.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "742f81d514b1ae9b7f41654e12e6423db487692c1bf6da28c38bb023abe65a15",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Stop repeat observing its previous array when items are cleared (#5733)."
     }
   ]
 }
