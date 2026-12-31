@@ -218,8 +218,8 @@ function referencesToken(value: unknown, tokenIds: ReadonlySet<string>): boolean
  * The nodes that read one of `tokenIds` from `nodeId`, by an operation the removal
  * leaves in place: a node that changes it and sees it (this node, a descendant, a
  * node that includes one of these, directly or through another include, and that
- * node's descendants), a node that copies it from here, and any node that sees it
- * and references it.
+ * node's descendants), a node that copies it from any of them, and any node
+ * that sees and references it.
  */
 async function dependentsOf(
 	context: CommandContext,
@@ -229,10 +229,9 @@ async function dependentsOf(
 ): Promise<Array<{ node: string; why: string }>> {
 	const { db } = context;
 	const live = (await db.listNodes()).filter((node) => !node.deletedAt);
-	const subtree = new Set([nodeId, ...(await db.getDescendants(nodeId)).map((node) => node.id)]);
 	// Every node that sees this subtree's tokens: its descendants, nodes that include
 	// any node already counted, and their descendants, until nothing more is added
-	const reading = new Set(subtree);
+	const reading = new Set([nodeId, ...(await db.getDescendants(nodeId)).map((node) => node.id)]);
 	for (let grew = true; grew; ) {
 		grew = false;
 		for (const node of live) {
@@ -253,7 +252,7 @@ async function dependentsOf(
 			const copies =
 				op.type === 'copy' &&
 				op.fromNode !== null &&
-				subtree.has(op.fromNode) &&
+				reading.has(op.fromNode) &&
 				tokenIds.has(op.tokenId);
 			const changes = reads && op.type !== 'subtract' && tokenIds.has(operationTarget(op));
 			const why = copies
