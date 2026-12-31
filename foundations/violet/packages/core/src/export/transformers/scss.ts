@@ -1,7 +1,7 @@
-import { UnsafeCssValueError, checkCssToken } from '../../css/token-value.js';
 import type { ResolvedToken } from '../../types/token.js';
 import type { TransformOptions, Transformer } from '../transformer.js';
 import { groupByCategory, tokenIdToKebab } from '../transformer.js';
+import { cssExportValue } from './css-value.js';
 
 /**
  * SCSS Transformer
@@ -16,11 +16,8 @@ export const scssTransformer: Transformer = {
 	transform(tokens: ResolvedToken[], options: TransformOptions = {}): string {
 		const { prefix = '', includeComments = false, groupByCategory: group = false } = options;
 
-		// Every name and value is checked here, for stores written before writes were checked (#1325)
-		for (const token of tokens) {
-			const problem = checkCssToken(token, prefix);
-			if (problem) throw new UnsafeCssValueError(token.id, problem);
-		}
+		const scssValue = (token: ResolvedToken) =>
+			cssExportValue(token, prefix, true) ?? formatScssValue(token.finalValue ?? token.value);
 
 		const lines: string[] = [];
 
@@ -40,7 +37,7 @@ export const scssTransformer: Transformer = {
 
 				for (const token of categoryTokens) {
 					const varName = `$${prefix}${tokenIdToKebab(token.id)}`;
-					const value = formatScssValue(token.resolvedValue);
+					const value = scssValue(token);
 
 					if (includeComments && token.metadata?.description) {
 						lines.push(`// ${token.metadata.description.replace(/[\r\n<>]+/g, ' ')}`);
@@ -55,7 +52,7 @@ export const scssTransformer: Transformer = {
 			// Flat list
 			for (const token of tokens) {
 				const varName = `$${prefix}${tokenIdToKebab(token.id)}`;
-				const value = formatScssValue(token.resolvedValue);
+				const value = scssValue(token);
 
 				if (includeComments && token.metadata?.description) {
 					lines.push(`// ${token.metadata.description.replace(/[\r\n<>]+/g, ' ')}`);

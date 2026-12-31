@@ -17,6 +17,7 @@
  * string leaves get the general check.
  */
 
+import { formatShadow } from '../export/transformers/shadow.js';
 import { validateTokenId } from '../types/token-id.js';
 import {
 	safeCssColor,
@@ -325,7 +326,7 @@ function isComposite(value: unknown): value is Record<string, unknown> {
  * Why a resolved token cannot be written to CSS or SCSS, as a sentence, or null
  * when it can: its id must make a plain name, and its value must be safe. A
  * composite (an object that is neither a reference nor a platform value) is
- * checked by its keys and leaves, since the export writes it as JSON.
+ * checked by its keys and leaves. Shadows also have to pass as assembled CSS.
  */
 export function checkCssToken(token: CssCheckedToken, prefix = ''): string | null {
 	const name = `${prefix}${token.id.replace(/\./g, '-')}`;
@@ -333,8 +334,18 @@ export function checkCssToken(token: CssCheckedToken, prefix = ''): string | nul
 		return 'its id cannot be a CSS name; use non-empty dot-separated segments of letters, digits, _ and - only';
 	}
 	const structured = token.finalValue ?? token.value;
-	const problem = isComposite(structured)
+	const shadow = cssValueKind(token.metadata) === 'shadow';
+	const composite = isComposite(structured) || (shadow && Array.isArray(structured));
+	const problem = composite
 		? valueProblem(structured, null, '')
 		: checkCssTokenValue(token.resolvedValue, token.metadata);
-	return problem ? `the value ${problem}` : null;
+	if (problem) return `the value ${problem}`;
+	if (composite && shadow) {
+		const css = formatShadow(structured);
+		if (!css)
+			return 'invalid shadow parts, expected offsets, optional blur, spread, inset and colour';
+		const invalid = checkCssTokenValue(css, token.metadata);
+		if (invalid) return `the value ${invalid}`;
+	}
+	return null;
 }

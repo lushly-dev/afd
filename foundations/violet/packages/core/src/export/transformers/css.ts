@@ -1,9 +1,9 @@
 import { tokenCustomProperty } from '@lushly-dev/violet-runtime/property';
 import { UnsafeCssSelectorError, checkCssSelector } from '../../css/selector.js';
-import { UnsafeCssValueError, checkCssToken } from '../../css/token-value.js';
 import type { ResolvedToken } from '../../types/token.js';
 import type { TransformOptions, Transformer } from '../transformer.js';
 import { groupByCategory } from '../transformer.js';
+import { cssExportValue } from './css-value.js';
 
 /**
  * CSS Transformer
@@ -33,16 +33,12 @@ export const cssTransformer: Transformer = {
 		const varNameOf = (tokenId: string) => tokenCustomProperty(tokenId, prefix);
 		// Only point at variables this export defines; otherwise use the value.
 		const exported = new Set(tokens.map((token) => token.id));
-		// Every name and value is checked here, for stores written before writes were checked (#1325)
-		for (const token of tokens) {
-			const problem = checkCssToken(token, prefixPart);
-			if (problem) throw new UnsafeCssValueError(token.id, problem);
-		}
 		const cssValue = (token: ResolvedToken) => {
+			const value = cssExportValue(token, prefixPart);
 			if (outputReferences && token.aliasOf && exported.has(token.aliasOf)) {
 				return `var(${varNameOf(token.aliasOf)})`;
 			}
-			return formatCssValue(token.resolvedValue);
+			return value;
 		};
 
 		const lines: string[] = [];
@@ -106,20 +102,6 @@ export const cssTransformer: Transformer = {
 		return lines.join('\n');
 	},
 };
-
-/**
- * Format a token value for CSS
- */
-function formatCssValue(value: unknown): string {
-	if (typeof value === 'string') {
-		return value;
-	}
-	if (typeof value === 'number') {
-		return String(value);
-	}
-	// For complex values, stringify
-	return JSON.stringify(value);
-}
 
 /**
  * Comment text that cannot close the comment it sits in

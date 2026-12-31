@@ -2,6 +2,7 @@ import type { ResolvedToken } from '../../types/token.js';
 import { findUnsafeTokenIdSegment } from '../../types/token-id.js';
 import type { TransformOptions, Transformer } from '../transformer.js';
 import { buildNestedTokenObject, groupByCategory } from '../transformer.js';
+import { cssExportValue } from './css-value.js';
 
 /**
  * Tailwind CSS Transformer
@@ -109,7 +110,9 @@ function buildThemeExtend(tokens: ResolvedToken[]): Record<string, unknown> {
 				break;
 
 			case 'shadow':
-				theme.boxShadow = buildFlatObject(categoryTokens, (v) => String(v));
+				theme.boxShadow = buildFlatObject(categoryTokens, (_, token) =>
+					String(cssExportValue(token)),
+				);
 				break;
 
 			case 'opacity':
@@ -155,7 +158,7 @@ function buildNestedObject(
  */
 function buildFlatObject(
 	tokens: ResolvedToken[],
-	valueFn: (value: unknown) => string,
+	valueFn: (value: unknown, token: ResolvedToken) => string,
 ): Record<string, string> {
 	const result: Record<string, string> = Object.create(null);
 
@@ -164,7 +167,7 @@ function buildFlatObject(
 			continue;
 		}
 		const key = getShortName(token.id);
-		result[key] = valueFn(token.resolvedValue);
+		result[key] = valueFn(token.resolvedValue, token);
 	}
 
 	return result;
