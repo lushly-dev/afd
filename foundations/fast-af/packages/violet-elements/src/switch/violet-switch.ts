@@ -9,6 +9,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { disabledMarkStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -429,6 +430,16 @@ export class VioletSwitch extends FASTElement {
     this.#defaultChecked = false;
   }
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.shadowRoot?.querySelector<HTMLInputElement>("input") ?? null,
+    () =>
+      resolveShadowCaptions(
+        this.shadowRoot,
+        this.displayErrorText ? this.errorTextId : this.hasSupporting ? this.supportingTextId : "",
+      ),
+  );
+
   public connectedCallback(): void {
     super.connectedCallback();
     this.#defaultChecked = this.hasAttribute("checked")
@@ -438,6 +449,12 @@ export class VioletSwitch extends FASTElement {
     this.#syncSupportingState();
     this.#syncControlState();
     this.#syncFormState();
+    this.#describedBy.connect();
+  }
+
+  public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
+    super.disconnectedCallback();
   }
 
   /**
@@ -617,13 +634,7 @@ export class VioletSwitch extends FASTElement {
       control.removeAttribute("aria-label");
     }
 
-    if (this.displayErrorText) {
-      control.setAttribute("aria-describedby", this.errorTextId);
-    } else if (this.hasSupporting) {
-      control.setAttribute("aria-describedby", this.supportingTextId);
-    } else {
-      control.removeAttribute("aria-describedby");
-    }
+    this.#describedBy.sync();
   }
 
   #syncFormState(): void {

@@ -2026,6 +2026,7 @@ export class VioletSwitch extends FASTElement {
 	readonly supportingTextId: string;
 	readonly errorTextId: string;
 	connectedCallback(): void;
+	disconnectedCallback(): void;
 	handleInput(event: Event): void;
 	handleChange(event: Event): void;
 	handleTrackClick(): void;
@@ -6634,6 +6635,7 @@ export class VioletSwitch extends FASTElement {
 	readonly supportingTextId: string;
 	readonly errorTextId: string;
 	connectedCallback(): void;
+	disconnectedCallback(): void;
 	handleInput(event: Event): void;
 	handleChange(event: Event): void;
 	handleTrackClick(): void;

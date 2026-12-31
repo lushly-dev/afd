@@ -8,6 +8,7 @@ import {
 } from "@lushly-dev/fast-element";
 import { isRtl, stepRangeInputInVisualDirection } from "../foundations/violet-direction";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
@@ -293,7 +294,6 @@ const template = html<VioletSlider>`
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?required="${(x) => x.required}"
                 aria-label="${(x) => x.label || x.getAttribute("aria-label") || ""}"
-                aria-describedby="${(x) => x.describedByIds || null}"
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 aria-orientation="${(x) => x.orientation}"
                 aria-valuetext="${(x) => x.valueText || null}"
@@ -436,6 +436,12 @@ export class VioletSlider extends FASTElement {
     return this.#internals.reportValidity();
   }
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.#inputControl,
+    () => resolveShadowCaptions(this.shadowRoot, this.describedByIds),
+  );
+
   public connectedCallback(): void {
     super.connectedCallback();
     if (this.name && this.getAttribute("name") !== this.name) {
@@ -445,6 +451,7 @@ export class VioletSlider extends FASTElement {
     this.#syncHostAttributes();
     this.#syncValue();
     this.#syncFormState();
+    this.#describedBy.connect();
   }
 
   public formStateRestoreCallback(state: File | string | FormData | null): void {
@@ -472,8 +479,13 @@ export class VioletSlider extends FASTElement {
     }
   }
 
+  private supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
   public errorTextChanged(): void {
     if (this.$fastController.isConnected) {
+      this.#describedBy.schedule();
       this.#syncFormState();
     }
   }
@@ -501,6 +513,7 @@ export class VioletSlider extends FASTElement {
   public disabledChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
+      this.#describedBy.schedule();
       this.#syncFormState();
     }
   }
@@ -508,6 +521,7 @@ export class VioletSlider extends FASTElement {
   public invalidChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
+      this.#describedBy.schedule();
       this.#syncFormState();
     }
   }
@@ -653,6 +667,7 @@ export class VioletSlider extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
     this.#teardownPointerListeners();
     // A drag cut off by removal commits nothing, so no stale `change` follows a later press.
     this.#commitPending = false;

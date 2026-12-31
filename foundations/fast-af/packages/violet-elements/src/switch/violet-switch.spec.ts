@@ -91,7 +91,9 @@ describe("violet-switch", () => {
 
     expect(element.checked).toBe(true);
     expect(input?.checked).toBe(true);
-    expect(input?.getAttribute("aria-describedby")).toBe(element.supportingTextId);
+    expect(input?.ariaDescribedByElements).toEqual([
+      element.shadowRoot?.getElementById(element.supportingTextId),
+    ]);
   });
 
   it("participates in validation and form submission when required", async () => {
@@ -285,7 +287,9 @@ describe("violet-switch", () => {
       expect(error?.textContent?.trim()).toBe("Turn on alerts to continue.");
       expect(error?.getAttribute("role")).toBe("alert");
       expect(supporting?.hasAttribute("hidden")).toBe(true);
-      expect(input.getAttribute("aria-describedby")).toBe(element.errorTextId);
+      expect(input?.ariaDescribedByElements).toEqual([
+        element.shadowRoot?.getElementById(element.errorTextId),
+      ]);
       expect(element.validationMessage).toBe("Turn on alerts to continue.");
 
       element.invalid = false;
@@ -294,7 +298,9 @@ describe("violet-switch", () => {
 
       expect(element.shadowRoot?.querySelector(".error")).toBeNull();
       expect(supporting?.hasAttribute("hidden")).toBe(false);
-      expect(input.getAttribute("aria-describedby")).toBe(element.supportingTextId);
+      expect(input?.ariaDescribedByElements).toEqual([
+        element.shadowRoot?.getElementById(element.supportingTextId),
+      ]);
     });
 
     it("falls back to the browser validation message when invalid and required without error-text", async () => {
