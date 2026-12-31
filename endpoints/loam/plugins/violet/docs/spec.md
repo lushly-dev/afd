@@ -502,8 +502,8 @@ per-error rules after it. A suggestion still naming a dotted command, `violet ca
 | `OPERATION_NOT_ALLOWED` from `token.remove` | Keep the dependent nodes list and `violet-token-reset` guidance, and strip `, or pass force: true` (`violet-token-reset` has no `force` parameter) | — |
 | `OPERATION_NOT_ALLOWED` from `export.tree` | "Replace each subtract, reset or copy with `violet-token-override` or `violet-token-reset`, then export again" (the app writes none; an imported Violet database could hold them) | — |
 | `OPERATION_NOT_ALLOWED` from `violet-change-apply` (`expectedRev` mismatch) | "The tree changed since the preview; run `violet-change-preview` again before applying" | — |
-| `TOKEN_REFERENCE_NOT_FOUND` from `export` | Names the missing reference target and `violet-token-lineage` / `violet-token-override` | — |
-| `CIRCULAR_REFERENCE` from `export` / `import.tree` | Names the cycle and `violet-token-lineage` / `violet-token-override` | — |
+| `TOKEN_REFERENCE_NOT_FOUND` from `export` | Names the missing reference target and `violet-token-resolve` / `violet-token-override` | — |
+| `CIRCULAR_REFERENCE` from `export` / `import.tree` | Names the cycle and `violet-token-resolve` / `violet-token-override` | — |
 | `NOT_IMPLEMENTED` from `export` (reference transform) | "Replace the reference transform with a plain value using `violet-token-override` before exporting" | — |
 | `DUPLICATE_CONSTRAINT_ID` | Names the duplicate id and `merge` | — |
 | `TOKEN_ALREADY_EXISTS` | Names `violet-token-override` | 09 |
@@ -581,9 +581,12 @@ from: each node on the way from the one that added it, and what each did (add, o
 inherit)."
 
 - Input: `{ document, node, token }`.
-- Output: `{ token, value, from, chain: [{ node, operation, value? }] }`, `chain` root first, as
+- Output: `{ token, value, resolvedType, from, chain: [{ node, operation, value? }] }`, `chain` root first, as
   Violet orders it; `from` is the last chain entry that is not `inherit` or `superseded`.
-- Errors: `NODE_NOT_FOUND`, `TOKEN_NOT_FOUND`. Scenarios 03, 05.
+  The original value keeps its alias. `resolvedType` gives the type after following references
+  in the selected node (`number`, `string` or `object`).
+- Errors: `NODE_NOT_FOUND`, `TOKEN_NOT_FOUND`, `TOKEN_REFERENCE_NOT_FOUND`, `CIRCULAR_REFERENCE`,
+  `NOT_IMPLEMENTED` for a reference transform. Scenarios 03, 05.
 
 **`violet-token-compare`** — over `tokens.compare { onlyDifferent: true }`. "Compare two to four
 nodes of one tree side by side, only tokens that differ; each cell says whether it differs from

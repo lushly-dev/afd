@@ -37,6 +37,7 @@ interface Edit {
 	from: string | number;
 	/** A value a command gives the token before the person edits it. */
 	between?: string;
+	targets?: Record<string, string | number>;
 	/** What the person types in the inspector's value field. */
 	typed: string;
 }
@@ -44,7 +45,7 @@ interface Edit {
 /** Change a token, by default a font weight of 700 to 600, and return its entry in the exported token file. */
 async function weightAfter(
 	change: 'command' | 'inspector',
-	{ type, from, between, typed }: Edit = { type: 'fontWeight', from: 700, typed: '600' }
+	{ type, from, between, targets, typed }: Edit = { type: 'fontWeight', from: 700, typed: '600' }
 ): Promise<unknown> {
 	const { kernel } = await createAppTestKernel({
 		scope: { project: 'atlas' },
@@ -58,7 +59,21 @@ async function weightAfter(
 	});
 	const id = created.data?.id as string;
 	const at = { document: id, node: 'example', token: 'weight.bold' };
-	await kernel.call('violet-token-add', { ...at, value: from, metadata: { type } });
+	for (const [token, value] of Object.entries(targets ?? {})) {
+		const added = await kernel.call('violet-token-add', {
+			...at,
+			token,
+			value,
+			metadata: { type },
+		});
+		expect(added.success, JSON.stringify(added.error)).toBe(true);
+	}
+	const added = await kernel.call('violet-token-add', {
+		...at,
+		value: from,
+		...(targets ? {} : { metadata: { type } }),
+	});
+	expect(added.success, JSON.stringify(added.error)).toBe(true);
 	if (between) await kernel.call('violet-token-override', { ...at, value: between });
 
 	if (change === 'command') {
@@ -78,16 +93,18 @@ async function weightAfter(
 					context: { client: { call: Reflect.get(window, 'callApp') } },
 					document: { id: document_ },
 					selection: 'example#weight.bold',
-				}) as unknown as HTMLElement & Record<'stageChange' | 'applyPending', () => Promise<void>>;
+				}) as unknown as HTMLElement &
+					Record<'stageChange' | 'applyPending', () => Promise<void>> & { error: string };
 				document.body.append(inspector);
 				// What a person does: type in the value field, then press Stage change and Apply.
 				const find = () =>
 					inspector.shadowRoot?.querySelector('violet-text-field') as HTMLInputElement | null;
 				let field = find();
-				while (!field?.value) {
+				while (!field?.value && !inspector.error) {
 					await new Promise((resolve) => setTimeout(resolve, 20));
 					field = find();
 				}
+				if (!field) throw new Error(inspector.error);
 				field.value = text;
 				field.dispatchEvent(new Event('input'));
 				await inspector.stageChange();
@@ -116,6 +133,31 @@ it('keeps a number when the inspector changes it', async () => {
 });
 
 it.each([
+	[
+		'an alias to a number',
+		{ type: 'number', from: '{weight.base}', targets: { 'weight.base': 8 }, typed: '12' },
+		12,
+	],
+	[
+		'two aliases to a number',
+		{
+			type: 'number',
+			from: '{weight.middle}',
+			targets: { 'weight.base': 8, 'weight.middle': '{weight.base}' },
+			typed: '12',
+		},
+		12,
+	],
+	[
+		'an alias to digits in text',
+		{ type: 'string', from: '{weight.base}', targets: { 'weight.base': '8' }, typed: '12' },
+		'12',
+	],
+	[
+		'an unresolved alias unchanged',
+		{ type: 'number', from: '{weight.missing}', targets: {}, typed: '12' },
+		'{weight.missing}',
+	],
 	['a decimal opacity', { type: 'number', from: 0.5, typed: '0.75' }, 0.75],
 	['zero', { type: 'number', from: 0.5, typed: '0' }, 0],
 	['a font weight given by name', { type: 'fontWeight', from: 700, typed: 'bold' }, 'bold'],

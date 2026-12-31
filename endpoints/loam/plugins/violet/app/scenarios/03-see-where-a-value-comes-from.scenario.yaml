@@ -25,6 +25,7 @@ steps:
       data:
         token: color.field.border
         value: "#8a8a94"
+        resolvedType: string
         from: example
         chain:
           - { node: example, operation: add, value: "#8a8a94" }
