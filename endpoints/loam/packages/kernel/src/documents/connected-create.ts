@@ -294,15 +294,24 @@ export function creating(deps: MakeDeps, kit: DocumentKit, tools: ChangeToolsV1)
 						scopeKey: scopeKeyOf(at),
 						type: type.id,
 					});
+					const of = answerKey(at, type);
+					let title = prepared.title;
+					if (prepared.numbered) {
+						const pending = await store.list<AskedRowV1>(ASKED, { workspace: at.workspace, of });
+						const reserved = pending.data.flatMap((row) =>
+							row.last > now - ASKED_MS && row.title !== undefined ? [row.title] : []
+						);
+						title = newTitle(title, data, reserved);
+					}
 					return {
 						id: key,
 						workspace: at.workspace,
 						at: now,
 						last: now,
 						request: `loam-${await hashOf([key, context.traceId])}`,
-						of: answerKey(at, type),
+						of,
 						known: data.map(({ id }) => id),
-						title: prepared.numbered ? newTitle(prepared.title, data) : prepared.title,
+						title,
 					};
 				};
 				const row = held ? { ...held, last: now } : await fresh();
