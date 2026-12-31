@@ -2513,6 +2513,19 @@
       }
     },
     {
+      "path": "foundations/violet/packages/runtime/src/__tests__/client-reload-removed.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "b3b7959ece30bd460ad686f640bfb8ecdee72a587e05ab95655875739a204941",
+      "classification": "afd-authored",
+      "reason": "#5756 regression test for stale inline properties after token reloads",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "foundations/violet/packages/runtime/src/__tests__/client-robustness.test.ts",
       "upstream_path": "packages/runtime/src/__tests__/client-robustness.test.ts",
       "upstream_sha256": "fb07128d18586888dd7173b6fd325f9c798695fb58e0b7d34c256a7d9fd16e3c",
@@ -2578,12 +2591,38 @@
       }
     },
     {
+      "path": "foundations/violet/packages/runtime/src/__tests__/theme-saved-system.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "d4173508ed5a885994ebe9b6b9693cb68b42a35db07ca3b490e72a5695a9e21d",
+      "classification": "afd-authored",
+      "reason": "#5755 regression test for skipping a saved theme that the runtime has not applied",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "foundations/violet/packages/runtime/src/__tests__/theme-system-preference.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
       "current_import_sha256": "88f550174974c0e6060f0a74e104d84476650c3ba397967397bc4df0de80ecea",
       "classification": "afd-authored",
       "reason": "Covers ThemeManager.useSystemPreference, transition options, preference persistence with and without storage, toggle, listener isolation and superseded apply(), restoring vitest 4 coverage (lushly-dev/afd#602); covers the high-contrast theme of useSystemPreference (Loam D50 and phase 0 spec section 3 (step 0b)): prefers-contrast and forced-colors win over the color scheme, every query is followed and every listener removed, and the contrast queries are not read without the theme",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/runtime/src/__tests__/theme-toggle.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "b1add2863d712f9135b3c115186defc8c163303e31d4518c1d20406ecf134b0c",
+      "classification": "afd-authored",
+      "reason": "#5754 regression test for dropped toggles during a transition",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2620,9 +2659,9 @@
       "path": "foundations/violet/packages/runtime/src/client.ts",
       "upstream_path": "packages/runtime/src/client.ts",
       "upstream_sha256": "87badf970a29ec705033471780df6f8688a8675d2e2abcf532ac7e19ee569f64",
-      "current_import_sha256": "b6c66c85b01a768c670702ebc241250854b39d1e68ef1c4f5706c38b93d938a4",
+      "current_import_sha256": "97ad5e6690c10c032e46a3cb2cf2b4a559fccb8392933fc6b441f2ead4f537fe",
       "classification": "adapted",
-      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): VioletRuntime accepts a preloaded source, { tokens }, in place of apiUrl, so a static build applies a theme with no token server; load() resolves from it, switchNode(nodeId, source) takes a new one, preload() is a no-op and the cache is never used; source with apiUrl or apiKey, a malformed source (no id, a non-finite, array or null value, a non-string resolvedAt), and a source given to an HTTP runtime are refused; the HTTP path is unchanged; One runtime theming path (lushly-dev/afd#1786 phase 2): VioletRuntime.adopt(target, { preset }) adopts one constructed stylesheet per owner document with violet-elements' theme selectors (:root and [data-violet-theme-root], narrowed by [data-violet-theme=\"<preset>\"]; reproduced, not imported, per Loam D50), writes values through the CSSOM and rewrites it on every load and switch; unadopt() removes it; once adopted, autoApply writes no inline properties and those already written are removed; applyToDocument and removeFromDocument are deprecated in its favour; Review of #1786 phase 2: removeFromDocument() and switchNode() remove only the inline properties applyToDocument() wrote that still hold its value, so adopt() never touches a page's own; adopt() and unadopt() refuse a target that is neither a Document nor a ShadowRoot, and adopt() a document with no window, with a TypeError; a sheet and the adopted preset are recorded only once the target accepts the sheet; a sheet that cannot be rewritten is logged and dropped without stopping the others, and collected sheets are pruned when one is added; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; #3719: store response ETag and revalidate cached nodes with If-None-Match on load, switchNode, and preload; Hosted Violet phase B3 (#3631): the page's key, theme:read alone on a bound node with allowed origins, tokens.resolve cut to ids and values for it, the origin check and CORS for a page, a per-visitor limit under a ceiling for the key, and violet-runtime's cached copy on a 429",
+      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): VioletRuntime accepts a preloaded source, { tokens }, in place of apiUrl, so a static build applies a theme with no token server; load() resolves from it, switchNode(nodeId, source) takes a new one, preload() is a no-op and the cache is never used; source with apiUrl or apiKey, a malformed source (no id, a non-finite, array or null value, a non-string resolvedAt), and a source given to an HTTP runtime are refused; the HTTP path is unchanged; One runtime theming path (lushly-dev/afd#1786 phase 2): VioletRuntime.adopt(target, { preset }) adopts one constructed stylesheet per owner document with violet-elements' theme selectors (:root and [data-violet-theme-root], narrowed by [data-violet-theme=\"<preset>\"]; reproduced, not imported, per Loam D50), writes values through the CSSOM and rewrites it on every load and switch; unadopt() removes it; once adopted, autoApply writes no inline properties and those already written are removed; applyToDocument and removeFromDocument are deprecated in its favour; Review of #1786 phase 2: removeFromDocument() and switchNode() remove only the inline properties applyToDocument() wrote that still hold its value, so adopt() never touches a page's own; adopt() and unadopt() refuse a target that is neither a Document nor a ShadowRoot, and adopt() a document with no window, with a TypeError; a sheet and the adopted preset are recorded only once the target accepts the sheet; a sheet that cannot be rewritten is logged and dropped without stopping the others, and collected sheets are pruned when one is added; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; #3719: store response ETag and revalidate cached nodes with If-None-Match on load, switchNode, and preload; Hosted Violet phase B3 (#3631): the page's key, theme:read alone on a bound node with allowed origins, tokens.resolve cut to ids and values for it, the origin check and CORS for a page, a per-visitor limit under a ceiling for the key, and violet-runtime's cached copy on a 429. #5756 fixes stale inline properties after token reloads",
       "candidate": {
         "path": "packages/runtime/src/client.ts",
         "sha256": "87badf970a29ec705033471780df6f8688a8675d2e2abcf532ac7e19ee569f64",
@@ -2659,9 +2698,9 @@
       "path": "foundations/violet/packages/runtime/src/theme.ts",
       "upstream_path": "packages/runtime/src/theme.ts",
       "upstream_sha256": "5c2adaff7730cc427b209fa060c1395534945ce7bb216062d637a40123975d3c",
-      "current_import_sha256": "d0e419e521312d28ab69566c73eacfea644dfed4a2be777a4a036c76fb98b973",
+      "current_import_sha256": "03e4468a017936cacbc26712ee7b834e65cfffc574d3d0ab66046e9e616634ea",
       "classification": "adapted",
-      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): useSystemPreference takes an optional high-contrast theme, chosen while (prefers-contrast: more) or (forced-colors: active) matches and following changes to every query, with all listeners removed on unsubscribe; apply() and switch() pass a theme's source to switchNode; switch() skips only a theme that is neither committed nor requested by the latest request in flight, so a quick A -> B -> A ends on A and simultaneous query changes switch once",
+      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): useSystemPreference takes an optional high-contrast theme, chosen while (prefers-contrast: more) or (forced-colors: active) matches and following changes to every query, with all listeners removed on unsubscribe; apply() and switch() pass a theme's source to switchNode; switch() skips only a theme that is neither committed nor requested by the latest request in flight, so a quick A -> B -> A ends on A and simultaneous query changes switch once. #5754 fixes dropped toggles during a transition. #5755 fixes skipping a saved theme that the runtime has not applied",
       "candidate": {
         "path": "packages/runtime/src/theme.ts",
         "sha256": "5c2adaff7730cc427b209fa060c1395534945ce7bb216062d637a40123975d3c",

@@ -440,10 +440,12 @@ export class VioletRuntime {
 		const prefix = this.config.cssPrefix;
 		if (this.appliedInline?.root !== root) this.appliedInline = { root, properties: new Map() };
 		const { properties } = this.appliedInline;
+		const current = new Set<string>();
 
 		for (const token of this.tokens.values()) {
 			if (typeof token.value === 'string' || typeof token.value === 'number') {
 				const varName = tokenCustomProperty(token.id, prefix);
+				current.add(varName);
 				// The page's own value before the first write, restored by removeFromDocument().
 				const previous = properties.get(varName)?.previous ?? {
 					value: root.style.getPropertyValue(varName),
@@ -453,6 +455,8 @@ export class VioletRuntime {
 				properties.set(varName, { written: root.style.getPropertyValue(varName), previous });
 			}
 		}
+
+		this.restoreInlineExcept(current);
 	}
 
 	/**
@@ -466,11 +470,17 @@ export class VioletRuntime {
 	 * removed in a later release.
 	 */
 	removeFromDocument(): void {
+		this.restoreInlineExcept();
+		this.appliedInline = null;
+	}
+
+	private restoreInlineExcept(current?: Set<string>): void {
 		const applied = this.appliedInline;
 		if (applied === null) return;
-		this.appliedInline = null;
 
 		for (const [varName, { written, previous }] of applied.properties) {
+			if (current?.has(varName)) continue;
+			applied.properties.delete(varName);
 			if (applied.root.style.getPropertyValue(varName) !== written) continue;
 			if (previous.value === '') applied.root.style.removeProperty(varName);
 			else applied.root.style.setProperty(varName, previous.value, previous.priority);
