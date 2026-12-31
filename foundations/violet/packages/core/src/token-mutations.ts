@@ -25,6 +25,7 @@ import type { Database } from './storage.js';
 import { TokenDomainError } from './tokens.js';
 import { ErrorCodes } from './types/error-codes.js';
 import type { Node } from './types/node.js';
+import type { OperationRecord } from './types/operation.js';
 import { type ResolvedToken, TokenMetadataSchema, TokenValueSchema } from './types/token.js';
 import { validateTokenId } from './types/token-id.js';
 
@@ -270,7 +271,12 @@ export async function addToken(
 	const node = await liveNode(scope, input.nodeId);
 
 	const existingOps = await db.getOperations(input.nodeId);
-	if (existingOps.some((op) => op.tokenId === input.tokenId && op.type === 'add')) {
+	let latest: OperationRecord | undefined;
+	for (const op of existingOps) {
+		if (op.tokenId !== input.tokenId || (op.type !== 'add' && op.type !== 'subtract')) continue;
+		if (!latest || op.sequence > latest.sequence) latest = op;
+	}
+	if (latest?.type === 'add') {
 		throw new TokenDomainError(
 			ErrorCodes.TOKEN_ALREADY_EXISTS,
 			`Token '${input.tokenId}' already exists at node '${input.nodeId}'`,
