@@ -6210,8 +6210,8 @@
       "upstream_path": "packages/core/src/commands/token/add.ts",
       "upstream_sha256": "0492ccc0647fce32817b30e33f30905e6ff4f8c3d61da3d2aca4b26c9fde9ef5",
       "classification": "adapted",
-      "reason": "The handler bodies of the token add, override, subtract and reset commands and previous-value.ts (upstream packages/core/src/commands/token/), moved from violet-afd (#1781) as addToken, overrideToken, subtractToken and resetToken: functions of a store, an input and a stamp that throw TokenDomainError instead of returning a CommandResult, refuse a node outside a bound branch, and draw ids and the time only once the change is valid. TOKEN_ID_SUGGESTION and UNSAFE_VALUE_SUGGESTION come from violet-afd value-checks.ts (afd-authored, #1325, #1957), and the bound-branch refusals and node redaction follow the violet-afd node-scope rules; #3929: the override response's oldValue is scoped, and audit records keep oldValueWrittenAt and oldValueUnresolved",
-      "current_import_sha256": "dacd2f2d36e44611ee28467ab5a0ec66f1e2511ae51916dea84ebdba4d36c059",
+      "reason": "The handler bodies of the token add, override, subtract and reset commands and previous-value.ts (upstream packages/core/src/commands/token/), moved from violet-afd (#1781) as addToken, overrideToken, subtractToken and resetToken: functions of a store, an input and a stamp that throw TokenDomainError instead of returning a CommandResult, refuse a node outside a bound branch, and draw ids and the time only once the change is valid. TOKEN_ID_SUGGESTION and UNSAFE_VALUE_SUGGESTION come from violet-afd value-checks.ts (afd-authored, #1325, #1957), and the bound-branch refusals and node redaction follow the violet-afd node-scope rules; #3929: the override response's oldValue is scoped, and audit records keep oldValueWrittenAt and oldValueUnresolved; #5718: allow a new add after a local subtract",
+      "current_import_sha256": "1cc1cf9f8af64f8355659c69100b8d295d15de412a7ec6daaa615d91d0d43143",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -6225,6 +6225,19 @@
       "classification": "afd-authored",
       "reason": "#1781: token changes validate, stamp in a fixed order, draw nothing when refused, and keep a bound caller inside its branch",
       "current_import_sha256": "0de93b629b1da99685566ced106c96a7a801a4b889f0ee372ab8f30d47c7bf59",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/core/src/token-readd.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "classification": "afd-authored",
+      "reason": "#5718: cover adding a removed token again on the same node and on a child",
+      "current_import_sha256": "f929a1b9ccf11b1e606647eb77d76fe4199f7473c2321c6e57987b62270d6fd2",
       "candidate": {
         "path": null,
         "sha256": null,
