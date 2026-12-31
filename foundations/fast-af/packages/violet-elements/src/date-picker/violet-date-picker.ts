@@ -395,6 +395,12 @@ export class VioletDatePicker extends FASTElement {
 
   public constructor() {
     super();
+    // Editing segments can change badInput without changing the empty value or firing input.
+    const refresh = () => {
+      this.#syncFormState();
+    };
+    this.addEventListener("keyup", refresh);
+    this.addEventListener("focusout", refresh);
     this.#internals = this.attachInternals();
     this.open = false;
     this.validationMessageText = "";
@@ -791,16 +797,18 @@ export class VioletDatePicker extends FASTElement {
     const valueMissing = this.required && !this.value;
     const trimmedError = (this.errorText ?? "").trim();
     const customError = this.invalid ? trimmedError || "Select a valid date." : "";
-    const nativeBadInput = this.value ? !parseIsoDate(this.value) : false;
+    const nativeBadInput = Boolean(
+      input?.validity.badInput || (this.value && !parseIsoDate(this.value)),
+    );
 
     const parsedValue = this.value && !nativeBadInput;
     const rangeUnderflow = Boolean(parsedValue && parseIsoDate(this.min) && this.value < this.min);
     const rangeOverflow = Boolean(parsedValue && parseIsoDate(this.max) && this.value > this.max);
 
-    const constraintMessage = valueMissing
-      ? "Please choose a date."
-      : nativeBadInput
-        ? "Enter a valid date."
+    const constraintMessage = nativeBadInput
+      ? "Enter a valid date."
+      : valueMissing
+        ? "Please choose a date."
         : rangeUnderflow
           ? `Choose a date on or after ${this.min}.`
           : rangeOverflow

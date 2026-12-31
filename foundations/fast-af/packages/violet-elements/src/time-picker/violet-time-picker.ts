@@ -257,6 +257,12 @@ export class VioletTimePicker extends FASTElement {
 
   public constructor() {
     super();
+    // Editing segments can change badInput without changing the empty value or firing input.
+    const refresh = () => {
+      this.#syncFormState();
+    };
+    this.addEventListener("keyup", refresh);
+    this.addEventListener("focusout", refresh);
     this.#internals = this.attachInternals();
     this.validationMessageText = "";
     this.label = "";
@@ -429,7 +435,9 @@ export class VioletTimePicker extends FASTElement {
 
     const input = this.inputElement;
     const valueMissing = this.required && !this.value;
-    const badInput = this.value ? !parseTimeValue(this.value) : false;
+    const badInput = Boolean(
+      input?.validity.badInput || (this.value && !parseTimeValue(this.value)),
+    );
     const trimmedError = (this.errorText ?? "").trim();
     const customError = this.invalid ? trimmedError || "Enter a valid time." : "";
 
@@ -461,10 +469,10 @@ export class VioletTimePicker extends FASTElement {
       stepSeconds > 0 &&
       Math.abs(delta - Math.round(delta / stepSeconds) * stepSeconds) > 1e-6;
 
-    const constraintMessage = valueMissing
-      ? "Please choose a time."
-      : badInput
-        ? "Enter a valid time."
+    const constraintMessage = badInput
+      ? "Enter a valid time."
+      : valueMissing
+        ? "Please choose a time."
         : rangeUnderflow
           ? `Choose a time at or after ${this.min}.`
           : rangeOverflow
