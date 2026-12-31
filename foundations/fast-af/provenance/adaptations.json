@@ -1233,11 +1233,11 @@
       "upstream_sha256": "1b39f6bf6c6c4c2101a25981cd3ea2cce0ed3b1fa79fad2b63c43259acaba4db",
       "staged_path": "packages/element/packages/fast-element/src/components/attributes.ts",
       "staged_sha256": "1b39f6bf6c6c4c2101a25981cd3ea2cce0ed3b1fa79fad2b63c43259acaba4db",
-      "current_import_sha256": "1b39f6bf6c6c4c2101a25981cd3ea2cce0ed3b1fa79fad2b63c43259acaba4db",
+      "current_import_sha256": "0b7fbb53c8818ffaf3d27beb9f85f13bb3772cce1fa10e8bf83f7bb9cbaa8efd",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Preserve false and empty nullable boolean attributes (#5734)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/components/definition-schema-transforms.ts",
@@ -5833,6 +5833,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/components/nullable-boolean.pw.spec.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "ef53d204de1b340753c92f025fb926f0b454488d1166e2204ff23b626ac9d144",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Preserve false and empty nullable boolean attributes (#5734)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/repeat-cleared-items.pw.spec.ts",

@@ -95,9 +95,10 @@ export const nullableBooleanConverter: ValueConverter = {
     },
 
     fromView(value: any): any {
-        return [null, undefined, void 0].includes(value)
-            ? null
-            : booleanConverter.fromView(value);
+        if (value === null || value === undefined || value === "") {
+            return null;
+        }
+        return value === "false" ? false : booleanConverter.fromView(value);
     },
 };
 
