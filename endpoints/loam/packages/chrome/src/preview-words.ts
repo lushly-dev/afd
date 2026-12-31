@@ -35,12 +35,12 @@ const MARKS = 4;
 const BESIDE = /[\p{Mc}--\u1BEE]/v;
 
 /** An Arabic letter that joins the next one, with its marks that stay; and one that joins the letter before it. */
-const JOINS_NEXT =
+export const JOINS_NEXT =
 	/[\u0620\u0626\u0628\u062A-\u062E\u0633-\u063F\u0641-\u0647\u0649\u064A\u0678-\u0687\u069A-\u06BF\u06C1\u06C2\u06CC\u06CE\u06D0\u06D1\u06FA-\u06FC\u06FF][[[\p{Script=Arabic}\p{Script=Inherited}]&&\p{M}]--\p{Default_Ignorable_Code_Point}]{0,4}$/v;
-const JOINS_LAST = /^[[[\u0622-\u06FF]&&\p{L}]--[\u0674\u06E5\u06E6]]/v;
+export const JOINS_LAST = /^[[[\u0622-\u06FF]&&\p{L}]--[\u0674\u06E5\u06E6]]/v;
 
 /** A letter of an Indic script or Sinhala, its dot, and the virama that joins it to the next consonant. */
-const VIRAMA =
+export const VIRAMA =
 	/(.)[\u093C\u09BC\u0A3C\u0ABC\u0B3C\u0C3C\u0CBC]?[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA]$/u;
 /** Two consonants that a joiner after the virama between them may change. Tamil has only its three ligatures. */
 const CONSONANTS =
@@ -101,7 +101,7 @@ const codes = (text: string): string =>
 export const visible = (text: string): string => codes(text.replaceAll('\\', '\\\\'));
 
 /** A character of the blocks Unicode keeps for scripts written right to left, their digits among them. */
-const RIGHT_TO_LEFT =
+export const RIGHT_TO_LEFT =
 	/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 
 /**

@@ -521,11 +521,17 @@ describe('P4-E8: confirmations', () => {
 				]) {
 					const at = `${name} at ${size.width} by ${size.height}`;
 					await page.setViewportSize(size);
-					await start(page, 'tally-note', { text: NOTE }, 'person');
-					await expect.poll(() => slot(page).count(), { message: at }).toBe(1);
-					await expect.poll(() => seen(page), { message: at }).toEqual(ALL);
-					await page.keyboard.press('Escape');
-					await expect.poll(() => slot(page).count(), { message: at }).toBe(0);
+					// The second is read in parts (#6491), whose buttons scroll with it when there is little room.
+					for (const [text, expected] of [
+						[NOTE, ALL],
+						['אa'.repeat(3000), { title: true, words: true, answers: [true, true] }],
+					] as const) {
+						await start(page, 'tally-note', { text }, 'person');
+						await expect.poll(() => slot(page).count(), { message: at }).toBe(1);
+						await expect.poll(() => seen(page), { message: at }).toMatchObject(expected);
+						await page.keyboard.press('Escape');
+						await expect.poll(() => slot(page).count(), { message: at }).toBe(0);
+					}
 				}
 				expect(errors).toEqual([]);
 			} finally {

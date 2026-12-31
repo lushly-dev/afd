@@ -24,6 +24,7 @@ import type {
 import { actionButton } from '../apps/action-styles.js';
 import { deepActiveElement } from './events.js';
 import { trapTab } from './focus.js';
+import type { InputReader } from './input-reader.js';
 import type { PromptFields } from './prompt-fields.js';
 
 /** How long a question is in sight before a pointer can answer it, as Chromium's own prompts have it. */
@@ -46,8 +47,11 @@ export interface QuestionOptions {
 	 * focuses Decline, never Confirm, so a person typing elsewhere cannot confirm with Enter (step 4's record).
 	 */
 	asks?: 'input' | 'confirmation' | 'close';
-	/** A confirmation's input as it will run, as text (7.2, R15). */
-	details?: string;
+	/**
+	 * What the person reads before they answer (7.2, R15): a confirmation's input as it will run, or the input a copilot
+	 * suggested, which stands in `fields`. While some of it can't be reached, no answer but cancel is taken (#6491).
+	 */
+	details?: InputReader;
 }
 
 const template = html<LoamModal>`
@@ -179,14 +183,19 @@ const styles = [
 		 * so the question and the answers stay in sight here as well. The room at the sides is for a field's focus ring, and
 		 * the scroll padding for WebKit, which brings a field's text into sight and not its edge.
 		 */
-		.content:has(> .fields > .details) {
+		.content:has(> .fields .details) {
 			overflow: auto;
 			scroll-padding-block: var(--violet-type-body-line);
 			min-block-size: calc(var(--violet-type-body-line) * 6);
 			margin-inline: calc(var(--violet-space-inline-tight) * -1);
 			padding-inline: var(--violet-space-inline-tight);
 		}
-		.fields > .details {
+		.content:has(> .reader) {
+			display: flex;
+			overflow: auto;
+			min-block-size: calc(var(--violet-type-body-line) + var(--violet-space-inline-tight) * 2);
+		}
+		.fields .details {
 			max-block-size: 25dvh;
 			box-sizing: border-box;
 			margin-block-end: var(--violet-space-stack-group);
@@ -200,7 +209,8 @@ const styles = [
 			background: var(--violet-color-surface-subtle);
 			color: var(--violet-color-text-primary);
 			font-family: var(--violet-font-family-mono);
-			white-space: pre-wrap;
+			/* A space at a line's end takes its room: hung past it, Firefox and WebKit cut off text written right to left. */
+			white-space: break-spaces;
 		}
 		.field {
 			display: flex;
@@ -374,14 +384,7 @@ export class LoamModal extends FASTElement {
 			this.#fields = options.fields;
 			this.content.append(this.#fields.element);
 		} else if (options.element) this.content.append(options.element);
-		else if (options.details !== undefined) {
-			const details = doc.createElement('p');
-			details.className = 'details';
-			details.setAttribute('role', 'region');
-			details.setAttribute('aria-label', 'Details');
-			details.textContent = options.details;
-			this.content.append(details);
-		}
+		else if (options.details) this.content.append(options.details.element);
 		this.buttons.replaceChildren();
 		const answers = answersOf(input);
 		let first: HTMLElement | null = null;
@@ -406,6 +409,7 @@ export class LoamModal extends FASTElement {
 			this.buttons.append(button);
 			if (answer.default) first = button;
 		}
+		this.#withhold(options.details);
 		const danger = (input as { danger?: boolean }).danger === true;
 		if (options.asks === 'confirmation')
 			first = this.buttons.querySelector<HTMLElement>('[data-answer="cancel"]');
@@ -429,8 +433,8 @@ export class LoamModal extends FASTElement {
 		this.dialog.setAttribute('aria-modal', 'true');
 		this.dialog.showModal();
 		// An input that scrolls can be reached by the keyboard. A short one is no stop on the way to the answers.
-		const details = this.content.querySelector<HTMLElement>('.details');
-		if (details && details.scrollHeight > details.clientHeight) details.tabIndex = 0;
+		for (const details of this.content.querySelectorAll<HTMLElement>('.details'))
+			if (details.scrollHeight > details.clientHeight) details.tabIndex = 0;
 		// A browser may keep how far the last question's fields were scrolled.
 		this.content.scrollTop = 0;
 		(this.#fields?.first ?? first)?.focus();
@@ -457,6 +461,33 @@ export class LoamModal extends FASTElement {
 			return true;
 		}
 		return false;
+	}
+
+	/** What the person has yet to be able to read all of, while they can only cancel. */
+	#unread: InputReader | null = null;
+
+	/** Let nothing but cancel answer until all of `details` can be reached, and say why (7.2, #6491). */
+	#withhold(details: InputReader | undefined): void {
+		this.#unread = details?.waits() ? details : null;
+		const notes = this.#unread?.notes ?? '';
+		this.dialog.setAttribute('aria-describedby', `modal-body ${notes}`.trim());
+		for (const button of this.buttons.children) {
+			if ((button as HTMLElement).dataset.answer === 'cancel') continue;
+			if (this.#unread) {
+				button.setAttribute('aria-disabled', 'true');
+				button.setAttribute('aria-describedby', notes);
+			} else {
+				button.removeAttribute('aria-disabled');
+				button.removeAttribute('aria-describedby');
+			}
+		}
+		if (!this.#unread || !details) return;
+		details.onready = () => {
+			if (this.#unread !== details) return;
+			this.#withhold(details);
+			// A pointer still on its way to what was there before answers nothing.
+			this.#hold();
+		};
 	}
 
 	/** Let no pointer answer for {@link HOLD_MS}, counted from when it is drawn: in a window that is not in sight, never. */
@@ -489,7 +520,7 @@ export class LoamModal extends FASTElement {
 	}
 
 	#answer(result: string, reason?: 'withdrawn'): void {
-		if (this.overlayId === '') return;
+		if (this.overlayId === '' || (this.#unread && result !== 'cancel')) return;
 		const value = result !== 'cancel' && this.#fields ? this.#fields.read() : undefined;
 		ANSWERS.get(this)?.(this.overlayId, result, value, reason);
 	}

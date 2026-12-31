@@ -46,6 +46,7 @@ const MODAL = new Set([
 	// Phase 4's prompt and confirmation sit in the slot, modal.
 	'settings-prompt',
 	'settings-confirmation',
+	'settings-confirmation-long',
 ]);
 
 function expectClean(observation: Observation, id = observation.manifest.specimenId) {
@@ -819,6 +820,7 @@ const SETTINGS_CAPTURES: [string, string[]][] = [
 	],
 	['settings-dialog', ['dialog "A card"', 'From Hello', 'button "Later"', 'button "Keep"']],
 	['settings-prompt', ['aria-modal="true"', 'How many?', 'Count']],
+	['settings-confirmation-long', ['Show full input', 'aria-disabled="true"']],
 	[
 		'settings-confirmation',
 		['aria-modal="true"', 'Run Clear the guest book?', 'No input', 'Decline'],
