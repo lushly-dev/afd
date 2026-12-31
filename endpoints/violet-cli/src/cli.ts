@@ -735,6 +735,20 @@ function parseCliValue(raw: string): unknown {
 	}
 }
 
+function writeOutputFile(outputPath: string, content: string): boolean {
+	try {
+		fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
+		fs.writeFileSync(outputPath, content);
+		return true;
+	} catch (err) {
+		console.error(
+			formatError(`Failed to write file: ${err instanceof Error ? err.message : String(err)}`),
+		);
+		process.exitCode = 1;
+		return false;
+	}
+}
+
 function handleExportResult(
 	result: CommandResult<unknown>,
 	outputPath: string | undefined,
@@ -749,16 +763,7 @@ function handleExportResult(
 		console.log(data.content);
 		return;
 	}
-	try {
-		fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
-		fs.writeFileSync(outputPath, data.content);
-	} catch (err) {
-		console.error(
-			formatError(`Failed to write file: ${err instanceof Error ? err.message : String(err)}`),
-		);
-		process.exitCode = 1;
-		return;
-	}
+	if (!writeOutputFile(outputPath, data.content)) return;
 	if (globalOpts.json || globalOpts.agent) {
 		outputResult(
 			{ ...result, data: { ...data, outputPath } } as CommandResult<unknown>,
@@ -866,27 +871,37 @@ function formatValidateResult(result: CommandResult<unknown>, ctx: ActionResultC
 	if (!passed) process.exit(1);
 }
 
+interface DocsData {
+	commandCount: number;
+	categories: string[];
+	markdown?: string;
+	errorCodes: Array<{ code: string }>;
+}
+
 function formatDocsResult(result: CommandResult<unknown>, ctx: ActionResultContext): void {
+	const data = result.data as DocsData | undefined;
+	const format = (ctx.input.format as string | undefined) ?? 'markdown';
+	const output = ctx.options.output as string | undefined;
+	let reported = result;
+	if (result.success && data && output) {
+		const content =
+			format === 'markdown' ? data.markdown || '' : JSON.stringify(result.data, null, 2);
+		if (!writeOutputFile(output, content)) return;
+		reported = { ...result, data: { ...data, outputPath: output } };
+	}
 	if (ctx.globalOpts.json || ctx.globalOpts.agent) {
-		ctx.outputResult(result, ctx.globalOpts);
+		ctx.outputResult(reported, ctx.globalOpts);
 		return;
 	}
-	if (!result.success || !result.data) {
+	if (!result.success || !data) {
 		console.error(formatError(result.error?.message || 'Failed to generate docs'));
 		process.exit(1);
 	}
-	const data = result.data as {
-		commandCount: number;
-		categories: string[];
-		markdown?: string;
-		errorCodes: Array<{ code: string }>;
-	};
-	const format = (ctx.input.format as string | undefined) ?? 'markdown';
-	const output = ctx.options.output as string | undefined;
+	printDocs(data, format, output);
+}
+
+function printDocs(data: DocsData, format: string, output?: string): void {
 	if (output) {
-		const content =
-			format === 'markdown' ? data.markdown || '' : JSON.stringify(result.data, null, 2);
-		fs.writeFileSync(output, content);
 		console.log(formatSuccess(`Documentation written to ${output}`));
 		console.log(`\n  Commands: ${data.commandCount}`);
 		console.log(`  Categories: ${data.categories.join(', ')}`);
