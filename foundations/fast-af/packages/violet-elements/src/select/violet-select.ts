@@ -7,7 +7,6 @@ import {
   Observable,
   observable,
   type PartialFASTElementDefinition,
-  Updates,
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
@@ -25,7 +24,7 @@ import {
   syncOptionSelection,
 } from "../listbox/violet-selection-helpers";
 import type { VioletOption } from "../option/violet-option";
-import { syncHostDescribedBy } from "../shared/described-by";
+import { HostDescribedByController } from "../shared/described-by";
 import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
@@ -350,9 +349,11 @@ export class VioletSelect extends FASTElement {
     }
   });
 
-  readonly #describedByObserver = new MutationObserver(() => this.#scheduleDescribedBySync());
-  readonly #handleFocusIn = (): void => this.#syncDescribedBy();
-  #describedBySyncScheduled = false;
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.#trigger,
+    () => this.shadowRoot?.getElementById(this.describedBy) ?? null,
+  );
 
   @observable
   declare public open: boolean;
@@ -462,19 +463,12 @@ export class VioletSelect extends FASTElement {
     this.#defaultExplicitValue = this.#explicitValue;
     this.#syncFormState();
     this.#applyOpenState(false);
-    this.#describedByObserver.observe(this, {
-      attributes: true,
-      attributeFilter: ["aria-describedby"],
-    });
-    this.addEventListener("focusin", this.#handleFocusIn);
-    this.#syncDescribedBy();
-    this.#scheduleDescribedBySync();
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
     this.#optionsObserver.disconnect();
-    this.#describedByObserver.disconnect();
-    this.removeEventListener("focusin", this.#handleFocusIn);
+    this.#describedBy.disconnect();
     this.removeEventListener("focusout", this.#handleFocusOut);
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
@@ -808,7 +802,7 @@ export class VioletSelect extends FASTElement {
   }
 
   public supportingTextChanged(): void {
-    this.#scheduleDescribedBySync();
+    this.#describedBy.schedule();
   }
 
   public show(): void {
@@ -1019,40 +1013,6 @@ export class VioletSelect extends FASTElement {
     }
   }
 
-  /**
-   * The caption elements render on the next update batch, so the trigger's description
-   * is re-synced once that batch has landed.
-   */
-  #scheduleDescribedBySync(): void {
-    if (this.#describedBySyncScheduled || !this.$fastController.isConnected) {
-      return;
-    }
-
-    this.#describedBySyncScheduled = true;
-    Updates.enqueue(() => {
-      Updates.enqueue(() => {
-        this.#describedBySyncScheduled = false;
-        this.#syncDescribedBy();
-      });
-    });
-  }
-
-  /**
-   * Describes the trigger by the host's `aria-describedby` targets and the active error or
-   * supporting text, as `violet-text-field` does (#5084); `syncHostDescribedBy` says how.
-   */
-  #syncDescribedBy(): void {
-    const control = this.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null;
-
-    if (!control) {
-      return;
-    }
-
-    const captionId = this.describedBy;
-    const caption = captionId ? (this.shadowRoot?.getElementById(captionId) ?? null) : null;
-    syncHostDescribedBy(this, control, caption);
-  }
-
   #syncFormState(): void {
     if (!this.$fastController.isConnected) {
       return;
@@ -1071,7 +1031,7 @@ export class VioletSelect extends FASTElement {
     if (this.validationMessageText !== nextErrorText) {
       this.validationMessageText = nextErrorText;
       Observable.notify(this, "displayErrorText");
-      this.#scheduleDescribedBySync();
+      this.#describedBy.schedule();
     }
     this.#internals.ariaInvalid = invalid ? "true" : "false";
     this.#internals.setFormValue(formValue, formValue);

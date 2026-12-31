@@ -1,3 +1,4 @@
+import { Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
@@ -49,6 +50,58 @@ function customDetails(events: Event[]): Array<{ value: string }> {
 }
 
 describe("violet-text-field", () => {
+  it("links a caption shown while a description update is pending without refocusing", async () => {
+    const { field } = await renderField();
+    const control = input(field);
+    control.focus();
+    const writes = vi.spyOn(control, "ariaDescribedByElements", "set");
+    field.value = "Alex";
+    // Render the caption behind the already queued description sync.
+    Updates.enqueue(() => {
+      for (let i = 0; i < 10; i++) {
+        field.supportingText = `Hint ${i}`;
+      }
+      field.supportingText = "Use your first name.";
+    });
+    await nextFrame();
+
+    const caption = field.shadowRoot?.querySelector('[part~="supporting-text"]');
+    expect(caption).toBeTruthy();
+    expect(field.shadowRoot?.activeElement).toBe(control);
+    expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([caption]);
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("coalesces a native error discovered during a scheduled validity update", async () => {
+    const { field } = await renderField();
+    const control = input(field);
+    const writes = vi.spyOn(control, "ariaDescribedByElements", "set");
+    field.required = true;
+    field.invalid = true;
+    await nextFrame();
+
+    const error = field.shadowRoot?.querySelector('[part~="error-message"]');
+    expect(error?.textContent?.trim()).toBe(control.validationMessage);
+    expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([error]);
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("drops a pending description on disconnect and links the caption on reconnect", async () => {
+    const { field } = await renderField();
+    const control = input(field);
+    const writes = vi.spyOn(control, "ariaDescribedByElements", "set");
+    field.supportingText = "New hint";
+    field.remove();
+    await nextFrame();
+    expect(writes).not.toHaveBeenCalled();
+
+    document.body.append(field);
+    await nextFrame();
+    const caption = field.shadowRoot?.querySelector('[part~="supporting-text"]');
+    expect(caption?.textContent?.trim()).toBe("New hint");
+    expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([caption]);
+  });
+
   afterEach(() => {
     document.body.innerHTML = "";
   });

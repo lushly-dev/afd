@@ -6,11 +6,10 @@ import {
   nullableNumberConverter,
   observable,
   type PartialFASTElementDefinition,
-  Updates,
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
-import { syncHostDescribedBy } from "../shared/described-by";
+import { HostDescribedByController } from "../shared/described-by";
 import { disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -239,9 +238,16 @@ export class VioletTextField extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  readonly #describedByObserver = new MutationObserver(() => this.#scheduleSync());
-  readonly #handleFocusIn = (): void => this.#syncDescribedBy();
-  #syncScheduled = false;
+  // Refresh native validity after input bindings flush, before resolving the active caption.
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => this.shadowRoot?.querySelector("input") ?? null,
+    () =>
+      (this.displayErrorText && this.shadowRoot?.getElementById(this.errorId)) ||
+      this.shadowRoot?.getElementById(this.supportingId) ||
+      null,
+    () => this.#syncFormState(),
+  );
   #defaultValue: string;
 
   public readonly inputId: string;
@@ -401,19 +407,12 @@ export class VioletTextField extends FASTElement {
     this.#writeControl();
     this.#defaultValue = this.getAttribute("value") ?? this.value ?? "";
     this.#syncFormState();
-    this.#syncDescribedBy();
-    this.#describedByObserver.observe(this, {
-      attributes: true,
-      attributeFilter: ["aria-describedby"],
-    });
-    this.addEventListener("focusin", this.#handleFocusIn);
-    this.#scheduleSync();
+    this.#describedBy.connect();
   }
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.#describedByObserver.disconnect();
-    this.removeEventListener("focusin", this.#handleFocusIn);
+    this.#describedBy.disconnect();
   }
 
   public handleInput(event: Event): void {
@@ -472,7 +471,7 @@ export class VioletTextField extends FASTElement {
   public valueChanged(): void {
     this.#writeControl();
     this.#syncFormState();
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   // Writes `value` to the native input only when it differs. A number input reads `""` while it holds a
@@ -486,40 +485,40 @@ export class VioletTextField extends FASTElement {
   }
 
   public typeChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public minChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public maxChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public stepChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public minLengthChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public maxLengthChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public patternChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public supportingTextChanged(): void {
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public errorTextChanged(): void {
     this.#syncFormState();
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   #setDisplayErrorText(next: string): void {
@@ -527,71 +526,27 @@ export class VioletTextField extends FASTElement {
       return;
     }
     this._displayErrorText = next;
-    if (!this.$fastController.isConnected) {
-      return;
-    }
-    Updates.enqueue(() => {
-      Updates.enqueue(() => {
-        this.#syncDescribedBy();
-      });
-    });
+    this.#describedBy.schedule();
   }
 
   public disabledChanged(): void {
     this.#syncFormState();
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public invalidChanged(): void {
     this.#syncFormState();
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public readonlyChanged(): void {
     this.#syncFormState();
-    this.#scheduleSync();
+    this.#describedBy.schedule();
   }
 
   public requiredChanged(): void {
     this.#syncFormState();
-    this.#scheduleSync();
-  }
-
-  /**
-   * Template bindings flush on the next update batch, so validity derived from the inner
-   * input and the describedby targets are re-synced once that batch has landed.
-   */
-  #scheduleSync(): void {
-    if (this.#syncScheduled || !this.$fastController.isConnected) {
-      return;
-    }
-
-    this.#syncScheduled = true;
-    Updates.enqueue(() => {
-      Updates.enqueue(() => {
-        this.#syncScheduled = false;
-        this.#syncFormState();
-        this.#syncDescribedBy();
-      });
-    });
-  }
-
-  /**
-   * Describes the input by the host's `aria-describedby` targets and the active error or
-   * supporting text; `syncHostDescribedBy` says how.
-   */
-  #syncDescribedBy(): void {
-    const control = this.shadowRoot?.querySelector("input") as HTMLInputElement | null;
-
-    if (!control) {
-      return;
-    }
-
-    const error = this.displayErrorText
-      ? (this.shadowRoot?.getElementById(this.errorId) ?? null)
-      : null;
-    const supporting = !error ? (this.shadowRoot?.getElementById(this.supportingId) ?? null) : null;
-    syncHostDescribedBy(this, control, error ?? supporting);
+    this.#describedBy.schedule();
   }
 
   #syncFormState(): void {
