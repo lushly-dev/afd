@@ -12,9 +12,7 @@ import {
 	type CommandMiddleware,
 	type CommandResult,
 	failure,
-	type JournalEntry,
 	type JournalRecord,
-	type JournalSink,
 	validateCommandName,
 } from '@lushly-dev/afd-core';
 import type { AnyZodCommandDefinition } from '@lushly-dev/afd-server/define';
@@ -196,28 +194,6 @@ function checkNames(commands: readonly AnyZodCommandDefinition[]): void {
 		}
 		seen.add(command.name);
 	}
-}
-
-/**
- * A sink that passes every call through and remembers the `seq` it assigned to each trace ID,
- * so a kernel call learns whether, and where, it was journaled.
- */
-function seqTrackingSink(
-	sink: JournalSink,
-	seqs: Map<string, number>,
-	bound: (record: JournalRecord) => JournalRecord = (record) => record,
-	accepted: (entry: JournalRecord) => void = () => {}
-): JournalSink {
-	return {
-		async append(record) {
-			const entry = await sink.append(bound(record));
-			if (record.traceId !== undefined) seqs.set(record.traceId, entry.seq);
-			// What the sink accepted and holds, never what it refused (step 6's eighth round, D2).
-			accepted(entry);
-			return entry;
-		},
-		read: (range) => sink.read(range),
-	};
 }
 
 /**
@@ -482,27 +458,29 @@ export async function createKernelParts(
 		}
 	};
 	const journal = createJournalMiddleware(
-		seqTrackingSink(
-			options.journal,
-			seqs,
-			(record) =>
-				limits.bound(
-					record,
-					(entry) =>
-						(entry.context?.caller as string | undefined) ??
-						apps.owners.get(entry.command)?.instance
-				),
-			// What the sink accepted, after the redaction and the bound, for a running wrapper's entry (seventh round, C2;
-			// eighth round, D2; injected from `late/`, #2107).
-			(entry) => {
+		{
+			read: (range) => options.journal.read(range),
+			async append(record) {
+				const entry = await options.journal.append(
+					limits.bound(
+						record,
+						(each) =>
+							(each.context?.caller as string | undefined) ??
+							apps.owners.get(each.command)?.instance
+					)
+				);
+				// Only a durable entry gives its call a sequence and releases waiting calls.
+				if (record.traceId !== undefined) seqs.set(record.traceId, entry.seq);
 				lateParts?.wrappers.appended(entry);
 				order.appended(entry.traceId);
-				// The bus catches up from the durable journal, which projects this entry in order (phase 5's 9.2).
-				lateParts?.bus.appended(entry as JournalEntry);
-			}
-		),
+				lateParts?.bus.appended(entry);
+				return entry;
+			},
+		},
 		{
-			...kernelJournalOptions(),
+			recordFailures: true,
+			onError: reportKernelError,
+			extraFields: (call, result) => lateParts?.mcpJournalFields(call, result) ?? [],
 			filter: (command) => !UNJOURNALED_COMMANDS.includes(command),
 			redact: (record, { secret }) => {
 				const threw = record.traceId !== undefined && thrownTraces.delete(record.traceId);

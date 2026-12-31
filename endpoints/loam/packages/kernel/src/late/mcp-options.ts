@@ -4,7 +4,7 @@
  * what the desktop's own endpoint decides an outside agent's calls from (`inboundFacts`, 10.8).
  */
 
-import type { CommandMiddleware } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import {
 	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
@@ -22,11 +22,32 @@ import { lineZero } from '../identity/auth-gate.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
 import { MCP_CONTEXT_FIELDS } from '../scope/field.js';
 import { sessionActor } from '../scope/middleware.js';
+import { selecting } from '../scope/passed-checks.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import type { KernelEvent, KernelMcpOptions } from '../types.js';
 import type { LateCommandDeps } from './index.js';
 import { TRUST_COMMAND_NAMES } from './trust-wiring.js';
+
+// Only a project check can supply a recorded MCP refusal (#6304). A handler's
+// unrelated error must still be compared when the journal is replayed.
+export const mcpRefusal = (result: Readonly<CommandResult>): boolean =>
+	result.success === false &&
+	['PROJECT_NOT_FOUND', 'DOCUMENT_NOT_FOUND', 'PROJECT_ARCHIVED'].includes(
+		result.error?.code ?? ''
+	);
+
+// The kernel selects these at journal time. Only scope is declared to clients.
+export function mcpJournalFields(
+	call: Readonly<CommandContext>,
+	result: Readonly<CommandResult>
+): readonly string[] {
+	selecting(call);
+	if (call.interface !== 'mcp' || call.confirmation !== undefined) return [];
+	if (mcpRefusal(result) && call.replay === 'recorded') return ['replay'];
+	if (result.error?.code === 'PROJECT_NOT_FOUND' && call.autonomy === undefined) return [];
+	return call.passed ? ['passed', 'autonomy'] : [];
+}
 
 /**
  * The commands whose record is one page's view state rather than the workspace's (phase 3 specification, 9.5; step 7's

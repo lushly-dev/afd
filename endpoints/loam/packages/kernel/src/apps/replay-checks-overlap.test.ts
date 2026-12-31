@@ -8,14 +8,19 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { StreamableHttpTransport } from '@lushly-dev/afd-client/streamable-http';
-import { type CommandContext, type CommandResult, MemoryJournalSink } from '@lushly-dev/afd-core';
+import {
+	type CommandContext,
+	type CommandResult,
+	type JournalEntry,
+	MemoryJournalSink,
+} from '@lushly-dev/afd-core';
 import { createMcpHandlerFor } from '@lushly-dev/afd-server';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createKernelParts } from '../kernel.js';
 import { createScopedWorkspace, scopedPackages } from '../scope/fixtures.js';
-import type { ScopeV1 } from '../scope/records.js';
+import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
 import {
 	createFixedEnvironment,
 	createFixturePorts,
@@ -145,7 +150,8 @@ type Windows = Awaited<ReturnType<typeof windows>>;
 function holdNext(
 	store: MemoryAdapter,
 	how: 'get' | 'list' | 'batchTyped',
-	table: string
+	table: string,
+	skip = 0
 ): { began: Promise<void>; end: () => void } {
 	let begin = (): void => {};
 	let end = (): void => {};
@@ -162,7 +168,7 @@ function holdNext(
 		const named = Array.isArray(first)
 			? first.some((op: { table: string }) => op.table === table)
 			: first === table;
-		if (!held && named) {
+		if (!held && named && skip-- === 0) {
 			held = true;
 			const read = how === 'list' ? await real(...given) : undefined;
 			begin();
@@ -350,6 +356,7 @@ async function server() {
 	if (!admitPrincipal || !retirePrincipal || !callAs || !options) throw new Error('No server');
 	const owner = (person: string) =>
 		admitPrincipal({ actor: { kind: 'human', id: person }, person, role: 'owner', digest: 'd1' });
+	let agent: AgentMemberV1 | undefined;
 	const handler = createMcpHandlerFor({
 		name: 'loam-hosted',
 		version: '0.0.0',
@@ -359,7 +366,15 @@ async function server() {
 		})),
 		middleware: [
 			async (_name, _input, context, next) => {
-				const principal = owner(OLU);
+				const principal = agent
+					? admitPrincipal({
+							actor: { kind: 'agent', id: agent.id, onBehalfOf: OLU },
+							person: OLU,
+							role: 'owner',
+							digest: 'd1',
+							agent,
+						})
+					: owner(OLU);
 				(context as Record<string, unknown>).principal = principal;
 				try {
 					return await next();
@@ -392,6 +407,21 @@ async function server() {
 	let asked = 0;
 	return {
 		store,
+		asAgent() {
+			agent = {
+				id: 'agt_aaaaaaaaaaaaaaaaaaaa',
+				workspace: 'personal',
+				kind: 'connected',
+				name: 'Reader',
+				sponsor: OLU,
+				installedBy: OLU,
+				access: { workspace: true, projects: 'sponsor' },
+				status: 'active',
+				createdAt: 1,
+				updatedAt: 1,
+				updatedBy: OLU,
+			};
+		},
 		page: (name: string, input: unknown, project?: string) =>
 			callAs(page, name, input, { workspace: 'personal', ...(project ? { project } : {}) }),
 		/** Whether a call over MCP succeeded. */
@@ -405,8 +435,10 @@ async function server() {
 			} as never)) as { result?: { isError?: boolean } };
 			return answer.result !== undefined && answer.result.isError !== true;
 		},
-		async replayed() {
-			const entries = await journal.read();
+		async replayed(change?: (last: JournalEntry) => void) {
+			const entries = structuredClone(await journal.read());
+			const last = entries.at(-1);
+			if (last) change?.(last);
 			const { report } = await replayKernel(entries, {
 				deployment,
 				ports: ports(PROBE_DOCUMENTS_MANIFEST),
@@ -423,7 +455,284 @@ async function server() {
 	};
 }
 
-describe('#5933, #6164: a call over MCP, whose entry cannot say what let it in', () => {
+const shut = { project: 'atlas', access: { mode: 'restricted', members: [BEA] } };
+
+async function atlasServer() {
+	const made = await server();
+	const { id: project } = good(
+		(await made.page('project-create', { name: 'Atlas' })) as CommandResult<{ id: string }>
+	);
+	const scope = { workspace: 'personal', project };
+	return { ...made, scope };
+}
+
+async function noteInAtlas(made: Awaited<ReturnType<typeof atlasServer>>) {
+	return good(
+		(await made.page('document-create', {
+			type: 'probe',
+			title: 'Note',
+			project: 'atlas',
+		})) as CommandResult<{ id: string }>
+	).id;
+}
+
+describe('#6304 MCP journal evidence', () => {
+	it.each([
+		['setting-get', { section: 'loam.appearance', key: 'theme' }],
+		['setting-list', {}],
+	])('replays %s when the project closes during the gate read', async (name, input) => {
+		const made = await atlasServer();
+		const reading = holdNext(made.store, 'list', 'autonomy');
+		const running = made.mcp(name, input, made.scope);
+		await reading.began;
+		if (name === 'setting-list') {
+			good(await made.page('project-update', shut));
+			good(await made.page('project-update', { project: 'atlas', access: { mode: 'workspace' } }));
+		}
+		const closing = made.page('project-update', shut);
+		const early = await endedNow(closing);
+		reading.end();
+		expect(early).toBe(true);
+		good(await closing);
+		expect(await running).toBe(true);
+		const { entries, different } = await made.replayed();
+		expect(entries.at(-1)).toMatchObject({
+			command: name,
+			result: { success: true },
+			context: { scope: made.scope, passed: [`access:${made.scope.project}`], autonomy: 'act' },
+		});
+		expect(different).toEqual([]);
+		await expect(
+			made.replayed((entry) => {
+				entry.context = { ...entry.context, passed: ['access:other'] };
+			})
+		).rejects.toMatchObject({ code: 'REPLAY_DIVERGED' });
+	});
+
+	it('replays an older confirmed MCP entry with a recorded answer', async () => {
+		const options = () => ({
+			deployment: documentsDeployment(),
+			ports: ports(PROBE_DOCUMENTS_MANIFEST),
+		});
+		const { kernel, journal } = await createScopedWorkspace(options());
+		kernels.push(kernel);
+		const { id: document } = good(
+			await kernel.call<{ id: string }>('document-create', { type: 'probe' })
+		);
+		const asked = await kernel.agent.call('probe-content-set', { document, text: 'note' });
+		expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
+		const notification = asked.error?.details?.notification as string;
+		good(await kernel.call('notification-act', { notification, answer: 'confirm' }));
+		const entries = structuredClone(await journal.read());
+		const run = entries.find((entry) => entry.context?.confirmation === notification);
+		if (!run) throw new Error('missing confirmed run');
+		run.contextDigest = { ...run.contextDigest, interface: 'mcp' };
+		run.context = { ...run.context, replay: 'recorded' };
+		await expect(replayKernel(entries, options())).resolves.toMatchObject({
+			report: { diverged: false },
+		});
+		run.context.origin = 'different';
+		await expect(replayKernel(entries, options())).rejects.toMatchObject({
+			code: 'REPLAY_DIVERGED',
+		});
+	});
+
+	it('rejects a foreign access mark and malformed evidence on an ordinary MCP entry', async () => {
+		const made = await atlasServer();
+		expect(
+			await made.mcp('setting-get', { section: 'loam.appearance', key: 'theme' }, made.scope)
+		).toBe(true);
+		const { entries, different } = await made.replayed();
+		expect(entries.at(-1)?.context).toEqual({ scope: made.scope });
+		expect(different).toEqual([]);
+		for (const fields of [
+			{ passed: 42 },
+			{ passed: ['access:other'] },
+			{ passed: ['access:other'], autonomy: 'invalid' },
+			{ replay: 'recorded' },
+			{},
+		]) {
+			await expect(
+				made.replayed((entry) => {
+					entry.context = { ...entry.context, ...fields };
+					if (!Object.keys(fields).length) entry.result = { success: true, data: 'changed' };
+				})
+			).rejects.toMatchObject({ code: 'REPLAY_DIVERGED' });
+		}
+	});
+
+	it.each(['document-create', 'document-rename', 'probe-content-set'])(
+		'keeps only scope for a refused %s without asking for confirmation',
+		async (name) => {
+			const made = await atlasServer();
+			const document = await noteInAtlas(made);
+			const reading = holdNext(made.store, 'list', 'autonomy');
+			const input =
+				name === 'document-create'
+					? { type: 'probe', title: 'Other' }
+					: name === 'document-rename'
+						? { document, title: 'Other' }
+						: { document, text: 'Other' };
+			const running = made.mcp(name, input, made.scope);
+			await reading.began;
+			const closing = made.page('project-update', shut);
+			await settled();
+			reading.end();
+			expect(await running).toBe(false);
+			good(await closing);
+			const { entries, different } = await made.replayed();
+			const refusal = entries.find((e) => e.command === name && !e.result.success);
+			expect(refusal?.context).toEqual({ scope: made.scope });
+			expect(refusal?.result.error?.code).toBe('PROJECT_NOT_FOUND');
+			expect(different).toEqual([]);
+		}
+	);
+
+	it('replays an app switched off while the gate reads', async () => {
+		const made = await atlasServer();
+		const document = await noteInAtlas(made);
+		const reading = holdNext(made.store, 'list', 'autonomy');
+		const running = made.mcp('probe-content-get', { document }, made.scope);
+		await reading.began;
+		const disabling = made.page('workspace-app-set', { instance: 'probe', enabled: false });
+		await settled();
+		reading.end();
+		expect(await running).toBe(true);
+		good(await disabling);
+		const { entries, different } = await made.replayed();
+		expect(entries.slice(-2).map((e) => e.command)).toEqual([
+			'workspace-app-set',
+			'probe-content-get',
+		]);
+		expect(entries.at(-1)?.context).toEqual({
+			scope: made.scope,
+			passed: ['app:probe'],
+			autonomy: 'act',
+		});
+		expect(different).toEqual([]);
+		await expect(
+			made.replayed((entry) => {
+				entry.context = { ...entry.context, passed: ['app:other'] };
+			})
+		).rejects.toMatchObject({ code: 'REPLAY_DIVERGED' });
+	});
+
+	it.each(['document-get', 'document-export'])(
+		'replays %s refused at the handler after a pending close',
+		async (name) => {
+			const made = await atlasServer();
+			const document = await noteInAtlas(made);
+			const reading = holdNext(made.store, 'get', 'document', 2);
+			const running = made.mcp(name, { document }, made.scope);
+			await Promise.race([
+				reading.began,
+				running.then(() => {
+					throw new Error('no handler read');
+				}),
+			]);
+			const closing = made.page('project-update', shut);
+			await settled();
+			reading.end();
+			expect(await running).toBe(false);
+			good(await closing);
+			const { entries, different } = await made.replayed();
+			expect(entries.at(-2)).toMatchObject({
+				command: name,
+				context: { replay: 'recorded' },
+				result: { error: { code: 'DOCUMENT_NOT_FOUND' } },
+			});
+			expect(different).toEqual([]);
+		}
+	);
+
+	it.each(['document-get', 'document-export', 'project-review-get'])(
+		'replays %s refused by a change already waiting for it',
+		async (name) => {
+			const made = await atlasServer();
+			const document = await noteInAtlas(made);
+			const review = name === 'project-review-get';
+			const reading = holdNext(made.store, review ? 'list' : 'get', 'document', review ? 0 : 1);
+			const running = made.mcp(name, review ? { project: 'atlas' } : { document }, made.scope);
+			await reading.began;
+			const closing = made.page('project-update', shut);
+			await settled();
+			reading.end();
+			expect(await running).toBe(false);
+			good(await closing);
+			const { entries, different } = await made.replayed();
+			expect(entries.slice(-2).map((e) => e.command)).toEqual([name, 'project-update']);
+			expect(entries.at(-2)).toMatchObject({
+				context: { replay: 'recorded' },
+				result: { error: { code: 'PROJECT_NOT_FOUND' } },
+			});
+			expect(different).toEqual([]);
+		}
+	);
+
+	it.each(['project-get', 'project-review-get', 'project-summary-get'])(
+		'does not delay an agent’s refused %s behind a pending close',
+		async (name) => {
+			const made = await atlasServer();
+			const reading = holdNext(made.store, 'list', 'document');
+			const first = made.mcp('project-review-get', { project: 'atlas' }, made.scope);
+			await reading.began;
+			const closing = made.page('project-update', shut);
+			await settled();
+			made.asAgent();
+			const refused = made.mcp(name, { project: 'atlas' }, made.scope);
+			const early = await Promise.race([
+				refused,
+				new Promise((resolve) => setTimeout(resolve, 1500, true)),
+			]);
+			reading.end();
+			expect(early).toBe(false);
+			expect(await first).toBe(false);
+			good(await closing);
+			const { entries, different } = await made.replayed();
+			expect(entries.at(-3)).toMatchObject({
+				command: name,
+				context: { replay: 'recorded' },
+				result: { error: { code: 'PROJECT_NOT_FOUND' } },
+			});
+			expect(different).toEqual([]);
+		}
+	);
+
+	it('rebuilds a stored archive refusal for an MCP write', async () => {
+		const made = await atlasServer();
+		await made.store.update('project', made.scope.project, { status: 'archived' });
+		expect(await made.mcp('document-create', { type: 'probe', title: 'New' }, made.scope)).toBe(
+			false
+		);
+		const { entries, different } = await made.replayed();
+		expect(entries.at(-1)).toMatchObject({
+			context: { replay: 'recorded' },
+			result: { error: { code: 'PROJECT_ARCHIVED' } },
+		});
+		expect(different).toEqual([]);
+	});
+
+	it.each(['message', 'code'])('rejects a changed %s on a shared-store refusal', async (field) => {
+		const made = await atlasServer();
+		const [row] = (await made.store.list<{ id: string }>('project')).data.filter(
+			(row) => row.id === made.scope.project
+		);
+		if (!row) throw new Error('missing Atlas');
+		await made.store.update('project', row.id, { access: shut.access });
+		expect(await made.mcp('project-review-get', { project: 'atlas' }, made.scope)).toBe(false);
+		const { entries, different } = await made.replayed();
+		expect(entries.at(-1)?.context).toEqual({ scope: made.scope, replay: 'recorded' });
+		await expect(
+			made.replayed((entry) => {
+				if (entry.result.error && field === 'message') entry.result.error.message = 'changed';
+				else if (entry.result.error) entry.result.error.code = 'PROJECT_ARCHIVED';
+			})
+		).rejects.toMatchObject({ code: 'REPLAY_DIVERGED' });
+		expect(different).toEqual([]);
+	});
+});
+
+describe('#5933, #6164: an MCP handler whose reads order changes', () => {
 	it.each([
 		['its app is switched off', 'workspace-app-set', { instance: 'probe', enabled: false }],
 		[

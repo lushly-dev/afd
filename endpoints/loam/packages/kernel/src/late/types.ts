@@ -160,6 +160,7 @@ export type LateCommandDeps = Omit<ShellCommandDeps, 'check'> &
 
 /** What the late chunk gives the kernel (phase 2 specification, 2.2 and 3.4). */
 export interface LateParts {
+	mcpJournalFields: typeof import('./mcp-options.js').mcpJournalFields;
 	/** The shell commands with `boot`, in the order `SHELL_COMMAND_NAMES` lists. */
 	shell: AnyZodCommandDefinition[];
 	/** The port's refusals, which `INTERNAL_COMMANDS` keeps out of every list. */

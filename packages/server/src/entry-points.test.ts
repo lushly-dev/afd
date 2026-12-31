@@ -508,6 +508,9 @@ const HOST_IMPORTS =
  *   router's refusals, the grouping loop and the argument descriptions are each bundled once. No
  *   ceiling changed. Measured on `main` at `40ae24a7a` 61,143 / 77,206 / 102,200 / 141,029 bytes
  *   and 60,949 / 77,009 / 100,086 / 138,921 after, with esbuild 0.28.2.
+ *   Server-selected journal fields (#6304): the journal can now keep fields the server adds
+ *   after a call. With esbuild 0.28.2 the direct host measured 61,119 bytes on main at
+ *   8d51c51ab and 61,233 with the change. Its limit rises from 61,200 to 61,300.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -520,7 +523,7 @@ const DIRECT_BUDGETS = [
 	{
 		what: 'a host that imports the registry, the journal and defineCommand',
 		imports: HOST_IMPORTS,
-		bytes: 61_200,
+		bytes: 61_300,
 	},
 	{
 		what: 'the same host with the approval middleware',

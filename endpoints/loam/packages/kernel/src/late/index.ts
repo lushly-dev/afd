@@ -83,7 +83,13 @@ import type { ActionVerdict, NotificationDeps } from '../settings/notifications.
 import { withActivity } from './activity.js';
 import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
-import { buildMcpOptions, connectionList, hiddenApps, inboundFacts } from './mcp-options.js';
+import {
+	buildMcpOptions,
+	connectionList,
+	hiddenApps,
+	inboundFacts,
+	mcpJournalFields,
+} from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { onDemand } from './on-demand.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
@@ -1351,6 +1357,7 @@ export async function createLateParts(
 			}
 			return named;
 		},
+		mcpJournalFields,
 		mcpOptions: (current, listeners) =>
 			buildMcpOptions(
 				deps,

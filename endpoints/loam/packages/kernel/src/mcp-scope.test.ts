@@ -50,10 +50,9 @@ const contextEcho = defineCommandWithSchema({
 		const held = context as Record<string, unknown>;
 		return success(
 			Object.fromEntries(
-				['caller', 'app', 'instance', 'replay', 'parent', 'scope'].map((key) => [
-					key,
-					held[key] ?? null,
-				])
+				['caller', 'app', 'instance', 'replay', 'passed', 'autonomy', 'parent', 'scope'].map(
+					(key) => [key, held[key] ?? null]
+				)
 			)
 		);
 	},
@@ -277,6 +276,8 @@ describe.each(['auto', 'legacy'] as const)('P2-E5: the scope over MCP (%s)', (mo
 			'dev.loam/app': 'tasks',
 			'dev.loam/instance': 'tasks',
 			'dev.loam/replay': 'recorded',
+			'dev.loam/passed': ['access:atlas'],
+			'dev.loam/autonomy': 'act',
 			'dev.loam/parent': 'loam-x-1',
 		};
 		// The kernel's auth middleware gates a command it does not hold, so this one needs a session.
@@ -291,6 +292,8 @@ describe.each(['auto', 'legacy'] as const)('P2-E5: the scope over MCP (%s)', (mo
 			app: null,
 			instance: null,
 			replay: null,
+			passed: null,
+			autonomy: null,
 			parent: null,
 			scope: { workspace: 'personal' },
 		});

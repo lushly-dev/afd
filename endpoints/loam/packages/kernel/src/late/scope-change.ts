@@ -350,7 +350,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		refusedAccess: (call) => noteNoAccess(deps, call),
 		onHandler: async (name, _input, context, next) => {
 			// A change to a record waits for the entry of a call that it let in (#6164): only where that entry cannot say so
-			// itself (`scope/passed-checks.ts`, #5933). A call over MCP has no `passed`, as its server declares `scope` alone. No
+			// itself (`scope/passed-checks.ts`, #5933). MCP keeps its existing handler order. No
 			// entry names the agent's own record, the project of a `layout-*` call, or the one a read names.
 			const call = context as CommandContext & KernelFieldContext;
 			const owner = deps.apps().owners.get(name);
@@ -485,7 +485,11 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 				deps.internals?.replaying === true &&
 				(call as Record<symbol, unknown>)[REPLAY_CHECK_DOCUMENT_REFUSAL] === true &&
 				chained !== undefined;
-			const decided = (call as Record<symbol, unknown>)[RECORDED_AUTONOMY] !== undefined;
+			// MCP records individual checks. Its gate decision never substitutes for an
+			// unrelated app or project mark.
+			const decided =
+				call.interface !== 'mcp' &&
+				(call as Record<symbol, unknown>)[RECORDED_AUTONOMY] !== undefined;
 			const agentRefusal = decided || replayToResources ? undefined : lineFour(call, name, input);
 			if (agentRefusal) return agentRefusal;
 			const session = deps.session?.();
@@ -648,7 +652,37 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		...late,
 		async run(name, input, call, next) {
 			try {
-				return await late.run(name, input, call, next);
+				const expected =
+					deps.internals?.replaying && call.interface === 'mcp' && call.confirmation === undefined
+						? call.passed
+						: undefined;
+				const result = await late.run(name, input, call, next);
+				// A project read in the gate or handler can hold a later close behind
+				// this read. Its refusal then comes first and cannot be reproduced.
+				if (
+					call.interface === 'mcp' &&
+					result.error?.code === 'PROJECT_NOT_FOUND' &&
+					(name === 'project-review-get' || name === 'document-get' || name === 'document-export')
+				) {
+					const project =
+						name === 'project-review-get'
+							? scope.project((input as { project: string }).project)?.id
+							: call.scope?.project;
+					if (
+						project &&
+						wasOpen(scope, call, project) &&
+						!scope.allows(call.actor, { workspace: scope.workspace.id, project })
+					)
+						call.replay = 'recorded';
+				}
+				// The replay's getter names the checks this call actually needed to override.
+				if (expected && JSON.stringify(expected) !== JSON.stringify(call.passed))
+					return kernelFailure(
+						'REPLAY_DIVERGED',
+						'MCP checks differ from the entry',
+						'Replay the original journal'
+					);
+				return result;
 			} finally {
 				// A call let into a project that was just made is journaled after the entry that made it (#5933), wherever `run`
 				// ended. Here, since the enforcement gate lets go of what a call it decided waited for. It keeps its place as a

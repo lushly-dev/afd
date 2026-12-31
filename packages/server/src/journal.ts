@@ -26,7 +26,7 @@ import {
 } from '@lushly-dev/afd-core';
 import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
 import { liveDispatch } from './approval-admission.js';
-import { JOURNALED_CONTEXT_FIELDS } from './context-fields.js';
+import { JOURNALED_CONTEXT_FIELDS, RESERVED_CONTEXT_NAMES } from './context-fields.js';
 import {
 	DISPATCH,
 	keeps,
@@ -67,23 +67,34 @@ function canonicalOrNone(value: unknown): string | undefined {
  */
 export function journalContextFields(
 	context: CommandContext,
-	names: readonly string[]
+	names: readonly string[] = [],
+	extra: readonly string[] = []
 ): Pick<JournalEntry, 'context' | 'contextOmitted'> {
-	const kept: Record<string, unknown> = {};
-	const omitted: string[] = [];
-	for (const name of [...new Set(names)].sort()) {
+	const fields: { context?: Record<string, unknown>; contextOmitted?: string[] } = {};
+	const selected = new Set(names);
+	for (const name of extra) {
+		if (
+			Object.hasOwn(context, name) &&
+			!RESERVED_CONTEXT_NAMES.has(name) &&
+			!(name in Object.prototype) &&
+			name !== 'prototype'
+		)
+			selected.add(name);
+	}
+	for (const name of [...selected].sort()) {
 		const value = context[name];
 		// `null` is no value (`spec/context-fields.md`): neither kept nor hashed.
 		if (value === undefined || value === null) continue;
 		const json = canonicalOrNone(value);
 		if (json === undefined || new TextEncoder().encode(json).length > MAX_JOURNAL_CONTEXT_BYTES) {
-			omitted.push(name);
-		} else kept[name] = JSON.parse(json);
+			fields.contextOmitted ??= [];
+			fields.contextOmitted.push(name);
+		} else {
+			fields.context ??= {};
+			fields.context[name] = JSON.parse(json);
+		}
 	}
-	return {
-		...(Object.keys(kept).length > 0 ? { context: kept } : {}),
-		...(omitted.length > 0 ? { contextOmitted: omitted } : {}),
-	};
+	return fields;
 }
 
 /**
@@ -141,6 +152,14 @@ function defaultFilter(commandName: string): boolean {
 
 /** Options for {@link createJournalMiddleware}. */
 export interface JournalMiddlewareOptions {
+	/**
+	 * Additional fields set by trusted middleware on the finished call. Select only server-owned
+	 * names. This does not declare client inputs. Values use the usual journal limits and digest.
+	 */
+	extraFields?: (
+		context: Readonly<CommandContext>,
+		result: Readonly<CommandResult>
+	) => readonly string[];
 	/**
 	 * Also record calls that fail after validation: a failure result from the handler or from
 	 * middleware inside this one (an auth or approval rejection), and a handler that throws
@@ -329,6 +348,7 @@ export function createJournalMiddleware(
 	options: JournalMiddlewareOptions = {}
 ): CommandMiddleware {
 	const {
+		extraFields,
 		recordFailures = false,
 		filter = defaultFilter,
 		// Captured once: whether there is a redactor decides which calls may be recorded, and the
@@ -444,7 +464,8 @@ export function createJournalMiddleware(
 				const hasTape = tape.clock.length > 0 || tape.random.length > 0 || tape.truncated;
 				const journaled = journalContextFields(
 					context,
-					((context as Record<symbol, unknown>)[JOURNALED_CONTEXT_FIELDS] as string[]) ?? []
+					(context as Record<symbol, unknown>)[JOURNALED_CONTEXT_FIELDS] as string[] | undefined,
+					extraFields?.(context, recorded)
 				);
 				const copied: CopiedResult = successThrown
 					? { ok: false, result: unserializableResult(), error: successThrown.error }

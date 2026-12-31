@@ -39,7 +39,7 @@ import { runtimeUnavailable } from './apps-runtime.js';
 import { redactBuilderResultData, redactDraftReadData } from './builder/redact.js';
 import { BOOT_ONLY } from './commands.js';
 import type { CopilotOptionsV1 } from './copilot/types.js';
-import { DOCUMENT_INPUT_MAX_BYTES } from './documents/document-types.js';
+import { DOCUMENT_INPUT_MAX_BYTES, documentNotFound } from './documents/document-types.js';
 import { LoamKernelError, PAGE_DECIDED } from './errors.js';
 import { type NestedRerunV1, RECORDED_ANSWER, type RecordedAnswerV1 } from './journal-order.js';
 import {
@@ -49,11 +49,15 @@ import {
 	type KernelPartsInternals,
 	redactJournalRecord,
 } from './kernel.js';
+import { mcpRefusal } from './late/mcp-options.js';
 import { REPLAY_CHECK_DOCUMENT_REFUSAL, REPLAY_PRIOR_PERSON } from './late/scope-change.js';
 import type { LayoutStateV0 } from './layout.js';
 import type { LimitKeyV1 } from './limits.js';
 import { REPLAY_RECORDED_QUERIES, recordedCommand } from './replay-recorded.js';
 import type { MembershipV1 } from './scope/access.js';
+import { archivedRefusal } from './scope/main-state.js';
+import { projectNotFound } from './scope/middleware.js';
+import type { ProjectV1, ScopeV1 } from './scope/records.js';
 import { CALL_MARK } from './scope/runtime.js';
 import { createFixedEnvironment } from './session.js';
 import type { BusNotesV1 } from './settings/confirmation-parts.js';
@@ -703,8 +707,51 @@ export async function replayKernel(
 			});
 		}
 	}
-	const nested = nestedReplay(ordered, [...REPLAY_IGNORE, ...(options.ignore ?? [])]);
 	const byTrace = new Map(ordered.map((entry) => [entry.traceId, entry]));
+	// Validate before nestedReplay reads marks or answeredFromRecord trusts a refusal.
+	for (const entry of ordered) {
+		if (entry.contextDigest.interface !== 'mcp' || !entry.context) continue;
+		// Confirmed runs use the direct registry's full field set. The confirming
+		// action is checked below when replay credits its child.
+		const { confirmation, origin } = entry.context;
+		const act = typeof origin === 'string' ? byTrace.get(origin) : undefined;
+		const answer = act?.input as
+			| { notification?: string; confirmations?: string[]; answer?: string }
+			| undefined;
+		if (
+			typeof confirmation === 'string' &&
+			act &&
+			act.seq > entry.seq &&
+			answer?.answer === 'confirm' &&
+			((act.command === 'notification-act' && answer.notification === confirmation) ||
+				(act.command === 'confirmation-group-act' &&
+					Array.isArray(answer.confirmations) &&
+					answer.confirmations.includes(confirmation)))
+		)
+			continue;
+		const { passed, autonomy, replay } = entry.context;
+		if (
+			confirmation !== undefined ||
+			(passed !== undefined &&
+				(!Array.isArray(passed) ||
+					!passed.length ||
+					!passed.every(
+						(mark) => typeof mark === 'string' && /^(access|status|app):[^:/]+$/.test(mark)
+					))) ||
+			(autonomy !== undefined &&
+				(!passed ||
+					typeof autonomy !== 'string' ||
+					!['act', 'ask', 'suggest'].includes(autonomy))) ||
+			(replay !== undefined &&
+				(replay !== 'recorded' || passed !== undefined || !mcpRefusal(entry.result)))
+		)
+			throw new LoamKernelError({
+				code: 'REPLAY_DIVERGED',
+				message: `Invalid MCP evidence at seq ${entry.seq} (${entry.command})`,
+				suggestion: 'Replay the original journal',
+			});
+	}
+	const nested = nestedReplay(ordered, [...REPLAY_IGNORE, ...(options.ignore ?? [])]);
 	const childrenOf = new Map<unknown, JournalEntry[]>();
 	for (const entry of ordered) {
 		const parent = entry.context?.parent;
@@ -1230,6 +1277,36 @@ export async function replayKernel(
 							...(options.gate === 'principal' ? { [KERNEL_OWN]: 'boot' } : {}),
 						};
 						await parts.registries.boot.execute(entry.command, input, settleContext);
+					}
+					// Rebuild the refusal so a changed code, message or payload still diverges.
+					if (
+						entry.contextDigest.interface === 'mcp' &&
+						entry.context?.replay === 'recorded' &&
+						confirmation === undefined
+					) {
+						const code = entry.result.error?.code;
+						let refused = projectNotFound();
+						if (
+							code === 'DOCUMENT_NOT_FOUND' &&
+							(name.startsWith('document-') || internals.replayScope?.isAppCommand?.(name))
+						)
+							refused = documentNotFound();
+						if (
+							code === 'PROJECT_ARCHIVED' &&
+							isMutationIn([parts.registries.palette, parts.registries.agent], name)
+						) {
+							const named = (entry.input as { project?: unknown })?.project;
+							const id = (entry.context.scope as ScopeV1 | undefined)?.project;
+							const project = id ? await store.get<ProjectV1>('project', id) : undefined;
+							refused = archivedRefusal(
+								typeof named === 'string'
+									? ({ name: named, slug: named } as ProjectV1)
+									: (project ?? undefined)
+							);
+						}
+						return entry.result.metadata
+							? { ...refused, metadata: entry.result.metadata }
+							: refused;
 					}
 					return entry.result;
 				}

@@ -427,6 +427,7 @@ export interface IntrospectionVerifierOptions {
 }
 export const JOURNAL_RESULT_UNSERIALIZABLE: 'JOURNAL_RESULT_UNSERIALIZABLE';
 export interface JournalMiddlewareOptions {
+	extraFields?: (context: Readonly<CommandContext>, result: Readonly<CommandResult>) => readonly string[];
 	recordFailures?: boolean;
 	filter?: (commandName: string) => boolean;
 	redact?: (record: JournalRecord, info: JournalRedactInfo) => JournalRecord | undefined;
@@ -1804,6 +1805,7 @@ export interface JournalEntry {
 	tape?: JournalTape;
 }
 export interface JournalMiddlewareOptions {
+	extraFields?: (context: Readonly<CommandContext>, result: Readonly<CommandResult>) => readonly string[];
 	recordFailures?: boolean;
 	filter?: (commandName: string) => boolean;
 	redact?: (record: JournalRecord, info: JournalRedactInfo) => JournalRecord | undefined;
