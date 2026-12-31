@@ -624,7 +624,8 @@ test('upstream Git object ids match the bytes of every file imported unchanged',
 	// import. NOTICE.md was then corrected for this repository, which leaves 293, the scoped
 	// registry loader was adapted to map the standard attachShadow option (#4329), which
 	// leaves 292, and SubscriberSet + its test were adapted for O(1) Set spillover and
-	// snapshot-safe notify (#4815), which leaves 290. A removed file's record is kept but
-	// not counted.
-	assert(checked >= 290, `only ${checked} unchanged upstream files`);
+	// snapshot-safe notify (#4815), which leaves 290. attributes.ts was adapted so
+	// nullableBooleanConverter reads "false" and "" correctly (#5734), which leaves 289.
+	// A removed file's record is kept but not counted.
+	assert(checked >= 289, `only ${checked} unchanged upstream files`);
 });
