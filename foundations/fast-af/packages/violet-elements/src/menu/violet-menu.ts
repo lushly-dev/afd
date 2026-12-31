@@ -203,6 +203,10 @@ export class VioletMenu extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    // Removing the host dismisses its native popover without a closing toggle.
+    // Reset silently so reconnecting syncs the trigger to the closed panel.
+    this.open = false;
+    this.#focusedAtToggle = null;
     this.#clearTypeAhead();
     this.#fallbackPosition.stop(this.#panel);
     this.#cause = undefined;
@@ -288,6 +292,10 @@ export class VioletMenu extends FASTElement {
    */
   public handleTriggerKeydown(event: KeyboardEvent): boolean {
     switch (event.key) {
+      case "Tab":
+        // Focus may still be on the trigger before the first animation frame.
+        this.#close("keyboard");
+        return true;
       case "ArrowDown":
         event.preventDefault();
         this.#openAndFocus("first");
@@ -379,6 +387,11 @@ export class VioletMenu extends FASTElement {
    * Handles the native popover `toggle` event.
    */
   public handleToggle(event: ToggleEvent): void {
+    // A move hides the panel but can leave its opening toggle queued. Replaying
+    // that stale state through openChanged would show the panel again.
+    if (event.newState === "open" && !this.#panel?.matches(":popover-open")) {
+      return;
+    }
     // Toggles queued in one task merge into one; one that ends where it began announces nothing,
     // but `open` follows the surface, which a script's open and close in that task left as it was.
     // A close and a reopening merged so still owe the reopened menu its first-item focus (#5676),
@@ -387,7 +400,7 @@ export class VioletMenu extends FASTElement {
       this.open = event.newState === "open";
       this.#cause = undefined;
       if (this.open) {
-        this.#focusFirstOnNextFrame(() => !this.#focusLeft());
+        this.#focusFirstOnNextFrame();
       }
       return;
     }
@@ -563,9 +576,9 @@ export class VioletMenu extends FASTElement {
    * (or a key pressed since) already placed focus; the toggle event is async and would otherwise
    * override it.
    */
-  #focusFirstOnNextFrame(wanted = () => true): void {
+  #focusFirstOnNextFrame(): void {
     requestAnimationFrame(() => {
-      if (this.open && this.#activeIndex === -1 && wanted()) {
+      if (this.open && this.#activeIndex === -1 && !this.#focusLeft()) {
         this.#focusItem(0);
       }
     });
