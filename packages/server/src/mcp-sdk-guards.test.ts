@@ -33,7 +33,7 @@ import {
 	type Transport,
 } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { AFD_APPROVAL_META_KEY } from './approver.js';
 import { AFD_CONTEXT_FIELDS_META_KEY, type ContextField } from './context-fields.js';
@@ -704,6 +704,83 @@ describe('MCP SDK toNodeHandler / replayed(req) request shape guard (#1744)', ()
 		).toBe(413);
 	});
 
+	it.each([
+		['empty', '', 400, -32700, 'Parse error: Invalid JSON'],
+		['malformed', '{', 400, -32700, 'Parse error: Invalid JSON'],
+		['null', 'null', 400, -32600, 'Bad Request: the request body is not a valid JSON-RPC message'],
+		['scalar', '1', 400, -32600, 'Bad Request: the request body is not a valid JSON-RPC message'],
+		['array', '[]', 400, -32600, 'Bad Request: empty JSON-RPC batch'],
+		[
+			'oversized',
+			'{}'.padEnd(65),
+			413,
+			-32000,
+			'Payload Too Large: Request body must not exceed 64 bytes',
+		],
+		// Decoding the invalid byte adds two bytes when the SDK re-encodes the string.
+		[
+			'invalid UTF-8 at the limit',
+			Buffer.concat([Buffer.from('{"a":"'), Buffer.from([255]), Buffer.from('"}'.padEnd(57))]),
+			413,
+			-32000,
+			'Payload Too Large: Request body must not exceed 64 bytes',
+		],
+		[
+			'oversized header',
+			'{}',
+			413,
+			-32000,
+			'Payload Too Large: Request body must not exceed 64 bytes',
+		],
+	] as const)(
+		'preserves the SDK error for a preread %s body',
+		async (kind, raw, status, code, message) => {
+			const lane = createModernHttpLane({
+				name: 'preread',
+				version: '1',
+				instructions: '',
+				getToolsList: () => [],
+				routeToolCall: async () => ({ content: [], isError: false }),
+				devMode: false,
+				maxBodyBytes: 64,
+			});
+			cleanups.push(() => lane.close());
+			const req = fakeIncomingMessage(
+				'POST',
+				'/mcp',
+				{
+					'content-type': 'application/json',
+					...(kind === 'oversized header' ? { 'content-length': '65' } : {}),
+					accept: 'application/json, text/event-stream',
+					'mcp-protocol-version': MODERN_PROTOCOL_VERSION,
+					'mcp-method': 'tools/call',
+					'mcp-name': 'test-echo',
+				},
+				typeof raw === 'string' ? Buffer.from(raw) : raw
+			);
+			let responseStatus = 0;
+			const chunks: Buffer[] = [];
+			const res = {
+				on: () => res,
+				writeHead(value: number) {
+					responseStatus = value;
+				},
+				write(chunk: Uint8Array) {
+					chunks.push(Buffer.from(chunk));
+					return true;
+				},
+				end() {},
+			} as unknown as ServerResponse;
+			await lane.handle(req, res);
+			expect(responseStatus).toBe(status);
+			expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({
+				jsonrpc: '2.0',
+				id: null,
+				error: { code, message },
+			});
+		}
+	);
+
 	it('createModernHttpLane serves a real HTTP IncomingMessage whose body was preread', async () => {
 		const echo = defineCommand({
 			name: 'replay-echo',
@@ -762,7 +839,13 @@ describe('MCP SDK toNodeHandler / replayed(req) request shape guard (#1744)', ()
 		);
 		cleanups.push(() => client.close());
 
+		// The SDK clones the request for legacy forwarding only when it must read the stream.
+		const clone = vi.spyOn(Request.prototype, 'clone');
+		cleanups.push(async () => {
+			clone.mockRestore();
+		});
 		const result = await client.callTool({ name: 'replay-echo', arguments: { text: 'café 🍅' } });
+		expect(clone).not.toHaveBeenCalled();
 		const content = (result as { content: Array<{ text: string }> }).content;
 		expect(JSON.parse(content[0]?.text ?? '{}')).toMatchObject({
 			success: true,

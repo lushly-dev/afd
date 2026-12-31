@@ -18,6 +18,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Actor, CommandContext, ServerContract } from '@lushly-dev/afd-core';
@@ -75,7 +76,7 @@ import {
 	type RoundAnswers,
 	type RoundState,
 } from './elicitation-state.js';
-import { prereadBody } from './http-security.js';
+import { isJsonContent, prereadBody } from './http-security.js';
 import { bindHumanRelayChannel, RELAY_INPUT_KEY } from './human-relay.js';
 import type { AuthLayer } from './mcp-auth.js';
 import { checkInputRetry, completeInput, INPUT_KEY } from './missing-input.js';
@@ -1017,6 +1018,24 @@ export function replayed(req: IncomingMessage) {
 	};
 }
 
+/** Supplying parsedBody skips the SDK's stream and clone, including its byte checks.
+ * Leave both size errors and non-object input to the original replay path. */
+function parsedPrereadBody(
+	req: IncomingMessage,
+	maxBytes: number
+): Record<string, unknown> | undefined {
+	const body = prereadBody(req);
+	if (!body?.length || req.method !== 'POST' || !isJsonContent(req)) return;
+	if (body.length > maxBytes || Number(req.headers['content-length']) > maxBytes || !isUtf8(body))
+		return;
+	try {
+		const value: unknown = JSON.parse(body.toString('utf8'));
+		return isRecord(value) ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Create the `/mcp` endpoint handler. */
 export function createModernHttpLane(
 	deps: ModernMcpDeps & {
@@ -1071,7 +1090,9 @@ export function createModernHttpLane(
 				});
 				if (handled) return;
 			}
-			await currentRequest.run(req, () => node(replayed(req), res));
+			await currentRequest.run(req, () =>
+				node(replayed(req), res, parsedPrereadBody(req, deps.maxBodyBytes))
+			);
 		},
 		close: async () => {
 			deps.resourceSubscriptions?.dispose();
