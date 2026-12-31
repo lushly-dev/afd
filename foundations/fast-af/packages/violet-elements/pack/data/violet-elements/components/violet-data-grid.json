@@ -423,7 +423,7 @@
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when an active cell or current range is copied as tab-separated text (cells containing tabs, newlines or quotes are quoted).",
+				"description": "Emitted when an active cell or current range is copied as tab-separated text (quotes cells containing tabs, newlines or quotes and writes a blank single-cell row as `\"\"`).",
 				"name": "cell-copy"
 			},
 			{

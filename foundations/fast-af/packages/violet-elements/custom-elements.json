@@ -24691,6 +24691,23 @@
               }
             }
           ]
+        },
+        {
+          "kind": "function",
+          "name": "resolveNormalizedValue",
+          "return": {
+            "type": {
+              "text": "VioletDataGridEditingValueResolution"
+            }
+          },
+          "parameters": [
+            {
+              "name": "normalize",
+              "type": {
+                "text": "() => unknown"
+              }
+            }
+          ]
         }
       ],
       "exports": [
@@ -24731,6 +24748,14 @@
           "name": "resolveEditingValue",
           "declaration": {
             "name": "resolveEditingValue",
+            "module": "src/data-grid/violet-data-grid-values.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "resolveNormalizedValue",
+          "declaration": {
+            "name": "resolveNormalizedValue",
             "module": "src/data-grid/violet-data-grid-values.ts"
           }
         }
@@ -25995,6 +26020,13 @@
                   "name": "checked",
                   "type": {
                     "text": "boolean"
+                  }
+                },
+                {
+                  "name": "checkbox",
+                  "default": "null",
+                  "type": {
+                    "text": "VioletCheckboxLike | null"
                   }
                 }
               ]
@@ -27848,7 +27880,7 @@
               "name": "cell-selection-change"
             },
             {
-              "description": "Emitted when an active cell or current range is copied as tab-separated text (cells containing tabs, newlines or quotes are quoted).",
+              "description": "Emitted when an active cell or current range is copied as tab-separated text (quotes cells containing tabs, newlines or quotes and writes a blank single-cell row as `\"\"`).",
               "name": "cell-copy"
             },
             {

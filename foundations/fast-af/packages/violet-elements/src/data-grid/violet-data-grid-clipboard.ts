@@ -13,7 +13,10 @@ import type {
   VioletDataGridPasteDetail,
   VioletPresentedCell,
 } from "./violet-data-grid-types";
-import { normalizedEditingValue as normalizeEditingValue } from "./violet-data-grid-values";
+import {
+  normalizedEditingValue as normalizeEditingValue,
+  resolveNormalizedValue,
+} from "./violet-data-grid-values";
 
 export interface VioletDataGridLocationLike {
   rowId: string;
@@ -97,11 +100,13 @@ export function buildPasteChanges<CellLike extends VioletDataGridPasteCellLike>(
         return [];
       }
 
+      const result = resolveNormalizedValue(() => normalizeValue(cell, matrix[0]?.[0] ?? ""));
+      if (!result.valid) return [];
       return [
         {
           rowId: location.rowId,
           columnId: location.columnId,
-          value: normalizeValue(cell, matrix[0]?.[0] ?? ""),
+          value: result.value,
         },
       ];
     });
@@ -127,10 +132,12 @@ export function buildPasteChanges<CellLike extends VioletDataGridPasteCellLike>(
         continue;
       }
 
+      const result = resolveNormalizedValue(() => normalizeValue(cell, values[columnOffset] ?? ""));
+      if (!result.valid) continue;
       changes.push({
         rowId: row.id,
         columnId: column.id,
-        value: normalizeValue(cell, values[columnOffset] ?? ""),
+        value: result.value,
       });
     }
   }
@@ -243,7 +250,7 @@ export function copyTextForSelection(options: {
 
   if (!selection) {
     const first = locations[0];
-    return first ? quoteTsvCell(getCellText(first)) : "";
+    return first ? quoteTsvCell(getCellText(first)) || '""' : "";
   }
 
   const lines: string[] = [];
@@ -273,7 +280,9 @@ export function copyTextForSelection(options: {
       );
     }
 
-    lines.push(cells.join("\t"));
+    // An empty line would look like a spreadsheet's trailing newline, or an
+    // empty clipboard for a single cell. A quoted empty field survives both.
+    lines.push(cells.join("\t") || '""');
   }
 
   return lines.join("\n");
