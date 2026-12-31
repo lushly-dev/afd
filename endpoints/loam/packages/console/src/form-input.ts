@@ -201,12 +201,14 @@ function preservesObject(
 }
 
 /** Convert an existing JSON value into the form value shape for `field` (for "Load into form"). */
-export function valueFromData(field: FormField, data: unknown): FormValue {
+export function valueFromData(field: FormField, data: unknown, optionalParent = false): FormValue {
 	if (data === undefined) return defaultValueFor(field);
 	switch (field.control) {
 		case 'checkbox':
 			return typeof data === 'boolean' ? data : field.initial;
 		case 'select':
+			// A blank select can omit the field or leave an optional parent empty.
+			if ((optionalParent || !field.required) && !matchesBranchType(field, data)) return '';
 			return typeof data === 'string' ? data : '';
 		case 'number':
 			return typeof data === 'number' && Number.isFinite(data) ? String(data) : '';
@@ -218,7 +220,7 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 				(field.fields ?? []).map((child) => [
 					child.name,
 					Object.hasOwn(record, child.name)
-						? valueFromData(child, record[child.name])
+						? valueFromData(child, record[child.name], optionalParent || !field.required)
 						: lackingValueFor(child),
 				])
 			);
@@ -234,7 +236,7 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 			let readable: FormUnionValue | undefined;
 			for (let i = 0; i < branches.length; i++) {
 				const branch = branches[i] as FormBranch;
-				const candidate = valueFromData(branch.field, data);
+				const candidate = valueFromData(branch.field, data, optionalParent);
 				const probe = readForm({ fields: [branch.field] }, { [branch.field.name]: candidate });
 				if (!probe.ok || !matchesBranchType(branch.field, data)) continue;
 				const value = { branch: i, value: candidate };
@@ -258,7 +260,7 @@ export function valueFromData(field: FormField, data: unknown): FormValue {
 			const index = choice >= 0 ? choice : Math.max(branches.findIndex(untagged), 0);
 			const fallbackBranch = branches[index];
 			return fallbackBranch
-				? { branch: index, value: valueFromData(fallbackBranch.field, data) }
+				? { branch: index, value: valueFromData(fallbackBranch.field, data, optionalParent) }
 				: { branch: -1, value: undefined };
 		}
 		case 'json':
@@ -292,11 +294,10 @@ export function loadFormValues(model: FormModel, input: Schema): FormValues | un
 	const values = valuesFromInput(model, input);
 	const whole = model.fields[0]?.whole ? model.fields[0] : undefined;
 	if (!whole && Object.keys(input).some((key) => !Object.hasOwn(values, key))) return undefined;
-	const reading = readForm(model, values);
-	if (!reading.ok) return values;
+	const sent = bestEffortInput(model, values);
 	const same = whole
-		? preserves(input, reading.input, whole, values[whole.name])
-		: preservesObject(input, reading.input, model.fields, values);
+		? preserves(input, sent, whole, values[whole.name])
+		: preservesObject(input, sent, model.fields, values);
 	return same ? values : undefined;
 }
 

@@ -24,6 +24,30 @@ const sentAgain = (input: Record<string, unknown>) =>
 	readForm(model, valuesFromInput(model, input));
 
 describe('running a call again from its loaded input', () => {
+	it('keeps a past call in JSON when its optional choice is no longer offered', () => {
+		const form = renderForm({
+			type: 'object',
+			required: ['workspace'],
+			properties: {
+				workspace: { type: 'string' },
+				status: { type: 'string', enum: ['open', 'closed'] },
+			},
+		});
+		const input = { workspace: 'w1', status: 'closed' };
+		const values = loadFormValues(form, input);
+		expect(readForm(form, values ?? {})).toEqual({ ok: true, input });
+		const past = { ...input, status: 'archived' };
+		expect(loadFormValues(form, past)).toBeUndefined();
+		expect(past).toEqual({ workspace: 'w1', status: 'archived' });
+		expect(loadFormValues(form, { status: 'archived' })).toBeUndefined();
+	});
+
+	it('keeps JSON when a retired required choice would clear its optional filter', () => {
+		expect(
+			loadFormValues(model, { workspace: 'w1', filter: { status: 'archived' } })
+		).toBeUndefined();
+	});
+
 	it('sends a filter on the second choice', () => {
 		const input = { workspace: 'w1', filter: { status: 'closed' } };
 		expect(sentAgain(input)).toEqual({ ok: true, input });
