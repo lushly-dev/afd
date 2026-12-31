@@ -4,7 +4,12 @@
  * List all available commands with tags and grouping.
  */
 
-import type { CommandExample, IdempotencySupport, OutputBudget } from '@lushly-dev/afd-core';
+import type {
+	CommandContext,
+	CommandExample,
+	IdempotencySupport,
+	OutputBudget,
+} from '@lushly-dev/afd-core';
 import { AFD_CONTRACT_VERSION, success } from '@lushly-dev/afd-core';
 import { z } from 'zod';
 import type { ContextField } from '../context-fields.js';
@@ -14,6 +19,7 @@ import { scopeViewOf } from '../scope-view.js';
 import type { ToolStrategy } from '../server-types.js';
 import {
 	builtinCommand,
+	type DescribedCommand,
 	describableCommands,
 	type GetDescribedCommands,
 } from './described-command.js';
@@ -58,6 +64,11 @@ interface HelpOutput {
 
 /** How the server lists its tools, which `afd-help` reports (`spec/tool-strategies.md`, H8). */
 export interface ToolSurface {
+	/** A single host decision per command supplies both context-scoped help and the hybrid list. */
+	listing?: (context: CommandContext) => {
+		commands: DescribedCommand[];
+		firstClassTools?: string[];
+	};
 	toolStrategy: ToolStrategy;
 	/** The hybrid strategy's first-class command names, in list order. */
 	firstClassTools?: readonly string[];
@@ -91,7 +102,11 @@ export function createAfdHelpCommand(
 		input: inputSchema,
 
 		async handler(input, context) {
-			const allCommands = describableCommands(getCommands, context);
+			const listing = toolSurface?.listing?.(context);
+			const allCommands = describableCommands(
+				listing ? () => listing.commands : getCommands,
+				context
+			);
 
 			// Filter by tag if provided
 			let commands = allCommands;
@@ -109,9 +124,9 @@ export function createAfdHelpCommand(
 
 			// Only the first-class tools the caller's own list shows (spec/authorization.md, M6).
 			const view = scopeViewOf(context);
-			const shownFirstClass = (toolSurface?.firstClassTools ?? []).filter(
-				(name) => !view || view.shown(name)
-			);
+			const shownFirstClass =
+				listing?.firstClassTools ??
+				(toolSurface?.firstClassTools ?? []).filter((name) => !view || view.shown(name));
 			const firstClass = new Set(toolSurface?.toolStrategy === 'hybrid' ? shownFirstClass : []);
 
 			// Map to output format

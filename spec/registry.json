@@ -521,6 +521,7 @@
 			"wire.result-guards",
 			"exec.timeout-progress",
 			"hts.handoff-client",
+			"mcp.host-listing",
 			"mcp.raw-json-schema",
 			"mcp.jsonrpc-types",
 			"pc.client-negotiation",

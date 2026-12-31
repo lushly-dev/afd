@@ -383,6 +383,10 @@
 			"label": "Tool strategies: individual, grouped, lazy ([`spec/tool-strategies.md`](../spec/tool-strategies.md)): the five meta-tools first, in the hybrid order; lazy adds the context tools (#533)"
 		},
 		{
+			"id": "mcp.host-listing",
+			"label": "Host filtering of [command lists](../spec/tool-strategies.md#host-filtering-of-command-lists) per request (#6487)"
+		},
+		{
 			"id": "mcp.strategy-hybrid",
 			"label": "Tool strategy: hybrid ([`spec/tool-strategies.md`](../spec/tool-strategies.md#hybrid)): meta-tools, context tools, then at most 8 first-class tools; `afd-help` reports `toolStrategy`"
 		},
@@ -845,6 +849,9 @@
 				},
 				{
 					"capability": "mcp.tool-strategies"
+				},
+				{
+					"capability": "mcp.host-listing"
 				},
 				{
 					"capability": "mcp.strategy-hybrid"

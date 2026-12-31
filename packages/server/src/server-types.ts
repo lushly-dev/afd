@@ -165,6 +165,14 @@ export interface McpServerOptions {
 	createContext?: CreateRequestContext;
 
 	/**
+	 * Decide which MCP-exposed commands to list for this request. Only true includes a
+	 * command. A throw omits it. HTTP listings receive createContext values, so a host
+	 * can look up the caller's plan there. Scope filtering still applies.
+	 * This never authorizes or denies execution. Enforce access separately.
+	 */
+	isCommandListed?: (command: AnyZodCommandDefinition, context: CommandContext) => boolean;
+
+	/**
 	 * MCP authorization (`spec/authorization.md`, M1 to M5 and M7): the server becomes an OAuth
 	 * 2.1 protected resource. Every HTTP route (`/mcp`, `/sse`, `/message`, `/rpc`, `/batch`,
 	 * `/stream`, `/health` and any other path) then needs exactly one valid bearer token in the
@@ -249,7 +257,8 @@ export interface McpServerOptions {
 	 * or 0 when `contexts` are configured, because MCP clients cache `tools/list` without its
 	 * `_meta` and a context-scoped list would be served from the unscoped entry. The hybrid
 	 * strategy keeps 300000 under `contexts`: its list does not vary by context. Set 0 when the
-	 * command set changes at runtime.
+	 * command set changes at runtime. With isCommandListed, tools/list always has a private
+	 * cache scope and a zero TTL, regardless of this option.
 	 */
 	toolsListTtlMs?: number;
 

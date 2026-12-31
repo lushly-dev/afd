@@ -680,6 +680,14 @@
 				"packages/server/src/grouped-tools.test.ts"
 			]
 		},
+		"mcp.host-listing": {
+			"status": "yes",
+			"note": "(`isCommandListed`)",
+			"evidence": [
+				"packages/server/src/scope-view.ts",
+				"packages/server/src/mcp-auth-scopes.test.ts"
+			]
+		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",
 			"note": "(`firstClassTools`, `createMcpServer` and `createMcpHandler`)",

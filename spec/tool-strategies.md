@@ -139,7 +139,29 @@ A command cannot take a name the server provides itself.
 | Rust | The bootstrap and context names, by `register_bootstrap_commands` and `with_contexts` when a command already has one. A command named like a meta-tool is not refused, but the router handles the meta-tool first, so the command is unreachable |
 | C++ | The meta-tool names, by `register_command`; the bootstrap and context names by `register_bootstrap_commands` and `register_context_commands` when a command already has one |
 
+## Host filtering of command lists
+
+A host can supply the synchronous TypeScript server option `isCommandListed(command, context)`
+on `createMcpServer` or `createMcpHandler` (#6487). HTTP listings receive the request's
+`createContext` values. A host can look up an account plan there. On stdio there is no HTTP
+request. Without the option the existing rules apply.
+
+For every listing the server MUST evaluate the predicate afresh for each command the scope
+filter shows. Only `true` includes it. A throw omits just that command. Decisions MUST stay
+local to the listing, including when callers overlap. The five meta-tools remain available.
+Apply the strategy and context rules to the remaining commands. This includes grouped actions,
+hybrid first-class tools and bootstrap descriptions. Compute discovery tags, counts, pages,
+`requires` and spelling suggestions from the filtered set. In `afd-detail` an omitted name
+MUST get the same entry as an unknown name, even among several names.
+
+Filtering MUST NOT change command lookup, access checks or execution, including `afd-call`,
+batches and pipelines. A host must enforce access separately.
+
 ## Cache hints and `listChanged`
+
+With host filtering, modern `tools/list` MUST use `cacheScope: "private"` and `ttlMs: 0`
+in every strategy, overriding the table below and H6 even with an explicit TTL.
+`server/discover` keeps its own public hint.
 
 | Field | `individual`, `grouped` | `lazy`, `hybrid` |
 | --- | --- | --- |
@@ -271,10 +293,10 @@ the cap later is a minor contract change.
 
 | Field | Rule |
 | --- | --- |
-| `ttlMs` | `toolsListTtlMs` when set; otherwise 300,000, whether or not contexts are configured, because the list does not vary by context ([H4](#h4-contexts-a-fixed-list-scoped-calls)) |
-| `cacheScope` | `public`; `private` on `tools/list` when the server filters tools by scope, the one way a hybrid list varies ([authorization, M6](./authorization.md#listing)) |
-| `server/discover` | The same hints as `tools/list` |
-| `capabilities.tools.listChanged` | `false`. A hybrid server MUST NOT send `notifications/tools/list_changed`: its list cannot change while it runs ([H2](#h2-validation-at-construction)) |
+| `ttlMs` | 0 on `tools/list` with [host filtering](#host-filtering-of-command-lists). Otherwise `toolsListTtlMs` when set; otherwise 300,000, whether or not contexts are configured, because the list does not vary by context ([H4](#h4-contexts-a-fixed-list-scoped-calls)) |
+| `cacheScope` | `public`; `private` on `tools/list` when the server filters tools by scope, or by host predicate ([authorization, M6](./authorization.md#listing)) |
+| `server/discover` | Public with the configured or default TTL |
+| `capabilities.tools.listChanged` | `false`. A hybrid server MUST NOT send `notifications/tools/list_changed`: its configured set stays fixed ([H2](#h2-validation-at-construction)) |
 
 Adding, removing or changing a command outside the first-class set changes what `afd-discover`,
 `afd-detail` and `afd-call` see on the next call, and nothing in `tools/list`. A change to the

@@ -121,6 +121,7 @@ export interface ModernMcpDeps {
 	version: string;
 	/** Natural-language guidance returned by `server/discover`. */
 	instructions: string;
+	hostFiltersTools?: boolean;
 	getToolsList: (context: CommandContext) => readonly unknown[];
 	/** Runs the router's stages after admission (`admission.ts`): a tool router, or a plain function. */
 	routeToolCall: ToolRouter | ToolCallFunction;
@@ -824,7 +825,10 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 	};
 	const cacheHints = {
 		// A list filtered by authorization varies by caller (M6, "Listing").
-		'tools/list': { ttlMs, cacheScope: options.privateToolsList ? 'private' : 'public' },
+		'tools/list': {
+			ttlMs: deps.hostFiltersTools ? 0 : ttlMs,
+			cacheScope: deps.hostFiltersTools || options.privateToolsList ? 'private' : 'public',
+		},
 		'server/discover': { ttlMs, cacheScope: 'public' },
 		...(deps.resources &&
 			resourceCacheHints(
@@ -889,7 +893,15 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 					scopes: error.details?.scopes ?? decision.forbidden,
 				});
 			}
-			return { tools: deps.getToolsList(bindScopeView(scoped({}, state), view)) as never };
+			let values: CommandContext = {};
+			if (deps.hostFiltersTools && options.requestValues) {
+				try {
+					values = await options.requestValues();
+				} catch (error) {
+					throw internalError(error);
+				}
+			}
+			return { tools: deps.getToolsList(bindScopeView(scoped(values, state), view)) as never };
 		});
 
 		server.setRequestHandler('tools/call', async (request, ctx) => {

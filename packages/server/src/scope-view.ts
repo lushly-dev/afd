@@ -14,6 +14,8 @@ import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import { hostState, withHostState } from './host-state.js';
 import type { Credentials } from './mcp-auth-rules.js';
 import type { RequestDecision } from './mcp-auth-scopes.js';
+import type { AnyZodCommandDefinition } from './schema.js';
+import type { McpServerOptions } from './server-types.js';
 
 /** What one request may do: its credentials, the commands that exist for it, its decisions. */
 export interface ScopeView {
@@ -69,27 +71,30 @@ export function knownOnly<T extends { name: string }>(items: T[], context?: Comm
 	return view ? items.filter((item) => view.known(item.name)) : items;
 }
 
-/** `items` the caller of `context` is shown (all of them without a view). */
-export function shownOnly<T extends { name: string }>(items: T[], context?: CommandContext): T[] {
+/** A fresh listing, shared by discovery and suggestions. Never use it for command lookup. */
+export function listedCommands(
+	items: AnyZodCommandDefinition[],
+	context?: CommandContext,
+	isCommandListed?: McpServerOptions['isCommandListed']
+): AnyZodCommandDefinition[] {
 	const view = scopeViewOf(context);
-	return view ? items.filter((item) => view.shown(item.name)) : items;
-}
-
-/**
- * Commands as the caller of `context` may see them listed: those it is shown, each command's
- * `requires` naming only commands that exist for it (M6, "Hidden commands").
- */
-export function listedCommands<T extends { name: string; requires?: string[] }>(
-	items: T[],
-	context?: CommandContext
-): T[] {
-	const view = scopeViewOf(context);
-	if (!view) return items;
-	return items
-		.filter((item) => view.shown(item.name))
-		.map((item) =>
-			item.requires?.some((name) => !view.known(name))
-				? { ...item, requires: item.requires.filter((name) => view.known(name)) }
-				: item
-		);
+	if (!view && !isCommandListed) return items;
+	const shown = items.filter((item) => {
+		if (view && !view.shown(item.name)) return false;
+		if (!isCommandListed) return true;
+		try {
+			return isCommandListed(item, context ?? {}) === true;
+		} catch {
+			return false;
+		}
+	});
+	// Reuse this listing's decisions even if a prerequisite occurs in several commands.
+	// Scope filtering alone preserves M6's distinction between known and shown.
+	const names = isCommandListed && new Set(shown.map((item) => item.name));
+	const include = (name: string) => (names ? names.has(name) : (view?.known(name) ?? true));
+	return shown.map((item) =>
+		item.requires?.some((name) => !include(name))
+			? { ...item, requires: item.requires.filter(include) }
+			: item
+	);
 }

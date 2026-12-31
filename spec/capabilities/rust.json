@@ -625,6 +625,11 @@
 			},
 			"evidence": ["packages/rust/tests/server_strategies.rs"]
 		},
+		"mcp.host-listing": {
+			"status": "planned",
+			"note": "(#6487)",
+			"evidence": []
+		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",
 			"note": "(`ToolStrategy::Hybrid` with `with_first_class_tools`; checked when the server starts)",

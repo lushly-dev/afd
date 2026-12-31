@@ -98,6 +98,7 @@ export interface HttpHandlerDeps extends HttpSecurityOptions {
 	 * and authorization checks, behind `Host` validation and the body cap.
 	 */
 	serverCard?: PreparedServerCard;
+	hostFiltersTools?: boolean;
 	getToolsList: (context: CommandContext) => readonly unknown[];
 	/** The MCP router, which the 2025-era `/message` lane routes `tools/call` through. */
 	routeToolCall: ToolRouter | ToolCallFunction;
@@ -431,7 +432,10 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 						{ code: error.code, scopes: error.details?.scopes ?? decision.forbidden }
 					);
 				}
-				return { tools: getToolsList(bindScopeView(scoped({}, state), view)) };
+				const values = deps.hostFiltersTools
+					? await requestContextValues(createContext, req, auth?.credentialsFor(req))
+					: {};
+				return { tools: getToolsList(bindScopeView(scoped(values, state), view)) };
 			}
 			case 'tools/call': {
 				const params = message.params;

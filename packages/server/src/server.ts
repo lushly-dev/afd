@@ -85,7 +85,7 @@ import {
 } from './resource-subscriptions-types.js';
 import { createResourceService } from './resources.js';
 import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
-import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
+import { listedCommands, scopeViewOf } from './scope-view.js';
 import { prepareServerCard } from './server-card.js';
 import type {
 	McpHandler,
@@ -258,20 +258,35 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 			registeredCommands.push(command);
 		}
 	}
+	const { isCommandListed } = options;
+	if (isCommandListed !== undefined && typeof isCommandListed !== 'function') {
+		throw new Error('isCommandListed must be a function');
+	}
+	const defaultActor = options.actor ?? { kind: 'agent' as const };
+	// Meta-tools run before the execution engine supplies the server's default actor.
+	const listCommands = (items: AnyZodCommandDefinition[], context?: CommandContext) =>
+		listedCommands(
+			items,
+			isCommandListed && !context?.actor ? { ...context, actor: defaultActor } : context,
+			isCommandListed
+		);
 	const contextFields = checkContextFields(options.contextFields);
 	if (bootstrap) {
 		// afd-help/afd-docs/afd-schema describe what a remote agent can see and call:
 		// MCP-exposed commands in the active context (built-ins included).
 		// The caller's context state: the HTTP session's, or the single stdio state.
 		// With MCP authorization's filtered listings, only what the caller is shown (M6).
-		const describe = (context?: CommandContext) =>
-			listedCommands(
-				filterByContext(remoteCommands, resolveContextState(context, contextState)?.getActive()),
-				context
-			);
+		const listing = (context?: CommandContext) => {
+			const listed = listCommands(remoteCommands, context);
+			return {
+				commands: filterByContext(listed, resolveContextState(context, contextState)?.getActive()),
+				firstClassTools: firstClassTools?.filter((name) => listed.some((cmd) => cmd.name === name)),
+			};
+		};
+		const describe = (context?: CommandContext) => listing(context).commands;
 		registeredCommands.push(
 			...getBootstrapCommands(describe, {
-				toolSurface: { toolStrategy, firstClassTools, contextFields },
+				toolSurface: { toolStrategy, firstClassTools, contextFields, listing },
 			})
 		);
 	}
@@ -465,7 +480,9 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		...(options.auth && {
 			hidden: (commandName: string, context: CommandContext) =>
 				!(scopeViewOf(context)?.known(commandName) ?? true),
-			shown: shownOnly,
+		}),
+		...((options.auth || isCommandListed) && {
+			shown: listCommands,
 		}),
 		// A step of an afd-batch or afd-pipe approved up front runs on the input validated then
 		// (#1414): what the human was shown, not what a second validation gives (a default that
@@ -492,7 +509,6 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 	});
 	const exposedCommandNames = new Set(remoteCommands.map((c) => c.name));
 	const confirmations = createConfirmationGate(options.confirmations ?? 'off', remoteCommands);
-	const defaultActor = options.actor ?? { kind: 'agent' as const };
 	const humanRelay = createHumanRelayGate({
 		relay: options.humanRelay,
 		commands: remoteCommands,
@@ -513,6 +529,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 			groupByFn,
 			devMode,
 			allCommands: remoteCommands,
+			listCommands,
 			exposedCommandNames,
 			contextState,
 			confirmations,
@@ -546,6 +563,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 				groupByFn,
 				devMode,
 				allCommands: remoteCommands,
+				listCommands,
 				exposedCommandNames,
 				contextState,
 				confirmations,
@@ -579,7 +597,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 	const boundGetToolsList = (context: CommandContext = {}) =>
 		swapAtomicBatchTool(
 			toolsList(
-				listedCommands(remoteCommands, context),
+				listCommands(remoteCommands, context),
 				resolveContextState(context, contextState)?.getActive()
 			)
 		);
@@ -666,6 +684,7 @@ function createServerCore<TCommand extends AnyZodCommandDefinition>(
 		instructions:
 			options.instructions ?? defaultInstructions({ name, toolStrategy, contexts, bootstrap }),
 		getToolsList: boundGetToolsList,
+		hostFiltersTools: Boolean(isCommandListed),
 		routeToolCall,
 		contexts,
 		contextFields,
@@ -789,6 +808,7 @@ function createHttpRuntime(core: ServerCore, options: HttpRuntimeOptions) {
 		maxBodyBytes: options.maxBodyBytes,
 		maxSseConnections: options.maxSseConnections,
 		getToolsList: core.getToolsList,
+		hostFiltersTools: core.modernDeps.hostFiltersTools,
 		routeToolCall: core.routeToolCall,
 		approver: options.approver,
 		identifiesHttpCaller: core.identifiesHttpCaller,

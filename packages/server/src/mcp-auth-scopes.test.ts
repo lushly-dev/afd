@@ -177,7 +177,10 @@ function commands(options: { hidden?: boolean } = {}) {
 	];
 }
 
-async function serve(options: Partial<McpHandlerOptions> = {}, auth: Record<string, unknown> = {}) {
+async function serve(
+	options: Partial<McpHandlerOptions> = {},
+	auth: Record<string, unknown> | null = {}
+) {
 	ran.length = 0;
 	const handler = createMcpHandler({
 		name: 'scopes-test',
@@ -185,17 +188,22 @@ async function serve(options: Partial<McpHandlerOptions> = {}, auth: Record<stri
 		host: '127.0.0.1',
 		commands: commands(),
 		...options,
-		auth: {
-			resource: RESOURCE,
-			authorizationServers: [as.issuer],
-			scopesSupported: ['todo:read'],
-			verifier: new JwtVerifier({
-				rules: { resource: RESOURCE },
-				issuers: [{ issuer: as.issuer, algorithms: ['RS256'], keys: jwksKeySource(as.jwks()) }],
-			}),
-			onRefusal: () => {},
-			...auth,
-		} as never,
+		auth:
+			auth === null
+				? undefined
+				: ({
+						resource: RESOURCE,
+						authorizationServers: [as.issuer],
+						scopesSupported: ['todo:read'],
+						verifier: new JwtVerifier({
+							rules: { resource: RESOURCE },
+							issuers: [
+								{ issuer: as.issuer, algorithms: ['RS256'], keys: jwksKeySource(as.jwks()) },
+							],
+						}),
+						onRefusal: () => {},
+						...auth,
+					} as never),
 	});
 	const server = createServer((req, res) => handler(req, res));
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -532,6 +540,156 @@ describe('P3-E9: M6, listing', () => {
 		);
 		return json(sent).result as { tools: { name: string; _meta?: Record<string, unknown> }[] };
 	}
+
+	it('recomputes private host lists for concurrent callers, including legacy HTTP', async () => {
+		let upgraded = false;
+		const base = await serve(
+			{
+				toolStrategy: 'individual',
+				toolsListTtlMs: 1234,
+				createContext: async (req) => ({
+					premium: upgraded || req.headers.authorization === 'Bearer premium',
+				}),
+				isCommandListed: (cmd, ctx) => {
+					if (cmd.name === 'todo-create') throw new Error('unavailable');
+					return cmd.name !== 'todo-purge' || ctx.premium === true;
+				},
+			},
+			null
+		);
+		const [basic, premium] = await Promise.all([listed(base, 'basic'), listed(base, 'premium')]);
+		expect(basic).toMatchObject({ cacheScope: 'private', ttlMs: 0 });
+		expect(JSON.stringify(basic)).not.toMatch(/todo-purge|todo-create/);
+		expect(premium.tools.map((t) => t.name)).toContain('todo-purge');
+		expect(premium.tools.map((t) => t.name)).not.toContain('todo-create');
+		const legacy = (plan: string) =>
+			post(`${base}/message`, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, plan);
+		expect((await legacy('basic')).text).not.toContain('todo-purge');
+		expect((await legacy('premium')).text).toContain('todo-purge');
+		upgraded = true;
+		expect((await listed(base, 'basic')).tools.map((t) => t.name)).toContain('todo-purge');
+	});
+
+	it('computes discovery pages, tags, detail and suggestions as if the omitted command were absent', async () => {
+		const base = await serve(
+			{
+				commands: [
+					todo('todo-list', []),
+					todo('todo-purge', [], { tags: ['admin'] }),
+					todo('todo-export', [], { requires: ['todo-list', 'todo-purge'] }),
+				],
+				isCommandListed: (cmd) => cmd.name !== 'todo-purge',
+			},
+			null
+		);
+		const twin = await serve(
+			{ commands: [todo('todo-list', []), todo('todo-export', [], { requires: ['todo-list'] })] },
+			null
+		);
+		const page = toolResult(await call(base, 'basic', 'afd-discover', { limit: 1, offset: 1 }));
+		expect(page.data).toMatchObject({
+			total: 2,
+			filtered: 2,
+			hasMore: false,
+			availableTags: [],
+			commands: [{ name: 'todo-export' }],
+		});
+		for (const command of ['todo-purge', ['todo-export', 'todo-purge', 'todo-purg']]) {
+			const detail = async (url: string) =>
+				toolResult(await call(url, 'basic', 'afd-detail', { command })).data;
+			expect(await detail(base)).toEqual(await detail(twin));
+		}
+		for (const [name, args] of [
+			['afd-call', { command: 'todo-purg' }],
+			['todo-purg', {}],
+		] as const) {
+			expect((await call(base, 'basic', name, args)).text).not.toContain('todo-purge');
+		}
+	});
+
+	it('uses the server actor consistently across listings unless the request supplies one', async () => {
+		const base = await serve(
+			{
+				actor: { kind: 'agent', id: 'default' },
+				bootstrap: true,
+				createContext: (req) =>
+					req.headers.authorization === 'Bearer other'
+						? { actor: { kind: 'agent', id: 'other' } }
+						: {},
+				isCommandListed: (cmd, ctx) => cmd.name !== 'todo-list' || ctx.actor?.id === 'default',
+			},
+			null
+		);
+		for (const plan of ['basic', 'other']) {
+			const visible = plan === 'basic';
+			expect((await listed(base, plan)).tools.some((t) => t.name === 'todo-list')).toBe(visible);
+			for (const tool of ['afd-discover', 'afd-help']) {
+				const data = toolResult(await call(base, plan, tool)).data as {
+					commands: { name: string }[];
+				};
+				expect(data.commands.some((c) => c.name === 'todo-list')).toBe(visible);
+			}
+			expect(
+				toolResult(await call(base, plan, 'afd-detail', { command: 'todo-list' })).data
+			).toMatchObject([{ found: visible }]);
+		}
+	});
+
+	it('omits grouped actions from lists and suggestions but still routes them', async () => {
+		const base = await serve(
+			{ toolStrategy: 'grouped', isCommandListed: (cmd) => cmd.name !== 'todo-purge' },
+			null
+		);
+		expect(JSON.stringify(await listed(base, 'basic'))).not.toContain('purge');
+		const failure = toolResult(await call(base, 'basic', 'todo'));
+		expect(failure.error).toMatchObject({
+			code: 'INVALID_GROUPED_CALL',
+			suggestion: expect.stringContaining('list'),
+		});
+		expect(JSON.stringify(failure)).not.toContain('purge');
+		await call(base, 'basic', 'todo', { action: 'purge', params: {} });
+		expect(ran).toEqual(['todo-purge']);
+	});
+
+	it('omits first-class commands from both the hybrid list and help', async () => {
+		const base = await serve(
+			{
+				bootstrap: true,
+				toolStrategy: 'hybrid',
+				firstClassTools: ['todo-list', 'todo-purge'],
+				isCommandListed: (cmd) => cmd.name !== 'todo-purge',
+			},
+			null
+		);
+		expect((await listed(base, 'basic')).tools.map((t) => t.name)).not.toContain('todo-purge');
+		const help = toolResult(await call(base, 'basic', 'afd-help'));
+		expect(help.data).toMatchObject({ firstClassTools: ['todo-list'] });
+		expect(JSON.stringify(help.data)).not.toContain('todo-purge');
+	});
+
+	it('intersects host and scope listings while direct, batch and pipe calls keep their access checks', async () => {
+		const base = await serve(
+			{ toolStrategy: 'individual', isCommandListed: (cmd) => cmd.name !== 'todo-create' },
+			{ filterToolsByScope: true }
+		);
+		const writer = await token('todo:read todo:write');
+		const reader = await token('todo:read');
+		const names = (await listed(base, writer)).tools.map((t) => t.name);
+		expect(names).toContain('todo-list');
+		expect(names).not.toContain('todo-create');
+		expect(names).not.toContain('todo-purge');
+		const step = { command: 'todo-create', input: {} };
+		for (const [name, args] of [
+			['todo-create', {}],
+			['afd-call', step],
+			['afd-batch', { commands: [step] }],
+			['afd-pipe', { steps: [step] }],
+		] as const) {
+			expectForbidden(await call(base, reader, name, args), 'todo:write');
+			await call(base, writer, name, args);
+		}
+		expect(ran).toEqual(Array(4).fill('todo-create'));
+	});
 
 	it('lists only what the token can use, privately, with filterToolsByScope', async () => {
 		const base = await serve({ toolStrategy: 'individual' }, { filterToolsByScope: true });
