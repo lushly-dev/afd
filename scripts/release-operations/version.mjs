@@ -11,7 +11,13 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import semver from 'semver';
-import { assertChannelVersions, planRelease, releaseChannel } from '../release/control.mjs';
+import {
+	assertChannelVersions,
+	parseFragments,
+	planRelease,
+	releaseChannel,
+} from '../release/control.mjs';
+import { assertMajorReleaseHold } from '../release/major-windows.mjs';
 import {
 	json,
 	PNPM_NO_INSTALL_ENV,
@@ -76,6 +82,9 @@ export function runChangesetVersion(cwd) {
 }
 
 export function versionSelected({ root, plan, inventory, invoke = runChangesetVersion }) {
+	// The version hold, read before a plan is checked or a file written, by every caller: a major no
+	// window admits, or an admitted breaking change, holds every version step (#5308).
+	assertMajorReleaseHold({ root, inventory, fragments: parseFragments(root, inventory) });
 	const current = planRelease({
 		root,
 		inventory,

@@ -865,7 +865,7 @@ test('pnpm version-packages versions a major only through its open window, and c
 	// Closed: the command refuses before it writes a file, whatever let the fragment in.
 	assert.throws(
 		version,
-		/Fix the major windows first: \.changeset\/break\.md bumps @fixture\/a by major, and the a major window is closed \(1\.0\.0 would become 2\.0\.0\)\. Ship the compatible half as a minor/
+		/Release held by the major windows: \.changeset\/break\.md bumps @fixture\/a by major, and the a major window is closed \(1\.0\.0 would become 2\.0\.0\)\. Ship the compatible half as a minor/
 	);
 	assert.equal(shell(f.root, 'git', ['status', '--porcelain']), '');
 	const windows = (entry) => ({ schemaVersion: 1, minimumGapDays: 56, units: { a: entry } });
@@ -1043,6 +1043,46 @@ test('successful uploader with absent registry readback cannot advance required 
 	assert.equal(JSON.parse(readFileSync(f.receipt)).state, 'held');
 });
 
+test('a held fragment stops no issued publication, and a version past its major stops every one (#5308)', (t) => {
+	// A breaking fragment that reached main after the intent was issued: the version step holds
+	// (assertMajorReleaseHold), but the intent, its tags and its retries finish.
+	const held = '---\n"@fixture/b": major\n---\n\nRemove an export.\n';
+	// The publish job plans on the tree that holds it, and publishes that plan.
+	const sealed = fixture(t);
+	write(sealed.root, '.changeset/held.md', held);
+	const plan = build(sealed);
+	const uploads = [];
+	const tags = [];
+	const publish = (f, sealedPlan) =>
+		publishPlan({
+			root: f.root,
+			plan: sealedPlan,
+			receiptFile: f.receipt,
+			registry: registry(f),
+			publisher: (artifact) => uploads.push(artifact.name),
+			tagger: (tag) => tags.push(tag),
+		});
+	assert.equal(publish(sealed, plan).state, 'complete');
+	assert.deepEqual(uploads, ['@fixture/a']);
+	assert.ok(tags.length > 0, 'the issued release is tagged');
+	tags.length = 0;
+	// A unit raised past its major with no window: no plan, and no publication of a sealed one.
+	const refused =
+		/Publication refused by the major windows: .*b is at 2\.0\.0, past its baseline major 1/;
+	const raised = fixture(t, { bVersion: '2.0.0' });
+	assert.throws(() => build(raised), refused);
+	const late = fixture(t);
+	const latePlan = build(late);
+	write(late.root, 'packages/b/package.json', {
+		...JSON.parse(readFileSync(join(late.root, 'packages/b/package.json'), 'utf8')),
+		version: '2.0.0',
+	});
+	uploads.length = 0;
+	assert.throws(() => publish(late, latePlan), refused);
+	assert.deepEqual(uploads, []);
+	assert.deepEqual(tags, []);
+});
+
 test('published compatible held dependency uses no prerequisites from its unreleased candidate', (t) => {
 	const f = fixture(t, { dependencies: { '@fixture/b': '^1.0.0' }, bVersion: '2.0.0' });
 	f.inventory.units[1].prerequisites = [
@@ -1050,6 +1090,12 @@ test('published compatible held dependency uses no prerequisites from its unrele
 		{ registry: 'npm', name: '@fixture/unreleased-c', range: '^9.0.0' },
 	];
 	write(f.root, 'scripts/release/inventory.json', f.inventory);
+	// b reached 2.0.0 through a window, so the release hold reads it as released, not raised by hand.
+	write(f.root, 'scripts/release/major-windows.json', {
+		schemaVersion: 1,
+		minimumGapDays: 56,
+		units: { b: { lastMajor: { version: '2.0.0', date: '2026-01-01' } } },
+	});
 	const queried = [];
 	const reader = (name) => {
 		queried.push(name);

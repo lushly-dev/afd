@@ -29,12 +29,14 @@ import { readWorkspace } from './affected/workspace.mjs';
 import { checkSkillVersions } from './check-skill-versions.mjs';
 import { loadInventory, parseFragments, safePath } from './release/control.mjs';
 import {
+	assertMajorReleaseHold,
 	checkMajorWindows,
 	closeShippedWindows,
 	parseDay,
 	readMajorWindows,
 	WINDOWS_FILE,
 } from './release/major-windows.mjs';
+import { PREREQUISITES, SCOPE, scopedAdmissions } from './release/scoped-majors.mjs';
 import {
 	assertTrackEntry,
 	changelogFile,
@@ -148,12 +150,22 @@ function tiedFragments(root, inventory, ignored, problem) {
 	}
 }
 
-/** Every way the tracks can be wrong, as `{ message, suggestion }`. */
+/**
+ * Every way the tracks can be wrong, as `{ message, suggestion }`. `scoped` lets the reviewed
+ * fragments in scripts/release/scoped-majors.json past a closed window: `pnpm check:tracks` sets
+ * it, so they can reach `main`; the version step leaves it off, so they never reach a release.
+ * `scope`, `prerequisites`, `base` and `trustedEvidence` (tests alone) are scopedAdmissions'.
+ */
 export function checkTracks({
 	root,
 	tracks = TRACKS,
 	pendingUnreleased = PENDING_UNRELEASED,
 	today = new Date(),
+	scoped = false,
+	scope = SCOPE,
+	prerequisites = PREREQUISITES,
+	base,
+	trustedEvidence,
 }) {
 	const problems = [];
 	const problem = (message, suggestion) => problems.push({ message, suggestion });
@@ -201,8 +213,24 @@ export function checkTracks({
 				problem(error.message, 'Fix the fragment (prepare-pr step 3 has the format)');
 			}
 		}
-		// A major lands only while its unit's window is open (scripts/release/major-windows.mjs).
-		for (const held of checkMajorWindows({ root, inventory, fragments, today, tracks }))
+		// A major lands only while its unit's window is open (scripts/release/major-windows.mjs), or,
+		// for `pnpm check:tracks` alone, through an exact reviewed scoped admission.
+		let admitted = new Set();
+		if (scoped) {
+			const admission = scopedAdmissions({
+				root,
+				inventory,
+				fragments,
+				windows,
+				scope,
+				prerequisites,
+				base,
+				...(trustedEvidence ? { trustedEvidence } : {}),
+			});
+			admitted = admission.admitted;
+			for (const found of admission.problems) problem(found.message, found.suggestion);
+		}
+		for (const held of checkMajorWindows({ root, inventory, fragments, today, tracks, admitted }))
 			problem(held.message, held.suggestion);
 	} catch (error) {
 		problem(error.message, 'Fix the fragment or the release inventory');
@@ -463,6 +491,10 @@ export function versionTrack({
 		throw new Error(
 			`Fix the tracks first: ${problems.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
 		);
+	// The version hold, as the npm version step reads it: an admitted breaking change, a track's
+	// included, holds every version step (#5308).
+	const inventory = loadInventory(root);
+	assertMajorReleaseHold({ root, inventory, fragments: parseFragments(root, inventory), today });
 	// A skill changed since the last tag with its version unmoved ships as `ok` to stale copies.
 	const skillProblems = track.skills
 		? checkSkillVersions({
@@ -630,7 +662,7 @@ export function main(args = process.argv.slice(2), root = process.cwd()) {
 	const [command, ...rest] = args;
 	if (command === 'check') {
 		if (rest.length) throw new Error('check takes no arguments');
-		const problems = checkTracks({ root });
+		const problems = checkTracks({ root, scoped: true });
 		for (const { message, suggestion } of problems) {
 			console.error(`  ✘ ${message}`);
 			console.error(`    💡 ${suggestion}\n`);
