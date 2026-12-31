@@ -903,7 +903,7 @@
       "category": "behavior",
       "definition": "Defines whether keyboard navigation is oriented around whole rows or individual data cells.",
       "useFor": ["data grids and spreadsheet-like collection components that support more than one keyboard navigation model"],
-      "doNotUseFor": ["selection state", "edit mode", "general focus styling"],
+      "doNotUseFor": ["selection state", "enabling edits (cells in `editable` columns open an editor only with `focus-mode=\"cell\"`)", "general focus styling"],
       "usedBy": ["violet-data-grid"]
     },
     {
