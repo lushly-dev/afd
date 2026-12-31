@@ -19,6 +19,7 @@ import { anchorOwnerOf } from '../dist/apps/anchors.js';
 import { defineAppElements, type LoamModal } from '../dist/apps/index.js';
 import { createPopoverLayer } from '../dist/apps/overlays.js';
 import { promptFields } from '../dist/apps/questions.js';
+import { inputReader } from '../dist/elements/input-reader.js';
 import { LoamInbox } from '../dist/inbox/inbox.js';
 import type { LoamShell } from '../dist/index.js';
 import * as words from '../dist/preview-words.js';
@@ -330,7 +331,38 @@ export const SettingsConfirmation = part(
 				cancelLabel: 'Decline',
 				danger: true,
 			},
-			{ kind: 'prompt', asks: 'confirmation', details: 'No input' }
+			{
+				kind: 'prompt',
+				asks: 'confirmation',
+				details: inputReader(words, element.shadowRoot as ShadowRoot, {}, 'Confirm'),
+			}
+		)
+	)
+);
+
+/** The same with an input too long to show at once: its first part, what follows it, and Confirm, which waits (#6491). */
+export const SettingsConfirmationLong = part(
+	'loam-modal',
+	{ inline: '640px', block: '560px' },
+	question((element) =>
+		element.show(
+			'ovl-1',
+			{
+				title: 'Run Keep a note?',
+				body: 'Keep this note.',
+				confirmLabel: 'Confirm',
+				cancelLabel: 'Decline',
+			},
+			{
+				kind: 'prompt',
+				asks: 'confirmation',
+				details: inputReader(
+					words,
+					element.shadowRoot as ShadowRoot,
+					{ input: { to: 'Ada', note: 'שלום Ada, room 4. '.repeat(2000), place: 'Room 4' } },
+					'Confirm'
+				),
+			}
 		)
 	)
 );

@@ -1037,6 +1037,12 @@
 			"exportName": "SettingsConfirmation"
 		},
 		{
+			"id": "settings-confirmation-long",
+			"title": "Loam/Settings/ConfirmationLong",
+			"module": "./settings.specimens.ts",
+			"exportName": "SettingsConfirmationLong"
+		},
+		{
 			"id": "batch-review-review",
 			"title": "Loam/Apps/BatchReview/Review",
 			"module": "./apps.specimens.ts",

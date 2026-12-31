@@ -8,10 +8,7 @@
 import type { PromptFieldV1, PromptSchemaV1 } from '@lushly-dev/loam-sdk';
 
 /** The words for what an app or a server chose, which the slot has loaded. */
-type Words = Pick<
-	typeof import('../preview-words.js'),
-	'choiceWords' | 'inputWords' | 'named' | 'visible'
->;
+type Words = Pick<typeof import('../preview-words.js'), 'choiceWords' | 'named' | 'visible'>;
 
 /** The fields, and how to read their value as the kernel takes it. */
 export interface PromptFields {
@@ -103,18 +100,11 @@ export function promptFields(
 	words: Words,
 	schema: PromptSchemaV1 | undefined,
 	value: unknown,
-	suggested?: unknown
+	suggested?: HTMLElement
 ): PromptFields {
 	const element = doc.createElement('div');
 	element.className = 'fields';
-	if (suggested !== undefined) {
-		const details = doc.createElement('p');
-		details.className = 'details';
-		details.setAttribute('role', 'region');
-		details.setAttribute('aria-label', 'Details');
-		details.textContent = words.inputWords(suggested);
-		element.append(details);
-	}
+	if (suggested) element.append(suggested);
 	if (schema?.type !== 'object') {
 		const field: PromptFieldV1 = schema ?? { type: 'string', maxLength: 1000 };
 		const one = control(doc, words, field, value, words.named(field.title ?? 'Answer'));

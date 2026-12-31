@@ -13,6 +13,7 @@ import type { Browser, Locator, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
 	agentCall,
+	axe,
 	type DeploymentSite,
 	deploymentEntry,
 	ENGINE,
@@ -120,36 +121,57 @@ afterAll(async () => {
 	if (copy) await rm(copy, { recursive: true, force: true });
 });
 
-/** Where each of `pieces`, found one after the other in the text of `box`, stands: its left edge and its line's top. */
-const places = (box: Locator, pieces: string[]) =>
-	box.evaluate((element, pieces) => {
-		const text = element.firstChild as Text;
-		let from = 0;
-		return pieces.map((piece) => {
-			const at = text.data.indexOf(piece, from);
-			if (at < 0) throw new Error(`No ${JSON.stringify(piece)} in ${JSON.stringify(text.data)}`);
-			from = at + piece.length;
+/** Where the text of `box` between each two of these places in it stands, in however many blocks it is laid out. */
+const standing = (box: Locator, spans: Array<[from: number, to: number]>) =>
+	box.evaluate((element, spans) => {
+		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+		const nodes: Array<{ node: Text; from: number }> = [];
+		let length = 0;
+		while (walker.nextNode()) {
+			const node = walker.currentNode as Text;
+			nodes.push({ node, from: length });
+			length += node.data.length;
+		}
+		return spans.map(([start, end]) => {
 			const range = document.createRange();
-			range.setStart(text, at);
-			range.setEnd(text, from);
+			const at = (place: number, last: boolean): [Text, number] => {
+				const { node, from } = nodes.findLast(({ from }) =>
+					last ? from < place : from <= place
+				) as { node: Text; from: number };
+				return [node, place - from];
+			};
+			range.setStart(...at(start, false));
+			range.setEnd(...at(end, true));
 			const { left, top, height } = range.getBoundingClientRect();
 			return { left, top, height };
 		});
-	}, pieces);
+	}, spans);
+
+/** Where each of `pieces`, found one after the other in the text of `box`, stands: its left edge and its line's top. */
+async function places(box: Locator, pieces: string[]) {
+	const text = (await box.textContent()) as string;
+	let from = 0;
+	return standing(
+		box,
+		pieces.map((piece) => {
+			const at = text.indexOf(piece, from);
+			if (at < 0) throw new Error(`No ${JSON.stringify(piece)} in ${JSON.stringify(text)}`);
+			from = at + piece.length;
+			return [at, from];
+		})
+	);
+}
 
 /** The top of the line that each character of `piece` stands on. */
-const tops = (box: Locator, piece: string) =>
-	box.evaluate((element, piece) => {
-		const text = element.firstChild as Text;
-		const at = text.data.indexOf(piece);
-		if (at < 0) throw new Error(`No ${JSON.stringify(piece)}`);
-		return Array.from(piece, (_, index) => {
-			const range = document.createRange();
-			range.setStart(text, at + index);
-			range.setEnd(text, at + index + 1);
-			return Math.round(range.getBoundingClientRect().top);
-		});
-	}, piece);
+async function tops(box: Locator, piece: string): Promise<number[]> {
+	const at = ((await box.textContent()) as string).indexOf(piece);
+	if (at < 0) throw new Error(`No ${JSON.stringify(piece)}`);
+	const found = await standing(
+		box,
+		Array.from(piece, (_, index) => [at + index, at + index + 1])
+	);
+	return found.map(({ top }) => Math.round(top));
+}
 
 /** How far the ink of the marks piled on a letter reaches above its line's foot, in lines: 1 is the foot of the line above. */
 const reach = (box: Locator, mark: string) =>
@@ -220,11 +242,11 @@ const refuse = (page: Page, command: string) =>
 const SHOWN_REFUSAL = 'No\\u{202E} way. Ask';
 
 /**
- * Give every prompt `suggested` as the input a copilot suggested. The kernel gives it beside its sentence
- * (`kernel/src/copilot/enforce.test.ts`): here it is put there.
+ * Put `parts` into what every prompt is for: the input a copilot suggested, or a server's preview. The kernel gives them
+ * (`kernel/src/copilot/enforce.test.ts`, `kernel/src/apps/mounted.test.ts`): here they are put there.
  */
-const suggest = (page: Page, suggested: unknown) =>
-	page.evaluate((suggested) => {
+const alter = (page: Page, parts: { input?: unknown; preview?: unknown }) =>
+	page.evaluate((parts) => {
 		const { kernel } = document.querySelector('loam-shell') as unknown as {
 			kernel: { call(name: string, input?: unknown): Promise<{ data?: unknown }> };
 		};
@@ -232,11 +254,12 @@ const suggest = (page: Page, suggested: unknown) =>
 		kernel.call = async (name, input) => {
 			const answer = await call(name, input);
 			if (name !== 'overlay-list') return answer;
-			const { overlays } = answer.data as { overlays: Array<{ for?: { input?: unknown } }> };
-			for (const each of overlays) if (each.for) each.for.input = suggested;
+			const { overlays } = answer.data as { overlays: Array<{ for?: object }> };
+			for (const each of overlays) if (each.for) Object.assign(each.for, parts);
 			return answer;
 		};
-	}, suggested);
+	}, parts);
+const suggest = (page: Page, input: unknown) => alter(page, { input });
 
 describe('#6490: an input hides nothing in the question that shows it', () => {
 	it('in the slot', async () => {
@@ -433,10 +456,14 @@ describe('#6490: an input hides nothing in the question that shows it', () => {
 	it("shows the shell's own, and nothing raw, while the words do not load, then asks for them again", async () => {
 		const { page } = await openShell(browser, site.origin);
 		await openApp(page, 'tally');
-		let blocked = true;
-		await page.route(/\/assets\/preview-words-[\w-]{8}\.js$/, (route) =>
-			blocked ? route.abort() : route.continue()
-		);
+		let blocked = ['preview-words', 'input-reader'];
+		let refused = 0;
+		await page.route(/\/assets\/(preview-words|input-reader)-[\w-]{8}\.js$/, (route) => {
+			if (!blocked.some((name) => route.request().url().includes(`/${name}-`)))
+				return route.continue();
+			refused++;
+			return route.abort();
+		});
 		await agentCall(page, 'tally-note', { size: 1 });
 		await kernelCall(page, 'section-open', { section: 'inbox' });
 		const inbox = page.locator('loam-main loam-inbox');
@@ -461,9 +488,18 @@ describe('#6490: an input hides nothing in the question that shows it', () => {
 		await kernelCall(page, 'toast-show', { message: 'Saved' });
 		await expect.poll(() => toast.count()).toBe(1);
 		expect(await slot.count()).toBe(0);
-		// The next read asks for the file again.
-		blocked = false;
+		// The next read asks for the file again. What shows them in parts may not load either (#6491).
+		blocked = ['input-reader'];
+		refused = 0;
 		await kernelCall(page, 'toast-show', { message: 'Saved again' });
+		await expect.poll(() => refused).toBeGreaterThan(0);
+		await expect.poll(() => toast.count()).toBe(2);
+		// What an agent says needs only the words, and shows.
+		await agentCall(page, 'toast-show', { message: 'An agent saved' });
+		await expect.poll(() => toast.count()).toBe(3);
+		expect(await slot.count()).toBe(0);
+		blocked = [];
+		await kernelCall(page, 'toast-show', { message: 'Saved once more' });
 		await expect.poll(() => slot.count()).toBe(1);
 		expect(await slot.locator('h2').textContent()).toBe(`Run ${SHOWN_TITLE}?`);
 		await expect.poll(() => status.textContent()).toBe('');
@@ -511,6 +547,237 @@ describe('#6490: an input hides nothing in the question that shows it', () => {
 		// The fake kernel refuses the answer.
 		await card.locator('violet-button').first().click();
 		await expect.poll(() => card.locator('.card-error').textContent()).toBe(SHOWN_REFUSAL);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+});
+
+/** Raise tally's `tally-note` as a person, and leave the question open. */
+const ask = (page: Page, input: unknown) =>
+	page.evaluate((input) => {
+		const shell = document.querySelector('loam-shell') as unknown as {
+			kernel: { call(name: string, input: unknown): Promise<unknown> };
+		};
+		void shell.kernel.call('tally-note', input);
+	}, input);
+
+describe('#6491: a long input is read in parts, and holds nothing up', () => {
+	/** The most blocks one part lays out: what a page costs, on any computer. */
+	const BLOCKS = 24;
+
+	it('in the slot: usable at once, says more follows, and reaches the last field', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		const long = 'אa'.repeat(4000);
+		await ask(page, { long, last: 'the very end' });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		const details = slot.locator('.details');
+		const decline = slot.getByRole('button', { name: 'Decline', exact: true });
+		const confirm = slot.getByRole('button', { name: 'Confirm', exact: true });
+		// Only the first part is in the page, and it says so. Decline has the focus; Confirm waits.
+		expect(await details.locator('.block').count()).toBeLessThanOrEqual(BLOCKS);
+		expect((await details.textContent())?.includes('the very end')).toBe(false);
+		expect(await slot.locator('.reader-note').textContent()).toContain('1 more field follows');
+		expect(await decline.evaluate((button) => button.matches(':focus'))).toBe(true);
+		expect(await confirm.isDisabled()).toBe(true);
+		// The reader reaches every part, and the parts are the whole input, exactly.
+		const reveal = slot.getByRole('button', { name: 'Show full input', exact: true });
+		// A script can't open it for the person.
+		await reveal.evaluate((button: HTMLElement) => button.click());
+		expect(await confirm.isDisabled()).toBe(true);
+		const under = await reveal.evaluate((button) => {
+			const { left, top, width, height } = button.getBoundingClientRect();
+			return { x: left + width / 2, y: top + height / 2 };
+		});
+		await reveal.click();
+		await expect.poll(() => confirm.isDisabled()).toBe(false);
+		// No answer comes to stand under the pointer.
+		expect(
+			await slot.evaluate((dialog, { x, y }) => {
+				const root = dialog.getRootNode() as ShadowRoot;
+				const at = root.elementFromPoint(x, y);
+				return at !== null && dialog.contains(at) && !at.closest('.buttons');
+			}, under)
+		).toBe(true);
+		const parts = [await details.textContent()];
+		const next = slot.getByRole('button', { name: 'Next', exact: true });
+		while ((await next.getAttribute('aria-disabled')) !== 'true') {
+			await next.click();
+			expect(await details.locator('.block').count()).toBeLessThanOrEqual(BLOCKS);
+			parts.push(await details.textContent());
+		}
+		expect(parts.length).toBeGreaterThan(1);
+		expect(parts.at(-1)?.endsWith('last: "the very end"')).toBe(true);
+		expect(parts.join('') === `long: "\u2068${long}\u2069"\nlast: "the very end"`).toBe(true);
+		await confirm.click();
+		await expect.poll(() => slot.count()).toBe(0);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('says whose words a long preview is, first that it changed, and waits for both to be shown', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await page.setViewportSize({ width: 360, height: 640 });
+		const body = 'שלום Ada, room 4. '.repeat(2000);
+		await alter(page, {
+			preview: {
+				command: 'mail-show',
+				digest: 'd',
+				changed: true,
+				labels: 'per-part',
+				data: { content: { trust: 'content', body }, last: 'sent' },
+			},
+		});
+		await ask(page, { body });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		const notes = slot.locator('.reader-note');
+		expect((await notes.allTextContents()).map((note) => note.split('.')[0])).toEqual([
+			'Changed since you looked',
+			'Showing the first part of the input',
+			'What mail-show shows it will do:',
+			'Showing the first part of the preview',
+		]);
+		const confirm = slot.getByRole('button', { name: 'Confirm', exact: true });
+		const waits = () => confirm.getAttribute('aria-disabled');
+		// The keyboard reaches Confirm, which says why it waits, and answers nothing.
+		await confirm.focus();
+		await page.keyboard.press('Enter');
+		expect(await confirm.getAttribute('aria-describedby')).toBe(
+			'reader-note-input reader-note-preview'
+		);
+		await slot.getByRole('button', { name: 'Show full input', exact: true }).click();
+		expect(await waits()).toBe('true');
+		await slot.getByRole('button', { name: 'Show full preview', exact: true }).click();
+		await expect.poll(waits).toBe(null);
+		// The answers hold off a pointer that was on its way, as when the question opened.
+		expect(await slot.locator('.buttons').getAttribute('data-held')).toBe('');
+		const preview = slot.getByRole('region', { name: 'Preview', exact: true });
+		expect(await preview.evaluate((region) => region.matches(':focus'))).toBe(true);
+		await preview.press('End');
+		// A browser may take its time over that scroll.
+		await expect
+			.poll(() => preview.evaluate((box) => box.scrollTop + box.clientHeight - box.scrollHeight))
+			.toBeGreaterThan(-2);
+		// A part keeps the focus where it was, starts at its top, and says whose value it is in the middle of.
+		const next = slot.getByRole('button', { name: 'Next', exact: true }).last();
+		await next.focus();
+		await page.keyboard.press('Enter');
+		expect(await next.evaluate((button) => button.matches(':focus'))).toBe(true);
+		expect(await preview.evaluate((region) => region.scrollTop)).toBe(0);
+		expect(await notes.last().textContent()).toMatch(
+			/^Preview, part 2 of \d+\. It starts inside a value written by others\. The last field/
+		);
+		// Any part by its number, and the last for one that is too high.
+		const number = slot.getByLabel('Go to part', { exact: true }).last();
+		await number.fill('9999');
+		await number.press('Enter');
+		await expect.poll(async () => (await preview.textContent())?.endsWith('last: sent')).toBe(true);
+		expect(await number.inputValue()).toBe(await number.getAttribute('max'));
+		// On a phone nothing stands over anything else, and the question and both answers are in sight.
+		const boxes = await slot.evaluate((dialog) =>
+			[...dialog.querySelectorAll('h2, .reader-note, .reader-controls, .details, .buttons')].map(
+				(part) => {
+					const { top, bottom } = part.getBoundingClientRect();
+					return { top, bottom };
+				}
+			)
+		);
+		const scrolled = boxes.slice(1, -1);
+		for (const [at, { top }] of scrolled.entries())
+			expect(top).toBeGreaterThanOrEqual((scrolled[at - 1]?.bottom ?? 0) - 0.5);
+		expect(boxes[0]?.top).toBeGreaterThan(0);
+		expect(boxes.at(-1)?.bottom).toBeLessThan(640);
+		expect(await axe(page)).toEqual([]);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('leaves the page answering while a very long preview is made ready, and Confirm waiting', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		// A server may repeat a long name over all its values, so its preview grows to millions of characters.
+		const values = Object.fromEntries(Array.from({ length: 150 }, (_, at) => [`v${at}`, at]));
+		await alter(page, {
+			preview: {
+				command: 'mail-show',
+				digest: 'd',
+				labels: 'per-part',
+				data: { ['אa'.repeat(5000)]: values, last: 'sent' },
+			},
+		});
+		await ask(page, { a: 1 });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		// What the note says and whether Confirm waits, at each change a turn of the browser shows.
+		await slot.evaluate((dialog) => {
+			const seen: string[] = [];
+			(window as unknown as { seen: string[] }).seen = seen;
+			const note = dialog.querySelector('#reader-note-preview') as HTMLElement;
+			new MutationObserver(() => {
+				const waits = dialog.querySelector('[data-answer="confirm"]')?.ariaDisabled;
+				seen.push(`${note.textContent} ${waits}`);
+			}).observe(note, { childList: true });
+		});
+		await slot.getByRole('button', { name: 'Show full preview', exact: true }).click();
+		const confirm = slot.getByRole('button', { name: 'Confirm', exact: true });
+		await expect.poll(() => confirm.getAttribute('aria-disabled'), { timeout: 30_000 }).toBe(null);
+		const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+		expect(seen[0]).toBe('Getting every part of the preview. Confirm waits. true');
+		expect(seen.at(-1)).toMatch(/^Preview, part 1 of \d+\./);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('in the prompt for what a copilot suggested, whose Run waits and whose fields stay', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await alter(page, { input: { note: 'אa'.repeat(4000), last: 'the very end' } });
+		await kernelCall(page, 'palette-run', { command: 'tally-file' });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		const run = slot.getByRole('button', { name: 'Run', exact: true });
+		const place = slot.getByLabel('Place (required)');
+		expect(await place.evaluate((field) => field.matches(':focus'))).toBe(true);
+		await place.selectOption({ index: 1 });
+		expect(await run.getAttribute('aria-disabled')).toBe('true');
+		await slot.getByRole('button', { name: 'Show full input', exact: true }).click();
+		const number = slot.getByLabel('Go to part', { exact: true });
+		await number.fill((await number.getAttribute('max')) as string);
+		await number.press('Enter');
+		await expect
+			.poll(async () => (await slot.locator('.details').textContent())?.endsWith('end"'))
+			.toBe(true);
+		expect(await run.getAttribute('aria-disabled')).toBe(null);
+		expect(await place.inputValue()).toBe('0');
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('keeps the direction of a value in the blocks it goes on in, within the box', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await ask(page, { to: `א${' Ada שלום'.repeat(300)}` });
+		const slot = page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count()).toBe(1);
+		const blocks = slot.locator('.block[data-continued]');
+		expect(await blocks.count()).toBeGreaterThan(1);
+		for (const block of await blocks.all()) {
+			const words = ((await block.textContent()) as string).split(' ').slice(0, 2);
+			// The first word stands to the right of the second, whichever of them is Hebrew.
+			const [first, second] = await places(block, words);
+			expect(first?.left, words.join(' ')).toBeGreaterThan(second?.left as number);
+		}
+		const box = slot.locator('.details');
+		const text = (await box.textContent()) as string;
+		const letters = await standing(
+			box,
+			[...text.matchAll(/[^\s\u2066-\u2069]/gu)].map(({ index }) => [index, index + 1])
+		);
+		const edge = await box.evaluate((region) => region.getBoundingClientRect().left);
+		expect(Math.min(...letters.map(({ left }) => left))).toBeGreaterThanOrEqual(edge);
 		expect(errors).toEqual([]);
 		await page.context().close();
 	});

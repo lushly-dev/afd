@@ -75,6 +75,10 @@ export interface LayerHelpers {
 const needsWords = ({ from, for: asks, kind }: OverlayV1): boolean =>
 	from !== undefined || (asks ? asks.kind !== 'close' : kind === 'prompt');
 
+/** Whether an overlay asks about a call, whose input a person reads before they answer (#6491). */
+const needsReader = ({ for: asks }: OverlayV1): boolean =>
+	asks !== undefined && asks.kind !== 'close';
+
 export class OverlaySurfaces {
 	readonly #shell: LoamShell;
 	readonly #kernel: LoamKernel;
@@ -83,6 +87,8 @@ export class OverlaySurfaces {
 	#layer: Promise<OverlayLayer> | undefined;
 	/** The words for what an app or a server chose (7.2, #6490), loaded with the first overlay that has any, and kept. */
 	#words: typeof import('../preview-words.js') | undefined;
+	/** What shows a question's input (7.2, #6491), loaded with the first question about a call, and kept. */
+	#reader: typeof import('../elements/input-reader.js') | undefined;
 	readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
 	readonly #durations = new Map<string, number>();
 	#waiting = false;
@@ -275,16 +281,23 @@ export class OverlaySurfaces {
 		const result = await this.#kernel.call<{ overlays: OverlayV1[] }>('overlay-list');
 		if (read !== this.#reads || !result.success || !result.data) return;
 		let { overlays } = result.data;
-		if (!this.#words && overlays.some(needsWords)) {
-			try {
-				this.#words = await import('../preview-words.js');
-			} catch (cause) {
-				reportError(cause);
-			}
+		const asked = !this.#reader && overlays.some(needsReader);
+		if (asked || (!this.#words && overlays.some(needsWords))) {
+			const [words, reader] = await Promise.allSettled([
+				import('../preview-words.js'),
+				asked ? import('../elements/input-reader.js') : this.#reader,
+			]);
+			// Either is kept without the other, so what needs only the words shows.
+			if (words.status === 'fulfilled') this.#words = words.value;
+			else reportError(words.reason);
+			if (reader.status === 'fulfilled') this.#reader = reader.value;
+			else reportError(reader.reason);
 			if (read !== this.#reads) return;
 			// They did not load, so what an app or a server chose would show raw: only the shell's own shows. The next read
 			// asks for them again, as every engine does for a module that failed (#5855).
 			if (!this.#words) overlays = overlays.filter((each) => !needsWords(each));
+			// Nor does a question whose input can't be read.
+			if (!this.#reader) overlays = overlays.filter((each) => !needsReader(each));
 		}
 		const slot = overlays.find(({ kind }) => kind === 'modal' || kind === 'prompt');
 		const dialogs = overlays.filter((each) => each.kind === 'dialog' && !each.state);
@@ -484,21 +497,28 @@ export class OverlaySurfaces {
 		// A confirmation and the close prompt ask for no value (7.2, 7.3): a confirmation shows its input as it will run.
 		// A released mounted command's preview follows, as text, its server's words marked as such (phase 5's 7.2).
 		const words = this.#words;
-		if (asks === 'confirmation')
-			options.details = words?.slotWords(
-				words.inputWords(overlay.for?.input),
-				words.previewWords(overlay.for?.preview)
-			);
-		else if (overlay.kind === 'prompt' && asks !== 'close' && layer && words) {
-			const prompt = overlay.input as PromptInputV1;
+		const prompt = overlay.input as PromptInputV1;
+		if (
+			overlay.for &&
+			(asks === 'confirmation' || overlay.for.input !== undefined) &&
+			asks !== 'close'
+		)
+			options.details =
+				words &&
+				this.#reader?.inputReader(
+					words,
+					modal.shadowRoot as ShadowRoot,
+					overlay.for,
+					prompt.confirmLabel ?? 'OK'
+				);
+		if (overlay.kind === 'prompt' && asks !== 'confirmation' && asks !== 'close' && layer && words)
 			options.fields = layer.promptFields(
 				this.#shell.ownerDocument,
 				words,
 				prompt.schema,
 				prompt.value,
-				overlay.for?.input
+				options.details?.element
 			);
-		}
 		const input = overlay.input as QuestionInput;
 		await modal.show(
 			overlay.overlayId,
