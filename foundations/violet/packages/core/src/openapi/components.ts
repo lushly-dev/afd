@@ -3,6 +3,8 @@
  * `schemas`) for the hosted Violet API specification.
  */
 export function openApiComponents() {
+	const scalarOrObject = [{ type: 'string' }, { type: 'number' }, { type: 'object' }];
+	const tokenValues = [...scalarOrObject, { type: 'array', items: { oneOf: scalarOrObject } }];
 	return {
 		responses: {
 			RateLimited: {
@@ -217,7 +219,7 @@ export function openApiComponents() {
 				properties: {
 					token: { type: 'string', minLength: 1 },
 					value: {
-						oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'object' }],
+						oneOf: tokenValues,
 					},
 					description: { type: 'string' },
 					reason: {
@@ -231,8 +233,8 @@ export function openApiComponents() {
 				required: ['value'],
 				properties: {
 					value: {
-						oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'object' }],
-						description: 'New token value (string, number, or composite/reference object)',
+						oneOf: tokenValues,
+						description: 'New token value (string, number, object, or array of these)',
 					},
 					reason: {
 						type: 'string',
@@ -304,7 +306,7 @@ export function openApiComponents() {
 								tokenId: { type: 'string', minLength: 1 },
 								value: {
 									description: 'Required for add and override',
-									oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'object' }],
+									oneOf: tokenValues,
 								},
 								metadata: { type: 'object', description: 'add only' },
 								toAncestor: { type: 'string', description: 'reset only; defaults to the parent' },

@@ -8,7 +8,15 @@
 		"node": { "type": "string", "minLength": 1, "maxLength": 256 },
 		"token": { "type": "string", "minLength": 1, "maxLength": 256 },
 		"value": {
-			"anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "object" }]
+			"anyOf": [
+				{ "type": "string" },
+				{ "type": "number" },
+				{ "type": "object" },
+				{
+					"type": "array",
+					"items": { "anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "object" }] }
+				}
+			]
 		},
 		"metadata": {
 			"type": "object",

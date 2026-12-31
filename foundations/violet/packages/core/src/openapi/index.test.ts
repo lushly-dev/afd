@@ -482,6 +482,10 @@ describe('buildOpenApiSpec', () => {
 			{ type: 'string' },
 			{ type: 'number' },
 			{ type: 'object' },
+			{
+				type: 'array',
+				items: { oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'object' }] },
+			},
 		]);
 		expect(overrideSchema?.properties?.reason?.type).toBe('string');
 

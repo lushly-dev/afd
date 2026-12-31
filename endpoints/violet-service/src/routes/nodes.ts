@@ -6,6 +6,7 @@
 
 import { zValidator } from '@hono/zod-validator';
 import { registry } from '@lushly-dev/violet-afd/worker';
+import { TokenValueSchema } from '@lushly-dev/violet-core/types';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { API_SCOPES } from '../api-keys.js';
@@ -311,7 +312,7 @@ nodes.post(
 		'json',
 		z.object({
 			token: z.string().min(1),
-			value: z.union([z.string(), z.number(), z.record(z.string(), z.unknown())]),
+			value: TokenValueSchema,
 			description: z.string().optional(),
 			reason: z.string().optional(),
 		}),
@@ -351,7 +352,7 @@ nodes.put(
 	zValidator(
 		'json',
 		z.object({
-			value: z.union([z.string(), z.number(), z.record(z.string(), z.unknown())]),
+			value: TokenValueSchema,
 			reason: z.string().optional(),
 		}),
 		validationErrorHook,

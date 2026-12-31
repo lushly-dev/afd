@@ -61,6 +61,9 @@ export const TokenValueSchema = z.union([
 
 	// Composite value (for shadows, typography, etc.)
 	z.record(z.string(), z.any()),
+
+	// Imported shadow layers and easing curves must survive command undo.
+	z.array(z.union([z.string(), z.number(), z.record(z.string(), z.any())])),
 ]);
 
 export type TokenValue = z.infer<typeof TokenValueSchema>;
