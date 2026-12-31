@@ -5,6 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
+import { hiddenStyles } from "../shared/hidden-styles";
 
 import {
   VIOLET_THEME_PRESET_ATTRIBUTE,
@@ -20,6 +21,8 @@ import {
 } from "./violet-theme-runtime";
 
 const styles = css`
+    ${hiddenStyles}
+
     :host {
         display: contents;
     }

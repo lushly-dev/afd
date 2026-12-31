@@ -1,6 +1,9 @@
 import { css } from "@lushly-dev/fast-element";
+import { hiddenStyles } from "../shared/hidden-styles";
 
 export const styles = css`
+    ${hiddenStyles}
+
     :host {
         display: block;
         container-type: inline-size;

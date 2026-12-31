@@ -1,6 +1,10 @@
 import { css, type ElementStyles } from "@lushly-dev/fast-element";
 
+import { hiddenStyles } from "../shared/hidden-styles";
+
 export const violetActionTokenDefaults: ElementStyles = css`
+    ${hiddenStyles}
+
     :host {
         color: var(--violet-color-text-primary, #181b1a);
         font-family: var(--violet-font-family, var(--violet-font-family-body));
@@ -62,6 +66,8 @@ export const violetActionTokenDefaults: ElementStyles = css`
 `;
 
 export const violetFieldTokenDefaults: ElementStyles = css`
+    ${hiddenStyles}
+
     :host {
         color: var(--violet-color-text-primary, #181b1a);
         font-family: var(--violet-font-family, var(--violet-font-family-body));
@@ -153,6 +159,8 @@ export const violetFieldTokenDefaults: ElementStyles = css`
 `;
 
 export const violetSurfaceTokenDefaults: ElementStyles = css`
+    ${hiddenStyles}
+
     :host {
         color: var(--violet-color-text-primary, #181b1a);
         font-family: var(--violet-font-family, var(--violet-font-family-body));
