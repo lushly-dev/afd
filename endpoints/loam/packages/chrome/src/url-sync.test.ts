@@ -45,7 +45,7 @@ const app = (
 ) => ({ instance, scopeLevels, state }) as AppSummary;
 
 interface FixtureOptions {
-	/** `loam.scope`'s project id, which `view-state-get` answers. */
+	/** The saved project id before the boot switch, null for workspace. */
 	record?: string | null;
 	/** Slugs or ids `scope-set` refuses as it does a project the actor may not enter. */
 	refused?: string[];
@@ -89,16 +89,19 @@ async function fixture(
 		hash: isCustom && path && path !== 'index.html' ? `#/${path}` : '',
 	};
 	const kernel = {
+		bootChange:
+			options.record === undefined
+				? undefined
+				: {
+						scopeChanged: {
+							from: { workspace: 'acme', project: options.record ?? undefined },
+							to: { workspace: 'acme', ...state.scope },
+						},
+					},
 		appsReady: Promise.resolve(),
 		lateFailure: options.lateFailure ? { code: 'LATE_COMMANDS_UNAVAILABLE' } : undefined,
 		async call(name: string, input: Record<string, unknown> = {}) {
 			calls.push([name, input]);
-			if (name === 'view-state-get') {
-				return {
-					success: true,
-					data: { id: 'loam.scope', state: { project: options.record ?? null } },
-				};
-			}
 			if (name === 'scope-set') {
 				const project = input.project === null ? undefined : PROJECTS[input.project as string];
 				if (
@@ -119,6 +122,8 @@ async function fixture(
 					...(input.app !== undefined ? { active: input.app as string, section: null } : {}),
 				};
 			}
+			if (name === 'app-open' && options.unopenable?.includes(input.instance as string))
+				return { success: false, error: { code: 'SCOPE_PROJECT_REQUIRED' } };
 			if (name === 'app-open') state = { ...state, active: input.instance as string, path: '' };
 			if (name === 'app-close') state = { ...state, active: null, section: null, path: '' };
 			if (name === 'app-route-set') state = { ...state, path: input.path as string };
@@ -568,17 +573,17 @@ describe('P2-E8: a command moves the URL', () => {
 });
 
 describe('P2-E8: the boot (6.3)', () => {
-	it("P2-E8: journals stage A's choice first, with the active project's id", async () => {
+	it("P2-E8: does not repeat the kernel's switch to the URL project", async () => {
 		const { commands, sync } = await fixture(
 			'acme/p/atlas',
-			{ scope: { project: ATLAS.id }, project: ATLAS, pending: true, section: 'projects' },
+			{ scope: { project: ATLAS.id }, project: ATLAS, pending: false, section: 'projects' },
 			{ booted: false, route: { kind: 'project', workspace: 'acme', project: 'atlas' } }
 		);
 		await sync.boot();
-		expect(commands()).toEqual([['scope-set', { project: ATLAS.id }]]);
+		expect(commands()).toEqual([]);
 	});
 
-	it('P2-E8: a reload refused its project: scope-set { project: null }, and a not-found route applies nothing', async () => {
+	it('P2-E8: a refused reload leaves the saved scope alone and applies no route', async () => {
 		const { commands, host, moves, sync } = await fixture(
 			'acme/p/vault',
 			{ pending: true },
@@ -586,7 +591,7 @@ describe('P2-E8: the boot (6.3)', () => {
 		);
 		host.route = 'not-found';
 		await sync.boot();
-		expect(commands()).toEqual([['scope-set', { project: null }]]);
+		expect(commands()).toEqual([]);
 		expect(host.route).toBe('not-found');
 		expect(moves).toEqual([]);
 	});
@@ -599,17 +604,14 @@ describe('P2-E8: the boot (6.3)', () => {
 			instance: 'bogus',
 			rest: [],
 		};
-		const inAtlas = { scope: { project: ATLAS.id }, project: ATLAS, pending: true };
+		const inAtlas = { scope: { project: ATLAS.id }, project: ATLAS, pending: false };
 		const { commands, host, moves, sync } = await fixture('acme/p/atlas/bogus', inAtlas, {
 			booted: false,
 			route: bogus,
 			record: BEACON.id,
 		});
 		await sync.boot();
-		expect(commands()).toEqual([
-			['view-state-get', { id: 'loam.scope' }],
-			['scope-set', { project: BEACON.id }],
-		]);
+		expect(commands()).toEqual([['scope-set', { project: BEACON.id }]]);
 		expect(host.route).toBe('not-found');
 		expect(moves).toEqual([]);
 		// The record's project, refused to this actor now: the workspace.
@@ -620,24 +622,23 @@ describe('P2-E8: the boot (6.3)', () => {
 			refused: [BEACON.id],
 		});
 		await refused.sync.boot();
-		expect(refused.commands().slice(1)).toEqual([
+		expect(refused.commands()).toEqual([
 			['scope-set', { project: BEACON.id }],
 			['scope-set', { project: null }],
 		]);
 	});
 
-	it("P2-E8: stops when the kernel refuses stage B's scope-set, and applies nothing against stale state", async () => {
+	it('P2-E8: does not reapply a stale boot route after the scope has moved', async () => {
 		const { commands, host, moves, sync } = await fixture(
 			'acme/p/atlas/hello',
-			{ scope: { project: ATLAS.id }, project: ATLAS, pending: true },
+			{ scope: { project: BEACON.id }, project: BEACON, pending: false },
 			{
 				booted: false,
-				refused: [ATLAS.id],
 				route: { kind: 'app', workspace: 'acme', project: 'atlas', instance: 'hello', rest: [] },
 			}
 		);
 		await sync.boot();
-		expect(commands()).toEqual([['scope-set', { project: ATLAS.id, app: 'hello' }]]);
+		expect(commands()).toEqual([]);
 		// Main says the URL names nothing it can show, rather than show what the URL does not name.
 		expect(host.route).toBe('not-found');
 		expect(moves).toEqual([]);
@@ -658,9 +659,9 @@ describe('P2-E8: the boot (6.3)', () => {
 });
 
 describe('P2-E8: a URL chunk loaded again after it failed', () => {
-	const inAtlas = { scope: { project: ATLAS.id }, project: ATLAS, pending: true, active: 'hello' };
+	const inAtlas = { scope: { project: ATLAS.id }, project: ATLAS, pending: false, active: 'hello' };
 
-	it("P2-E8: journals stage A's choice once, then runs the navigation that loaded it, and no boot route", async () => {
+	it('P2-E8: runs the navigation that loaded it without repeating the switch or boot route', async () => {
 		const { commands, moves, sync } = await fixture('acme/hello', inAtlas, {
 			booted: false,
 			urlBooted: true,
@@ -673,10 +674,7 @@ describe('P2-E8: a URL chunk loaded again after it failed', () => {
 			instance: 'hello',
 			rest: ['x'],
 		});
-		expect(commands()).toEqual([
-			['scope-set', { project: ATLAS.id }],
-			['app-route-set', { instance: 'hello', path: 'x' }],
-		]);
+		expect(commands()).toEqual([['app-route-set', { instance: 'hello', path: 'x' }]]);
 		await waitFor(() => {
 			expect(moves).toEqual([['replace', `${BASE}acme/p/atlas/hello/x`]]);
 		});
@@ -758,7 +756,7 @@ describe("P2-E8: an app the kernel will not open in the route's project (N4)", (
 	it("P2-E8: the boot goes back to the record's scope when the route's app cannot open there", async () => {
 		const { commands, host, sync } = await fixture(
 			'acme/p/beacon/work',
-			{ scope: { project: BEACON.id }, project: BEACON, pending: true },
+			{ scope: { project: BEACON.id }, project: BEACON, pending: false },
 			{
 				booted: false,
 				record: null,
@@ -768,8 +766,7 @@ describe("P2-E8: an app the kernel will not open in the route's project (N4)", (
 		);
 		await sync.boot();
 		expect(commands()).toEqual([
-			['scope-set', { project: BEACON.id, app: 'work' }],
-			['view-state-get', { id: 'loam.scope' }],
+			['app-open', { instance: 'work' }],
 			['scope-set', { project: null }],
 		]);
 		expect(host.route).toBe('not-found');

@@ -179,7 +179,9 @@ export function canOpen(
 	instance: string,
 	project: string | undefined,
 	/** The call that asks, whose entry keeps that the app was on (#5933). Absent: no call's. */
-	call?: CommandContext
+	call?: CommandContext,
+	// On a switch a workspace-only app leaves a project, even if it could be opened there explicitly.
+	switching = false
 ): CommandResult<never> | undefined {
 	const app = apps.summaries().find((candidate) => candidate.instance === instance);
 	if (!app) return unknownApp(instance);
@@ -195,7 +197,11 @@ export function canOpen(
 			`The app '${instance}' is held out by its experiment, which is off for you`,
 			'Turn its experiment on in Settings, Experiments, or with experiment-enable'
 		);
-	if (scope.opensIn(instance, app.scopeLevels, project)) return undefined;
+	if (
+		scope.opensIn(instance, app.scopeLevels, project) &&
+		(!switching || project === undefined || app.scopeLevels.includes('project'))
+	)
+		return undefined;
 	return kernelFailure(
 		'SCOPE_PROJECT_REQUIRED',
 		project === undefined

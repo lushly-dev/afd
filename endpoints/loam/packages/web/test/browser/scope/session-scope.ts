@@ -71,7 +71,7 @@ export async function runScopeSession(
 	// Archive the active project, which moves the scope to the workspace, then restore it.
 	await person('project-archive', { project: 'beacon' });
 	await person('project-restore', { project: 'beacon' });
-	// Into the restricted project, then a reload, which signs the Mock out: stage B leaves Vault.
+	// Into the restricted project, then a reload, which signs the Mock out: stage A refuses Vault.
 	await person('scope-set', { project: 'vault' });
 	await person('app-open', { instance: 'tasks' });
 	await person('tasks-add', { title: 'Secret' });

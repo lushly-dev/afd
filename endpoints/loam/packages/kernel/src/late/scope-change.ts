@@ -174,10 +174,16 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 	}
 
 	/** From the persisted record, as stage A reads it, so a replay's reload reads the same (10). */
-	function activeRefusal(): CommandResult<never> | undefined {
+	function activeRefusal(at = scope.active()): CommandResult<never> | undefined {
 		const active = state.activeApp();
 		if (active === null) return undefined;
-		return canOpen(deps.apps(), scope, active, state.scopeProject() ?? undefined);
+		const recorded = state.scopeProject() ?? undefined;
+		// Check the record first, as older app-settle entries did. On a fallback the app must
+		// also open at workspace level. The command's context keeps that choice for replay.
+		return (
+			canOpen(deps.apps(), scope, active, recorded, undefined, scope.bootSwitch) ??
+			(recorded && !at.project ? canOpen(deps.apps(), scope, active, undefined) : undefined)
+		);
 	}
 
 	/**
@@ -196,9 +202,8 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 		// The command may have waited since it was checked: the screen is its own person's to move, no one else's (#6171).
 		const gone = reason !== 'actor' && scope.left?.(context);
 		if (gone) return gone;
-		// From the persisted record, not memory: stage A may hold the URL's project, or the workspace in place
-		// of a project it refused, in memory alone (6.3). A replay has no URL and starts from the record, so
-		// the switch is computed from what both hold, and stage B's `scope-set` replays the same (10).
+		// A refused saved project leaves the workspace active. The previous id still comes
+		// from the record, as it does in journals from before scope-boot (6.3, 10).
 		const recorded = state.scopeProject();
 		const { workspace } = scope.active();
 		const from: ScopeV1 = recorded === null ? { workspace } : { workspace, project: recorded };
@@ -383,12 +388,16 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			}
 			return next();
 		},
-		settleActive() {
+		settleActive(at) {
 			const left = state.activeApp();
-			const refused = activeRefusal();
-			if (left === null || !refused) return undefined;
-			land(left);
-			return { left, code: refused.error?.code as string };
+			const refused = activeRefusal(at);
+			if (left !== null && refused) {
+				land(left);
+				return { left, code: refused.error?.code as string };
+			}
+			// A kept app or section still leaves its project path on a workspace fallback.
+			if (state.main().path) setMain(deps.viewState, { path: '' });
+			return undefined;
 		},
 		/**
 		 * A session that ends with no command, as an expiry, takes effect at the next call (3.4). That call
@@ -641,6 +650,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			return result;
 		},
 		forgetActor() {
+			scope.bootSwitch = false;
 			lastActor = undefined;
 		},
 	};

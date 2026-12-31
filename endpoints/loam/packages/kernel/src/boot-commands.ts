@@ -1,18 +1,20 @@
 /**
  * @fileoverview The commands boot calls, the only ones in first paint (phase 2 specification, 2.2 and
- * 2.3): `appearance-get`, `layout-get`, `auth-session-get`, `app-list`, `scope-get` and `section-get`. Every other shell command is
+ * 2.3): `appearance-get`, `layout-get`, `auth-session-get`, `app-list`, `scope-get`, `section-get` and the internal `scope-boot`. Every other shell command is
  * in `late/`. Each schema's JSON Schema is written beside it, so nothing converts one at run time, and
  * `late/literals.test.ts` holds the two equal.
  */
 
 import type { AuthAdapter } from '@lushly-dev/afd-auth';
 import { createAuthSessionGetCommand } from '@lushly-dev/afd-auth/commands';
+import type { CommandResult } from '@lushly-dev/afd-core';
 import {
 	defineCommandWithSchema,
 	type JsonSchema,
 	success,
 	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server/define';
+import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import * as z from 'zod/mini';
 import { type AppearanceStateV0, type AppearanceV0, resolveTheme } from './appearance.js';
 import type { AppsRuntime } from './apps-runtime.js';
@@ -20,7 +22,7 @@ import type { KernelFieldContext } from './context-fields.js';
 import type { LayoutStateV0 } from './layout.js';
 import type { ProjectV1, ScopeV1 } from './scope/records.js';
 import type { ScopeRuntime } from './scope/runtime.js';
-import type { ShellState } from './shell-state.js';
+import { APPS_VIEW_STATE_ID, SCOPE_VIEW_STATE_ID, type ShellState } from './shell-state.js';
 import type { AppSummary, KernelEnvironment } from './types.js';
 
 export const emptyInput = z.strictObject({});
@@ -128,8 +130,7 @@ export function createBootCommands(deps: BootCommandDeps): ZodCommandDefinition[
 			// Through a port, the scope alone: no app reads a project's record or its members (4.3).
 			if ((context as KernelFieldContext).caller !== undefined) return success({ scope: current });
 			// A project's record only where the actor may enter it, as every named project (3.4). `pending`:
-			// stage A's active scope is not the one `loam.scope` records, so the chrome journals it with
-			// `scope-set` in stage B (6.3). It names no project.
+			// a saved project the actor cannot enter can differ from the fallback. No switch is owed (6.3).
 			return success({
 				scope: current,
 				workspace: scope.workspace,
@@ -167,4 +168,54 @@ export function createBootCommands(deps: BootCommandDeps): ZodCommandDefinition[
 		scopeGet,
 		sectionGet,
 	] as unknown as ZodCommandDefinition[];
+}
+
+/**
+ * A reload starts with no selections or overlays. The manifest check for the saved app runs
+ * later, in app-settle. The target comes from the entry's scope, never a URL during replay.
+ */
+export function createScopeBoot(
+	state: ShellState,
+	scope: ScopeRuntime,
+	viewState: ViewStateRegistry,
+	replaying = false
+) {
+	function apply(to: ScopeV1) {
+		scope.bootSwitch = true;
+		scope.setActive(to);
+		viewState.set(SCOPE_VIEW_STATE_ID, { project: to.project ?? null });
+		if (state.main().path) viewState.set(APPS_VIEW_STATE_ID, { path: '' });
+	}
+	const command = defineCommandWithSchema({
+		name: 'scope-boot',
+		description: 'Enter the scope chosen at reload',
+		category: 'scope',
+		mutation: true,
+		executionTime: 'instant',
+		input: emptyInput,
+		jsonSchema: EMPTY_INPUT_JSON,
+		async handler(_input, context) {
+			const to = callScope(context);
+			const previous = state.scopeProject();
+			// Live, wait for the sink to accept the entry before scheduling a store write.
+			if (replaying) apply(to);
+			return success({ previous, scope: to });
+		},
+	});
+	async function record(slug: string | null, run: (name: string) => Promise<CommandResult>) {
+		const to = scope.active();
+		const previous = state.scopeProject();
+		// A refused slug can also land at workspace level. Only explicit null chooses it.
+		if ((slug !== null && !to.project) || (to.project ?? null) === previous) return;
+		const result = await run(command.name);
+		if (!result.success || result.metadata?.['dev.loam/seq'] === undefined)
+			throw new Error('Could not journal the initial scope');
+		apply(to);
+		if ((await viewState.flush()).failed.length)
+			throw new Error('Could not save the initial scope');
+		const { workspace } = to;
+		const from = previous ? { workspace, project: previous } : { workspace };
+		return { scopeChanged: { from, to } };
+	}
+	return { command, record };
 }

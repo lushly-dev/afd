@@ -31,7 +31,7 @@ import {
 } from '../identity/auth-gate.js';
 import { personalWrites } from '../identity/personal-writes.js';
 import { createKernel } from '../kernel.js';
-import { createFixedEnvironment } from '../session.js';
+import { createFixedEnvironment, createSteppingClock } from '../session.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import { replayKernel } from '../testing.js';
 import type { LoamKernel } from '../types.js';
@@ -571,6 +571,41 @@ describe("P3-E7: line 0, the gate's lists and the actor on every path (step 1)",
 			(await local.store.list<{ id: string }>('settings')).data.map((row) => row.id)
 		).toContain('loam.scope');
 	});
+	it('P2-E8: saves a provider reload under the same person and replays it', async () => {
+		const options = { identity: PROVIDER, membership: ACME, empty: true };
+		const { kernel, store, journal, auth } = await workspace(options);
+		await signIn(kernel, 'bea@example.com');
+		const atlas = await kernel.call<{ id: string }>('project-create', { name: 'Atlas' });
+		expect(atlas.success).toBe(true);
+		await kernel.call('app-open', { instance: 'dual' });
+		expect((await kernel.call('app-route-set', { instance: 'dual', path: 'item' })).success).toBe(
+			true
+		);
+		await kernel.dispose();
+		const second = await workspace({
+			...options,
+			store,
+			journal,
+			auth,
+			clock: createSteppingClock(Date.UTC(2026, 0, 1, 0, 1)),
+			initialScope: { project: 'atlas' },
+		});
+		expect(await store.get('settings', personalRecordId('loam.scope', BEA))).toMatchObject({
+			value: { project: atlas.data?.id },
+		});
+		expect(await store.get('settings', personalRecordId('loam.apps', BEA))).toMatchObject({
+			value: { active: 'dual', path: '' },
+		});
+		expect(await store.get('settings', 'loam.scope')).toBeNull();
+		await second.kernel.dispose();
+		const { report } = await replayKernel(await journal.read(), {
+			deployment: scopedDeployment(),
+			ports: scopedPorts(),
+			identity: PROVIDER,
+			membership: ACME,
+		});
+		expect(report.diverged).toBe(false);
+	});
 });
 
 describe('personalRecordId and the personal store (phase 3 specification, 4.5)', () => {
@@ -596,10 +631,10 @@ describe('personalRecordId and the personal store (phase 3 specification, 4.5)',
 		const store = new MemoryAdapter();
 		let person: string | undefined = BEA;
 		const mine = personalStore(store, () => person);
-		// First paint's store reads only: stage B attaches the writes (13).
+		// Stage A handles only the boot batch. Stage B attaches the other writes (13).
 		expect(mine.create).toBeUndefined();
 		personalWrites(mine, store, new ViewStateRegistry(), () => person);
-		// `late`'s keys, for the person the shell is for, are `personalRecordId`'s (4.4, 4.5).
+		// Stage B keeps the same key format and follows the settled person (4.4, 4.5).
 		expect(mine.key('loam.scope')).toBe(personalRecordId('loam.scope', BEA));
 		expect(mine.key('loam.appearance')).toBe('loam.appearance');
 		await mine.create('settings', { id: 'loam.scope', value: 'bea' });

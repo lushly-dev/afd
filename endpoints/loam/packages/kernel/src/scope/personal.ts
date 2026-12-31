@@ -5,7 +5,7 @@
  * is in both modes. In first paint, since stage A reads a person's `loam.scope` (13).
  */
 
-import type { DataAdapter } from '@lushly-dev/local-db';
+import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
 
 /** The key of a person's records while no one is signed in: defaults only (4.5). */
 export const SIGNED_OUT_PERSON = 'signed-out';
@@ -22,6 +22,8 @@ const PERSONAL = /^loam\.(scope|apps|editor|layout)($|[.@~])/;
 
 /** The view-state store of a `provider` deployment, with the key it reads and writes each record under. */
 export interface PersonalStore extends DataAdapter {
+	// Stage B supplies the person the shell has settled for (4.4).
+	person(): string | undefined;
 	key(id: string): string;
 }
 
@@ -31,22 +33,33 @@ export interface PersonalStore extends DataAdapter {
  * the registry, the commands and the chrome name `loam.scope` as before. Another person's rows, and a
  * `local` deployment's unsuffixed ones, are never listed. Nothing migrates: `local` keeps phase 2's ids.
  *
- * First paint holds what stage A reads, `get` and `list`. Nothing writes a view-state record before stage
- * B, so the writes, `create`, `update`, `remove` and the flush's `batch`, are `late/`'s `personalWrites`,
- * which attaches them (13); a write before it would throw, and the registry reports a failed write. The
- * registry calls nothing else of a store.
+ * Capture one suffix for hydration and the initial scope flush. The registry sends only POSTs
+ * for loam.scope and loam.apps. Without a successful read, use the current key. Stage B attaches personalWrites for the session (4.4).
  */
 export function personalStore(store: DataAdapter, person: () => string | undefined): PersonalStore {
+	let bootSuffix: string | undefined;
 	const key = (id: string) => (PERSONAL.test(id) ? personalRecordId(id, person()) : id);
-	return {
+	const personal = {
+		person,
 		key,
+		batch: (operations: BatchOperation[]) =>
+			store.batch(
+				operations.map((operation) => {
+					const body = operation.body as { id: string };
+					return {
+						...operation,
+						body: { ...body, id: bootSuffix ? body.id + bootSuffix : key(body.id) },
+					};
+				})
+			),
 		get: async (table: string, id: string) => {
 			const row = await store.get<object>(table, key(id));
 			return row && { ...row, id };
 		},
 		async list(table: string, params?: Parameters<DataAdapter['list']>[1]) {
 			const listed = await store.list<{ id: string }>(table, params);
-			const suffix = personalRecordId('', person());
+			const suffix = personalRecordId('', personal.person());
+			bootSuffix = suffix;
 			// Another person's row, or a `local` deployment's unsuffixed one, is not this person's record.
 			const data = listed.data.flatMap((row) =>
 				!PERSONAL.test(row.id)
@@ -59,4 +72,5 @@ export function personalStore(store: DataAdapter, person: () => string | undefin
 			return { data, total: data.length };
 		},
 	} as unknown as PersonalStore;
+	return personal;
 }

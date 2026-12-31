@@ -243,14 +243,14 @@ describe('P2-E4: scope in the context, the journal and replay, in Chromium', () 
 		expect(entries.find((entry) => entry.command === 'tally-add')?.context?.scope).toEqual({
 			workspace: 'personal',
 		});
-		// The reload left the restricted project, journaled as stage B's own scope-set.
-		const reloaded = entries.findIndex(
-			(entry, index) =>
-				index > 0 &&
-				entry.command === 'scope-set' &&
-				(entry.input as { project: unknown }).project === null
-		);
-		expect(reloaded).toBeGreaterThan(0);
+		// The refused reload wrote no switch. Only the person's final move leaves for the workspace.
+		expect(entries.filter((entry) => entry.command === 'scope-boot')).toEqual([]);
+		expect(
+			entries.filter(
+				(entry) =>
+					entry.command === 'scope-set' && (entry.input as { project: unknown }).project === null
+			)
+		).toHaveLength(1);
 		// A project created by that person, and summaries answered from their records.
 		expect(entries.filter((entry) => entry.command === 'project-create')).toHaveLength(3);
 		const summaries = entries.filter((entry) => entry.command === 'project-summary-get');

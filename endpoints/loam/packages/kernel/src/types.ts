@@ -115,6 +115,8 @@ export interface PagehideSaveStoreV1 {
 export const KERNEL_INTERFACE_VERSION = 8;
 
 export interface LoamKernel {
+	/** Stage A's switch, for the shell to restore if the URL's app cannot open (6.3). */
+	readonly bootChange?: { scopeChanged: Pick<ScopeChangeV2, 'from' | 'to'> };
 	/** Bind the local chrome that can perform reserved keyboard actions. */
 	bindShellKeys?(
 		perform: (action: import('./keybindings.js').ShellKeyAction) => boolean

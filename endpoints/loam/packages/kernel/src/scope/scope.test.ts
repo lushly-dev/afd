@@ -958,15 +958,18 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 		return second;
 	}
 
-	it("P2-E8: enters the URL's project in memory, and says the record differs until scope-set", async () => {
+	it("P2-E8: records the URL's project before the first call and a repeat switch is a no-op", async () => {
 		const second = await reload(null, { project: 'beacon' });
 		const read = await scopeOf(second);
-		expect(read).toMatchObject({ scope: second.scopes.beacon, pending: true });
+		expect(read).toMatchObject({ scope: second.scopes.beacon, pending: false });
 		expect(read.project?.slug).toBe('beacon');
-		// Unjournaled: stage A's choice reaches the journal only as the chrome's scope-set.
+		expect((await entries(second))[0]).toMatchObject({
+			command: 'scope-boot',
+			result: { data: { previous: null, scope: second.scopes.beacon } },
+		});
 		expect((await entries(second)).some((entry) => entry.command === 'scope-get')).toBe(false);
 		const set = await second.kernel.call('scope-set', { project: read.scope.project as string });
-		expect(set.data).toMatchObject({ previous: null, scope: second.scopes.beacon });
+		expect(set.data).toMatchObject({ previous: read.scope.project, scope: second.scopes.beacon });
 		expect(await scopeOf(second)).toMatchObject({ pending: false });
 	});
 
@@ -1005,19 +1008,18 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 		return { second, journal };
 	}
 
-	it("P2-E8: stage B's scope-set after a URL-driven stage A switches from the record, and replays the same", async () => {
+	it('P2-E8: the URL switches from the record before app settlement, and replays the same', async () => {
 		// A workspace-only app active, and the URL naming Atlas: it leaves, as it does in a replay.
 		const solo = await reloadAfter((kernel) => kernel.call('app-open', { instance: 'solo' }), {
 			project: 'atlas',
 		});
 		expect(await scopeOf(solo.second)).toMatchObject({
 			scope: solo.second.scopes.atlas,
-			pending: true,
+			pending: false,
 		});
-		const left = await solo.second.kernel.call('scope-set', {
-			project: solo.second.scopes.atlas.project as string,
-		});
-		expect(left.data).toMatchObject({ app: 'left', active: null, previous: null });
+		expect(
+			(await solo.journal.read()).find((e) => e.command === 'app-settle')?.result.data
+		).toMatchObject({ left: 'solo' });
 		expect((await solo.second.kernel.call('section-get')).data).toEqual({
 			section: 'projects',
 			path: '',
@@ -1025,7 +1027,7 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 		});
 		expect((await replayOf(await solo.journal.read())).report.diverged).toBe(false);
 
-		// A dual app with a path, and a selection made before stage B's scope-set: both cleared alike.
+		// A dual app loses the old path. A selection made after boot belongs to Atlas and stays.
 		const dual = await reloadAfter(
 			async (kernel) => {
 				await kernel.call('app-open', { instance: 'dual' });
@@ -1035,13 +1037,9 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 		);
 		const { kernel } = dual.second;
 		await kernel.call('app-selection-set', { instance: 'dual', id: 'row-1' });
-		const kept = await kernel.call('scope-set', {
-			project: dual.second.scopes.atlas.project as string,
-		});
-		expect(kept.data).toMatchObject({ app: 'kept', active: 'dual' });
 		expect((await kernel.call('section-get')).data).toMatchObject({ path: '', active: 'dual' });
 		expect((await kernel.call('app-selection-get', { instance: 'dual' })).data).toEqual({
-			id: null,
+			id: 'row-1',
 			level: 'project',
 		});
 		expect(await scopeOf(dual.second)).toMatchObject({ pending: false });
@@ -1049,16 +1047,20 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 	});
 
 	it('P2-E8: a workspace-level URL keeps stage A at the workspace, whatever loam.scope records', async () => {
-		const { second } = await reloadAfter(
+		const { second, journal } = await reloadAfter(
 			(kernel) => kernel.call('scope-set', { project: 'atlas' }),
-			{
-				project: null,
-			}
+			{ project: null }
 		);
-		expect(await scopeOf(second)).toMatchObject({ scope: WORKSPACE, project: null, pending: true });
-		const set = await second.kernel.call('scope-set', { project: null });
-		expect(set.data).toMatchObject({ previous: second.scopes.atlas.project });
-		expect(await scopeOf(second)).toMatchObject({ pending: false });
+		expect(await scopeOf(second)).toMatchObject({
+			scope: WORKSPACE,
+			project: null,
+			pending: false,
+		});
+		expect(second.kernel.bootChange?.scopeChanged).toEqual({
+			from: second.scopes.atlas,
+			to: WORKSPACE,
+		});
+		expect((await replayOf(await journal.read())).report.diverged).toBe(false);
 	});
 
 	it("P2-E8: an app's own app-route-set replaces the URL's entry, and a person's pushes one", async () => {
@@ -1125,16 +1127,11 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 			},
 			{ project: 'atlas' }
 		);
-		const events: KernelEvent[] = [];
-		restricted.second.kernel.subscribe((event) => events.push(event));
-		const atlas = restricted.second.scopes.atlas.project as string;
-		expect((await restricted.second.kernel.call('scope-set', { project: atlas })).success).toBe(
-			true
-		);
-		// The record's id reaches the shell's listeners and the local journal, as 6.3 records; no name does.
-		const vault = events.find((event) => event.scopeChanged)?.scopeChanged?.from.project;
-		expect(vault).toMatch(/^prj_/);
-		expect(JSON.stringify(events)).not.toContain('Vault');
+		// The shell gets only the prior id for a refused route. It cannot read the project name.
+		const change = restricted.second.kernel.bootChange?.scopeChanged;
+		expect(change?.from.project).toMatch(/^prj_/);
+		expect(change?.to).toEqual(restricted.second.scopes.atlas);
+		expect(JSON.stringify(change)).not.toContain('Vault');
 		expect((await replayOf(await restricted.journal.read())).report.diverged).toBe(false);
 
 		// The record names Beacon, archived after it was entered.
@@ -1145,11 +1142,10 @@ describe("P2-E8: stage A's scope from the URL (6.3)", () => {
 			},
 			{ project: 'atlas' }
 		);
-		expect(await scopeOf(archived.second)).toMatchObject({ pending: true });
-		const set = await archived.second.kernel.call('scope-set', {
-			project: archived.second.scopes.atlas.project as string,
-		});
-		expect(set.data).toMatchObject({ previous: archived.second.scopes.beacon.project });
+		expect(await scopeOf(archived.second)).toMatchObject({ pending: false });
+		expect(archived.second.kernel.bootChange?.scopeChanged?.from).toEqual(
+			archived.second.scopes.beacon
+		);
 		expect((await replayOf(await archived.journal.read())).report.diverged).toBe(false);
 	});
 

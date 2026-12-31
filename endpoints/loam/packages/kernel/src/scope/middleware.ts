@@ -50,7 +50,7 @@ export interface LateScope {
 	 * `app-settle`'s: an active app {@link LateScope.activeRefusal} refuses is no app, landed as a change of
 	 * scope lands a left one (F3). The one it left, and why.
 	 */
-	settleActive(): { left: string; code: string } | undefined;
+	settleActive(at: ScopeV1): { left: string; code: string } | undefined;
 	/** A `layout-*` call refused on `scope.allows`: register RAW reads so the refusal journals after the closing write (#6164). */
 	refusedAccess?(call: CommandContext): void;
 	/** Runs right before the handler (after all gates and document chains) to record passed access/gate checks (#6164). */
