@@ -34,7 +34,10 @@ import type {
   VioletDataGridFillDirection,
   VioletPresentedCell,
 } from "./violet-data-grid-types";
-import { normalizedEditingValue as normalizeEditingValue } from "./violet-data-grid-values";
+import {
+  normalizedEditingValue as normalizeEditingValue,
+  resolveNormalizedValue,
+} from "./violet-data-grid-values";
 
 export interface VioletDataGridMatrixCellLike {
   editable: boolean;
@@ -207,14 +210,17 @@ export function buildFillChanges<CellLike extends VioletDataGridMatrixCellLike>(
         continue;
       }
 
-      const rawValue = sourceCell.rawValue ?? sourceCell.text;
+      let value: unknown = sourceCell.rawValue ?? sourceCell.text;
+      if (targetCell.editor === "number") {
+        const text = String(value ?? "");
+        const result = resolveNormalizedValue(() => normalizeValue(targetCell, text));
+        if (!result.valid) continue;
+        value = result.value;
+      }
       changes.push({
         rowId: targetRow.id,
         columnId: targetColumn.id,
-        value:
-          targetCell.editor === "number"
-            ? normalizeValue(targetCell, String(rawValue ?? ""))
-            : rawValue,
+        value,
       });
     }
   }

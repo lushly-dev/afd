@@ -77,8 +77,15 @@ export function resolveEditingValue<RowData>(
     }
   }
 
+  return resolveNormalizedValue(() => normalizedEditingValue(cell, value));
+}
+
+// Paste and fill share parser error handling, but keep their own number coercion rules.
+export function resolveNormalizedValue(
+  normalize: () => unknown,
+): VioletDataGridEditingValueResolution {
   try {
-    return { valid: true, value: normalizedEditingValue(cell, value) };
+    return { valid: true, value: normalize() };
   } catch (error) {
     return {
       valid: false,

@@ -59,7 +59,7 @@ import type {
 } from "./violet-data-grid-types";
 import {
   booleanCellValue as normalizeBooleanCellValue,
-  normalizedEditingValue as normalizeEditingValue,
+  resolveEditingValue,
 } from "./violet-data-grid-values";
 
 export type {
@@ -98,7 +98,7 @@ export type {
  * @fires filter-change - Emitted when the built-in filter input changes.
  * @fires active-cell-change - Emitted when the active cell changes in cell focus mode.
  * @fires cell-selection-change - Emitted when the rectangular cell selection changes.
- * @fires cell-copy - Emitted when an active cell or current range is copied as tab-separated text (cells containing tabs, newlines or quotes are quoted).
+ * @fires cell-copy - Emitted when an active cell or current range is copied as tab-separated text (quotes cells containing tabs, newlines or quotes and writes a blank single-cell row as `""`).
  * @fires cell-copy-error - Emitted when writing to the clipboard fails or the async clipboard API is unavailable; detail includes the copy payload and `error`.
  * @fires cell-paste - Emitted when pasted text is mapped onto editable cells.
  * @fires cell-fill - Emitted when an autofill drag, or `fillSelection()`, maps source cells onto a larger target range.
@@ -1000,8 +1000,11 @@ export class VioletDataGrid extends FASTElement {
       return;
     }
     const nextChecked = !normalizeBooleanCellValue(cell.rawValue);
-    this.#applyCheckboxToggleVisual(event.currentTarget as VioletCheckboxLike | null, nextChecked);
-    this.commitCheckboxCellToggle(location, nextChecked);
+    this.commitCheckboxCellToggle(
+      location,
+      nextChecked,
+      event.currentTarget as VioletCheckboxLike | null,
+    );
   }
 
   public handleGridFocus(event?: FocusEvent): void {
@@ -1302,16 +1305,26 @@ export class VioletDataGrid extends FASTElement {
     this.#updateSelection([...current]);
   }
 
-  private commitCheckboxCellToggle(location: VioletDataGridCellLocation, checked: boolean): void {
+  private commitCheckboxCellToggle(
+    location: VioletDataGridCellLocation,
+    checked: boolean,
+    checkbox: VioletCheckboxLike | null = null,
+  ): void {
     const cell = this.#renderSync.presentedCellAt(location);
     if (!cell?.editable || cell.editor !== "checkbox") {
       return;
     }
 
+    const result = resolveEditingValue(cell, checked);
+    this.#applyCheckboxToggleVisual(
+      checkbox,
+      result.valid ? checked : normalizeBooleanCellValue(cell.rawValue),
+    );
+    if (!result.valid) return;
     this.$emit("cell-change", {
       rowId: location.rowId,
       columnId: location.columnId,
-      value: normalizeEditingValue(cell, checked),
+      value: result.value,
     } satisfies VioletDataGridChangeDetail);
   }
 
