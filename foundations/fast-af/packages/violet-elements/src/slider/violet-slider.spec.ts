@@ -126,7 +126,9 @@ describe("violet-slider", () => {
 
     expect(input?.getAttribute("aria-orientation")).toBe("vertical");
     expect(input?.getAttribute("aria-invalid")).toBe("true");
-    expect(input?.getAttribute("aria-describedby")).toBe(slider.errorTextId);
+    expect(input?.ariaDescribedByElements).toEqual([
+      slider.shadowRoot?.getElementById(slider.errorTextId),
+    ]);
     expect(slider.shadowRoot?.getElementById(slider.supportingTextId)).toBeNull();
     expect(slider.shadowRoot?.getElementById(slider.errorTextId)?.getAttribute("role")).toBe(
       "alert",

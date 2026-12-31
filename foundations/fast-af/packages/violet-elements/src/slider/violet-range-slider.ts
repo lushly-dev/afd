@@ -8,6 +8,7 @@ import {
 } from "@lushly-dev/fast-element";
 import { isRtl, stepRangeInputInVisualDirection } from "../foundations/violet-direction";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
+import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
 import { disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
@@ -351,7 +352,6 @@ const template = html<VioletRangeSlider>`
                 aria-valuemin="${(x) => x.min}"
                 aria-valuemax="${(x) => x.valueEnd}"
                 aria-valuenow="${(x) => x.valueStart}"
-                aria-describedby="${(x) => x.describedByIds || null}"
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 aria-orientation="${(x) => x.orientation}"
                 @pointerdown="${(x, c) => x.handlePointerDown(c.event as PointerEvent, "start")}"
@@ -375,7 +375,6 @@ const template = html<VioletRangeSlider>`
                 aria-valuemin="${(x) => x.valueStart}"
                 aria-valuemax="${(x) => x.max}"
                 aria-valuenow="${(x) => x.valueEnd}"
-                aria-describedby="${(x) => x.describedByIds || null}"
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 aria-orientation="${(x) => x.orientation}"
                 @pointerdown="${(x, c) => x.handlePointerDown(c.event as PointerEvent, "end")}"
@@ -531,6 +530,12 @@ export class VioletRangeSlider extends FASTElement {
     return this.#internals.reportValidity();
   }
 
+  readonly #describedBy = new HostDescribedByController(
+    this,
+    () => [this.#inputStartControl, this.#inputEndControl],
+    () => resolveShadowCaptions(this.shadowRoot, this.describedByIds),
+  );
+
   public connectedCallback(): void {
     super.connectedCallback();
     this.#defaultValueStart = this.getAttribute("value-start") ?? this.valueStart;
@@ -538,6 +543,7 @@ export class VioletRangeSlider extends FASTElement {
     this.#syncHostAttributes();
     this.#syncValues();
     this.#syncFormState();
+    this.#describedBy.connect();
   }
 
   public formResetCallback(): void {
@@ -584,12 +590,18 @@ export class VioletRangeSlider extends FASTElement {
   public disabledChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
+      this.#describedBy.schedule();
       this.#syncFormState();
     }
   }
 
+  private supportingTextChanged(): void {
+    this.#describedBy.schedule();
+  }
+
   public errorTextChanged(): void {
     if (this.$fastController.isConnected) {
+      this.#describedBy.schedule();
       this.#syncFormState();
     }
   }
@@ -597,6 +609,7 @@ export class VioletRangeSlider extends FASTElement {
   public invalidChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
+      this.#describedBy.schedule();
       this.#syncFormState();
     }
   }
@@ -785,6 +798,7 @@ export class VioletRangeSlider extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    this.#describedBy.disconnect();
     this.#teardownPointerListeners();
     // A drag cut off by removal commits nothing, so no stale `change` follows a later press.
     this.#commitPending = false;

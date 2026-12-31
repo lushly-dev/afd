@@ -47005,6 +47005,13 @@
             },
             {
               "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => [this.#inputStartControl, this.#inputEndControl], () => resolveShadowCaptions(this.shadowRoot, this.describedByIds), )"
+            },
+            {
+              "kind": "field",
               "name": "#handlePointerEnd",
               "privacy": "private"
             },
@@ -47736,6 +47743,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "supportingTextId",
               "type": {
@@ -48184,6 +48201,13 @@
                 "text": "string"
               },
               "default": "\"\""
+            },
+            {
+              "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.#inputControl, () => resolveShadowCaptions(this.shadowRoot, this.describedByIds), )"
             },
             {
               "kind": "field",
@@ -48829,6 +48853,16 @@
               "default": "\"\"",
               "attribute": "supporting-text",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "supportingTextChanged",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -49637,6 +49671,13 @@
                   "text": "string"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "#describedBy",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new HostDescribedByController( this, () => this.shadowRoot?.querySelector<HTMLInputElement>(\"input\") ?? null, () => resolveShadowCaptions( this.shadowRoot, this.displayErrorText ? this.errorTextId : this.hasSupporting ? this.supportingTextId : \"\", ), )"
             },
             {
               "kind": "field",

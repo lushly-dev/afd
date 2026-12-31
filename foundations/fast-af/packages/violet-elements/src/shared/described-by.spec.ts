@@ -1,5 +1,9 @@
+import "../slider/violet-range-slider.define";
+import "../slider/violet-slider.define";
+import "../switch/violet-switch.define";
 import { type FASTElement, Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it } from "vitest";
+import { findAxDescription, isChromium } from "../../test/ax-tree";
 import { HostDescribedByController, syncHostDescribedBy } from "./described-by";
 
 function twoFrames(): Promise<void> {
@@ -229,5 +233,96 @@ describe("HostDescribedByController scheduling", () => {
     expect(described()).toEqual([caption]);
     // The reconnect's own sync and its scheduled pass; the abandoned pass never runs.
     expect(state.passes).toBe(2);
+  });
+});
+
+describe("switch and slider descriptions", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it.each([
+    { tag: "violet-switch", names: ["Alerts"] },
+    { tag: "violet-slider", names: ["Volume"] },
+    { tag: "violet-range-slider", names: ["Volume Minimum", "Volume Maximum"] },
+  ])("links host hints before the active caption on every $tag input", async ({ tag, names }) => {
+    const host = document.createElement(tag);
+    const isSwitch = tag === "violet-switch";
+    if (isSwitch) host.textContent = "Alerts";
+    else host.setAttribute("label", "Volume");
+    const hint = document.createElement("p");
+    hint.id = "hint";
+    hint.textContent = "Check settings.";
+    document.body.append(hint, host);
+    await twoFrames();
+
+    const root = host.shadowRoot as ShadowRoot;
+    const inputs = Array.from(root.querySelectorAll("input"));
+    expect(inputs).toHaveLength(names.length);
+    async function check(targets: Element[], description: string) {
+      for (const input of inputs) {
+        expect(Array.from(input.ariaDescribedByElements ?? [])).toEqual(targets);
+      }
+      if (isChromium) {
+        for (const name of names) {
+          expect(
+            await findAxDescription(
+              (node) =>
+                node.role?.value === (isSwitch ? "switch" : "slider") && node.name?.value === name,
+            ),
+          ).toBe(description);
+        }
+      }
+    }
+
+    const supporting = () => root.querySelector('[part~="supporting-text"]') as Element;
+    const error = () => root.querySelector('[part~="error-message"]') as Element;
+    const slot = document.createElement("span");
+    slot.slot = "supporting";
+    slot.textContent = "Optional.";
+    function addCaption() {
+      if (isSwitch) host.append(slot);
+      else host.setAttribute("supporting-text", "Optional.");
+    }
+
+    addCaption();
+    await twoFrames();
+    await check([supporting()], "Optional.");
+    if (isSwitch) slot.remove();
+    else host.removeAttribute("supporting-text");
+    await twoFrames();
+    for (const input of inputs) expect(input.ariaDescribedByElements ?? []).toHaveLength(0);
+
+    host.setAttribute("aria-describedby", hint.id);
+    await twoFrames();
+    await check([hint], "Check settings.");
+    addCaption();
+    await twoFrames();
+    await check([hint, supporting()], "Check settings. Optional.");
+
+    host.setAttribute("invalid", "");
+    await twoFrames();
+    host.setAttribute("error-text", "Try again.");
+    await twoFrames();
+    await check([hint, error()], "Check settings. Try again.");
+    host.setAttribute("disabled", "");
+    await twoFrames();
+    await check([hint, supporting()], "Check settings. Optional.");
+    host.removeAttribute("disabled");
+    await twoFrames();
+    await check([hint, error()], "Check settings. Try again.");
+
+    host.removeAttribute("aria-describedby");
+    await twoFrames();
+    await check([error()], "Try again.");
+
+    host.setAttribute("aria-describedby", "late");
+    await twoFrames();
+    hint.id = "late";
+    inputs[0].focus();
+    await check([hint, error()], "Check settings. Try again.");
+    host.removeAttribute("invalid");
+    await twoFrames();
+    await check([hint, supporting()], "Check settings. Optional.");
   });
 });
