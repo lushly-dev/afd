@@ -452,6 +452,14 @@ describe('preview/apply parity and violet-export checks (spec §9.1)', () => {
 				token: 'color.broken',
 				value: '{color.does.not.exist}',
 			});
+			const broken = await kernel.call('violet-token-lineage', {
+				document: dMissing,
+				node: 'base',
+				token: 'color.broken',
+			});
+			expect(broken.success).toBe(false);
+			expect(broken.error?.code).toBe('TOKEN_REFERENCE_NOT_FOUND');
+			expect(broken.error?.suggestion).toBeTruthy();
 			const missingRef = await kernel.call('violet-export', {
 				document: dMissing,
 				node: 'base',
@@ -459,7 +467,7 @@ describe('preview/apply parity and violet-export checks (spec §9.1)', () => {
 			});
 			expect(missingRef.success).toBe(false);
 			expect(missingRef.error?.code).toBe('TOKEN_REFERENCE_NOT_FOUND');
-			expect(missingRef.error?.suggestion).toContain('violet-token-lineage');
+			expect(missingRef.error?.suggestion).toContain('violet-token-resolve');
 
 			// CIRCULAR_REFERENCE
 			const dCycle = await createDoc(kernel, 'blank');

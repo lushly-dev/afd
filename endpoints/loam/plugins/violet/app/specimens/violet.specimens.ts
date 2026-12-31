@@ -332,6 +332,7 @@ function stubContext(): AppContextV1 {
 							data: {
 								token: 'color.text.primary',
 								value: '#ececf1',
+								resolvedType: 'string',
 								from: 'example/dark',
 								chain: [
 									{ node: 'example', operation: 'add', value: '#1b1b1f' },

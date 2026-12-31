@@ -157,17 +157,16 @@ export function rewriteVioletError(
 		}
 		case 'TOKEN_REFERENCE_NOT_FOUND': {
 			suggestion =
-				'Use violet-token-lineage to inspect the missing reference and fix it with violet-token-override';
+				'Use violet-token-resolve to find available targets, then fix the alias with violet-token-override';
 			break;
 		}
 		case 'CIRCULAR_REFERENCE': {
 			suggestion =
-				'Use violet-token-lineage to inspect the alias cycle and break it with violet-token-override';
+				'Use violet-token-resolve to find a value outside the cycle, then break it with violet-token-override';
 			break;
 		}
 		case 'NOT_IMPLEMENTED': {
-			suggestion =
-				'Replace the reference transform with a plain value using violet-token-override before exporting';
+			suggestion = 'Replace the reference transform with a plain value using violet-token-override';
 			break;
 		}
 		case 'DUPLICATE_CONSTRAINT_ID': {

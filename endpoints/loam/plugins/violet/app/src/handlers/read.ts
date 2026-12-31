@@ -4,11 +4,14 @@
 import { type AppCallContextV1, type CommandResult, failure, success } from '@lushly-dev/loam-sdk';
 import { defaultPort, type TokenValue, type VioletPort } from '../port/engine.js';
 import { byCodePoint, orderNodeIds, orderNodesPreOrder, sortByKey } from '../port/results.js';
+import { rewriteVioletError } from '../port/suggestions.js';
 import { parseOperationValue } from '../port/undo.js';
 
 interface ResolvedTokenRow {
 	id: string;
 	resolvedValue: TokenValue;
+	finalValue?: TokenValue;
+	referenceError?: { code: string; message: string };
 	resolvedAt: string;
 	metadata?: { type?: string; category?: string };
 }
@@ -203,6 +206,28 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 					}>;
 				}>('violet-token-lineage', { nodeId: input.node, tokenId: input.token });
 				if (!res.success || !res.data) return res as CommandResult<never>;
+				// Lineage preserves the alias. Resolve it in the selected node, where targets can differ.
+				const resolved = await engine.call<{ tokens: ResolvedTokenRow[] }>('violet-token-resolve', {
+					nodeId: input.node,
+					filter: input.token,
+				});
+				if (!resolved.success || !resolved.data) return resolved as CommandResult<never>;
+				const token = resolved.data.tokens.find((row) => row.id === input.token);
+				if (!token) {
+					return failure({
+						code: 'TOKEN_NOT_FOUND',
+						message: `Token '${input.token}' could not be resolved`,
+						suggestion: 'Use violet-token-find to select an existing token',
+					});
+				}
+				if (token.referenceError) {
+					return failure(
+						rewriteVioletError(token.referenceError, {
+							appCommand: 'violet-token-lineage',
+							violetCommand: 'violet-token-resolve',
+						})
+					);
+				}
 				const chain = res.data.chain.map((step) => ({
 					node: step.nodeId,
 					operation: step.operation,
@@ -221,6 +246,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 				return success({
 					token: res.data.tokenId,
 					value: res.data.currentValue,
+					resolvedType: typeof (token.finalValue ?? token.resolvedValue),
 					from,
 					chain,
 				});

@@ -99,7 +99,7 @@ description = "Show where a node's value for a token comes from: each node on th
 category = "violet"
 effects = ["inspect"]
 input_schema = "schemas/violet-token-lineage.input.json"
-errors = ["NODE_NOT_FOUND", "TOKEN_NOT_FOUND"]
+errors = ["NODE_NOT_FOUND", "TOKEN_NOT_FOUND", "TOKEN_REFERENCE_NOT_FOUND", "CIRCULAR_REFERENCE", "NOT_IMPLEMENTED"]
 
 [[commands]]
 name = "violet-token-compare"
