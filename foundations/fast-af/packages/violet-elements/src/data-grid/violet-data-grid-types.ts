@@ -52,6 +52,8 @@ export interface VioletDataGridColumn<RowData = unknown> {
   id: string;
   label: string;
   sortable?: boolean;
+  /** Keep blank text, null, undefined and NaN last in both local sort directions. */
+  sortMissingLast?: boolean;
   /**
    * @deprecated Has no effect: the grid never reads it. To filter, change `rows` when
    * `filter-change` fires.
