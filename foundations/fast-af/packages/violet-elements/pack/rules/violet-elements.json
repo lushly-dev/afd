@@ -1088,7 +1088,7 @@
 			},
 			"basis": "authored",
 			"id": "taxonomy.focus-mode",
-			"text": "Defines whether keyboard navigation is oriented around whole rows or individual data cells. Not for: selection state; edit mode; general focus styling."
+			"text": "Defines whether keyboard navigation is oriented around whole rows or individual data cells. Not for: selection state; enabling edits (cells in `editable` columns open an editor only with `focus-mode=\"cell\"`); general focus styling."
 		},
 		{
 			"appliesTo": {
