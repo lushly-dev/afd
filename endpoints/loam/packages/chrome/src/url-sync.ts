@@ -135,15 +135,27 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	 * missing and one the actor may not enter fail alike.
 	 */
 	async function apply(route: RouteV1, state: MainStateV1, navigated: boolean): Promise<boolean> {
+		// Only a refused app undoes the boot switch. A bad path in an open app does not.
+		async function refusedApp(): Promise<false> {
+			const change = kernel.bootChange?.scopeChanged;
+			if (!navigated && change && change.to.project === (await host.readState()).scope.project) {
+				const project = change.from.project ?? null;
+				if (!(await ran('scope-set', { project })) && project !== null)
+					await ran('scope-set', { project: null });
+			}
+			return false;
+		}
 		if (route.kind === 'not-found') return false;
 		if (route.kind !== 'root') {
 			if (route.workspace !== state.workspace.id) return false;
 			if (route.kind === 'app' && !supports(host.appList, route.instance, route.project)) {
-				return false;
+				return refusedApp();
 			}
 			const project = route.kind === 'workspace' ? undefined : route.project;
 			const here = state.scope.project === undefined ? undefined : (state.project?.slug ?? '');
 			if (project !== here) {
+				// At boot the kernel already chose. Never reapply a stale URL after another switch.
+				if (!navigated) return false;
 				// An app route switches and opens in one `scope-set`, which the kernel refuses before any
 				// switch when the app cannot open there (`canOpen`): an instance that does not list the
 				// project, a disabled one (N3, N4).
@@ -155,7 +167,7 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 		if (route.kind === 'app') {
 			let { path } = state;
 			if (state.active !== route.instance) {
-				if (!(await ran('app-open', { instance: route.instance }))) return false;
+				if (!(await ran('app-open', { instance: route.instance }))) return refusedApp();
 				path = '';
 			}
 			const rest = route.rest.join('/');
@@ -193,49 +205,9 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 
 	/** Stage B's half of the boot (6.3). */
 	async function boot(): Promise<void> {
-		let state = await host.readState();
-		// A route stage A found nothing for applies nothing, so a refused project journals no refusal.
+		const state = await host.readState();
 		const route: RouteV1 = host.route === 'home' ? router.route : { kind: 'not-found' };
-		// An app here that cannot open, or not at this level: as 6.3's `not-found`, the scope goes back to the
-		// record's rather than stage A's choice being journaled, as an in-page navigation checks first.
-		let refused = route.kind === 'app' && !supports(host.appList, route.instance, route.project);
-		const found = await under(async () => {
-			if (state.pending) {
-				// What stage A chose in memory is journaled, with the persisted record as its `previous` (10).
-				let to = state.scope.project ?? null;
-				// An app route asks the kernel to switch and open in one call; refused, the switch never
-				// happened, and the scope goes back to the record's as for any app that cannot open (N4).
-				if (route.kind === 'app' && !refused) {
-					const both = await kernel.call('scope-set', { project: to, app: route.instance });
-					if (both.success) {
-						state = await host.readState();
-						return apply(route, state, false);
-					}
-					// A project the kernel refuses stops here, as any refused scope-set does; the app's refusal
-					// is the record's scope again.
-					if (both.error?.code === 'PROJECT_NOT_FOUND') return false;
-					refused = true;
-				}
-				if (refused) {
-					const record = await kernel.call<{ state: { project: string | null } }>(
-						'view-state-get',
-						{
-							id: 'loam.scope',
-						}
-					);
-					to = record.data?.state.project ?? null;
-				}
-				let set = await ran('scope-set', { project: to });
-				// The record's project, refused to this actor now: the workspace, as stage A would have chosen.
-				if (!set && refused && to !== null) {
-					set = await ran('scope-set', { project: null });
-				}
-				// Never apply a route against a state the kernel did not take: main says so, as the URL does.
-				if (!set) return false;
-				state = await host.readState();
-			}
-			return !refused && apply(route, state, false);
-		});
+		const found = await under(() => apply(route, state, false));
 		if (found) await follow('replace');
 	}
 
@@ -394,23 +366,8 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 		booted = resolve;
 	});
 
-	/**
-	 * The start of an instance made after stage B's own boot was tried, because this chunk failed to load
-	 * then. What stage A chose in memory is journaled now if `loam.scope` still differs, as `pending` says at
-	 * this moment, so it never runs twice or against a scope that has moved since. No route is applied: the
-	 * navigation or the event that loaded this chunk runs next, and does its own.
-	 */
-	async function resume(): Promise<void> {
-		const state = await host.readState();
-		if (!state.pending) return;
-		await under(async () => {
-			return (await ran('scope-set', { project: state.scope.project ?? null })) ? undefined : false;
-		});
-	}
-	if (host.urlBooted) {
-		void queued(resume);
-		booted();
-	}
+	// A retry after a failed chunk load resumes at the new navigation. Boot already ran.
+	if (host.urlBooted) booted();
 
 	async function navigated(route: RouteV1): Promise<void> {
 		await kernel.appsReady;

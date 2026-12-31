@@ -3,7 +3,7 @@
  * Over `serveDeployment`, with `base_path = "/"` and with `/loam/`: a deep link to each shape loads under
  * the CSP with `base-uri 'none'` and shows what it names; Back and Forward run journaled commands without
  * growing history; `scope-set` from `kernel.agent` moves the URL; a missing and a refused project show the
- * same "Nothing here"; a reload inside a restricted project is journaled as `scope-set { project: null }`;
+ * same "Nothing here"; a refused reload leaves the saved scope alone;
  * `/` stays on an empty shell and is replaced for a persisted app; `deployment write`'s `index.html` and
  * `404.html` hold the rewritten URLs. Step 7 adds the projects section's shape, and step 11 the
  * documents section's and a document's.
@@ -197,9 +197,14 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 			await ready(page);
 			return (await since(page, count))
 				.filter((entry) =>
-					['scope-set', 'app-open', 'app-close', 'app-route-set', 'section-open'].includes(
-						entry.command
-					)
+					[
+						'scope-boot',
+						'scope-set',
+						'app-open',
+						'app-close',
+						'app-route-set',
+						'section-open',
+					].includes(entry.command)
 				)
 				.map(({ command, input, success, interface: iface }) => ({
 					command,
@@ -214,7 +219,6 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 			success: true,
 			iface: 'palette',
 		});
-		const atlasId = expect.stringMatching(/^prj_/);
 
 		// The workspace: what `/` shows, and the URL stays.
 		expect(await visit('personal')).toEqual([]);
@@ -231,10 +235,9 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 		});
 		expect(pathOf(page)).toBe(`${basePath}personal/hello`);
 
-		// An app in a project, with its route: the first frame is already in the project (stage A), and stage
-		// B journals the switch from the record, with the app in the same call, then the route (N4).
+		// The kernel has already switched. Hello stays open, so only its path needs applying.
 		expect(await visit('personal/p/atlas/hello/items/a%20b')).toEqual([
-			ran('scope-set', { project: atlasId, app: 'hello' }),
+			ran('scope-boot', {}),
 			ran('app-route-set', { instance: 'hello', path: 'items/a b' }),
 		]);
 		await showsApp(page, 'hello');
@@ -260,13 +263,12 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 		});
 		expect(pathOf(page)).toBe(`${basePath}personal/p/atlas`);
 
-		// A workspace-level link with `loam.scope` in Atlas: stage A paints the workspace, and stage B
-		// journals the move from the record (6.3, as step 5 amends it).
+		// A workspace URL changes the record before the manifests load (6.3).
 		await flush(page);
 		site.hold(/\/assets\/(?:late|apps|surfaces|url-sync)-[^/]*\.js$/);
 		await page.goto(at('personal/hello'));
 		await page.waitForFunction(() => performance.getEntriesByName('loam-stage-b').length > 0);
-		expect((await stateOf(page)).scope).toEqual({ workspace: 'personal' });
+		expect(await stateOf(page)).toMatchObject({ scope: { workspace: 'personal' }, pending: false });
 		site.release();
 		await ready(page);
 		await showsApp(page, 'hello');
@@ -421,9 +423,11 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 			await page.goto(at(`personal/p/${slug}`));
 			await ready(page);
 			expect(await heading(page)).toBe('Nothing here');
-			expect((await since(page, count)).filter((entry) => entry.command === 'scope-set')).toEqual(
-				[]
-			);
+			expect(
+				(await since(page, count)).filter(
+					({ command }) => command === 'scope-set' || command === 'scope-boot'
+				)
+			).toEqual([]);
 			deep.push(
 				await page.locator('loam-main').evaluate((element) => element.shadowRoot?.innerHTML ?? '')
 			);
@@ -461,7 +465,7 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 		await opened.context.close();
 	});
 
-	it('P2-E8: a reload inside a restricted project leaves it by a journaled scope-set { project: null }', async () => {
+	it('P2-E8: a refused restricted project at reload falls back without journaling a switch', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
 		await createVault(page);
@@ -470,19 +474,18 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 		await settle(page);
 		await flush(page);
 
-		// The Mock signs out at a reload (6.3): stage A refuses the project, and stage B journals the move.
+		// The Mock signs out at a reload (6.3): stage A refuses the project and leaves its record alone.
 		let count = (await journal(page)).length;
 		await page.reload();
 		await ready(page);
 		expect(await heading(page)).toBe('Nothing here');
-		const moved = (await since(page, count)).filter((entry) => entry.command === 'scope-set');
-		expect(moved).toMatchObject([
-			{ input: { project: null }, success: true, interface: 'palette' },
-		]);
+		const switches = (entries: EntrySummary[]) =>
+			entries.filter(({ command }) => command === 'scope-set' || command === 'scope-boot');
+		expect(switches(await since(page, count))).toEqual([]);
 		expect(await stateOf(page)).toMatchObject({
 			scope: { workspace: 'personal' },
 			project: null,
-			pending: false,
+			pending: true,
 		});
 		// The URL names the project, and nothing of it is shown or written to history.
 		expect(pathOf(page)).toBe(`${basePath}personal/p/vault`);
@@ -490,12 +493,12 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 			await page.locator('loam-shell').evaluate((shell) => shell.shadowRoot?.textContent ?? '')
 		).not.toContain('Vault');
 
-		// The record followed, so the next reload journals nothing more.
+		// The root URL chooses no scope, so another reload leaves the record alone too.
 		await flush(page);
 		count = (await journal(page)).length;
 		await page.goto(site.root);
 		await ready(page);
-		expect((await since(page, count)).filter((entry) => entry.command === 'scope-set')).toEqual([]);
+		expect(switches(await since(page, count))).toEqual([]);
 		expect(pathOf(page)).toBe(basePath);
 		noFailures(opened);
 		await opened.context.close();
@@ -549,7 +552,7 @@ describe.each(['/', '/loam/'])('P2-E8: the URL scheme, with base_path = %s', (ba
 			await ready(page);
 			expect(await heading(page)).toBe('Nothing here');
 			expect(pathOf(page)).toBe(`${basePath}${path}`);
-			// Stage A painted Atlas in memory; stage B put the scope back to the record's, the workspace.
+			// Stage A recorded Atlas. Stage B restored the workspace when the app failed.
 			expect(await stateOf(page)).toMatchObject({
 				scope: { workspace: 'personal' },
 				project: null,

@@ -1432,7 +1432,9 @@ export async function createLateParts(
 		},
 		async settle(run) {
 			await safely(async () => {
-				if (deps.internals?.replaying !== true && lateScope.activeRefusal())
+				if (deps.internals?.replaying === true) return;
+				const fallback = deps.state.scopeProject() && !deps.scope.active().project;
+				if (lateScope.activeRefusal() || (fallback && deps.state.main().path))
 					await run('app-settle', {});
 			});
 		},

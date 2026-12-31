@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
+import { IndexedDbJournalSink } from '@lushly-dev/afd-core/journal-indexeddb';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 import { IDBFactory } from 'fake-indexeddb';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHostKernel, type HostKernelOptions, STORE_NAME } from './host.js';
 
 /** A Web Locks stand-in: one holder per name, `ifAvailable` refuses when held, blocking requests queue (#1634). */
@@ -152,6 +153,34 @@ describe('the browser host kernel', () => {
 		expect(layout.data?.sidebar.width).toBe(320);
 		await second.kernel.dispose();
 		await second.journal.close();
+	});
+
+	it('releases the writer when a URL switch cannot be journaled at boot', async () => {
+		const options = {
+			environment,
+			indexedDB: new IDBFactory(),
+			locks: fakeLocks(),
+			lockPatienceMs: 0,
+		};
+		const first = await createHostKernel(options);
+		if (first.kind !== 'ready') throw new Error('expected first kernel');
+		expect((await first.kernel.call('project-create', { name: 'Atlas' })).success).toBe(true);
+		await first.kernel.dispose();
+		await first.journal.close();
+		const append = vi
+			.spyOn(IndexedDbJournalSink.prototype, 'append')
+			.mockRejectedValueOnce(new Error('offline'));
+		try {
+			await expect(
+				createHostKernel({ ...options, initialScope: { project: 'atlas' } })
+			).rejects.toThrow('Could not journal');
+		} finally {
+			append.mockRestore();
+		}
+		const next = await createHostKernel(options);
+		if (next.kind !== 'ready') throw new Error('writer still held');
+		await next.kernel.dispose();
+		await next.journal.close();
 	});
 
 	it('creates no kernel while another context holds the writer lock, and boots via waitForLock once released (#1634)', async () => {

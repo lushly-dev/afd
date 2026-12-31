@@ -35,6 +35,7 @@ export const SHELL_EXPOSE: Readonly<Required<ExposeOptions>> = Object.freeze({
  * Each is a mutation, which a kernel event of boot's own work reports.
  */
 export const BOOT_ONLY: readonly string[] = Object.freeze([
+	'scope-boot',
 	'workspace-deployment-apply',
 	'app-settle',
 	'document-trash-expire',

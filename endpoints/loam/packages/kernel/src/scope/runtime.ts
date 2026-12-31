@@ -101,6 +101,8 @@ export interface ScopeRuntime {
 	/** The active scope: an input to each in-process call, never connection state (D4). */
 	active(): ScopeV1;
 	setActive(scope: ScopeV1): void;
+	/** This page changed scope at boot. Apply the switch's app-level rule when manifests arrive. */
+	bootSwitch?: boolean;
 	/** A project by `id` or slug. */
 	project(ref: string): ProjectV1 | undefined;
 	/**

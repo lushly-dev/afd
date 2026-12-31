@@ -1300,4 +1300,16 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D278',
 		approvedOn: '2026-12-30',
 	},
+	{
+		row: 'jsGzip',
+		from: 102_330,
+		to: 103_400,
+		measured: 102_736,
+		reason:
+			'#6412 records the URL scope before the kernel answers its first call. The owner approved one first-paint limit for #6412 and #6437 together.',
+		amendment: 'endpoints/loam/docs/phases/2-scope-projects/spec.md#24-the-budget-and-the-rule',
+		approvedBy: 'owner',
+		approval: 'D280',
+		approvedOn: '2026-12-30',
+	},
 ]);

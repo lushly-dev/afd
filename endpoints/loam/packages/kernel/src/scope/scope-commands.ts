@@ -617,7 +617,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				}
 				to = { workspace: workspaceId, project: project.id };
 			}
-			// The persisted record's, not memory's: stage A may already hold the URL's project (6.3).
+			// When a saved project was refused, the record can differ from the workspace fallback (6.3).
 			const previous = state.scopeProject();
 			const before = state.activeApp();
 			// Asked first, so a refusal leaves the scope where it was: the switch and the open are one (N3).
@@ -938,9 +938,8 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	});
 
 	/**
-	 * Boot's own, after the apply (F3): a persisted active app that cannot open in the recorded scope, as a
-	 * disabled one or an instance that no longer lists the project, is no app. Journaled, so a replay
-	 * reproduces it; run only when there is one, so most boots journal nothing.
+	 * After the apply (F3), close an app that cannot open here, or clear the old path on a
+	 * workspace fallback. Journal either change so replay restores the same main state.
 	 */
 	const appSettle = define<typeof emptyInput, { left: string | null; code: string | null }>({
 		name: 'app-settle',
@@ -949,8 +948,8 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 		mutation: true,
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
-		async handler() {
-			const settled = lateScope.settleActive();
+		async handler(_input, context) {
+			const settled = lateScope.settleActive((context as KernelFieldContext).scope as ScopeV1);
 			return success({ left: settled?.left ?? null, code: settled?.code ?? null });
 		},
 	});

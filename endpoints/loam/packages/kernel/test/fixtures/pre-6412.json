@@ -1,0 +1,152 @@
+[
+	{
+		"seq": 1,
+		"timestamp": "2026-01-01T00:00:00.002Z",
+		"traceId": "loam-mjuohs00-1",
+		"command": "workspace-deployment-apply",
+		"input": {
+			"generation": "scoped",
+			"workspace": {
+				"id": "personal",
+				"name": "Personal"
+			},
+			"entries": [
+				{
+					"instance": "tasks",
+					"app": "tasks",
+					"package": "fixtures/tasks/"
+				},
+				{
+					"instance": "dual",
+					"app": "dual",
+					"package": "fixtures/dual/"
+				},
+				{
+					"instance": "solo",
+					"app": "solo",
+					"package": "fixtures/solo/"
+				}
+			]
+		},
+		"contextDigest": {
+			"hash": "sha256:c92f030b9abfd56f86122700ce2ae9c97b5199e47127483208c8947febbe09e7",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"added": 3,
+				"changed": 0,
+				"unlisted": 0
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-1"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600003, 1767225600004, 1767225600005],
+			"random": []
+		}
+	},
+	{
+		"seq": 2,
+		"timestamp": "2026-01-01T00:00:00.010Z",
+		"traceId": "loam-mjuohs00-2",
+		"command": "project-create",
+		"input": {
+			"name": "Atlas"
+		},
+		"contextDigest": {
+			"hash": "sha256:9a33c20f958392ae7dd3e58b90b7a997fead3489d1a885f3fd37ea6717d240fa",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"id": "prj_abj11tw0t9",
+				"workspace": "personal",
+				"slug": "atlas",
+				"name": "Atlas",
+				"icon": "system/folder",
+				"status": "active",
+				"access": {
+					"mode": "workspace"
+				},
+				"memberEpoch": 0,
+				"createdAt": 1767225600012,
+				"updatedAt": 1767225600012,
+				"createdBy": "local",
+				"updatedBy": "local"
+			},
+			"undoCommand": "project-archive",
+			"undoArgs": {
+				"project": "prj_abj11tw0t9"
+			},
+			"metadata": {
+				"executionTimeMs": 2,
+				"traceId": "loam-mjuohs00-2"
+			}
+		},
+		"durationMs": 4,
+		"tape": {
+			"clock": [1767225600011, 1767225600012, 1767225600013],
+			"random": [0.28667329368181527]
+		}
+	},
+	{
+		"seq": 3,
+		"timestamp": "2026-01-02T00:00:00.007Z",
+		"traceId": "loam-mjw3xmo0-2",
+		"command": "scope-set",
+		"input": {
+			"project": "prj_abj11tw0t9"
+		},
+		"contextDigest": {
+			"hash": "sha256:e6372aedcced9ca752c32807ee7393ceb46e65ede6ee3a221f0f701828e24298",
+			"interface": "palette"
+		},
+		"context": {
+			"scope": {
+				"project": "prj_abj11tw0t9",
+				"workspace": "personal"
+			}
+		},
+		"result": {
+			"success": true,
+			"data": {
+				"scope": {
+					"workspace": "personal",
+					"project": "prj_abj11tw0t9"
+				},
+				"previous": null,
+				"active": null,
+				"app": "kept"
+			},
+			"undoCommand": "scope-set",
+			"undoArgs": {
+				"project": null
+			},
+			"metadata": {
+				"executionTimeMs": 1,
+				"traceId": "loam-mjw3xmo0-2"
+			}
+		},
+		"durationMs": 3,
+		"tape": {
+			"clock": [1767312000008, 1767312000009],
+			"random": []
+		}
+	}
+]

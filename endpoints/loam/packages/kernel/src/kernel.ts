@@ -36,7 +36,7 @@ import {
 	EMPTY_APPS,
 	runtimeUnavailable,
 } from './apps-runtime.js';
-import { createBootCommands, takesProject } from './boot-commands.js';
+import { createBootCommands, createScopeBoot, takesProject } from './boot-commands.js';
 import type { AdmissionV1 } from './call-grant.js';
 import { INTERNAL_COMMANDS, type InboundParts, inboundCache, SHELL_EXPOSE } from './commands.js';
 import { KERNEL_CONTEXT_FIELDS, type KernelCallFields } from './context-fields.js';
@@ -440,10 +440,11 @@ export async function createKernelParts(
 		summaries,
 		scope,
 	});
+	const scopeBoot = createScopeBoot(state, scope, viewState, internals.replaying);
 	const extra = options.commands ?? [];
 
 	// Name refusal comes first: a bad name never reaches a registry.
-	checkNames([...bootCommands, ...extra]);
+	checkNames([...bootCommands, scopeBoot.command, ...extra]);
 
 	// A shell command starts from `SHELL_EXPOSE` and keeps any explicit flags it declares
 	// (such as `agent: false` on copilot queries or `mcp`/`cli: true` on builder reads).
@@ -520,8 +521,8 @@ export async function createKernelParts(
 
 	let registries: KernelParts['registries'];
 	let mutations: Map<string, boolean>;
-	/** `BOOT_ONLY`'s commands, once `late/` has loaded: never in the palette's or the agent's registry. */
-	let bootOnly: AnyZodCommandDefinition[] = [];
+	/** Boot and replay alone reach these. Stage A holds only the scope choice. */
+	let bootOnly: AnyZodCommandDefinition[] = [scopeBoot.command];
 	let current: { commands: AnyZodCommandDefinition[]; middleware: CommandMiddleware[] };
 	const scopeMiddleware = createScopeMiddleware({ scope, late: () => lateScope });
 	/** The declared context fields: the kernel's own, and from stage B the copilot's `copilotSession`, `turn` and `trace`. */
@@ -799,8 +800,8 @@ export async function createKernelParts(
 			...parts.copilot.contextFields,
 			...parts.confirmations.contextFields,
 		];
-		// The boot registry holds `BOOT_ONLY`'s names and nothing else: `late/` builds it from that list.
-		bootOnly = parts.bootOnly;
+		// Stage B adds the remaining boot commands to stage A's.
+		bootOnly = [scopeBoot.command, ...parts.bootOnly];
 		lateScope = parts.lateScope;
 		fixed = [...shellExposed(shell), ...extra];
 	}
@@ -1290,8 +1291,7 @@ export async function createKernelParts(
 
 	/**
 	 * The active scope, as stage A chooses it (6.3): the URL's project if the cache has it and the actor may
-	 * enter it, otherwise the persisted record's on the same two tests, otherwise the workspace. In memory:
-	 * a change is journaled in stage B, by `scope-set`.
+	 * enter it, otherwise the persisted record's on the same two tests, otherwise the workspace.
 	 */
 	function chooseScope(slug?: string | null): void {
 		const ws = { workspace: workspace.id };
@@ -1315,27 +1315,39 @@ export async function createKernelParts(
 	await Promise.all(
 		[scope.projects, scope.workspaceApps].map((cache) => cache.load(options.store))
 	);
+	let bootChange: LoamKernel['bootChange'];
 	if (boot) {
 		// Stage A: each app's layout record from its boot record, then the persisted state, before the
-		// first frame. Nothing but display comes of a record (2.2).
+		// first frame. Nothing but display comes of a boot record (2.2).
 		for (const app of boot.apps) {
 			const { initial, declared } = firstLayoutOf(app.parts, app.layout);
 			state.registerAppLayout(app.instance, initial, declared);
 		}
+		apps = bootApps(boot);
+	}
+	// An eager kernel with a URL also chooses before deployment or any other boot work.
+	const initial = options.initialScope;
+	if (boot || initial) {
 		await state.hydrate();
 		hydrated = true;
-		apps = bootApps(boot);
-	} else {
+		chooseScope(initial?.project);
+		if (initial && !gated && !internals.replaying)
+			bootChange = await scopeBoot.record(initial.project, runBoot);
+	}
+	if (!boot) {
 		// No boot, as in every test and the test kit: stage B runs before `createKernel` resolves, so
 		// `createKernel({ deployment, ports })` keeps phase 1's meaning, and so does a replay.
 		await startApps();
 		// A refused name rejects `createKernel` here, as phase 0 has it; in the background it is kept.
 		if (stageBError instanceof LoamKernelError) throw stageBError;
-		await state.hydrate();
-		apps.reconcileLayouts();
-		// Stage B ran before the persisted state was read, so its settle is here (F3), and the appearance's move.
-		if (applying) await lateParts?.settle(runBoot);
-		await lateParts?.migrate(runNow);
+		if (!hydrated) {
+			await state.hydrate();
+			chooseScope();
+			apps.reconcileLayouts();
+			// Stage B ran before the persisted state was read, so its settle is here (F3), and the appearance's move.
+			if (applying) await lateParts?.settle(runBoot);
+			await lateParts?.migrate(runNow);
+		}
 	}
 	// Stage A's person's active persona (6.1), so their first call carries it; a read that fails is `default`. The server
 	// has no stage A person: it reads neither a persona nor an appearance (9.5).
@@ -1357,7 +1369,6 @@ export async function createKernelParts(
 		if (provider)
 			state.setLastAppearance(appearanceFrom(await read('loam.appearance.last'), false));
 	}
-	chooseScope(options.initialScope?.project);
 	// The first frame has this project's layout: without it, a reload in a project paints the workspace's.
 	await state.scopedLayoutId(
 		scope.active().project,
@@ -1372,6 +1383,7 @@ export async function createKernelParts(
 				...(callOptions?.surface === 'console' ? { surface: 'console' } : {}),
 			});
 	const kernel: LoamKernel = {
+		bootChange,
 		version: 8,
 		bindShellKeys(perform) {
 			performShellKey = perform;

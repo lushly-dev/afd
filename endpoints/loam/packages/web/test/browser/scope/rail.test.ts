@@ -1453,7 +1453,7 @@ describe('P2-E3: a mounted instance with projects (7.1, 9.1)', () => {
 		await mounted.close();
 	});
 
-	it('P2-E8: a deep link to it in a project it does not list switches nothing, and shows "Nothing here" (N4)', async () => {
+	it('P2-E8: a deep link to it in a project it does not list restores the workspace and shows "Nothing here" (N4)', async () => {
 		// A server that never answers, so the instance stays `loading`, which the chrome lets through: only
 		// the kernel knows it does not list Beacon.
 		const silent = createServer(() => {});
@@ -1497,14 +1497,23 @@ describe('P2-E3: a mounted instance with projects (7.1, 9.1)', () => {
 		await settle(page);
 		await expect.poll(() => page.locator('loam-main').getAttribute('route')).toBe('not-found');
 		expect((await stateOf(page)).scope.project).toBeUndefined();
-		const sets = (await journal(page)).filter(({ command }) => command === 'scope-set');
-		expect(
-			sets.find(
-				({ input, success }) => success && (input as { project?: unknown }).project !== null
-			)
-		).toBeUndefined();
-		expect(sets.at(-2)).toMatchObject({ input: { app: 'work' }, success: false });
-		expect(sets.at(-2)?.error?.code).toBe('SCOPE_PROJECT_REQUIRED');
+		const changes = (await journal(page)).filter(({ command }) =>
+			['scope-boot', 'scope-set', 'app-open'].includes(command)
+		);
+		expect(changes).toMatchObject([
+			{
+				command: 'scope-boot',
+				success: true,
+				context: { scope: { project: expect.stringMatching(/^prj_/) } },
+			},
+			{
+				command: 'app-open',
+				input: { instance: 'work' },
+				success: false,
+				error: { code: 'SCOPE_PROJECT_REQUIRED' },
+			},
+			{ command: 'scope-set', input: { project: null }, success: true },
+		]);
 		await opened.context.close();
 		await mounted.close();
 		silent.closeAllConnections();

@@ -213,6 +213,9 @@ export async function ready(
 		overlayAnchors: options.overlayAnchors,
 		// `app-check`'s check, from a chunk of its own when the command first runs (phase 7 specification, D213).
 		appCheck: () => import('./app-check.js'),
+	}).catch(async (error) => {
+		await journal.close();
+		throw error;
 	});
 	return { kind: 'ready', kernel, journal, inboundCommands };
 }

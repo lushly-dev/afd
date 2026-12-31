@@ -1,7 +1,7 @@
 /**
  * @fileoverview A `provider` deployment's view-state writes, each under its person's record id (phase 3
- * specification, 4.5): first paint's `personalStore` reads, and stage B, where the first write happens,
- * attaches these (13).
+ * specification, 4.5): stage A's `personalStore` handles the initial scope batch. Stage B attaches
+ * the session's writes and change-of-person handling (13).
  */
 
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
@@ -39,14 +39,11 @@ export function personalWrites(
 	viewState: Pick<ViewStateRegistry, 'set' | 'replace'>,
 	person: () => string | undefined
 ): QuietRunner {
-	// First paint's key tells a person's record from the profile's: it suffixes only theirs (4.5).
+	// Use the same list filter throughout. The first key identifies personal records, but
+	// only the settled person determines the key after boot (4.4).
+	personal.person = person;
 	const firstKey = personal.key;
-	const isPersonal = (id: string) => firstKey(id) !== id;
-	// `personalRecordId`'s shape, for `person`: the one the shell is for, never the adapter's live one, so a
-	// change of person reads and writes the next person's records only once it is settled (4.4). Held equal to
-	// `personalRecordId` by a unit.
-	const suffix = () => `~${person() ?? 'signed-out'}`;
-	const keyOf = (id: string) => (isPersonal(id) ? `${id}${suffix()}` : id);
+	const keyOf = (id: string) => (firstKey(id) === id ? id : `${id}~${person() ?? 'signed-out'}`);
 	const queued = new Map<string, string>();
 	let quiet = false;
 	for (const method of ['set', 'replace'] as const) {
@@ -109,19 +106,6 @@ export function personalWrites(
 			const row = await store.get<object>(table, at);
 			// Read for a person who left meanwhile: it is no record of the one here now (#6171).
 			return row && at === keyOf(id) ? { ...row, id } : null;
-		},
-		async list(table: string, params?: Parameters<DataAdapter['list']>[1]) {
-			const listed = await store.list<{ id: string }>(table, params);
-			const own = suffix();
-			// Another person's row, or a `local` deployment's unsuffixed one, is not this person's record.
-			const data = listed.data.flatMap((row) =>
-				!isPersonal(row.id)
-					? [row]
-					: row.id.endsWith(own)
-						? [{ ...row, id: row.id.slice(0, -own.length) }]
-						: []
-			);
-			return { data, total: data.length };
 		},
 		create: (table: string, data: { id: string }) =>
 			key(data.id) === DROPPED ? data : store.create(table, { ...data, id: key(data.id) }),
