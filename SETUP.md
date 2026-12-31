@@ -226,6 +226,10 @@ request merges, when its thread is deleted, and after it has been settled for a 
 
 ## Build & Test Commands
 
+On a shared development machine, the owner can set `AFD_SHARED_MACHINE=1` in the environment inherited by local sessions. Leave it unset on personal computers. For the affected package tests in `pnpm check` and `pnpm verify`, AFD divides a third of the available CPUs by the smaller of the selected package count and `AFD_WORKSPACE_CONCURRENCY` (pnpm defaults to four packages), rounds down and allows at least one Vitest worker per package.
+
+The automatic limit respects lower package limits, including serial tests and the Loam host’s 32 port bands. An explicit `VITEST_MAX_WORKERS` wins over both the budget and Vitest’s package settings. CI, direct package runs and the separate browser and Python suites get no automatic limit.
+
 ```bash
 # Build all packages
 pnpm build
