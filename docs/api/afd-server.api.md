@@ -525,6 +525,7 @@ export type McpHandlerOptions = {
 	maxBodyBytes?: number | undefined;
 	serverCard?: ServerCardConfig | undefined;
 	createContext?: CreateRequestContext | undefined;
+	isCommandListed?: ((command: AnyZodCommandDefinition, context: CommandContext) => boolean) | undefined;
 	auth?: McpAuthOptions | undefined;
 	maxSseConnections?: number | undefined;
 	maxSessions?: number | undefined;
@@ -575,6 +576,7 @@ export type McpHandlerOptionsFor<TCommand extends AnyZodCommandDefinition> = {
 	maxBodyBytes?: number | undefined;
 	serverCard?: ServerCardConfig | undefined;
 	createContext?: CreateRequestContext | undefined;
+	isCommandListed?: ((command: AnyZodCommandDefinition, context: CommandContext) => boolean) | undefined;
 	auth?: McpAuthOptions | undefined;
 	maxSseConnections?: number | undefined;
 	maxSessions?: number | undefined;
@@ -628,6 +630,7 @@ export interface McpServerOptions {
 	maxBodyBytes?: number;
 	serverCard?: ServerCardConfig;
 	createContext?: CreateRequestContext;
+	isCommandListed?: (command: AnyZodCommandDefinition, context: CommandContext) => boolean;
 	auth?: McpAuthOptions;
 	maxSseConnections?: number;
 	maxSessions?: number;
@@ -2292,6 +2295,7 @@ declare type ToolInputSchema = {
 	[key: string]: unknown;
 }
 declare interface ToolSurface {
+	listing?: (context: CommandContext) => { commands: DescribedCommand[]; firstClassTools?: string[]; };
 	toolStrategy: ToolStrategy;
 	firstClassTools?: readonly string[];
 	contextFields?: readonly ContextField<unknown>[];

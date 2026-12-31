@@ -683,6 +683,11 @@
 			},
 			"evidence": ["python/src/afd/server/tools.py", "python/tests/test_mcp_server_tools.py"]
 		},
+		"mcp.host-listing": {
+			"status": "planned",
+			"note": "(#6487)",
+			"evidence": []
+		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",
 			"note": "(`first_class_tools`)",

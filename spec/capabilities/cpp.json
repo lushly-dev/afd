@@ -662,6 +662,11 @@
 			},
 			"evidence": ["packages/cpp/tests/mcp_tools_test.cpp"]
 		},
+		"mcp.host-listing": {
+			"status": "planned",
+			"note": "(#6487)",
+			"evidence": []
+		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",
 			"note": "(`ToolStrategy::hybrid` with `StdioServerOptions::first_class_tools`; checked by `create`; #1202)",

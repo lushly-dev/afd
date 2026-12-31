@@ -72,7 +72,7 @@ import {
 	pipeArgsSchema,
 } from './meta-tools.js';
 import type { AnyZodCommandDefinition } from './schema.js';
-import { knownOnly, listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
+import { knownOnly, listedCommands, scopeViewOf } from './scope-view.js';
 import type { ToolStrategy } from './server-types.js';
 import { taskDispatchOf } from './task-dispatch.js';
 
@@ -160,6 +160,10 @@ export function asToolRouter(router: ToolRouter | ToolCallFunction): ToolRouter 
 }
 
 export interface ToolRouterDeps {
+	listCommands?: (
+		items: AnyZodCommandDefinition[],
+		context?: CommandContext
+	) => AnyZodCommandDefinition[];
 	executeCommand: (
 		name: string,
 		input: unknown,
@@ -307,6 +311,7 @@ function allowDenial(commandName: string, callContext: CommandContext): RouteOut
  * command it runs, so batch items and pipeline steps are covered too.
  */
 export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
+	const listCommands = deps.listCommands ?? listedCommands;
 	const { executeCommand, executeBatch, executePipeline, toolStrategy, groupByFn, devMode } = deps;
 	const engineRun: RunAdmitted = async (name, input, context) => {
 		const result = await executeCommand(name, input, context);
@@ -566,7 +571,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				// An unexposed command gets the same answer as an unknown one, so a remote
 				// caller cannot learn that a private command exists (spec/error-codes.md, D4).
 				// Suggest a few close matches the caller can use.
-				const callable = reachable(shownOnly(commands(), callContext));
+				const callable = reachable(listCommands(commands(), callContext));
 				return refuse(
 					notFoundError(
 						commandName,
@@ -599,7 +604,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			);
 			if (!parsed.success) return out(parsed.result, true);
 			// Filter by active context when context state is available, and by the call's `allow`
-			const discoverCommands = reachable(listedCommands(commands(), callContext));
+			const discoverCommands = reachable(listCommands(commands(), callContext));
 			const result = executeDiscover(discoverCommands, parsed.data);
 			return out(result, false);
 		}
@@ -617,7 +622,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			const allCommands = deps.allCommands && knownOnly(deps.allCommands, callContext);
 			// Filter by active context so agents cannot inspect commands outside their context, and
 			// by the call's `allow`, so a refused command reads as unknown
-			const contextFilteredCmds = reachable(listedCommands(allCommands ?? commands(), callContext));
+			const contextFilteredCmds = reachable(listCommands(allCommands ?? commands(), callContext));
 			const result = executeDetail(
 				contextFilteredCmds,
 				exposedNames,
@@ -749,7 +754,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			// In grouped mode, if tool is a known group but action is missing/invalid,
 			// return a helpful error instead of falling through. Only a group with a member the
 			// caller is shown answers so, and it names only those members' actions (M6).
-			const shownGroupCommands = shownOnly(allowedGroupCommands, callContext);
+			const shownGroupCommands = listCommands(allowedGroupCommands, callContext);
 			if (shownGroupCommands.length > 0) {
 				const availableActions = shownGroupCommands.map(commandAction);
 

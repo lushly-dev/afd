@@ -463,8 +463,9 @@ one that does not exist for it is unknown on every route ([Hidden commands](#hid
 A filtered list varies by authorization, which MCP allows (lists may vary by authorization, not by
 connection). The `tools/list` result then carries `cacheScope: "private"`, in every tool strategy,
 hybrid included; without filtering it stays `"public"` ([tool strategies](./tool-strategies.md#cache-hints-and-listchanged)).
-The context hook does not run on `tools/list`, so filtering reads the credentials the HTTP layer
-verified.
+Scope filtering reads the credentials the HTTP layer verified. The context hook runs on
+`tools/list` only with [host filtering](./tool-strategies.md#host-filtering-of-command-lists),
+which can narrow the list further and sets a zero TTL.
 
 ### Tool metadata
 
