@@ -163,16 +163,15 @@ describe('inputWords', () => {
 			expect(visible(text)).toBe(shown);
 	});
 
-	it('never leaves a joiner beside what is shown as a code point', () => {
+	describe('never leaves a joiner beside what is shown as a code point', () => {
 		type Frame = (char: string, joiner: string) => string;
 		const alone = /[\u200C\u200D]\\u\{|\\u\{\w+\}[\u200C\u200D]/;
-		const check = (frame: Frame, chars: string[]) => {
-			for (const joiner of ['\u200C', '\u200D']) {
-				const wrong = alone.test(visible(chars.map((char) => frame(char, joiner)).join('x')));
-				if (!wrong) continue;
-				for (const char of chars)
-					expect(visible(frame(char, joiner)), point(char)).not.toMatch(alone);
-			}
+		const joiners = ['\u200C', '\u200D'];
+		const check = (frame: Frame, chars: string[], joiner: string) => {
+			const wrong = alone.test(visible(chars.map((char) => frame(char, joiner)).join('x')));
+			if (!wrong) return;
+			for (const char of chars)
+				expect(visible(frame(char, joiner)), point(char)).not.toMatch(alone);
 		};
 		const range = (from: number, to: number, step = 1) =>
 			Array.from({ length: Math.ceil((to - from) / step) }, (_, at) =>
@@ -193,27 +192,35 @@ describe('inputWords', () => {
 			(char, joiner) => `${char}്${joiner}ത`,
 			(char, joiner) => `ത${char}${joiner}ത`,
 		] satisfies Frame[])
-			check(frame, all);
+			for (const joiner of joiners) it(frame('X', point(joiner)), () => check(frame, all, joiner));
+
 		const indic = range(0x900, 0xe00);
-		for (const half of ['क्', 'ক্', 'ত্', 'ਕ੍', 'ક્', 'କ୍', 'க்', 'ஸ்', 'క్', 'ಕ್', 'ക്', 'ක්'])
-			for (const frame of [
-				(char, joiner) => half + joiner + char,
-				(char, joiner) => half + char + joiner + half,
-				(char, joiner) => char + half.slice(1) + joiner + half,
-				(char, joiner) => half[0] + joiner + half.slice(1) + char,
-				(char, joiner) => `ರ${joiner}್${char}`,
-				(char, joiner) => `র${joiner}্${char}`,
-			] satisfies Frame[])
-				check(frame, indic);
-		for (const [text, shown] of [
-			['க்\u200C\u0B96', 'க்\\u{200C}\\u{B96}'],
-			['ক্\u200C\u09A9', 'ক্\\u{200C}\\u{9A9}'],
-			['ರ\u200D್\u0CA9', 'ರ\\u{200D}್\\u{CA9}'],
-			['ب\u034F\u200Cا', 'ب\\u{34F}\\u{200C}ا'],
-			['ب\uFE0F\u200Cا', 'ب\\u{FE0F}\\u{200C}ا'],
-			['ب\u064E\u064E\u064E\u102C\u200Cا', 'ب\u064E\u064E\u064E\u102C\\u{200C}ا'],
-		] as const)
-			expect(visible(text)).toBe(shown);
+		it.each(['क्', 'ক্', 'ত্', 'ਕ੍', 'ક્', 'କ୍', 'க்', 'ஸ்', 'క్', 'ಕ್', 'ക്', 'ක්'])(
+			'Indic frames with %s',
+			(half) => {
+				for (const frame of [
+					(char, joiner) => half + joiner + char,
+					(char, joiner) => half + char + joiner + half,
+					(char, joiner) => char + half.slice(1) + joiner + half,
+					(char, joiner) => half[0] + joiner + half.slice(1) + char,
+					(char, joiner) => `ರ${joiner}್${char}`,
+					(char, joiner) => `র${joiner}্${char}`,
+				] satisfies Frame[])
+					for (const joiner of joiners) check(frame, indic, joiner);
+			}
+		);
+
+		it('shows joiners beside escaped code points in fixed examples', () => {
+			for (const [text, shown] of [
+				['க்\u200C\u0B96', 'க்\\u{200C}\\u{B96}'],
+				['ক্\u200C\u09A9', 'ক্\\u{200C}\\u{9A9}'],
+				['ರ\u200D್\u0CA9', 'ರ\\u{200D}್\\u{CA9}'],
+				['ب\u034F\u200Cا', 'ب\\u{34F}\\u{200C}ا'],
+				['ب\uFE0F\u200Cا', 'ب\\u{FE0F}\\u{200C}ا'],
+				['ب\u064E\u064E\u064E\u102C\u200Cا', 'ب\u064E\u064E\u064E\u102C\\u{200C}ا'],
+			] as const)
+				expect(visible(text)).toBe(shown);
+		});
 	});
 
 	it('shows an emoji as Unicode lists it, whatever stands beside it', () => {
