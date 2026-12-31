@@ -6,11 +6,11 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-
+import { hiddenStyles } from "../shared/hidden-styles";
 import { resolveVioletIcon } from "./icon-registry";
 
 const fallbackSvg =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M5 5L19 19"/><path d="M19 5L5 19"/></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5L19 19"/><path d="M19 5L5 19"/></svg>';
 const iconTemplateCache = new Map<string, ViewTemplate>();
 
 function getIconTemplate(svg: string): ViewTemplate {
@@ -24,45 +24,10 @@ function getIconTemplate(svg: string): ViewTemplate {
   return template;
 }
 
-const styles = css`
-    :host {
-        display: inline-flex;
-        inline-size: var(--violet-icon-size, 1em);
-        block-size: var(--violet-icon-size, 1em);
-        align-items: center;
-        justify-content: center;
-        aspect-ratio: 1 / 1;
-        color: inherit;
-        flex: 0 0 auto;
-    }
-
-    .glyph {
-        display: inline-flex;
-        inline-size: 100%;
-        block-size: 100%;
-        align-items: center;
-        justify-content: center;
-        color: inherit;
-    }
-
-    .glyph svg {
-        display: block;
-        inline-size: 100%;
-        block-size: 100%;
-    }
-`;
-
-const template = html<VioletIcon>`
-    <span
-        class="glyph"
-        part="glyph"
-        role="${(x) => (x.decorative ? "presentation" : "img")}"
-        aria-label="${(x) => (x.decorative ? null : x.label || x.icon)}"
-        aria-hidden="${(x) => (x.decorative ? "true" : "false")}"
-    >
-        ${(x) => getIconTemplate(resolveVioletIcon(x.icon)?.svg ?? fallbackSvg)}
-    </span>
-`;
+const template = html<VioletIcon>`<span class="glyph" part="glyph"
+    role="${(x) => (x.decorative ? "presentation" : "img")}"
+    aria-label="${(x) => (x.decorative ? null : x.label || x.icon)}"
+    aria-hidden="${(x) => x.decorative}">${(x) => getIconTemplate(resolveVioletIcon(x.icon)?.svg ?? fallbackSvg)}</span>`;
 
 /**
  * Violet reusable icon primitive.
@@ -102,5 +67,32 @@ attr({ mode: "boolean" })(VioletIcon.prototype, "decorative");
 export const violetIconDefinition = {
   name: "violet-icon",
   template,
-  styles,
+  styles: css`
+    ${hiddenStyles}
+
+    :host {
+        inline-size: var(--violet-icon-size, 1em);
+        block-size: var(--violet-icon-size, 1em);
+        aspect-ratio: 1;
+        flex: none;
+    }
+
+    :host,
+    .glyph {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: inherit;
+    }
+
+    .glyph,
+    .glyph svg {
+        inline-size: 100%;
+        block-size: 100%;
+    }
+
+    .glyph svg {
+        display: block;
+    }
+`,
 } satisfies PartialFASTElementDefinition;
