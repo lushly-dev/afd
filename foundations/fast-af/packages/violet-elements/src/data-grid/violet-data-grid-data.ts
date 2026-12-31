@@ -1,6 +1,7 @@
 export interface VioletDataGridDataColumnLike<RowData = unknown> {
   id: string;
   sortable?: boolean;
+  sortMissingLast?: boolean;
   editor?: string;
   render?: (rowData: RowData) => unknown;
   value?: (rowData: RowData) => unknown;
@@ -204,16 +205,17 @@ export function sortRows<RowData>(options: {
 
   // Numeric collation reads each digit run as an integer, so "3.18" would follow "3.2" and
   // "-1" would precede "-2". When every key in the column is a number or blank, compare by
-  // value; blanks (and NaN) stay where the collator puts them, before every value when
-  // ascending. The choice is made for the whole column so the comparison stays a total order.
-  if (allNumeric) {
-    keyedRows.sort(
-      (left, right) =>
-        compareSortNumbers(left.number as SortNumber, right.number as SortNumber) * direction,
-    );
-  } else {
-    keyedRows.sort((left, right) => DEFAULT_SORT_COLLATOR.compare(left.key, right.key) * direction);
-  }
+  // value. Choose once for the whole column so the comparison stays a total order.
+  const missingLast = sortableColumn.sortMissingLast;
+  keyedRows.sort((left, right) => {
+    if (missingLast && (left.number === "blank" || right.number === "blank")) {
+      return Number(left.number === "blank") - Number(right.number === "blank");
+    }
+    const order = allNumeric
+      ? compareSortNumbers(left.number as SortNumber, right.number as SortNumber)
+      : DEFAULT_SORT_COLLATOR.compare(left.key, right.key);
+    return order * direction;
+  });
   const result = new Array<VioletDataGridDataRowLike<RowData>>(count);
   for (let i = 0; i < count; i += 1) {
     result[i] = keyedRows[i].row;
@@ -264,6 +266,7 @@ export interface CachedSortedRowsEntry<RowData = unknown> {
   sortColumnId: string | null;
   sortDirection: "ascending" | "descending" | null;
   sortMode: "local" | "external";
+  sortMissingLast: boolean | undefined;
   sortColumnSource: VioletDataGridDataColumnLike<RowData> | undefined;
   result: VioletDataGridDataRowLike<RowData>[];
 }
@@ -290,6 +293,7 @@ export function sortRowsCached<RowData>(options: {
     cached.sortColumnId === sortColumnId &&
     cached.sortDirection === sortDirection &&
     cached.sortMode === options.sortMode &&
+    cached.sortMissingLast === sortColumnSource?.sortMissingLast &&
     cached.sortColumnSource === sortColumnSource
   ) {
     return { result: cached.result, nextCached: cached };
@@ -310,6 +314,7 @@ export function sortRowsCached<RowData>(options: {
       sortColumnId,
       sortDirection,
       sortMode: options.sortMode,
+      sortMissingLast: sortColumnSource?.sortMissingLast,
       sortColumnSource,
       result,
     },

@@ -5,8 +5,10 @@ import {
   editorOptionsForColumn,
   serializeCellValue,
   sortRows,
+  sortRowsCached,
   stringifyCellValue,
   stringifyUnknown,
+  type VioletDataGridDataColumnLike,
 } from "./violet-data-grid-data";
 
 describe("violet-data-grid-data helpers", () => {
@@ -160,6 +162,46 @@ describe("violet-data-grid-data helpers", () => {
         booleanCellValue: Boolean,
       }),
     ).toBe("");
+  });
+
+  it.each([
+    { kind: "numeric", low: -2, high: -1 },
+    { kind: "text", low: "Alpha", high: "Zulu" },
+  ])("keeps missing $kind values last in either direction when requested", ({ low, high }) => {
+    const missing = [null, "  ", undefined, Number.NaN, ""];
+    const values = [null, high, ...missing.slice(1), low];
+    const rows = values.map((key, i) => ({ id: String(i), data: { key } }));
+    const columns = [{ id: "key", sortable: true, sortMissingLast: true }];
+    const sortBy = (direction: "ascending" | "descending", sortMode: "local" | "external") =>
+      sortRows({ rows, columns, sort: { columnId: "key", direction }, sortMode }).map(
+        (row) => row.data.key,
+      );
+
+    expect(sortBy("ascending", "external")).toEqual(values);
+    expect.soft(sortBy("ascending", "local")).toEqual([low, high, ...missing]);
+    expect(sortBy("descending", "local")).toEqual([high, low, ...missing]);
+  });
+
+  it("refreshes the cached order when the same column changes its missing value setting", () => {
+    const rows = ["Zulu", null, Number.NaN, "Alpha"].map((key, i) => ({
+      id: String(i),
+      data: { key },
+    }));
+    const column: VioletDataGridDataColumnLike = { id: "key", sortable: true };
+    const options = {
+      rows,
+      columns: [{ source: column }],
+      columnIndexById: new Map([["key", 0]]),
+      sort: { columnId: "key", direction: "ascending" as const },
+      sortMode: "local" as const,
+      sortCache: new WeakMap(),
+    };
+    const initial = sortRowsCached({ ...options, cached: null });
+    expect(initial.result.map((row) => row.data.key)).toEqual([null, "Alpha", Number.NaN, "Zulu"]);
+
+    column.sortMissingLast = true;
+    const updated = sortRowsCached({ ...options, cached: initial.nextCached });
+    expect(updated.result.map((row) => row.data.key)).toEqual(["Alpha", "Zulu", null, Number.NaN]);
   });
 
   it("sorts decimal and negative numbers by value, keeping blanks first when ascending", () => {

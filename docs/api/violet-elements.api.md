@@ -720,6 +720,7 @@ export interface VioletDataGridColumn<RowData = unknown> {
 	id: string;
 	label: string;
 	sortable?: boolean;
+	sortMissingLast?: boolean;
 	filterable?: boolean;
 	editable?: boolean;
 	editor?: VioletDataGridEditor;
@@ -3941,6 +3942,7 @@ export interface VioletDataGridColumn<RowData = unknown> {
 	id: string;
 	label: string;
 	sortable?: boolean;
+	sortMissingLast?: boolean;
 	filterable?: boolean;
 	editable?: boolean;
 	editor?: VioletDataGridEditor;
