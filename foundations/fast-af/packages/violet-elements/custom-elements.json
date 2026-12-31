@@ -39630,12 +39630,6 @@
                   "text": "void"
                 }
               },
-              "parameters": [
-                {
-                  "name": "wanted",
-                  "default": "() => true"
-                }
-              ],
               "description": "Focuses the first item on the next frame, so the panel is rendered, unless a keyboard open\n(or a key pressed since) already placed focus; the toggle event is async and would otherwise\noverride it."
             },
             {

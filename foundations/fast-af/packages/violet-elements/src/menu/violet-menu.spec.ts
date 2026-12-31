@@ -405,6 +405,78 @@ describe("violet-menu's open state (#4226)", () => {
         </violet-menu>
     `;
 
+  it("closes silently when moved and opens again on the next click", async () => {
+    const menu = await renderMenu(template);
+    const trigger = menu.querySelector("button")!;
+    trigger.click();
+    await untilOpen(menu);
+    const heard = listen(menu, ["open-change"]);
+    document.body.appendChild(document.createElement("div")).append(menu);
+    await settled();
+
+    const panel = menu.shadowRoot!.querySelector(".panel")!;
+    expect(panel.matches(":popover-open")).toBe(false);
+    expect(menu.open).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(heard).toEqual([]);
+
+    trigger.click();
+    await untilOpen(menu);
+    await nextFrame();
+    expect(panel.matches(":popover-open")).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(menu.querySelector("violet-menu-item"));
+    expect(heard).toEqual([["open-change", { open: true, reason: "trigger" }]]);
+  });
+
+  it("stays closed when moved before the opening toggle arrives", async () => {
+    const menu = await renderMenu(template);
+    const heard = listen(menu, ["open-change"]);
+    menu.show();
+    document.body.append(menu);
+    await settled();
+    expect(menu.shadowRoot!.querySelector(":popover-open")).toBeNull();
+    expect(menu.open).toBe(false);
+    expect(menu.querySelector("button")!.getAttribute("aria-expanded")).toBe("false");
+    expect(heard).toEqual([]);
+  });
+
+  it("respects focus moved outside while the newly opened panel stays visible", async () => {
+    const menu = await renderMenu(`${template}<button id="after">After</button>`);
+    const after = document.querySelector<HTMLButtonElement>("#after")!;
+    menu.show();
+    after.focus();
+    await untilOpen(menu);
+    await nextFrame();
+    expect(menu.shadowRoot!.querySelector(":popover-open")).not.toBeNull();
+    expect(document.activeElement).toBe(after);
+  });
+
+  it("closes and keeps focus outside after Tab in the first frame of an ordinary opening", async () => {
+    const menu = await renderMenu(`${template}<button id="after">After</button>`);
+    const trigger = menu.querySelector("button")!;
+    const after = document.querySelector("#after");
+    trigger.focus();
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      const opened = new Promise((resolve) =>
+        menu.addEventListener("open-change", resolve, { once: true }),
+      );
+      trigger.click();
+      await opened;
+      const heard = listen(menu, ["open-change"]);
+      await userEvent.tab();
+      expect(document.activeElement).toBe(after);
+      vi.advanceTimersToNextFrame();
+      expect(document.activeElement).toBe(after);
+      await vi.waitFor(() => expect(menu.open).toBe(false));
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(heard).toEqual([["open-change", { open: false, reason: "keyboard" }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("echoes a script's write and methods with no reason", async () => {
     const menu = await renderMenu(template);
     const heard = listen(menu, ["open-change"]);
