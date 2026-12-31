@@ -1,5 +1,11 @@
 # @lushly-dev/violet-elements
 
+## 0.2.0-preview.10
+
+### Patch Changes
+
+- [#6187](https://github.com/lushly-dev/afd/pull/6187) [`e40536a`](https://github.com/lushly-dev/afd/commit/e40536a6cea5f3c723e6be113b009af84be145fa) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-data-grid` no longer lets the second press of a double-click on an editable `select` cell open the browser's native dropdown list over the newly opened editor. A single click still opens the `select` editor, one Escape closes it even after a double-click, and a later separate click still opens the native list ([#6050](https://github.com/lushly-dev/afd/issues/6050)).
+
 ## 0.2.0-preview.9
 
 ### Minor Changes

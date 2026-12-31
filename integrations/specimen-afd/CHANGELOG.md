@@ -1,5 +1,30 @@
 # @lushly-dev/specimen-afd
 
+## 2.2.0-preview.9
+
+### Minor Changes
+
+- [#5575](https://github.com/lushly-dev/afd/pull/5575) [`0b3b431`](https://github.com/lushly-dev/afd/commit/0b3b431ba39b0655bc736326b1eb30d5559707cb) Thanks [@Falkicon](https://github.com/Falkicon)! - `specimen brief button text-field` (`specimen-brief` as an AFD command) tells an agent what it needs before it writes markup with a component library: each component's attributes and values, slots, events, usage and accessibility guidance and an example, and the rules they share, each saying what it rests on ([#5568](https://github.com/lushly-dev/afd/issues/5568)). It reads the component pack of the project or of a package it depends on, and runs no browser, server or network. Short names work, a name no library has returns the nearest real ones, `--file` briefs on what a page uses already, and the answer stays under 28,000 bytes, naming whatever it leaves out. `briefComponents` and `executeSpecimenBrief` are the same call as functions.
+
+- [#5781](https://github.com/lushly-dev/afd/pull/5781) [`304c891`](https://github.com/lushly-dev/afd/commit/304c89192d897af59873c79809e781dc2dbcd624) Thanks [@Falkicon](https://github.com/Falkicon)! - `specimen --help` lists every command with its purpose, and `specimen COMMAND --help` that command's arguments and options, each with what it does, its values and its range. Both were refused as an unknown command or option. Every request field now has a description in its schema, so an MCP client reads the same text from `afd-detail` or the tool list ([#5779](https://github.com/lushly-dev/afd/issues/5779)).
+
+- [#5205](https://github.com/lushly-dev/afd/pull/5205) [`2a47d19`](https://github.com/lushly-dev/afd/commit/2a47d19cfaf1b3b732fbc3ffad19c408985ffeed) Thanks [@Falkicon](https://github.com/Falkicon)! - Add Design Decisions Phase 6 variant lifecycle commands (`decision-discard` and `decision-restore`) across Specimen, `@lushly-dev/specimen-afd`, `@lushly-dev/specimen-cli`, and `endpoints/specimen-server` ([#2214](https://github.com/lushly-dev/afd/issues/2214)).
+
+  - **`decision-discard`** (`mutation: true`, `confirmPrompt`): moves kept variants of a current choice decision to `discarded`, records the current git revision in `discardedAt`, returns deletable exports (`module`, `exportName`) and `revision`, and refuses discarding the chosen variant (`CHOSEN_VARIANT` pointing to `supersedes`) or unknown variants (`VARIANT_NOT_FOUND`).
+  - **`decision-restore`** (`mutation: true`, `confirmPrompt`): moves discarded variants back to `kept` when their specimen exports still exist in the codebase, clearing their `discardedAt` entry; refuses missing exports with `EXPORT_MISSING` naming the missing export and `discardedAt` revision.
+  - Both commands enforce `confirmations: 'require-human'` form elicitation over MCP on `endpoints/specimen-server` and expose `--decision` / `--variants` flags plus positional arguments on `specimen-cli`.
+  - `decision-discard` and `decision-restore` are appended at indices 48–49 of `createSpecimenCommands`'s `readonly` return tuple (all 48 existing elements and the rest of the signature are unchanged). Note: callers asserting exact tuple length (`ReturnType<typeof createSpecimenCommands>['length']`) or using fixed-arity destructuring without a rest element will see a type error; iterating, spreading, registering, and indexing `0..47` remain compatible, and widening to `readonly ZodCommandDefinition[]` is deferred to the next `@lushly-dev/specimen-afd` major window.
+
+- [#4784](https://github.com/lushly-dev/afd/pull/4784) [`77155b7`](https://github.com/lushly-dev/afd/commit/77155b7933cc2eb2e6864b0fb426c0851880d1fd) Thanks [@Falkicon](https://github.com/Falkicon)! - Accept `keepPackPass` on `specimen-contract` (returning `packPass`) and `reusePass` on `specimen-pack` and `specimen-pack-check` (returning `firstPass`), documenting that a kept pass lives in one bench (an MCP session or the library, never across separate CLI calls) ([#4645](https://github.com/lushly-dev/afd/issues/4645)).
+
+- [#5638](https://github.com/lushly-dev/afd/pull/5638) [`c950274`](https://github.com/lushly-dev/afd/commit/c950274c4f9faf2aa6cbb5c27a48ad7c91957867) Thanks [@Falkicon](https://github.com/Falkicon)! - `specimen page-check FILE` (`specimen-page-check`, `checkPage`) opens a draft page once in a browser and reports its errors, the custom elements nothing defines, the accessibility rules it breaks and a screenshot's path. The draft is a story file the Specimen configuration need not list, and a project with no configuration works too ([#5569](https://github.com/lushly-dev/afd/issues/5569)).
+
+### Patch Changes
+
+- [#4288](https://github.com/lushly-dev/afd/pull/4288) [`766a414`](https://github.com/lushly-dev/afd/commit/766a414805b4bfd891031986198b888e58d3c033) Thanks [@Falkicon](https://github.com/Falkicon)! - `specimen-contract`'s description says that a project with guide files is also held to `component-state@1`, and its output schema takes the contract's `rules` as a list with each finding's `property` and `story` ([#4222](https://github.com/lushly-dev/afd/issues/4222)).
+
+  Breaking for a reader of the output: `rules` is now a list of rule sets, `['fastbot-parity@1']` or `['fastbot-parity@1', 'component-state@1']`, where it was the string `'fastbot-parity@1'`.
+
 ## 2.2.0-preview.8
 
 ### Minor Changes
