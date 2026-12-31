@@ -295,7 +295,7 @@ describe('unsafe token values (#1325)', () => {
 	});
 
 	describe('in the CSS export', () => {
-		it('writes a composite as JSON, as before, once its keys and leaves are safe', async () => {
+		it('refuses a composite with no CSS representation even when its leaves are safe', async () => {
 			await tokenAddCommand.handler(
 				{
 					nodeId: 'base',
@@ -306,8 +306,10 @@ describe('unsafe token values (#1325)', () => {
 				context,
 			);
 			const result = await exportCommand.handler({ nodeId: 'base', format: 'css' }, context);
-			expect(result.success).toBe(true);
-			expect(result.data?.content).toContain('--type-body: {"fontFamily":"Inter"');
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('INVALID_TOKEN_VALUE');
+			expect(result.error?.message).toContain('type.body');
+			expect(result.error?.suggestion).toBeTruthy();
 		});
 
 		it('refuses a token id that cannot be a CSS name', async () => {

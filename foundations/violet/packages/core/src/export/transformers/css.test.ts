@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { ResolvedToken } from '../../types/token.js';
+import type { TokenStateEntry } from '../../engine/resolution-cache.js';
+import { ChainTokens } from '../../engine/resolver.js';
+import { flattenTokenFile } from '../../token-files/flatten.js';
+import { type ResolvedToken, TokenMetadataSchema, type TokenValue } from '../../types/token.js';
 import { cssTransformer } from './css.js';
+import { scssTransformer } from './scss.js';
+import { tailwindTransformer } from './tailwind.js';
 
 const token = (
 	id: string,
@@ -66,12 +71,79 @@ describe('css transformer', () => {
 		expect(css).toContain('  /* Default gap */\n  --spacing-md: 16;');
 	});
 
-	it('serialises composite values as JSON', () => {
-		const css = cssTransformer.transform([
-			token('shadow.card', 0, { resolvedValue: { x: 0, y: 2, blur: 4 } }),
-		]);
+	const layer = {
+		inset: true,
+		offsetX: 0,
+		offsetY: { value: 2, unit: 'px' },
+		blur: '4px',
+		spread: '-1px',
+		color: '{ink}',
+	};
+	function shadow(value: unknown) {
+		const entries = flattenTokenFile({
+			ink: { $type: 'color', $value: '#123456' },
+			shadow: { card: { $type: 'shadow', $value: value } },
+		});
+		const state = new Map<string, TokenStateEntry>(
+			entries.map((entry) => [
+				entry.id,
+				{
+					value: entry.value as TokenValue,
+					metadata: TokenMetadataSchema.parse(entry.metadata),
+					resolvedAt: 'test',
+					valueFrom: 'test',
+					metadataFrom: 'test',
+					history: [],
+				},
+			]),
+		);
+		const card = new ChainTokens({ tokens: state, height: 0 }, ['test']).token('shadow.card');
+		if (!card) throw new Error('Missing shadow.card fixture');
+		return card;
+	}
 
-		expect(css).toContain('  --shadow-card: {"x":0,"y":2,"blur":4};');
+	it('exports a token file shadow as a box-shadow with the referenced colour', () => {
+		expect(cssTransformer.transform([shadow(layer)])).toContain(
+			'--shadow-card: inset 0 2px 4px -1px #123456;',
+		);
+		expect(cssTransformer.transform([shadow({ offsetX: 0, offsetY: '2px' })])).toContain(
+			'--shadow-card: 0 2px 0 0 currentColor;',
+		);
+	});
+
+	it('keeps shadow layers in order in CSS, SCSS and Tailwind', () => {
+		const card = shadow([layer, { ...layer, inset: false, offsetY: 0 }]);
+		const expected = 'inset 0 2px 4px -1px #123456, 0 0 4px -1px #123456';
+		expect(cssTransformer.transform([card])).toContain(expected);
+		expect(scssTransformer.transform([card], { groupByCategory: true })).toContain(
+			`$shadow-card: ${expected};`,
+		);
+		expect(tailwindTransformer.transform([card])).toContain(expected);
+	});
+
+	it('checks the assembled shadow even when its individual leaves are safe', () => {
+		for (const exporter of [cssTransformer, scssTransformer, tailwindTransformer]) {
+			for (const invalid of [
+				{ ...layer, blur: '-2px' },
+				{ ...layer, offsetX: '20%' },
+				[],
+				Array(7).fill(layer),
+			]) {
+				expect(() => exporter.transform([shadow(invalid)])).toThrow(/shadow.card.*shadow/);
+			}
+		}
+	});
+
+	it('refuses a colour that adds another shadow layer', () => {
+		const card = shadow({ ...layer, color: '#000, 20% 0 -5px #fff' });
+		expect(() => cssTransformer.transform([card])).toThrow(/shadow.card.*shadow/);
+	});
+
+	it('refuses unsupported CSS composites by name instead of writing JSON', () => {
+		const body = { fontFamily: 'Inter', fontSize: '14px' };
+		expect(() =>
+			cssTransformer.transform([{ ...token('type.body', JSON.stringify(body)), value: body }]),
+		).toThrow(/type.body.*composite/);
 	});
 
 	describe('outputReferences', () => {
