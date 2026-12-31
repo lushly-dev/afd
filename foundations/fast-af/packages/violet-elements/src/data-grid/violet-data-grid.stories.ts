@@ -1,4 +1,5 @@
 import { html } from "@lushly-dev/fast-element";
+import { claim } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -939,6 +940,54 @@ export const BareGrid: Story = {
     overscanCount: 5,
     rows,
     filterState: {},
+  },
+};
+
+const currant = rows[0]!.data;
+const flatRow = {
+  id: "flat",
+  data: { ...currant, botanicalName: "Ribes nigrum" },
+  cultivar: "Titania",
+};
+
+export const CellValues: Story = {
+  args: {
+    ...BareGrid.args,
+    selectionMode: "none",
+    columns: [
+      { id: "cultivar", label: "Cultivar" },
+      {
+        id: "commonName",
+        label: "Plant",
+        render: (data) => data.cultivar,
+        value: (data) => data.botanicalName,
+      },
+    ],
+    rows: [
+      { id: "nested", data: { ...flatRow.data, cultivar: "Titania" } },
+      flatRow,
+      { id: "fallback", data: currant },
+    ],
+  },
+  play: async ({ canvasElement }) => {
+    const grid = canvasElement.querySelector("violet-data-grid");
+    if (!grid) throw new Error("Expected the data grid to render.");
+    const cell = (row: string, column: string) =>
+      grid.shadowRoot
+        ?.querySelector(`td[data-row-id="${row}"][data-column-id="${column}"]`)
+        ?.textContent?.trim();
+
+    await waitFor(() => expect(cell("flat", "cultivar")).toBeDefined());
+    await claim(grid, "guide:data-grid.columns", "render-before-value-before-field", () =>
+      expect([
+        cell("nested", "commonName"),
+        cell("flat", "commonName"),
+        cell("fallback", "commonName"),
+      ]).toEqual(["Titania", "Ribes nigrum", "Black currant"]),
+    );
+    await claim(grid, "guide:data-grid.rows", "reads-only-nested-fields", () =>
+      expect([cell("nested", "cultivar"), cell("flat", "cultivar")]).toEqual(["Titania", ""]),
+    );
   },
 };
 

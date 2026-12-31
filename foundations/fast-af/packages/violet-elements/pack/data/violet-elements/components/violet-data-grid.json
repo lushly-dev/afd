@@ -548,6 +548,16 @@
 	"tag": "violet-data-grid",
 	"usage": [
 		{
+			"basis": "verified",
+			"id": "data-grid.columns",
+			"text": "Set columns to an array like [{ id: 'plant', label: 'Plant' }]. The id names a field in row.data. Cells use render(row.data) ?? value(row.data) ?? row.data[column.id], skipping callbacks you omit."
+		},
+		{
+			"basis": "verified",
+			"id": "data-grid.rows",
+			"text": "Set rows to an array of objects such as { id: 'r1', data: { plant: 'Black currant' } }. Put cell values inside data. The default lookup ignores fields beside id."
+		},
+		{
 			"basis": "authored",
 			"id": "data-grid.sort-missing-last",
 			"text": "Set sortMissingLast: true on a sortable column to keep blank or whitespace-only text, null, undefined and NaN last in both directions. Omit it for the default order. External sorting always keeps the supplied row order."
