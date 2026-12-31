@@ -250,6 +250,35 @@ describe('D271: a document that a connected app makes', () => {
 		await kernel.dispose();
 	});
 
+	it('reserves a template number until the unanswered creation expires', async () => {
+		let now = START;
+		const clock = { now: () => now };
+		const made = await started({ clock });
+		const second = await window2(made, { clock });
+		const input = { recent: true, template: 'post-card' };
+		const press = () => make({ ...second, scope: made.scope }, input);
+		try {
+			await otherSignsIn(second.kernel);
+			expect((await make(made, input)).data?.title).toBe('Postcard');
+			const answer = hold(made.app);
+			const first = make(made, input);
+			await vi.waitFor(() => expect(made.app.made).toBe(2));
+			made.app.gate = undefined;
+			const next = await press();
+			made.app.silent = true;
+			answer();
+			expect((await first).error?.code).toBe('DOCUMENT_OUTCOME_UNKNOWN');
+			made.app.silent = false;
+			expect(made.app.of(made.atlas)[1]?.title).toBe('Postcard 2');
+			expect(next.data?.title).toBe('Postcard 3');
+			now += ASKED_MS;
+			expect((await press()).data?.title).toBe('Postcard 2');
+		} finally {
+			await second.kernel.dispose();
+			await made.kernel.dispose();
+		}
+	});
+
 	it('keeps an explicit title separate from an unanswered numbered choice in New', async () => {
 		const made = await started();
 		const press = () => make(made, { recent: true });
