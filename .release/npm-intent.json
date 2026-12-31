@@ -1,20 +1,92 @@
 {
 	"schemaVersion": 1,
-	"selectedUnits": ["fast-element", "violet-elements"],
-	"inventoryHash": "f30fad23aec348db6481e581eadb94bdb384595a47b649724b3e544bd7ca85b2",
-	"sourceDigest": "3e99bd71ba0548018d34cc718d533b869a9e0f212670bc802b8203f44aa55852",
+	"selectedUnits": ["specimen", "specimen-afd", "specimen-cli", "violet-elements", "violet-npm"],
+	"inventoryHash": "0ad3b0079695697b838f8e09b95c2240a89f8b8f2c1e6ca02d32e0d873385bf6",
+	"sourceDigest": "2d1494286961d65dde763c94f14a87103391c84e1f4e94c130d553c056238e1a",
 	"distributions": [
 		{
-			"name": "@lushly-dev/fast-element",
-			"version": "3.1.4-preview.2",
-			"manifest": "foundations/fast-af/packages/element/packages/fast-element/package.json",
-			"manifestHash": "62138eba09828c4e2f80d4112bc25b33cdbe822367225a71b02d7f6f041036f2"
+			"name": "@lushly-dev/specimen",
+			"version": "2.2.0-preview.12",
+			"manifest": "foundations/specimen/package.json",
+			"manifestHash": "f615e19a9f818b023561768259748dd3daaf59a4a7d382f3fc7f060d3111679f"
+		},
+		{
+			"name": "@lushly-dev/specimen-host-darwin-arm64",
+			"version": "2.2.0-preview.12",
+			"manifest": "foundations/specimen/packages/host-darwin-arm64/package.json",
+			"manifestHash": "358760c357d82ca9385f8693e8df692a22278bb7cb258de06e11738369c2b376"
+		},
+		{
+			"name": "@lushly-dev/specimen-host-darwin-x64",
+			"version": "2.2.0-preview.12",
+			"manifest": "foundations/specimen/packages/host-darwin-x64/package.json",
+			"manifestHash": "d5f5f472b56d5b7f466101bd4f57a5615cce6ddb3bd5e072bf62c4ab64bca470"
+		},
+		{
+			"name": "@lushly-dev/specimen-host-linux-arm64-gnu",
+			"version": "2.2.0-preview.12",
+			"manifest": "foundations/specimen/packages/host-linux-arm64-gnu/package.json",
+			"manifestHash": "7676afdb71fbc2585b9567d5161dff82ca04ccedc54e6cf8a9e5868d1f5fda95"
+		},
+		{
+			"name": "@lushly-dev/specimen-host-linux-x64-gnu",
+			"version": "2.2.0-preview.12",
+			"manifest": "foundations/specimen/packages/host-linux-x64-gnu/package.json",
+			"manifestHash": "e85a2fba793fcb5f8b5743fa404a2292bc4d2d72a0fcb621cfa8f534f120a988"
+		},
+		{
+			"name": "@lushly-dev/specimen-host-win32-x64",
+			"version": "2.2.0-preview.12",
+			"manifest": "foundations/specimen/packages/host-win32-x64/package.json",
+			"manifestHash": "3f924ba4bdc276dfae59e6c79fe009af4bbd722fe4eba12653dac25eb2e8aaea"
+		},
+		{
+			"name": "@lushly-dev/specimen-afd",
+			"version": "2.2.0-preview.9",
+			"manifest": "integrations/specimen-afd/package.json",
+			"manifestHash": "7162d30070db44082cf1509b9f31dd283ee542d08dad21063cfe2f40226f29db"
+		},
+		{
+			"name": "@lushly-dev/specimen-cli",
+			"version": "2.2.0-preview.6",
+			"manifest": "endpoints/specimen-cli/package.json",
+			"manifestHash": "c3392c2a2d6aea162874d71f7b4065dfd3576a1fee9fcdc77fd7174d45f927cd"
 		},
 		{
 			"name": "@lushly-dev/violet-elements",
-			"version": "0.2.0-preview.9",
+			"version": "0.2.0-preview.10",
 			"manifest": "foundations/fast-af/packages/violet-elements/package.json",
-			"manifestHash": "5b4f0036c656825aa61f4a67244793a764791256c46bd4fe6d521c983f152647"
+			"manifestHash": "6eeb4a7296f58a6550e408b77dbc56339e8683bb42332387a9f7b229d0e2a4e1"
+		},
+		{
+			"name": "@lushly-dev/violet-core",
+			"version": "0.3.0-preview.9",
+			"manifest": "foundations/violet/packages/core/package.json",
+			"manifestHash": "c3af22994ac5ed159b53235f1dd2ebf33c3a4bc25b623b5ce7f6260d9b856c0c"
+		},
+		{
+			"name": "@lushly-dev/violet-runtime",
+			"version": "0.3.0-preview.9",
+			"manifest": "foundations/violet/packages/runtime/package.json",
+			"manifestHash": "ce51120af92c73e788ccbf430dd56afa2c4fc1766005766224b4d505dfa452e8"
+		},
+		{
+			"name": "@lushly-dev/violet-cli",
+			"version": "0.3.0-preview.9",
+			"manifest": "endpoints/violet-cli/package.json",
+			"manifestHash": "52cebaec7490232cb127c9c45604779a122b7ef405fb89a0342586d54c34eef4"
+		},
+		{
+			"name": "@lushly-dev/violet-server",
+			"version": "0.3.0-preview.9",
+			"manifest": "endpoints/violet-server/package.json",
+			"manifestHash": "1c331a7a19347bf5ee396ca91353c265265600cd22a2fb0db8d0d1c01af24e89"
+		},
+		{
+			"name": "@lushly-dev/violet-afd",
+			"version": "0.3.0-preview.9",
+			"manifest": "integrations/violet-afd/package.json",
+			"manifestHash": "9b7226872286d243ada0894d479293282ca6af8fd1ac3f72523897c8633ebe30"
 		}
 	]
 }
