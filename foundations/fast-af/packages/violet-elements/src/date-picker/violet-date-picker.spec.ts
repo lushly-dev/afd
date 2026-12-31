@@ -124,25 +124,56 @@ describe("violet-date-picker", () => {
     document.body.innerHTML = "";
   });
 
+  it.runIf(supportsSegmentedDateInput)(
+    "blocks submission after deleting the day until fully cleared",
+    async () => {
+      const { form, picker } = await renderInForm();
+      const input = getInput(picker);
+      const submit = vi.fn((event: Event) => event.preventDefault());
+      form.addEventListener("submit", submit);
+      input.focus();
+      await userEvent.keyboard("06112026");
+      expect(picker.value).toBe("2026-06-11");
+      await userEvent.keyboard("{ArrowLeft}{Backspace}");
+      expect(input.validity.badInput).toBe(true);
+      expect(picker.value).toBe("");
+      expect.soft(picker.validity.badInput).toBe(true);
+      expect.soft(picker.checkValidity()).toBe(false);
+      form.requestSubmit();
+      expect.soft(submit).not.toHaveBeenCalled();
+
+      await userEvent.keyboard("{ArrowLeft}{Backspace}{ArrowRight}{ArrowRight}{Backspace}");
+      expect(input.validity.badInput).toBe(false);
+      expect(picker.checkValidity()).toBe(true);
+      form.requestSubmit();
+      expect(submit).toHaveBeenCalledTimes(1);
+    },
+  );
+
   // The input reads "" while incomplete, as the default does, so a reset must write it anyway.
   it.runIf(supportsSegmentedDateInput)("clears an incomplete entry on form reset", async () => {
     document.body.innerHTML = `<form><violet-date-picker label="Due" name="when"></violet-date-picker></form>`;
     await customElements.whenDefined("violet-date-picker");
     await nextFrame();
     const form = document.querySelector("form") as HTMLFormElement;
-    const picker = document.querySelector("violet-date-picker") as HTMLElement & { value: string };
+    const picker = document.querySelector("violet-date-picker") as VioletDatePicker;
     const input = picker.shadowRoot?.querySelector("input") as HTMLInputElement;
 
-    await userEvent.click(input, { position: { x: 8, y: input.clientHeight / 2 } });
+    input.focus();
     await userEvent.keyboard("04");
     await nextFrame();
     expect(picker.value).toBe("");
     expect(input.validity.badInput).toBe(true);
+    expect(picker.validity.badInput).toBe(true);
+    picker.required = true;
+    expect(picker.validationMessage).toBe("Enter a valid date.");
+    picker.required = false;
 
     form.reset();
     await nextFrame();
 
     expect(input.validity.badInput).toBe(false);
+    expect(picker.checkValidity()).toBe(true);
     expect(input.value).toBe("");
     expect(picker.value).toBe("");
   });
@@ -158,7 +189,7 @@ describe("violet-date-picker", () => {
       const picker = document.querySelector("violet-date-picker") as VioletDatePicker;
       const input = picker.shadowRoot?.querySelector("input") as HTMLInputElement;
 
-      await userEvent.click(input, { position: { x: 8, y: input.clientHeight / 2 } });
+      input.focus();
       await userEvent.keyboard("{Backspace}");
       await nextFrame();
       expect(picker.value).toBe("");
@@ -167,6 +198,12 @@ describe("violet-date-picker", () => {
 
       expect(input.value).toBe("2026-04-15");
       expect(picker.value).toBe("2026-04-15");
+      expect(picker.checkValidity()).toBe(true);
+
+      await userEvent.keyboard("{Backspace}");
+      expect(picker.validity.badInput).toBe(true);
+      picker.value = "2026-06-11";
+      expect(picker.checkValidity()).toBe(true);
     },
   );
 

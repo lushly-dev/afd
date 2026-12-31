@@ -1,6 +1,6 @@
 import { Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { page, server, userEvent } from "vitest/browser";
 
 import "./violet-text-field.define";
 import type { VioletTextField } from "./violet-text-field";
@@ -874,6 +874,53 @@ describe("violet-text-field field errors", () => {
     await nextFrame();
     expect(field.shadowRoot?.querySelector(".error")).toBeNull();
   });
+
+  it.runIf(server.browser !== "webkit")(
+    "tracks incomplete date segments even when value stays empty",
+    async () => {
+      const { field } = await renderField({
+        configure: (field) => {
+          field.type = "date";
+        },
+      });
+      const control = input(field);
+      control.focus();
+      await userEvent.keyboard("06");
+      expect(control.validity.badInput).toBe(true);
+      expect(field.value).toBe("");
+      expect(field.validity.badInput).toBe(true);
+      field.required = true;
+      await nextFrame();
+      expect(field.validity.badInput).toBe(true);
+      expect(field.validity.valueMissing).toBe(control.validity.valueMissing);
+      field.required = false;
+      await nextFrame();
+      await userEvent.keyboard("{ArrowLeft}{Backspace}");
+      expect(control.validity.badInput).toBe(false);
+      expect(field.checkValidity()).toBe(true);
+    },
+  );
+
+  it.runIf(server.browser !== "webkit")(
+    "removes the native date error caption after clearing a partial entry",
+    async () => {
+      const { field } = await renderField({
+        configure: (field) => {
+          field.type = "date";
+          field.invalid = true;
+        },
+      });
+      const control = input(field);
+      control.focus();
+      await userEvent.keyboard("06");
+      await nextFrame();
+      expect(field.shadowRoot?.querySelector(".error")).not.toBeNull();
+      await userEvent.keyboard("{ArrowLeft}{Backspace}");
+      await nextFrame();
+      expect(control.validity.badInput).toBe(false);
+      expect(field.shadowRoot?.querySelector(".error")).toBeNull();
+    },
+  );
 
   it("updates number badInput errors on input and clears them on form reset", async () => {
     const { field, form } = await renderField({

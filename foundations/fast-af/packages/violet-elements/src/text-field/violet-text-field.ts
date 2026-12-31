@@ -383,6 +383,12 @@ export class VioletTextField extends FASTElement {
 
   public constructor() {
     super();
+    // Editing segments can change badInput without changing the empty value or firing input.
+    const refresh = () => {
+      if (this.type === "date") this.#syncFormState();
+    };
+    this.addEventListener("keyup", refresh);
+    this.addEventListener("focusout", refresh);
     this.#internals = this.attachInternals();
     violetTextFieldCount += 1;
     this.inputId = `violet-text-field-${violetTextFieldCount}`;
@@ -579,7 +585,11 @@ export class VioletTextField extends FASTElement {
 
     this.#setDisplayErrorText("");
 
-    if (this.required && !value.trim()) {
+    if (
+      this.required &&
+      !value.trim() &&
+      !(control?.type === "date" && control.validity.badInput)
+    ) {
       this.#internals.setValidity(
         { valueMissing: true },
         "Please fill out this field.",

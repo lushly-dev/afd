@@ -92,7 +92,7 @@ describe("violet-time-picker", () => {
     await customElements.whenDefined("violet-time-picker");
     await nextFrame();
     const form = document.querySelector("form") as HTMLFormElement;
-    const picker = document.querySelector("violet-time-picker") as HTMLElement & { value: string };
+    const picker = document.querySelector("violet-time-picker") as VioletTimePicker;
     const input = picker.shadowRoot?.querySelector("input") as HTMLInputElement;
 
     await userEvent.click(input, { position: { x: 8, y: input.clientHeight / 2 } });
@@ -100,11 +100,16 @@ describe("violet-time-picker", () => {
     await nextFrame();
     expect(picker.value).toBe("");
     expect(input.validity.badInput).toBe(true);
+    expect(picker.validity.badInput).toBe(true);
+    picker.required = true;
+    expect(picker.validationMessage).toBe("Enter a valid time.");
+    picker.required = false;
 
     form.reset();
     await nextFrame();
 
     expect(input.validity.badInput).toBe(false);
+    expect(picker.checkValidity()).toBe(true);
     expect(input.value).toBe("");
     expect(picker.value).toBe("");
   });
