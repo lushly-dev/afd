@@ -522,9 +522,9 @@ per-error rules after it. A suggestion still naming a dotted command, `violet ca
   (`DOCUMENT_NOT_FOUND` and the rest) before any below.
 - **Schemas.** JSON Schema, `additionalProperties: false`, in `schemas/<name>.input.json`. `node`
   and `token` are strings of 1 to 256 characters; `reason` is a string of 1 to 500. A token `value`
-  matches `@lushly-dev/violet-core/types`' `TokenValueSchema` (`string | number | object`, so
-  imported references, platform maps and composite values can be edited and undone without schema
-  rejection; `checkCssTokenValue` still guards unsafe CSS values). `limit` defaults as given and is
+  matches `@lushly-dev/violet-core/types`' `TokenValueSchema`. It accepts a string, number, object
+  or an array of those three kinds. Undo can restore imported shadow layers and easing curves in
+  order. `checkCssTokenValue` still checks each write for unsafe CSS. `limit` defaults as given and is
   bounded.
 - **Effects.** Queries are `["inspect"]`; mutations are `["store-write"]` and `undoable = true`,
   but `violet-tree-import` (`undoable` false). No command is `destructive`: each write is undoable
@@ -1016,7 +1016,8 @@ plugin", and "the boundary check is due with the first plugin that has a TypeScr
   own override, an add, a multi-change apply, a delete with `restore`, a constraint set (including
   a merged child rule set where the parent also has rules), the reset of a removed add, resetting a
   token with >50 historical overrides (collapsed to 1 inverse change), and undoing an edit on an
-  imported composite/reference token value.
+  imported composite/reference token value. Layered shadows cover a text override, resets on the
+  root and a child, and two overrides of the same shadow in a batch that also resets an easing curve.
 - **Port units** (`test/port.test.ts`): the store round trip (records out and in give equal
   exports); a seed built twice gives equal exports; the atomic import (a bad second file leaves the
   tree and `rev` as they were); the replacing-import guard (refused at `rev > syncedRev`, allowed

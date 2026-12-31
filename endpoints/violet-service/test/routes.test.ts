@@ -80,6 +80,21 @@ describe('REST routes build the right command input', () => {
 		expect(primary.metadata?.description).toBe('Primary brand color');
 	});
 
+	it('accepts layered shadows on token POST and PUT', async () => {
+		const value = [{ color: '#111111' }, { color: '#222222', inset: true }];
+		const added = await call('POST', '/api/v1/nodes/rt-root/tokens', {
+			token: 'shadow.card',
+			value,
+		});
+		expect(added.status).toBe(201);
+		const reversed = [...value].reverse();
+		const updated = await call('PUT', '/api/v1/nodes/rt-child/tokens/shadow.card', {
+			value: reversed,
+		});
+		expect(updated.status).toBe(200);
+		expect((await json(updated)).data.newValue).toEqual(reversed);
+	});
+
 	it('GET /nodes?type= filters by type', async () => {
 		const res = await call('GET', '/api/v1/nodes?type=theme');
 		expect(res.status).toBe(200);

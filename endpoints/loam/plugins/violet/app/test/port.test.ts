@@ -541,9 +541,12 @@ describe('undo acceptance tests for every undoable mutation (spec §5.7, §9.1)'
 			'violet-node-list',
 			{ document }
 		);
-		const exp = await kernel.call<{ content: { files: unknown[] } }>('violet-tree-export', {
-			document,
-		});
+		const exp = await kernel.call<{ content: { files: { content: string }[] } }>(
+			'violet-tree-export',
+			{
+				document,
+			}
+		);
 		expect(list.success).toBe(true);
 		expect(exp.success, JSON.stringify(exp.error)).toBe(true);
 		return {
@@ -575,6 +578,118 @@ describe('undo acceptance tests for every undoable mutation (spec §5.7, §9.1)'
 		expect(after.files).toEqual(before.files);
 		expect(after.unexported).toBe(before.unexported + 2);
 	}
+
+	const layers = [
+		{ color: '{color.ink}', offsetX: '0px', offsetY: '2px', blur: '4px', spread: '0px' },
+		{ color: '#ffffff', offsetX: '1px', offsetY: '0px', blur: '2px', spread: '0px', inset: true },
+	];
+
+	async function importShadow(kernel: Awaited<ReturnType<typeof bootKernel>>['kernel']) {
+		const document = await createDoc(kernel, 'blank');
+		const content = JSON.stringify({
+			$extensions: { 'dev.lushly.violet': { type: 'product' } },
+			color: { ink: { $type: 'color', $value: '#112233' } },
+			shadow: { card: { $type: 'shadow', $value: layers } },
+			motion: { ease: { $type: 'cubicBezier', $value: [0.1, 0, 0.4, 1] } },
+		});
+		const imported = await kernel.call('violet-tree-import', {
+			document,
+			content: { files: [{ name: 'root.tokens.json', content }] },
+		});
+		expect(imported.success, JSON.stringify(imported.error)).toBe(true);
+		return document;
+	}
+
+	it('restores a layered shadow after a text override', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const document = await importShadow(kernel);
+			await assertRoundTripUndo(kernel, document, 'violet-token-override', {
+				document,
+				node: 'root',
+				token: 'shadow.card',
+				value: 'none',
+			});
+			const exported = await snapshotTree(kernel, document);
+			expect(JSON.parse(exported.files?.[0]?.content ?? '{}').shadow.card.$value).toEqual(layers);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('undoes resets of a root shadow and a child shadow override', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const document = await importShadow(kernel);
+			const token = 'shadow.card';
+			await assertRoundTripUndo(kernel, document, 'violet-token-reset', {
+				document,
+				node: 'root',
+				token,
+			});
+			const child = await kernel.call('violet-node-create', {
+				document,
+				parent: 'root',
+				id: 'child',
+				type: 'theme',
+			});
+			expect(child.success, JSON.stringify(child.error)).toBe(true);
+			const target = { document, node: 'child', token };
+			const override = await kernel.call('violet-token-override', {
+				...target,
+				value: [...layers].reverse(),
+			});
+			expect(override.success, JSON.stringify(override.error)).toBe(true);
+			await assertRoundTripUndo(kernel, document, 'violet-token-reset', target);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('undoes repeated shadow overrides and a curve reset in one batch', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const document = await importShadow(kernel);
+			const batch = {
+				document,
+				node: 'root',
+				changes: [
+					{ operation: 'override', token: 'shadow.card', value: 'none' },
+					{ operation: 'reset', token: 'motion.ease' },
+					{ operation: 'override', token: 'shadow.card', value: [...layers].reverse() },
+				],
+			};
+			const preview = await kernel.call('violet-change-preview', batch);
+			expect(preview.success, JSON.stringify(preview.error)).toBe(true);
+			await assertRoundTripUndo(kernel, document, 'violet-change-apply', batch);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('keeps imported and added layers through tree export and reimport', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const document = await importShadow(kernel);
+			const added = await kernel.call('violet-token-add', {
+				document,
+				node: 'root',
+				token: 'shadow.panel',
+				value: layers,
+			});
+			expect(added.success, JSON.stringify(added.error)).toBe(true);
+			const { files } = await snapshotTree(kernel, document);
+			const copy = await createDoc(kernel, 'blank', 'Copy');
+			const imported = await kernel.call('violet-tree-import', {
+				document: copy,
+				content: { files },
+			});
+			expect(imported.success, JSON.stringify(imported.error)).toBe(true);
+			expect((await snapshotTree(kernel, copy)).files).toEqual(files);
+		} finally {
+			await kernel.dispose();
+		}
+	});
 
 	it('undoes inherited override, own override, add with metadata, reset of add with metadata, batch apply, node create/delete, >50 overrides, composite/ref value, and constraints', async () => {
 		const { kernel } = await bootKernel();

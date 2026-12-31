@@ -14,6 +14,16 @@ import {
 	subtractToken,
 } from './token-mutations.js';
 import { NodeSchema } from './types/node.js';
+import { TokenValueSchema } from './types/token.js';
+
+it('accepts flat token lists and rejects unsupported list members', () => {
+	for (const value of [[], ['none', { inset: true }], [0, 0.2, 0.8, 1]]) {
+		expect(TokenValueSchema.parse(value)).toEqual(value);
+	}
+	for (const value of [[true], [null], [['nested']]]) {
+		expect(TokenValueSchema.safeParse(value).success).toBe(false);
+	}
+});
 
 const NOW = '2026-10-29T00:00:00.000Z';
 
