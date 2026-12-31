@@ -44433,19 +44433,10 @@
             },
             {
               "kind": "field",
-              "name": "#describedByObserver",
+              "name": "#describedBy",
               "privacy": "private",
               "readonly": true,
-              "default": "new MutationObserver(() => this.#scheduleDescribedBySync())"
-            },
-            {
-              "kind": "field",
-              "name": "#describedBySyncScheduled",
-              "privacy": "private",
-              "type": {
-                "text": "boolean"
-              },
-              "default": "false"
+              "default": "new HostDescribedByController( this, () => this.#trigger, () => this.shadowRoot?.getElementById(this.describedBy) ?? null, )"
             },
             {
               "kind": "field",
@@ -44469,12 +44460,6 @@
             {
               "kind": "field",
               "name": "#handleDocumentPointerDown",
-              "privacy": "private",
-              "readonly": true
-            },
-            {
-              "kind": "field",
-              "name": "#handleFocusIn",
               "privacy": "private",
               "readonly": true
             },
@@ -44618,17 +44603,6 @@
             },
             {
               "kind": "method",
-              "name": "#scheduleDescribedBySync",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "void"
-                }
-              },
-              "description": "The caption elements render on the next update batch, so the trigger's description\nis re-synced once that batch has landed."
-            },
-            {
-              "kind": "method",
               "name": "#scrollActiveIntoView",
               "privacy": "private",
               "return": {
@@ -44724,17 +44698,6 @@
                   }
                 }
               ]
-            },
-            {
-              "kind": "method",
-              "name": "#syncDescribedBy",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "void"
-                }
-              },
-              "description": "Describes the trigger by the host's `aria-describedby` targets and the active error or\nsupporting text, as `violet-text-field` does (#5084); `syncHostDescribedBy` says how."
             },
             {
               "kind": "method",
@@ -45687,6 +45650,16 @@
           "description": "Keeps one or more internal controls' descriptions aligned with the host's `aria-describedby`\ntargets followed by the control's active caption(s), re-syncing on connect, host attribute\nchanges, `focusin` (late targets), and scheduled caption updates.",
           "name": "HostDescribedByController",
           "members": [
+            {
+              "kind": "field",
+              "name": "#beforeScheduledSync",
+              "privacy": "private",
+              "type": {
+                "text": "() => void | undefined"
+              },
+              "readonly": true,
+              "default": "beforeScheduledSync"
+            },
             {
               "kind": "field",
               "name": "#handleFocusIn",
@@ -52515,16 +52488,10 @@
             },
             {
               "kind": "field",
-              "name": "#describedByObserver",
+              "name": "#describedBy",
               "privacy": "private",
               "readonly": true,
-              "default": "new MutationObserver(() => this.#scheduleSync())"
-            },
-            {
-              "kind": "field",
-              "name": "#handleFocusIn",
-              "privacy": "private",
-              "readonly": true
+              "default": "new HostDescribedByController( this, () => this.shadowRoot?.querySelector(\"input\") ?? null, () => (this.displayErrorText && this.shadowRoot?.getElementById(this.errorId)) || this.shadowRoot?.getElementById(this.supportingId) || null, () => this.#syncFormState(), )"
             },
             {
               "kind": "field",
@@ -52534,17 +52501,6 @@
                 "text": "ElementInternals"
               },
               "readonly": true
-            },
-            {
-              "kind": "method",
-              "name": "#scheduleSync",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "void"
-                }
-              },
-              "description": "Template bindings flush on the next update batch, so validity derived from the inner\ninput and the describedby targets are re-synced once that batch has landed."
             },
             {
               "kind": "method",
@@ -52566,17 +52522,6 @@
             },
             {
               "kind": "method",
-              "name": "#syncDescribedBy",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "void"
-                }
-              },
-              "description": "Describes the input by the host's `aria-describedby` targets and the active error or\nsupporting text; `syncHostDescribedBy` says how."
-            },
-            {
-              "kind": "method",
               "name": "#syncFormState",
               "privacy": "private",
               "return": {
@@ -52584,15 +52529,6 @@
                   "text": "void"
                 }
               }
-            },
-            {
-              "kind": "field",
-              "name": "#syncScheduled",
-              "privacy": "private",
-              "type": {
-                "text": "boolean"
-              },
-              "default": "false"
             },
             {
               "kind": "method",

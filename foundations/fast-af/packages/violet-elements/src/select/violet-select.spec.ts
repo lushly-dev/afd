@@ -1,3 +1,4 @@
+import { Updates } from "@lushly-dev/fast-element";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cdp, server, userEvent } from "vitest/browser";
 
@@ -99,6 +100,45 @@ async function renderSelect(config?: RenderSelectOptions): Promise<VioletSelect>
 }
 
 describe("violet-select", () => {
+  it("links a caption shown while a description update is pending without refocusing", async () => {
+    const select = await renderSelect();
+    const control = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    control.focus();
+    const writes = vi.spyOn(control, "ariaDescribedByElements", "set");
+    select.supportingText = "";
+    // Render the caption behind the already queued description sync.
+    Updates.enqueue(() => {
+      for (let i = 0; i < 10; i++) {
+        select.supportingText = `Hint ${i}`;
+      }
+      select.errorText = "Choose a path.";
+      select.invalid = true;
+    });
+    await nextFrame();
+
+    const caption = select.shadowRoot?.querySelector('[part~="error-message"]');
+    expect(caption).toBeTruthy();
+    expect(select.shadowRoot?.activeElement).toBe(control);
+    expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([caption]);
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("drops a pending description on disconnect and links the caption on reconnect", async () => {
+    const select = await renderSelect();
+    const control = select.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+    const writes = vi.spyOn(control, "ariaDescribedByElements", "set");
+    select.supportingText = "New hint";
+    select.remove();
+    await nextFrame();
+    expect(writes).not.toHaveBeenCalled();
+
+    document.body.append(select);
+    await nextFrame();
+    const caption = select.shadowRoot?.querySelector('[part~="supporting-text"]');
+    expect(caption?.textContent?.trim()).toBe("New hint");
+    expect(Array.from(control.ariaDescribedByElements ?? [])).toEqual([caption]);
+  });
+
   afterEach(() => {
     document.body.innerHTML = "";
   });

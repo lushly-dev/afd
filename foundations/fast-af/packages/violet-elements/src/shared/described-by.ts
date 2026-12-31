@@ -80,6 +80,7 @@ export class HostDescribedByController {
   readonly #host: FASTElement;
   readonly #resolveControls: () => HTMLElement | readonly (HTMLElement | null)[] | null;
   readonly #resolveCaption: () => Element | readonly (Element | null)[] | null;
+  readonly #beforeScheduledSync?: () => void;
   readonly #observer: MutationObserver;
   readonly #handleFocusIn: () => void;
   /** The scheduled pass, or null. `again` asks for one more pass after it. */
@@ -89,7 +90,9 @@ export class HostDescribedByController {
     host: FASTElement,
     resolveControls: () => HTMLElement | readonly (HTMLElement | null)[] | null,
     resolveCaption: () => Element | readonly (Element | null)[] | null,
+    beforeScheduledSync?: () => void,
   ) {
+    this.#beforeScheduledSync = beforeScheduledSync;
     this.#host = host;
     this.#resolveControls = resolveControls;
     this.#resolveCaption = resolveCaption;
@@ -135,6 +138,8 @@ export class HostDescribedByController {
         if (this.#pending !== pass) {
           return;
         }
+        // A newly discovered native error shares this pass’s follow-up.
+        this.#beforeScheduledSync?.();
         this.#pending = null;
         this.sync();
         if (pass.again) {
