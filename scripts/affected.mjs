@@ -42,6 +42,7 @@
  *
  * AFD_WORKSPACE_CONCURRENCY=<n> runs `run`'s package scripts n at a time instead of pnpm's
  * default: 1 on a loaded machine, where parallel suites time out (#3055).
+ * AFD_SHARED_MACHINE=1 shares a local CPU budget across those packages during tests (#6541).
  */
 import { execFileSync } from 'node:child_process';
 import {
@@ -53,6 +54,7 @@ import {
 	realpathSync,
 	statSync,
 } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BASES, gitPath, resolveScope } from './affected/scope.mjs';
@@ -1083,10 +1085,34 @@ function lockfileStaged(runGit) {
  * reason its output does not name (#3453). A config that sets the option, or a caller that sets
  * `VITEST_FS_MODULE_CACHE`, still decides. Only this step is covered (`pnpm check` and `ci.yml`):
  * a workflow suite that runs `vitest` itself, such as Loam's, still uses the cache.
+ * For shared local tests, vitest-workers.mjs keeps each package’s ceiling within the CPU budget.
  */
-export function scriptEnvironment(script, environment = process.env) {
-	if (script !== 'test' || environment.VITEST_FS_MODULE_CACHE !== undefined) return environment;
-	return { ...environment, VITEST_FS_MODULE_CACHE: '0' };
+export function scriptEnvironment(
+	script,
+	environment = process.env,
+	cpus = availableParallelism(),
+	scope
+) {
+	if (script !== 'test') return environment;
+	const env = { VITEST_FS_MODULE_CACHE: '0', ...environment };
+	if (env.AFD_SHARED_MACHINE !== '1' || env.CI || env.VITEST_MAX_WORKERS !== undefined) return env;
+
+	// pnpm defaults to four slots. Only count packages this run sends to pnpm.
+	const slots = concurrencyOf(env.AFD_WORKSPACE_CONCURRENCY) ?? 4;
+	let parallel = slots;
+	if (scope && scope.mode !== 'all') {
+		const lane = leftToLanes(scope);
+		const count = scope.affected.filter((name) => !lane.has(name)).length;
+		if (count) parallel = Math.min(slots, count);
+	}
+	const workers = Math.max(1, Math.floor(cpus / (3 * parallel)));
+	env.VITEST_MAX_WORKERS = String(workers);
+	if (workers > 1) {
+		// Only pnpm's children know their package name. Clamp before Vitest reads its environment.
+		const preload = new URL('./vitest-workers.mjs', import.meta.url);
+		env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${preload.href}`].filter(Boolean).join(' ');
+	}
+	return env;
 }
 
 /**
@@ -1105,7 +1131,7 @@ export function runAffectedScript({
 			cwd: dir,
 			stdio: 'inherit',
 			shell: windows,
-			env: scriptEnvironment(script),
+			env: scriptEnvironment(script, process.env, availableParallelism(), scope),
 		}),
 	log = (line) => console.error(line),
 }) {

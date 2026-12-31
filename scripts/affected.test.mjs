@@ -2334,6 +2334,75 @@ test('a verify whose work never settles exits 13, not 0 (#3475)', (t) => {
 	assert.match(run.stderr, /unsettled top-level await/i);
 });
 
+test('shared local tests divide a third of available CPUs across pnpm slots (#6541)', () => {
+	const shared = { AFD_SHARED_MACHINE: '1' };
+	const workers = (env, cpus, script = 'test') =>
+		scriptEnvironment(script, env, cpus).VITEST_MAX_WORKERS;
+	assert.equal(workers(shared, 48), '4');
+	const scoped = (affected, mode = 'changed', cpus = 20) =>
+		scriptEnvironment('test', shared, cpus, { affected, mode }).VITEST_MAX_WORKERS;
+	assert.equal(scoped(['a']), '6');
+	assert.equal(scoped(['a', 'b']), '3');
+	const withLane = { affected: ['a', 'b'], mode: 'changed', lanes: [{ packages: ['b'] }] };
+	assert.equal(scriptEnvironment('test', shared, 20, withLane).VITEST_MAX_WORKERS, '6');
+	assert.equal(scoped(['a', 'b', 'c', 'd', 'e'], 'changed', 120), '10');
+	assert.equal(scoped(['a'], 'all'), '1');
+	assert.equal(workers(shared, 20), '1');
+	assert.equal(workers(shared, 2), '1');
+	assert.equal(workers({ ...shared, AFD_WORKSPACE_CONCURRENCY: '2' }, 20), '3');
+	assert.equal(workers({ ...shared, VITEST_FS_MODULE_CACHE: '1' }, 20), '1');
+	const explicit = { ...shared, VITEST_MAX_WORKERS: '7', NODE_OPTIONS: '--no-warnings' };
+	assert.equal(workers(explicit, 48), '7');
+	assert.equal(scriptEnvironment('test', explicit, 48).NODE_OPTIONS, explicit.NODE_OPTIONS);
+	assert.equal(workers({ ...shared, CI: 'true' }, 20), undefined);
+	assert.equal(workers({}, 20), undefined);
+	assert.equal(workers({ AFD_SHARED_MACHINE: '0' }, 20), undefined);
+	assert.equal(workers(shared, 20, 'build'), undefined);
+});
+
+test('shared tests respect serial files, package worker caps and Loam port bands', () => {
+	for (const [name, cpus, limit] of [
+		['loam-identity', 480, 1],
+		['specimen', 480, 2],
+		['specimen-cli', 480, 2],
+		['specimen-afd', 480, 2],
+		['loam-kernel', 480, 4],
+		['loam-host', 480, 32],
+		['loam-host', 24, 2],
+		['afd-core', 480, 40],
+	]) {
+		const env = scriptEnvironment('test', { AFD_SHARED_MACHINE: '1' }, cpus);
+		const actual = execFileSync(process.execPath, ['-p', 'process.env.VITEST_MAX_WORKERS'], {
+			env: { ...env, npm_package_name: `@lushly-dev/${name}` },
+			encoding: 'utf8',
+		});
+		assert.equal(actual.trim(), String(limit), name);
+	}
+});
+
+test('the worker ceilings match the Vitest configs used by workspace test scripts', async (t) => {
+	const root = join(import.meta.dirname, '..');
+	const original = process.env.VITEST_MAX_WORKERS;
+	delete process.env.VITEST_MAX_WORKERS;
+	t.after(() => {
+		if (original !== undefined) process.env.VITEST_MAX_WORKERS = original;
+	});
+	const { resolveConfig } = await import('vitest/node');
+	const { limits } = await import('./vitest-workers.mjs');
+	const expected = {};
+	for (const { name, dir } of readWorkspace(root)) {
+		const cwd = join(root, dir);
+		const script = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts?.test;
+		if (!script?.includes('vitest')) continue;
+		const config = script.match(/--config[=\s]+(\S+)/)?.[1];
+		const { test } = await resolveConfig({ root: cwd, config, watch: false });
+		if (test.fileParallelism === false || test.providedOptions.maxWorkers) {
+			expected[name] = test.maxWorkers;
+		}
+	}
+	assert.deepEqual(limits, expected);
+});
+
 test("the test run skips Vitest's on-disk module cache unless the caller chose (#3453)", () => {
 	assert.equal(scriptEnvironment('test', { PATH: '/bin' }).VITEST_FS_MODULE_CACHE, '0');
 	assert.equal(
