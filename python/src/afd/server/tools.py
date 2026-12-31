@@ -218,13 +218,17 @@ DiscoverToolSchema: dict[str, Any] = {
 DetailToolSchema: dict[str, Any] = {
     "name": "afd-detail",
     "title": "Describe commands",
-    "description": "Get the full input schema and metadata for one or more commands by name.",
+    "description": "Get input schemas and metadata by name. For several commands, set includeOutputSchema to false.",
     "inputSchema": {
         "type": "object",
         "properties": {
             "command": {
                 "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                 "description": "Command name or names (exact match, kebab-case). String or array of strings (max 10).",
+            },
+            "includeOutputSchema": {
+                "type": "boolean",
+                "description": "False omits output schemas. True returns one in full or up to 32768 bytes across several. Omit for all.",
             },
             "meta": {
                 "type": "object",

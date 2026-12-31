@@ -24,7 +24,7 @@ an unset field stays distinguishable from an explicit `false`.
 | `title` | string, a short human-readable label | None; nothing is derived from the name | The MCP tool `title` of the command's own tool, afd-detail, afd-help (full), `DirectRegistry.listCommands()`. Display text, so never in `_meta` ([Tool titles](#tool-titles)) |
 | `category` | string | None; grouping falls back to the name's first segment | `_meta`, afd-detail, afd-discover, afd-help (full), afd-docs headings, grouped tool names, `afd tools` groups |
 | Input schema | JSON Schema object (TypeScript: Zod `input`, or core `parameters`) | Required | Tool `inputSchema`, afd-detail, afd-schema, afd-docs parameter table. A command MAY add an advertised schema, shown on those surfaces while the registry validates with this one ([V1](./mcp-tools.md#v1-two-schemas-one-command)) |
-| Output schema (`returns`) | JSON Schema of `CommandResult.data` | None | `_meta.outputSchema`, afd-detail `outputSchema` |
+| Output schema (`returns`) | JSON Schema of `CommandResult.data` | None | `_meta.outputSchema`, afd-detail [`outputSchema` or `outputSchemaOmitted`](#output-schemas-in-afd-detail) |
 | `errors` | string[] of error codes | None | afd-detail |
 | `version` | string | None | afd-detail; results carry it as `metadata.commandVersion` |
 | `tags` | string[] | None | afd-detail, afd-help (full), afd-docs; afd-discover filters on it |
@@ -79,11 +79,31 @@ runs, and a server with no approval step refuses it, as [Approvals](#approvals) 
 | --- | --- |
 | tools/list `_meta` | `category`, `requires`, `mutation`, `destructive`, `undoable`, `approval`, `examples`, `outputSchema`, `contexts`, `scopes`, `confirmationMode`, `task`, `dev.afd/outputBudget` ([B1](./output-budgets.md#b1-the-declaration)), and the command's `toolMeta` entries |
 | tools/list `title` | `title`, on a command's own tool (individual, and first-class under hybrid); the meta-tools carry fixed titles |
-| afd-detail | `name`, `title`, `description`, `category`, `tags`, `mutation`, `executionTime`, `errors`, `inputSchema` (the advertised schema), `outputSchema`, `destructive`, `confirmPrompt`, `undoable`, `approval`, `handoff`, `handoffProtocol`, `version`, `callable`, `requires`, `examples`, `contexts`, `toolMeta`, `outputBudget`, `scopes`, `confirmationMode`, `task` |
+| afd-detail | `name`, `title`, `description`, `category`, `tags`, `mutation`, `executionTime`, `errors`, `inputSchema` (the advertised schema), `outputSchema`, `outputSchemaOmitted`, `destructive`, `confirmPrompt`, `undoable`, `approval`, `handoff`, `handoffProtocol`, `version`, `callable`, `requires`, `examples`, `contexts`, `toolMeta`, `outputBudget`, `scopes`, `confirmationMode`, `task` |
 | afd-discover | `name`, `description`, `category`, and `mutation` with `includeMutation` |
 | afd-help | `name`, `description`, `requires`; the `full` format adds `title`, `category`, `tags`, `mutation`, `destructive`, `undoable`, `examples`. On a hybrid server, `firstClass: true` for a first-class command, in both formats; next to `commands`, the server's `toolStrategy` and, on a hybrid server, `firstClassTools` ([H8](./tool-strategies.md#h8-what-afd-help-serverdiscover-and-afd-detail-report)) |
 | afd-docs | `category`, `name`, `description`, `tags`, `mutation`, `destructive`, `confirmPrompt`, `undoable`, `approval`, parameters |
 | afd-schema | `name`, `description`, `inputSchema` |
+
+### Output schemas in afd-detail
+
+`afd-detail` accepts an optional boolean `includeOutputSchema`. Omission and `null` keep the
+existing response, including every declared output schema. Other non-boolean values fail
+with `VALIDATION_ERROR`. Apply the ten-name limit first. Count each requested name, including
+repeats and misses. A command without a declared output schema has neither field.
+
+- `false` omits each declared schema with reason `not-requested`. Use it for multi-command lookups.
+- `true` with one name (also a one-element array) returns the complete schema at any size.
+- `true` with several names allows 32,768 bytes total for output schemas. In request order,
+  include each whole schema that fits and subtract its size. Skip any that would exceed the
+  remaining bytes with reason `too-long`. A later smaller schema can still fit.
+
+Every omission replaces `outputSchema` with `outputSchemaOmitted`. Its `bytes` counts the
+UTF-8 bytes of the schema itself in [canonical JSON](./output-budgets.md#b5-the-check-after-the-handler),
+including all schema keys. Its `suggestion` gives the single-command call, for example
+`afd-detail {"command":"todo-create","includeOutputSchema":true}`. See the
+[shared cases](./vectors/detail-output-schema.json). The proposed default change is tracked
+separately in [#6458](https://github.com/lushly-dev/afd/issues/6458).
 
 ## Confirmations
 

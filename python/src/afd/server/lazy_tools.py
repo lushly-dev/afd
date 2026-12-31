@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -11,6 +12,7 @@ from afd.core.approval import approval_mode
 from afd.core.command_tools import qualified_scopes
 from afd.core.commands import CommandDefinition, command_to_mcp_tool, serialize_command_examples
 from afd.core.errors import Recovery
+from afd.core.journal import canonical_json
 from afd.core.result import CommandResult, error, success
 from afd.core.similarity import find_similar_tools, truncate_name
 
@@ -283,9 +285,23 @@ def execute_detail(
             suggestion="Provide { command } with one command name or a list of up to 10.",
         )
     payload = raw_input or {}
+    include = payload.get("includeOutputSchema")
+    if include is not None and not isinstance(include, bool):
+        return error(
+            "VALIDATION_ERROR",
+            "includeOutputSchema must be a boolean",
+            suggestion="Pass true or false, or omit includeOutputSchema.",
+            details={"field": "includeOutputSchema"},
+        )
+    remaining = 32_768
     requested = payload.get("command")
     raw_names = requested if isinstance(requested, list) else [requested]
-    names = [name for name in raw_names if isinstance(name, str) and name][:10]
+    # Keep Python's legacy handling of empty names when the option is unset.
+    # Explicit requests count all strings, including misses, as the other ports do.
+    names = [name for name in raw_names if isinstance(name, str)]
+    if include is None:
+        names = [name for name in names if name]
+    names = names[:10]
     available_names = [command.name for command in all_registered_commands]
     command_map = {command.name: command for command in all_registered_commands}
 
@@ -346,6 +362,22 @@ def execute_detail(
                 command.output_budget.to_wire_dict() if command.output_budget is not None else None
             ),
         }
+        if command.returns is not None and (include is False or (include and len(names) > 1)):
+            size = len(canonical_json(command.returns).encode("utf-8"))
+            if include and size <= remaining:
+                remaining -= size
+            else:
+                del entry["outputSchema"]
+                retry = json.dumps(
+                    {"command": name, "includeOutputSchema": True},
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+                entry["outputSchemaOmitted"] = {
+                    "reason": "too-long" if include else "not-requested",
+                    "bytes": size,
+                    "suggestion": f"afd-detail {retry}",
+                }
         # Wire format: unset fields are omitted, never null.
         entries.append({key: value for key, value in entry.items() if value is not None})
 

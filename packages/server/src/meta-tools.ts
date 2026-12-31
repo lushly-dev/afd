@@ -143,6 +143,12 @@ export const detailArgsSchema = z.object({
 		.describe(
 			'Command name or names (exact match, kebab-case). String or array of strings (max 10).'
 		),
+	includeOutputSchema: z
+		.boolean()
+		.optional()
+		.describe(
+			'False omits output schemas. True returns one in full or up to 32768 bytes across several. Omit for all.'
+		),
 	meta: metaArgument,
 });
 
@@ -276,7 +282,7 @@ export const discoverTool = metaTool(
 export const detailTool = metaTool(
 	'afd-detail',
 	'Describe commands',
-	'Get the full input schema and metadata for one or more commands by name.',
+	'Get input schemas and metadata by name. For several commands, set includeOutputSchema to false.',
 	detailArgsSchema
 );
 

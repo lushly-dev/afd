@@ -389,4 +389,56 @@ TEST_CASE("the hybrid strategy is named hybrid") {
     CHECK(afd::mcp::tool_strategy_name(ToolStrategy::hybrid) == "hybrid");
 }
 
+TEST_CASE("afd-detail output schemas follow spec/vectors/detail-output-schema.json") {
+    const auto vectors = afd_test::load_vectors("detail-output-schema.json");
+    afd::CommandRegistry registry;
+    Json schemas = Json::object();
+    for (const auto& [name, size] : vectors.at("schemas").items()) {
+        afd::CommandDefinition command{
+            .name = name,
+            .description = "Test",
+            .handler = [](const Json&, afd::CommandContext&) { return afd::success(nullptr); },
+            .expose = {.mcp = true}};
+        if (!size.is_null()) {
+            schemas[name] =
+                Json{{"type", "string"},
+                     {"description", "é" + std::string(size.get<std::size_t>() - 36, 'x')}};
+            command.output_schema = schemas.at(name);
+        }
+        REQUIRE_FALSE(registry.register_command(std::move(command)));
+    }
+    auto server = StdioServer::create(registry, {});
+    REQUIRE(server);
+    for (const auto& row : vectors.at("cases")) {
+        const auto answer = call(**server, "afd-detail", row.at("input"));
+        if (row.contains("error")) {
+            CHECK(answer.at("error").at("code") == row.at("error"));
+            continue;
+        }
+        const auto& entries = answer.at("data");
+        REQUIRE(entries.size() == row.at("expected").size());
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto& entry = entries.at(i);
+            const auto name = entry.at("name").get<std::string>();
+            const auto& want = row.at("expected").at(i);
+            CHECK(entry.contains("outputSchema") == (want == "full"));
+            if (want == "full") {
+                CHECK(entry.at("outputSchema") == schemas.at(name));
+            }
+            if (want == "full" || want == "absent") {
+                CHECK_FALSE(entry.contains("outputSchemaOmitted"));
+            } else {
+                const Json retry{{"command", name}, {"includeOutputSchema", true}};
+                const Json note{{"reason", want},
+                                {"bytes", vectors.at("schemas").at(name)},
+                                {"suggestion", "afd-detail " + retry.dump()}};
+                CHECK(entry.at("outputSchemaOmitted") == note);
+            }
+        }
+        if (row.contains("underBytes")) {
+            CHECK(answer.dump().size() < row.at("underBytes").get<std::size_t>());
+        }
+    }
+}
+
 } // namespace hybrid_test

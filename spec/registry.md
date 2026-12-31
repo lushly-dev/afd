@@ -22,7 +22,7 @@ implementation of AFD implements all of it. Its version is [`VERSION`](./VERSION
 | Dispatch | [dispatch](./dispatch.md), [execution controls](./execution-controls.md), [context fields](./context-fields.md) | `vectors/dispatch.json`, `vectors/execution-controls.json`, the dispatch id in `vectors/journal-seams.json` |
 | Validation | [validation](./validation.md) | `vectors/validation.json` |
 | Batch and pipeline | [pipeline variables](./pipeline-variables.md) | `schema/batch.json`, `schema/pipeline.json`, `wire/batch-result.json`, `wire/pipeline-result.json`, `vectors/batch-controls.json`, `vectors/pipeline-variables.json` |
-| Exposure and the meta-tools | [command metadata](./command-metadata.md), [MCP tools](./mcp-tools.md), [tool strategies](./tool-strategies.md), [protocol conformance](./protocol-conformance.md) | `meta-tools.json`, `schema/output-envelope.json`, `vectors/output-schema.json`, `vectors/tool-strategies.json`, the `toolMetaKeys` of `vectors/mcp-resources.json`, `protocol-conformance.json` |
+| Exposure and the meta-tools | [command metadata](./command-metadata.md), [MCP tools](./mcp-tools.md), [tool strategies](./tool-strategies.md), [protocol conformance](./protocol-conformance.md) | `meta-tools.json`, `schema/output-envelope.json`, `vectors/detail-output-schema.json`, `vectors/output-schema.json`, `vectors/tool-strategies.json`, the `toolMetaKeys` of `vectors/mcp-resources.json`, `protocol-conformance.json` |
 
 Owning a rule and requiring it are kept apart. A profile owns the pages, cases and error codes that
 specify it, but the core may require any implementation to act on one of them:

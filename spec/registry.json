@@ -17,6 +17,7 @@
 		"vectors": [
 			"spec/vectors/batch-controls.json",
 			"spec/vectors/contract-advertisement.json",
+			"spec/vectors/detail-output-schema.json",
 			"spec/vectors/dispatch.json",
 			"spec/vectors/error-codes.json",
 			"spec/vectors/execution-controls.json",

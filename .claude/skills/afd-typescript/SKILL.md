@@ -129,6 +129,8 @@ Classic `z.object()` uses `$ZodObjectJIT` and probes `new Function` unless `jitl
 
 ### Tool strategies
 
+- For several commands, pass `includeOutputSchema: false` to `afd-detail`. Follow `outputSchemaOmitted.suggestion` for one complete schema. Omit the option to keep all schemas.
+
 `toolStrategy` defaults to `'individual'` on the server: one tool per command (#2632). `'grouped'` is the opt-in: one tool per group (`category`, else the first name segment) taking `{ action, params }`, `'lazy'` lists the five meta-tools and the context tools (agents run `afd-discover` → `afd-detail` → `afd-call`), and `'hybrid'` adds 1 to 8 `firstClassTools` to the lazy list. Every strategy lists the five meta-tools first. Every meta-tool is routable in every strategy, and so is any exposed command by its own name. Exact lists and order: `spec/tool-strategies.md`.
 
 - `createDirectToolSurface` also defaults to `'individual'`. Pass `strategy` when the in-process list must match a server that opts into another.
