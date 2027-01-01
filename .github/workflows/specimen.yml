@@ -69,8 +69,6 @@ permissions:
   contents: read
 
 env:
-  # Match loam-plugins.yml / loam.yml so Swatinem/rust-cache hashes the same CARGO_* env for
-  # shared-key entries like specimen-host-linux (#1683).
   CARGO_TERM_COLOR: always
 
 # A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
@@ -149,6 +147,40 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  linux-host:
+    # Build on the release image so the shared binary still targets glibc 2.35.
+    name: Linux x64 release host
+    needs: scope
+    if: >-
+      needs.scope.outputs.hosts == 'true' || needs.scope.outputs.stories == 'true' ||
+      needs.scope.outputs.run == 'true' || needs.scope.outputs.patterns == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        working-directory: foundations/specimen/host
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: foundations/specimen/host
+      - name: Native host release build
+        working-directory: foundations/specimen/host
+        run: cargo build --release --locked --target-dir target
+      - name: Build leaves tracked files unchanged
+        run: git diff --exit-code HEAD
+      - name: Share Linux x64 host
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: specimen-linux-x64
+          path: foundations/specimen/host/target/release/specimen-host
+          if-no-files-found: error
+          retention-days: 1
+
   host-packages:
     # The prebuilt hosts @lushly-dev/specimen installs as optional dependencies. Each is built on
     # the oldest image Playwright supports for its platform (Linux links glibc 2.35), the image
@@ -163,8 +195,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux-x64-gnu
-            os: ubuntu-22.04
           - platform: linux-arm64-gnu
             os: ubuntu-22.04-arm
           - platform: darwin-arm64
@@ -238,11 +268,81 @@ jobs:
             ${{ runner.temp }}/specimen-receipt/
           retention-days: 7
 
+  # Only this package waits for the Linux build. The other four start alongside it.
+  linux-host-package:
+    name: Prebuilt host (${{ matrix.platform }})
+    needs: [scope, linux-host]
+    if: needs.scope.outputs.hosts == 'true'
+    strategy:
+      matrix:
+        include:
+          - platform: linux-x64-gnu
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - run: pnpm -F "@lushly-dev/specimen-cli..." build
+      # Under a minute as a rule; apt held this step for 50 when a runner could not resolve Ubuntu's mirrors.
+      - uses: ./.github/actions/playwright-install
+        with:
+          package: '@lushly-dev/specimen'
+        timeout-minutes: 10
+      - name: Allow Chromium user namespaces under AppArmor
+        run: |
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            cache="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+            mapfile -t bins < <(find "$cache" -type f \( -name 'chrome-headless-shell' -o -name 'headless_shell' -o -name 'chrome' \) -executable | sort)
+            if [ "${#bins[@]}" -eq 0 ]; then
+              echo "No Playwright Chromium binaries found under $cache" >&2
+              exit 1
+            fi
+            {
+              echo 'abi <abi/4.0>,'
+              echo 'include <tunables/global>'
+              i=0
+              for bin in "${bins[@]}"; do
+                i=$((i + 1))
+                printf 'profile specimen-playwright-chromium-%d "%s" flags=(unconfined) {\n  userns,\n}\n' "$i" "$bin"
+              done
+            } | sudo tee /etc/apparmor.d/specimen-playwright-chromium >/dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/specimen-playwright-chromium
+          fi
+      - name: Download Linux x64 host
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: specimen-linux-x64
+          path: foundations/specimen/host/target/release
+      - name: Restore host executable bit
+        run: chmod +x foundations/specimen/host/target/release/specimen-host
+      - name: Packed consumers on this platform's host package
+        env:
+          SPECIMEN_CHROMIUM_SANDBOX: '1'
+        run: node tests/consumers/specimen/verify-artifacts.mjs --output "$RUNNER_TEMP/specimen-receipt"
+      - name: Pack the host package
+        run: |
+          node foundations/specimen/host/stage.mjs ${{ matrix.platform }}
+          pnpm -F @lushly-dev/specimen-host-${{ matrix.platform }} pack --pack-destination "$RUNNER_TEMP/specimen-host"
+      - name: Upload the host package and consumer receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: specimen-host-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/specimen-host/
+            ${{ runner.temp }}/specimen-receipt/
+          retention-days: 7
+
   stories:
     # AFD's FAST-AF stories: upstream's Storybook and Fastbot were not imported, so this is their
     # runner and their story contract.
     name: FAST-AF's stories on Specimen
-    needs: scope
+    needs: [scope, linux-host]
     if: needs.scope.outputs.stories == 'true'
     runs-on: ubuntu-latest
     # `actions: read` lists and downloads main's bench report (the size delta below).
@@ -279,20 +379,13 @@ jobs:
             } | sudo tee /etc/apparmor.d/specimen-playwright-chromium >/dev/null
             sudo apparmor_parser -r /etc/apparmor.d/specimen-playwright-chromium
           fi
-      - name: Install Rust toolchain
-        working-directory: foundations/specimen/host
-        run: rustup toolchain install
-      # Shared by this workflow's stories and Chromium jobs and loam.yml's: one entry for every
-      # ubuntu-latest release build of the host. Keyed per job, each kept its own 272 MB copy and
-      # the stories job rarely wrote one on main; an exact hit saves nothing (#1675).
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Download Linux x64 host
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: foundations/specimen/host
-          shared-key: specimen-host-linux
-      - name: Native host release build
-        run: pnpm -F @lushly-dev/specimen build:host
+          name: specimen-linux-x64
+          path: foundations/specimen/host/target/release
+      - name: Restore host executable bit
+        run: chmod +x foundations/specimen/host/target/release/specimen-host
       - name: Story typecheck, every story, the story contract, the review page's budgets and the component pack
         env:
           SPECIMEN_CHROMIUM_SANDBOX: '1'
@@ -353,7 +446,7 @@ jobs:
 
   browser-and-consumers:
     name: Specimen Chromium suite and packed consumers
-    needs: scope
+    needs: [scope, linux-host]
     if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -385,24 +478,17 @@ jobs:
             } | sudo tee /etc/apparmor.d/specimen-playwright-chromium >/dev/null
             sudo apparmor_parser -r /etc/apparmor.d/specimen-playwright-chromium
           fi
-      - name: Install Rust toolchain
-        working-directory: foundations/specimen/host
-        run: rustup toolchain install
-      # Shared by this workflow's stories and Chromium jobs and loam.yml's: one entry for every
-      # ubuntu-latest release build of the host. Keyed per job, each kept its own 272 MB copy and
-      # the stories job rarely wrote one on main; an exact hit saves nothing (#1675).
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Download Linux x64 host
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: foundations/specimen/host
-          shared-key: specimen-host-linux
-      - name: Native host release build
-        run: pnpm -F @lushly-dev/specimen build:host
+          name: specimen-linux-x64
+          path: foundations/specimen/host/target/release
+      - name: Restore host executable bit
+        run: chmod +x foundations/specimen/host/target/release/specimen-host
       - name: Full native suite (unit, resource, process-worker and Chromium)
         env:
           SPECIMEN_CHROMIUM_SANDBOX: '1'
-        run: pnpm -F @lushly-dev/specimen test:browser
+        run: pnpm -F @lushly-dev/specimen test:browser:prebuilt
       - name: Integration and endpoint suites
         env:
           SPECIMEN_CHROMIUM_SANDBOX: '1'
@@ -431,7 +517,7 @@ jobs:
     # The ten jobs of Patterns, against the built commands: Specimen's server and Umbel's components
     # plugin, each over MCP stdio (docs/features/complete/patterns/scenarios/, #3896).
     name: Patterns scenarios (Specimen and Umbel)
-    needs: scope
+    needs: [scope, linux-host]
     if: needs.scope.outputs.patterns == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -465,17 +551,13 @@ jobs:
             } | sudo tee /etc/apparmor.d/specimen-playwright-chromium >/dev/null
             sudo apparmor_parser -r /etc/apparmor.d/specimen-playwright-chromium
           fi
-      - name: Install Rust toolchain
-        working-directory: foundations/specimen/host
-        run: rustup toolchain install
-      - name: Cache cargo (native host)
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Download Linux x64 host
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: foundations/specimen/host
-          shared-key: specimen-host-linux
-      - name: Native host release build
-        run: pnpm -F @lushly-dev/specimen build:host
+          name: specimen-linux-x64
+          path: foundations/specimen/host/target/release
+      - name: Restore host executable bit
+        run: chmod +x foundations/specimen/host/target/release/specimen-host
       - name: Install Umbel's Rust toolchain
         working-directory: endpoints/umbel
         run: rustup toolchain install
@@ -485,9 +567,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/umbel
           key: patterns
-          # The job's second rust-cache. Its cleanup runs first and would delete the runner's own `cargo`, which the
-          # host's then needs: without it, the host's empties its target directory and saves 1 KB as the entry every
-          # other job shares, and each of them builds the host from nothing (#902).
           cache-bin: 'false'
       - name: Build umbel-first-party
         working-directory: endpoints/umbel

@@ -202,10 +202,11 @@ export const SUITES = [
 			},
 			{
 				"gate": "patterns",
-				"run": "pnpm -F @lushly-dev/specimen build:host",
+				"cwd": "foundations/specimen/host",
+				"run": "cargo build --release --locked --target-dir target",
 				"origin": {
-					"job": "Patterns scenarios (Specimen and Umbel)",
-					"leg": "Patterns scenarios (Specimen and Umbel)",
+					"job": "Linux x64 release host",
+					"leg": "Linux x64 release host",
 					"step": "Native host release build"
 				}
 			},
