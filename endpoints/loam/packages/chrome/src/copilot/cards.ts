@@ -11,9 +11,12 @@ import type {
 	CopilotConfirmationCardV1,
 	CopilotSuggestionCardV1,
 } from '@lushly-dev/loam-kernel/copilot';
-import { inputWords, named, previewWords, visible } from '../preview-words.js';
+import type { Details, PageReaders } from '../elements/page-reader.js';
+import * as words from '../preview-words.js';
 import { chainWords } from '../settings/autonomy-words.js';
 import type { CopilotPanelKernelV1 } from './conversation.js';
+
+const { isLong, listLines, named, UNLOADED, visible } = words;
 
 /** What `copilot-session-get` answers, as the cards read it. */
 export interface SessionRecordsV1 {
@@ -161,6 +164,72 @@ const inFlight = new WeakMap<HTMLElement, Set<string>>();
  */
 const batchFailures = new WeakMap<HTMLElement, Map<string, string>>();
 
+/** What a region's long inputs need (phase 4 specification, 7.2, #6491), loaded with the first of them. */
+interface LongInputs {
+	readers?: PageReaders;
+	loads?: 'now' | 'failed' | undefined;
+	/** What says once, for every card, that they did not load, and asks again. It stays while it is pressed. */
+	failure?: { element: HTMLElement; says: HTMLElement; again: HTMLElement };
+	/** Draw the region's latest records again, as they are. */
+	redraw(): void;
+}
+const longInputs = new WeakMap<HTMLElement, LongInputs>();
+
+async function loadReaders(region: HTMLElement, long: LongInputs): Promise<void> {
+	const root = region.getRootNode() as ShadowRoot;
+	const { failure } = long;
+	long.loads = 'now';
+	if (failure) {
+		failure.says.textContent = 'Getting the input ready…';
+		failure.again.setAttribute('aria-disabled', 'true');
+	}
+	const pressed = failure !== undefined && root.activeElement === failure.again;
+	try {
+		long.readers = await words.pageReaders(words, root);
+		long.loads = undefined;
+		delete long.failure;
+	} catch (cause) {
+		reportError(cause);
+		long.loads = 'failed';
+		long.failure ??= failureOf(region, long);
+	}
+	long.redraw();
+	// Said once it is there to be heard, and no more when the cards are read again.
+	long.failure?.says.replaceChildren(UNLOADED);
+	long.failure?.again.removeAttribute('aria-disabled');
+	// The button that had the keyboard's place is gone, unless the person moved on before.
+	// A new card shows what it holds in the next frame.
+	if (pressed)
+		requestAnimationFrame(() => {
+			const { activeElement, body } = region.ownerDocument;
+			if (activeElement === body) region.querySelector<HTMLElement>('.details')?.focus();
+		});
+}
+
+function failureOf(region: HTMLElement, long: LongInputs): NonNullable<LongInputs['failure']> {
+	const doc = region.ownerDocument;
+	const element = doc.createElement('div');
+	element.className = 'card unit-failure';
+	const says = doc.createElement('p');
+	says.setAttribute('role', 'status');
+	const again = doc.createElement('violet-button');
+	again.setAttribute('appearance', 'secondary');
+	again.textContent = 'Try again';
+	again.addEventListener('click', () => {
+		if (long.loads === 'failed') void loadReaders(region, long);
+	});
+	element.append(says, again);
+	return { element, says, again };
+}
+
+/** Have `cards` in `region`, and move none that stays, so it keeps the keyboard's place. */
+function place(region: HTMLElement, cards: readonly HTMLElement[]): void {
+	const wanted = new Set<Element>(cards);
+	for (const child of [...region.children]) if (!wanted.has(child)) child.remove();
+	for (const [at, card] of cards.entries())
+		if (region.children[at] !== card) region.insertBefore(card, region.children[at] ?? null);
+}
+
 /** Builds the cards into `region`, by the DOM API, from the kernel's records. */
 export function renderCards(
 	region: HTMLElement,
@@ -169,6 +238,10 @@ export function renderCards(
 	answered: () => void,
 	appTitle: (instance: string) => string = (instance) => instance
 ): void {
+	const redraw = () => renderCards(region, records, kernel, answered, appTitle);
+	const long: LongInputs = Object.assign(longInputs.get(region) ?? {}, { redraw });
+	longInputs.set(region, long);
+	const put = long.readers?.draw();
 	const titleOf = (instance: string) => named(appTitle(instance));
 	const doc = region.ownerDocument;
 	const reasons = refused.get(region) ?? new Map<string, string>();
@@ -232,6 +305,7 @@ export function renderCards(
 		made.addEventListener('click', (event) => {
 			if (!event.isTrusted || made.hasAttribute('disabled') || busy.has(id)) return;
 			busy.add(id);
+			long.readers?.again(id);
 			made.setAttribute('disabled', '');
 			const holder = made.parentElement;
 			const siblings = holder?.classList.contains('group-actions')
@@ -324,6 +398,59 @@ export function renderCards(
 		});
 		return made;
 	};
+	/** The pending confirmations whose input or preview can't all be reached yet, so nothing may confirm them. */
+	const unread = new Set<string>();
+	/** Whether a card waits for the readers to load. */
+	let unloaded = false;
+	/** Whether a card waits for the next drawing to have its long input, so many of them hold nothing up. */
+	let unmade = false;
+	/**
+	 * What a card asks a person to read, as text, or in parts when it is long. `gate` lets a button answer only once all
+	 * of it can be reached.
+	 */
+	const details = (
+		id: string,
+		asked: Details,
+		title: string,
+		answer?: string
+	): { parts: HTMLElement[]; gate?: (button: HTMLElement) => void } => {
+		if (!isLong(asked))
+			return {
+				parts: listLines({ input: asked.input, preview: asked.preview }).map(([name, line]) =>
+					text('p', line, `card-${name}`)
+				),
+			};
+		if (long.readers?.ready(id)) {
+			const reader = long.readers.of(id, asked, title, answer);
+			if (answer && reader.waits()) unread.add(id);
+			const part = text('div', '', 'card-reader in-page');
+			part.append(reader.element);
+			const gate = (button: HTMLElement) => {
+				if (!reader.waits()) return;
+				turnOff(button);
+				long.readers?.gate(reader, button, () => {
+					delete button.dataset.groupBlocked;
+					// The group may be confirmed too, once this was the last of it.
+					long.redraw();
+				});
+			};
+			return { parts: [part], gate };
+		}
+		if (answer) unread.add(id);
+		const says = long.failure ? 'The input did not load.' : 'Getting the input ready…';
+		if (long.readers) unmade = true;
+		else unloaded = true;
+		if (unloaded && !long.loads) void loadReaders(region, long);
+		return { parts: [text('p', says, 'card-why')], gate: turnOff };
+	};
+	/** Off for a reason of the card's own, which no answer that ends turns on again. */
+	const turnOff = (made: HTMLElement) => {
+		made.dataset.groupBlocked = 'true';
+		made.setAttribute('disabled', '');
+		made.setAttribute('aria-disabled', 'true');
+	};
+	/** What the cards drawn before it must settle: whether a whole group may be confirmed. */
+	const later: Array<() => void> = [];
 	const cards: HTMLElement[] = [];
 	const renderedGroups = new Set<string>();
 	for (const card of records?.confirmations ?? []) {
@@ -357,11 +484,22 @@ export function renderCards(
 						}),
 					true
 				);
-				if (blocker !== null) {
-					confirmAll.dataset.groupBlocked = 'true';
-					confirmAll.setAttribute('disabled', '');
-					confirmAll.setAttribute('aria-disabled', 'true');
-				}
+				if (blocker !== null) turnOff(confirmAll);
+				else
+					later.push(() => {
+						const waiting = groupCards.filter(({ id }) => unread.has(id)).length;
+						if (waiting === 0) return;
+						turnOff(confirmAll);
+						actions.before(
+							text(
+								'p',
+								long.failure
+									? 'Confirm all waits until every input below has loaded.'
+									: `Confirm all waits until you show the full input of ${waiting === 1 ? '1 action' : `${waiting} actions`} below.`,
+								'group-reason'
+							)
+						);
+					});
 				const declineBatch = groupCards.slice(0, CONFIRMATION_GROUP_MAX);
 				const declineLabel =
 					count > CONFIRMATION_GROUP_MAX
@@ -379,24 +517,42 @@ export function renderCards(
 				cards.push(header);
 			}
 		}
+		const title = visible(card.title);
+		const pending = card.state === 'pending';
+		const asked = askedWords(card, titleOf);
+		const reason = reasons.get(card.id) ?? failures.get(card.id);
+		// A card whose long input is read stays as it is for as long as it says the same.
+		const key = JSON.stringify([
+			card.state,
+			title,
+			card.header,
+			card.prompt,
+			asked,
+			reason,
+			busy.has(card.id),
+		]);
+		const kept = long.readers?.kept(card.id, key, card);
+		if (kept) {
+			if (pending && long.readers?.waits(card.id)) unread.add(card.id);
+			cards.push(kept);
+			continue;
+		}
 		const item = doc.createElement('violet-approval-card');
 		item.className = 'card';
 		item.dataset.notification = card.id;
 		item.setAttribute(
 			'state',
-			card.state === 'pending' ? 'pending' : card.state === 'confirmed' ? 'approved' : 'denied'
+			pending ? 'pending' : card.state === 'confirmed' ? 'approved' : 'denied'
 		);
 		const summary = doc.createElement('div');
 		summary.setAttribute('slot', 'summary');
-		const title = visible(card.title);
 		summary.append(text('p', visible(card.header), 'card-header'), text('p', title, 'card-title'));
 		const detail = doc.createElement('div');
 		detail.setAttribute('slot', 'detail');
-		detail.append(text('p', visible(card.prompt)), text('p', inputWords(card.input), 'card-input'));
-		// A released mounted command's preview, as text (phase 5 specification, 7.2).
-		for (const line of previewWords(card.preview)) detail.append(text('p', line, 'card-preview'));
-		for (const line of askedWords(card, titleOf)) detail.append(text('p', line, 'card-why'));
-		if (card.state !== 'pending') {
+		const { parts, gate } = details(card.id, card, title, pending ? 'Confirm' : undefined);
+		detail.append(text('p', visible(card.prompt)), ...parts);
+		for (const line of asked) detail.append(text('p', line, 'card-why'));
+		if (!pending) {
 			detail.append(text('p', endedWords(card.state), 'card-ended'));
 			const failure = failures.get(card.id);
 			if (failure) {
@@ -406,7 +562,7 @@ export function renderCards(
 			}
 		}
 		item.append(summary, detail);
-		if (card.state === 'pending') {
+		if (pending) {
 			const confirm = button(
 				card.id,
 				`Confirm ${title}`,
@@ -418,18 +574,32 @@ export function renderCards(
 			);
 			confirm.setAttribute('slot', 'actions');
 			decline.setAttribute('slot', 'actions');
+			gate?.(confirm);
 			item.append(confirm, decline, ...reasonOf(card.id, 'detail', failures.get(card.id)));
 		}
+		long.readers?.keep(card.id, key, item);
 		cards.push(item);
 	}
+	for (const settle of later) settle();
 	for (const card of records?.suggestions ?? []) {
+		const key = JSON.stringify([
+			card.ran,
+			card.sources.map(titleOf),
+			reasons.get(card.id),
+			busy.has(card.id),
+		]);
+		const kept = long.readers?.kept(card.id, key, card);
+		if (kept) {
+			cards.push(kept);
+			continue;
+		}
 		const item = doc.createElement('div');
 		item.className = 'card suggestion';
 		item.dataset.suggestion = card.id;
 		item.append(
 			text('p', `Suggested: ${card.command}`, 'card-title'),
 			text('p', 'Your setting lets the copilot only suggest this, so it ran nothing.'),
-			text('p', inputWords(card.input), 'card-input')
+			...details(card.id, { input: card.input }, visible(card.command)).parts
 		);
 		if (card.sources.length > 0)
 			item.append(text('p', taintWords(card.sources, titleOf), 'card-why'));
@@ -444,6 +614,7 @@ export function renderCards(
 				),
 				...reasonOf(card.id)
 			);
+		long.readers?.keep(card.id, key, item);
 		cards.push(item);
 	}
 	for (const turn of records?.turns ?? []) {
@@ -462,7 +633,11 @@ export function renderCards(
 	}
 	const taint = taintWords(records?.session.taint.map((entry) => entry.source) ?? [], titleOf);
 	if (taint) cards.push(text('p', taint, 'taint'));
-	region.replaceChildren(...cards);
+	if (unloaded && long.failure) cards.unshift(long.failure.element);
+	if (put) put(region, cards);
+	else if (long.failure) place(region, cards);
+	else region.replaceChildren(...cards);
+	if (unmade) setTimeout(() => long.redraw());
 	region.hidden = cards.length === 0;
 	// Named by what it holds: a taint mark or a failure alone waits on nobody (phase 8's Trial B read it as waiting).
 	const asks =

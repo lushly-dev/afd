@@ -5,6 +5,7 @@
  * read and Archive; "Mark all read" and "Archive all" act on every one but a confirmation waiting for an answer. A
  * confirmation (7.2, step 6) shows the shell's header, the app's text and the input, and Confirm and Decline, each
  * naming the command (15); one that ended says how, "Declined automatically" with how many calls the window refused.
+ * One whose input or preview is long is drawn by `long-question.ts`, loaded with the first such (#6491).
  * A path names a notice to open the inbox at, as a sticky toast's "Open inbox" does (6.7).
  *
  * Every read and write is a command: `notification-list`, `-read`, `-archive` and `-act`. Native controls with a
@@ -12,11 +13,11 @@
  */
 
 import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
-import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { edgeMark } from '../elements/edge-mark.js';
 import type { LoamShell } from '../elements/shell.js';
-import { cutWords } from './inbox-cut.js';
 import { accessChanged } from './inbox-words.js';
+import type { LongQuestion, LongQuestions } from './long-question.js';
 
 interface Answer<T = unknown> {
 	success: boolean;
@@ -237,11 +238,8 @@ export class LoamInbox extends HTMLElement {
 	#unsubscribe: (() => void) | null = null;
 	/** The notices whose action the person's press is running now. */
 	#acting = new Set<string>();
-	/**
-	 * A confirmation read whole by its id, where the list cut its input (the trust review's blocker 9) or its preview
-	 * (#2801).
-	 */
-	#whole = new Map<string, ConfirmationRecordV1>();
+	/** The confirmations whose input or preview is long, for the person whose they are. */
+	#long: LongQuestions | undefined;
 
 	constructor() {
 		super();
@@ -308,7 +306,7 @@ export class LoamInbox extends HTMLElement {
 		this.#reads++;
 		this.#cleared++;
 		this.#notices = [];
-		this.#whole.clear();
+		this.#long = undefined;
 		this.#cursor = null;
 		this.#unread = 0;
 		this.#render();
@@ -330,15 +328,10 @@ export class LoamInbox extends HTMLElement {
 		const target = this.#target;
 		if (target === undefined || !words) return;
 		const find = () => this.#list.querySelector<HTMLElement>(`[data-id="${CSS.escape(target)}"]`);
-		if (!find() && this.kernel) {
-			const cleared = this.#cleared;
-			const one = (await this.kernel.call<Page>('notification-list', {
-				notification: target,
-				body: true,
-			})) as Answer<Page>;
-			// A change of person or access since: the notice is theirs no longer (the reviews' item 4).
-			if (cleared !== this.#cleared) return;
-			const found = one.success ? one.data?.notifications[0] : undefined;
+		if (!find()) {
+			const one = await this.#one(target);
+			if (!one) return;
+			const found = one.data?.notifications[0];
 			if (found && !this.#notices.some((each) => each.id === found.id)) {
 				this.#notices = [...this.#notices, found];
 				this.#render();
@@ -371,16 +364,56 @@ export class LoamInbox extends HTMLElement {
 		return made;
 	}
 
-	/** Load {@link words}, without which nothing is listed. One that failed is asked for again by the next read. */
-	async #load(): Promise<void> {
-		if (words) return;
+	/** One notice by its id, whole; nothing once the person or what they may enter changed (the reviews' item 4). */
+	async #one(id: string): Promise<Answer<Page> | undefined> {
+		const cleared = this.#cleared;
+		const answer = (await this.kernel?.call<Page>('notification-list', {
+			notification: id,
+			body: true,
+		})) as Answer<Page> | undefined;
+		const loaded = await this.#load(answer?.data?.notifications);
+		return loaded && cleared === this.#cleared ? answer : undefined;
+	}
+
+	/**
+	 * Load {@link words}, without which nothing is listed, and what a long question among `notices` needs, without which
+	 * it can't be confirmed. One that failed is asked for again by the next read. Whether the words are there.
+	 */
+	async #load(notices: NotificationV1[] = []): Promise<boolean> {
 		try {
-			words = await import('../preview-words.js');
-			this.#say('');
+			if (!words) {
+				words = await import('../preview-words.js');
+				this.#say('');
+			}
 		} catch (cause) {
 			reportError(cause);
 			this.#say('The inbox did not load. Check your connection, then open it again.');
+			return false;
 		}
+		try {
+			if (
+				!this.#long &&
+				notices.some((each) => each.confirmation && words.isLong(each.confirmation))
+			) {
+				const root = this.shadowRoot as ShadowRoot;
+				const [{ LongQuestions }, readers] = await Promise.all([
+					import('./long-question.js'),
+					words.pageReaders(words, root),
+				]);
+				this.#long = new LongQuestions(words, readers, root, {
+					whole: async (id) => {
+						const answer = await this.#one(id);
+						const whole = answer?.data?.notifications[0]?.confirmation;
+						if (answer && !whole) this.#say(failed(answer));
+						return whole;
+					},
+					render: () => this.#render(),
+				});
+			}
+		} catch (cause) {
+			reportError(cause);
+		}
+		return true;
 	}
 
 	/** Read the first page again, or with `more` the next one after it. */
@@ -388,24 +421,31 @@ export class LoamInbox extends HTMLElement {
 		const kernel = this.kernel;
 		if (!kernel) return;
 		const mine = ++this.#reads;
-		await this.#load();
-		if (!words) return;
-		const answer = (await kernel.call<Page>('notification-list', {
-			body: true,
-			limit: PAGE,
-			...(more && this.#cursor ? { cursor: this.#cursor } : {}),
-		})) as Answer<Page>;
-		if (mine !== this.#reads) return;
-		if (!answer.success || !answer.data) {
-			// Refused: what was read before may be another person's or out of reach now, so none of it stays.
-			this.#clear();
-			this.#say(failed(answer));
-			return;
-		}
-		const { notifications, cursor, unread } = answer.data;
-		this.#notices = more ? [...this.#notices, ...notifications] : notifications;
+		if (!(await this.#load())) return;
+		const notices = more ? [...this.#notices] : [];
+		const last = this.#notices.at(-1);
+		let cursor = more ? this.#cursor : null;
+		// As far down as it was shown, so what a person reads on a later page stays (#6491).
+		do {
+			const answer = (await kernel.call<Page>('notification-list', {
+				body: true,
+				limit: PAGE,
+				...(cursor ? { cursor } : {}),
+			})) as Answer<Page>;
+			if (mine !== this.#reads) return;
+			if (!answer.success || !answer.data) {
+				// Refused: what was read before may be another person's or out of reach now, so none of it stays.
+				this.#clear();
+				this.#say(failed(answer));
+				return;
+			}
+			notices.push(...answer.data.notifications);
+			({ cursor } = answer.data);
+			this.#unread = answer.data.unread;
+		} while (!more && cursor && last && last.createdAt < (notices.at(-1)?.createdAt ?? 0));
+		if (!(await this.#load(notices)) || mine !== this.#reads) return;
+		this.#notices = notices;
 		this.#cursor = cursor;
-		this.#unread = unread;
 		this.#render();
 	}
 
@@ -414,8 +454,9 @@ export class LoamInbox extends HTMLElement {
 		const keep = focused?.getAttribute('data-id');
 		const ordered = [...this.#notices.filter(waiting), ...this.#notices.filter((n) => !waiting(n))];
 		this.#count.textContent = this.#unread === 0 ? 'Nothing unread' : `${this.#unread} unread`;
-		this.#list.replaceChildren(
-			...(ordered.length === 0
+		const put = this.#long?.draw();
+		const items =
+			ordered.length === 0
 				? [
 						el(
 							'li',
@@ -423,15 +464,31 @@ export class LoamInbox extends HTMLElement {
 							'No notices. What apps, agents and the shell leave for you shows here.'
 						),
 					]
-				: ordered.map((notice) => this.#item(notice)))
-		);
+				: ordered.map(
+						(notice) => this.#long?.kept(notice, notice.id === this.#target) ?? this.#item(notice)
+					);
+		if (put) put(this.#list, items);
+		else this.#list.replaceChildren(...items);
 		this.#more.hidden = this.#cursor === null;
-		if (keep) this.#list.querySelector<HTMLElement>(`[data-id="${CSS.escape(keep)}"]`)?.focus();
+		// What is read in a long question keeps the keyboard's place itself.
+		if (keep && !this.shadowRoot?.activeElement)
+			this.#list.querySelector<HTMLElement>(`[data-id="${CSS.escape(keep)}"]`)?.focus();
 	}
 
 	/** Who left a notice (6.6), the kernel's owner line as a toast shows it; nothing for the shell's own. */
 	#from(notice: NotificationV1): string {
 		return words.ownerLine(notice.from);
+	}
+
+	/** A long question whose reader did not load: nothing confirms it. */
+	#unloaded(title: string): LongQuestion {
+		const show = this.#button('Try again', () => this.#read());
+		show.setAttribute('aria-label', `Try again to load the input of ${title}`);
+		return {
+			// The button stands among the answers where there are any, and here where the question ended.
+			body: [el('p', { class: 'body' }, words.UNLOADED), show],
+			show,
+		};
 	}
 
 	#item(notice: NotificationV1): HTMLElement {
@@ -441,8 +498,10 @@ export class LoamInbox extends HTMLElement {
 		const title = asked ? words.visible(notice.title) : notice.title;
 		const heading = el('h2', {}, title);
 		const pending = waiting(notice);
-		const whole = asked ? this.#whole.get(notice.id) : undefined;
-		const cut = cutWords(asked, whole !== undefined);
+		const long =
+			asked && words.isLong(asked)
+				? (this.#long?.of(notice, title, pending) ?? this.#unloaded(title))
+				: undefined;
 		const meta = [
 			pending ? 'Waiting for your answer' : asked ? endedWords(asked) : unread ? 'Unread' : '',
 			this.#from(notice),
@@ -472,41 +531,10 @@ export class LoamInbox extends HTMLElement {
 			...(asked
 				? [
 						el('p', { class: 'body' }, words.visible(asked.prompt)),
-						el(
-							'p',
-							{ class: 'body input' },
-							cut.includes('input')
-								? `The input is too long to list (${(asked.input as { bytes: number }).bytes} bytes)${pending ? ': show it before you answer' : ''}`
-								: words.inputWords(whole?.input ?? asked.input)
-						),
-						// A released mounted command's preview, as text (phase 5 specification, 7.2); a list cuts a long one (#2801).
-						...words
-							.previewWords(whole?.preview ?? asked.preview)
-							.map((line) => el('p', { class: 'body preview' }, line)),
-						// An `app-preview`'s grants and commands (phase 7's section 6), the draft author's words shown as text.
-						...(asked.grants ?? []).map((grant) =>
-							el(
-								'p',
-								{ class: 'body preview' },
-								`Grant ${grant.name}: ${words.visible(grant.reason ?? '')}`
-							)
-						),
-						...(asked.commands ?? []).map((command) =>
-							el(
-								'p',
-								{ class: 'body preview' },
-								`Command ${command.name}${command.title ? `: ${words.visible(command.title)}` : ''}`
-							)
-						),
-						...(cut.includes('preview')
-							? [
-									el(
-										'p',
-										{ class: 'body preview' },
-										`The preview is too long to list (${asked.preview?.bytes} bytes)${pending ? ': show it before you answer' : ''}`
-									),
-								]
-							: []),
+						...(long?.body ??
+							words
+								.listLines(asked)
+								.map(([name, line]) => el('p', { class: `body ${name}` }, line))),
 					]
 				: []),
 			actions
@@ -528,16 +556,13 @@ export class LoamInbox extends HTMLElement {
 			};
 			const decline = this.#button('Decline', answer('decline'), false, true);
 			decline.setAttribute('aria-label', `Decline ${title}`);
-			// The person sees the whole input and preview before Confirm is offered (blocker 9, #2801): read by its id, as a
-			// list never shows a long one.
-			if (cut) {
-				const show = this.#button(`Show the full ${cut}`, () => this.#readWhole(notice.id));
-				show.setAttribute('aria-label', `Show the full ${cut} of ${title}`);
-				actions.append(decline, show);
-			} else {
+			// The person can read the whole input and preview before Confirm is offered (blocker 9, #2801, #6491).
+			if (long?.show) actions.append(decline, long.show);
+			else {
 				const confirm = this.#button('Confirm', answer('confirm'), !asked.danger, true);
 				confirm.setAttribute('aria-label', `Confirm ${title}`);
 				if (asked.danger) confirm.classList.add('danger');
+				long?.gate?.(confirm);
 				actions.append(decline, confirm);
 			}
 		}
@@ -579,25 +604,8 @@ export class LoamInbox extends HTMLElement {
 					this.#write('notification-archive', { notification: notice.id }, () => 'Archived')
 				)
 			);
+		this.#long?.keep(notice, notice.id === this.#target, item);
 		return item;
-	}
-
-	/** Read one confirmation by its id, whose input and preview come whole, then show it. */
-	async #readWhole(id: string): Promise<void> {
-		const cleared = this.#cleared;
-		const answer = (await this.kernel?.call<Page>('notification-list', {
-			notification: id,
-			body: true,
-		})) as Answer<Page> | undefined;
-		// A change of person or access since: nothing of theirs is kept (the reviews' item 4).
-		if (cleared !== this.#cleared) return;
-		const found = answer?.success ? answer.data?.notifications[0] : undefined;
-		if (!found?.confirmation) {
-			if (answer) this.#say(failed(answer));
-			return;
-		}
-		this.#whole.set(id, found.confirmation);
-		this.#render();
 	}
 
 	/** A notice's link (10.1), formed as a toast's is, in the `overlays` chunk. */
@@ -617,8 +625,7 @@ export class LoamInbox extends HTMLElement {
 		input: Record<string, unknown>,
 		said: (data: Record<string, number>) => string
 	): Promise<void> {
-		await this.#load();
-		if (!words) return;
+		if (!(await this.#load())) return;
 		const answer = (await this.kernel?.call<Record<string, number>>(name, input)) as
 			| Answer<Record<string, number>>
 			| undefined;

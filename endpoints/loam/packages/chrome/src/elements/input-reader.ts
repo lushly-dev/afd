@@ -4,7 +4,7 @@
  * in the page. What fits is one region, `Details`, as it always was. What doesn't is read in parts: the first shows at
  * once and says what follows, and a button opens a reader that reaches every part. An answer other than no waits for that
  * button, not for a visit to every part. Built with the DOM API, for the root it stands in, whose fields and `.action`
- * buttons it takes the look of.
+ * buttons it takes the look of. In the page, among other questions, `page-reader.ts` keeps it and gives it that look.
  */
 
 import type { OverlayV1 } from '@lushly-dev/loam-sdk';
@@ -21,6 +21,18 @@ export interface InputReader {
 	onready?: () => void;
 	/** The ids of the lines that say what follows, for what they describe. */
 	notes: string;
+}
+
+/** Where a question stands among others in the page, and not by itself in the slot. */
+export interface InPage {
+	/** What the question is called, so that no two readers or their buttons have one name. */
+	title: string;
+	/** What no other reader in its root has, for its ids. */
+	key: string;
+	/** Whether the person asked for all of it already, so it opens by itself. */
+	open: boolean;
+	/** Whether the question went, so nothing more of it is made ready. */
+	gone(): boolean;
 }
 
 const STYLES = `
@@ -127,14 +139,16 @@ function* partsOf(words: string, letters: Words): Generator<Part, void> {
 }
 
 /**
- * The reader for the input of a question and its preview, in `root`, in the words of `shell`. `answer` is the label of the answer that waits.
+ * The reader for the input of a question and its preview, in `root`, in the words of `shell`. `answer` is the label of
+ * the answer that waits, or nothing where none does, as in a question that was answered.
  * `Changed since you looked.` stays first, and a preview too long to show beside its input has parts of its own.
  */
 export function inputReader(
 	shell: Words,
 	root: ShadowRoot,
 	{ input, preview }: Pick<NonNullable<OverlayV1['for']>, 'input' | 'preview'>,
-	answer: string
+	answer?: string,
+	page?: InPage
 ): InputReader {
 	if (!sheet) {
 		sheet = new CSSStyleSheet();
@@ -172,12 +186,17 @@ export function inputReader(
 					}))
 		);
 	};
+	/** `label`, with the question it is of where there are others. */
+	const named = (label: string): string => (page ? `${label} of ${page.title}` : label);
 	const regionOf = (label: string): HTMLElement => {
 		const region = el('p', 'details');
-		region.setAttribute('role', 'region');
-		region.setAttribute('aria-label', label);
+		// A landmark in the slot alone: a list of questions would have too many.
+		region.setAttribute('role', page ? 'group' : 'region');
+		region.setAttribute('aria-label', named(label));
+		if (page) region.tabIndex = 0;
 		return region;
 	};
+	const waits = answer ? ` ${answer} waits` : '';
 
 	const inputText = shell.inputWords(input);
 	const previewLines = shell.previewWords(preview);
@@ -205,11 +224,12 @@ export function inputReader(
 		const note = el(
 			'p',
 			'reader-note',
-			`Showing the first part of the ${name}. ${first.rest} ${answer} waits until you show the full ${name}.`
+			`Showing the first part of the ${name}. ${first.rest}${waits && `${waits} until you show the full ${name}.`}`
 		);
-		note.id = `reader-note-${name}`;
+		note.id = `reader-note-${name}${page ? `-${page.key}` : ''}`;
 		reader.notes = `${reader.notes} ${note.id}`.trim();
-		note.setAttribute('role', 'status');
+		// In a list, one speaks only once the person opens it: many are drawn at once.
+		if (!page) note.setAttribute('role', 'status');
 		const button = (label: string, press: (event: Event) => void): HTMLButtonElement => {
 			const made = el('button', 'action', label);
 			made.type = 'button';
@@ -242,11 +262,9 @@ export function inputReader(
 			const others = part.byOthers ? ' It starts inside a value written by others.' : '';
 			note.textContent = `${title}, part ${at + 1} of ${parts.length}.${others} ${part.rest || 'This is the last part.'}`;
 		};
-		// Previous comes first in this button's place, and does nothing yet, so a second press doesn't change the part.
-		const reveal = button(`Show full ${name}`, async (event) => {
-			// A script opens it no more than it answers, and it opens once.
-			if (!event.isTrusted || reveal.ariaDisabled === 'true') return;
+		const open = async (): Promise<void> => {
 			reveal.ariaDisabled = 'true';
+			note.setAttribute('role', 'status');
 			region.focus();
 			let turn = performance.now();
 			let yielded = false;
@@ -254,11 +272,12 @@ export function inputReader(
 				parts.push(part);
 				if (performance.now() - turn < TURN_MS) continue;
 				// Said once, since a screen reader reads it each time it is written.
-				if (!yielded) note.textContent = `Getting every part of the ${name}. ${answer} waits.`;
+				if (!yielded)
+					note.textContent = `Getting every part of the ${name}.${waits && `${waits}.`}`;
 				yielded = true;
 				await new Promise((resolve) => setTimeout(resolve));
-				// Answered meanwhile.
-				if (!region.isConnected) return;
+				// Answered meanwhile. In the page it may be out of the document for a while, as when a pane is closed.
+				if (page ? page.gone() : !region.isConnected) return;
 				turn = performance.now();
 			}
 			number.max = String(parts.length);
@@ -267,10 +286,17 @@ export function inputReader(
 			go(0);
 			waiting--;
 			if (!waiting) reader.onready?.();
+		};
+		// Previous comes first in this button's place, and does nothing yet, so a second press doesn't change the part.
+		const reveal = button(`Show full ${name}`, (event) => {
+			// A script opens it no more than it answers, and it opens once.
+			if (event.isTrusted && reveal.ariaDisabled !== 'true') void open();
 		});
+		if (page) reveal.setAttribute('aria-label', named(`Show full ${name}`));
 		const controls = el('div', 'reader-controls', reveal);
 		controls.setAttribute('role', 'group');
-		controls.setAttribute('aria-label', `${title} parts`);
+		controls.setAttribute('aria-label', named(`${title} parts`));
+		if (page?.open) void open();
 		return el('div', 'reader-section', note, controls, region);
 	};
 

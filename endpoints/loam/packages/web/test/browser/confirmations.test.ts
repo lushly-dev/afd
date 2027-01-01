@@ -614,7 +614,10 @@ describe('P4-E8: confirmations', () => {
 				'The preview is too long to list (65020 bytes): show it before you answer'
 			);
 			await show.click();
-			// Read by its id, whole: the end of the preview's text shows, and only then Confirm.
+			// Read by its id, whole: the end of the preview's text is in its last part (#6491), and only then Confirm.
+			const part = item.getByLabel('Go to part', { exact: true });
+			await part.fill('9999');
+			await part.press('Enter');
 			await expect
 				.poll(() => item.locator('.preview').allTextContents())
 				.toEqual(expect.arrayContaining([expect.stringContaining('the end')]));

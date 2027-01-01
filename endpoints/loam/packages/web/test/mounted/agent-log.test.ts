@@ -234,6 +234,58 @@ describe('the log of an agent outside Loam (#5745)', () => {
 		await expect.poll(() => focused(page), POLL).toMatch(/^Picture delete/);
 	});
 
+	it('has a long input read in parts on its line, before Confirm (#6491)', async () => {
+		const { page } = await desktop();
+		// A log and a kernel of the test's own, whose one question is long.
+		await log(page).evaluate((element) => {
+			const line = {
+				call: 'call_1',
+				agent: 'Claude Code',
+				state: 'asked',
+				command: 'a-b',
+				title: 'A b',
+				notification: 'ntf_1',
+				startedAt: 1,
+				at: 1,
+			};
+			const input = { long: 'אa'.repeat(4000), last: 'the very end' };
+			const record = { state: 'pending', title: 'A b', header: 'Asked', prompt: 'Run?', input };
+			const notice = { id: 'ntf_1', scope: 'workspace', confirmation: record };
+			const answered: unknown[] = [];
+			const kernel = {
+				call: async (name: string, input?: unknown) => {
+					if (name === 'notification-act') answered.push(input);
+					return name === 'notification-list'
+						? { success: true, data: { notifications: [notice] } }
+						: { success: true, data: { apps: [] } };
+				},
+			};
+			const panel = element.parentNode as ParentNode & Node;
+			element.remove();
+			Object.assign(element, { log: { lines: [line], subscribe: () => () => {} }, kernel });
+			panel.prepend(element);
+			Object.assign(window, { answered });
+		});
+		const question = lines(page).last().locator('.question');
+		const confirm = question.getByRole('button', { name: 'Confirm A b', exact: true });
+		await question.locator('.reader').waitFor(POLL);
+		expect(await question.locator('.block').count()).toBeLessThanOrEqual(24);
+		expect(await confirm.isDisabled()).toBe(true);
+		await question.getByRole('button', { name: 'Show full input of A b', exact: true }).click();
+		await expect.poll(() => confirm.isDisabled(), POLL).toBe(false);
+		const number = question.getByLabel('Go to part', { exact: true });
+		await number.fill('9999');
+		await number.press('Enter');
+		await expect
+			.poll(async () => (await question.locator('.details').textContent())?.endsWith('end"'), POLL)
+			.toBe(true);
+		expect(await axe(page)).toEqual([]);
+		await confirm.click();
+		expect(
+			await page.evaluate(() => (window as unknown as { answered: unknown[] }).answered)
+		).toEqual([{ notification: 'ntf_1', answer: 'confirm' }]);
+	});
+
 	it('takes a question away at once when another replaces it, and never puts focus on the next one’s button', async () => {
 		const { page } = await desktop();
 		// A log and a kernel of the test's own, whose second question is never read.

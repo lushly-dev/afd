@@ -195,8 +195,10 @@ async function inOrder(box: Locator, pieces: string[]): Promise<void> {
 	expect(Math.max(...tops) - Math.min(...tops), pieces.join(' ')).toBeLessThan(half);
 }
 
-/** What holds in each place: `box` is the input as it shows it. */
-async function reads(box: Locator): Promise<void> {
+/** What holds in each place: `box` is the input as it shows it, with `after` it in the same text. */
+async function reads(box: Locator, after: string[] = []): Promise<void> {
+	// In a list, one that is out of view is not laid out yet.
+	await box.scrollIntoViewIfNeeded();
 	// The rest of the key is on the next lines at most, never 60 lines away.
 	const [start, rest] = await places(box, ['first', 'everything']);
 	if (!start || !rest) throw new Error('No key to measure');
@@ -221,6 +223,7 @@ async function reads(box: Locator): Promise<void> {
 		'size: 5000',
 		`last: "e${'\u0301'.repeat(4)}${'\\u{301}'.repeat(26)}"`,
 		`high: "\u2068x${'\uFC5E'.repeat(4)}\u2066${'\\u{FC5E}'.repeat(36)}\u2069\u200B\u2069"`,
+		...after,
 	]);
 }
 
@@ -531,19 +534,23 @@ describe('#6490: an input hides nothing in the question that shows it', () => {
 		const { page, errors } = await openShell(browser, site.origin, {
 			viewport: { width: 1600, height: 900 },
 		});
-		await mountCards(page);
+		await mountCards(page, CARDS);
 		const cards = page.locator('#cards-test loam-copilot-panel .cards');
 		const card = cards.locator('violet-approval-card');
 		await card.waitFor();
 		expect(await card.locator('.card-header').textContent()).toBe('Mail\\u{202E} asks');
 		expect(await card.locator('.card-title').textContent()).toBe(SHOWN_TITLE);
 		expect(await card.locator('p').nth(2).textContent()).toBe(SHOWN_PROMPT);
-		await reads(card.locator('.card-input'));
-		await reads(cards.locator('.suggestion .card-input'));
 		// A server's preview is read in the same question, so nothing in it changes places either.
-		const preview = card.locator('.card-preview');
-		await inOrder(preview.nth(1), ['שם', '5']);
-		await inOrder(preview.nth(2), ['to', 'דנה', 'רון', 'Ada']);
+		const question = card.locator('.details');
+		await reads(question, [
+			'What tally-show shows it will do:',
+			'\u2068חדר\u2069: 7',
+			'cc: ["\u2068דנה\u2069", "\u2068רון\u2069", "Ada"]',
+		]);
+		await inOrder(question, ['חדר', '7']);
+		await inOrder(question, ['cc', 'דנה', 'רון', 'Ada']);
+		await reads(cards.locator('.suggestion .details'));
 		// The fake kernel refuses the answer.
 		await card.locator('violet-button').first().click();
 		await expect.poll(() => card.locator('.card-error').textContent()).toBe(SHOWN_REFUSAL);
@@ -756,6 +763,404 @@ describe('#6491: a long input is read in parts, and holds nothing up', () => {
 		await page.context().close();
 	});
 
+	/** The reader in the inbox's first question, and that question's answers. */
+	const inInbox = (page: Page) => {
+		const item = page.locator('loam-main loam-inbox .notice').first();
+		const named = (name: string) =>
+			item.getByRole('button', { name: `${name} ${SHOWN_TITLE}`, exact: true });
+		return {
+			item,
+			details: item.locator('.details'),
+			show: named('Show the full input of'),
+			confirm: named('Confirm'),
+			next: item.getByRole('button', { name: 'Next', exact: true }),
+		};
+	};
+
+	it('in the inbox: reads a fetched input to its end, and offers Confirm once every part is in reach', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		const long = 'אa'.repeat(4000);
+		await agentCall(page, 'tally-note', { long, last: 'the very end' });
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const { item, details, show, confirm, next } = inInbox(page);
+		await expect.poll(() => show.count()).toBe(1);
+		expect(await confirm.count()).toBe(0);
+		// A script can't open it for the person.
+		await show.evaluate((button: HTMLElement) => button.click());
+		const under = await show.evaluate((button) => {
+			const { left, top, width, height } = button.getBoundingClientRect();
+			return { x: left + width / 2, y: top + height / 2 };
+		});
+		expect(await details.count()).toBe(0);
+		await show.click();
+		await expect.poll(() => next.count()).toBe(1);
+		await expect.poll(() => confirm.getAttribute('aria-disabled')).toBe(null);
+		// Confirm may not come to stand under the pointer, or takes no press there for a moment.
+		expect(
+			await item.evaluate((notice, { x, y }) => {
+				const at = (notice.getRootNode() as ShadowRoot).elementFromPoint(x, y);
+				return at?.closest('button')?.textContent === 'Confirm';
+			}, under)
+		).toBe(false);
+		expect(await details.evaluate((region) => region.matches(':focus'))).toBe(true);
+		const parts = [await details.textContent()];
+		while ((await next.getAttribute('aria-disabled')) !== 'true') {
+			await next.click();
+			expect(await details.locator('.block').count()).toBeLessThanOrEqual(BLOCKS);
+			parts.push(await details.textContent());
+		}
+		expect(parts.length).toBeGreaterThan(1);
+		expect(parts.join('') === `long: "\u2068${long}\u2069"\nlast: "the very end"`).toBe(true);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	/** Go on to the second part, a little way down it, by the keyboard. What {@link stands} then finds. */
+	const readOn = async (item: Locator) => {
+		const details = item.locator('.details');
+		const next = item.getByRole('button', { name: 'Next', exact: true });
+		await next.focus();
+		await next.press('Enter');
+		expect(await details.evaluate((region) => region.scrollTop)).toBe(0);
+		await details.evaluate((region) => {
+			region.scrollTop = 40;
+		});
+		return stands(item);
+	};
+	/** Where a person is in a question: the part, how far down it, and the keyboard's place. */
+	const stands = async (item: Locator) => ({
+		part: (await item.locator('.reader-note').textContent())?.split('.')[0],
+		number: await item.getByLabel('Go to part', { exact: true }).inputValue(),
+		scrolled: await item.locator('.details').evaluate((region) => region.scrollTop),
+		next: await item
+			.getByRole('button', { name: 'Next', exact: true })
+			.evaluate((button) => button.matches(':focus')),
+	});
+	const SECOND = { number: '2', scrolled: 40, next: true };
+
+	it('in the inbox: a refresh leaves a person in the part they read', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await agentCall(page, 'tally-note', { long: 'אa'.repeat(4000), last: 'the very end' });
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const { item, show } = inInbox(page);
+		await show.click();
+		const read = page.locator('loam-main loam-inbox .notice', { has: page.locator('.reader') });
+		const before = await readOn(read);
+		expect(before).toMatchObject(SECOND);
+		expect(before.part).toMatch(/^Input, part 2 of \d+$/);
+		// Another notice comes, and the list is drawn again.
+		const element = await item.elementHandle();
+		await kernelCall(page, 'notification-push', { title: 'Nudge' });
+		await expect.poll(() => page.locator('loam-main loam-inbox .notice').count()).toBe(2);
+		expect(await stands(read)).toEqual(before);
+		// Nothing of the question was moved, which a screen reader would hear or lose its place by.
+		expect(await element?.evaluate((notice) => notice.isConnected)).toBe(true);
+		// The question itself is drawn anew, since it is read now.
+		await expect.poll(() => read.getAttribute('data-unread')).toBe('');
+		await kernelCall(page, 'notification-read', { all: true });
+		await expect.poll(() => read.getAttribute('data-unread')).toBe(null);
+		expect(await stands(read)).toEqual(before);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('in the inbox: a question on a later page stays as it is read, and one that ended is read without an answer', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'tally');
+		await agentCall(page, 'tally-note', { long: 'אa'.repeat(4000), last: 'the very end' });
+		await expect
+			.poll(async () => JSON.stringify(await kernelCall(page, 'notification-list', {})))
+			.toContain('confirmation');
+		for (const title of ['One', 'Two', 'Three'])
+			await kernelCall(page, 'notification-push', { title });
+		// The kernel's own pages, three notices long.
+		await page.evaluate(() => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, input?: { limit?: number }): Promise<unknown> };
+			};
+			const call = kernel.call.bind(kernel);
+			kernel.call = (name, input) =>
+				call(name, name === 'notification-list' && input?.limit ? { ...input, limit: 3 } : input);
+		});
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const inbox = page.locator('loam-main loam-inbox');
+		const show = inbox.getByRole('button', { name: /^Show the full input of / });
+		await expect.poll(() => inbox.locator('.notice').count()).toBe(3);
+		expect(await show.count()).toBe(0);
+		await inbox.getByRole('button', { name: 'Show more', exact: true }).click();
+		await show.click();
+		const read = inbox.locator('.notice', { has: page.locator('.reader') });
+		const before = await readOn(read);
+		expect(before).toMatchObject(SECOND);
+		await kernelCall(page, 'notification-push', { title: 'Nudge' });
+		await expect.poll(() => inbox.getByText('Nudge', { exact: true }).count()).toBe(1);
+		expect(await stands(read)).toEqual(before);
+		await read.getByRole('button', { name: /^Decline / }).click();
+		await expect.poll(() => read.getByRole('button', { name: /^Decline / }).count()).toBe(0);
+		// The page is loaded again, so nothing of it was read: it has no answers, and is read whole all the same.
+		await page.reload();
+		await show.click();
+		await expect
+			.poll(() => read.locator('.reader-note').textContent())
+			.toMatch(/^Input, part 1 of/);
+		expect(await read.getByRole('button', { name: /^Confirm / }).count()).toBe(0);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it("in the copilot's cards: Confirm all waits for the one long input, and each read of the cards keeps the part", async () => {
+		const { page, errors } = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		const ask = (id: string, title: string, input: unknown) => ({
+			...CARDS.confirmations[0],
+			id,
+			title,
+			input,
+			header: 'Copilot',
+			preview: undefined,
+			group: 'cps_00000000000000aa/1',
+			asked: {
+				mode: 'ask',
+				reason: 'policy',
+				sources: [],
+				chain: [{ id: 'default', mode: 'ask', as: 'mode' }],
+			},
+		});
+		const ids = ['ntf_aaaaaaaaaaaaaaaa', 'ntf_bbbbbbbbbbbbbbbb'];
+		await mountCards(page, {
+			...CARDS,
+			confirmations: [
+				ask(ids[0] as string, 'Keep one', { a: 1 }),
+				ask(ids[1] as string, 'Keep two', { long: 'אa'.repeat(4000), last: 'the very end' }),
+			],
+			suggestions: [],
+		});
+		const cards = page.locator('#cards-test loam-copilot-panel .cards');
+		const card = cards.locator(`[data-notification="${ids[1]}"]`);
+		const group = cards.locator('.confirmation-group-header');
+		const all = group.locator('violet-button').first();
+		const confirm = card.locator('violet-button').first();
+		const off = (button: Locator) => button.evaluate((one) => one.hasAttribute('disabled'));
+		await card.locator('.reader').waitFor();
+		expect(await card.locator('.block').count()).toBeLessThanOrEqual(BLOCKS);
+		expect(await group.locator('.group-reason').textContent()).toBe(
+			'Confirm all waits until you show the full input of 1 action below.'
+		);
+		expect(await off(all)).toBe(true);
+		expect(await off(confirm)).toBe(true);
+		expect(await off(cards.locator(`[data-notification="${ids[0]}"] violet-button`).first())).toBe(
+			false
+		);
+		const reveal = card.getByRole('button', { name: 'Show full input of Keep two', exact: true });
+		await reveal.evaluate((button: HTMLElement) => button.click());
+		expect(await off(confirm)).toBe(true);
+		await reveal.click();
+		await expect.poll(() => off(confirm)).toBe(false);
+		await expect.poll(() => off(all)).toBe(false);
+		expect(await group.locator('.group-reason').count()).toBe(0);
+		const before = await readOn(card);
+		expect(before).toMatchObject(SECOND);
+		const element = await card.elementHandle();
+		const refresh = () =>
+			page.evaluate(() =>
+				(
+					document.querySelector('#cards-test loam-copilot-panel') as unknown as {
+						refresh(): Promise<void>;
+					}
+				).refresh()
+			);
+		await refresh();
+		expect(await stands(card)).toEqual(before);
+		expect(await element?.evaluate((one) => one.isConnected)).toBe(true);
+		// A card that says something else is a new one, and the person stays where they were in it.
+		await page.evaluate(() => {
+			const { records } = window as unknown as {
+				records: { confirmations: Array<{ header: string }> };
+			};
+			for (const each of records.confirmations) each.header = 'The copilot';
+		});
+		await refresh();
+		await expect.poll(() => card.locator('.card-header').textContent()).toBe('The copilot');
+		await expect.poll(() => stands(card)).toEqual(before);
+		const number = card.getByLabel('Go to part', { exact: true });
+		await number.fill('9999');
+		await number.press('Enter');
+		await expect
+			.poll(async () => (await card.locator('.details').textContent())?.endsWith('very end"'))
+			.toBe(true);
+		expect(await axe(page)).toEqual([]);
+		await all.click();
+		const asked = () =>
+			page.evaluate(() => (window as unknown as { asked: Array<{ input: unknown }> }).asked);
+		await expect.poll(asked).toEqual([
+			{
+				name: 'confirmation-group-act',
+				input: { group: 'cps_00000000000000aa/1', confirmations: ids, answer: 'confirm' },
+			},
+		]);
+		// Another input under the same question is another question: nothing of it was read, so it waits again.
+		await page.evaluate(() => {
+			const { records } = window as unknown as {
+				records: { confirmations: Array<{ input: { last: string } }> };
+			};
+			for (const each of records.confirmations) each.input.last = 'another end';
+		});
+		await refresh();
+		await expect.poll(() => reveal.count()).toBe(1);
+		expect(await off(confirm)).toBe(true);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
+	it('asks again for the reader when it did not load, in the inbox and the cards, and confirms nothing before', async () => {
+		const { page } = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		await openApp(page, 'tally');
+		let blocked = true;
+		await page.route(/\/assets\/page-reader-[\w-]{8}\.js$/, (route) =>
+			blocked ? route.abort() : route.continue()
+		);
+		const long = { long: 'אa'.repeat(4000), last: 'the very end' };
+		await agentCall(page, 'tally-note', long);
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const inbox = page.locator('loam-main loam-inbox');
+		// The rest of the list is there, and the question may be declined.
+		await kernelCall(page, 'notification-push', { title: 'Nudge' });
+		await expect.poll(() => inbox.locator('.notice').count()).toBe(2);
+		expect(await inbox.getByRole('button', { name: /^Confirm / }).count()).toBe(0);
+		expect(await inbox.getByRole('button', { name: /^Decline / }).count()).toBe(1);
+		const retry = inbox.getByRole('button', { name: /^Try again to load the input of / });
+		expect(await retry.count()).toBe(1);
+		await inbox.getByRole('button', { name: /^Decline / }).click();
+		await expect.poll(() => inbox.getByRole('button', { name: /^Decline / }).count()).toBe(0);
+		await mountCards(page, {
+			...CARDS,
+			confirmations: [{ ...CARDS.confirmations[0], preview: undefined, input: long }],
+			suggestions: [],
+		});
+		const cards = page.locator('#cards-test .cards');
+		const says = cards.locator('.unit-failure [role="status"]');
+		const unloaded = 'The input did not load. Check your connection, then try again.';
+		await expect.poll(() => says.textContent()).toBe(unloaded);
+		const confirm = cards.locator('violet-button[slot="actions"]').first();
+		const off = () => confirm.evaluate((button) => button.hasAttribute('disabled'));
+		expect(await off()).toBe(true);
+		blocked = false;
+		// The keyboard goes from the button, which is gone then, to the text it asked for.
+		const again = cards.getByText('Try again', { exact: true });
+		await again.focus();
+		await again.press('Enter');
+		await expect.poll(() => cards.locator('.reader').count()).toBe(1);
+		await expect
+			.poll(() => cards.locator('.details').evaluate((region) => region.matches(':focus')))
+			.toBe(true);
+		expect(await says.count()).toBe(0);
+		expect(await off()).toBe(true);
+		await retry.click();
+		await expect
+			.poll(() => inbox.getByRole('button', { name: /^Show the full input of / }).count())
+			.toBe(1);
+		expect(await retry.count()).toBe(0);
+		await page.context().close();
+	});
+
+	it('lays out a part of each question alone, in a group of twenty and in a full inbox', async () => {
+		const { page, errors } = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		await openApp(page, 'tally');
+		const many = (count: number, input: unknown) =>
+			Array.from({ length: count }, (_, at) => ({
+				...CARDS.confirmations[0],
+				id: `ntf_${String(at).padStart(16, '0')}`,
+				preview: undefined,
+				group: 'cps_00000000000000aa/1',
+				input,
+			}));
+		await mountCards(page, {
+			...CARDS,
+			confirmations: many(20, { long: 'אa'.repeat(8000) }),
+			suggestions: [],
+		});
+		const cards = page.locator('#cards-test violet-approval-card');
+		await expect.poll(() => cards.locator('.reader').count(), { timeout: 10_000 }).toBe(20);
+		const most = (boxes: Locator) =>
+			boxes.evaluateAll((all) =>
+				Math.max(...all.map((box) => box.querySelectorAll('.block').length))
+			);
+		expect(await most(cards)).toBeLessThanOrEqual(BLOCKS);
+		// One more comes, in a browser so slow that each look at the clock finds a drawing's time spent: it is made too.
+		await page.evaluate(async () => {
+			const now = performance.now.bind(performance);
+			let late = 0;
+			performance.now = () => {
+				late += 100;
+				return now() + late;
+			};
+			const { records } = window as unknown as {
+				records: { confirmations: Array<{ id: string; group?: string }> };
+			};
+			const [first] = records.confirmations;
+			if (first) records.confirmations.push({ ...first, id: 'ntf_cccccccccccccccc' });
+			await (
+				document.querySelector('#cards-test loam-copilot-panel') as unknown as {
+					refresh(): Promise<void>;
+				}
+			).refresh();
+		});
+		await expect.poll(() => cards.locator('.reader').count(), { timeout: 10_000 }).toBe(21);
+		await page.evaluate(() => document.querySelector('#cards-test')?.remove());
+		// As a list gives them: an input of 2 KiB, and a preview of 8 KiB, which is two parts or more.
+		const rows = many(50, { long: 'אa'.repeat(650) }).map(({ id, ...confirmation }, at) => ({
+			id,
+			workspace: 'personal',
+			person: 'local',
+			source: 'shell',
+			kind: 'confirmation',
+			title: `Keep note ${at}`,
+			tone: 'info',
+			scope: confirmation.scope,
+			createdAt: Date.now() - at,
+			confirmation: {
+				...confirmation,
+				caller: 'agent:a',
+				preview: { command: 'a-b', digest: 'd', labels: 'whole', data: { to: 'אa'.repeat(2600) } },
+			},
+		}));
+		await page.evaluate((rows) => {
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: { call(name: string, input?: unknown): Promise<unknown> };
+			};
+			const call = kernel.call.bind(kernel);
+			kernel.call = async (name, input) =>
+				name === 'notification-list'
+					? { success: true, data: { notifications: rows, cursor: null, unread: 50 } }
+					: call(name, input);
+		}, rows);
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const regions = page.locator('loam-main loam-inbox .details');
+		await expect.poll(() => regions.count(), { timeout: 10_000 }).toBe(100);
+		expect(await most(regions)).toBeLessThanOrEqual(BLOCKS);
+		// Each says which question it is of, and what is far below the screen is not laid out until it comes near.
+		expect(await regions.last().getAttribute('aria-label')).toBe('Preview of Keep note 49');
+		expect(await regions.last().evaluate((box) => getComputedStyle(box).contentVisibility)).toBe(
+			'auto'
+		);
+		const confirm = page.getByRole('button', { name: 'Confirm Keep note 49', exact: true });
+		expect(await confirm.getAttribute('aria-disabled')).toBe('true');
+		await page
+			.getByRole('button', { name: 'Show full preview of Keep note 49', exact: true })
+			.click();
+		await expect.poll(() => confirm.getAttribute('aria-disabled')).toBe(null);
+		expect(await axe(page)).toEqual([]);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
 	it('keeps the direction of a value in the blocks it goes on in, within the box', async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		await openApp(page, 'tally');
@@ -943,77 +1348,84 @@ describe('#6490: the longest input a command takes', () => {
 	});
 });
 
-/** A second panel over a kernel that answers one confirmation and one suggestion, as `copilot-cards.test.ts` puts one. */
-async function mountCards(page: Page): Promise<void> {
+/** One confirmation that waits, and one suggestion, for the same input. */
+const CARDS = {
+	session: { id: 'cps_00000000000000aa', taint: [] },
+	turns: [{ seq: 1, state: 'done' }],
+	confirmations: [
+		{
+			id: 'ntf_aaaaaaaaaaaaaaaa',
+			state: 'pending',
+			title: TITLE,
+			header: 'Mail\u202E asks',
+			prompt: PROMPT,
+			command: 'tally-note',
+			danger: false,
+			preview: {
+				command: 'tally-show',
+				digest: 'd',
+				labels: 'per-part',
+				data: { חדר: 7, cc: ['דנה', 'רון', 'Ada'] },
+			},
+			input: INPUT,
+			scope: { workspace: 'personal' },
+			expiresAt: Date.now() + 600_000,
+		},
+	],
+	suggestions: [
+		{
+			id: 'sug_00000000000000aa',
+			command: 'tally-note',
+			reasons: ['policy'],
+			sources: [],
+			ran: false,
+			input: INPUT,
+			scope: { workspace: 'personal' },
+			expiresAt: Date.now() + 600_000,
+		},
+	],
+};
+
+/** A second panel over a kernel that answers `records` and refuses an answer, as `copilot-cards.test.ts` puts one. */
+async function mountCards(page: Page, records: unknown): Promise<void> {
 	await agentCall(page, 'layout-set', { agents: { open: true } });
 	await page.waitForFunction(() => Boolean(customElements.get('loam-copilot-panel')));
 	await agentCall(page, 'layout-set', { agents: { open: false } });
-	const common = {
-		input: INPUT,
-		scope: { workspace: 'personal' },
-		expiresAt: Date.now() + 600_000,
-	};
-	await page.evaluate(
-		async (records) => {
-			const answers: Record<string, unknown> = {
-				'copilot-session-start': { session: { id: records.session.id } },
-				'copilot-session-get': records,
-				'copilot-provider-list': { providers: [{ id: 'scripted' }] },
-				'copilot-message-send': { turn: { seq: 1 } },
-			};
-			const holder = document.createElement('div');
-			holder.id = 'cards-test';
-			holder.style.cssText =
-				'position:fixed;inset-inline-end:0;inset-block-start:0;inline-size:480px;block-size:800px;background:var(--violet-color-surface-page)';
-			const panel = document.createElement('loam-copilot-panel') as HTMLElement & {
-				kernel: unknown;
-				submit(text: string): Promise<void>;
-				refresh(): Promise<void>;
-			};
-			panel.kernel = {
-				call: async (name: string) =>
-					name === 'notification-act'
-						? { success: false, error: { code: 'NO', message: 'No\u202E way', suggestion: 'Ask' } }
-						: { success: true, data: answers[name] ?? {} },
-			};
-			holder.append(panel);
-			document.body.append(holder);
-			void panel.submit('Hello');
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			await panel.refresh();
-		},
-		{
-			session: { id: 'cps_00000000000000aa', taint: [] },
-			turns: [{ seq: 1, state: 'done' }],
-			confirmations: [
-				{
-					...common,
-					id: 'ntf_aaaaaaaaaaaaaaaa',
-					state: 'pending',
-					title: TITLE,
-					header: 'Mail\u202E asks',
-					prompt: PROMPT,
-					command: 'tally-note',
-					danger: false,
-					preview: {
-						command: 'tally-show',
-						digest: 'd',
-						labels: 'per-part',
-						data: { שם: 5, to: ['דנה', 'רון', 'Ada'] },
-					},
-				},
-			],
-			suggestions: [
-				{
-					...common,
-					id: 'sug_00000000000000aa',
-					command: 'tally-note',
-					reasons: ['policy'],
-					sources: [],
-					ran: false,
-				},
-			],
-		}
-	);
+	await page.evaluate(async (records) => {
+		const answers: Record<string, unknown> = {
+			'copilot-session-start': { session: { id: 'cps_00000000000000aa' } },
+			'copilot-provider-list': { providers: [{ id: 'scripted' }] },
+			'copilot-message-send': { turn: { seq: 1 } },
+		};
+		const holder = document.createElement('div');
+		holder.id = 'cards-test';
+		holder.style.cssText =
+			'position:fixed;inset-inline-end:0;inset-block-start:0;inline-size:min(480px, 100vw);block-size:min(800px, 100vh);background:var(--violet-color-surface-page)';
+		const panel = document.createElement('loam-copilot-panel') as HTMLElement & {
+			kernel: unknown;
+			submit(text: string): Promise<void>;
+			refresh(): Promise<void>;
+		};
+		const asked: Array<{ name: string; input: unknown }> = [];
+		Object.assign(window, { asked, records });
+		panel.kernel = {
+			call: async (name: string, input: unknown) => {
+				if (name === 'copilot-session-get')
+					return {
+						success: true,
+						data: structuredClone((window as unknown as { records: unknown }).records),
+					};
+				if (/-act$/.test(name)) asked.push({ name, input });
+				return name === 'notification-act'
+					? { success: false, error: { code: 'NO', message: 'No\u202E way', suggestion: 'Ask' } }
+					: { success: true, data: answers[name] ?? {} };
+			},
+		};
+		holder.append(panel);
+		document.body.append(holder);
+		void panel.submit('Hello');
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await panel.refresh();
+	}, records);
 	await surfacesIdle(page);
 }

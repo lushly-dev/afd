@@ -1,8 +1,8 @@
-# A long input is read in parts, and holds nothing up, in the slot (#6491, 1 of 2)
+# A long input is read in parts, and holds nothing up (#6491)
 
 - Date: 2026-12-31
 - Area: phase 4, settings, experiments, notifications, overlays
-- Pull request: the one that adds this file, on `t3/ready-lushly-dev-afd-6491`
+- Pull requests: [#6580](https://github.com/lushly-dev/afd/pull/6580) for the slot, and the one that adds "The second pull request" below, both on `t3/ready-lushly-dev-afd-6491`
 
 A question showed its whole input as one text. An app chooses that text, and WebKit took 7.6 s to lay out `אa` 4,000 times.
 Now the slot's confirmation, and its prompt for what a copilot suggested, lay out at most 24 blocks at a time, for the input and for a preview each. What fits
@@ -66,9 +66,41 @@ input on a phone with axe, a suggested input, and the direction of a value where
 
 What is left:
 
-- **The second pull request of #6491:** the inbox, the copilot's cards, grouped confirmations and the agent log still lay out all of
-  an input at once. They also still have the hanging space. The inbox has 9 bytes left of its size limit.
 - Not tried in the desktop's own web views (WebView2, WKWebView, WebKitGTK), nor with a screen reader: only its roles, names and
   descriptions are tested.
 - Only Arabic letters and Indic consonants are kept from being parted where they join. A long word of another joined script,
   such as Syriac, may be cut inside, and so may an Arabic one that offers no better place.
+
+## The second pull request: the inbox, the copilot's cards, groups and the agent log
+
+These lists laid out all of each input at once too. They now show a long one in the same reader, kept by
+`chrome/src/elements/page-reader.ts` and, for what an inbox's list leaves out, `chrome/src/inbox/long-question.ts`. The agent
+log draws the copilot's cards, so it needed no change of its own.
+
+**A list is drawn again while a person reads.** The cards are drawn every two seconds while a question waits. A reader is kept by
+its question's id for as long as the question asks the same, and an item that stays is not moved, so the part, its scroll and the
+keyboard's place stay. Changed details make another question, which waits again.
+
+**Many at once.** The first draw of 20 cards of 254 KB held Chromium up for 0.7 to 2.2 s, so a drawing now makes readers for 40 ms and
+leaves the rest to the next. An inbox of 50 questions, each with an input of 2 KB and a preview of 8 KB of `אa`, took WebKit up to
+11.2 s to lay out. `content-visibility: auto` leaves out those far from the screen: it then held WebKit for 0.2 to 0.9 s, Firefox for 0.1 to
+0.9 s and Chromium for 0.1 to 0.5 s, on a shared computer with a load of 30 to 40 on 20 cores.
+Text that is not laid out yet has no width, so a suggestion's card, which shrinks its content to fit, gave it one letter a line in
+Firefox. The reader now takes the card's width. The test of the cards in Firefox found it.
+
+**Sizes of the bundles,** against `127c8edb4`, no limit raised: first paint unchanged; the inbox 13,391 to 13,393 bytes of 13,400, since
+what only a long input needs moved to chunks loaded with the first one, and a question's lines to `preview-words.ts`, which the cards
+share; the copilot's panel 61,205 to 62,861 with gzip, of 72,800.
+
+**What the reviews found.** A refresh of the inbox read its first page alone, so a question on a later page lost its reader: it now reads as
+far down as was shown. A preview's words repeat each value's path, so 1 KB of JSON could make 80,000 characters that were laid out at once:
+the words are measured too. With many cards, comparing them used up the time a drawing has, and the last card was never made: each
+drawing now makes one at least. An ended question whose input the list left out could not be read. "Changed since you looked."
+came after the input in both lists. One long question whose reader did not load hid the whole inbox. The times above are from before these fixes.
+
+Checked in Chromium, Firefox and WebKit by `web/test/browser/input-words.test.ts`: a fetched input is read to its last field and
+Confirm waits, a refresh leaves a person in the part they read, "Confirm all" waits for one unopened input, a reader that did not load
+is asked for again, and 20 cards and a full inbox lay out a part each. `web/test/mounted/agent-log.test.ts` reads one in the agent log.
+
+Left as they are: the inbox's "Try again" does not say that it works or failed again, as the cards' does, since the inbox has 7 bytes left.
+The desktop's own web views and a screen reader are still untried.
