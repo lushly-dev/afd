@@ -6475,6 +6475,15 @@
               "default": "false"
             },
             {
+              "kind": "field",
+              "name": "#pendingSource",
+              "privacy": "private",
+              "type": {
+                "text": "\"markup\" | \"restore\" | null"
+              },
+              "default": "null"
+            },
+            {
               "kind": "method",
               "name": "#positionPanel",
               "privacy": "private",
@@ -6604,6 +6613,24 @@
                 "text": "boolean"
               },
               "default": "false"
+            },
+            {
+              "kind": "method",
+              "name": "#syncOptions",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "inferChoice",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ]
             },
             {
               "kind": "method",

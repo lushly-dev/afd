@@ -15,6 +15,9 @@
     "afd-authored": "Written for the import"
   },
   "afd_authored_changes": {
+    "foundations/fast-af/packages/violet-elements/src/combobox/violet-combobox.ts": {
+      "#6678": "Keeps displayed text and the chosen option distinct across moves and form state restoration."
+    },
     "foundations/fast-af/packages/violet-elements/src/menu/violet-menu.ts": {
       "#6641": "Preserves keyboard focus across item changes and handles invocation in the current menu.",
       "#6642": "Shows the panel on connection when open was set before attachment or upgrade."
