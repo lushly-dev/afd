@@ -1,5 +1,17 @@
 # @lushly-dev/violet-afd
 
+## 0.3.0-preview.10
+
+### Patch Changes
+
+- [#6581](https://github.com/lushly-dev/afd/pull/6581) [`b4f733b`](https://github.com/lushly-dev/afd/commit/b4f733bab18a074cbdd8ec0280515e39c63fae24) Thanks [@Falkicon](https://github.com/Falkicon)! - Token values now accept arrays of strings, numbers and objects. Undo can restore imported shadow layers and easing curves after an override, reset or batch edit.
+
+- [#6614](https://github.com/lushly-dev/afd/pull/6614) [`c031b23`](https://github.com/lushly-dev/afd/commit/c031b2368545d4978885087aca79880277fcd99b) Thanks [@Falkicon](https://github.com/Falkicon)! - Violet now saves optional node descriptions on creation and update. Reading a node returns the same text, and existing nodes without a description keep their previous shape ([#5739](https://github.com/lushly-dev/afd/issues/5739)).
+
+- [#6662](https://github.com/lushly-dev/afd/pull/6662) [`43e8a15`](https://github.com/lushly-dev/afd/commit/43e8a150c8198ec8d6adde83b21e7a92210563b8) Thanks [@Falkicon](https://github.com/Falkicon)! - Allow `violet-token-remove` to undo a token added again after subtraction. Refuse removal when a copied value still references the token, including inside a composite.
+
+- [#6558](https://github.com/lushly-dev/afd/pull/6558) [`41bcf89`](https://github.com/lushly-dev/afd/commit/41bcf89ad12c0b1664613ac67bce7fed7a716427) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-token-remove` now refuses to remove a token when another node copies it from a node that includes the library. The refusal names the copying node so you can update the copy first.
+
 ## 0.3.0-preview.9
 
 ### Minor Changes

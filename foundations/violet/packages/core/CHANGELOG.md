@@ -1,5 +1,21 @@
 # @lushly-dev/violet-core
 
+## 0.3.0-preview.10
+
+### Minor Changes
+
+- [#6581](https://github.com/lushly-dev/afd/pull/6581) [`b4f733b`](https://github.com/lushly-dev/afd/commit/b4f733bab18a074cbdd8ec0280515e39c63fae24) Thanks [@Falkicon](https://github.com/Falkicon)! - Token values now accept arrays of strings, numbers and objects. Undo can restore imported shadow layers and easing curves after an override, reset or batch edit.
+
+### Patch Changes
+
+- [#6614](https://github.com/lushly-dev/afd/pull/6614) [`c031b23`](https://github.com/lushly-dev/afd/commit/c031b2368545d4978885087aca79880277fcd99b) Thanks [@Falkicon](https://github.com/Falkicon)! - Violet now saves optional node descriptions on creation and update. Reading a node returns the same text, and existing nodes without a description keep their previous shape ([#5739](https://github.com/lushly-dev/afd/issues/5739)).
+
+- [#6584](https://github.com/lushly-dev/afd/pull/6584) [`a8d776d`](https://github.com/lushly-dev/afd/commit/a8d776d574b15387453562fcfa4fdac6e150ab29) Thanks [@Falkicon](https://github.com/Falkicon)! - Export structured shadows as box-shadow values in CSS, SCSS and Tailwind, including aliases and multiple layers. CSS now names unsupported composite tokens and refuses the export instead of writing JSON.
+
+- [#6583](https://github.com/lushly-dev/afd/pull/6583) [`ae23540`](https://github.com/lushly-dev/afd/commit/ae2354066f9e98dc7860e951dd2512c14e062bd3) Thanks [@Falkicon](https://github.com/Falkicon)! - Allow `violet-token-add` to add a token again after it was removed from the same node ([#5718](https://github.com/lushly-dev/afd/issues/5718)).
+- Updated dependencies [[`cc7b64b`](https://github.com/lushly-dev/afd/commit/cc7b64b168ea616cd446aae69facf591fe9622c9), [`d5a14ee`](https://github.com/lushly-dev/afd/commit/d5a14ee4fe12c92aacf182e83177b00ea8085ebe), [`21593c5`](https://github.com/lushly-dev/afd/commit/21593c52f3fa88329f5f33151b517f93a3f4d013)]:
+  - @lushly-dev/violet-runtime@0.3.0-preview.10
+
 ## 0.3.0-preview.9
 
 ### Minor Changes

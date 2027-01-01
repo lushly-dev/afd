@@ -1,5 +1,13 @@
 # Change Log - @microsoft/fast-element
 
+## 3.1.4-preview.3
+
+### Patch Changes
+
+- [#6546](https://github.com/lushly-dev/afd/pull/6546) [`eb55985`](https://github.com/lushly-dev/afd/commit/eb559857eae74930800d39f54af464eab643c1e2) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix `repeat` so changes to the previous array no longer prevent new rows from rendering after the binding becomes `null` or `undefined` ([#5733](https://github.com/lushly-dev/afd/issues/5733)).
+
+- [#6572](https://github.com/lushly-dev/afd/pull/6572) [`22088e3`](https://github.com/lushly-dev/afd/commit/22088e358682d476a6777bc427dedede6d30987e) Thanks [@Falkicon](https://github.com/Falkicon)! - `nullableBooleanConverter` now reads the attribute string `"false"` as `false` and an empty string as `null`.
+
 ## 3.1.4-preview.2
 
 ### Patch Changes
