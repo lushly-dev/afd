@@ -109,6 +109,18 @@
 			"exportName": "InspectorCompact"
 		},
 		{
+			"id": "violet-inspector-read-only",
+			"title": "Loam/Violet/InspectorReadOnly",
+			"module": "./violet.specimens.ts",
+			"exportName": "InspectorReadOnly"
+		},
+		{
+			"id": "violet-inspector-read-only-compact",
+			"title": "Loam/Violet/InspectorReadOnlyCompact",
+			"module": "./violet.specimens.ts",
+			"exportName": "InspectorReadOnlyCompact"
+		},
+		{
 			"id": "violet-inspector-empty",
 			"title": "Loam/Violet/InspectorEmpty",
 			"module": "./violet.specimens.ts",

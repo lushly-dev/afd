@@ -75,6 +75,10 @@ export const sharedStyles = css`
 		gap: var(--violet-space-inline-tight);
 		min-inline-size: 0;
 	}
+	.status-banner,
+	.error-banner {
+		overflow-wrap: anywhere;
+	}
 	.status-banner {
 		padding: var(--violet-space-stack-tight) var(--violet-space-inline-group);
 		border: 1px solid var(--violet-color-border-subtle);

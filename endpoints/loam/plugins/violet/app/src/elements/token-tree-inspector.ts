@@ -17,6 +17,14 @@ import type {
 	DocumentRefV1,
 	LoamEditorElementV1,
 } from '@lushly-dev/loam-sdk';
+import { FocusKeeper } from './focus-keeper.js';
+import {
+	type ReadOnlyValue,
+	readOnlyValue,
+	type ValueGroup,
+	type ValuePart,
+	valueSummary,
+} from './read-only-value.js';
 import { getSelection, subscribeSelection } from './selection-bus.js';
 import { formatTokenValue, isColorValue, paintSwatches, sharedStyles } from './styles.js';
 
@@ -89,6 +97,35 @@ const styles = css`
 		flex: 1 1 auto;
 		min-inline-size: 0;
 	}
+	h2,
+	.part,
+	.lineage-item {
+		overflow-wrap: anywhere;
+	}
+	h4 {
+		margin: 0;
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-type-label-weight);
+	}
+	.groups {
+		display: grid;
+		gap: var(--violet-space-stack-section);
+	}
+	.parts {
+		display: grid;
+		gap: var(--violet-space-stack-tight);
+		margin: 0;
+	}
+	.part {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		column-gap: var(--violet-space-inline-tight);
+	}
+	.part dd {
+		margin: 0;
+	}
 	.pending-box {
 		display: grid;
 		gap: var(--violet-space-stack-group);
@@ -119,6 +156,67 @@ const styles = css`
 	}
 `;
 
+/** The parts of a value there is no field for, and why. Focusable, so a keyboard can scroll them. */
+const readOnlyTemplate = html<TokenTreeInspector>`
+	<h3>Value</h3>
+	<div class="groups" role="group" aria-label="Value parts" aria-describedby="why-read-only" tabindex="0">${repeat(
+		(x) => x.readOnlyValue?.groups ?? [],
+		html<ValueGroup>`<div class="section">
+			${when(
+				(group) => group.heading !== '',
+				html<ValueGroup>`<h4>${(group) => group.heading}</h4>`
+			)}
+			<dl class="parts">
+				${repeat(
+					(group) => group.parts,
+					html<ValuePart>`<div class="part">
+						<dt>${(part) => part.label}</dt>
+						<dd class="value-cell">
+							${when(
+								(part) => part.swatch !== '',
+								html<ValuePart>`<span
+									class="swatch"
+									data-swatch="${(part) => part.swatch}"
+									aria-hidden="true"
+								></span>`
+							)}
+							<span class="mono">${(part) => part.valueText}</span>
+						</dd>
+					</div>`
+				)}
+			</dl>
+		</div>`
+	)}</div>
+	<p class="muted" id="why-read-only">${(x) => x.readOnlyValue?.reason}</p>
+`;
+
+const fieldTemplate = html<TokenTreeInspector>`
+	<div class="value-editor">
+		<violet-text-field
+			label="Token value"
+			:value="${(x) => x.draftValue}"
+			?readonly="${(x) => x.document?.readOnly === true || x.holdsNumber === undefined}"
+			@input="${(x, c) => x.onValueInput(c.event)}"
+		></violet-text-field>
+		${when(
+			(x) => isColorValue(x.draftValue),
+			html<TokenTreeInspector>`<span
+				class="swatch"
+				data-swatch="${(x) => x.draftValue}"
+				aria-hidden="true"
+			></span>`
+		)}
+	</div>
+	<div class="actions" ?hidden="${(x) => x.document?.readOnly === true}">
+		<violet-button
+			appearance="secondary"
+			?disabled="${(x) => x.applying || x.holdsNumber === undefined}"
+			@click="${(x) => x.stageChange()}"
+			>Stage change</violet-button
+		>
+	</div>
+`;
+
 const template = html<TokenTreeInspector>`
 	<p class="error-banner" role="alert">${(x) => x.error}</p>
 	<p class="status-banner" role="status">${(x) => x.status}</p>
@@ -139,30 +237,8 @@ const template = html<TokenTreeInspector>`
 				<p class="muted">${(x) => `${x.selectedNode} · from ${x.resolvedFrom || x.selectedNode}`}</p>
 			</section>
 			<section class="section" aria-label="Value">
-				<div class="value-editor">
-					<violet-text-field
-						label="Token value"
-						:value="${(x) => x.draftValue}"
-						?readonly="${(x) => x.document?.readOnly === true}"
-						@input="${(x, c) => x.onValueInput(c.event)}"
-					></violet-text-field>
-					${when(
-						(x) => isColorValue(x.draftValue),
-						html<TokenTreeInspector>`<span
-							class="swatch"
-							data-swatch="${(x) => x.draftValue}"
-							aria-hidden="true"
-						></span>`
-					)}
-				</div>
-				<div class="actions" ?hidden="${(x) => x.document?.readOnly === true}">
-					<violet-button
-						appearance="secondary"
-						?disabled="${(x) => x.applying || x.holdsNumber === undefined}"
-						@click="${(x) => x.stageChange()}"
-						>Stage change</violet-button
-					>
-				</div>
+				${when((x) => x.readOnlyValue === null, fieldTemplate)}
+				${when((x) => x.readOnlyValue !== null, readOnlyTemplate)}
 			</section>
 			<section class="section" aria-label="Lineage">
 				<h3>Lineage</h3>
@@ -257,6 +333,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	declare selectedToken: string;
 	declare resolvedFrom: string;
 	declare draftValue: string;
+	declare readOnlyValue: ReadOnlyValue | null;
 	declare lineage: LineageEntry[];
 	declare pending: PendingChange[];
 	declare previewSummary: PreviewSummary | null;
@@ -267,6 +344,9 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	#applyInput: Record<string, unknown> | null = null;
 	declare holdsNumber: boolean | undefined;
 	#turn = 0;
+	readonly #focus = new FocusKeeper(this, (section) =>
+		section === 'Value' ? ['violet-text-field, [role="group"]'] : []
+	);
 	#stageTurn = 0;
 	#unsubscribeSelection: (() => void) | null = null;
 
@@ -276,6 +356,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.selectedToken = '';
 		this.resolvedFrom = '';
 		this.draftValue = '';
+		this.readOnlyValue = null;
 		this.lineage = [];
 		this.pending = [];
 		this.previewSummary = null;
@@ -286,6 +367,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 
 	override connectedCallback(): void {
 		super.connectedCallback();
+		this.#focus.connect();
 		this.#bindSelectionBus();
 		this.syncSelection();
 	}
@@ -330,9 +412,23 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 			this.previewSummary = null;
 			this.#applyInput = null;
 		}
+		if (node !== this.selectedNode || token !== this.selectedToken) {
+			this.#clearValue();
+			this.error = '';
+		}
 		this.selectedNode = node;
 		this.selectedToken = token;
 		void this.loadLineage();
+	}
+
+	/** Nothing is known of the selected token's value: it is still to be read, or could not be. */
+	#clearValue(): void {
+		this.holdsNumber = undefined;
+		this.lineage = [];
+		this.resolvedFrom = '';
+		this.draftValue = '';
+		this.readOnlyValue = null;
+		void this.#focus.check();
 	}
 
 	onValueInput(event: Event): boolean {
@@ -344,17 +440,15 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 
 	async loadLineage(): Promise<void> {
 		const turn = ++this.#turn;
-		this.holdsNumber = undefined;
 		const docId = this.document?.id;
 		if (!docId || !this.context || !this.selectedNode || !this.selectedToken) {
-			this.lineage = [];
-			this.resolvedFrom = '';
-			this.draftValue = '';
+			this.#clearValue();
 			return;
 		}
 		const res = await this.context.client.call<{
 			token: string;
 			value: unknown;
+			type?: string;
 			resolvedType: 'number' | 'string' | 'object';
 			from: string;
 			chain: Array<{ node: string; operation: string; value?: unknown }>;
@@ -367,14 +461,21 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		if (!res.success || !res.data) {
 			const hint = res.error?.suggestion ? ` — ${res.error.suggestion}` : '';
 			this.error = `${res.error?.message ?? 'Could not read token lineage'}${hint}`;
-			this.draftValue = '';
-			this.resolvedFrom = '';
-			this.lineage = [];
+			this.#clearValue();
+			// An alias that does not resolve still leaves the value as stored.
+			const stored = res.error?.details?.stored as { value: unknown; type?: string } | undefined;
+			if (stored) {
+				this.readOnlyValue = readOnlyValue(stored.value, stored.type);
+				if (!this.readOnlyValue) this.draftValue = formatTokenValue(stored.value);
+			}
+			void Updates.next().then(() => paintSwatches(this.shadowRoot));
 			return;
 		}
 		this.error = '';
 		this.resolvedFrom = res.data.from;
 		this.draftValue = formatTokenValue(res.data.value);
+		this.readOnlyValue = readOnlyValue(res.data.value, res.data.type);
+		void this.#focus.check();
 		// The chain too: a weight given by name, or stored as text, goes back to a number.
 		this.holdsNumber =
 			res.data.resolvedType === 'number' ||
@@ -382,14 +483,14 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.lineage = res.data.chain.map((step) => ({
 			node: step.node,
 			operation: step.operation,
-			valueText: step.value !== undefined ? formatTokenValue(step.value) : 'inherits',
+			valueText: step.value !== undefined ? valueSummary(step.value) : 'inherits',
 			swatch: step.value !== undefined && isColorValue(step.value) ? step.value.trim() : '',
 		}));
 		void Updates.next().then(() => paintSwatches(this.shadowRoot));
 	}
 
 	async stageChange(overrideValue?: string): Promise<void> {
-		if (this.applying || this.holdsNumber === undefined) return;
+		if (this.applying || this.holdsNumber === undefined || this.readOnlyValue) return;
 		const docId = this.document?.id;
 		const targetNode = this.selectedNode;
 		const targetToken = this.selectedToken;
@@ -473,6 +574,7 @@ observable(TokenTreeInspector.prototype, 'selectedNode');
 observable(TokenTreeInspector.prototype, 'selectedToken');
 observable(TokenTreeInspector.prototype, 'resolvedFrom');
 observable(TokenTreeInspector.prototype, 'draftValue');
+observable(TokenTreeInspector.prototype, 'readOnlyValue');
 observable(TokenTreeInspector.prototype, 'lineage');
 observable(TokenTreeInspector.prototype, 'holdsNumber');
 observable(TokenTreeInspector.prototype, 'pending');
