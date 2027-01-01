@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
+import { server } from "vitest/browser";
 
+import { emulateForcedColors, paintedColors, systemColor } from "../../test/forced-colors";
 import "./violet-color-swatch.define";
 // Type the checks below through the public entries consumers import: the package root
 // (`@lushly-dev/violet-elements`) and the `./color-swatch` subpath built from this module.
@@ -119,3 +121,48 @@ describe("violet-color-swatch", () => {
     expect(swatchWidth(swatch)).toBe("20px");
   });
 });
+
+describe.runIf(server.browser === "chromium").each(["light", "dark"] as const)(
+  "violet-color-swatch under %s forced colours",
+  (scheme) => {
+    beforeEach(async () => {
+      await emulateForcedColors(scheme);
+      expect(matchMedia("(forced-colors: active)").matches).toBe(true);
+    });
+
+    afterEach(async () => {
+      document.body.innerHTML = "";
+      await emulateForcedColors("none");
+    });
+
+    it("paints its value inside an edge that shows on the page", async () => {
+      const swatch = await renderSwatch();
+
+      // The last two match the page in one scheme each, where only the edge shows the swatch.
+      for (const [value, painted] of [
+        ["#c42a1a", "rgb(196, 42, 26)"],
+        ["#ffffff", "rgb(255, 255, 255)"],
+        ["#000000", "rgb(0, 0, 0)"],
+      ]) {
+        swatch.value = value;
+        await nextFrame();
+        const colorAt = await paintedColors(swatch);
+        expect([colorAt(0.3, 0.3), colorAt(0.5, 0.5), colorAt(0.7, 0.3)]).toEqual([
+          painted,
+          painted,
+          painted,
+        ]);
+        expect(colorAt(0.5, 0)).toBe(systemColor("CanvasText"));
+      }
+    });
+
+    it("shows a checkerboard, not a color, without a value", async () => {
+      const swatch = await renderSwatch();
+      const colorAt = await paintedColors(swatch);
+
+      const squares = new Set([colorAt(0.3, 0.3), colorAt(0.7, 0.3), colorAt(0.3, 0.7)]);
+      expect(squares).toContain(systemColor("Canvas"));
+      expect(squares.size).toBe(2);
+    });
+  },
+);

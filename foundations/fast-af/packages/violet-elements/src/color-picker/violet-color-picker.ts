@@ -416,6 +416,72 @@ const styles = css`
     .control-shell.open ~ .error {
         visibility: hidden;
     }
+
+    /*
+     * Forced colours drop the box-shadows that show focus and the chosen preset, and the gradients
+     * that show what each slider sets.
+     */
+    @media (forced-colors: active) {
+        .trigger:focus-visible,
+        .control-shell.open .trigger:focus-visible,
+        .hex-input:focus-visible,
+        .channel-input:focus-visible {
+            outline: 2px solid Highlight;
+            outline-offset: 1px;
+        }
+
+        /* The ring stays in the gap below the slider's label. */
+        .channel-input:focus-visible {
+            outline-offset: 0;
+        }
+
+        /* The track's own outline, unlike a border, leaves the thumb where it is. */
+        .channel-input::-webkit-slider-runnable-track {
+            forced-color-adjust: none;
+            outline: 1px solid CanvasText;
+        }
+
+        .channel-input::-moz-range-track {
+            forced-color-adjust: none;
+            outline: 1px solid CanvasText;
+        }
+
+        .channel-input::-webkit-slider-thumb {
+            forced-color-adjust: auto;
+            border: 2px solid CanvasText;
+            background: Canvas;
+        }
+
+        .channel-input::-moz-range-thumb {
+            box-sizing: border-box;
+            border: 2px solid CanvasText;
+            background: Canvas;
+        }
+
+        /* Room for a preset's focus ring below the label. */
+        .preset-grid {
+            margin-block-start: 4px;
+        }
+
+        /*
+         * Chosen is a thick Highlight edge, set off from a swatch of a like colour; focus is a
+         * text-colour ring outside it, so a preset can show both.
+         */
+        .preset-button,
+        .preset-button:focus-visible {
+            padding: 2px;
+            border: 3px solid Canvas;
+        }
+
+        .preset-button[aria-pressed="true"] {
+            border-color: Highlight;
+        }
+
+        .preset-button:focus-visible {
+            outline: 2px solid CanvasText;
+            outline-offset: 2px;
+        }
+    }
 `;
 
 const template = html<VioletColorPicker>`

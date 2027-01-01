@@ -66,6 +66,22 @@ const styles = css`
     :host([shape="circle"]) .swatch {
         border-radius: var(--_radius-round);
     }
+
+    /*
+     * Forced colours remove backgrounds, which here are the value itself, so the swatch opts out.
+     * The value lies over the checkerboard, so only a missing one shows it, and the edge takes the
+     * text colour, so a swatch that matches the page still shows.
+     */
+    @media (forced-colors: active) {
+        .swatch {
+            forced-color-adjust: none;
+            border-color: CanvasText;
+            box-shadow: none;
+            background:
+                linear-gradient(var(--_swatch-color), var(--_swatch-color)),
+                repeating-conic-gradient(color-mix(in srgb, CanvasText 50%, Canvas) 0% 25%, Canvas 0% 50%) 50% / 0.5rem 0.5rem;
+        }
+    }
 `;
 
 const template = html<VioletColorSwatch>`
