@@ -222,6 +222,14 @@ expose = { apps = true }
 # D251 would otherwise let a trusted agent report what the person saw in Sent.
 expose = { agent = false, apps = true }
 
+[engine.mount.commands."mail-draft-file-add"]
+expose = { agent = false, apps = true }
+effects = ["store-write"]
+
+[engine.mount.commands."mail-draft-file-remove"]
+expose = { agent = false, apps = true }
+effects = ["store-write"]
+
 [engine.mount.commands."mail-draft-discard"]
 expose = { apps = true }
 

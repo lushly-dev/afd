@@ -31,6 +31,7 @@ import {
 } from './changes.js';
 import { storedCursor } from './cursor.js';
 import { MOST_DECISIONS, type SenderDecision } from './decisions.js';
+import type { DraftFile } from './draft-files.js';
 import { Sends } from './draft-send.js';
 import {
 	type DraftRow,
@@ -93,6 +94,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare to: string;
 	declare subject: string;
 	declare body: string;
+	declare replyFiles: DraftFile[];
+	declare draftFiles: DraftFile[];
 	declare draftLine: string;
 	/** A send of the reply's draft holds it, from V2 or V8: its fields, Save and Send are locked (5.3). */
 	declare replyHeld: boolean;
@@ -286,6 +289,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.to = '';
 		this.subject = '';
 		this.body = '';
+		this.draftFiles = [];
+		this.replyFiles = [];
 		this.draftLine = '';
 		this.replyHeld = false;
 		this.cc = '';
@@ -755,6 +760,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (this.to !== reply.to) this.to = reply.to;
 		if (this.subject !== reply.subject) this.subject = reply.subject;
 		if (this.body !== reply.body) this.body = reply.body;
+		this.replyFiles = reply.draft?.files ?? [];
 		this.cc = reply.draft?.cc.join(', ') ?? '';
 		this.bcc = reply.draft?.bcc.join(', ') ?? '';
 		this.replyHeld = reply.held !== null;
@@ -1217,6 +1223,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	chooseDraftAccount(value: string): void {
 		const account = Number(value);
 		if (Number.isInteger(account) && account > 0) this.#drafts?.chooseAccount(account);
+	}
+
+	changeFile(reply: boolean, choice: File | string): void {
+		const view = reply ? this.#reply : this.#drafts;
+		void view?.changeFile(choice);
 	}
 
 	saveDraft(): void {

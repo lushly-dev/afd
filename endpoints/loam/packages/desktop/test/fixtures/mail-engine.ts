@@ -22,7 +22,9 @@ export interface MailEngine {
 	/** The owner-only file holding the approver token `test-world` made, for the entry's `bearer_file`. */
 	approverTokenFile: string;
 	/** Every message the scripted SMTP server received, oldest first. */
-	received(): Promise<Array<{ kind: string; to?: string[] }>>;
+	received(): Promise<
+		Array<{ kind: string; to?: string[]; files?: { size: number; sha256: string }[] }>
+	>;
 	/** What the engine wrote to standard error, a line each. */
 	stderr: string[];
 	close(): Promise<void>;
@@ -156,7 +158,14 @@ export async function startMailEngine(seed = 'loam-desktop'): Promise<MailEngine
 				return text
 					.split('\n')
 					.filter((line) => line.trim() !== '')
-					.map((line) => JSON.parse(line) as { kind: string; to?: string[] })
+					.map(
+						(line) =>
+							JSON.parse(line) as {
+								kind: string;
+								to?: string[];
+								files?: { size: number; sha256: string }[];
+							}
+					)
 					.filter((entry) => entry.kind === 'smtp');
 			},
 			async close() {

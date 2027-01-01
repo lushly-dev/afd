@@ -31,6 +31,10 @@ use crate::store::{
     RecipientBasis, Recipients, StoreError, ThreadId, TokenRow,
 };
 
+#[path = "draft_files.rs"]
+mod files;
+pub(crate) use files::{FileInfo, file_command};
+
 /// The name of the command that sends a draft.
 pub const SEND: &str = "mail-draft-send";
 
@@ -119,6 +123,12 @@ fn preview_fits_with_headroom(
     tokens: &[TokenRow],
 ) -> bool {
     let current = draft_json(row, account, tokens, Some(bases), true);
+    if !row.files.is_empty()
+        && (43 + 2 * row.recipients.count() + 6 * row.files.len() > 200
+            || current.to_string().len() > 64 * 1024)
+    {
+        return false;
+    }
     if !preview_fits_limits(&current, SHOW_BUDGET as usize, MAX_PREVIEW_MCP_BYTES) {
         return false;
     }
@@ -374,6 +384,9 @@ fn draft_json(
             "bodyComplete": whole || row.body.chars().count() <= 200,
         })),
     });
+    if whole && !row.files.is_empty() {
+        out["content"]["files"] = json!(row.files);
+    }
     if let Some(bases) = bases {
         out["recipientBasis"] = json!({
             "to": basis_list(&bases.to),
@@ -606,16 +619,41 @@ impl CommandHandler for Update {
         let changed = self.engine.with_store(|store| {
             store.purge_drafts(now)?;
             let accounts = store.accounts()?;
+            if let Some(mut row) = store.draft(id)?
+                && row.revision == revision
+                && row.state() == "open"
+                && !row.files.is_empty()
+                && let Some(account) = accounts.iter().find(|a| a.id == row.account)
+            {
+                if let Some(body) = &change.body {
+                    row.body.clone_from(body);
+                }
+                if let Some(subject) = &change.subject {
+                    row.subject.clone_from(subject);
+                }
+                if let Some(recipients) = &change.recipients {
+                    row.recipients.clone_from(recipients);
+                }
+                if let Err(error) = files::check_size(store, &row, account, now) {
+                    return Ok(Err(error));
+                }
+            }
             let tokens = store.tokens()?;
-            store.update_draft(id, revision, &change, &author, now, |row, bases| {
-                let account_addr = accounts
-                    .iter()
-                    .find(|account| account.id == row.account)
-                    .map(|account| account.address.as_str());
-                preview_fits_with_headroom(row, bases, account_addr, &tokens)
-            })
+            let updated =
+                store.update_draft(id, revision, &change, &author, now, |row, bases| {
+                    let account_addr = accounts
+                        .iter()
+                        .find(|account| account.id == row.account)
+                        .map(|account| account.address.as_str());
+                    preview_fits_with_headroom(row, bases, account_addr, &tokens)
+                })?;
+            Ok(Ok(updated))
         });
-        finish(&self.engine, id, changed)
+        match changed {
+            Ok(Err(error)) => failure(*error),
+            Ok(Ok(result)) => finish(&self.engine, id, Ok(result)),
+            Err(error) => failure(store_failure(&error)),
+        }
     }
 }
 
@@ -1028,6 +1066,8 @@ mod tests {
             send_state: SendState::None,
             recipient_bases: Some(bases.clone()),
             unknown_outbound: None,
+            files: vec![],
+            size_limit: None,
         };
         let preview = draft_json(&row, Some("me@example.com"), &[], Some(&bases), true);
         assert!(preview_fits_limits(

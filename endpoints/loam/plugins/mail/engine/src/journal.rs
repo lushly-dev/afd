@@ -123,6 +123,29 @@ pub fn redact(mut record: JournalRecord, secret: bool) -> Option<JournalRecord> 
     {
         details.remove("approvalToken");
     }
+    if matches!(
+        record.command.as_str(),
+        "mail-draft-file-add" | "mail-draft-file-remove"
+    ) {
+        if let Some(input) = record.input.as_object_mut() {
+            input.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "draft" | "revision" | "name" | "size" | "from" | "file"
+                )
+            });
+        }
+        record.tape = None;
+        if let Some(data) = record.result.data.as_mut() {
+            let files = data.pointer("/content/files").cloned();
+            if let Some(object) = data.as_object_mut() {
+                object.remove("content");
+                if let Some(files) = files {
+                    object.insert("files".into(), files);
+                }
+            }
+        }
+    }
     // A selection's sample is mail that was read (13.1): its id and counts
     // stay, which are what an audit of a change needs.
     if record.command == crate::selections::CREATE

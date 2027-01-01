@@ -6,10 +6,61 @@
  */
 
 import { html, repeat, Updates, type ViewTemplate, when } from '@lushly-dev/fast-element';
+import type { DraftFile } from './draft-files.js';
 import type { DraftRow, RecipientLine, SendingAccount } from './drafts.js';
 import type { MailReply } from './elements.js';
 import type { UnknownSendRow } from './outbound.js';
+import { oneLine, sizeOf } from './text.js';
 import { chosenOf, typedValue } from './views-parts.js';
+
+/** Use the system picker, and keep names in text nodes within the labelled list. */
+export function attachmentsTemplate(reply: boolean): ViewTemplate<MailReply> {
+	const disabled = (x: MailReply) => (reply ? x.busy || x.locked : !x.draftEditable);
+	const files = (x: MailReply) => (reply ? x.replyFiles : x.draftFiles);
+	const pickFile = (view: MailReply, event: Event) => {
+		const picker = event.target as HTMLInputElement;
+		const file = picker.files?.[0];
+		// Selecting the same file after removing it must fire change again.
+		picker.value = '';
+		if (file) view.changeFile(reply, file);
+	};
+	const count = (view: MailReply) => {
+		const list = files(view);
+		return list.length === 0
+			? ''
+			: list.length === 1
+				? '1 attachment'
+				: [list.length, 'attachments'].join(' ');
+	};
+	const fileRow = html<DraftFile, MailReply>`
+			<li class="row attachment">
+				<div>
+					<bdi>${(file) => oneLine(file.name)}</bdi>
+					<p class="meta">${(file) => sizeOf(file.size)} · ${(file) => oneLine(file.type)}</p>
+					${when((file) => file.typeDiffers, html<DraftFile>`<p class="warning">The file type differs from its name or label.</p>`)}
+				</div>
+				<violet-button appearance="quiet" class="${() => (reply ? 'reply-remove-file' : 'draft-remove-file')}"
+					:ariaLabel="${(file) => 'Remove '.concat(oneLine(file.name))}"
+					?disabled="${(_, c) => disabled(c.parent)}"
+					@click="${(file, c) => c.parent.changeFile(reply, file.sha256)}">Remove</violet-button>
+			</li>
+	`;
+	return html<MailReply>`
+			<div class="row">
+					<input type="file" hidden class="${() => (reply ? 'reply-file' : 'draft-file')}" ?disabled="${(x) => disabled(x)}"
+						@change="${(x, c) => pickFile(x, c.event)}">
+					<violet-button appearance="secondary" class="attach-file" ?disabled="${(x) => disabled(x)}"
+						@click="${(_, c) => (c.event.currentTarget as Element).parentElement?.querySelector('input')?.click()}">Attach file</violet-button>
+					<span role="status" class="meta">${(x) => count(x)}</span>
+			</div>
+			${when(
+				(x) => files(x).length > 0,
+				html<MailReply>`
+					<ul class="plain" aria-label="Attached files">${repeat(files, fileRow)}</ul>
+			`
+			)}
+	`;
+}
 
 const draftRowTemplate = html<DraftRow, MailReply>`
 	<li class="item draft-row">
@@ -173,6 +224,7 @@ const draftEditorTemplate = html<MailReply>`
 		:value="${(x) => x.draftBody}"
 		@input="${(x, c) => x.typeDraft('body', typedValue(c.event))}"
 	></violet-text-area>
+	${attachmentsTemplate(false)}
 	${when(
 		(x) => x.draftRecipients.length > 0,
 		html<MailReply>`<p class="label">Who it goes to, as saved, and why Mail lets it go to each: a new address is marked</p>

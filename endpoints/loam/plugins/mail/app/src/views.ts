@@ -27,6 +27,7 @@ import { answeringTemplate, replySetsTemplate } from './views-replysets.js';
 import { screeningTemplate } from './views-screening.js';
 import { storyTemplate as openStoryTemplate, storiesTemplate } from './views-stories.js';
 import {
+	attachmentsTemplate,
 	draftsTemplate,
 	settlingTemplate,
 	snoozeTemplate,
@@ -700,6 +701,7 @@ const replyTemplate = html<MailReply>`
 				:value="${(x) => x.bcc}"
 			></violet-text-field>`
 		)}
+		${attachmentsTemplate(true)}
 		<p class="meta">${(x) => x.draftLine}</p>
 		<div class="row" role="group" aria-label="Reply actions">
 			<violet-button
@@ -917,7 +919,17 @@ export const mainStyles = css`
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}
-	.row {
+    .row.attachment {
+        align-items: center;
+        padding-block: var(--violet-space-stack-tight);
+        border-block-end: 1px solid var(--violet-color-border-subtle);
+    }
+    .attachment > div {
+        min-inline-size: 0;
+        flex: 1;
+        overflow-wrap: anywhere;
+    }
+    .row {
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--violet-space-inline-tight);

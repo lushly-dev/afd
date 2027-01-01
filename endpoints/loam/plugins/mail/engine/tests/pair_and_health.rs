@@ -690,6 +690,8 @@ fn migration_25_upgrades_existing_v24_store_and_preserves_tokens() {
         conn.execute_batch(
             "DROP INDEX replyset_reply_outbound;
              DROP TABLE instance_proof_key;
+             ALTER TABLE draft DROP COLUMN files;
+             ALTER TABLE draft DROP COLUMN size_limit;
              PRAGMA user_version = 24;",
         )
         .unwrap();

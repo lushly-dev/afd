@@ -54,6 +54,8 @@ export const CHANGES = [
 	'mail-story-dismiss',
 	'mail-thread-snooze',
 	'mail-outbound-settle',
+	'mail-draft-file-add',
+	'mail-draft-file-remove',
 	'mail-draft-discard',
 	'mail-draft-restore',
 	'mail-replyset-create',

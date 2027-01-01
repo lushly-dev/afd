@@ -437,6 +437,8 @@ fn migration_18_defaults_existing_tokens_to_agent() {
              ) STRICT;
              INSERT INTO token (id, name, hash, created_at)
                  VALUES ('tok_0123456789abcdef', 'legacy', zeroblob(32), 100);
+             ALTER TABLE draft DROP COLUMN files;
+             ALTER TABLE draft DROP COLUMN size_limit;
              PRAGMA user_version = 17;",
         )
         .unwrap();

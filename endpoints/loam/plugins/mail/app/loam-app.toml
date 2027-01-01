@@ -83,6 +83,8 @@ commands = [
 	# snoozing, settling a send of unknown outcome (E7), and putting drafts aside (F7i): the app's alone
 	"mail-thread-snooze",
 	"mail-outbound-settle",
+	"mail-draft-file-add",
+	"mail-draft-file-remove",
 	"mail-draft-discard",
 	"mail-draft-restore",
 	# starting a reply set and writing in it (F7k): the app's alone

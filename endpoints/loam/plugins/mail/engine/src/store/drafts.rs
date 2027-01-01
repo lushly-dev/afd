@@ -130,6 +130,8 @@ pub struct Authors {
 /// A draft as the store keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftRow {
+    pub(crate) files: Vec<crate::drafts::FileInfo>,
+    pub(crate) size_limit: Option<usize>,
     /// Its id.
     pub id: i64,
     /// The account it is sent from.
@@ -357,7 +359,7 @@ const DRAFT_COLUMNS: &str = "id, account_id, answers_message_id, to_addresses, c
     updated_at, discarded_at, send_state, recipient_bases,
     CASE WHEN send_state = 'unknown' THEN (SELECT outbound.id FROM outbound
         WHERE outbound.draft_id = draft.id AND outbound.kind = 'draft'
-        AND outbound.state = 'unknown' ORDER BY outbound.id DESC LIMIT 1) END";
+        AND outbound.state = 'unknown' ORDER BY outbound.id DESC LIMIT 1) END, files, size_limit";
 
 fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
     let authors: Value = serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or(Value::Null);
@@ -394,6 +396,10 @@ fn draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         send_state: SendState::parse(&send_state),
         recipient_bases,
         unknown_outbound: row.get(17)?,
+        files: serde_json::from_str(&row.get::<_, String>(18)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(18, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        size_limit: row.get::<_, Option<u32>>(19)?.map(|n| n as usize),
     })
 }
 
@@ -464,6 +470,8 @@ impl Store {
             "DELETE FROM draft WHERE discarded_at IS NOT NULL AND discarded_at <= ?1",
             [now - DISCARD_LIFETIME],
         )?;
+        // Unfinished uploads expire independently of the discard queue.
+        let _ = self.collect_files();
         Ok(removed as u64)
     }
 
@@ -502,6 +510,8 @@ impl Store {
             send_state: SendState::None,
             recipient_bases: None,
             unknown_outbound: None,
+            files: vec![],
+            size_limit: None,
         };
         let bases = compute_recipient_bases(&transaction, &self.log, &preview_row)?;
         let bases_json = recipient_bases_json(&bases);
@@ -1050,6 +1060,7 @@ impl Store {
             .optional()?
             .ok_or(StoreError::NotFound("draft"))?;
         transaction.commit()?;
+        let _ = self.collect_files();
         Ok(revision)
     }
 

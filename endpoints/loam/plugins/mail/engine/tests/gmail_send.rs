@@ -617,3 +617,26 @@ fn an_unsubscribe_by_mail_goes_through_gmail() {
         .unwrap();
     assert!(row.sent_copy);
 }
+
+#[test]
+fn gmail_draft_file_preflight_counts_the_mime_message_against_25_mb() {
+    use loam_mail::store::{TokenRole, TokenRow};
+    let f = Fixture::new();
+    let draft = f.reply_to_ada();
+    f.engine.set_agent_tokens(vec![TokenRow {
+        id: "loam".into(),
+        name: "Loam".into(),
+        hash: [1; 32],
+        created_at: 1,
+        role: TokenRole::Approver,
+    }]);
+    let preflight =
+        |size: usize| {
+            f.execute("mail-draft-file-add",json!({
+        "draft":draft,"revision":1,"name":"note","type":"","size":size,"from":0,"bytes":""
+    }), CommandContext::new().with_interface(CommandInterface::Mcp)
+        .with_actor(afd::Actor::new(ActorKind::Agent).with_id("loam")))
+        };
+    assert_eq!(preflight(18_000_000)["success"], true);
+    assert_eq!(preflight(18_500_000)["error"]["code"], "DRAFT_TOO_LARGE");
+}

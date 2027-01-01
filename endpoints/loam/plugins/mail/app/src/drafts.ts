@@ -12,6 +12,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { pastCeiling } from './ceiling.js';
+import { changeFile, type DraftFile } from './draft-files.js';
 import { Sends, type Sent, sendDraft, WAITING_TEXT } from './draft-send.js';
 import { type Explained, explain } from './errors.js';
 import { addressesOf, type MailClient } from './reply.js';
@@ -33,6 +34,7 @@ export interface DraftData {
 	goesAt?: number | null;
 	content: {
 		trust?: string;
+		files?: DraftFile[];
 		to?: string[];
 		cc?: string[];
 		bcc?: string[];
@@ -435,6 +437,38 @@ export class DraftsView {
 		this.#maybe = false;
 		this.ceiling = null;
 		this.#changed();
+	}
+
+	async changeFile(choice: File | string): Promise<void> {
+		if (!this.editable) return;
+		const epoch = this.#epoch;
+		const current = () => epoch === this.#epoch && this.#open && this.attached;
+		const removing = typeof choice === 'string';
+		const action = this.#begin(removing ? 'Removing file' : 'Attaching file', this.editor);
+		let note = '';
+		try {
+			// Removing a file may be what makes the unsaved edits fit.
+			if (!removing && !(await this.#save(epoch))) return;
+			if (!this.draft || !current()) return;
+			const { draft, revision } = this.draft;
+			const result = await changeFile(this.#client, draft, revision, choice, current);
+			if (epoch !== this.#epoch) return;
+			if (!result.success || !result.data?.content) {
+				const refusal = explain(result, 'change');
+				if (refusal.offer === 'reread') {
+					const shown = await this.#readAfter(draft);
+					if (!current()) return;
+					if (shown.success && shown.data) this.#take(shown.data, this.saved);
+				}
+				this.notice = refusal;
+				return;
+			}
+			this.#take(result.data, false);
+			note = removing ? 'File removed' : 'File attached';
+		} finally {
+			if (epoch === this.#epoch) this.#note = note;
+			this.#end(action);
+		}
 	}
 
 	/** Saves what is typed: a new message becomes a draft on its first save, and a draft is updated by its revision. */

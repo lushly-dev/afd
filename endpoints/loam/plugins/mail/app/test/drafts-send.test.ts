@@ -500,3 +500,87 @@ describe('Send: the shared record, second review (F7i)', () => {
 		expect(drafts.outcome).toBe('This draft is being sent');
 	});
 });
+
+describe('draft attachments', () => {
+	const file = {
+		name: 'notes.bin',
+		size: 200000,
+		type: 'application/octet-stream',
+		typeDiffers: false,
+		sha256: 'a'.repeat(64),
+	};
+	it('checks room before reading bytes, uploads in order and removes by the completed revision', async () => {
+		const attached = draftData(5, 3);
+		const { drafts, named } = await shown({
+			'mail-draft-show': [ok(open)],
+			'mail-draft-file-add': [
+				ok({ complete: false }),
+				ok({ complete: false }),
+				ok({ ...attached, content: { ...attached.content, files: [file] } }),
+			],
+			'mail-draft-file-remove': [ok(draftData(5, 4))],
+		});
+		const bytes = new Uint8Array(file.size).fill(7);
+		await drafts.changeFile(new File([bytes], file.name));
+		const windows = named('mail-draft-file-add').map((c) => c.input);
+		expect(windows[0]).toMatchObject({ size: file.size, from: 0, bytes: '' });
+		expect(windows.slice(1).map((w) => w.from)).toEqual([0, 180 * 1024]);
+		expect(
+			Buffer.concat(windows.slice(1).map((w) => Buffer.from(String(w.bytes), 'base64'))).equals(
+				bytes
+			)
+		).toBe(true);
+		expect(drafts.draft?.content.files).toEqual([file]);
+		await drafts.changeFile(file.sha256);
+		expect(named('mail-draft-file-remove')[0]?.input).toEqual({
+			draft: 5,
+			revision: 3,
+			file: file.sha256,
+		});
+		expect(drafts.draft?.revision).toBe(4);
+	});
+	it('removes a file without first saving edits that may put the draft over its limit', async () => {
+		const { drafts, named } = await shown({
+			'mail-draft-show': [ok({ ...open, content: { ...open.content, files: [file] } })],
+			'mail-draft-file-remove': [ok(draftData(5, 3))],
+		});
+		drafts.edit('body', 'Still typing');
+		await drafts.changeFile(file.sha256);
+		expect(drafts.body).toBe('Still typing');
+		expect(drafts.saved).toBe(false);
+		expect(named('mail-draft-update')).toEqual([]);
+		expect(drafts.draft?.revision).toBe(3);
+	});
+	it('checks a resumed prefix before sending the next window', async () => {
+		const resume = {
+			from: 1,
+			sha256: 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+		};
+		const { drafts, named } = await shown({
+			'mail-draft-show': [ok(open)],
+			'mail-draft-file-add': [ok({ resume }), ok({ resume }), ok(draftData(5, 3))],
+		});
+		await drafts.changeFile(new File(['xy'], 'memo'));
+		expect(named('mail-draft-file-add')).toHaveLength(1);
+		await drafts.changeFile(new File(['ab'], 'memo'));
+		expect(named('mail-draft-file-add')[2]?.input).toMatchObject({ from: 1, bytes: 'Yg==' });
+	});
+	it('shows the remaining space and reads no bytes after a refusal', async () => {
+		const { drafts } = await shown({
+			'mail-draft-show': [ok(open)],
+			'mail-draft-file-add': [failed('DRAFT_TOO_LARGE', 'Only 123 bytes left')],
+		});
+		const selected = new File(['hello'], file.name);
+		selected.slice = () => {
+			throw new Error('read before checking room');
+		};
+		await drafts.changeFile(selected);
+		expect(drafts.notice?.text).toContain('123');
+		expect(drafts.draft?.revision).toBe(2);
+	});
+	it('counts the file list and each attachment alongside the recipients', () => {
+		const many = draftData(5, 2, { to: addresses(49) });
+		const withFiles = { ...many, content: { ...many.content, files: Array(10).fill(file) } };
+		expect(pastCeiling(withFiles)?.text).toContain('48 recipients');
+	});
+});

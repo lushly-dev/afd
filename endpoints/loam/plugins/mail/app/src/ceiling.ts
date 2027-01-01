@@ -3,7 +3,7 @@
  * asks a held call only when its preview's data is at most 200 JSON values, containers counted, and 64 KiB of
  * canonical JSON (`PREVIEW_VALUES_MAX` and `PREVIEW_MAX_BYTES` in the kernel's `mounted-approvals.ts`); past either it
  * asks nothing (`MOUNT_APPROVAL_UNAVAILABLE`). A draft's preview, `mail-draft-show`, is 42 values and 2 for each
- * recipient, so 79 recipients fit and 80 do not, though the engine allows 100; a long body can pass 64 KiB with any
+ * recipient, plus a list and 6 per file when attached. Without files 79 recipients fit and 80 do not, though the engine allows 100; a long body can pass 64 KiB with any
  * number. Both are pinned against the engine's real output by `engine/tests/f7i_draft_fits_the_shell.rs`. The view
  * measures each preview it reads as the kernel will, and refuses Send in words before any call for one past either.
  * F7k measures a reply set's part send the same way: `mail-replyset-part-preview` is 11 values, 12 for each reply it
@@ -122,10 +122,16 @@ export function partPastCeiling(data: unknown): Explained | null {
 export function pastCeiling(data: unknown): Explained | null {
 	if (valuesIn(data) > PREVIEW_VALUES_MAX) {
 		const n = recipientsIn(data);
-		const over = Math.max(1, n - MOST_CONFIRMED_RECIPIENTS);
+		const files = (data as { content?: { files?: unknown[] } })?.content?.files;
+		const fileValues = files?.length ? 1 + 6 * files.length : 0;
+		const most = Math.max(
+			0,
+			Math.floor((PREVIEW_VALUES_MAX - DRAFT_HEAD_VALUES - fileValues) / RECIPIENT_VALUES)
+		);
+		const over = Math.max(1, n - most);
 		return {
 			code: 'PAST_CEILING',
-			text: `Loam can show a send to at most ${MOST_CONFIRMED_RECIPIENTS} recipients to confirm it, and this draft has ${n}. Remove ${over} ${over === 1 ? 'recipient' : 'recipients'}, or send it at the terminal`,
+			text: `Loam can show a send to at most ${most} recipients to confirm it, and this draft has ${n}. Remove ${over} ${over === 1 ? 'recipient' : 'recipients'}${fileValues ? ', remove a file' : ''}, or send it at the terminal`,
 			offer: 'shorten',
 		};
 	}

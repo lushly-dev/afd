@@ -97,6 +97,11 @@ pub enum SendOutcome {
 /// Sends an assembled RFC 5322 message for an account.
 #[async_trait]
 pub trait MailSender: Send + Sync {
+    /// The server's current message limit, when it advertises one before sign-in.
+    async fn size_limit(&self, _account: &AccountRow) -> Result<Option<usize>, ProviderError> {
+        Ok(None)
+    }
+
     /// Sends `message` for `account` from `envelope_from` to every address
     /// in `envelope_to`; a provider that sends by its API takes both from
     /// the message's headers ([`super::sends_by_api`]). `thread` is the
@@ -145,6 +150,12 @@ impl SmtpSender {
 
 #[async_trait]
 impl MailSender for SmtpSender {
+    async fn size_limit(&self, _account: &AccountRow) -> Result<Option<usize>, ProviderError> {
+        let (mut reader, caps) = greet(&self.endpoint).await?;
+        let _ = write_command(&mut reader, "QUIT").await;
+        Ok(caps.size)
+    }
+
     async fn send(
         &self,
         account: &AccountRow,
@@ -375,6 +386,7 @@ fn safe_path(address: &str) -> bool {
 
 /// Parses `EHLO` lines for `STARTTLS` and `AUTH` mechanisms.
 struct Capabilities {
+    size: Option<usize>,
     starttls: bool,
     auth_plain: bool,
     auth_login: bool,
@@ -382,6 +394,7 @@ struct Capabilities {
 
 fn parse_capabilities(lines: &[String]) -> Capabilities {
     let mut caps = Capabilities {
+        size: None,
         starttls: false,
         auth_plain: false,
         auth_login: false,
@@ -390,6 +403,9 @@ fn parse_capabilities(lines: &[String]) -> Capabilities {
         let upper = line.to_ascii_uppercase();
         let mut parts = upper.split_whitespace();
         match parts.next() {
+            Some("SIZE") => {
+                caps.size = parts.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0)
+            }
             Some("STARTTLS") => caps.starttls = true,
             Some("AUTH") => {
                 for mech in parts {
@@ -419,6 +435,112 @@ fn parse_capabilities(lines: &[String]) -> Capabilities {
     caps
 }
 
+/// Read the size before an upload, without authenticating or starting a mail transaction.
+async fn greet(
+    endpoint: &SmtpEndpoint,
+) -> Result<(BufReader<SmtpStream>, Capabilities), ProviderError> {
+    if endpoint.tls == TlsMode::Plain {
+        let loopback = endpoint
+            .host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(ProviderError::Refused(
+                "plain SMTP without TLS is allowed only on a loopback address",
+            ));
+        }
+    }
+
+    let tcp = match tokio::time::timeout(
+        CONNECT,
+        TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
+    )
+    .await
+    {
+        Ok(Ok(tcp)) => tcp,
+        _ => {
+            return Err(ProviderError::Unavailable(
+                "the SMTP server could not be reached",
+            ));
+        }
+    };
+    // SMTP is a line-oriented request-response protocol; disable Nagle to avoid delayed-ACK stalls (#4870).
+    let _ = tcp.set_nodelay(true);
+
+    let stream = match endpoint.tls {
+        TlsMode::Implicit => match tls(&endpoint.host, tcp).await {
+            Ok(tls_stream) => SmtpStream::Tls(Box::new(tls_stream)),
+            Err(error) => return Err(error),
+        },
+        TlsMode::Plain | TlsMode::StartTls => SmtpStream::Plain(tcp),
+    };
+
+    let mut reader = BufReader::new(stream);
+
+    // 1. Greeting.
+    match read_reply(&mut reader).await {
+        Ok(reply) if reply.code == 220 => {}
+        Ok(reply) => {
+            return Err(smtp_error(reply.code, "the SMTP server refused"));
+        }
+        Err(error) => return Err(error),
+    }
+
+    // 2. EHLO.
+    write_command(&mut reader, "EHLO loam-mail.local").await?;
+    let mut caps = match read_reply(&mut reader).await {
+        Ok(reply) if reply.code == 250 => parse_capabilities(&reply.lines),
+        Ok(reply) => {
+            return Err(smtp_error(reply.code, "the SMTP server refused EHLO"));
+        }
+        Err(error) => return Err(error),
+    };
+
+    // 3. STARTTLS when configured.
+    if endpoint.tls == TlsMode::StartTls {
+        if !caps.starttls {
+            return Err(ProviderError::Refused(
+                "the SMTP server does not offer STARTTLS",
+            ));
+        }
+        write_command(&mut reader, "STARTTLS").await?;
+        match read_reply(&mut reader).await {
+            Ok(reply) if reply.code == 220 => {}
+            Ok(reply) => {
+                return Err(smtp_error(reply.code, "the SMTP server refused STARTTLS"));
+            }
+            Err(error) => return Err(error),
+        }
+        // RFC 3207: discard any buffered plaintext bytes (none should exist) and upgrade.
+        if !reader.buffer().is_empty() {
+            return Err(ProviderError::Protocol(
+                "the SMTP server sent unexpected bytes before TLS",
+            ));
+        }
+        let SmtpStream::Plain(tcp) = reader.into_inner() else {
+            return Err(ProviderError::Protocol("TLS already active"));
+        };
+        let tls_stream = match tls(&endpoint.host, tcp).await {
+            Ok(tls_stream) => tls_stream,
+            Err(error) => return Err(error),
+        };
+        reader = BufReader::new(SmtpStream::Tls(Box::new(tls_stream)));
+        write_command(&mut reader, "EHLO loam-mail.local").await?;
+        caps = match read_reply(&mut reader).await {
+            Ok(reply) if reply.code == 250 => parse_capabilities(&reply.lines),
+            Ok(reply) => {
+                return Err(smtp_error(
+                    reply.code,
+                    "the SMTP server refused EHLO after TLS",
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+    }
+
+    Ok((reader, caps))
+}
+
 /// Sends one message over SMTP.
 async fn send_smtp(
     endpoint: &SmtpEndpoint,
@@ -435,114 +557,15 @@ async fn send_smtp(
             "an envelope address cannot be sent over SMTP",
         ));
     }
-    if endpoint.tls == TlsMode::Plain {
-        let loopback = endpoint
-            .host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-        if !loopback {
-            return SendOutcome::Failed(ProviderError::Refused(
-                "plain SMTP without TLS is allowed only on a loopback address",
-            ));
-        }
-    }
-
-    let tcp = match tokio::time::timeout(
-        CONNECT,
-        TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
-    )
-    .await
-    {
-        Ok(Ok(tcp)) => tcp,
-        _ => {
-            return SendOutcome::Failed(ProviderError::Unavailable(
-                "the SMTP server could not be reached",
-            ));
-        }
-    };
-    // SMTP is a line-oriented request-response protocol; disable Nagle to avoid delayed-ACK stalls (#4870).
-    let _ = tcp.set_nodelay(true);
-
-    let stream = match endpoint.tls {
-        TlsMode::Implicit => match tls(&endpoint.host, tcp).await {
-            Ok(tls_stream) => SmtpStream::Tls(Box::new(tls_stream)),
-            Err(error) => return SendOutcome::Failed(error),
-        },
-        TlsMode::Plain | TlsMode::StartTls => SmtpStream::Plain(tcp),
-    };
-
-    let mut reader = BufReader::new(stream);
-
-    // 1. Greeting.
-    match read_reply(&mut reader).await {
-        Ok(reply) if reply.code == 220 => {}
-        Ok(reply) => {
-            return SendOutcome::Failed(smtp_error(reply.code, "the SMTP server refused"));
-        }
-        Err(error) => return SendOutcome::Failed(error),
-    }
-
-    // 2. EHLO.
-    if let Err(error) = write_command(&mut reader, "EHLO loam-mail.local").await {
-        return SendOutcome::Failed(error);
-    }
-    let mut caps = match read_reply(&mut reader).await {
-        Ok(reply) if reply.code == 250 => parse_capabilities(&reply.lines),
-        Ok(reply) => {
-            return SendOutcome::Failed(smtp_error(reply.code, "the SMTP server refused EHLO"));
-        }
+    let (mut reader, caps) = match greet(endpoint).await {
+        Ok(pair) => pair,
         Err(error) => return SendOutcome::Failed(error),
     };
-
-    // 3. STARTTLS when configured.
-    if endpoint.tls == TlsMode::StartTls {
-        if !caps.starttls {
-            return SendOutcome::Failed(ProviderError::Refused(
-                "the SMTP server does not offer STARTTLS",
-            ));
-        }
-        if let Err(error) = write_command(&mut reader, "STARTTLS").await {
-            return SendOutcome::Failed(error);
-        }
-        match read_reply(&mut reader).await {
-            Ok(reply) if reply.code == 220 => {}
-            Ok(reply) => {
-                return SendOutcome::Failed(smtp_error(
-                    reply.code,
-                    "the SMTP server refused STARTTLS",
-                ));
-            }
-            Err(error) => return SendOutcome::Failed(error),
-        }
-        // RFC 3207: discard any buffered plaintext bytes (none should exist) and upgrade.
-        if !reader.buffer().is_empty() {
-            return SendOutcome::Failed(ProviderError::Protocol(
-                "the SMTP server sent unexpected bytes before TLS",
-            ));
-        }
-        let SmtpStream::Plain(tcp) = reader.into_inner() else {
-            return SendOutcome::Failed(ProviderError::Protocol("TLS already active"));
-        };
-        let tls_stream = match tls(&endpoint.host, tcp).await {
-            Ok(tls_stream) => tls_stream,
-            Err(error) => return SendOutcome::Failed(error),
-        };
-        reader = BufReader::new(SmtpStream::Tls(Box::new(tls_stream)));
-        if let Err(error) = write_command(&mut reader, "EHLO loam-mail.local").await {
-            return SendOutcome::Failed(error);
-        }
-        caps = match read_reply(&mut reader).await {
-            Ok(reply) if reply.code == 250 => parse_capabilities(&reply.lines),
-            Ok(reply) => {
-                return SendOutcome::Failed(smtp_error(
-                    reply.code,
-                    "the SMTP server refused EHLO after TLS",
-                ));
-            }
-            Err(error) => return SendOutcome::Failed(error),
-        };
+    if caps.size.is_some_and(|limit| message.len() > limit) {
+        return SendOutcome::Failed(ProviderError::Refused(
+            "the message exceeds the server's SIZE limit",
+        ));
     }
-
     // 4. AUTH (PLAIN preferred, LOGIN fallback).
     if let Err(error) = authenticate(&mut reader, &caps, credentials).await {
         return SendOutcome::Failed(error);
@@ -767,6 +790,10 @@ pub fn new_message_id(from: &str) -> Result<String, &'static str> {
 /// subject encoding when needed, and quoted-printable UTF-8 body.
 #[must_use]
 pub fn build_message(msg: &OutgoingMessage<'_>) -> Vec<u8> {
+    build_parts(msg, None).into_bytes()
+}
+
+pub(crate) fn build_parts(msg: &OutgoingMessage<'_>, boundary: Option<&str>) -> String {
     let mut out = String::with_capacity(msg.body.len() + 512);
     out.push_str("From: ");
     out.push_str(msg.from);
@@ -819,11 +846,16 @@ pub fn build_message(msg: &OutgoingMessage<'_>) -> Vec<u8> {
     out.push_str(&encode_subject(msg.subject));
     out.push_str("\r\n");
     out.push_str("MIME-Version: 1.0\r\n");
+    if let Some(boundary) = boundary {
+        out.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n"
+        ));
+    }
     out.push_str("Content-Type: text/plain; charset=utf-8\r\n");
     out.push_str("Content-Transfer-Encoding: quoted-printable\r\n");
     out.push_str("\r\n");
     out.push_str(&encode_quoted_printable(msg.body));
-    out.into_bytes()
+    out
 }
 
 /// Writes an address header (`To`, `Cc`, `Bcc`), folding long lists cleanly.

@@ -867,3 +867,296 @@ fn verbatim_typing_local_part_case_account_remove_guard_and_journal_redaction() 
         }
     }
 }
+
+fn app_fixture() -> (Fixture, i64) {
+    use loam_mail::store::{TokenRole, TokenRow};
+    let f = Fixture::new(world);
+    f.engine.set_agent_tokens(vec![TokenRow {
+        id: "loam".into(),
+        name: "Loam".into(),
+        hash: [1; 32],
+        created_at: 1,
+        role: TokenRole::Approver,
+    }]);
+    let made = f.person(
+        "mail-draft-create",
+        json!({"to":["friend@example.org"],"body":"See attached."}),
+    );
+    let id = made["data"]["draft"].as_i64().unwrap();
+    (f, id)
+}
+
+#[test]
+fn draft_file_windows_are_ordered_private_and_sent_whole() {
+    use mail_parser::MessageParser;
+    let (f, draft) = app_fixture();
+    let add = "mail-draft-file-add";
+    let show = || f.person("mail-draft-show", json!({"draft":draft}))["data"].clone();
+    let first = json!({"draft":draft,"revision":1,"name":"résumé.pdf","type":"image/jpeg","size":720005,"from":0,"bytes":"JVBERi0="});
+    assert_ne!(f.agent("tok_agent", add, first.clone())["success"], true);
+    let partial = f.agent("loam", add, first.clone());
+    assert_eq!(partial["success"], true, "{partial}");
+    assert_eq!(show()["revision"], 1);
+    assert!(
+        show()["content"]["files"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(f.agent("loam", add, first.clone())["success"], false);
+    let mut window = first;
+    window["from"] = json!(5);
+    window["bytes"] = json!("YWFh".repeat(200_000));
+    assert_eq!(f.agent("loam", add, window.clone())["success"], true);
+    window["from"] = json!(600005);
+    window["bytes"] = json!("YWFh".repeat(40_000));
+    let added = f.agent("loam", add, window);
+    assert_eq!(added["data"]["revision"], 2, "{added}");
+    let shown = show();
+    let file = &shown["content"]["files"][0];
+    assert_eq!(file["type"], "application/pdf");
+    assert_eq!(file["typeDiffers"], true);
+    assert_eq!(file["size"], 720005);
+    let journal = std::fs::read_to_string(f.directory.path().join("data/journal.jsonl")).unwrap();
+    assert!(!journal.contains("JVBERi0=") && !journal.contains("YWFhYWFh"));
+    assert!(journal.contains(file["sha256"].as_str().unwrap()));
+    let sent = approved_send(&f, json!({"draft":draft,"revision":2}));
+    assert_eq!(sent["success"], true, "{sent}");
+    let received = f.smtp.received();
+    let message = MessageParser::default().parse(&received[0].data).unwrap();
+    let part = message.attachments().next().unwrap();
+    assert_eq!(part.attachment_name(), Some("résumé.pdf"));
+    assert_eq!(
+        part.decoded().as_ref(),
+        [b"%PDF-".as_slice(), &vec![b'a'; 720000]].concat()
+    );
+}
+
+#[test]
+fn draft_files_are_fenced_and_limited_before_upload() {
+    let (f, draft) = app_fixture();
+    for command in ["mail-draft-create", "mail-draft-update"] {
+        let r = f.agent(
+            "tok_agent",
+            command,
+            json!({"draft":draft,"revision":1,"body":"edit","files":[]}),
+        );
+        assert_eq!(r["success"], false, "{r}");
+    }
+    let add = |name: &str, size: usize, bytes: &str| {
+        f.agent("loam","mail-draft-file-add",json!({"draft":draft,"revision":1,"name":name,"type":"","size":size,"from":0,"bytes":bytes}))
+    };
+    for name in ["../x", "C:\\x", "bad\r\nBcc: x", ""] {
+        assert_eq!(add(name, 1, "YQ==")["success"], false);
+    }
+    assert_eq!(
+        add("large", 15_000_000, "!")["error"]["code"],
+        "DRAFT_TOO_LARGE"
+    );
+    f.smtp.world().fault = Some(SmtpFault::Size(1200));
+    let refused = add("note", 900, "");
+    assert_eq!(refused["error"]["code"], "DRAFT_TOO_LARGE", "{refused}");
+    assert!(
+        !f.smtp
+            .world()
+            .log
+            .iter()
+            .any(|line| line.starts_with("AUTH"))
+    );
+    f.smtp.world().fault = None;
+    assert_eq!(
+        add("window", 750000, &"YWFh".repeat(250000))["success"],
+        false
+    );
+    let added = add("note", 1, "YQ==");
+    let hash = &added["data"]["content"]["files"][0]["sha256"];
+    assert!(hash.is_string(), "{added}");
+    let remove = |actor: &str, revision: i64| {
+        f.agent(
+            actor,
+            "mail-draft-file-remove",
+            json!({"draft":draft,"revision":revision,"file":hash}),
+        )
+    };
+    assert_eq!(remove("tok_agent", 2)["success"], false);
+    assert_eq!(remove("loam", 1)["success"], false);
+    assert_eq!(remove("loam", 2)["data"]["revision"], 3);
+    let stale = f.person("mail-draft-send", json!({"draft":draft,"revision":2}));
+    assert_eq!(stale["error"]["code"], "PREVIEW_CHANGED");
+}
+
+#[test]
+fn a_changed_blob_cannot_be_handed_over() {
+    let (f, draft) = app_fixture();
+    let added=f.agent("loam","mail-draft-file-add",json!({"draft":draft,"revision":1,"name":"note.txt","type":"text/plain","size":1,"from":0,"bytes":"YQ=="}));
+    let hash = added["data"]["content"]["files"][0]["sha256"]
+        .as_str()
+        .unwrap();
+    let input = json!({"draft":draft,"revision":2});
+    let held = f.person("mail-draft-send", input.clone());
+    let token = held["error"]["details"]["approvalToken"].as_str().unwrap();
+    let path = f.directory.path().join("data/blobs/drafts").join(hash);
+    std::fs::write(path, b"b").unwrap();
+    let context = CommandContext::new()
+        .with_interface(CommandInterface::Cli)
+        .with_actor(ActorKind::Human)
+        .with_approval(token);
+    let refused = f.execute("mail-draft-send", input, context);
+    assert_eq!(refused["error"]["code"], "PREVIEW_CHANGED", "{refused}");
+    assert!(f.smtp.received().is_empty());
+}
+
+#[test]
+fn draft_files_share_bytes_until_the_last_draft_is_gone() {
+    let (f, first) = app_fixture();
+    let second = f.person(
+        "mail-draft-create",
+        json!({"to":[USER],"body":"Another note"}),
+    )["data"]["draft"]
+        .as_i64()
+        .unwrap();
+    let add = |draft: i64| {
+        f.agent("loam","mail-draft-file-add",json!({"draft":draft,"revision":1,"name":"note.txt","type":"","size":1,"from":0,"bytes":"YQ=="}))
+    };
+    let file = add(first)["data"]["content"]["files"][0]["sha256"].clone();
+    let path = f
+        .directory
+        .path()
+        .join("data/blobs/drafts")
+        .join(file.as_str().unwrap());
+    assert_eq!(add(second)["success"], true);
+    assert_eq!(
+        f.person("mail-draft-discard", json!({"draft":first}))["success"],
+        true
+    );
+    assert_eq!(
+        approved_send(&f, json!({"draft":second,"revision":2}))["success"],
+        true
+    );
+    assert!(path.exists());
+    f.engine
+        .with_store(|store| store.purge_drafts(i64::MAX))
+        .unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn draft_file_expiry_without_reopening_the_store() {
+    let (f, draft) = app_fixture();
+    let add =
+        |bytes: &str| {
+            f.agent("loam", "mail-draft-file-add", json!({
+        "draft":draft,"revision":1,"name":"memo","type":"","size":2,"from":0,"bytes":bytes
+    }))
+        };
+    assert_eq!(add("YQ==")["success"], true);
+    let dir = f.directory.path().join("data/blobs/drafts");
+    let interrupted = dir.join(format!("{}.123.1.partial", "0".repeat(64)));
+    std::fs::write(&interrupted, b"unused").unwrap();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(entry.unwrap().path())
+            .unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    }
+    f.person("mail-draft-show", json!({"draft":draft}));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn draft_file_retry_checks_the_prefix() {
+    let (f, draft) = app_fixture();
+    let add =
+        |bytes: &str| {
+            f.agent("loam", "mail-draft-file-add", json!({
+        "draft":draft,"revision":1,"name":"memo","type":"","size":2,"from":0,"bytes":bytes
+    }))
+        };
+    assert_eq!(add("YQ==")["success"], true);
+
+    let progress = add("");
+    assert_eq!(progress["data"]["resume"]["from"], 1);
+    let dir = f.directory.path().join("data/blobs/drafts");
+    for interrupted in [b"".as_slice(), b"ab"] {
+        let stage = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(stage, interrupted).unwrap();
+        let fresh = add("");
+        assert_eq!(fresh["success"], true);
+        assert!(fresh["data"].get("resume").is_none());
+        assert_eq!(add("YQ==")["success"], true);
+    }
+    assert_eq!(
+        progress["data"]["resume"]["sha256"],
+        "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+    );
+}
+
+#[test]
+fn draft_file_preflight_counts_headers_and_recognises_office_types() {
+    let (f, draft) = app_fixture();
+    let add = |revision: i64, name: &str, kind: &str, size: usize, bytes: &str| {
+        f.agent("loam","mail-draft-file-add",json!({
+        "draft":draft,"revision":revision,"name":name,"type":kind,"size":size,"from":0,"bytes":bytes
+    }))
+    };
+    f.smtp.world().fault = Some(SmtpFault::Size(1200));
+    assert_eq!(
+        add(1, "note", "", 780, "")["error"]["code"],
+        "DRAFT_TOO_LARGE"
+    );
+    f.smtp.world().fault = None;
+    let docx = add(
+        1,
+        "note.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        4,
+        "UEsDBA==",
+    );
+    assert_eq!(
+        docx["data"]["content"]["files"][0]["typeDiffers"], false,
+        "{docx}"
+    );
+    let pdf = add(2, "note.txt", "text/plain", 5, "JVBERi0=");
+    assert_eq!(
+        pdf["data"]["content"]["files"][1]["typeDiffers"], true,
+        "{pdf}"
+    );
+}
+
+#[test]
+fn draft_file_edits_fit_the_question() {
+    let (f, draft) = app_fixture();
+    let add = |revision: i64, name: &str, kind: &str, size: usize, bytes: &str| {
+        f.agent("loam","mail-draft-file-add",json!({
+        "draft":draft,"revision":revision,"name":name,"type":kind,"size":size,"from":0,"bytes":bytes
+    }))
+    };
+    assert_eq!(add(1, "note", "", 1, "eg==")["success"], true);
+    let recipients = (0..76)
+        .map(|i| format!("person{i}@example.org"))
+        .collect::<Vec<_>>();
+    for edit in [json!({"to":recipients}), json!({"body":"\\".repeat(40000)})] {
+        let mut input = edit;
+        input["draft"] = json!(draft);
+        input["revision"] = json!(2);
+        let result = f.person("mail-draft-update", input);
+        assert_eq!(result["error"]["code"], "PREVIEW_TOO_LARGE");
+    }
+    for (n, bytes) in [
+        "YQ==", "Yg==", "Yw==", "ZA==", "ZQ==", "Zg==", "Zw==", "aA==", "aQ==",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            add(n as i64 + 2, &format!("item{n}"), "", 1, bytes)["success"],
+            true
+        );
+    }
+    assert_eq!(add(11, "eleven", "", 1, "")["success"], false);
+}

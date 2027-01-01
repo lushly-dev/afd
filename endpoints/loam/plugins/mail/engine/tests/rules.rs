@@ -365,7 +365,11 @@ fn mount_manifest_tools_agree_with_engine_registry() {
         .collect();
     assert_eq!(
         missing,
-        [loam_mail::render::RENDER],
+        [
+            "mail-draft-file-add",
+            "mail-draft-file-remove",
+            loam_mail::render::RENDER
+        ],
         "every MCP-exposed engine command but the person's own is in mount/loam-app.toml"
     );
 }
@@ -401,6 +405,8 @@ fn mutation_declarations_match_expected_store_writers() {
         "mail-archive",
         "mail-draft-create",
         "mail-draft-discard",
+        "mail-draft-file-add",
+        "mail-draft-file-remove",
         "mail-draft-restore",
         "mail-draft-send",
         "mail-draft-update",

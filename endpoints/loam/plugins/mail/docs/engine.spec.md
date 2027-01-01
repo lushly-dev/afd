@@ -2311,6 +2311,19 @@ local and open to every caller. Sending and unsubscribing are its second and thi
   Input outside those is refused without repeating it. `mail-draft-show` gives the whole of the
   largest such draft by default, at its largest budget, since it is the preview of a send and is
   never cut.
+- **Files on a draft** ([#6441](https://github.com/lushly-dev/afd/issues/6441)). The app gives
+  `mail-draft-file-add` the draft id, revision, name, declared type, total size, byte offset
+  `from` and base64 `bytes`. A first empty window checks space before reading a nonempty file.
+  Windows arrive in order, at most 700 KiB decoded. Only the last changes the draft and raises
+  its revision. The app removes a file by its SHA-256 with the draft id and revision.
+  The engine keeps unfinished files for a day, and complete files by hash in private
+  `blobs/drafts/` until the last draft using them goes for good or its send is settled as sent.
+  The journal keeps file facts without the bytes. The preview includes `content.files` for
+  attached files, each with `name`, `size`, detected `type`, `typeDiffers` and `sha256`.
+  The engine reads the files by hash again for handover. They follow the text in a
+  `multipart/mixed` message, with RFC 2231 names and base64 wrapped at 76 characters.
+  The whole message must fit in 20,000,000 bytes for iCloud or 25,000,000 for Gmail, subject
+  to a lower SMTP `SIZE`. The preflight reserves room for the longest detected media type.
 - **Its account** is the one named; else, for a draft that answers a message, the one account
   whose mailboxes show that message; else the only account. A named account must show the message
   answered.
@@ -2906,6 +2919,7 @@ says otherwise.
 | `mail-operation-list`, `mail-operation-show` | D, F2a | Read | cli, mcp | Step D1's second part ([9.1](#91-selections)): the list newest first, the show with a page of items, both by cursor. Third part: `proposed` filter and proposal preview. Step F2a: `mail-operation-show` gains `MOST_BUDGET` default/max, `preview.proposal`, `preview.digest`, and optional `digest` preview-only mode (`PREVIEW_CHANGED`, `PREVIEW_TOO_LARGE`) |
 | `mail-operation-undo`, `mail-operation-resume`, `mail-operation-cancel` | D | Remote, undoable | cli, mcp | Under the policy, as the operation's own command. Step D1's second part: cancel stops after the batch in hand, for any caller. Its third part: an undo or a resume over a limit is a proposal |
 | `mail-thread-snooze` | D | Local, undoable | cli, mcp | Step D3: until a time within a year, or until mail arrives in the thread; `mail-thread-list` with `snoozed` lists the snoozed threads ([9.5](#95-drafts-and-sending)) |
+| `mail-draft-file-add`, `mail-draft-file-remove` | #6441 | Local, app only | mcp | Attach a file in windows or remove it from a draft ([9.5](#95-drafts-and-sending)) |
 | `mail-draft-create`, `mail-draft-update` | D | Local | cli, mcp | Step D3: an update names the revision it read ([9.5](#95-drafts-and-sending)) |
 | `mail-draft-discard`, `mail-draft-restore` | D | Local, undoable | cli, mcp | A discarded draft is held for 30 days (M29) |
 | `mail-draft-list`, `mail-draft-show` | D, F2b | Read | cli, mcp | `mail-draft-show` is the preview of a send (step D3: adds `state`, `recipientBasis` and `replyToDiffers`; step F2b: fixed stored bases via migration 23, optional `revision` check (`PREVIEW_CHANGED`), `MOST_BUDGET` / 3.5 MiB MCP cap (`PREVIEW_TOO_LARGE`)) |
@@ -3029,6 +3043,7 @@ Beside the crate's own codes:
 | `RECORD_NOT_FOUND` | No record has the id named (step E1) |
 | `DRAFT_NOT_FOUND` | No draft has the id named; a discarded draft goes after 30 days (step D3) |
 | `DRAFT_CHANGED` | A change names a revision the draft is no longer at (step D3) |
+| `DRAFT_TOO_LARGE` | The encoded message exceeds the provider limit. Remove a file or choose a smaller one |
 | `PREVIEW_CHANGED` | A released command or its preview (`mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`, `mail-sender-screen-batch`, and their `-show` previews) names a revision or digest that is no longer current since its preview was read (steps D3, E3, F2a, F2b, F3, F7f), or a reply set's send, part send or preview, or `mail-replyset-show`, names a `createdAt` other than the set's now, whose `details.createdAt` it carries (#4453) |
 | `PREVIEW_TOO_LARGE` | A draft, unsubscribe, reply set, proposal or sender batch preview would exceed `MOST_BUDGET` or the 3.5 MiB MCP reply cap, or, for a sender batch, Loam's 64 KiB (steps E3, F2a, F2b, F3, F7f) |
 | `REPLYSET_NOT_FOUND` | No reply set has the id named (step E3) |

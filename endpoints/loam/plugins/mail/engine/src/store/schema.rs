@@ -1181,6 +1181,9 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "
     CREATE INDEX IF NOT EXISTS replyset_created ON replyset (created_at, id);
     ",
+    // Draft files, with the last observed SMTP limit for subsequent edits.
+    "ALTER TABLE draft ADD COLUMN files TEXT NOT NULL DEFAULT '[]';
+     ALTER TABLE draft ADD COLUMN size_limit INTEGER;",
 ];
 
 /// Brings `connection` to the newest schema, one migration and one

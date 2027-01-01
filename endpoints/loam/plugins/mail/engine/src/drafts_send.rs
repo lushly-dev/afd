@@ -15,11 +15,27 @@ use serde_json::{Value, json};
 use super::{SEND, address_list, draft_not_found, invalid};
 use crate::commands::{released_exposure, store_failure};
 use crate::engine::Engine;
-use crate::provider::smtp::{OutgoingMessage, SendOutcome, build_message, new_message_id};
+use crate::provider::smtp::{OutgoingMessage, SendOutcome, new_message_id};
 use crate::provider::{ProviderError, sends_by_api};
 use crate::read::{integer, parameter, required};
 use crate::screening::proposer_of;
 use crate::store::{DraftRow, SendRefusal, SendState, normalize_domain};
+
+/// Use the same state and revision checks before the hold and before reading files.
+fn unavailable(row: &DraftRow, revision: i64) -> Option<SendRefusal> {
+    if row.discarded_at.is_some() {
+        return Some(SendRefusal::Discarded);
+    }
+    match row.send_state {
+        SendState::Sending => Some(SendRefusal::Sending),
+        SendState::Sent => Some(SendRefusal::Sent),
+        SendState::Unknown => Some(SendRefusal::Unknown(row.unknown_outbound)),
+        SendState::None if row.revision != revision => Some(SendRefusal::Changed {
+            revision: row.revision,
+        }),
+        SendState::None => None,
+    }
+}
 
 /// Checks `mail-draft-send` inputs, state, revision and recipients before the
 /// approval middleware holds the call, so a missing, closed, empty or stale
@@ -49,19 +65,8 @@ pub fn pre_approval_check(engine: &Engine, input: &Value, now: i64) -> Option<Co
         let Some(row) = store.draft(id)? else {
             return Ok(Some(SendRefusal::NotFound));
         };
-        if row.discarded_at.is_some() {
-            return Ok(Some(SendRefusal::Discarded));
-        }
-        match row.send_state {
-            SendState::Sending => return Ok(Some(SendRefusal::Sending)),
-            SendState::Sent => return Ok(Some(SendRefusal::Sent)),
-            SendState::Unknown => return Ok(Some(SendRefusal::Unknown(row.unknown_outbound))),
-            SendState::None => {}
-        }
-        if row.revision != revision {
-            return Ok(Some(SendRefusal::Changed {
-                revision: row.revision,
-            }));
+        if let Some(reason) = unavailable(&row, revision) {
+            return Ok(Some(reason));
         }
         if row.recipients.envelope_all().is_empty() {
             return Ok(Some(SendRefusal::NoRecipients));
@@ -337,19 +342,40 @@ impl CommandHandler for SendDraft {
         // MCP allows `new` recipients (marked `"basis": "new"` in preview);
         // terminal sends continue to require verbatim typing.
         let begun = self.engine.with_store(|store| {
-            store.begin_draft_send(
-                id,
-                revision,
-                &typed,
-                is_approver_mcp,
-                &message_id,
-                &sender_proposer,
-                now,
-            )
+            let Some(row) = store.draft(id)? else {
+                return Ok(Err(Box::new(draft_not_found(id))));
+            };
+            if let Some(reason) = unavailable(&row, revision) {
+                return Ok(Err(Box::new(send_refusal(id, reason))));
+            }
+            let payloads = match store.verified_files(&row) {
+                Ok(files) => files,
+                Err(_) => {
+                    return Ok(Err(Box::new(
+                        CommandError::new(
+                            "PREVIEW_CHANGED",
+                            "An attachment is missing or changed. Nothing was sent.",
+                        )
+                        .with_suggestion("Remove it, attach it again and check the new preview."),
+                    )));
+                }
+            };
+            Ok(store
+                .begin_draft_send(
+                    id,
+                    revision,
+                    &typed,
+                    is_approver_mcp,
+                    &message_id,
+                    &sender_proposer,
+                    now,
+                )?
+                .map(|begun| (begun, payloads))
+                .map_err(|why| Box::new(send_refusal(id, why))))
         });
-        let (draft, account, outbound_id) = match begun {
+        let ((draft, account, outbound_id), payloads) = match begun {
             Ok(Ok(begun)) => begun,
-            Ok(Err(why)) => return failure(send_refusal(id, why)),
+            Ok(Err(error)) => return failure(*error),
             Err(error) => return failure(store_failure(&error)),
         };
         let mut guard = InFlightSend::arm(Arc::clone(&self.engine), outbound_id, draft.id);
@@ -367,7 +393,7 @@ impl CommandHandler for SendDraft {
         let (in_reply_to, references) = (reply_headers.in_reply_to, reply_headers.references);
 
         let envelope_to = draft.recipients.envelope_all();
-        let wire_bytes = build_message(&OutgoingMessage {
+        let mut outgoing = OutgoingMessage {
             from: &account.address,
             to: &draft.recipients.to,
             cc: &draft.recipients.cc,
@@ -379,7 +405,8 @@ impl CommandHandler for SendDraft {
             in_reply_to: in_reply_to.as_deref(),
             references: &references,
             include_bcc: sends_by_api(&account.provider),
-        });
+        };
+        let (wire_bytes, _) = super::files::message(&outgoing, &draft.files, Some(&payloads));
 
         let outcome = mail_sender
             .send(
@@ -404,17 +431,10 @@ impl CommandHandler for SendDraft {
                 };
                 // Append a copy (including Bcc) to the provider's sent mailbox
                 // on a bounded best-effort basis: the message has already gone.
+                outgoing.include_bcc = true;
                 let sent_copy = tokio::time::timeout(
                     SENT_COPY_TIMEOUT,
-                    append_sent_copy(
-                        &self.engine,
-                        &account,
-                        &draft,
-                        &message_id,
-                        in_reply_to.as_deref(),
-                        &references,
-                        now,
-                    ),
+                    append_sent_copy(&self.engine, &account, &draft, &outgoing, &payloads),
                 )
                 .await
                 .unwrap_or(false);
@@ -510,10 +530,8 @@ async fn append_sent_copy(
     engine: &Engine,
     account: &crate::store::AccountRow,
     draft: &DraftRow,
-    message_id: &str,
-    in_reply_to: Option<&str>,
-    references: &[String],
-    date_ms: i64,
+    outgoing: &OutgoingMessage<'_>,
+    payloads: &[Vec<u8>],
 ) -> bool {
     if sends_by_api(&account.provider) {
         return true;
@@ -528,19 +546,7 @@ async fn append_sent_copy(
     let Some(sent_mailbox) = sent_mailbox else {
         return false;
     };
-    let copy_bytes = build_message(&OutgoingMessage {
-        from: &account.address,
-        to: &draft.recipients.to,
-        cc: &draft.recipients.cc,
-        bcc: &draft.recipients.bcc,
-        subject: &draft.subject,
-        body: &draft.body,
-        date_ms,
-        message_id,
-        in_reply_to,
-        references,
-        include_bcc: true,
-    });
+    let (copy_bytes, _) = super::files::message(outgoing, &draft.files, Some(payloads));
     let Ok(mut provider) = connector.connect(account).await else {
         return false;
     };

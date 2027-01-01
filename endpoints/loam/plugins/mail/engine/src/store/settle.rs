@@ -133,6 +133,9 @@ impl Store {
             None
         };
         transaction.commit()?;
+        if went && draft.is_some() {
+            let _ = self.collect_files();
+        }
         Ok(Some(Settled {
             outbound,
             account: AccountId(account),

@@ -18,7 +18,7 @@
  * the engine's own rules (its tests and scenarios), or any of this on macOS, whose suite is `test:macos`. Every wait
  * is a poll with a deadline.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -158,6 +158,14 @@ async function deployment(): Promise<string> {
 			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
 			...MAIL_APP_READS.flatMap(reachable),
 			...MAIL_APP_CHANGES.flatMap((name) => command(name, ['expose = { apps = true }'])),
+			...command('mail-draft-file-add', [
+				'expose = { agent = false, apps = true }',
+				'effects = ["store-write"]',
+			]),
+			...command('mail-draft-file-remove', [
+				'expose = { agent = false, apps = true }',
+				'effects = ["store-write"]',
+			]),
 			...command('mail-outbound-settle', ['expose = { agent = false, apps = true }']),
 			...reachable('mail-draft-create'),
 			...reachable('mail-draft-update'),
@@ -343,6 +351,7 @@ type MailAction =
 	| 'found'
 	| 'ready'
 	| 'sent'
+	| 'attach'
 	| 'type'
 	| 'check'
 	| 'press'
@@ -530,7 +539,14 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 				if (action === 'enabled') return enabled ? true : null;
 				if (action === 'editable') return editable ? true : null;
 				if (action === 'text') return (target.textContent ?? '').trim();
-				if (action === 'type') {
+				if (action === 'attach') {
+					if (!enabled) return null;
+					const data = new DataTransfer();
+					const bytes = Uint8Array.from({ length: 720005 }, (_, i) => i % 251);
+					data.items.add(new File([bytes], 'sample.bin'));
+					(target as HTMLInputElement).files = data.files;
+					target.dispatchEvent(new Event('change', { bubbles: true }));
+				} else if (action === 'type') {
 					if (!editable) return null;
 					target.value = value;
 					target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -836,6 +852,21 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		);
 		// Text no seed holds, so finding it on the page can only be the slot showing this draft.
 		await type('.body', BODY);
+		const digest = createHash('sha256')
+			.update(Uint8Array.from({ length: 720005 }, (_, i) => i % 251))
+			.digest('hex');
+		await until(
+			() => inMailApp<boolean>('attach', '.reply-file'),
+			'attach to reply',
+			30_000,
+			state
+		);
+		await until(
+			() => inMailApp<boolean>('enabled', '.reply-remove-file'),
+			'the completed file',
+			30_000,
+			state
+		);
 		await press('.send');
 
 		const prompt = await until(
@@ -848,7 +879,13 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 			command: 'mail-draft-send',
 			preview: {
 				command: 'mail-draft-show',
-				data: { content: { to: ['bea@example.com'], body: BODY } },
+				data: {
+					content: {
+						to: ['bea@example.com'],
+						body: BODY,
+						files: [{ name: 'sample.bin', size: 720005, sha256: digest }],
+					},
+				},
 			},
 		});
 		// Shown to the person in the slot once it has drawn (the record comes first), and nothing sent before they answer.
@@ -884,6 +921,7 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		expect(notice).toBe('Sent');
 		const received = await engine.received();
 		expect(received.slice(sentBefore).map((each) => each.to)).toEqual([['bea@example.com']]);
+		expect(received[sentBefore]?.files).toEqual([{ size: 720005, sha256: digest }]);
 		expect(await prompts()).toEqual([]);
 		expect(await pending()).toEqual([]);
 	});

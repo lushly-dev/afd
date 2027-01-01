@@ -257,7 +257,19 @@ export function oversizedInput(input: unknown): { document?: string; artifact?: 
 }
 
 /** A recorded entry over the bound keeps what a replay and a reader need of it, and no `data`. */
-export function boundRecorded(record: JournalRecord, oversized?: Set<string>): JournalRecord {
+export function boundRecorded(original: JournalRecord, oversized?: Set<string>): JournalRecord {
+	// A native app can stream a file to a mounted command. A replay uses
+	// the recorded answer. Keep the window coordinates and file facts only.
+	const input = original.input;
+	let record = original;
+	if (
+		original.context?.replay === 'recorded' &&
+		isRecord(input) &&
+		typeof input.bytes === 'string'
+	) {
+		const { bytes: _bytes, ...facts } = input;
+		record = { ...original, input: facts };
+	}
 	// A call the kernel's own 256 KiB bound refused, by the mark it set at that check, is journaled with
 	// only its document's id, so a refused save does not itself store what it refused (documents
 	// specification, 4.4). The result is never read for it: an app's own refusal keeps its input.
