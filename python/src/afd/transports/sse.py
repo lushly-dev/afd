@@ -344,25 +344,29 @@ class SseTransport(_HttpBasedTransport):
             raise RuntimeError("Transport not connected. Call connect() first.")
 
         session = self._session
+
+        async def fetch(cursor: str | None) -> dict[str, Any]:
+            page = await self._list_tool_page(session, cursor)
+            return {
+                "tools": [
+                    tool.model_dump(by_alias=True, mode="json", exclude_none=True)
+                    for tool in page.tools
+                ],
+                "nextCursor": getattr(page, "next_cursor", None),
+            }
+
         try:
-            result = await session.list_tools()
-            tools: list[ToolInfo] = []
-            for tool in result.tools:
-                payload = tool.model_dump(by_alias=True, mode="json", exclude_none=True)
-                annotations = payload.get("annotations")
-                tools.append(
-                    ToolInfo(
-                        name=payload["name"],
-                        description=payload.get("description", ""),
-                        input_schema=payload.get("inputSchema"),
-                        meta=payload.get("_meta"),
-                        annotations=annotations if isinstance(annotations, dict) else None,
-                    )
-                )
-            return tools
+            return await self._collect_tools(fetch)
         except Exception as exc:
             self._raise_operation_error(exc, session)
             raise  # unreachable
+
+    async def _list_tool_page(self, session: Any, cursor: str | None) -> Any:
+        if cursor is None:
+            return await session.list_tools()
+        from mcp.types import PaginatedRequestParams
+
+        return await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
 
     async def send_request(
         self,

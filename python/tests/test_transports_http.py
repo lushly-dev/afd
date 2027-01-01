@@ -146,6 +146,30 @@ class TestHttpListTools:
     """Tests for list_tools via HttpTransport."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("pages", [2, 1000, 1001, "cycle"])
+    async def test_tool_pages(self, monkeypatch, pages):
+        transport = HttpTransport("http://localhost:3100/sse")
+
+        async def page(method, params=None):
+            number = int(params["cursor"]) if params else 1
+            result = {"tools": [{"name": str(number)}]}
+            if pages == "cycle":
+                assert number <= 3
+                result["nextCursor"] = str(2 if number == 3 else number + 1)
+            elif number < pages:
+                result["nextCursor"] = str(number + 1)
+            return result
+
+        monkeypatch.setattr(transport, "_send_request", page)
+        if pages in ("cycle", 1001):
+            with pytest.raises(TransportError):
+                await transport.list_tools()
+        else:
+            assert [t.name for t in await transport.list_tools()] == [
+                str(i) for i in range(1, pages + 1)
+            ]
+
+    @pytest.mark.asyncio
     async def test_list_tools(self, monkeypatch):
         tools_data = [
             {"name": "ping", "description": "Health check"},

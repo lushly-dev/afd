@@ -307,7 +307,13 @@ async def exec_command(
 
         if exit_code != 0:
             return create_exec_result(
-                stdout, stderr, exit_code, duration_ms, ExecErrorCode.EXIT_CODE
+                stdout,
+                stderr,
+                exit_code,
+                duration_ms,
+                ExecErrorCode.SIGNAL
+                if exit_code < 0 and not is_windows
+                else ExecErrorCode.EXIT_CODE,
             )
 
         return create_exec_result(stdout, stderr, exit_code, duration_ms)

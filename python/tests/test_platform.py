@@ -232,6 +232,14 @@ class TestExecCommand:
         assert result.exit_code != 0
         assert result.error_code == ExecErrorCode.EXIT_CODE
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal return codes")
+    async def test_signal_exit(self):
+        result = await exec_command(
+            [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]
+        )
+        assert result.exit_code == -15
+        assert result.error_code == ExecErrorCode.SIGNAL
+
     async def test_stderr_captured(self):
         result = await exec_command(
             [sys.executable, "-c", "import sys; sys.stderr.write('err msg'); sys.exit(1)"]

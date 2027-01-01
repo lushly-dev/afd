@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -223,7 +224,32 @@ class _HttpBasedTransport:
 
     async def list_tools(self) -> list[ToolInfo]:
         """List available tools via the MCP ``tools/list`` method."""
-        result = await self._send_request("tools/list")
+
+        async def fetch(cursor: str | None) -> Any:
+            if cursor is None:
+                return await self._send_request("tools/list")
+            return await self._send_request("tools/list", {"cursor": cursor})
+
+        return await self._collect_tools(fetch)
+
+    @staticmethod
+    async def _collect_tools(fetch: Callable[[str | None], Awaitable[Any]]) -> list[ToolInfo]:
+        tools: list[ToolInfo] = []
+        seen: set[str] = set()
+        cursor: str | None = None
+        for _ in range(1000):
+            result = await fetch(cursor)
+            tools.extend(_HttpBasedTransport._parse_tool_page(result))
+            cursor = result.get("nextCursor")
+            if cursor is None:
+                return tools
+            if not isinstance(cursor, str) or cursor in seen:
+                raise TransportError("Invalid or repeated tools/list cursor")
+            seen.add(cursor)
+        raise TransportError("tools/list exceeded 1000 pages")
+
+    @staticmethod
+    def _parse_tool_page(result: Any) -> list[ToolInfo]:
         if not isinstance(result, dict):
             raise TransportError(
                 f"Invalid tools/list result: expected JSON object, got {type(result).__name__}",

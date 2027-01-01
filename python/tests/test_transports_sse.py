@@ -114,6 +114,33 @@ class TestSseListTools:
     """Tests for list_tools via SseTransport."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("streamable", [False, True])
+    async def test_tool_pages(self, streamable):
+        from mcp.types import ListToolsResult, Tool
+
+        from afd.transports.streamable_http import StreamableHttpTransport
+
+        def page(cursor):
+            tool = Tool(name=cursor or "first", inputSchema={"type": "object"})
+            return ListToolsResult(tools=[tool], nextCursor="second" if cursor is None else None)
+
+        class Session:
+            async def list_tools(self, *, params=None):
+                return page(params.cursor if params else None)
+
+        class Client:
+            async def list_tools(self, *, cursor=None):
+                return page(cursor)
+
+        if streamable:
+            transport = StreamableHttpTransport("http://localhost:3100/mcp")
+            transport._session = Client()
+        else:
+            transport = SseTransport("http://localhost:3100/sse")
+            transport._session = Session()
+        assert [tool.name for tool in await transport.list_tools()] == ["first", "second"]
+
+    @pytest.mark.asyncio
     async def test_list_tools(self, monkeypatch):
         tools_data = [
             {
