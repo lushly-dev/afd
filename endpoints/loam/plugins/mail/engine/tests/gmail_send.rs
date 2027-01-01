@@ -76,9 +76,17 @@ impl Fixture {
     }
 
     fn with(scope: &str, set: impl FnOnce(GmailConnector) -> GmailConnector) -> Self {
+        Self::seeded(scope, set, world)
+    }
+
+    fn seeded(
+        scope: &str,
+        set: impl FnOnce(GmailConnector) -> GmailConnector,
+        seed: impl FnOnce(&mut GmailWorld),
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let server = GmailServer::start();
-        world(&mut server.world());
+        seed(&mut server.world());
         let credential = GmailCredential {
             client_id: CLIENT_ID.to_string(),
             client_secret: CLIENT_SECRET.to_string(),
@@ -145,6 +153,10 @@ impl Fixture {
     /// `name`, held and then approved by the person, in a call that ends as
     /// one through the server does, though sooner.
     fn approved(&self, name: &str, input: Value) -> Value {
+        self.approved_with_timeout(name, input, 30_000)
+    }
+
+    fn approved_with_timeout(&self, name: &str, input: Value, timeout_ms: u64) -> Value {
         let held = self.person(name, input.clone());
         assert_eq!(held["error"]["code"], "APPROVAL_REQUIRED", "{held}");
         let token = held["error"]["details"]["approvalToken"].as_str().unwrap();
@@ -152,7 +164,7 @@ impl Fixture {
             .with_interface(CommandInterface::Cli)
             .with_actor(ActorKind::Human)
             .with_approval(token.to_string())
-            .with_timeout(30_000);
+            .with_timeout(timeout_ms);
         self.execute(name, input, context)
     }
 
@@ -476,16 +488,17 @@ fn a_refusal_leaves_the_draft_open_and_says_what_to_do() {
     }
 }
 
-#[test]
-fn a_reply_set_answers_each_person_in_their_own_thread() {
-    let fixture = Fixture::new();
-    let messages = [fixture.message("ada0"), fixture.message("bea0")];
+fn written_set(
+    fixture: &Fixture,
+    messages: &[i64],
+    texts: impl IntoIterator<Item = &'static str>,
+) -> Value {
     let made = fixture.ok(
         "mail-replyset-create",
         json!({ "messages": messages, "sharedText": "Thank you." }),
     );
     let set = made["replyset"]["id"].clone();
-    for text in ["For Ada.", "For Bea."] {
+    for text in texts {
         let unit = fixture.ok("mail-replyset-next", json!({ "replyset": set }));
         fixture.ok(
             "mail-replyset-submit",
@@ -499,10 +512,59 @@ fn a_reply_set_answers_each_person_in_their_own_thread() {
         );
     }
     let shown = fixture.ok("mail-replyset-show", json!({ "replyset": set }));
-    let sent = fixture.approved(
-        "mail-replyset-send",
-        json!({ "replyset": set, "revision": shown["replyset"]["revision"] }),
+    json!({ "replyset": set, "revision": shown["replyset"]["revision"] })
+}
+
+#[test]
+fn slow_fifty_reply_send_stops_between_gmail_replies() {
+    let fixture = Fixture::seeded(
+        GMAIL_MODIFY_SCOPE,
+        |gmail| gmail,
+        |world| {
+            for i in 0..50 {
+                let id = format!("slow{i:02}");
+                world.add_message(
+                    &id,
+                    &format!("thread-{id}"),
+                    &["INBOX"],
+                    1_764_000_000_000 + i,
+                    raw("Ada <ada@example.com>", &id, ""),
+                );
+            }
+        },
     );
+    let messages: Vec<_> = (0..50)
+        .map(|i| fixture.message(&format!("slow{i:02}")))
+        .collect();
+    let input = written_set(&fixture, &messages, ["Thanks."; 50]);
+    fixture.server.world().send_faults.extend(vec![
+        SendFault::SentThenDelayed(
+            Duration::from_millis(150)
+        );
+        50
+    ]);
+    let sent = fixture.approved_with_timeout("mail-replyset-send", input.clone(), 2400);
+    let shown = fixture.ok("mail-replyset-show", json!({"replyset": input["replyset"]}));
+    let set = &shown["replyset"];
+    assert_eq!(set["state"], "partial", "{sent}");
+    assert_eq!(sent["data"]["state"], "partial");
+    assert_eq!(sent["data"]["revision"], set["revision"]);
+    let count = fixture.sent().len();
+    assert!((1..50).contains(&count));
+    assert_eq!(sent["data"]["sent"], count);
+    let replies = set["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 50);
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply["state"], if index < count { "sent" } else { "open" });
+    }
+}
+
+#[test]
+fn a_reply_set_answers_each_person_in_their_own_thread() {
+    let fixture = Fixture::new();
+    let messages = [fixture.message("ada0"), fixture.message("bea0")];
+    let input = written_set(&fixture, &messages, ["For Ada.", "For Bea."]);
+    let sent = fixture.approved("mail-replyset-send", input);
     assert_eq!(sent["success"], true, "{sent}");
     assert_eq!(sent["data"]["state"], "sent", "{sent}");
     assert_eq!(sent["data"]["sentCopies"], 2, "{sent}");

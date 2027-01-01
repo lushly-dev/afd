@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use afd::{Actor, ActorKind, CommandContext, CommandInterface, CommandRegistry};
 use loam_mail::cli::{Caller, Person, run};
-use loam_mail::engine::Engine;
+use loam_mail::engine::{Engine, Limits};
 use loam_mail::home::Home;
 use loam_mail::operate::ChangeOptions;
 use loam_mail::provider::http::HttpsPoster;
@@ -51,13 +51,23 @@ impl Fixture {
 
     /// [`Fixture::new`], with operations sized by `change`.
     pub fn with_changes(world: impl FnOnce(&mut World), change: ChangeOptions) -> Self {
-        Self::start(world, change, true, true)
+        Self::start(world, change, true, true, Limits::default())
     }
 
     /// [`Fixture::new`], with the scripted IMAP server's CONDSTORE and
     /// QRESYNC extensions chosen by the test.
     pub fn with_extensions(world: impl FnOnce(&mut World), condstore: bool, qresync: bool) -> Self {
-        Self::start(world, ChangeOptions::default(), condstore, qresync)
+        Self::start(
+            world,
+            ChangeOptions::default(),
+            condstore,
+            qresync,
+            Limits::default(),
+        )
+    }
+
+    pub fn with_limits(world: impl FnOnce(&mut World), limits: Limits) -> Self {
+        Self::start(world, ChangeOptions::default(), true, true, limits)
     }
 
     fn start(
@@ -65,6 +75,7 @@ impl Fixture {
         change: ChangeOptions,
         condstore: bool,
         qresync: bool,
+        limits: Limits,
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let server = Server::start(condstore, qresync);
@@ -93,6 +104,7 @@ impl Fixture {
         );
         let engine = Arc::new(
             Engine::new(Some(Home::at(directory.path().join("data"))))
+                .with_limits(limits)
                 .with_connector(Arc::new(connector))
                 .with_sender(Arc::new(sender))
                 .with_unsubscribe_poster(Arc::new(HttpsPoster::for_test_endpoint(http.address)))

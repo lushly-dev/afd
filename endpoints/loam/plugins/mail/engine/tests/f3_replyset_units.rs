@@ -389,6 +389,57 @@ fn ft3_non_approver_held_result_for_replyset_send() {
     assert_eq!(fixture.smtp.world().received.len(), 0);
 }
 
+#[test]
+fn mcp_reply_set_stops_before_the_server_deadline() {
+    let fixture = Fixture::with_limits(
+        world,
+        loam_mail::engine::Limits {
+            call: std::time::Duration::from_millis(1200),
+            ..Default::default()
+        },
+    );
+    let (id, revision) = create_completed_two_reply_set(&fixture);
+    let args =
+        json!({"command": "mail-replyset-send", "input": {"replyset": id, "revision": revision}});
+    run_async(async {
+        let (_, secret) = make_token(&fixture.registry, "loam", "approver").await;
+        let app = router(
+            &fixture.registry,
+            Arc::clone(&fixture.engine),
+            PORT,
+            CLI_TOKEN,
+        )
+        .unwrap();
+        let (_, held) = post_mcp(
+            &app,
+            &secret,
+            mcp_call("afd-call", args.clone()),
+            "2026-07-28",
+        )
+        .await;
+        let token = tool_result(&held)["error"]["details"]["approvalToken"]
+            .as_str()
+            .unwrap();
+        let hold = Arc::new(tokio::sync::Semaphore::new(0));
+        fixture.smtp.world().hold = Some(Arc::clone(&hold));
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                hold.add_permits(1);
+            }
+        });
+        let (_, sent) = post_mcp(
+            &app,
+            &secret,
+            mcp_call_with_approval("afd-call", args, token),
+            "2026-07-28",
+        )
+        .await;
+        assert_eq!(tool_result(&sent)["data"]["state"], "partial", "{sent}");
+        assert_eq!(fixture.smtp.received().len(), 1);
+    });
+}
+
 /// F-T4: Approver release matrix for `mail-replyset-send`: single-use token,
 /// wrong-approver refusal, 2025-era protocol refusal, `afd-batch`/`afd-pipe`
 /// refusal, agent `_meta` ignored, tool-arg `approvalToken` -> `VALIDATION_ERROR`,

@@ -715,6 +715,82 @@ fn send_guards_m18_incomplete_stale_revision_and_concurrency() {
 }
 
 #[test]
+fn zero_timeout_leaves_the_whole_send_unlimited() {
+    let fixture = Fixture::new(support::parts::world);
+    let set = support::parts::written(&fixture, "Thanks.");
+    let input = json!({ "replyset": set.id, "revision": set.revision });
+    let context = CommandContext::new()
+        .with_interface(CommandInterface::Cli)
+        .with_actor(ActorKind::Human)
+        .with_approval(support::parts::held(&fixture, &input))
+        .with_timeout(0);
+    let result = fixture.execute("mail-replyset-send", input, context);
+    assert_eq!(result["data"]["state"], "sent", "{result}");
+}
+
+#[test]
+fn slow_fifty_reply_send_stops_between_replies() {
+    let fixture = Fixture::new(|world| {
+        world.mailbox("INBOX", &[]);
+        world.mailbox("Sent Messages", &["\\Sent"]);
+        for i in 0..50 {
+            world.add("INBOX", mail(ADA, &format!("slow{i:02}"), ""), &[]);
+        }
+    });
+    let messages: Vec<_> = (0..50)
+        .map(|i| find_message(&fixture, &format!("slow{i:02}")))
+        .collect();
+    let created = fixture.person("mail-replyset-create", json!({ "messages": messages }));
+    let id = created["data"]["replyset"]["id"].as_i64().unwrap();
+    let mut revision = 0;
+    for _ in 0..50 {
+        let ready = person_submit_next(&fixture, id, "Thanks.");
+        revision = ready["data"]["revision"].as_i64().unwrap();
+    }
+    let input = json!({ "replyset": id, "revision": revision });
+    let context = CommandContext::new()
+        .with_interface(CommandInterface::Cli)
+        .with_actor(ActorKind::Human)
+        .with_approval(support::parts::held(&fixture, &input))
+        .with_timeout(1200);
+
+    // Scale down the server call and pace SMTP acknowledgements so all 50
+    // cannot fit. The registry enforces the call timeout as on the server.
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    fixture.smtp.world().hold = Some(Arc::clone(&hold));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(async {
+        tokio::spawn(async move {
+            for _ in 0..50 {
+                tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+                hold.add_permits(1);
+            }
+        });
+        fixture
+            .registry
+            .execute("mail-replyset-send", input, Some(context))
+            .await
+    });
+    let shown = fixture.person("mail-replyset-show", json!({ "replyset": id }));
+    let set = &shown["data"]["replyset"];
+    assert_eq!(set["state"], "partial", "{result:?}");
+    let data = result.data.unwrap();
+    assert_eq!(data["state"], "partial");
+    assert_eq!(data["revision"], set["revision"]);
+    let sent = fixture.smtp.received().len();
+    assert!((1..50).contains(&sent));
+    assert_eq!(data["sent"], sent);
+    let replies = set["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 50);
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply["state"], if index < sent { "sent" } else { "open" });
+    }
+}
+
+#[test]
 fn partial_batch_failure_resumes_only_unsent_and_unknown_never_retries() {
     let fixture = Fixture::new(world);
     let ada_msg = find_message(&fixture, "ada0");
