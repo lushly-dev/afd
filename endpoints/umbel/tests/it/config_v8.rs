@@ -14,23 +14,25 @@ use umbel::workspace::{
 };
 use umbel_store::lane::RecordQuota;
 
-/// A workspace holding `text` as its `umbel.toml`, left on disk for the test's run.
-fn workspace_root(text: &str) -> PathBuf {
-    let dir = tempfile::tempdir().unwrap().keep();
-    let root = dir.join("ws");
+/// A workspace holding `text` as its `umbel.toml`, held until the caller drops the directory.
+fn workspace_root(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("ws");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("umbel.toml"), text).unwrap();
-    root
+    (dir, root)
 }
 
-fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
-    crate::support::open_any(&workspace_root(text))
+fn read_quota(text: &str) -> Result<RecordQuota, WorkspaceError> {
+    let (_dir, root) = workspace_root(text);
+    let opened = crate::support::open_any(&root)?;
+    Ok(opened.record_quota())
 }
 
 /// The refusal of `text`, which must be `WORKSPACE_CONFIG_INVALID` naming exactly `key`.
 #[track_caller]
 fn invalid(text: &str, key: &str) -> WorkspaceError {
-    let error = open(text).expect_err(text);
+    let error = read_quota(text).expect_err(text);
     assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}: {error}");
     assert_eq!(error.key(), Some(key), "{text}: {error}");
     error
@@ -49,11 +51,9 @@ fn the_defaults_apply_in_a_hosted_mode_and_mode_none_limits_only_what_it_sets() 
     );
     assert_eq!(file.record_quota(false).unwrap(), RecordQuota::unlimited());
     // A workspace in mode none, the default, has no limit until a key sets one.
-    let quota = open("config_version = 8\n").unwrap().record_quota();
+    let quota = read_quota("config_version = 8\n").unwrap();
     assert_eq!(quota, RecordQuota::unlimited());
-    let quota = open("config_version = 8\n\n[limits]\nkind_postings = 9\n")
-        .unwrap()
-        .record_quota();
+    let quota = read_quota("config_version = 8\n\n[limits]\nkind_postings = 9\n").unwrap();
     assert_eq!((quota.records, quota.postings), (u64::MAX, 9));
     // In a hosted mode a key not set is its default.
     let file =
@@ -91,15 +91,14 @@ fn a_hosted_workspace_is_held_to_the_defaults_and_to_what_it_sets() {
 
 #[test]
 fn version_8_sets_each_limit_between_one_and_its_cap() {
-    let quota = open("config_version = 8\n\n[limits]\nkind_records = 3\nkind_postings = 40\n")
-        .unwrap()
-        .record_quota();
+    let quota =
+        read_quota("config_version = 8\n\n[limits]\nkind_records = 3\nkind_postings = 40\n")
+            .unwrap();
     assert_eq!((quota.records, quota.postings), (3, 40));
-    let max = open(&format!(
+    let max = read_quota(&format!(
         "config_version = 8\n\n[limits]\nkind_records = {MAX_KIND_LIMIT}\nkind_postings = {MAX_KIND_LIMIT}\n"
     ))
-    .unwrap()
-    .record_quota();
+    .unwrap();
     assert_eq!(
         (max.records, max.postings),
         (MAX_KIND_LIMIT, MAX_KIND_LIMIT)
@@ -122,7 +121,8 @@ fn version_8_sets_each_limit_between_one_and_its_cap() {
             Some(format!("limits.{key}").as_str()),
             "{error}"
         );
-        let report = umbel::doctor::run(workspace_root(&text));
+        let (_dir, root) = workspace_root(&text);
+        let report = umbel::doctor::run(root);
         let parse = report
             .checks
             .iter()
@@ -142,7 +142,7 @@ fn a_key_of_the_same_spelling_outside_limits_is_unknown() {
         "config_version = 8\n\"limits.kind_records\" = 1\n",
         "config_version = 8\n\"limits.kind_postings\" = 1\n\n[limits]\nkind_records = 2\n",
     ] {
-        let error = open(text).expect_err(text);
+        let error = read_quota(text).expect_err(text);
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}: {error}");
         assert!(
             error.message().contains("is not a known key"),
@@ -174,7 +174,7 @@ fn versions_1_to_7_refuse_the_keys_and_read_with_the_default_quota() {
         }
     }
     assert_eq!(
-        open("config_version = 7\n").unwrap().record_quota(),
+        read_quota("config_version = 7\n").unwrap(),
         RecordQuota::unlimited(),
         "mode none"
     );

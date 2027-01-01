@@ -35,12 +35,13 @@ fn invalid(text: &str, key: &str) -> WorkspaceError {
     error
 }
 
-/// A workspace holding `text` as its `umbel.toml`, left on disk for the test's run.
-fn workspace_root(text: &str) -> PathBuf {
-    let root = tempfile::tempdir().unwrap().keep().join("ws");
+/// A workspace holding `text` as its `umbel.toml`, held until the caller drops the directory.
+fn workspace_root(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("ws");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("umbel.toml"), text).unwrap();
-    root
+    (dir, root)
 }
 
 const TCP: &str = "[backends.main]\nkind = \"postgres\"\nhost = \"db.internal.example\"\ndatabase = \"umbel\"\nuser = \"umbel_runtime\"\npassword_file = \"/run/secrets/umbel-runtime\"\n";
@@ -473,7 +474,7 @@ fn a_link_to_where_a_store_held_root_will_be_is_an_overlap() {
     let text = v9(
         "default_space = \"alpha\"\n[spaces.alpha.collections.guides]\nroot = \"content/guides\"\nsource = \"store\"\n[spaces.beta.collections.mirror]\nroot = \"mirror\"\n",
     );
-    let root = workspace_root(&text);
+    let (_dir, root) = workspace_root(&text);
     fs::create_dir_all(root.join("content")).unwrap();
     std::os::unix::fs::symlink("content", root.join("mirror")).unwrap();
     let error = ConfigFile::parse_retired(&text)
@@ -496,7 +497,7 @@ fn a_store_held_root_is_apart_from_every_other_root_and_from_packs() {
     let text = v9(&format!(
         "{held}[spaces.alpha.collections.mirror]\nroot = \"mirror\"\n"
     ));
-    let root = workspace_root(&text);
+    let (_dir, root) = workspace_root(&text);
     fs::create_dir_all(root.join("content")).unwrap();
     std::os::unix::fs::symlink("content", root.join("mirror")).unwrap();
     let error = ConfigFile::parse_retired(&text)
@@ -541,7 +542,8 @@ fn the_doctor_refuses_what_opening_refuses_naming_the_same_key() {
         ),
     ] {
         invalid(&text, key);
-        let report = umbel::doctor::run(workspace_root(&text));
+        let (_dir, root) = workspace_root(&text);
+        let report = umbel::doctor::run(root);
         let failed = report
             .checks
             .iter()
