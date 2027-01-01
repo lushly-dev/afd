@@ -12,7 +12,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { pastCeiling } from './ceiling.js';
-import { changeFile, type DraftFile } from './draft-files.js';
+import { changeFile, type DraftFile, REMOVAL_CONFLICT } from './draft-files.js';
 import { Sends, type Sent, sendDraft, WAITING_TEXT } from './draft-send.js';
 import { type Explained, explain } from './errors.js';
 import { addressesOf, type MailClient } from './reply.js';
@@ -203,6 +203,8 @@ export class DraftsView {
 	body = '';
 	/** True when the fields hold what the draft holds. */
 	saved = true;
+	/** Keep the warning beside Save even if a later file action replaces the notice. */
+	replacementWarning = '';
 	/** For a new message: the accounts it may be sent from, and the one chosen. */
 	accounts: SendingAccount[] = [];
 	account: number | null = null;
@@ -458,7 +460,23 @@ export class DraftsView {
 				if (refusal.offer === 'reread') {
 					const shown = await this.#readAfter(draft);
 					if (!current()) return;
-					if (shown.success && shown.data) this.#take(shown.data, this.saved);
+					if (shown.success && shown.data) {
+						this.#take(shown.data, this.saved);
+						if (
+							removing &&
+							!this.saved &&
+							shown.data.state === 'open' &&
+							shown.data.revision !== revision
+						) {
+							this.replacementWarning = REMOVAL_CONFLICT;
+							this.notice = {
+								code: refusal.code,
+								text: 'Could not remove the file. Check the updated file list',
+								offer: 'none',
+							};
+							return;
+						}
+					}
 				}
 				this.notice = refusal;
 				return;
@@ -721,6 +739,7 @@ export class DraftsView {
 
 	/** The editor holds fresh content, nothing typed in it: a draft as read, or a new message (#4338). */
 	#clean(): void {
+		this.replacementWarning = '';
 		this.#dirty = false;
 		this.#maybe = false;
 	}

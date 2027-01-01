@@ -768,7 +768,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			? 'Not saved yet'
 			: reply.saved
 				? `Draft saved, from ${reply.draft.from ?? 'your account'}`
-				: 'Changed since it was saved';
+				: (reply.phase !== 'sent' && reply.replacementWarning) || 'Changed since it was saved';
 		this.guard.recheck();
 	}
 

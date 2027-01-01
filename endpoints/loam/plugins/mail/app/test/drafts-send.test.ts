@@ -539,6 +539,47 @@ describe('draft attachments', () => {
 		});
 		expect(drafts.draft?.revision).toBe(4);
 	});
+	it.each([false, true])(
+		'warns before saving over another edit after a refused file removal (retry removal: %s)',
+		async (retry) => {
+			const revision = retry ? 4 : 3;
+			const attached = (revision: number, subject: string, body = 'Original') => ({
+				...open,
+				revision,
+				content: { ...open.content, subject, body, files: [file] },
+			});
+			const { drafts, named } = await shown({
+				'mail-draft-show': [ok(attached(2, 'old')), ok(attached(3, 'other'))],
+				'mail-draft-file-remove': [
+					failed('DRAFT_CHANGED', 'Changed'),
+					ok(draftData(5, 4, { subject: 'other' })),
+				],
+				'mail-draft-update': [
+					ok(
+						retry ? draftData(5, 5, { subject: 'old', body: 'Mine' }) : attached(4, 'old', 'Mine')
+					),
+				],
+			});
+			drafts.edit('body', 'Mine');
+			await drafts.changeFile(file.sha256);
+			expect(drafts).toMatchObject({ body: 'Mine', subject: 'old', saved: false });
+			expect(named('mail-draft-update')).toHaveLength(0);
+			const warning = drafts.replacementWarning;
+			if (retry) {
+				await drafts.changeFile(file.sha256);
+				expect(drafts.replacementWarning).toBe(warning);
+			}
+			expect(await drafts.save()).toBe(true);
+			expect(named('mail-draft-update')[0]?.input).toMatchObject({
+				revision,
+				subject: 'old',
+				body: 'Mine',
+			});
+			expect(warning).toMatch(/sav.*replace/i);
+			expect(drafts.replacementWarning).toBe('');
+		}
+	);
+
 	it('removes a file without first saving edits that may put the draft over its limit', async () => {
 		const { drafts, named } = await shown({
 			'mail-draft-show': [ok({ ...open, content: { ...open.content, files: [file] } })],

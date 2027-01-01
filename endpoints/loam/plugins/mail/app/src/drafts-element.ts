@@ -94,7 +94,7 @@ export function syncDrafts(host: DraftFields, view: DraftsView): void {
 				? ''
 				: view.saved
 					? `Saved, at revision ${shown.revision}`
-					: 'Changed since it was saved';
+					: (shown.state === 'open' && view.replacementWarning) || 'Changed since it was saved';
 	host.draftFiles = shown?.content.files ?? [];
 	host.draftState = view.mode === 'new' ? 'new' : (shown?.state ?? '');
 	host.draftEditable = view.editable;

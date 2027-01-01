@@ -6,12 +6,16 @@
  */
 
 import { html, repeat, Updates, type ViewTemplate, when } from '@lushly-dev/fast-element';
-import type { DraftFile } from './draft-files.js';
+import { type DraftFile, REMOVAL_CONFLICT } from './draft-files.js';
 import type { DraftRow, RecipientLine, SendingAccount } from './drafts.js';
 import type { MailReply } from './elements.js';
 import type { UnknownSendRow } from './outbound.js';
 import { oneLine, sizeOf } from './text.js';
 import { chosenOf, typedValue } from './views-parts.js';
+
+export function statusTemplate(line: (view: MailReply) => string): ViewTemplate<MailReply> {
+	return html<MailReply>`<p class="${(x) => (line(x) === REMOVAL_CONFLICT ? 'warning' : 'meta')}" role="status">${(x) => line(x)}</p>`;
+}
 
 /** Use the system picker, and keep names in text nodes within the labelled list. */
 export function attachmentsTemplate(reply: boolean): ViewTemplate<MailReply> {
@@ -233,7 +237,7 @@ const draftEditorTemplate = html<MailReply>`
 			</ul>`
 	)}
 	${when((x) => !!x.draftReplyTo, html<MailReply>`<p class="warning">${(x) => x.draftReplyTo}</p>`)}
-	<p class="meta">${(x) => x.draftSaveLine}</p>
+	${statusTemplate((x) => x.draftSaveLine)}
 	${when((x) => !!x.draftCeiling, html<MailReply>`<p class="warning" role="status">${(x) => x.draftCeiling}</p>`)}
 	${when((x) => !!x.draftOutcome, html<MailReply>`<p class="meta" role="status">${(x) => x.draftOutcome}</p>`)}
 	<div class="row" role="group" aria-label="Draft actions">
