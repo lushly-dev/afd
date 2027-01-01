@@ -105,6 +105,8 @@ export class KeyBook {
 	#last: Promise<unknown> = Promise.resolve();
 	/** By instance, how many choices were made for it: one that waits for the store must not undo a later one. */
 	#choices = new Map<string, number>();
+	/** In request order, only while a save is pending. */
+	#saving = new Set<{ service: ModelServiceId; key: string }>();
 
 	constructor(options: KeyBookOptions) {
 		this.#options = options;
@@ -319,16 +321,30 @@ export class KeyBook {
 		const { store, name } = this.#options;
 		// First, so that a file that can't be read leaves the store as it was.
 		await this.#change(() => {});
+		const save = { service, key };
+		this.#saving.add(save);
 		try {
-			await store.write(name, service, key);
-		} catch {
-			throw storeError(store, 'keep the key');
+			try {
+				await store.write(name, service, key);
+			} catch {
+				throw storeError(store, 'keep the key');
+			} finally {
+				this.forget();
+			}
+			// The store distinguishes different keys. For repeat saves of one value, the
+			// later successful request wins even if the store acknowledges it first.
+			if (!this.#saving.has(save)) return;
+			for (const earlier of this.#saving) {
+				if (earlier === save) break;
+				if (earlier.service === service && earlier.key === key) this.#saving.delete(earlier);
+			}
+			await this.#settled((written, keys) => {
+				if (!this.#saving.has(save) || keys.get(service) !== key) return;
+				written.keys[service] = { saved: new Date(this.#now).toISOString(), checked };
+			}).catch(though(`The ${MODEL_SERVICES[service].title} key is saved.`));
 		} finally {
-			this.forget();
+			this.#saving.delete(save);
 		}
-		await this.#settled((written) => {
-			written.keys[service] = { saved: new Date(this.#now).toISOString(), checked };
-		}).catch(though(`The ${MODEL_SERVICES[service].title} key is saved.`));
 	}
 
 	/** Takes the key out of the store, and only then says that it is gone. */
