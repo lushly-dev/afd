@@ -47,6 +47,11 @@ This package is the destination for reusable Violet components; the upstream leg
 
 ## Package Entry Points
 
+The elements need a bundler such as Vite: the published modules import each other without file
+extensions, which plain Node and a browser loading them directly do not resolve. The package
+root and the element entries do not load in plain Node; the theme-set helpers in
+`@lushly-dev/violet-elements/theme-css` do.
+
 ```ts
 // Registers every Violet element and exports their classes and types.
 import "@lushly-dev/violet-elements";
