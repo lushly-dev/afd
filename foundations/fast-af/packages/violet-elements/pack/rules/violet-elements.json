@@ -553,6 +553,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"announce-readonly"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.announce-readonly",
+			"text": "Exposes cells that cannot be edited as read-only to assistive technology. Off by default. Not for: making a control read-only; grids with nothing to edit."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"announcement"
 				]
 			},
@@ -839,6 +849,26 @@
 			"basis": "authored",
 			"id": "taxonomy.current-folder-id",
 			"text": "Identifies the folder whose contents a file browser is currently showing; an empty value means the root. Not for: selected item ids; breadcrumb current state (use current); tree selection value."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"current-row-id"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.current-row-id",
+			"text": "Names the one row an application is working with, apart from selection and focus. Not for: selected rows; the focused or active cell."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"current-row-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.current-row-label",
+			"text": "Gives the words a screen reader hears when focus arrives in the current row. Defaults to \"Current row\". Not for: visible row labels."
 		},
 		{
 			"appliesTo": {

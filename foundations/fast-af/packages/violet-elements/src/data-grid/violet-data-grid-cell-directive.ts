@@ -60,6 +60,7 @@ export class SyncDataCellDirective extends StatelessAttachedAttributeDirective<u
       setNullableAttr(td, "tabindex", cell.tabIndex);
       setNullableAttr(td, "aria-keyshortcuts", cell.ariaKeyShortcuts);
       setNullableAttr(td, "aria-describedby", cell.ariaDescribedBy);
+      setNullableAttr(td, "aria-readonly", cell.ariaReadonly ?? null);
       td.setAttribute("headers", cell.headerId);
       td.setAttribute("part", cell.resolvedCellPartText);
       td.setAttribute("data-align", cell.align);
@@ -94,6 +95,9 @@ export class SyncDataCellDirective extends StatelessAttachedAttributeDirective<u
       }
       if (prev.ariaDescribedBy !== cell.ariaDescribedBy) {
         setNullableAttr(td, "aria-describedby", cell.ariaDescribedBy);
+      }
+      if (prev.ariaReadonly !== cell.ariaReadonly) {
+        setNullableAttr(td, "aria-readonly", cell.ariaReadonly ?? null);
       }
       if (prev.headerId !== cell.headerId) {
         td.setAttribute("headers", cell.headerId);

@@ -15,6 +15,20 @@
     {
       "id": "data-grid.sort-missing-last",
       "text": "Set sortMissingLast: true on a sortable column to keep blank or whitespace-only text, null, undefined and NaN last in both directions. Omit it for the default order. External sorting always keeps the supplied row order."
+    },
+    {
+      "id": "data-grid.current-row",
+      "text": "Set currentRowId to the row your application is working with, such as one open in a side panel. Selection and focus stay separate. Screen readers hear 'Current row' on arrival. Set currentRowLabel to translate it.",
+      "members": ["currentRowId", "currentRowLabel"]
+    },
+    {
+      "id": "data-grid.row-colors",
+      "text": "Color rows with --violet-data-grid-row-hover-background, --violet-data-grid-row-selected-background and --violet-data-grid-row-current-background. Use translucent colors, because hover paints over current, and current over selected."
+    },
+    {
+      "id": "data-grid.announce-readonly",
+      "text": "With focusMode cell, set announceReadonly when a grid mixes editable and fixed columns, so screen readers say which cells are read-only. Call resolveCellEditability(column, row.data) for the same answer in code.",
+      "members": ["announceReadonly"]
     }
   ],
   "stateless": "Composite widget holding selection, sorting and editing across many rows and cells; deferred to #4977."

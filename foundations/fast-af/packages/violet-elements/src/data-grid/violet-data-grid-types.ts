@@ -200,6 +200,7 @@ export interface VioletPresentedCell {
   tabIndex: string | null;
   ariaSelected: string | null;
   ariaDescribedBy: string | null;
+  ariaReadonly?: string | null;
   showFillHandle: boolean;
   hasRichBody: boolean;
   isPlainTextCell: boolean;

@@ -488,6 +488,9 @@ export class VioletDataGrid extends FASTElement {
 	constructor();
 	selectionMode: VioletDataGridSelectionMode;
 	selectionLabel: string | null;
+	currentRowId: string | null;
+	currentRowLabel: string | null;
+	announceReadonly: boolean;
 	stickyHeader: boolean;
 	busy: boolean;
 	virtualize: boolean;
@@ -532,6 +535,9 @@ export class VioletDataGrid extends FASTElement {
 	connectedCallback(): void;
 	disconnectedCallback(): void;
 	selectionModeChanged(): void;
+	currentRowIdChanged(): void;
+	presentedRowsChanged(): void;
+	announceReadonlyChanged(): void;
 	stickyHeaderChanged(): void;
 	busyChanged(): void;
 	virtualizeChanged(): void;
@@ -563,6 +569,9 @@ export class VioletDataGrid extends FASTElement {
 	get activeCellLabelId(): string;
 	get activeCellDescribeId(): string;
 	get activeCellDescribeText(): string;
+	get activeCellDescribedBy(): string | null;
+	get currentRowDescribeId(): string;
+	rowStopDescribedByFor(rowId: string, kind: 'cell' | 'control', columnId?: string | null): string | null;
 	columnAriaColIndexFor(columnId: string): number;
 	isSelectionCellActive(rowId: string): boolean;
 	get hasSelectAllHeaderControl(): boolean;
@@ -680,6 +689,10 @@ export interface VioletDataGridBounds {
 	rowEnd: number;
 	columnStart: number;
 	columnEnd: number;
+}
+export interface VioletDataGridCellEditability {
+	editable: boolean;
+	reason: string | null;
 }
 export type VioletDataGridCellEditorTemplate<_RowData = unknown> = ContentTemplate;
 export interface VioletDataGridCellLocation {
@@ -2469,6 +2482,7 @@ export function normalizeVioletThemePreset(value: string | null | undefined): Vi
 export function registerVioletIcon(definition: VioletIconDefinition): VioletIconDefinition;
 export function registerVioletIcons(definitions: readonly VioletIconDefinition[]): readonly VioletIconDefinition[];
 export function resetVioletThemeSet(): void;
+export function resolveCellEditability<RowData>(column: Pick<VioletDataGridColumn<RowData>, 'editable'>, _rowData: RowData): VioletDataGridCellEditability;
 export function resolveVioletIcon(name: string): VioletIconDefinition | null;
 export function validateVioletThemeSet(themeSet: VioletThemeSet): string[];
 export const violetAccordionDefinition: {
@@ -3748,6 +3762,9 @@ export class VioletDataGrid extends FASTElement {
 	constructor();
 	selectionMode: VioletDataGridSelectionMode;
 	selectionLabel: string | null;
+	currentRowId: string | null;
+	currentRowLabel: string | null;
+	announceReadonly: boolean;
 	stickyHeader: boolean;
 	busy: boolean;
 	virtualize: boolean;
@@ -3792,6 +3809,9 @@ export class VioletDataGrid extends FASTElement {
 	connectedCallback(): void;
 	disconnectedCallback(): void;
 	selectionModeChanged(): void;
+	currentRowIdChanged(): void;
+	presentedRowsChanged(): void;
+	announceReadonlyChanged(): void;
 	stickyHeaderChanged(): void;
 	busyChanged(): void;
 	virtualizeChanged(): void;
@@ -3823,6 +3843,9 @@ export class VioletDataGrid extends FASTElement {
 	get activeCellLabelId(): string;
 	get activeCellDescribeId(): string;
 	get activeCellDescribeText(): string;
+	get activeCellDescribedBy(): string | null;
+	get currentRowDescribeId(): string;
+	rowStopDescribedByFor(rowId: string, kind: 'cell' | 'control', columnId?: string | null): string | null;
 	columnAriaColIndexFor(columnId: string): number;
 	isSelectionCellActive(rowId: string): boolean;
 	get hasSelectAllHeaderControl(): boolean;
@@ -3903,6 +3926,10 @@ export interface VioletDataGridBounds {
 	rowEnd: number;
 	columnStart: number;
 	columnEnd: number;
+}
+export interface VioletDataGridCellEditability {
+	editable: boolean;
+	reason: string | null;
 }
 export type VioletDataGridCellEditorTemplate<_RowData = unknown> = ContentTemplate;
 export interface VioletDataGridCellLocation {
@@ -4010,6 +4037,7 @@ export interface VioletDataGridSort {
 }
 export type VioletDataGridSortDirection = 'ascending' | 'descending';
 export type VioletDataGridSortMode = 'local' | 'external';
+export function resolveCellEditability<RowData>(column: Pick<VioletDataGridColumn<RowData>, 'editable'>, _rowData: RowData): VioletDataGridCellEditability;
 export const violetDataGridDefinition: {
 	name: string;
 	template: ViewTemplate<VioletDataGrid, any>;
@@ -7602,6 +7630,7 @@ declare interface VioletPresentedCell {
 	tabIndex: string | null;
 	ariaSelected: string | null;
 	ariaDescribedBy: string | null;
+	ariaReadonly?: string | null;
 	showFillHandle: boolean;
 	hasRichBody: boolean;
 	isPlainTextCell: boolean;

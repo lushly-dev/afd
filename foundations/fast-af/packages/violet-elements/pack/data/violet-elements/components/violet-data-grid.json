@@ -13,6 +13,17 @@
 			{
 				"basis": "observed",
 				"default": false,
+				"description": "Marks each cell that cannot be edited with `aria-readonly=\"true\"`, so a screen reader can tell it from one that can. Only with `focus-mode=\"cell\"`.",
+				"name": "announce-readonly",
+				"property": "announceReadonly",
+				"rules": [
+					"taxonomy.announce-readonly"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": false,
 				"description": "Marks the grid as busy and shows the loading overlay.",
 				"name": "busy",
 				"property": "busy",
@@ -20,6 +31,28 @@
 					"taxonomy.busy"
 				],
 				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": null,
+				"description": "Identifier of the row in hand, such as one open in a side panel. The grid draws a line under it, gives it `aria-current=\"true\"` and describes it when focus arrives. It is separate from `selectedRowIds`, and the grid never sets it.",
+				"name": "current-row-id",
+				"property": "currentRowId",
+				"rules": [
+					"taxonomy.current-row-id"
+				],
+				"type": "string | null"
+			},
+			{
+				"basis": "declared",
+				"default": null,
+				"description": "Words a screen reader hears when focus arrives in the current row: \"Current row\" by default.",
+				"name": "current-row-label",
+				"property": "currentRowLabel",
+				"rules": [
+					"taxonomy.current-row-label"
+				],
+				"type": "string | null"
 			},
 			{
 				"basis": "observed",
@@ -256,8 +289,38 @@
 			},
 			{
 				"basis": "declared",
+				"default": "var(--violet-data-grid-row-current-line, var(--_border-strong))",
+				"name": "--_row-current-line"
+			},
+			{
+				"basis": "declared",
+				"default": "0px",
+				"name": "--_row-current-line-offset"
+			},
+			{
+				"basis": "declared",
+				"default": "2px",
+				"name": "--_row-current-line-width"
+			},
+			{
+				"basis": "declared",
+				"default": "transparent",
+				"name": "--_row-current-tint"
+			},
+			{
+				"basis": "declared",
+				"default": "transparent",
+				"name": "--_row-hover-tint"
+			},
+			{
+				"basis": "declared",
 				"default": "var(--violet-data-grid-row-padding-inline, 0.875rem)",
 				"name": "--_row-padding-inline"
+			},
+			{
+				"basis": "declared",
+				"default": "transparent",
+				"name": "--_row-selected-tint"
 			},
 			{
 				"basis": "declared",
@@ -396,6 +459,26 @@
 			},
 			{
 				"basis": "declared",
+				"description": "Color over every cell of the current row. Transparent by default.",
+				"name": "--violet-data-grid-row-current-background"
+			},
+			{
+				"basis": "declared",
+				"description": "Color of the line under the current row. Defaults to the strong border color.",
+				"name": "--violet-data-grid-row-current-line"
+			},
+			{
+				"basis": "declared",
+				"description": "Color over every cell of the row under the pointer. Transparent by default. Hover lies over current, which lies over selected; a cell's own active, range or fill color replaces all three.",
+				"name": "--violet-data-grid-row-hover-background"
+			},
+			{
+				"basis": "declared",
+				"description": "Color over every cell of a selected row. Transparent by default.",
+				"name": "--violet-data-grid-row-selected-background"
+			},
+			{
+				"basis": "declared",
 				"description": "Optional maximum virtual viewport height; set to `none` when the grid should fill a definite-height parent.",
 				"name": "--violet-data-grid-virtualized-max-block-size"
 			},
@@ -520,6 +603,11 @@
 		},
 		{
 			"kind": "unobserved",
+			"name": "current-row-label",
+			"section": "attributes"
+		},
+		{
+			"kind": "unobserved",
 			"name": "selection-label",
 			"section": "attributes"
 		},
@@ -532,7 +620,10 @@
 	"import": "@lushly-dev/violet-elements",
 	"rules": [
 		"import.root",
+		"taxonomy.announce-readonly",
 		"taxonomy.busy",
+		"taxonomy.current-row-id",
+		"taxonomy.current-row-label",
 		"taxonomy.density",
 		"taxonomy.focus-mode",
 		"taxonomy.selection-label",
@@ -561,6 +652,21 @@
 			"basis": "authored",
 			"id": "data-grid.sort-missing-last",
 			"text": "Set sortMissingLast: true on a sortable column to keep blank or whitespace-only text, null, undefined and NaN last in both directions. Omit it for the default order. External sorting always keeps the supplied row order."
+		},
+		{
+			"basis": "authored",
+			"id": "data-grid.current-row",
+			"text": "Set currentRowId to the row your application is working with, such as one open in a side panel. Selection and focus stay separate. Screen readers hear 'Current row' on arrival. Set currentRowLabel to translate it."
+		},
+		{
+			"basis": "authored",
+			"id": "data-grid.row-colors",
+			"text": "Color rows with --violet-data-grid-row-hover-background, --violet-data-grid-row-selected-background and --violet-data-grid-row-current-background. Use translucent colors, because hover paints over current, and current over selected."
+		},
+		{
+			"basis": "authored",
+			"id": "data-grid.announce-readonly",
+			"text": "With focusMode cell, set announceReadonly when a grid mixes editable and fixed columns, so screen readers say which cells are read-only. Call resolveCellEditability(column, row.data) for the same answer in code."
 		}
 	]
 }

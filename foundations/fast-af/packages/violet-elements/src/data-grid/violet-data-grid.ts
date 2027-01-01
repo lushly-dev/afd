@@ -8,6 +8,7 @@ import {
   normalizePastedText as normalizeGridPastedText,
   VioletDataGridClipboardController,
 } from "./violet-data-grid-clipboard";
+import { VioletDataGridDescriptionController } from "./violet-data-grid-descriptions";
 import {
   sameEditingLocation,
   VioletDataGridEditSessionController,
@@ -24,6 +25,7 @@ import {
 } from "./violet-data-grid-pointer";
 import { sanitizeForId, VioletDataGridRenderSyncController } from "./violet-data-grid-render-sync";
 import { VioletDataGridResizeController } from "./violet-data-grid-resize";
+import { rowSelectionExtent, summarizeRows, withRowSelected } from "./violet-data-grid-selection";
 import type {
   VioletCellEditorLike,
   VioletCheckboxLike,
@@ -62,6 +64,10 @@ import {
   resolveEditingValue,
 } from "./violet-data-grid-values";
 
+export {
+  resolveCellEditability,
+  type VioletDataGridCellEditability,
+} from "./violet-data-grid-editability";
 export type {
   VioletDataGridAlignment,
   VioletDataGridBounds,
@@ -132,6 +138,7 @@ export type {
  * @csspart header-cell - Header cell surface.
  * @csspart selection-header-cell - The selection column's header cell (also a header-cell part).
  * @csspart row - Body row wrapper.
+ * @csspart current-row - The row `current-row-id` names (also a row part).
  * @csspart cell - Body cell surface.
  * @csspart active-cell - Active cell state hook.
  * @csspart fill-preview-cell - Autofill preview cell hook.
@@ -143,6 +150,15 @@ export type {
  * @cssproperty --violet-data-grid-default-column-width - Width used when a column has no explicit width.
  * @cssproperty --violet-data-grid-virtualized-max-block-size - Optional maximum virtual viewport height;
  * set to `none` when the grid should fill a definite-height parent.
+ * @cssproperty --violet-data-grid-row-hover-background - Color over every cell of the row under the
+ * pointer. Transparent by default. Hover lies over current, which lies over selected; a cell's own
+ * active, range or fill color replaces all three.
+ * @cssproperty --violet-data-grid-row-current-background - Color over every cell of the current row.
+ * Transparent by default.
+ * @cssproperty --violet-data-grid-row-selected-background - Color over every cell of a selected row.
+ * Transparent by default.
+ * @cssproperty --violet-data-grid-row-current-line - Color of the line under the current row.
+ * Defaults to the strong border color.
  */
 export class VioletDataGrid extends FASTElement {
   #internals: ElementInternals;
@@ -159,6 +175,22 @@ export class VioletDataGrid extends FASTElement {
    * with `selection-mode="single"`.
    */
   declare public selectionLabel: string | null;
+
+  /**
+   * Identifier of the row in hand, such as one open in a side panel. The grid draws a line under it,
+   * gives it `aria-current="true"` and describes it when focus arrives. It is separate from
+   * `selectedRowIds`, and the grid never sets it.
+   */
+  declare public currentRowId: string | null;
+
+  /** Words a screen reader hears when focus arrives in the current row: "Current row" by default. */
+  declare public currentRowLabel: string | null;
+
+  /**
+   * Marks each cell that cannot be edited with `aria-readonly="true"`, so a screen reader can tell
+   * it from one that can. Only with `focus-mode="cell"`.
+   */
+  declare public announceReadonly: boolean;
 
   /**
    * Enables sticky table headers.
@@ -328,6 +360,7 @@ export class VioletDataGrid extends FASTElement {
   private readonly instanceId = ++violetDataGridInstanceCount;
   readonly #renderSync: VioletDataGridRenderSyncController;
   readonly #focus: VioletDataGridFocusController;
+  readonly #descriptions: VioletDataGridDescriptionController;
   readonly #editSession: VioletDataGridEditSessionController;
   readonly #pointer: VioletDataGridPointerController;
   readonly #fill: VioletDataGridFillController;
@@ -407,6 +440,15 @@ export class VioletDataGrid extends FASTElement {
       locationFromMouseEvent: (e) => this.locationFromMouseEvent(e),
     });
 
+    this.#descriptions = new VioletDataGridDescriptionController(this, {
+      getRowIndexById: () => this.#renderSync.rowIndexById,
+      getColumnIndexById: () => this.#renderSync.columnIndexById,
+      getScrollContainer: () => this.#getScrollContainer(),
+      cellTextAt: (loc) => this.#renderSync.cellTextAt(loc),
+      columnAccessoryText: (id, data, key) => this.#renderSync.columnAccessoryText(id, data, key),
+      updateInteractionState: () => this.#renderSync.updateInteractionState(),
+    });
+
     this.#pointer = new VioletDataGridPointerController(this, {
       getScrollContainer: () => this.#getScrollContainer(),
       setEditorPointerId: (id) => this.#editSession.setEditorPointerId(id),
@@ -457,6 +499,9 @@ export class VioletDataGrid extends FASTElement {
     });
 
     this.selectionMode = "none";
+    this.currentRowId = null;
+    this.currentRowLabel = null;
+    this.announceReadonly = false;
     this.stickyHeader = false;
     this.busy = false;
     this.virtualize = false;
@@ -523,6 +568,7 @@ export class VioletDataGrid extends FASTElement {
     this.#hostAriaObserver?.disconnect();
     this.#hostAriaObserver = null;
     this.#focus.disconnect();
+    this.#descriptions.endVisit();
     this.#renderSync.disconnect();
     super.disconnectedCallback();
   }
@@ -542,6 +588,20 @@ export class VioletDataGrid extends FASTElement {
       }
     }
 
+    this.#renderSync.bumpColumnRevision();
+    this.#renderSync.schedulePresentationRefresh();
+  }
+
+  public currentRowIdChanged(): void {
+    if (this.focusMode === "cell") this.#renderSync.updateInteractionState();
+  }
+
+  public presentedRowsChanged(): void {
+    if (this.presentedRows.length === 0) this.#descriptions.endVisit();
+  }
+
+  public announceReadonlyChanged(): void {
+    this.#editSession.retainForPresentationChange();
     this.#renderSync.bumpColumnRevision();
     this.#renderSync.schedulePresentationRefresh();
   }
@@ -742,16 +802,24 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public get activeCellDescribeText(): string {
-    if (!this.activeCell || this.focusedSelectionRowId) {
-      return "";
-    }
+    return this.#descriptions.activeCellDescribeText();
+  }
 
-    const rowIndex = this.#renderSync.rowIndexById.get(this.activeCell.rowId) ?? -1;
-    return this.#renderSync.columnAccessoryText(
-      this.activeCell.columnId,
-      this.presentedRows[rowIndex]?.data,
-      "describe",
-    );
+  public get activeCellDescribedBy(): string | null {
+    return this.#descriptions.activeCellDescribedBy();
+  }
+
+  public get currentRowDescribeId(): string {
+    return `${this.localName}-current-row-describe-${this.instanceId}`;
+  }
+
+  /** Describes a selection cell, or a control in a row, by the current row's words. */
+  public rowStopDescribedByFor(
+    rowId: string,
+    kind: "cell" | "control",
+    columnId: string | null = null,
+  ): string | null {
+    return this.#descriptions.rowStopDescribedBy(rowId, { kind, columnId });
   }
 
   public columnAriaColIndexFor(columnId: string): number {
@@ -814,11 +882,7 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public cellAriaDescribedByFor(cell: VioletPresentedCell): string | null {
-    if (this.focusMode !== "cell" || !cell.active) {
-      return null;
-    }
-
-    return this.activeCellDescribeText ? this.activeCellDescribeId : null;
+    return cell.active ? this.activeCellDescribedBy : null;
   }
 
   public rowSelectionControlTabIndexFor(rowId: string): number {
@@ -830,34 +894,11 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public get activeCellDescription(): string {
-    if (!this.activeCell) {
-      return "No active cell.";
-    }
-
-    const rowIndex = this.#renderSync.rowIndexById.get(this.activeCell.rowId) ?? -1;
-    const columnIndex = this.#renderSync.columnIndexById.get(this.activeCell.columnId) ?? -1;
-    const columnLabel = this.presentedColumns[columnIndex]?.label ?? this.activeCell.columnId;
-    const cellText = this.#renderSync.cellTextAt(this.activeCell) || "empty";
-    const description = this.#renderSync.columnAccessoryText(
-      this.activeCell.columnId,
-      this.presentedRows[rowIndex]?.data,
-      "describe",
-    );
-
-    return `Active cell row ${rowIndex + 1}, column ${columnLabel}, value ${cellText}${description ? `, ${description}` : ""}.`;
+    return this.#descriptions.activeCellDescription();
   }
 
   public get rowSummary(): string {
-    const totalRows = this.presentedRows.length;
-    const selectedRows = this.selectedRowIds.filter((id) =>
-      this.#renderSync.rowIndexById.has(id),
-    ).length;
-
-    if (this.selectionMode === "none") {
-      return `${totalRows} row${totalRows === 1 ? "" : "s"}`;
-    }
-
-    return `${selectedRows} selected / ${totalRows} row${totalRows === 1 ? "" : "s"}`;
+    return summarizeRows(this, this.#renderSync.rowIndexById);
   }
 
   public get selectionHeaderLabel(): string {
@@ -874,24 +915,11 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public get allRowsSelected(): boolean {
-    const selectedRowIds = this.selectedRowIds ?? [];
-    return (
-      this.hasRows &&
-      selectedRowIds.length >= this.presentedRows.length &&
-      this.presentedRows.every((row) => this.#renderSync.selectedRowIdSet.has(row.id))
-    );
+    return rowSelectionExtent(this, this.#renderSync.selectedRowIdSet) === "all";
   }
 
   public get partiallySelected(): boolean {
-    const selectedRowIds = this.selectedRowIds ?? [];
-    if (selectedRowIds.length === 0) {
-      return false;
-    }
-
-    const selectedCount = this.presentedRows.filter((row) =>
-      this.#renderSync.selectedRowIdSet.has(row.id),
-    ).length;
-    return selectedCount > 0 && selectedCount < this.presentedRows.length;
+    return rowSelectionExtent(this, this.#renderSync.selectedRowIdSet) === "some";
   }
 
   public sortStateFor(columnId: string): string {
@@ -978,10 +1006,7 @@ export class VioletDataGrid extends FASTElement {
     const checkbox = event.currentTarget as VioletCheckboxLike | null;
     const nextChecked = !(checkbox?.checked ?? false);
     this.#applyCheckboxToggleVisual(checkbox, nextChecked);
-    const current = new Set(this.selectedRowIds);
-    if (nextChecked) current.add(rowId);
-    else current.delete(rowId);
-    this.#updateSelection([...current]);
+    this.#updateSelection(withRowSelected(this.selectedRowIds, rowId, nextChecked));
   }
 
   public handleCellCheckboxClick(rowId: string, columnId: string, event: Event): void {
@@ -1013,6 +1038,7 @@ export class VioletDataGrid extends FASTElement {
 
   public handleGridFocusIn(event: FocusEvent): void {
     this.#focus.handleGridFocusIn(event);
+    this.#descriptions.handleFocusIn(event);
   }
 
   /**
@@ -1067,6 +1093,7 @@ export class VioletDataGrid extends FASTElement {
 
   public handleGridFocusOut(event: Event): void {
     this.#editSession.handleGridFocusOut(event);
+    this.#descriptions.handleFocusOut(event as FocusEvent);
   }
 
   public async handleCopyRequest(): Promise<void> {
@@ -1171,13 +1198,7 @@ export class VioletDataGrid extends FASTElement {
       return;
     }
 
-    const current = new Set(this.selectedRowIds);
-    if (checked) {
-      current.add(rowId);
-    } else {
-      current.delete(rowId);
-    }
-    this.#updateSelection([...current]);
+    this.#updateSelection(withRowSelected(this.selectedRowIds, rowId, checked));
   }
 
   public handleCellPointerActivate(rowId: string, columnId: string, extendRange = false): void {
@@ -1296,13 +1317,8 @@ export class VioletDataGrid extends FASTElement {
       return;
     }
 
-    const current = new Set(this.selectedRowIds);
-    if (current.has(rowId)) {
-      current.delete(rowId);
-    } else {
-      current.add(rowId);
-    }
-    this.#updateSelection([...current]);
+    const selected = this.selectedRowIds.includes(rowId);
+    this.#updateSelection(withRowSelected(this.selectedRowIds, rowId, !selected));
   }
 
   private commitCheckboxCellToggle(
@@ -1419,6 +1435,12 @@ let violetDataGridInstanceCount = 0;
 
 attr({ attribute: "selection-mode" })(VioletDataGrid.prototype, "selectionMode");
 attr({ attribute: "selection-label" })(VioletDataGrid.prototype, "selectionLabel");
+attr({ attribute: "current-row-id" })(VioletDataGrid.prototype, "currentRowId");
+attr({ attribute: "current-row-label" })(VioletDataGrid.prototype, "currentRowLabel");
+attr({ attribute: "announce-readonly", mode: "boolean" })(
+  VioletDataGrid.prototype,
+  "announceReadonly",
+);
 attr({ attribute: "sticky-header", mode: "boolean" })(VioletDataGrid.prototype, "stickyHeader");
 attr({ mode: "boolean" })(VioletDataGrid.prototype, "busy");
 attr({ mode: "boolean" })(VioletDataGrid.prototype, "virtualize");

@@ -216,3 +216,50 @@ export function locationWithinBoundsFromMaps(
     columnIndex <= bounds.columnEnd
   );
 }
+
+/** How much of the presented rows is selected. */
+export function rowSelectionExtent(
+  grid: { selectedRowIds: readonly string[]; presentedRows: readonly VioletDataGridIdLike[] },
+  selected: ReadonlySet<string>,
+): "none" | "some" | "all" {
+  // Both are read whatever they hold, so that the header's checkbox follows either one.
+  const { presentedRows, selectedRowIds } = grid;
+  const count = selectedRowIds?.length
+    ? presentedRows.filter((row) => selected.has(row.id)).length
+    : 0;
+  if (count === 0) {
+    return "none";
+  }
+  return count === presentedRows.length ? "all" : "some";
+}
+
+/** The toolbar's count of rows and, with selection on, of selected ones. */
+export function summarizeRows(
+  grid: {
+    selectedRowIds: readonly string[];
+    presentedRows: readonly VioletDataGridIdLike[];
+    selectionMode: "none" | "single" | "multiple";
+  },
+  rowIndexById: ReadonlyMap<string, number>,
+): string {
+  // All are read whatever the mode, so that the count follows a mode set later.
+  const selectedRows = grid.selectedRowIds.filter((id) => rowIndexById.has(id)).length;
+  const totalRows = grid.presentedRows.length;
+  const rows = `${totalRows} row${totalRows === 1 ? "" : "s"}`;
+  return grid.selectionMode === "none" ? rows : `${selectedRows} selected / ${rows}`;
+}
+
+/** The selected row ids with one row added or taken out. */
+export function withRowSelected(
+  selectedRowIds: readonly string[],
+  rowId: string,
+  selected: boolean,
+): string[] {
+  const next = new Set(selectedRowIds);
+  if (selected) {
+    next.add(rowId);
+  } else {
+    next.delete(rowId);
+  }
+  return [...next];
+}

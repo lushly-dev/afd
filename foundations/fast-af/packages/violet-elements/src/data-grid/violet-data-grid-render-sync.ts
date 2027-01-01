@@ -479,6 +479,7 @@ export class VioletDataGridRenderSyncController {
       editingErrorIdFor: (rowId, columnId) => this.#grid.cellEditorErrorIdFor(rowId, columnId),
       editingHintIdFor: (rowId, columnId) => this.#grid.cellEditorHintIdFor(rowId, columnId),
       editingHintFor: (cell) => this.columnAccessoryText(cell.columnId, cell.rowData, "editorHint"),
+      announceReadonly: this.#grid.announceReadonly,
       getFocusMode: () => this.#grid.focusMode,
       getRowIndexById: () => this.#rowIndexById,
       getInteractionRevision: () => this.#interactionRevision,
@@ -698,8 +699,7 @@ export class VioletDataGridRenderSyncController {
       editingCell: this.#grid.editingCell,
       presentedColumns: this.#grid.presentedColumns,
       hasRows: this.#grid.presentedRows.length > 0,
-      activeCellDescribeId: this.#grid.activeCellDescribeId,
-      activeCellDescribeText: this.#grid.activeCellDescribeText,
+      activeCellDescribedBy: this.#grid.activeCellDescribedBy,
     });
     this.#cachedInteractionSnapshot = {
       presentationRevision: this.#presentationRevision,

@@ -59,6 +59,12 @@ export const styles = css`
         --_visually-hidden-size: 1px;
         --_row-padding-inline: var(--violet-data-grid-row-padding-inline, 0.875rem);
         --_virtualized-max-block-size: var(--violet-data-grid-virtualized-max-block-size, 32rem);
+        --_row-hover-tint: transparent;
+        --_row-current-tint: transparent;
+        --_row-selected-tint: transparent;
+        --_row-current-line: var(--violet-data-grid-row-current-line, var(--_border-strong));
+        --_row-current-line-width: 2px;
+        --_row-current-line-offset: 0px;
     }
 
     :host([density="compact"]) {
@@ -663,6 +669,54 @@ export const styles = css`
         color: var(--_text-primary);
     }
 
+    /*
+     * A row's colors are layers over each cell's own opaque base, hover on top, so they reach across
+     * the row and nothing shows through. A cell that is active, in a range or about to be filled
+     * shows that state instead.
+     */
+    tbody tr[data-selected="true"] {
+        --_row-selected-tint: var(--violet-data-grid-row-selected-background, transparent);
+    }
+
+    tbody tr[aria-current="true"] {
+        --_row-current-tint: var(--violet-data-grid-row-current-background, transparent);
+    }
+
+    @media (hover: hover) {
+        tbody tr[data-row-index]:hover {
+            --_row-hover-tint: var(--violet-data-grid-row-hover-background, transparent);
+        }
+    }
+
+    tbody tr[data-row-index]:is(:hover, [data-selected="true"], [aria-current="true"])
+        > td:not([data-active="true"], [data-selected="true"], [data-fill-preview="true"], .virtual-col-spacer) {
+        background-image:
+            linear-gradient(var(--_row-hover-tint), var(--_row-hover-tint)),
+            linear-gradient(var(--_row-current-tint), var(--_row-current-tint)),
+            linear-gradient(var(--_row-selected-tint), var(--_row-selected-tint));
+    }
+
+    /* The current row is marked by more than color, in every cell whatever its state. */
+    tbody tr[aria-current="true"] > td:not(.virtual-col-spacer)::before {
+        content: "";
+        position: absolute;
+        inset-block-end: var(--_row-current-line-offset);
+        inset-inline: 0;
+        block-size: var(--_row-current-line-width);
+        background: var(--_row-current-line);
+        pointer-events: none;
+    }
+
+    /* Over the cell's own divider, so the line has no gaps. */
+    tbody tr[aria-current="true"] > td:not(:last-child)::before {
+        inset-inline-end: -1px;
+    }
+
+    /* The active cell's ring stands on the line, so both stay whole. */
+    tbody tr[aria-current="true"] > td[data-active="true"]::after {
+        inset-block-end: var(--_row-current-line-width);
+    }
+
     .loading-state,
     .empty-state {
         display: grid;
@@ -768,6 +822,20 @@ export const styles = css`
             color: CanvasText;
         }
 
+        tbody tr[data-row-index] > td {
+            --_row-hover-tint: transparent;
+            --_row-current-tint: transparent;
+            --_row-selected-tint: transparent;
+            --_row-current-line: CanvasText;
+        }
+
+        /* On the cells painted Highlight above, whose edge shows below the line to set it off. */
+        tbody tr[data-selected="true"] > td:not([data-active="true"], .selection-cell),
+        tbody tr[data-row-index] > td:is([data-selected="true"], [data-fill-preview="true"]):not([data-active="true"]) {
+            --_row-current-line: HighlightText;
+            --_row-current-line-offset: 2px;
+        }
+
         td[data-active="true"]::after,
         td[tabindex]:focus-visible::after {
             border-color: Highlight;
@@ -777,6 +845,11 @@ export const styles = css`
         td[tabindex]:focus-visible {
             outline: 2px solid Highlight;
             outline-offset: calc(-2px - var(--_active-cell-ring-width));
+        }
+
+        /* Raised onto the current row's line, the ring covers that outline's lower edge: thicken it. */
+        tbody tr[aria-current="true"] > td[data-active="true"]:focus-visible::after {
+            border-block-end-width: calc(2px + var(--_active-cell-ring-width));
         }
 
         .column-resizer::before {
