@@ -72,6 +72,28 @@
 			},
 			{
 				"basis": "observed",
+				"default": false,
+				"description": "Leaves out the search box; the list then opens with focus on the current option.",
+				"name": "no-search",
+				"property": "noSearch",
+				"rules": [
+					"taxonomy.no-search"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"description": "Opens the list when focus arrives, so a grid cell's edit starts on its choices. Choosing the current option again also emits `change`, and Escape in the list also reaches the grid. The open list covers a column's `editorHint`.",
+				"name": "open-on-focus",
+				"property": "openOnFocus",
+				"rules": [
+					"taxonomy.open-on-focus"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
 				"name": "placeholder",
 				"property": "placeholder",
 				"rules": [
@@ -232,6 +254,8 @@
 		"taxonomy.error-text",
 		"taxonomy.error-text.not-for",
 		"taxonomy.invalid",
+		"taxonomy.no-search",
+		"taxonomy.open-on-focus",
 		"taxonomy.placeholder",
 		"taxonomy.value",
 		"theme.install"
