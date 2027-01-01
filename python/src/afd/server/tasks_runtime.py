@@ -65,7 +65,6 @@ from afd.server.relay_wire import validated_input_for_resolver
 from afd.server.session_context import is_modern_protocol
 from afd.server.tasks import (
     DEFAULT_TASK_FORM_TIMEOUT_MS,
-    TASKS_EXTENSION_ID,
     InMemoryTaskStore,
     TaskCall,
     TaskCancelledChange,
@@ -112,7 +111,6 @@ from afd.server.tasks_input_runner import (
 )
 from afd.server.tasks_wire import (
     _CreatedTaskSentinel,
-    _get_wire_models,
     _insufficient_scope_rpc_error,
     _internal_error_object,
     _internal_rpc_error,
@@ -1381,50 +1379,9 @@ class TaskRuntime:
 
     def create_extension(self) -> Any:
         """Build the ``mcp.server.extension.Extension`` binding ``tasks/*`` and ``tools/call``."""
-        from mcp.server.extension import Extension, MethodBinding
+        from afd.server.tasks_extension import create_tasks_extension
 
-        task_id_params, update_task_params, _, _ = _get_wire_models()
-        runtime = self
-
-        class _AfdTasksExtension(Extension):
-            identifier = TASKS_EXTENSION_ID
-
-            def methods(self) -> Sequence[MethodBinding]:
-                return (
-                    MethodBinding(
-                        method="tasks/get",
-                        params_type=task_id_params,
-                        handler=runtime.handle_get,
-                        protocol_versions=None,
-                    ),
-                    MethodBinding(
-                        method="tasks/update",
-                        params_type=update_task_params,
-                        handler=runtime.handle_update,
-                        protocol_versions=None,
-                    ),
-                    MethodBinding(
-                        method="tasks/cancel",
-                        params_type=task_id_params,
-                        handler=runtime.handle_cancel,
-                        protocol_versions=None,
-                    ),
-                )
-
-            async def intercept_tool_call(
-                self,
-                params: Any,
-                ctx: Any,
-                call_next: Any,
-            ) -> Any:
-                slot = _TaskCallSlot(request_context=ctx)
-                with bind_task_slot(slot):
-                    result = await call_next(ctx)
-                if slot.created_task is not None:
-                    return slot.created_task
-                return result
-
-        return _AfdTasksExtension()
+        return create_tasks_extension(self)
 
 
 def _consume_task_exception(task: asyncio.Task[Any]) -> None:
