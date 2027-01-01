@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -82,13 +83,24 @@ async function waitForHealth(
 	timeoutMs: number,
 	headers?: Record<string, string>
 ): Promise<void> {
+	// A competing listener could answer /health. Umbel prints its token after binding,
+	// and the Rust server announces its own listener on stdout.
+	let listening = Boolean(headers);
+	let output = '';
+	if (!listening) {
+		child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+			if (listening) return;
+			output += chunk;
+			listening = output.includes('Todo Rust backend listening on ');
+		});
+	}
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (child.exitCode !== null) {
+		if (child.exitCode !== null || child.signalCode !== null) {
 			throw new Error(`The backend exited with code ${child.exitCode} before it was ready`);
 		}
 		try {
-			if ((await fetch(url, { headers })).ok) return;
+			if (listening && (await fetch(url, { headers })).ok) return;
 		} catch {
 			// Not listening yet.
 		}
@@ -113,26 +125,51 @@ async function kill(child: ChildProcess): Promise<void> {
 	clearTimeout(forced);
 }
 
-/**
- * Start the Rust backend's HTTP server on a free port and wait until it is healthy. Umbel's
- * mounted mode reaches the backend this way; the Rust conformance runs use stdio.
- */
-async function spawnRustServer(
-	extraEnv: Record<string, string>
-): Promise<{ base: string; child: ChildProcess }> {
-	const port = await freePort();
-	const child = spawn(rustBinary(), ['server'], {
-		env: { ...process.env, ...extraEnv, HOST: '127.0.0.1', PORT: String(port) },
-		stdio: ['ignore', 'ignore', 'inherit'],
-	});
-	const base = `http://127.0.0.1:${port}`;
-	try {
-		await waitForHealth(`${base}/health`, child, 60_000);
-	} catch (error) {
-		await kill(child);
-		throw error;
+// The probe releases the port before the child can bind. Retry only a failed
+// bind of this listener, after close has drained the child's diagnostics.
+async function startHttp(
+	server: 'Umbel' | 'Rust',
+	launch: (port: number) => Promise<ChildProcess>
+) {
+	for (let retries = 0; ; retries++) {
+		const port = await freePort();
+		const address = `127.0.0.1:${port}`;
+		const child = await launch(port);
+		const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+		let diagnostic = '';
+		const capture = (chunk: string) => {
+			diagnostic += chunk;
+		};
+		child.stderr?.setEncoding('utf8').on('data', capture).pipe(process.stderr, { end: false });
+		const base = `http://${address}`;
+		try {
+			await once(child, 'spawn');
+			const headers =
+				server === 'Umbel' ? { Authorization: `Bearer ${await readToken(child)}` } : undefined;
+			await waitForHealth(`${base}/health`, child, server === 'Umbel' ? 300_000 : 60_000, headers);
+			return { child, base, headers };
+		} catch (error) {
+			const failed = child.exitCode !== null && child.exitCode !== 0;
+			if (child.pid) await kill(child);
+			await closed;
+			const bind = diagnostic
+				.split('\n')
+				.find(
+					(line) =>
+						line.includes(`Binding ${address} failed:`) ||
+						line.includes(`Could not listen on ${address}:`)
+				);
+			if (
+				!failed ||
+				retries >= 3 ||
+				!bind ||
+				!/address already in use|os error (?:48|98|10048)\)/i.test(bind)
+			)
+				throw error;
+		} finally {
+			child.stderr?.off('data', capture);
+		}
 	}
-	return { base, child };
 }
 
 /**
@@ -194,24 +231,36 @@ async function startUmbel(
 		for (const cleanup of cleanups.reverse()) await cleanup();
 	};
 	try {
-		const port = await freePort();
 		let plugin = '';
 		if (target === 'umbel-mounted') {
 			// The mount renames tools one by one, so the backend lists one tool per command. Umbel
 			// enforces todo-clear's approval policy itself (todo-http/umbel-plugin.toml), so the
 			// mounted backend's own approval hold is off.
-			const backend = await spawnRustServer({ TOOL_STRATEGY: 'individual', APPROVALS: 'off' });
+			const backend = await startHttp('Rust', async (port) =>
+				spawn(rustBinary(), ['server'], {
+					env: {
+						...process.env,
+						TOOL_STRATEGY: 'individual',
+						APPROVALS: 'off',
+						HOST: '127.0.0.1',
+						PORT: String(port),
+					},
+					stdio: ['ignore', 'pipe', 'pipe'],
+				})
+			);
 			cleanups.push(() => kill(backend.child));
 			await mkdir(path.join(workspace, 'plugins'));
 			await cp(MOUNT_FIXTURE, path.join(workspace, 'plugins/todo'), { recursive: true });
 			plugin = `\n[plugins.todo]\nsource = "plugins/todo"\nurl = "${backend.base}/mcp"\nrequired = true\n`;
 		}
-		await writeFile(
-			path.join(workspace, 'umbel.toml'),
-			`config_version = 10\n\n[plugins]\nenabled = ["todo"]\n${plugin}\n[mcp]\nconfirmations = "${confirmations}"\napprovals = "${approvals}"\n\n[http]\nbind = "127.0.0.1:${port}"\n`
-		);
+		const writeConfig = (port: number) =>
+			writeFile(
+				path.join(workspace, 'umbel.toml'),
+				`config_version = 10\n\n[plugins]\nenabled = ["todo"]\n${plugin}\n[mcp]\nconfirmations = "${confirmations}"\napprovals = "${approvals}"\n\n[http]\nbind = "127.0.0.1:${port}"\n`
+			);
 		const bin = umbelBinary(target === 'umbel' ? 'umbel-todo' : 'umbel');
 		if (useStdio) {
+			await writeConfig(await freePort());
 			return {
 				transport: new StdioClientTransport({
 					command: bin,
@@ -221,16 +270,15 @@ async function startUmbel(
 				stop,
 			};
 		}
-		const child = spawn(bin, ['--workspace', workspace, 'serve', '--http', '--print-token'], {
-			env: process.env,
-			stdio: ['ignore', 'pipe', 'inherit'],
+		const { child, base, headers } = await startHttp('Umbel', async (port) => {
+			await writeConfig(port);
+			return spawn(bin, ['--workspace', workspace, 'serve', '--http', '--print-token'], {
+				stdio: ['ignore', 'pipe', 'pipe'],
+			});
 		});
 		cleanups.push(() => kill(child));
-		const token = await readToken(child);
-		const headers = { Authorization: `Bearer ${token}` };
-		await waitForHealth(`http://127.0.0.1:${port}/health`, child, 300_000, headers);
 		return {
-			transport: new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+			transport: new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
 				requestInit: { headers },
 			}),
 			stop,
