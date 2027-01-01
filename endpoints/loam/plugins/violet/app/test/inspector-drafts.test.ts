@@ -630,6 +630,7 @@ it('offers the new value when it is an alias that does not resolve', async () =>
 		await changed();
 		await page.getByText('This token changed while').waitFor();
 		expect(await field(page).inputValue()).toBe('#111111');
+		expect(await button(page, 'Discard edit').count()).toBe(0);
 		await press(page, 'Load the new value');
 		await expect.poll(() => field(page).inputValue()).toBe('{color.gone}');
 	});
@@ -780,5 +781,133 @@ it('reads a node again when an apply to the one it inherits from is done', async
 		await expect.poll(() => field(page).inputValue()).toBe('#111111');
 		await stage(page, '#333333');
 		expect(await page.getByText('This token changed while').count()).toBe(0);
+	});
+});
+
+it.each(['draft', 'staged edit', 'pending row'])(
+	'keeps the %s when loading a removed token fails, then lets the person retry',
+	async (kind) => {
+		await using(
+			async (inspector) => {
+				const { page, select, changed, call } = inspector;
+				const target = { node: 'example', token: 'color.extra' };
+				await select('example#color.extra');
+				if (kind === 'draft') await field(page).fill('#111111');
+				else await stage(page, '#111111');
+				if (kind === 'pending row') await select(TEXT);
+				const before = await field(page).inputValue();
+				await elsewhere(inspector, 'example#color.extra', '#222222');
+				await changed();
+				await button(page, 'Load the new value').waitFor();
+				await call('violet-token-reset', target);
+				const said = await statusLog(page);
+				await press(page, 'Load the new value');
+				await expect.poll(() => alert(page).textContent()).not.toBe('');
+				expect.soft(await field(page).inputValue()).toBe(before);
+				expect.soft((await said()).join(' ')).not.toContain('Loaded');
+				if (kind === 'draft') {
+					expect(await button(page, 'Discard edit').isEnabled()).toBe(true);
+					await select(TEXT);
+					await select('example#color.extra');
+					expect(await field(page).inputValue()).toBe(before);
+					expect(await button(page, 'Discard edit').count()).toBe(1);
+				} else {
+					expect(await pending(page).getByText('#111111').count()).toBe(1);
+					expect(await button(page, 'Apply').isDisabled()).toBe(true);
+				}
+				expect(await button(page, 'Load the new value').count()).toBe(1);
+				await call('violet-token-add', { ...target, value: '#333333' });
+				await press(page, 'Load the new value');
+				await expect.poll(() => status(page).textContent()).toContain('Loaded');
+				expect(await alert(page).textContent()).toBe('');
+				expect(await pending(page).count()).toBe(0);
+				if (kind === 'pending row') {
+					expect(await field(page).inputValue()).toBe(before);
+					await select('example#color.extra');
+				}
+				expect(await field(page).inputValue()).toBe('#333333');
+				expect(await button(page, 'Load the new value').count()).toBe(0);
+			},
+			{ tokens: [{ token: 'color.extra', value: '#000000' }] }
+		);
+	}
+);
+
+it('keeps the edit when selection changes while loading a conflict', async () => {
+	await using(async (inspector) => {
+		const { page, select, changed, hold } = inspector;
+		await select(PAGE);
+		await field(page).fill('#111111');
+		await elsewhere(inspector, PAGE, '#222222');
+		await changed();
+		await button(page, 'Load the new value').waitFor();
+		const release = await hold('violet-token-lineage');
+		await press(page, 'Load the new value');
+		await select(TEXT);
+		await field(page).fill('#444444');
+		await release();
+		await select(PAGE);
+		expect(await field(page).inputValue()).toBe('#111111');
+		await select(TEXT);
+		expect(await field(page).inputValue()).toBe('#444444');
+	});
+});
+
+it('finishes reading the selected token while loading a different pending change', async () => {
+	await using(async (inspector) => {
+		const { page, select, changed, hold } = inspector;
+		await select(PAGE);
+		await stage(page, '#111111');
+		await elsewhere(inspector, PAGE, '#222222');
+		await changed();
+		await button(page, 'Load the new value').waitFor();
+		const release = await hold('violet-token-lineage');
+		await page.evaluate((selection) => {
+			Object.assign(document.querySelector('token-tree-inspector') as HTMLElement, { selection });
+		}, TEXT);
+		await pending(page).getByRole('button', { name: 'Load the new value' }).click();
+		await pending(page).waitFor({ state: 'detached' });
+		await release();
+		await expect.poll(() => field(page).inputValue()).toBe(await stored(inspector, TEXT));
+	});
+});
+
+it('keeps newer text typed while loading a conflict on the same token', async () => {
+	await using(async (inspector) => {
+		const { page, select, changed, hold } = inspector;
+		await select(PAGE);
+		await field(page).fill('#111111');
+		await elsewhere(inspector, PAGE, '#222222');
+		await changed();
+		await button(page, 'Load the new value').waitFor();
+		const release = await hold('violet-token-lineage');
+		await page.evaluate(() => {
+			const view = document.querySelector('token-tree-inspector') as HTMLElement & {
+				loadNewValue(token: string): Promise<void>;
+			};
+			Reflect.set(window, 'loaded', view.loadNewValue('color.surface.page'));
+		});
+		await field(page).fill('#555555', { timeout: 5000 });
+		await release();
+		await page.evaluate(() => Reflect.get(window, 'loaded'));
+		expect(await field(page).inputValue()).toBe('#555555');
+		expect(await button(page, 'Load the new value').count()).toBe(1);
+		expect(await status(page).textContent()).not.toContain('Loaded');
+	});
+});
+
+it('honors a load queued behind a refresh of the same conflict', async () => {
+	await using(async (inspector) => {
+		const { page, select, changed, hold } = inspector;
+		await select(PAGE);
+		await stage(page, '#111111');
+		await elsewhere(inspector, PAGE, '#222222');
+		const release = await hold('violet-change-preview');
+		await changed();
+		await button(page, 'Load the new value').waitFor();
+		await changed();
+		await press(page, 'Load the new value');
+		await release();
+		await expect.poll(() => field(page).inputValue()).toBe('#222222');
 	});
 });
