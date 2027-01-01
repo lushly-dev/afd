@@ -220,13 +220,15 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 						suggestion: 'Use violet-token-find to select an existing token',
 					});
 				}
+				const type = token.metadata?.type ?? token.metadata?.category;
 				if (token.referenceError) {
-					return failure(
-						rewriteVioletError(token.referenceError, {
-							appCommand: 'violet-token-lineage',
-							violetCommand: 'violet-token-resolve',
-						})
-					);
+					const error = rewriteVioletError(token.referenceError, {
+						appCommand: 'violet-token-lineage',
+						violetCommand: 'violet-token-resolve',
+					});
+					// What is stored is known even when what it points to is not.
+					const stored = { value: res.data.currentValue, ...(type ? { type } : {}) };
+					return failure({ ...error, details: { ...error.details, stored } });
 				}
 				const chain = res.data.chain.map((step) => ({
 					node: step.nodeId,
@@ -246,6 +248,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 				return success({
 					token: res.data.tokenId,
 					value: res.data.currentValue,
+					...(type ? { type } : {}),
 					resolvedType: typeof (token.finalValue ?? token.resolvedValue),
 					from,
 					chain,

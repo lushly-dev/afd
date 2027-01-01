@@ -524,7 +524,9 @@ per-error rules after it. A suggestion still naming a dotted command, `violet ca
   and `token` are strings of 1 to 256 characters; `reason` is a string of 1 to 500. A token `value`
   matches `@lushly-dev/violet-core/types`' `TokenValueSchema`. It accepts a string, number, object
   or an array of those three kinds. Undo can restore imported shadow layers and easing curves in
-  order. `checkCssTokenValue` still checks each write for unsafe CSS. `limit` defaults as given and is
+  order. `checkCssTokenValue` still checks each write for unsafe CSS. So a value stored in parts is
+  written as an object or array. Its JSON text is only a string, which the check refuses for a
+  typed token such as a shadow, so the inspector offers no text field for one (7.5). `limit` defaults as given and is
   bounded.
 - **Effects.** Queries are `["inspect"]`; mutations are `["store-write"]` and `undoable = true`,
   but `violet-tree-import` (`undoable` false). No command is `destructive`: each write is undoable
@@ -581,12 +583,14 @@ from: each node on the way from the one that added it, and what each did (add, o
 inherit)."
 
 - Input: `{ document, node, token }`.
-- Output: `{ token, value, resolvedType, from, chain: [{ node, operation, value? }] }`, `chain` root first, as
+- Output: `{ token, value, type?, resolvedType, from, chain: [{ node, operation, value? }] }`, `chain` root first, as
   Violet orders it; `from` is the last chain entry that is not `inherit` or `superseded`.
-  The original value keeps its alias. `resolvedType` gives the type after following references
+  The original value keeps its alias. `type` is the token's DTCG `$type`, or its category when it
+  was added without one. `resolvedType` gives the type after following references
   in the selected node (`number`, `string` or `object`).
 - Errors: `NODE_NOT_FOUND`, `TOKEN_NOT_FOUND`, `TOKEN_REFERENCE_NOT_FOUND`, `CIRCULAR_REFERENCE`,
-  `NOT_IMPLEMENTED` for a reference transform. Scenarios 03, 05.
+  `NOT_IMPLEMENTED` for a reference transform. The last three name the value as stored in
+  `details.stored` (`{ value, type? }`). Scenarios 03, 05.
 
 **`violet-token-compare`** — over `tokens.compare { onlyDifferent: true }`. "Compare two to four
 nodes of one tree side by side, only tokens that differ; each cell says whether it differs from
@@ -902,6 +906,14 @@ the root on Loam's light values; 7.6's scoped fixture proves it.
 
 - The selected token's lineage (`violet-token-lineage`) as an ordered list, root first.
 - Its value field (`violet-text-field`), and for a color a swatch beside it.
+- **A value stored in parts** (an object or array) has no field. The inspector lists its parts as
+  stored, with aliases as their raw text and each layer of a shadow headed "Layer 1 of 2", and says
+  why: "Read-only here. This shadow is stored in parts, which can't be edited in the inspector yet."
+  Layered shadows, borders, typography, transitions, gradients, lists, platform values and `{ ref }`
+  objects each have their own reason. A shadow stored as CSS text and a whole-token alias keep the
+  text field. Parts whose alias does not resolve are still listed, from the `details.stored` of
+  `violet-token-lineage`'s refusal, beside its error. An editor for the parts is designed in
+  [#5849](https://github.com/lushly-dev/afd/issues/5849).
 - **The change preview.** An edit does not write: it adds the change to a pending list for the
   selected node and calls `violet-change-preview` with the whole list. The inspector shows
   `summary` (nodes changed, shielded, violations introduced, each as text) and Apply and Cancel.
@@ -933,12 +945,13 @@ as `endpoints/loam/packages/web/test/browser/specimen.test.ts:242-257` does for 
 | `violet-history` | Editor, History | Three changes with reasons |
 | `violet-sidebar` | Editor, node column (U1) | `example`'s four nodes, one selected |
 | `violet-inspector` | Inspector | A token's lineage, a pending change and its preview |
+| `violet-inspector-read-only` | Inspector | A shadow of two layers, one with an alias, and why it has no field |
 | `violet-inspector-empty` | Inspector | Nothing selected |
 
-That is 10 specimens, 20 with their compact twins, and 60 captures. The layout classes are the
-shell's and need the shell, which the plugin's suite does not load (D109); `violet-tokens` and
-`violet-inspector` are also captured at 800 and 500 px wide, where the editor's own one-view and
-stacked rules apply, 12 more captures. The `medium` overlay and `compact` inspector drawer /
+That is 11 specimens, 22 with their compact twins, and 66 captures. The layout classes are the
+shell's and need the shell, which the plugin's suite does not load (D109); `violet-tokens`,
+`violet-inspector` and `violet-inspector-read-only` are also captured at 800 and 500 px wide, where the editor's own one-view and
+stacked rules apply, 18 more captures. The `medium` overlay and `compact` inspector drawer /
 collapsed node column are checked by hand in 9.3. Each is **clean** when its console has no errors,
 its ARIA snapshot is not empty and names the expected rows, and no `Context mismatch` is reported
 (the `expectClean` rule of the web suite). `violet-preview-scoped` also asserts, by computed style,
@@ -1041,8 +1054,8 @@ plugin", and "the boundary check is due with the first plugin that has a TypeScr
 
 ### 9.2 Exit criterion 2: Specimen fixtures render clean
 
-`test:specimen` renders the twenty specimens of 7.6 in three themes, sixty captures, and the
-twelve narrow captures, each clean
+`test:specimen` renders the 22 specimens of 7.6 in three themes, 66 captures, and the
+18 narrow captures, each clean
 by 7.6's rule, with the scoped assertion; and axe over each, as `notes`' accessibility suite does.
 It runs in the `violet` job, never in `loam.yml` (D109).
 

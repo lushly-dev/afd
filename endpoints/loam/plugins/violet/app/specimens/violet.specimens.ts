@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 /**
  * @fileoverview Specimen fixtures for Violet in Loam (spec §7.6, U4):
- * 10 fixtures × 2 densities (`comfortable` and `compact`) = 20 specimens.
+ * 11 fixtures × 2 densities (`comfortable` and `compact`) = 22 specimens.
  * Rendered in light, dark, and high-contrast themes by `test/specimen.test.ts`.
  */
 import type { AppContextV1, DocumentRefV1 } from '@lushly-dev/loam-sdk';
@@ -126,6 +126,11 @@ const HC_PREVIEW_PROPERTIES = [
 	{ name: '--violet-color-border-subtle', value: '#3d3d45' },
 	{ name: '--violet-color-focus-ring', value: '#1d1070' },
 	{ name: '--violet-size-focus-ring-width', value: '3px' },
+];
+
+const SHADOW_LAYERS = [
+	{ color: '{color.text.primary}', offsetX: '0px', offsetY: '4px', blur: '8px', spread: '0px' },
+	{ color: '#00000033', offsetX: '0px', offsetY: '1px', blur: '2px', spread: '0px' },
 ];
 
 function stubContext(): AppContextV1 {
@@ -327,11 +332,28 @@ function stubContext(): AppContextV1 {
 							},
 						} as never;
 					case 'violet-token-lineage':
+						if (args.token === 'shadow.card') {
+							return {
+								success: true,
+								data: {
+									token: 'shadow.card',
+									value: SHADOW_LAYERS,
+									type: 'shadow',
+									resolvedType: 'object',
+									from: 'example',
+									chain: [
+										{ node: 'example', operation: 'add', value: SHADOW_LAYERS },
+										{ node: 'example/dark', operation: 'inherit' },
+									],
+								},
+							} as never;
+						}
 						return {
 							success: true,
 							data: {
 								token: 'color.text.primary',
 								value: '#ececf1',
+								type: 'color',
 								resolvedType: 'string',
 								from: 'example/dark',
 								chain: [
@@ -446,11 +468,16 @@ function editorFixture(
 	};
 }
 
-function inspectorFixture(density: Density, populated: boolean): SpecimenDefinition {
+function inspectorFixture(
+	density: Density,
+	name: string,
+	selection: string | null,
+	staged?: string
+): SpecimenDefinition {
 	return {
 		render: () => {
 			const wrapper = document.createElement('div');
-			wrapper.dataset.fixture = populated ? 'violet-inspector' : 'violet-inspector-empty';
+			wrapper.dataset.fixture = name;
 			wrapper.style.setProperty('inline-size', '100%');
 			wrapper.style.setProperty('max-inline-size', '360px');
 			wrapper.style.setProperty('block-size', '560px');
@@ -463,11 +490,11 @@ function inspectorFixture(density: Density, populated: boolean): SpecimenDefinit
 					const inspector = document.createElement('token-tree-inspector') as TokenTreeInspector;
 					inspector.context = context;
 					inspector.document = DOC_REF;
-					inspector.selection = populated ? 'example/dark#color.text.primary' : null;
+					inspector.selection = selection;
 					wrapper.append(inspector);
 					await waitFrame();
-					if (populated) {
-						await inspector.stageChange('#f6f6fb');
+					if (staged) {
+						await inspector.stageChange(staged);
 						await waitFrame();
 					}
 				})(),
@@ -546,9 +573,13 @@ export const [Sidebar, SidebarCompact] = (['comfortable', 'compact'] as const).m
 );
 
 export const [Inspector, InspectorCompact] = (['comfortable', 'compact'] as const).map((d) =>
-	inspectorFixture(d, true)
+	inspectorFixture(d, 'violet-inspector', 'example/dark#color.text.primary', '#f6f6fb')
 );
 
+export const [InspectorReadOnly, InspectorReadOnlyCompact] = (
+	['comfortable', 'compact'] as const
+).map((d) => inspectorFixture(d, 'violet-inspector-read-only', 'example/dark#shadow.card'));
+
 export const [InspectorEmpty, InspectorEmptyCompact] = (['comfortable', 'compact'] as const).map(
-	(d) => inspectorFixture(d, false)
+	(d) => inspectorFixture(d, 'violet-inspector-empty', null)
 );
