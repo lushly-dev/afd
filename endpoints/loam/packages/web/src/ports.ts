@@ -12,7 +12,7 @@ import type {
 	KernelPorts,
 	MountTransport,
 } from '@lushly-dev/loam-kernel';
-import type { DesktopInvoke } from './desktop-ipc.js';
+import { type DesktopInvoke, FILE_MAX_BYTES } from './desktop-ipc.js';
 
 /** What the chrome's view chunk gives this port. */
 export interface ViewChunk {
@@ -199,9 +199,29 @@ export function webPorts(
 						: {}
 			);
 		},
-		// Not on the desktop yet: `file_save` there has a smaller limit and a question of its own (#6471).
 		download: invoke
-			? undefined
+			? {
+					maxBytes: FILE_MAX_BYTES,
+					hidden: () => document.hidden,
+					async save(name, file, instance, recheck) {
+						const prepared = await Promise.all([
+							import('./save-file.js'),
+							file.arrayBuffer(),
+						]).catch(() => undefined);
+						if (!prepared)
+							return {
+								success: false,
+								error: {
+									code: 'FILE_SAVE_UNAVAILABLE',
+									message: 'Loam could not prepare the file',
+									suggestion: 'Try saving the file again',
+								},
+							};
+						const [module, buffer] = prepared;
+						recheck();
+						return module.saveOnDesktop(invoke, name, new Uint8Array(buffer), instance);
+					},
+				}
 			: async (name, file) => (await import('./save-file.js')).download(document, name, file),
 		modelKeys: keys
 			? async () => (await import('./model-keys.js')).modelKeys(base, window)

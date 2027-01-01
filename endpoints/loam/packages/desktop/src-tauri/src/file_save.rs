@@ -15,6 +15,8 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 /// The header that carries the suggested name, percent-encoded UTF-8, beside the file's bytes as the body.
 pub const NAME_HEADER: &str = "Loam-File-Name";
+/// Optional mounted instance id for the dialog title. It grants nothing.
+pub const APP_HEADER: &str = "Loam-File-App";
 /// The largest file, as the largest request the store takes: more than Gmail or iCloud delivers in a message.
 pub const MAX_FILE: usize = 64 * 1024 * 1024;
 
@@ -113,7 +115,13 @@ pub(crate) async fn file_save<R: Runtime>(
     let name = suggested_name(&name);
     let place = match &saves.chooser {
         Some(chooser) => chooser(&name),
-        None => ask(&app, &webview, name, saves.last()).await?,
+        None => {
+            let instance = request
+                .headers()
+                .get(APP_HEADER)
+                .and_then(|value| value.to_str().ok());
+            ask(&app, &webview, name, instance, saves.last()).await?
+        }
     };
     let Some(place) = place else {
         return Ok(false);
@@ -132,15 +140,33 @@ pub(crate) async fn file_save<R: Runtime>(
     Ok(true)
 }
 
+/// Attribute a mounted page to its deployment id. Native saves have no such header.
+fn dialog_title(instance: Option<&str>) -> Option<String> {
+    let id = instance?;
+    if id.len() > 32
+        || !id.as_bytes().first()?.is_ascii_lowercase()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("Save a file from {id}"))
+}
+
 /// The system's save dialog, over Loam's window: the place the person chose, or none when they cancelled. It opens in
 /// `last`, or in Downloads: left to itself, Windows' opens in the folder Loam was started from.
 async fn ask<R: Runtime>(
     app: &AppHandle<R>,
     webview: &tauri::Webview<R>,
     name: String,
+    instance: Option<&str>,
     last: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
     let mut dialog = rfd::FileDialog::new().set_parent(&webview.window());
+    if let Some(title) = dialog_title(instance) {
+        dialog = dialog.set_title(title);
+    }
     if let Some(folder) = last.or_else(|| app.path().download_dir().ok()) {
         dialog = dialog.set_directory(folder);
     }
@@ -176,6 +202,13 @@ async fn ask<R: Runtime>(
 
 /// Writes `bytes` beside `place`, marks them, and puts them in `place`: a failure on the way leaves what was there.
 fn write_marked(place: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_beside(place, |part| part.write_all(bytes))
+}
+
+fn write_beside(
+    place: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let folder = place
         .parent()
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -185,7 +218,7 @@ fn write_marked(place: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     let mut part = builder.tempfile_in(folder)?;
-    part.write_all(bytes)?;
+    write(part.as_file_mut())?;
     // A drive that cannot hold the mark, such as a FAT memory card, still takes the file, as from a browser. On one that
     // can, a file without it is not saved.
     match mark_downloaded(part.path()) {
@@ -194,6 +227,19 @@ fn write_marked(place: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
         marked => marked?,
     }
+    // A full drive may report a buffered write failure only when it has to commit the data.
+    // On macOS Rust requests F_FULLFSYNC, which some network volumes do not support.
+    // A normal fsync is enough to check for delayed errors before replacing the file.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: part owns the open file for the duration of the call.
+        if unsafe { libc::fsync(part.as_file().as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    part.as_file().sync_all()?;
     part.persist(place).map_err(|error| error.error)?;
     Ok(())
 }
@@ -356,6 +402,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_dialog_names_only_a_mounted_instance() {
+        assert_eq!(
+            dialog_title(Some("photos2")).as_deref(),
+            Some("Save a file from photos2")
+        );
+        assert_eq!(dialog_title(None), None);
+        for id in ["", "1app", "Photos", "a/b", "a\nb", &"a".repeat(33)] {
+            assert_eq!(dialog_title(Some(id)), None);
+        }
+    }
+
+    #[test]
     fn a_plain_name_is_kept() {
         for name in [
             "invoice.pdf",
@@ -480,6 +538,20 @@ mod tests {
                 "{mark}"
             );
         }
+    }
+
+    #[test]
+    fn a_full_drive_leaves_the_previous_file_and_no_part() {
+        let folder = crate::test_dir();
+        let place = folder.path().join("export.png");
+        std::fs::write(&place, b"old").expect("original");
+        let result = write_beside(&place, |part| {
+            part.write_all(b"incomplete")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(std::fs::read(&place).expect("original"), b"old");
+        assert_eq!(std::fs::read_dir(folder.path()).expect("list").count(), 1);
     }
 
     #[test]

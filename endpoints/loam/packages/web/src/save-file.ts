@@ -6,12 +6,11 @@
 
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { KernelPorts } from '@lushly-dev/loam-kernel';
-import type { DesktopInvoke } from './desktop-ipc.js';
+import { type DesktopInvoke, FILE_MAX_BYTES } from './desktop-ipc.js';
 
 type SaveFile = NonNullable<KernelPorts['saveFile']>;
 
-/** The most bytes a file may have, as the desktop's `MAX_FILE`: a request over it is never sent. */
-export const FILE_MAX_BYTES = 64 * 1024 * 1024;
+export { FILE_MAX_BYTES };
 
 const REFUSALS: Readonly<Record<string, readonly [message: string, suggestion: string]>> = {
 	FILE_SAVE_NOT_ASKED: [
@@ -77,17 +76,31 @@ export async function saveFile(
 	if (!clicked) return refused('FILE_SAVE_NOT_ASKED');
 	const name = String(file.name);
 	const bytes = await file.read();
+	if (invoke) return saveOnDesktop(invoke, name, bytes);
 	if (bytes.byteLength > FILE_MAX_BYTES) return refused('FILE_TOO_LARGE');
-	if (!invoke) {
-		download(document, name, bytes);
-		return { success: true, data: { saved: true } };
-	}
+	download(document, name, bytes);
+	return { success: true, data: { saved: true } };
+}
+
+/** Native apps reach this after their click check. Mounted pages reach it only through the kernel's D277 checks. */
+export async function saveOnDesktop(
+	invoke: DesktopInvoke,
+	name: string,
+	bytes: Uint8Array,
+	instance?: string
+): Promise<CommandResult<{ saved: boolean }>> {
+	if (bytes.byteLength > FILE_MAX_BYTES) return refused('FILE_TOO_LARGE');
 	try {
 		const saved = await invoke('file_save', bytes as unknown as Record<string, unknown>, {
-			headers: { 'Loam-File-Name': headerName(name) },
+			headers: {
+				'Loam-File-Name': headerName(name),
+				...(instance && { 'Loam-File-App': instance }),
+			},
 		});
-		return { success: true, data: { saved: saved === true } };
+		return typeof saved === 'boolean'
+			? { success: true, data: { saved } }
+			: refused('FILE_SAVE_UNAVAILABLE');
 	} catch (cause) {
-		return refused(String(cause));
+		return refused(typeof cause === 'string' ? cause : 'FILE_SAVE_UNAVAILABLE');
 	}
 }

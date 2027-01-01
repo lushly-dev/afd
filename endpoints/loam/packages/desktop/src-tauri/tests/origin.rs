@@ -60,6 +60,14 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
         if let Some(origin) = origin {
             headers.insert("Origin", origin.parse().expect("a header value"));
         }
+        // Even a complete file with the shell's display headers needs the shell origin.
+        let body = if command == "file_save" {
+            headers.insert(file_save::NAME_HEADER, "icon.png".parse().unwrap());
+            headers.insert(file_save::APP_HEADER, "pictures".parse().unwrap());
+            InvokeBody::Raw(vec![1, 2, 3])
+        } else {
+            InvokeBody::Json(body)
+        };
         get_ipc_response(
             &webview,
             tauri::webview::InvokeRequest {
@@ -67,7 +75,7 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
                 url: url.parse().expect("a URL"),
-                body: InvokeBody::Json(body),
+                body,
                 headers,
                 invoke_key: INVOKE_KEY.into(),
             },

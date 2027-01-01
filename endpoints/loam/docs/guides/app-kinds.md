@@ -213,7 +213,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
 - **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
 - **Who is calling:** name `account`, `calling-app` or both in `caller_identity` to be told a private ID for the signed-in account and which app is asking (a hosted deployment tells the account alone; [the guide](plugins-and-desktop.md#telling-the-engine-who-is-calling-caller_identity)).
 - **Mounted `ui://` views (D169, D239):** mounted servers can contribute sandboxed `ui://` resources that read instance images, invoke exposed instance tools, and receive instance updates without leaving the sandbox origin. A page hands its app a picture in an argument the tool marks `x-mcp-file`. To take any other file, such as a recording, name `application/octet-stream` in that mark's `accept`, and have the page send it in parts of at most 8 MiB with `mimeType: 'application/octet-stream'`. As base64 a part must also fit in one message to your server, which takes 1 MiB unless you raise it: parts of 700 KB fit everywhere, and full ones need `maxBodyBytes: 12 * 1024 * 1024` on your server. A hosted Loam has limits of its own and never takes a full part. Loam keeps what your command answers and none of the bytes it was sent, so answer with an id ([the rules](../phases/5-copilot/spec.md#amended-2026-12-10-a-mounted-view-calls-its-own-instances-tools-and-hands-it-a-picture-4860-d239)).
-- **Saving a file for the person (#6471):** a page's frame can't download, so hand the file to Loam, which saves it as the browser saves any download. Show the button only where Loam offers it:
+- **Saving a file for the person (#6471):** a page's frame can't download. Hand the file to Loam for a browser download or the desktop's system save window. Show the button only where Loam offers it.
 
   ```js
   // `hostCapabilities` is in the answer to `ui/initialize`.
@@ -230,9 +230,11 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
   };
   ```
 
-  For a picture or a sound, send `blob` with base64 in place of `text`, padded with `=` and with no line breaks. One request saves one file of at most 100 MB, or 10 MB for an SVG, an XML file or another file that begins with a tag, which Loam looks through first.
+  For a picture or a sound, send `blob` with base64 in place of `text`, padded with `=` and with no line breaks. Send one file per request, up to 100 MB in a browser or 64 MiB on the desktop. Both limit SVG, XML and other files checked for code to 10 MB.
 
-  While the app is trusted, the person's press saves the file at once, so send it within 5 seconds of the press. One press is good for one request, also one that Loam refuses, and a second press within 5 seconds of that request counts as the same one: Loam then asks. A key counts as a press too, so a trusted page can save a file while the person types in it. In Firefox and Safari a trusted page can also take the focus while the person types in Loam, and the next key then counts as its press. In every other case Loam asks the person first. After a no, it asks again only once they press something in the page. Loam hears of a press with the request alone, so after a no it refuses a file that took over 5 seconds to make: keep the file, and send it at the next press. A page behind another tab can't save or ask.
+  In a browser `{}` means Loam handed the file to the browser. On the desktop the person chooses where to save it, and `{}` means the file was written. Cancellation or failure returns `-32000`. Your page and engine never receive the destination.
+
+  While the app is trusted, the person's press starts the download or opens the system window directly, so send it within 5 seconds of the press. One press is good for one request, also one that Loam refuses, and a second press within 5 seconds of that request counts as the same one: Loam then asks. A key counts as a press too, so a trusted page can save a file while the person types in it. In Firefox and Safari a trusted page can also take the focus while the person types in Loam, and the next key then counts as its press. In every other case Loam asks the person first. After a no, it asks again only once they press something in the page. Loam hears of a press with the request alone, so after a no it refuses a file that took over 5 seconds to make: keep the file, and send it at the next press. A page behind another tab can't save or ask.
 
   | Refused | What to do |
   | --- | --- |
@@ -246,7 +248,7 @@ Use a mounted app to bring an existing or standalone MCP server into Loam withou
 
   The last row holds for every ending but `.svg`, `.mml`, `.xml` and `.rdf`, which open as XML, and `.txt`, `.csv`, `.css`, `.ics`, `.vcf`, `.vtt` and `.rtf`, which open as text. Nor is Markdown (`.md`, `.markdown`) looked through, since it may rightly begin with a tag, though Firefox runs a script in one that does. A link in an SVG may go to a web address, and a picture in it may come from one: the site is then asked for it each time the file is opened.
 
-  Words in a comment or in the text, such as `<script>` in a comment, are no reason to refuse a file. The desktop app doesn't offer any of this yet ([the rules](../phases/5-copilot/spec.md#amended-2026-12-29-a-mounted-view-saves-a-file-for-the-person-6471)).
+  Words in a comment or in the text, such as `<script>` in a comment, are no reason to refuse a file. See [the rules](../phases/5-copilot/spec.md#amended-2026-12-29-a-mounted-view-saves-a-file-for-the-person-6471).
 - **Using the person's own AI key (D279):** a person can add a key for Anthropic, Google Gemini or OpenAI in Loam, under Settings, then Keys. Your server uses it through Loam and never sees it. Say in the manifest (version 5 or later) which services you work with, any one of which is enough, and what for:
 
   ```toml
