@@ -64,14 +64,7 @@ export type {
 	ExecutorOptions,
 	StreamExecutorOptions,
 } from './command-execution.js';
-export {
-	checkBatchLimits,
-	DEFAULT_MAX_BATCH_PARALLELISM,
-	DEFAULT_MAX_BATCH_SIZE,
-	executeStream,
-	executionFailure,
-	failedBatchRequest,
-} from './command-execution.js';
+export { executeStream } from './command-execution.js';
 export type { CommandToolAnnotations, CommandToolMeta } from './command-metadata.js';
 export {
 	commandResultOutputSchema,
@@ -129,6 +122,13 @@ export {
 	withReadableRecovery,
 	wrapError,
 } from './errors.js';
+export {
+	checkBatchLimits,
+	DEFAULT_MAX_BATCH_PARALLELISM,
+	DEFAULT_MAX_BATCH_SIZE,
+	executionFailure,
+	failedBatchRequest,
+} from './execution-errors.js';
 // Handoff types
 export type {
 	CreateHandoffOptions,

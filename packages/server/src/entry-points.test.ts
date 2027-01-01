@@ -29,13 +29,14 @@ interface EsbuildMessage {
 
 interface EsbuildResolveResult {
 	path?: string;
+	external?: boolean;
 	errors?: EsbuildMessage[];
 }
 
 interface EsbuildPluginBuild {
 	onResolve(
 		options: { filter: RegExp },
-		callback: (args: { path: string }) => EsbuildResolveResult
+		callback: (args: { path: string; kind: string }) => EsbuildResolveResult | undefined
 	): void;
 }
 
@@ -588,6 +589,39 @@ describe('@lushly-dev/afd-server/direct', () => {
 			expect(inputs.filter((input) => MCP_AUTH_LAYER.test(input))).toEqual([]);
 			// Server-only deadlines (#543) must not grow in-process hosts that do not use them.
 			expect(inputs.filter((input) => input.endsWith('src/command-timeout.ts'))).toEqual([]);
+		},
+		BUNDLE_TIMEOUT_MS
+	);
+
+	it(
+		'keeps the batch, stream and pipeline runners out of the registry’s static imports',
+		async () => {
+			const specifier = `${PACKAGE_NAME}/direct`;
+			// Follow only static edges. A bundler may otherwise inline import() or
+			// put its target in a shared chunk even when the registry never calls it.
+			const staticOnly = {
+				name: 'static-only',
+				setup(build: EsbuildPluginBuild) {
+					build.onResolve({ filter: /.*/ }, ({ kind, path }) =>
+						kind === 'dynamic-import' ? { path, external: true } : undefined
+					);
+				},
+			};
+			const result = await bundleForBrowser(specifier, {
+				plugins: [staticOnly, selfReference],
+				external: ['zod', 'zod/*'],
+				stdin: {
+					contents: `export { ${HOST_IMPORTS} } from '${specifier}';`,
+					resolveDir: packageRoot,
+					sourcefile: 'browser-entry.js',
+				},
+			});
+			expect(result.errors).toEqual([]);
+			const inputs = modulesInOutput(result);
+			expect(inputs.some((path) => path.endsWith('src/direct-registry.ts'))).toBe(true);
+			expect(
+				inputs.filter((path) => /core\/dist\/(command-execution|pipeline-executor)\.js$/.test(path))
+			).toEqual([]);
 		},
 		BUNDLE_TIMEOUT_MS
 	);

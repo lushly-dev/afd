@@ -801,8 +801,8 @@ export const defaultReconnectPolicy: {
 export function deriveIdempotencyKey(base: string, kind: 'batch' | 'pipeline', index: number): string;
 export function error<T = unknown>(code: string, message: string, options?: { suggestion?: string; retryable?: boolean; recovery?: Recovery; details?: Record<string, unknown>; }): CommandResult<T>;
 export function evaluateCondition(condition: PipelineCondition, context: PipelineContext): boolean;
-export function executeBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions): Promise<BatchResult>;
-export function executePipeline(request: PipelineRequest, execute: CommandExecutor, context?: Record<string, unknown>): Promise<PipelineResult>;
+export function executeBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions, start?: { startedAt: string; startTime: number; }): Promise<BatchResult>;
+export function executePipeline(request: PipelineRequest, execute: CommandExecutor, context?: Record<string, unknown>, startTime?: number): Promise<PipelineResult>;
 export function executeStream<TOutput = unknown>(commandName: string, input: unknown, execute: CommandExecutor, context?: CommandContext, options?: StreamExecutorOptions): AsyncGenerator<StreamChunk<TOutput>, void, unknown>;
 export function executionFailure(error: unknown, devMode?: boolean): CommandResult<never>;
 export function failedBatchRequest(timing?: Parameters<typeof createFailedBatchResult>[1], details?: CommandError['details'], suggestion?: string): BatchResult;
@@ -1203,8 +1203,8 @@ export interface StreamExecutorOptions extends ExecutorOptions {
 	timeout?: number;
 }
 export function checkBatchLimits(request: BatchRequest, limits?: Pick<ExecutorOptions, 'maxBatchSize' | 'maxBatchParallelism'>): CommandError | undefined;
-export function executeBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions): Promise<BatchResult>;
-export function executeOrdinaryBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions): Promise<BatchResult>;
+export function executeBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions, start?: { startedAt: string; startTime: number; }): Promise<BatchResult>;
+export function executeOrdinaryBatch(request: BatchRequest, execute: CommandExecutor, context?: CommandContext, options?: ExecutorOptions, start?: { startedAt: string; startTime: number; }): Promise<BatchResult>;
 export function executeStream<TOutput = unknown>(commandName: string, input: unknown, execute: CommandExecutor, context?: CommandContext, options?: StreamExecutorOptions): AsyncGenerator<StreamChunk<TOutput>, void, unknown>;
 export function executionFailure(error: unknown, devMode?: boolean): CommandResult<never>;
 export function failedBatchRequest(timing?: Parameters<typeof createFailedBatchResult>[1], details?: CommandError['details'], suggestion?: string): BatchResult;

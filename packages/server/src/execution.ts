@@ -6,6 +6,10 @@
  * (`executeBatch`, `executePipeline`, `executeStream`) with this engine's
  * `executeCommand` as the callback, so their semantics are shared with the
  * core registry and DirectClient.
+ *
+ * Each dynamic import targets a narrow re-export. Importing the core barrel
+ * dynamically would also pull unrelated exports into browser bundles. Only
+ * the Node engine needs the atomic-capable batch runner and HTTP streaming.
  */
 
 import type {
@@ -21,16 +25,12 @@ import type {
 	StreamChunk,
 } from '@lushly-dev/afd-core';
 import {
-	executeBatch as executeCoreBatch,
-	executePipeline as executeCorePipeline,
-	executeStream as executeCoreStream,
 	executionFailure,
 	failure,
 	invalidIdempotencyKeyError,
 	isActorKind,
 	withContextDefaults,
 } from '@lushly-dev/afd-core';
-import { executeOrdinaryBatch } from '@lushly-dev/afd-core/internal/bare-batch';
 import { commandNotAllowed } from '@lushly-dev/afd-core/internal/direct-allow';
 import { setDispatchId, takeDispatchId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import {
@@ -487,11 +487,21 @@ export function createDirectExecutionEngine(deps: ExecutionDeps, admission?: boo
 	 */
 	function executeBatch(request: BatchRequest, context: CommandContext = {}): Promise<BatchResult> {
 		// Each item runs under the key derived from the request's (spec/idempotency.md, K4).
-		return executeOrdinaryBatch(request, executeCommand, requestIdempotencyContext(context), {
-			devMode,
-			maxBatchSize: deps.maxBatchSize,
-			maxBatchParallelism: deps.maxBatchParallelism,
-		});
+		const keyed = requestIdempotencyContext(context);
+		const start = batchStart();
+		return import('./batch-runner.js').then(({ executeOrdinaryBatch }) =>
+			executeOrdinaryBatch(
+				request,
+				executeCommand,
+				keyed,
+				{
+					devMode,
+					maxBatchSize: deps.maxBatchSize,
+					maxBatchParallelism: deps.maxBatchParallelism,
+				},
+				start
+			)
+		);
 	}
 
 	/**
@@ -517,17 +527,56 @@ export function createDirectExecutionEngine(deps: ExecutionDeps, admission?: boo
 				(runnerContext as Record<symbol, unknown>)[IDEMPOTENCY_KEY_SET_BY_ENGINE] = marked;
 			}
 		}
+		const startTime = performance.now();
+		const { executePipeline: executeCorePipeline } = await import('./pipeline-runner.js');
 		return executeCorePipeline(
 			request,
 			(name, input, stepContext) => executeCommand(name, input, { ...context, ...stepContext }),
-			runnerContext
+			runnerContext,
+			startTime
+		);
+	}
+
+	return { executeCommand, executeBatch, executePipeline };
+}
+
+// Loading a runner counts against the same deadline as executing its commands.
+function batchStart() {
+	return { startedAt: new Date().toISOString(), startTime: performance.now() };
+}
+
+export interface ServerExecutionDeps extends ExecutionDeps {
+	/** Whether to record per-call admission/chain state for middleware (defaults to whether any middleware is installed). */
+	admission?: boolean;
+}
+
+export function createExecutionEngine(deps: ServerExecutionDeps) {
+	const base = createDirectExecutionEngine(deps, deps.admission);
+	const { devMode } = deps;
+	function executeBatch(request: BatchRequest, context: CommandContext = {}): Promise<BatchResult> {
+		const keyed = requestIdempotencyContext(context);
+		const start = batchStart();
+		return import('./server-batch-runner.js').then(({ executeBatch }) =>
+			executeBatch(
+				request,
+				base.executeCommand,
+				keyed,
+				{
+					devMode: deps.devMode,
+					...(deps.maxBatchSize !== undefined && { maxBatchSize: deps.maxBatchSize }),
+					...(deps.maxBatchParallelism !== undefined && {
+						maxBatchParallelism: deps.maxBatchParallelism,
+					}),
+				},
+				start
+			)
 		);
 	}
 
 	/**
 	 * Execute a command and stream its result.
 	 *
-	 * Delegates to the core `executeStream()` with {@link executeCommand} as the
+	 * Delegates to the core `executeStream()` with the engine as the
 	 * callback. This is not incremental streaming: the handler runs to
 	 * completion first, then an array result is emitted as one data chunk per
 	 * item, any other result as a single data chunk, followed by a complete
@@ -543,27 +592,13 @@ export function createDirectExecutionEngine(deps: ExecutionDeps, admission?: boo
 		// Non-enumerable symbol keeps `context` structurally equal to the caller's object.
 		const streamContext: CommandContext = { ...context };
 		Object.defineProperty(streamContext, SKIP_OUTPUT_BUDGET, { value: true });
-		return executeCoreStream(commandName, input, executeCommand, streamContext, { devMode });
+		return run();
+
+		async function* run() {
+			const { executeStream } = await import('./stream-runner.js');
+			yield* executeStream(commandName, input, base.executeCommand, streamContext, { devMode });
+		}
 	}
 
-	return { executeCommand, executeBatch, executePipeline, executeStream };
-}
-
-export interface ServerExecutionDeps extends ExecutionDeps {
-	/** Whether to record per-call admission/chain state for middleware (defaults to whether any middleware is installed). */
-	admission?: boolean;
-}
-
-export function createExecutionEngine(deps: ServerExecutionDeps) {
-	const base = createDirectExecutionEngine(deps, deps.admission);
-	function executeBatch(request: BatchRequest, context: CommandContext = {}): Promise<BatchResult> {
-		return executeCoreBatch(request, base.executeCommand, requestIdempotencyContext(context), {
-			devMode: deps.devMode,
-			...(deps.maxBatchSize !== undefined && { maxBatchSize: deps.maxBatchSize }),
-			...(deps.maxBatchParallelism !== undefined && {
-				maxBatchParallelism: deps.maxBatchParallelism,
-			}),
-		});
-	}
-	return { ...base, executeBatch };
+	return { ...base, executeBatch, executeStream };
 }
