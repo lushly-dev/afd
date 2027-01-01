@@ -317,6 +317,7 @@ export interface GridClickHost {
     right: VioletDataGridCellLocation | null,
   ): boolean;
   opensOnSingleActiveClick(editor: VioletPresentedCell["editor"]): boolean;
+  doubleClickStayedOn(event: Event, location: VioletDataGridCellLocation): boolean;
   handleCellPointerActivate(rowId: string, columnId: string, shiftKey: boolean): void;
 }
 
@@ -360,7 +361,11 @@ export function handleGridClickEvent(host: GridClickHost, event: Event): boolean
     host.locationFromEvent(event) ??
     host.locationFromTarget(target);
   if (!location) {
-    if (pointerEvent.detail >= 2 && host.activeCell) {
+    if (
+      pointerEvent.detail >= 2 &&
+      host.activeCell &&
+      host.doubleClickStayedOn(event, host.activeCell)
+    ) {
       const activeCell = host.presentedCellAt(host.activeCell);
       if (activeCell?.editable && activeCell.editor !== "checkbox") {
         host.startEditingCell(host.activeCell);
@@ -382,7 +387,13 @@ export function handleGridClickEvent(host: GridClickHost, event: Event): boolean
     host.activeCell?.rowId === location.rowId && host.activeCell?.columnId === location.columnId;
   const activeCell = host.presentedCellAt(location);
 
-  if (sameActiveCell && activeCell?.editable && host.opensOnSingleActiveClick(activeCell.editor)) {
+  // A repeat press that began on another cell does not count as a single click here either.
+  if (
+    sameActiveCell &&
+    activeCell?.editable &&
+    host.opensOnSingleActiveClick(activeCell.editor) &&
+    (pointerEvent.detail < 2 || host.doubleClickStayedOn(event, location))
+  ) {
     host.startEditingCell(location);
     return true;
   }
@@ -396,7 +407,10 @@ export function handleGridClickEvent(host: GridClickHost, event: Event): boolean
     host.lastCellClickLocation?.columnId === location.columnId;
   const withinDoubleClickWindow = timestamp - host.lastCellClickTimestamp <= 350;
 
-  if (pointerEvent.detail >= 2 || (sameCellAsLastClick && withinDoubleClickWindow)) {
+  if (
+    (pointerEvent.detail >= 2 || (sameCellAsLastClick && withinDoubleClickWindow)) &&
+    host.doubleClickStayedOn(event, location)
+  ) {
     const cell = host.presentedCellAt(location);
     if (cell?.editable && cell.editor !== "checkbox") {
       host.startEditingCell(location);
@@ -421,6 +435,7 @@ export interface GridDoubleClickHost {
   locationFromEvent(event: Event): VioletDataGridCellLocation | null;
   locationFromTarget(target: EventTarget | null): VioletDataGridCellLocation | null;
   presentedCellAt(location: VioletDataGridCellLocation): VioletPresentedCell | null;
+  doubleClickStayedOn(event: Event, location: VioletDataGridCellLocation): boolean;
   handleCellPointerActivate(rowId: string, columnId: string, extendRange: boolean): void;
   startEditingCell(location: VioletDataGridCellLocation): void;
 }
@@ -448,7 +463,7 @@ export function handleGridDoubleClickEvent(host: GridDoubleClickHost, event: Mou
     host.locationFromEvent(event) ??
     host.locationFromTarget(target);
   if (!location) {
-    if (host.activeCell) {
+    if (host.activeCell && host.doubleClickStayedOn(event, host.activeCell)) {
       const activeCell = host.presentedCellAt(host.activeCell);
       if (activeCell?.editable && activeCell.editor !== "checkbox") {
         event.preventDefault();
@@ -460,7 +475,7 @@ export function handleGridDoubleClickEvent(host: GridDoubleClickHost, event: Mou
   }
 
   const cell = host.presentedCellAt(location);
-  if (cell?.editor === "checkbox") {
+  if (cell?.editor === "checkbox" || !host.doubleClickStayedOn(event, location)) {
     return true;
   }
 
@@ -477,6 +492,8 @@ export interface GridCellEventDispatchDeps {
   setLastCellClickLocation(value: VioletDataGridCellLocation | null): void;
   getLastCellClickTimestamp(): number;
   setLastCellClickTimestamp(value: number): void;
+  /** Whether both presses of the double-click that is ending landed on this cell. */
+  doubleClickStayedOn(event: Event, location: VioletDataGridCellLocation): boolean;
   getColumnIndexById(): ReadonlyMap<string, number>;
   getScrollContainer(): HTMLDivElement | null;
   presentedCellAt(location: VioletDataGridCellLocation | null): VioletPresentedCell | null;
@@ -643,6 +660,7 @@ export function dispatchGridClick(
       startEditingCell: (loc) => deps.startEditingCell(loc),
       sameEditingLocation,
       opensOnSingleActiveClick: editorOpensOnSingleActiveClick,
+      doubleClickStayedOn: (e, loc) => deps.doubleClickStayedOn(e, loc),
       handleCellPointerActivate: (r, c, s) => grid.handleCellPointerActivate(r, c, s),
     },
     event,
@@ -668,6 +686,7 @@ export function dispatchGridDoubleClick(
       locationFromEvent,
       locationFromTarget,
       presentedCellAt: (loc) => deps.presentedCellAt(loc),
+      doubleClickStayedOn: (e, loc) => deps.doubleClickStayedOn(e, loc),
       handleCellPointerActivate: (r, c, ext) => grid.handleCellPointerActivate(r, c, ext),
       startEditingCell: (loc) => deps.startEditingCell(loc),
     },

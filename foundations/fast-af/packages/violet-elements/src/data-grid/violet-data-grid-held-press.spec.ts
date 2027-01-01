@@ -1,6 +1,6 @@
 import type {} from "@vitest/browser-playwright";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { cdp, page, server, userEvent } from "vitest/browser";
+import { cdp, commands, page, server, userEvent } from "vitest/browser";
 
 import "./violet-data-grid.define";
 import type { VioletDataGrid, VioletDataGridColumn } from "./violet-data-grid";
@@ -274,4 +274,160 @@ describe("violet-data-grid press held across a redraw", () => {
       expectEditorFocused(grid);
     });
   }
+});
+
+describe("violet-data-grid double-click across a layout shift", () => {
+  const hold = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  /** Moves the table down by one row, as a toolbar that wraps above it does. */
+  async function moveDownOneRow(grid: VioletDataGrid): Promise<void> {
+    const spacer = document.createElement("div");
+    spacer.style.height = `${targetCell(grid, "td[data-row-id]").closest("tr")?.getBoundingClientRect().height}px`;
+    grid.before(spacer);
+    await nextFrames();
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const shifts = [
+    "while the first press is held",
+    "between the presses",
+    "while the second press is held",
+  ];
+  for (const columns of [textColumns, selectColumns]) {
+    const editor = columns === textColumns ? "text" : "select";
+    for (const holdMs of [0, 50]) {
+      for (const shift of shifts) {
+        it(`opens no ${editor} editor on another row when the rows move ${shift} (${holdMs} ms hold)`, async () => {
+          const grid = await renderGrid(columns);
+          const columnId = columns[1].id;
+          const cell = (rowId: string) =>
+            targetCell(grid, `td[data-row-id="${rowId}"][data-column-id="${columnId}"]`);
+          const point = centreOf(cell("birch"));
+          for (const count of [1, 2]) {
+            await commands.mouseButton("down", point, count);
+            await hold(holdMs);
+            if (shift === shifts[count === 1 ? 0 : 2]) await moveDownOneRow(grid);
+            await commands.mouseButton("up", point, count);
+            if (count === 1 && shift === shifts[1]) await moveDownOneRow(grid);
+          }
+          await nextFrames();
+          expect(cellAt(grid, point)).toBe(cell("alder"));
+          // A select opens on the first press, so its editor may still be on the pressed row.
+          if (editor === "text") expect(grid.editingCell).toBeNull();
+          else expect(grid.editingCell?.rowId).not.toBe("alder");
+        });
+      }
+    }
+  }
+
+  for (const holdMs of [0, 40, 60]) {
+    it(`opens the editor when both presses land on one cell (${holdMs} ms hold)`, async () => {
+      const grid = await renderGrid();
+      const point = centreOf(targetCell(grid));
+      for (const count of [1, 2]) {
+        await commands.mouseButton("down", point, count);
+        await hold(holdMs);
+        await commands.mouseButton("up", point, count);
+      }
+      await nextFrames();
+      expectEditorFocused(grid);
+    });
+  }
+
+  it("opens no editor when the first press was outside the grid", async () => {
+    const grid = await renderGrid();
+    const button = document.createElement("button");
+    button.textContent = "Filter";
+    button.style.cssText = "position: fixed; z-index: 1;";
+    const point = centreOf(targetCell(grid));
+    // An earlier press on the same cell must not count as the first half of the double-click.
+    await commands.mouseButton("down", point, 1);
+    await commands.mouseButton("up", point, 1);
+    await hold(400);
+    button.style.left = `${point.x - 10}px`;
+    button.style.top = `${point.y - 10}px`;
+    document.body.append(button);
+    await nextFrames();
+    await commands.mouseButton("down", point, 1);
+    await commands.mouseButton("up", point, 1);
+    button.remove();
+    await nextFrames();
+    await commands.mouseButton("down", point, 2);
+    await commands.mouseButton("up", point, 2);
+    await nextFrames();
+    expect(grid.editingCell).toBeNull();
+  });
+
+  async function doubleClick(point: { x: number; y: number }, between = async () => {}) {
+    await commands.mouseButton("down", point, 1);
+    await commands.mouseButton("up", point, 1);
+    await between();
+    await commands.mouseButton("down", point, 2);
+    await commands.mouseButton("up", point, 2);
+    await nextFrames();
+  }
+
+  // CDP sends no pointer move with the release, which the grid would take for a drag.
+  it.runIf(isChromium)(
+    "opens no editor when two separate clicks resolve to a cell pressed once",
+    async () => {
+      const grid = await renderGrid();
+      const point = centreOf(targetCell(grid));
+      await mouse("mouseMoved", point, 0);
+      await mouse("mousePressed", point, 1);
+      await moveDownOneRow(grid);
+      await mouse("mouseReleased", point, 1);
+      await mouse("mousePressed", point, 1);
+      await mouse("mouseReleased", point, 1);
+      await nextFrames();
+      expect(grid.activeCell?.rowId).toBe("alder");
+      expect(grid.editingCell).toBeNull();
+    },
+  );
+
+  it("opens no editor when the grid is added between the presses", async () => {
+    const grid = await renderGrid();
+    const point = centreOf(targetCell(grid));
+    grid.remove();
+    await doubleClick(point, async () => {
+      document.body.append(grid);
+      await nextFrames(3);
+    });
+    expect(grid.activeCell).toEqual(target);
+    expect(grid.editingCell).toBeNull();
+  });
+
+  it("opens the editor on a double-click inside a closed shadow root", async () => {
+    const grid = await renderGrid();
+    const host = document.createElement("div");
+    document.body.append(host);
+    host.attachShadow({ mode: "closed" }).append(grid);
+    await nextFrames(3);
+    await doubleClick(centreOf(targetCell(grid)));
+    expect(grid.editingCell).toEqual(target);
+  });
+
+  it("opens the editor on a scripted double-click after a press elsewhere", async () => {
+    const grid = await renderGrid();
+    await userEvent.click(targetCell(grid, 'td[data-row-id="alder"]'));
+    const { x, y } = centreOf(targetCell(grid));
+    targetCell(grid).dispatchEvent(
+      new MouseEvent("dblclick", {
+        bubbles: true,
+        composed: true,
+        detail: 2,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+    await nextFrames();
+    expect(grid.editingCell).toEqual(target);
+  });
 });

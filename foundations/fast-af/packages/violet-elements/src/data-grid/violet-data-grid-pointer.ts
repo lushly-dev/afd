@@ -237,10 +237,48 @@ export class VioletDataGridPointerController {
   public suppressNextGridClick = false;
   public lastCellClickLocation: VioletDataGridCellLocation | null = null;
   public lastCellClickTimestamp = 0;
+  /** The cells under the last two primary presses, oldest first; `null` is a press off the cells. */
+  #pressedCells: (VioletDataGridCellLocation | null)[] = [];
+
+  /** Counts every press in the document, so one outside the grid is also one of the two. */
+  readonly #handleDocumentPress = (event: PointerEvent): void => {
+    if (event.button === 0) this.#pressedCells = [...this.#pressedCells.slice(-1), null];
+  };
+
+  /** Then names the pressed cell. The document cannot see it from outside a closed shadow root. */
+  readonly #handleGridPress = (event: PointerEvent): void => {
+    if (event.button === 0) this.#pressedCells.splice(-1, 1, locationFromEvent(event));
+  };
 
   public constructor(grid: VioletDataGrid, deps: PointerSelectionControllerDeps) {
     this.#grid = grid;
     this.#deps = deps;
+  }
+
+  public connect(): void {
+    this.#grid.ownerDocument.addEventListener("pointerdown", this.#handleDocumentPress, true);
+    this.#grid.addEventListener("pointerdown", this.#handleGridPress, true);
+  }
+
+  public disconnect(): void {
+    this.#grid.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPress, true);
+    this.#grid.removeEventListener("pointerdown", this.#handleGridPress, true);
+    this.#pressedCells = [];
+  }
+
+  /**
+   * Whether a double-click may open the editor on this cell: both of its presses landed there. The
+   * rows can move between or during the presses, and then the click resolves to a cell that was not
+   * pressed twice. A scripted click has no presses of its own, so it is allowed.
+   */
+  public doubleClickStayedOn(event: Event, location: VioletDataGridCellLocation): boolean {
+    if (!event.isTrusted) return true;
+    return (
+      this.#pressedCells.length === 2 &&
+      this.#pressedCells.every(
+        (pressed) => pressed?.rowId === location.rowId && pressed.columnId === location.columnId,
+      )
+    );
   }
 
   public handleGridPointerDown(event: PointerEvent): boolean {

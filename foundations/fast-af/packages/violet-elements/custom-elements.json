@@ -19304,11 +19304,80 @@
             },
             {
               "kind": "field",
+              "name": "#handleDocumentPress",
+              "privacy": "private",
+              "readonly": true,
+              "description": "Counts every press in the document, so one outside the grid is also one of the two."
+            },
+            {
+              "kind": "field",
+              "name": "#handleGridPress",
+              "privacy": "private",
+              "readonly": true,
+              "description": "Then names the pressed cell. The document cannot see it from outside a closed shadow root."
+            },
+            {
+              "kind": "field",
               "name": "#pointerSelectionSession",
               "privacy": "private",
               "type": {
                 "text": "VioletDataGridPointerSelectionSession<VioletDataGridCellLocation>"
               }
+            },
+            {
+              "kind": "field",
+              "name": "#pressedCells",
+              "privacy": "private",
+              "type": {
+                "text": "(VioletDataGridCellLocation | null)[]"
+              },
+              "default": "[]",
+              "description": "The cells under the last two primary presses, oldest first; `null` is a press off the cells."
+            },
+            {
+              "kind": "method",
+              "name": "connect",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
+              "name": "disconnect",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
+              "name": "doubleClickStayedOn",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                },
+                {
+                  "name": "location",
+                  "type": {
+                    "text": "VioletDataGridCellLocation"
+                  }
+                }
+              ],
+              "description": "Whether a double-click may open the editor on this cell: both of its presses landed there. The\nrows can move between or during the presses, and then the click resolves to a cell that was not\npressed twice. A scripted click has no presses of its own, so it is allowed."
             },
             {
               "kind": "method",
@@ -25423,7 +25492,7 @@
                 "text": "VioletDataGridFocusController"
               },
               "readonly": true,
-              "default": "new VioletDataGridFocusController(this, { getRowIndexById: () => this.#renderSync.rowIndexById, getColumnIndexById: () => this.#renderSync.columnIndexById, hasColumnMetrics: () => this.#renderSync.columnMetrics !== null, hasCustomCellTemplates: () => this.#renderSync.hasCustomCellTemplates, getRowVirtualizerScrollOffset: () => this.#renderSync.rowVirtualizerScrollOffset, getSuppressNextGridClick: () => this.#pointer.suppressNextGridClick, setSuppressNextGridClick: (v) => { this.#pointer.suppressNextGridClick = v; }, getLastCellClickLocation: () => this.#pointer.lastCellClickLocation, setLastCellClickLocation: (v) => { this.#pointer.lastCellClickLocation = v; }, getLastCellClickTimestamp: () => this.#pointer.lastCellClickTimestamp, setLastCellClickTimestamp: (v) => { this.#pointer.lastCellClickTimestamp = v; }, getScrollContainer: () => this.#getScrollContainer(), isValidCellLocation: (loc): loc is VioletDataGridCellLocation => this.#renderSync.isValidCellLocation(loc), presentedCellAt: (loc) => this.#renderSync.presentedCellAt(loc), scrollToRowIndex: (idx) => this.#renderSync.scrollToRowIndex(idx), scrollToColumnIndex: (idx) => this.#renderSync.scrollToColumnIndex(idx), syncRenderedRows: () => this.#renderSync.syncRenderedRows(), updateInteractionState: () => this.#renderSync.updateInteractionState(), refocusActiveEditor: () => this.#editSession.refocusActiveEditor(), commitEditingCellAndMove: (step) => this.#editSession.commitEditingCellAndMove(step), startEditingCell: (loc) => this.#editSession.startEditingCell(loc), commitCheckboxCellToggle: (loc, checked) => this.commitCheckboxCellToggle(loc, checked), toggleRowSelectionFromKeyboard: (rowId) => this.#toggleRowSelectionFromKeyboard(rowId), scheduleNativeCopyFallback: () => this.#clipboard.scheduleNativeCopyFallback(), locationFromMouseEvent: (e) => this.locationFromMouseEvent(e), })"
+              "default": "new VioletDataGridFocusController(this, { getRowIndexById: () => this.#renderSync.rowIndexById, getColumnIndexById: () => this.#renderSync.columnIndexById, hasColumnMetrics: () => this.#renderSync.columnMetrics !== null, hasCustomCellTemplates: () => this.#renderSync.hasCustomCellTemplates, getRowVirtualizerScrollOffset: () => this.#renderSync.rowVirtualizerScrollOffset, getSuppressNextGridClick: () => this.#pointer.suppressNextGridClick, setSuppressNextGridClick: (v) => { this.#pointer.suppressNextGridClick = v; }, getLastCellClickLocation: () => this.#pointer.lastCellClickLocation, setLastCellClickLocation: (v) => { this.#pointer.lastCellClickLocation = v; }, getLastCellClickTimestamp: () => this.#pointer.lastCellClickTimestamp, setLastCellClickTimestamp: (v) => { this.#pointer.lastCellClickTimestamp = v; }, doubleClickStayedOn: (e, loc) => this.#pointer.doubleClickStayedOn(e, loc), getScrollContainer: () => this.#getScrollContainer(), isValidCellLocation: (loc): loc is VioletDataGridCellLocation => this.#renderSync.isValidCellLocation(loc), presentedCellAt: (loc) => this.#renderSync.presentedCellAt(loc), scrollToRowIndex: (idx) => this.#renderSync.scrollToRowIndex(idx), scrollToColumnIndex: (idx) => this.#renderSync.scrollToColumnIndex(idx), syncRenderedRows: () => this.#renderSync.syncRenderedRows(), updateInteractionState: () => this.#renderSync.updateInteractionState(), refocusActiveEditor: () => this.#editSession.refocusActiveEditor(), commitEditingCellAndMove: (step) => this.#editSession.commitEditingCellAndMove(step), startEditingCell: (loc) => this.#editSession.startEditingCell(loc), commitCheckboxCellToggle: (loc, checked) => this.commitCheckboxCellToggle(loc, checked), toggleRowSelectionFromKeyboard: (rowId) => this.#toggleRowSelectionFromKeyboard(rowId), scheduleNativeCopyFallback: () => this.#clipboard.scheduleNativeCopyFallback(), locationFromMouseEvent: (e) => this.locationFromMouseEvent(e), })"
             },
             {
               "kind": "method",
