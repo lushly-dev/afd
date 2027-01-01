@@ -28,6 +28,23 @@ use umbel_testkit_idp::{IssuedCertificate, TestIdp};
 
 pub use umbel::testkit::mcp::Reply;
 
+/// Hosted workspaces cap the lock wait at five seconds to protect task leases. During
+/// fixture setup, retry once if opening the limits store timed out before the command ran.
+pub async fn setup_through_limits_timeout<F: Future<Output = Value>>(
+    mut call: impl FnMut() -> F,
+) -> Value {
+    let answer = call().await;
+    let error = &answer["error"];
+    if answer["success"] == false
+        && error["code"] == "WORKSPACE_SHARED_TIMEOUT"
+        && error["retryable"] == true
+        && error["details"]["store"] == "limits"
+    {
+        return call().await;
+    }
+    answer
+}
+
 /// The public URL every hosted test workspace publishes. Its host is in `allowed_hosts`; the
 /// listener's port is whatever the test bound, which an `allowed_hosts` entry without a port
 /// admits.

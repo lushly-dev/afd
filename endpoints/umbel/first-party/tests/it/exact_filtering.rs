@@ -114,12 +114,17 @@ fn public(n: usize) -> String {
     )
 }
 
+async fn setup_command(ws: &Ws, actor: afd::Actor, command: &str) -> Value {
+    support::net::setup_through_limits_timeout(|| {
+        ws.cli(actor.clone(), command, json!({ "space": "alpha" }))
+    })
+    .await
+}
+
 /// Sync and index `alpha` as `actor`.
 async fn refresh(ws: &Ws, actor: afd::Actor) {
     for command in ["sources-sync", "knowledge-index"] {
-        let result = ws
-            .cli(actor.clone(), command, json!({ "space": "alpha" }))
-            .await;
+        let result = setup_command(ws, actor.clone(), command).await;
         assert_eq!(result["success"], json!(true), "{command}: {result}");
     }
 }
@@ -363,9 +368,7 @@ async fn one_at_a_time(hidden: bool) -> Vec<Value> {
             handbook(&ws, name, SECRET);
         }
     }
-    let sync = ws
-        .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
-        .await;
+    let sync = setup_command(&ws, ada(), "sources-sync").await;
     assert_eq!(sync["success"], json!(true), "{sync}");
     let mut answers = Vec::new();
     for _ in 0..10 {
@@ -414,9 +417,7 @@ async fn the_degraded_files_named_are_the_first_twenty_a_sealed_caller_can_read(
         .unwrap();
     }
     std::fs::write(ws.path("spaces/alpha/code/z.rs"), &garbage).unwrap();
-    let sync = ws
-        .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
-        .await;
+    let sync = setup_command(&ws, ada(), "sources-sync").await;
     assert_eq!(sync["success"], json!(true), "{sync}");
     let run = ws
         .cli(bo(), "knowledge-index", json!({ "space": "alpha" }))
