@@ -1,5 +1,47 @@
 {
   "tag": "violet-gantt",
   "summary": "Virtualized calendar-day Gantt chart for scheduling timelines.",
+  "usage": [
+    {
+      "id": "gantt.rows",
+      "text": "Set rows to an array like [{ id: 'research', label: 'Research', itemIds: ['review'] }]. The chart skips items missing from the row's itemIds, even when their rowId matches.",
+      "members": ["rows"]
+    },
+    {
+      "id": "gantt.items",
+      "text": "Set items to an array like [{ id: 'review', rowId: 'research', label: 'Review', time: { kind: 'day-point', at: '2026-09-12' }, presentation: 'milestone', provenance: 'planned' }]. Each item's rowId must match the row that lists its id.",
+      "members": ["items"]
+    },
+    {
+      "id": "gantt.item-time",
+      "text": "For work or window bars, set the item's time to a range like { kind: 'day-range', start: '2026-09-02', endExclusive: '2026-09-10' }. Use time: null for an unscheduled item.",
+      "members": ["items"]
+    },
+    {
+      "id": "gantt.viewport",
+      "text": "Set viewport to { start: '2026-09-01', endExclusive: '2026-10-12', scale: 'day' } to show September 1 through October 11. The end day is excluded.",
+      "members": ["viewport"]
+    },
+    {
+      "id": "gantt.expanded-row-ids",
+      "text": "Give child rows a parentId and set expandedRowIds to an array of parent IDs. For example, ['launch'] reveals rows with parentId: 'launch'.",
+      "members": ["expandedRowIds"]
+    },
+    {
+      "id": "gantt.selected-item-id",
+      "text": "Set selectedItemId to one item's id, such as 'research-window', to mark that item as selected.",
+      "members": ["selectedItemId"]
+    },
+    {
+      "id": "gantt.status",
+      "text": "Set status to { kind: 'loading', message: 'Loading schedule…' } while fetching data. Use kind 'empty' or 'error' for those states. The message is optional. Set status to { kind: 'ready' } when data arrives.",
+      "members": ["status"]
+    },
+    {
+      "id": "gantt.today",
+      "text": "Set today to a calendar date like '2026-09-11'. showToday() requests a viewport centered on that date. Set today to null to disable the action.",
+      "members": ["today"]
+    }
+  ],
   "stateless": "Composite timeline widget holding selection and expansion across many rows; deferred to #4977."
 }

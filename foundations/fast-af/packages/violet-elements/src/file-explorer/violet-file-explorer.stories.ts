@@ -1,3 +1,4 @@
+import { claim } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -172,6 +173,32 @@ export const Overview: Story = {
       expect(explorer.currentFolderId).toBe("");
       expect(explorer.shadowRoot?.activeElement).toBe(row(explorer, "docs"));
     });
+  },
+};
+
+export const FolderContents: Story = {
+  args: { currentFolderId: "docs" },
+  play: async ({ canvasElement }) => {
+    const explorer = getExplorer(canvasElement);
+    await claim(explorer, "guide:file-explorer.items", "lists-direct-children", () =>
+      waitFor(() =>
+        expect(rows(explorer).map((item) => item.dataset.itemId)).toEqual([
+          "specs",
+          "plan",
+          "budget",
+        ]),
+      ),
+    );
+    explorer.selectedIds = ["plan"];
+    await claim(explorer, "guide:file-explorer.selected-ids", "selects-by-id", () =>
+      waitFor(() =>
+        expect(
+          rows(explorer)
+            .filter((item) => item.getAttribute("aria-selected") === "true")
+            .map((item) => item.dataset.itemId),
+        ).toEqual(["plan"]),
+      ),
+    );
   },
 };
 

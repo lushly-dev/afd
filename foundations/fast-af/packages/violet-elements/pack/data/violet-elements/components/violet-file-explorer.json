@@ -198,9 +198,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "usage"
-		},
-		{
 			"kind": "a11y-statement"
 		},
 		{
@@ -229,5 +226,16 @@
 	"status": "stable",
 	"summary": "File explorer for browsing hierarchical folders and files.",
 	"tag": "violet-file-explorer",
-	"usage": []
+	"usage": [
+		{
+			"basis": "verified",
+			"id": "file-explorer.items",
+			"text": "Set items to one flat array. Use { id: 'docs', name: 'Documents', kind: 'folder' } at the root and { id: 'plan', name: 'launch-plan.docx', kind: 'file', parentId: 'docs' } inside it. A folder lists only its direct children."
+		},
+		{
+			"basis": "verified",
+			"id": "file-explorer.selected-ids",
+			"text": "With selection enabled, set selectedIds to an array of item IDs. For example, ['plan'] selects the visible file with id 'plan'."
+		}
+	]
 }

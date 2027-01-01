@@ -5,12 +5,12 @@ This is the backlog of guidance and evidence the pack does not have yet. `pnpm t
 fails when it is not the report the records give.
 
 - **Components:** 83, 74 with a guide.
-- **Statements:** 312 in component guides, 4 verified by a claim's check.
+- **Statements:** 322 in component guides, 14 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
 | No summary | 9 |
-| No usage statement | 21 |
+| No usage statement | 19 |
 | No accessibility statement | 25 |
 | No role, observed or authored | 50 |
 | No example that mounts again on its own | 4 |
@@ -51,9 +51,9 @@ fails when it is not the report the records give.
 | `violet-dialog` | - | `no-backdrop`, `padding` | - |
 | `violet-empty-state` | role | - | - |
 | `violet-error-notice` | role | - | - |
-| `violet-file-explorer` | usage, a11y-statement, role, example | `load-error` | - |
+| `violet-file-explorer` | a11y-statement, role, example | `load-error` | - |
 | `violet-file-upload` | - | `density`, `required` | - |
-| `violet-gantt` | usage, a11y-statement, role | `aria-label`, `locale` | - |
+| `violet-gantt` | a11y-statement, role | `aria-label`, `locale` | - |
 | `violet-icon-button` | - | `type` | - |
 | `violet-icon` | role | - | - |
 | `violet-image` | summary, usage, a11y-statement, role | `loading` | - |
