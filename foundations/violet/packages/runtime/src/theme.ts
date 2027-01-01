@@ -4,7 +4,7 @@
  * Manages theme switching with preloading and transitions.
  */
 
-import type { VioletRuntime } from './client.js';
+import { type VioletRuntime, wasRefused } from './client.js';
 import type { Theme } from './types.js';
 
 /**
@@ -64,7 +64,7 @@ export class ThemeManager {
 	private transitionDuration: number;
 	private transitionClass: string;
 	private listeners: Set<(theme: Theme) => void> = new Set();
-	/** Incremented by every apply()/switch(); only the latest request updates state. */
+	/** Incremented by every accepted apply()/switch(); only the latest request updates state. */
 	private requestSeq = 0;
 	/** Theme of the latest apply()/switch() while it is in flight, else null. */
 	private requestedTheme: string | null = null;
@@ -139,14 +139,13 @@ export class ThemeManager {
 			throw new Error(`Theme not found: ${nodeId}`);
 		}
 
-		const seq = this.begin(nodeId);
+		const request =
+			this.runtime.getCurrentNodeId() === nodeId ? this.runtime.load() : this.switchRuntime(theme);
+		if (wasRefused(request)) return request;
 
+		const seq = this.begin(nodeId);
 		try {
-			if (this.runtime.getCurrentNodeId() !== nodeId) {
-				await this.switchRuntime(theme);
-			} else {
-				await this.runtime.load();
-			}
+			await request;
 		} finally {
 			this.settle(seq);
 		}
@@ -168,17 +167,19 @@ export class ThemeManager {
 			throw new Error(`Theme not found: ${nodeId}`);
 		}
 
-		// A pending request supersedes the applied theme. Until the first successful
-		// apply or switch, the initial preference may differ from the loaded node.
-		const latest = this.requestedTheme ?? this.appliedTheme?.nodeId;
-		if (latest === nodeId) return;
+		// Coalesce pending requests. A settled preference alone cannot tell us
+		// what is on the page if the runtime has since switched independently.
+		if (this.requestedTheme === nodeId) return;
 		if (
-			latest === undefined &&
-			this.initialTheme?.nodeId === nodeId &&
+			this.requestedTheme === null &&
+			this.getCurrentTheme()?.nodeId === nodeId &&
 			this.runtime.getCurrentNodeId() === nodeId
 		) {
 			return;
 		}
+
+		const request = this.switchRuntime(theme);
+		if (wasRefused(request)) return request;
 
 		const seq = this.begin(nodeId);
 
@@ -190,7 +191,7 @@ export class ThemeManager {
 
 		try {
 			// Switch tokens
-			await this.switchRuntime(theme);
+			await request;
 
 			// Wait for transition duration
 			await this.delay(this.transitionDuration);

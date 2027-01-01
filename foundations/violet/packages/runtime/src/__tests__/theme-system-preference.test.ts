@@ -9,10 +9,14 @@ const THEMES: Theme[] = [
 ];
 
 function makeRuntime(): VioletRuntime {
+	let current = 'brand-light';
 	return {
-		getCurrentNodeId: vi.fn(() => 'brand-light'),
+		getCurrentNodeId: vi.fn(() => current),
 		load: vi.fn(() => Promise.resolve([])),
-		switchNode: vi.fn(() => Promise.resolve([])),
+		switchNode: vi.fn(async (nodeId: string) => {
+			current = nodeId;
+			return [];
+		}),
 		preload: vi.fn(() => Promise.resolve()),
 	} as unknown as VioletRuntime;
 }
