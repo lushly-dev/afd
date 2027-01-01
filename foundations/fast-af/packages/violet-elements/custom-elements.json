@@ -45965,6 +45965,24 @@
       "path": "src/shared/described-by.ts",
       "declarations": [
         {
+          "kind": "function",
+          "name": "hostAriaLabel",
+          "return": {
+            "type": {
+              "text": "string | null"
+            }
+          },
+          "parameters": [
+            {
+              "name": "host",
+              "type": {
+                "text": "HTMLElement"
+              }
+            }
+          ],
+          "description": "Make the native host attribute observable to FAST template bindings."
+        },
+        {
           "kind": "class",
           "description": "Keeps one or more internal controls' descriptions aligned with the host's `aria-describedby`\ntargets followed by the control's active caption(s), re-syncing on connect, host attribute\nchanges, `focusin` (late targets), and scheduled caption updates.",
           "name": "HostDescribedByController",
@@ -46006,7 +46024,7 @@
                 "text": "MutationObserver"
               },
               "readonly": true,
-              "default": "new MutationObserver(() => this.schedule())"
+              "default": "new MutationObserver((records) => { for (const attributeName of new Set(records.map((record) => record.attributeName))) { if (attributeName === \"aria-label\") Observable.notify(host, attributeName); else this.schedule(); } })"
             },
             {
               "kind": "field",
@@ -46046,7 +46064,16 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "additionalAttributes",
+                  "type": {
+                    "text": "\"aria-label\"[]"
+                  }
+                }
+              ],
+              "description": "Opt in to label changes only for controls using hostAriaLabel in their template."
             },
             {
               "kind": "method",
@@ -46139,6 +46166,14 @@
         }
       ],
       "exports": [
+        {
+          "kind": "js",
+          "name": "hostAriaLabel",
+          "declaration": {
+            "name": "hostAriaLabel",
+            "module": "src/shared/described-by.ts"
+          }
+        },
         {
           "kind": "js",
           "name": "HostDescribedByController",

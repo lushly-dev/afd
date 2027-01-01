@@ -9,7 +9,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
-import { HostDescribedByController } from "../shared/described-by";
+import { HostDescribedByController, hostAriaLabel } from "../shared/described-by";
 import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -197,7 +197,7 @@ const template = html<VioletTextField>`
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?readonly="${(x) => x.readonly}"
                 ?required="${(x) => x.required}"
-                aria-label="${(x) => x.label || x.getAttribute("aria-label") || ""}"
+                aria-label="${(x) => x.label || hostAriaLabel(x) || ""}"
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
                 @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleCommit(c.event)}"
@@ -413,7 +413,7 @@ export class VioletTextField extends FASTElement {
     this.#writeControl();
     this.#defaultValue ??= this.value ?? "";
     this.#syncFormState();
-    this.#describedBy.connect();
+    this.#describedBy.connect("aria-label");
   }
 
   public disconnectedCallback(): void {

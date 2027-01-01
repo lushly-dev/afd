@@ -9,7 +9,11 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
-import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
+import {
+  HostDescribedByController,
+  hostAriaLabel,
+  resolveShadowCaptions,
+} from "../shared/described-by";
 import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -310,6 +314,7 @@ const template = html<VioletSwitch>`
                 value="${(x) => x.value}"
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?required="${(x) => x.required}"
+                aria-label="${(x) => x.explicitAriaLabel}"
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
                 @input="${(x, c) => x.handleInput(c.event)}"
                 @change="${(x, c) => x.handleChange(c.event)}"
@@ -450,7 +455,7 @@ export class VioletSwitch extends FASTElement {
     this.#syncSupportingState();
     this.#syncControlState();
     this.#syncFormState();
-    this.#describedBy.connect();
+    this.#describedBy.connect("aria-label");
   }
 
   public disconnectedCallback(): void {
@@ -502,7 +507,7 @@ export class VioletSwitch extends FASTElement {
   }
 
   public get explicitAriaLabel(): string | null {
-    return this.getAttribute("aria-label")?.trim() || null;
+    return hostAriaLabel(this)?.trim() || null;
   }
 
   public get form(): HTMLFormElement | null {
@@ -627,13 +632,6 @@ export class VioletSwitch extends FASTElement {
     control.value = this.value;
     control.setAttribute("role", "switch");
     control.setAttribute("aria-invalid", this.invalid ? "true" : "false");
-
-    const explicitAriaLabel = this.explicitAriaLabel;
-    if (explicitAriaLabel) {
-      control.setAttribute("aria-label", explicitAriaLabel);
-    } else {
-      control.removeAttribute("aria-label");
-    }
 
     this.#describedBy.sync();
   }
