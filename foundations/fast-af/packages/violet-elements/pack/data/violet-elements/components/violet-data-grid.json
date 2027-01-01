@@ -161,7 +161,7 @@
 		"cssProperties": [
 			{
 				"basis": "declared",
-				"default": "var(--violet-data-grid-active-cell-ring, color-mix(in srgb, var(--_focus-ring) 82%, transparent))",
+				"default": "var(--violet-data-grid-active-cell-ring, var(--_focus-ring))",
 				"name": "--_active-cell-ring"
 			},
 			{
