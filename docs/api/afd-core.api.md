@@ -520,6 +520,7 @@ export interface McpToolCallResult {
 }
 export interface McpToolsListResult {
 	tools: McpTool[];
+	nextCursor?: string;
 }
 export class MemoryJournalSink implements JournalSink {
 	constructor(initial?: readonly JournalEntry[]);

@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, Server } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserMcpClient } from './browser-client.js';
 import { McpClient } from './client.js';
 
@@ -418,13 +418,13 @@ describe('atomic batch host-support pre-flight (#276)', () => {
 		cleanups.push(() => failingListClient.disconnect());
 		await failingListClient.connect();
 		(failingListClient as unknown as { tools: unknown[] }).tools = [];
-		(failingListClient as unknown as { listTools: () => Promise<unknown> }).listTools =
-			async () => {
-				throw new Error('500 internal probe error');
-			};
+		const probe = vi
+			.spyOn(failingListClient, 'listTools')
+			.mockRejectedValue(new Error('500 internal probe error'));
 		const probeFail = await failingListClient.batch([{ command: 'todo-create', input: {} }], {
 			atomic: true,
 		});
+		expect(probe).toHaveBeenCalledOnce();
 		expect(probeFail.success).toBe(false);
 		expect(probeFail.error?.code).toBe('UNSUPPORTED_OPTION');
 		expect(seen).toEqual([]);

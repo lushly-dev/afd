@@ -173,6 +173,7 @@ export interface McpToolAction extends McpToolCommandMeta {
  */
 export interface McpToolsListResult {
 	tools: McpTool[];
+	nextCursor?: string;
 }
 
 /**

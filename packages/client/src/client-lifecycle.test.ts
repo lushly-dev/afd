@@ -2,8 +2,10 @@ import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CommandContext, CommandResult, McpRequest } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BrowserMcpClient } from './browser-client.js';
 import { McpClient } from './client.js';
 import type { DirectRegistry } from './direct-types.js';
+import { StreamableHttpTransport } from './streamable-http-transport.js';
 import type { McpClientConfig } from './types.js';
 
 function jsonResponse(body: unknown) {
@@ -11,6 +13,7 @@ function jsonResponse(body: unknown) {
 }
 
 interface ServerOptions {
+	page?: (cursor: unknown) => unknown;
 	tools?: () => unknown;
 	call?: (request: McpRequest) => Promise<unknown>;
 }
@@ -32,6 +35,13 @@ function mockServer(options: ServerOptions = {}) {
 			});
 		}
 		if (request.method === 'tools/list') {
+			if (options.page) {
+				return jsonResponse({
+					jsonrpc: '2.0',
+					id: request.id,
+					result: options.page(request.params?.cursor),
+				});
+			}
 			const tools = options.tools?.() ?? [{ name: 'item-get', inputSchema: { type: 'object' } }];
 			return jsonResponse({ jsonrpc: '2.0', id: request.id, result: { tools } });
 		}
@@ -58,6 +68,103 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+});
+
+describe('tools/list pagination', () => {
+	const a = { name: 'a', inputSchema: { type: 'object' } };
+	const b = { name: 'b', inputSchema: { type: 'object' } };
+	function page(cursor: unknown) {
+		return cursor === 'second' ? { tools: [b] } : { tools: [a], nextCursor: 'second' };
+	}
+
+	it.each(['connect', 'listTools', 'refreshTools'] as const)(
+		'reads both pages on %s',
+		async (operation) => {
+			mockServer({ page });
+			const client = httpClient({ refreshToolsOnConnect: operation === 'connect' });
+			await client.connect();
+			if (operation !== 'connect') expect(await client[operation]()).toEqual([a, b]);
+			expect(client.getTools()).toEqual([a, b]);
+		}
+	);
+
+	it('keeps the previous list on a cursor cycle and stops after one request without a cursor', async () => {
+		const list = vi.fn((_cursor: unknown): unknown => ({ tools: [b] }));
+		mockServer({ page: list });
+		const client = httpClient();
+		await client.connect();
+		expect(list).toHaveBeenCalledTimes(1);
+		list.mockImplementation((cursor) => ({ tools: [a], nextCursor: cursor === 'x' ? 'y' : 'x' }));
+		await expect(client.refreshTools()).rejects.toMatchObject({ suggestion: expect.any(String) });
+		expect(list).toHaveBeenCalledTimes(4);
+		expect(client.getTools()).toEqual([b]);
+	});
+
+	it('rejects a repeated cursor during the handshake', async () => {
+		mockServer({ page: () => ({ tools: [a], nextCursor: 'same' }) });
+		const client = httpClient();
+		client.on('error', () => undefined);
+		await expect(client.connect()).rejects.toMatchObject({ suggestion: expect.any(String) });
+		expect(client.getTools()).toEqual([]);
+	});
+
+	it.each([{ tools: [], nextCursor: 123 }, {}])(
+		'rejects a malformed second page %j',
+		async (badPage) => {
+			mockServer({ page: (cursor) => (cursor === undefined ? page(cursor) : badPage) });
+			const client = httpClient({ refreshToolsOnConnect: false });
+			await client.connect();
+			await expect(client.listTools()).rejects.toMatchObject({
+				name: 'ToolPaginationError',
+				suggestion: expect.any(String),
+			});
+			expect(client.getTools()).toEqual([]);
+		}
+	);
+
+	it.each([1000, 1001])('bounds a %i-page list at 1000 requests', async (pages) => {
+		const list = vi.fn((cursor: unknown) => {
+			const number = Number(cursor ?? 1);
+			return number === pages ? { tools: [b] } : { tools: [], nextCursor: String(number + 1) };
+		});
+		mockServer({ page: list });
+		const client = httpClient({ refreshToolsOnConnect: false });
+		await client.connect();
+		if (pages === 1000) await expect(client.listTools()).resolves.toEqual([b]);
+		else await expect(client.listTools()).rejects.toMatchObject({ suggestion: expect.any(String) });
+		expect(list).toHaveBeenCalledTimes(1000);
+	});
+
+	// The real SDK normally aggregates pages. Simulate a transport returning a cursor.
+	function browserServer(onPage?: () => void) {
+		const transport = StreamableHttpTransport.prototype;
+		vi.spyOn(transport, 'connect').mockResolvedValue();
+		vi.spyOn(transport, 'isConnected').mockReturnValue(true);
+		return vi.spyOn(transport, 'send').mockImplementation(async ({ id, params }) => {
+			onPage?.();
+			return { jsonrpc: '2.0', id, result: page(params?.cursor) };
+		});
+	}
+
+	it('reads both pages in the browser unless rawToolsList requests one', async () => {
+		const send = browserServer();
+		const raw = new BrowserMcpClient('http://localhost', { rawToolsList: true });
+		await raw.connect();
+		expect(raw.getTools()).toEqual([a]);
+		expect(send).toHaveBeenCalledTimes(1);
+		const client = new BrowserMcpClient('http://localhost');
+		await client.connect();
+		expect(client.getTools()).toEqual([a, b]);
+	});
+
+	it('stops before requesting the next page on abort', async () => {
+		const controller = new AbortController();
+		const send = browserServer(() => controller.abort());
+		const client = new BrowserMcpClient('http://localhost');
+		await expect(client.connect(controller.signal)).rejects.toThrow();
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(client.getTools()).toEqual([]);
+	});
 });
 
 describe('McpClient constructor', () => {

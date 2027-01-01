@@ -11,7 +11,6 @@ import type {
 	McpResponse,
 	McpTool,
 	McpToolCallResult,
-	McpToolsListResult,
 	PipelineOptions,
 	PipelineRequest,
 	PipelineResult,
@@ -59,6 +58,7 @@ import {
 } from './mcp-stream.js';
 import { DEFAULT_MAX_SSE_EVENT_SIZE } from './sse-parser.js';
 import { StreamableHttpTransport } from './streamable-http-transport.js';
+import { checkAtomicBatchSupport, listToolPages, ToolPaginationError } from './tool-list.js';
 import {
 	atomicBatchUnsupportedResult,
 	atomicBatchUnsupportedToolResult,
@@ -71,7 +71,6 @@ import {
 	pipeFailure,
 	pipeResult,
 	SERVER_DEADLINE_MARGIN_MS,
-	supportsAtomicBatch,
 } from './tool-outcomes.js';
 import { createTransport, type Transport } from './transport.js';
 import type {
@@ -211,10 +210,11 @@ export class McpClient extends McpClientEventEmitter {
 
 	/**
 	 * Connect to the MCP server. Resolves, and `connected` is emitted, once the server is
-	 * initialized and the tools list has been fetched (a failed tools refresh leaves the list
-	 * empty while the transport stays open; a drop during `initialize` rejects, and a drop during
-	 * `tools/list` follows the reconnect rules when `autoReconnect` is enabled and rejects
-	 * otherwise). With `refreshToolsOnConnect: false` the list is not fetched.
+	 * initialized and the tools list has been fetched. Invalid pagination rejects with
+	 * `ToolPaginationError`. Other refresh failures leave an empty list if the transport stays
+	 * open. A drop during `initialize` rejects. A drop during `tools/list` follows the reconnect
+	 * rules when `autoReconnect` is enabled and rejects otherwise.
+	 * With `refreshToolsOnConnect: false` the list is not fetched.
 	 */
 	async connect(): Promise<McpInitializeResult> {
 		if (this.state === 'connected') {
@@ -308,8 +308,11 @@ export class McpClient extends McpClientEventEmitter {
 	 * List available tools.
 	 */
 	async listTools(): Promise<McpTool[]> {
-		const response = await this.request<McpToolsListResult>('tools/list');
-		this.tools = Array.isArray(response?.tools) ? response.tools : [];
+		return this.updateTools();
+	}
+
+	private async updateTools(signal?: AbortSignal): Promise<McpTool[]> {
+		this.tools = await listToolPages(this.request.bind(this), () => this.transport, signal);
 		return this.tools;
 	}
 
@@ -354,6 +357,12 @@ export class McpClient extends McpClientEventEmitter {
 		await this.request('tasks/cancel', { taskId }, options);
 	}
 
+	private checkAtomicBatchSupport(signal?: AbortSignal): Promise<boolean> {
+		return checkAtomicBatchSupport(this.serverContract, this.tools, () =>
+			signal ? this.updateTools(signal) : this.listTools()
+		);
+	}
+
 	/**
 	 * Call a tool and return raw MCP result. If the server responds with an MCP task
 	 * (`resultType: 'task'`), polls `tasks/get` until the task completes.
@@ -362,27 +371,13 @@ export class McpClient extends McpClientEventEmitter {
 	 * @param args - Tool arguments
 	 * @param options - Request options such as `timeout`, `signal`, `onTaskProgress`
 	 */
-	private async checkAtomicBatchSupport(): Promise<boolean> {
-		if (supportsAtomicBatch(this.serverContract, this.tools)) return true;
-		if (this.tools.length === 0) {
-			try {
-				await this.listTools();
-			} catch {
-				// Probe failed before sending `afd-batch`; fail closed as unsupported rather than
-				// reporting `OUTCOME_UNKNOWN`.
-				return false;
-			}
-		}
-		return supportsAtomicBatch(this.serverContract, this.tools);
-	}
-
 	async callTool(
 		name: string,
 		args?: Record<string, unknown>,
 		options?: RequestOptions
 	): Promise<McpToolCallResult> {
 		if (isAtomicBatchCall(name, args) && this.isConnected()) {
-			if (!(await this.checkAtomicBatchSupport())) {
+			if (!(await this.checkAtomicBatchSupport(options?.signal))) {
 				const cmds = Array.isArray(args?.commands) ? (args.commands as BatchCommand[]) : [];
 				return atomicBatchUnsupportedToolResult(cmds, new Date().toISOString());
 			}
@@ -1259,13 +1254,6 @@ export class McpClient extends McpClientEventEmitter {
 		);
 	}
 
-	private async refreshToolsOnHandshake(transport: Transport, signal: AbortSignal): Promise<void> {
-		const response = await this.request<McpToolsListResult>('tools/list', undefined, { signal });
-		if (signal.aborted || !transport.isConnected()) return;
-		this.tools = Array.isArray(response?.tools) ? response.tools : [];
-		this.emit('toolsChanged', this.tools);
-	}
-
 	private createConnectionTransport(): Transport {
 		if (this.registry) return new DirectTransport(this.registry);
 		if (this.config.transport === 'streamable-http') {
@@ -1333,8 +1321,17 @@ export class McpClient extends McpClientEventEmitter {
 			this.tools = [];
 			if (this.config.refreshToolsOnConnect) {
 				try {
-					await this.refreshToolsOnHandshake(transport, closeAbort.signal);
+					const tools = await listToolPages(
+						this.request.bind(this),
+						() => this.transport,
+						closeAbort.signal
+					);
+					if (transport.isConnected()) {
+						this.tools = tools;
+						this.emit('toolsChanged', tools);
+					}
 				} catch (error) {
+					if (error instanceof ToolPaginationError) throw error;
 					this.debug('Tools refresh after connect failed; the tools list stays empty', error);
 				}
 			}
