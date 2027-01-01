@@ -19,6 +19,8 @@ import asyncio
 import contextlib
 import os
 import platform
+import signal
+import subprocess
 import sys
 import tempfile
 from enum import Enum
@@ -291,6 +293,7 @@ async def exec_command(
             )
         except TimeoutError:
             duration_ms = (loop.time() - start_time) * 1000
+            await _kill_tree(process)
             return create_exec_result("", "", 1, duration_ms, ExecErrorCode.TIMEOUT)
         finally:
             # On a timeout, and when the awaiting task is cancelled (as a batch
@@ -312,6 +315,66 @@ async def exec_command(
     except OSError as e:  # includes FileNotFoundError and PermissionError
         duration_ms = (loop.time() - start_time) * 1000
         return create_exec_result("", str(e), 1, duration_ms, ExecErrorCode.SPAWN_FAILED)
+
+
+def _process_children() -> dict[int, list[int]]:
+    """Snapshot parent links without moving the command out of Ctrl+C's group."""
+    children: dict[int, list[int]] = {}
+    if is_linux:
+        # Minimal Linux images may lack ps. Names in stat can contain ')' and spaces.
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdecimal():
+                with contextlib.suppress(OSError, IndexError, ValueError):
+                    stat = (entry / "stat").read_bytes()
+                    parent = int(stat.rsplit(b")", 1)[1].split()[1])
+                    children.setdefault(parent, []).append(int(entry.name))
+    else:
+        rows = subprocess.check_output(["/bin/ps", "-A", "-o", "pid=,ppid="], timeout=10)
+        for row in rows.splitlines():
+            with contextlib.suppress(ValueError):
+                pid, parent = map(int, row.split())
+                children.setdefault(parent, []).append(pid)
+    return children
+
+
+async def _kill_tree(process: asyncio.subprocess.Process) -> None:
+    """Stop descendants before reaping the direct child, which remains the fallback."""
+    if process.returncode is not None:
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if sys.platform == "win32":
+            root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR")
+            if not root:
+                return
+            await asyncio.to_thread(
+                subprocess.run,
+                [
+                    str(Path(root) / "System32" / "taskkill.exe"),
+                    "/T",
+                    "/F",
+                    "/PID",
+                    str(process.pid),
+                ],
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                timeout=10,
+            )
+            return
+
+        children = await asyncio.to_thread(_process_children)
+        if process.returncode is not None:
+            return
+        # Kill parents first so a waiting script cannot advance to its next command.
+        process.kill()
+        pending = [process.pid]
+        seen = set(pending)
+        while pending:
+            for pid in children.get(pending.pop(), []):
+                if pid not in seen:
+                    seen.add(pid)
+                    pending.append(pid)
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, signal.SIGKILL)
 
 
 async def _kill_and_reap(process: "asyncio.subprocess.Process") -> None:
