@@ -703,6 +703,7 @@ export class VioletColorPicker extends FASTElement {
     this.syncFromColor(this.value);
     this.#syncFormState();
     this.syncOpenState();
+    this.panelElement?.addEventListener("beforetoggle", this.#handleBeforeToggle);
     if (this.open && this.panelElement && !this.panelElement.matches(":popover-open")) {
       this.#scriptCause();
       this.panelElement.showPopover();
@@ -713,6 +714,7 @@ export class VioletColorPicker extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    this.panelElement?.removeEventListener("beforetoggle", this.#handleBeforeToggle);
     this.#describedBy.disconnect();
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
@@ -961,6 +963,19 @@ export class VioletColorPicker extends FASTElement {
     }
   }
 
+  // A close and immediate reopen can merge into one open-to-open toggle. Discard
+  // invalid text now, but leave valid shorthand for the blur that can follow.
+  #handleBeforeToggle = (event: Event): void => {
+    if ((event as ToggleEvent).newState === "closed" && !normalizeHexColor(this.hexDraft)) {
+      this.#resetHexDraft();
+    }
+  };
+
+  #resetHexDraft(): void {
+    this.hexDraft = this.currentSelectedColor;
+    this.syncHexInputValue();
+  }
+
   public handleToggle(event: ToggleEvent): void {
     if (event.oldState === event.newState) {
       this.open = event.newState === "open";
@@ -986,8 +1001,7 @@ export class VioletColorPicker extends FASTElement {
         this.hexInputElement?.select();
       });
     } else {
-      this.hexDraft = this.currentSelectedColor;
-      this.syncHexInputValue();
+      this.#resetHexDraft();
     }
 
     const reason = this.#cause;
@@ -1028,8 +1042,7 @@ export class VioletColorPicker extends FASTElement {
     const normalized = normalizeHexColor(input.value);
 
     if (!normalized) {
-      this.hexDraft = this.currentSelectedColor;
-      this.syncHexInputValue();
+      this.#resetHexDraft();
       return;
     }
 
