@@ -3,6 +3,9 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import type { DraftData } from './drafts.js';
 import type { MailClient } from './reply.js';
 
+export const REMOVAL_CONFLICT =
+	'The draft changed elsewhere. Saving or sending will replace that change with what you see here';
+
 export interface DraftFile {
 	name: string;
 	size: number;

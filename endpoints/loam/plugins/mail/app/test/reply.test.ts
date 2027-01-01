@@ -284,6 +284,41 @@ describe('saving the draft', () => {
 		expect(reply.draft?.revision).toBe(2);
 	});
 
+	it.each([false, true])(
+		'warns before saving over another edit after a refused file removal (retry removal: %s)',
+		async (retry) => {
+			const revision = retry ? 4 : 3;
+			const file = { name: 'notes.txt', size: 3, type: 'text/plain', sha256: 'a'.repeat(64) };
+			const { reply, named } = await saved({
+				'mail-draft-create': [draft(2, { subject: 'old', files: [file] })],
+				'mail-draft-show': [draft(3, { subject: 'other', files: [file] })],
+				'mail-draft-file-remove': [failed('DRAFT_CHANGED'), draft(4, { subject: 'other' })],
+				'mail-draft-update': [
+					draft(revision + 1, { subject: 'old', body: 'Mine', files: retry ? [] : [file] }),
+				],
+			});
+			reply.edit('subject', 'old');
+			await reply.save();
+			reply.edit('body', 'Mine');
+			await reply.changeFile(file.sha256);
+			expect(reply).toMatchObject({ body: 'Mine', subject: 'old', saved: false });
+			expect(named('mail-draft-update')).toHaveLength(0);
+			const warning = reply.replacementWarning;
+			if (retry) {
+				await reply.changeFile(file.sha256);
+				expect(reply.replacementWarning).toBe(warning);
+			}
+			expect(await reply.save()).toBe(true);
+			expect(named('mail-draft-update')[0]?.input).toMatchObject({
+				revision,
+				subject: 'old',
+				body: 'Mine',
+			});
+			expect(warning).toMatch(/sav.*replace/i);
+			expect(reply.replacementWarning).toBe('');
+		}
+	);
+
 	it('keeps what the person typed when the draft changed elsewhere, and takes the new revision and Bcc', async () => {
 		const { reply, named } = await saved({
 			'mail-draft-update': [failed('DRAFT_CHANGED'), draft(5)],

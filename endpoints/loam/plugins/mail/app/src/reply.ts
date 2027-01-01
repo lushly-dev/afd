@@ -10,7 +10,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { pastCeiling } from './ceiling.js';
-import { changeFile, type DraftFile } from './draft-files.js';
+import { changeFile, type DraftFile, REMOVAL_CONFLICT } from './draft-files.js';
 import { type SendRecord, Sends, stateWords, WAITING_TEXT } from './draft-send.js';
 import type { Evidence } from './reading.js';
 import { outcomeUnknown } from './replyset-outcome.js';
@@ -175,6 +175,8 @@ export class Reply {
 	} | null = null;
 	/** True when the fields hold what the draft holds. */
 	saved = true;
+	/** Keep the warning beside Save even if a later file action replaces the notice. */
+	replacementWarning = '';
 
 	constructor(client: MailClient, changed: () => void = () => {}, sends?: Sends) {
 		this.#client = client;
@@ -488,6 +490,7 @@ export class Reply {
 
 	/** The reply holds fresh content, nothing typed in it: a new thread's reply, or its draft as read (#4338). */
 	#clean(): void {
+		this.replacementWarning = '';
 		this.#dirty = false;
 		this.#maybe = false;
 	}
@@ -533,7 +536,7 @@ export class Reply {
 	 * Reads the draft again after a refusal, to tell a draft sent or changed elsewhere from another failure. Sets
 	 * the phase and notice for every outcome but `same`, which leaves them to the caller.
 	 */
-	async #reread(epoch: number, id: number, revision: number): Promise<Reread> {
+	async #reread(epoch: number, id: number, revision: number, removing = false): Promise<Reread> {
 		const shown = await this.#client.call<DraftData>('mail-draft-show', { draft: id });
 		if (this.#epoch !== epoch) return 'overtaken';
 		if (!shown.success || !shown.data) {
@@ -550,10 +553,18 @@ export class Reply {
 		}
 		if (shown.data.revision !== revision) {
 			this.#fill(shown.data);
-			this.#set('ready', {
-				tone: 'danger',
-				text: 'The draft changed since you looked. Check it and send again',
-			});
+			if (removing && !this.saved && shown.data.state === 'open') {
+				this.replacementWarning = REMOVAL_CONFLICT;
+				this.#set('ready', {
+					tone: 'danger',
+					text: 'Could not remove the file. Check the updated file list',
+				});
+			} else {
+				this.#set('ready', {
+					tone: 'danger',
+					text: 'The draft changed since you looked. Check it and send again',
+				});
+			}
 			return 'changed';
 		}
 		return 'same';
@@ -575,7 +586,7 @@ export class Reply {
 			if (!result.success || !result.data?.content) {
 				if (
 					CHANGED.has(result.error?.code ?? '') &&
-					(await this.#reread(epoch, id, revision)) !== 'same'
+					(await this.#reread(epoch, id, revision, removing)) !== 'same'
 				)
 					return;
 				this.#set('ready', {

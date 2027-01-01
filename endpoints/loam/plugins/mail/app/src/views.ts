@@ -31,6 +31,7 @@ import {
 	draftsTemplate,
 	settlingTemplate,
 	snoozeTemplate,
+	statusTemplate,
 	unsavedTemplate,
 } from './views-writing.js';
 import type { WaitingProposal, WaitingStory, WaitingSuggestion } from './waiting.js';
@@ -702,7 +703,7 @@ const replyTemplate = html<MailReply>`
 			></violet-text-field>`
 		)}
 		${attachmentsTemplate(true)}
-		<p class="meta">${(x) => x.draftLine}</p>
+		${statusTemplate((x) => x.draftLine)}
 		<div class="row" role="group" aria-label="Reply actions">
 			<violet-button
 				class="save"
