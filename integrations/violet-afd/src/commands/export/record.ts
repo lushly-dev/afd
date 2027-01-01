@@ -183,6 +183,7 @@ export const exportRecordCommand = defineVioletCommand<typeof InputSchema, Outpu
 				node: {
 					id: node.id,
 					name: node.name,
+					...(node.description !== undefined ? { description: node.description } : {}),
 					parentId: node.parentId,
 					type: node.type,
 					...(node.owner ? { owner: node.owner } : {}),

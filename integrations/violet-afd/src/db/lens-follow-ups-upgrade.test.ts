@@ -41,13 +41,18 @@ async function expectUpgraded(db: Database): Promise<void> {
 		status: 'deprecated',
 		owner: 'design@example.com',
 	});
+	expect(await db.getNode('old')).not.toHaveProperty('description');
 	expect((await db.getNode('old'))?.sunsetAt).toBeUndefined();
 	const result = await nodeUpdateCommand.handler(
-		{ id: 'old', updates: { sunsetAt: '2027-01-31', replacedBy: 'next' } },
+		{ id: 'old', updates: { description: 'Legacy', sunsetAt: '2027-01-31', replacedBy: 'next' } },
 		{ db, actor: 'test' },
 	);
 	expect(result.success).toBe(true);
-	expect(await db.getNode('old')).toMatchObject({ sunsetAt: '2027-01-31', replacedBy: 'next' });
+	expect(await db.getNode('old')).toMatchObject({
+		description: 'Legacy',
+		sunsetAt: '2027-01-31',
+		replacedBy: 'next',
+	});
 	expect(await db.listCheckSnapshots()).toEqual([]);
 	expect(await db.getSpecimenMap('next')).toBeNull();
 }
@@ -77,7 +82,10 @@ describe('deprecation plan upgrade: SQLite', () => {
 		db.close();
 		// Opening it again changes nothing
 		const reopened = new SQLiteDatabase(file);
-		expect(await reopened.getNode('old')).toMatchObject({ sunsetAt: '2027-01-31' });
+		expect(await reopened.getNode('old')).toMatchObject({
+			description: 'Legacy',
+			sunsetAt: '2027-01-31',
+		});
 		reopened.close();
 	});
 });
@@ -127,6 +135,7 @@ describe.skipIf(!postgresUrl)('deprecation plan upgrade: Postgres', () => {
 
 	it('adds the columns when initSchema runs on an older schema', async () => {
 		store = await createPostgresStore();
+		await store.client.query('ALTER TABLE nodes DROP COLUMN description');
 		await store.client.query('ALTER TABLE nodes DROP COLUMN sunset_at');
 		await store.client.query('ALTER TABLE nodes DROP COLUMN replaced_by');
 		await store.client.query('DROP TABLE check_snapshots');

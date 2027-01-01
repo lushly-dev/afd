@@ -246,6 +246,7 @@ export const POSTGRES_SCHEMA_STATEMENTS = [
 	'CREATE INDEX IF NOT EXISTS idx_deliveries_retry ON webhook_deliveries(next_retry_at)',
 	...POSTGRES_LENS_FOLLOW_UPS_UPGRADE,
 	...POSTGRES_PROPOSALS_UPGRADE,
+	'ALTER TABLE nodes ADD COLUMN IF NOT EXISTS description TEXT',
 ] as const;
 
 /**
@@ -286,9 +287,9 @@ export class PostgresDatabase implements Database {
 		await this.executor.query(
 			`INSERT INTO nodes (
         id, name, parent_id, type, owner, status, includes, include_policy,
-        tags, protected, created_at, updated_at, deleted_at, sunset_at, replaced_by
+        tags, protected, created_at, updated_at, deleted_at, sunset_at, replaced_by, description
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14, $15
+        $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16
       )`,
 			[
 				node.id,
@@ -306,6 +307,7 @@ export class PostgresDatabase implements Database {
 				node.deletedAt,
 				node.sunsetAt ?? null,
 				node.replacedBy ?? null,
+				node.description ?? null,
 			],
 		);
 	}
@@ -319,6 +321,9 @@ export class PostgresDatabase implements Database {
 		}
 		if (updates.type !== undefined) {
 			setClauses.push(`type = ${bindParam(params, updates.type)}`);
+		}
+		if (updates.description !== undefined) {
+			setClauses.push(`description = ${bindParam(params, updates.description)}`);
 		}
 		if (updates.owner !== undefined) {
 			setClauses.push(`owner = ${bindParam(params, updates.owner)}`);
@@ -1085,6 +1090,7 @@ interface NodeRow {
 	name: string;
 	parent_id: string | null;
 	type: string;
+	description: string | null;
 	owner: string | null;
 	status: string;
 	sunset_at: string | null;
@@ -1219,6 +1225,7 @@ function rowToNode(row: NodeRow): Node {
 		name: row.name,
 		parentId: row.parent_id,
 		type: row.type as Node['type'],
+		...(row.description != null ? { description: row.description } : {}),
 		owner: row.owner || undefined,
 		status: row.status as Node['status'],
 		...(row.sunset_at ? { sunsetAt: row.sunset_at } : {}),

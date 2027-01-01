@@ -34,6 +34,14 @@ for (const { name, create, skip } of isolatedStoreAdapters) {
 			await close();
 		});
 
+		it('keeps node descriptions on insert and update, including empty text', async () => {
+			const context = { db, actor: 'test' };
+			await nodeCreateCommand.handler({ name: 'Shop', description: 'Shop tokens' }, context);
+			expect((await db.getNode('shop'))?.description).toBe('Shop tokens');
+			await nodeUpdateCommand.handler({ id: 'shop', updates: { description: '' } }, context);
+			expect((await db.getNode('shop'))?.description).toBe('');
+		});
+
 		it('stores, reads back and clears a deprecation plan', async () => {
 			const context = { db, actor: 'test' };
 			await nodeCreateCommand.handler({ name: 'root', parentId: null }, context);

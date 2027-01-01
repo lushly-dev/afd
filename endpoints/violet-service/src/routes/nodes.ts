@@ -50,6 +50,8 @@ const CreateNodeSchema = z.object({
 /** Fields accepted by node.update (its `updates` object) */
 const UpdateNodeSchema = z.object({
 	name: z.string().min(1).max(100).optional(),
+	// Previously ignored on PATCH, including non-string values.
+	description: z.string().optional().catch(undefined),
 	type: NodeTypeEnum.optional(),
 	owner: z.string().optional(),
 	status: z.enum(['active', 'deprecated', 'experimental']).optional(),

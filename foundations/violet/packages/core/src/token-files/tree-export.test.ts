@@ -62,6 +62,13 @@ async function refused(run: Promise<unknown>): Promise<{ code?: string; message?
 }
 
 describe('violet-core tree export', () => {
+	it('reports node descriptions that token files cannot carry', async () => {
+		const db = await tree();
+		await db.updateNode('base', { description: 'Base tokens' });
+		const { dropped } = await exportTokenTree({ db }, {});
+		expect(dropped).toEqual([{ node: 'base', fields: ['description'] }]);
+	});
+
 	it("writes one file per node with only that node's own tokens", async () => {
 		const db = await tree();
 		const { files, dropped } = await exportTokenTree({ db }, {});

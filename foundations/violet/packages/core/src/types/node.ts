@@ -51,6 +51,7 @@ export const SunsetDateSchema = z
 export const NodeSchema = z.object({
 	id: z.string().min(1),
 	name: z.string().min(1),
+	description: z.string().optional(),
 	parentId: z.string().nullable(),
 	type: NodeTypeSchema,
 	owner: z.string().optional(),
@@ -84,6 +85,8 @@ export type Node = z.infer<typeof NodeSchema>;
 export const CreateNodeInputSchema = z.object({
 	id: z.string().min(1).optional(), // Auto-generated if not provided
 	name: z.string().min(1),
+	// Ignore non-strings as before this field was supported.
+	description: z.string().optional().catch(undefined),
 	parentId: z.string().nullable().optional().default(null),
 	type: NodeTypeSchema.optional().default('custom'),
 	owner: z.string().optional(),
@@ -102,6 +105,7 @@ export type CreateNodeInput = z.infer<typeof CreateNodeInputSchema>;
  */
 export const UpdateNodeInputSchema = z.object({
 	name: z.string().min(1).optional(),
+	description: z.string().optional().catch(undefined),
 	type: NodeTypeSchema.optional(),
 	owner: z.string().optional(),
 	status: NodeStatusSchema.optional(),
