@@ -896,6 +896,36 @@
       "usedBy": ["violet-data-grid"]
     },
     {
+      "name": "current-row-id",
+      "property": "currentRowId",
+      "valueType": "string",
+      "category": "state",
+      "definition": "Names the one row an application is working with, apart from selection and focus.",
+      "useFor": ["the record open beside a collection"],
+      "doNotUseFor": ["selected rows", "the focused or active cell"],
+      "usedBy": ["violet-data-grid"]
+    },
+    {
+      "name": "current-row-label",
+      "property": "currentRowLabel",
+      "valueType": "string",
+      "category": "accessibility",
+      "definition": "Gives the words a screen reader hears when focus arrives in the current row. Defaults to \"Current row\".",
+      "useFor": ["localizing the current row's description"],
+      "doNotUseFor": ["visible row labels"],
+      "usedBy": ["violet-data-grid"]
+    },
+    {
+      "name": "announce-readonly",
+      "property": "announceReadonly",
+      "valueType": "boolean",
+      "category": "accessibility",
+      "definition": "Exposes cells that cannot be edited as read-only to assistive technology. Off by default.",
+      "useFor": ["grids that mix editable and fixed columns"],
+      "doNotUseFor": ["making a control read-only", "grids with nothing to edit"],
+      "usedBy": ["violet-data-grid"]
+    },
+    {
       "name": "focus-mode",
       "property": "focusMode",
       "valueType": "enum",

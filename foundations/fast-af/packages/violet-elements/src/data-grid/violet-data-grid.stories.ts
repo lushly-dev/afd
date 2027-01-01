@@ -446,7 +446,9 @@ type VioletDataGridElement = HTMLElement & {
     item: { index: number; start: number; end: number; size: number };
     row: VioletDataGridRow<CultivationRow>;
   }>;
+  announceReadonly: boolean;
   busy: boolean;
+  currentRowId: string | null;
   density: "compact" | "natural" | "comfortable";
   focusMode: VioletDataGridFocusMode;
   selectionMode: "none" | "single" | "multiple";
@@ -922,6 +924,80 @@ export const SingleSelection: Story = {
       expect(refreshSelectionChanges).toBe(0);
     });
     grid.removeEventListener("selection-change", handleRefreshSelectionChange);
+  },
+};
+
+export const CurrentRow: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          "The application names the row it is working with, here the one whose details it would show beside the grid, and colors rows by state. The current row keeps its line when it is also selected or hovered.",
+      },
+    },
+  },
+  args: {
+    columns: editableColumns,
+    busy: false,
+    density: "natural",
+    focusMode: "cell",
+    selectionMode: "multiple",
+    showFilter: false,
+    showToolbarAction: false,
+    stickyHeader: true,
+    virtualize: false,
+    estimatedRowHeight: 44,
+    overscanCount: 5,
+    rows,
+    filterState: {},
+  },
+  render: (args: GridArgs) => {
+    const grid = renderGrid(args) as VioletDataGridElement;
+    grid.currentRowId = "romanesco";
+    grid.selectedRowIds = ["romanesco", "tomato-midnight"];
+    grid.announceReadonly = true;
+    const tint = (color: string, amount: number) =>
+      `color-mix(in srgb, var(--violet-color-${color}) ${amount}%, transparent)`;
+    const style = grid.style;
+    style.setProperty("--violet-data-grid-row-hover-background", tint("text-primary", 6));
+    style.setProperty(
+      "--violet-data-grid-row-selected-background",
+      tint("control-selected-background", 10),
+    );
+    style.setProperty(
+      "--violet-data-grid-row-current-background",
+      tint("control-selected-background", 14),
+    );
+    // The application decides what "current" means. Here it follows the active cell.
+    grid.addEventListener("active-cell-change", () => {
+      grid.currentRowId = grid.activeCell?.rowId ?? grid.currentRowId;
+    });
+    return grid;
+  },
+  play: async ({ canvasElement }) => {
+    const grid = canvasElement.querySelector("violet-data-grid") as VioletDataGridElement | null;
+    const cell = (rowId: string, columnId: string) =>
+      grid?.shadowRoot?.querySelector<HTMLElement>(
+        `td[data-row-id="${rowId}"][data-column-id="${columnId}"]`,
+      );
+    await waitFor(() => {
+      expect(cell("romanesco", "commonName")?.closest("tr")?.getAttribute("aria-current")).toBe(
+        "true",
+      );
+      expect(grid?.shadowRoot?.querySelectorAll("tr[aria-current]").length).toBe(1);
+    });
+
+    cell("romanesco", "commonName")?.focus();
+    await userEvent.keyboard("{ArrowUp}");
+    await waitFor(() => {
+      const focused = grid?.shadowRoot?.activeElement;
+      expect(focused).toBe(cell("black-currant", "commonName"));
+      expect(focused?.closest("tr")?.getAttribute("aria-current")).toBe("true");
+      const words = focused?.getAttribute("aria-describedby") ?? "";
+      expect(grid?.shadowRoot?.getElementById(words)?.textContent?.trim()).toBe("Current row");
+    });
+    await userEvent.keyboard("{ArrowDown}");
+    await waitFor(() => expect(grid?.currentRowId).toBe("romanesco"));
   },
 };
 

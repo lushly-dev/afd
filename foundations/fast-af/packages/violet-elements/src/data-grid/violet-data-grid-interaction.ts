@@ -369,8 +369,7 @@ export function computeGridInteractionSnapshot(options: {
   editingCell: VioletDataGridCellLocation | null;
   presentedColumns: readonly VioletPresentedColumn[];
   hasRows: boolean;
-  activeCellDescribeId: string;
-  activeCellDescribeText: string;
+  activeCellDescribedBy: string | null;
 }): VioletInteractionSnapshot {
   const isCellMode = options.focusMode === "cell";
   const rangeBounds = options.fillRange ? options.boundsForRange(options.fillRange) : null;
@@ -395,6 +394,6 @@ export function computeGridInteractionSnapshot(options: {
       : null,
     presentedColumns: options.presentedColumns,
     hasRows: options.hasRows,
-    activeCellDescribedBy: options.activeCellDescribeText ? options.activeCellDescribeId : null,
+    activeCellDescribedBy: options.activeCellDescribedBy,
   });
 }

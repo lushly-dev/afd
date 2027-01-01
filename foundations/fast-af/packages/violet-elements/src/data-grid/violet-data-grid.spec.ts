@@ -822,6 +822,29 @@ describe("violet-data-grid", () => {
     await nextFrame();
     expect(headerCheckbox?.checked).toBe(true);
     expect(headerCheckbox?.indeterminate).toBe(false);
+
+    // The header follows the rows too, with the same ids selected.
+    const firstRow = widgetRows[0]!;
+    grid.rows = [...widgetRows, { ...firstRow, id: "added" }];
+    await nextFrame();
+    expect(headerCheckbox?.checked).toBe(false);
+    expect(headerCheckbox?.indeterminate).toBe(true);
+    grid.rows = [...widgetRows];
+    await nextFrame();
+    expect(headerCheckbox?.checked).toBe(true);
+  });
+
+  it("counts selected rows when selection is turned on after the grid is drawn", async () => {
+    const grid = await renderGrid({ selectionMode: "none" });
+    const count = () => grid.shadowRoot?.textContent?.match(/(\d+ selected \/ )?\d+ rows?/)?.[0];
+    const total = widgetRows.length;
+    expect(count()).toBe(`${total} row${total === 1 ? "" : "s"}`);
+
+    grid.selectionMode = "multiple";
+    await nextFrame();
+    grid.selectedRowIds = [widgetRows[0]!.id];
+    await nextFrame();
+    expect(count()).toBe(`1 selected / ${total} row${total === 1 ? "" : "s"}`);
   });
 
   it("omits row selection semantics when row selection is disabled", async () => {

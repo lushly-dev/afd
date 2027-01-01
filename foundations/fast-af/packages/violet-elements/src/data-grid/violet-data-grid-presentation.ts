@@ -5,6 +5,7 @@ import {
   editorOptionsForColumn as resolveEditorOptionsForColumn,
   serializeCellValue as serializeGridCellValue,
 } from "./violet-data-grid-data";
+import { resolveCellEditability } from "./violet-data-grid-editability";
 import { decorateRowWithInteractionCache } from "./violet-data-grid-interaction";
 import { firstCellLocation as resolveFirstCellLocation } from "./violet-data-grid-navigation";
 import type {
@@ -314,6 +315,7 @@ export interface VioletCreatePresentedCellOptions<RowData, EditorOption> {
   cellRole?: string | null;
   ariaKeyShortcuts?: string | null;
   defaultTabIndex?: string | null;
+  announceReadonly?: boolean;
 }
 
 export function createPresentedCell<RowData, EditorOption>(
@@ -325,6 +327,7 @@ export function createPresentedCell<RowData, EditorOption>(
 ) {
   const rawValue = options.cellValueFor(row, column);
   const editor = column.source.editor ?? "text";
+  const { editable } = resolveCellEditability(column.source, row.data);
   const cellId =
     options.cellIdPrefixForRow !== undefined && column.sanitizedId !== undefined
       ? `${options.cellIdPrefixForRow}-${column.sanitizedId}`
@@ -348,13 +351,14 @@ export function createPresentedCell<RowData, EditorOption>(
     tabIndex: options.defaultTabIndex ?? null,
     ariaSelected: null as string | null,
     ariaDescribedBy: null as string | null,
+    ariaReadonly: options.announceReadonly && !editable ? "true" : null,
     showFillHandle: false,
     hasRichBody: editor === "checkbox" || Boolean(column.source.cellTemplate),
     isPlainTextCell: editor !== "checkbox" && !column.source.cellTemplate,
     active: false,
     selected: false,
     rangeEdge: "",
-    editable: column.source.editable ?? false,
+    editable,
     editor,
     editing: false,
     editValue: "",
@@ -606,6 +610,7 @@ export function buildLazyRowContext<EditorOption, Cell>(options: {
   localName: string;
   instanceId: number;
   isCellMode: boolean;
+  announceReadonly: boolean;
   ariaKeyShortcuts: string | null;
   sanitizeId: (value: string) => string;
   cellValueFor: (
@@ -640,6 +645,7 @@ export function buildLazyRowContext<EditorOption, Cell>(options: {
       cellRole: options.isCellMode ? "gridcell" : null,
       ariaKeyShortcuts: options.isCellMode ? options.ariaKeyShortcuts : null,
       defaultTabIndex: options.isCellMode ? "-1" : null,
+      announceReadonly: options.isCellMode && options.announceReadonly,
     }),
     decorateRowCells: options.decorateRowCells,
   };
@@ -696,6 +702,7 @@ export function buildPresentedRowsForGrid(options: {
   localName: string;
   instanceId: number;
   ariaKeyShortcuts: string;
+  announceReadonly: boolean;
   columnRevision: number;
   rowModelCache: WeakMap<
     VioletDataGridRow,
@@ -725,6 +732,7 @@ export function buildPresentedRowsForGrid(options: {
     localName: options.localName,
     instanceId: options.instanceId,
     isCellMode: options.getFocusMode() === "cell",
+    announceReadonly: options.announceReadonly,
     ariaKeyShortcuts: options.ariaKeyShortcuts,
     sanitizeId: options.sanitizeId,
     cellValueFor: (rowValue, column) => resolveCellValue(rowValue, column.source),

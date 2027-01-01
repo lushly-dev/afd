@@ -78,6 +78,12 @@ const richCellBodyTemplate = html<VioletPresentedCell>`
                         ),
                       )}"
                     aria-label="${(x) => `${x.columnLabel} for ${x.rowLabel}`}"
+                    aria-describedby="${(x, c) =>
+                      (c.parentContext.parent as VioletDataGrid).rowStopDescribedByFor(
+                        x.rowId,
+                        "control",
+                        x.columnId,
+                      )}"
                     :checked="${(x) => normalizeBooleanCellValue(x.rawValue)}"
                     ?disabled="${(x) => !x.editable}"
                     @click="${(x, c) =>
@@ -120,11 +126,12 @@ const richCellBodyTemplate = html<VioletPresentedCell>`
 
 const bodyRowTemplate = html<VioletRenderedRow, VioletDataGrid>`
     <tr
-        part="row"
+        part="${(x, c) => (c.parent.currentRowId === x.row.id ? "row current-row" : "row")}"
         data-index="${(x) => String(x.item.index)}"
         data-selected="${(x, c) => String(c.parent.isRowSelected(x.row.id))}"
         data-row-index="${(x) => String(x.item.index)}"
         aria-rowindex="${(x) => String(x.item.index + 2)}"
+        aria-current="${(x, c) => (c.parent.currentRowId === x.row.id ? "true" : null)}"
         aria-selected="${(x, c) =>
           c.parent.selectionMode === "none" ? null : String(c.parent.isRowSelected(x.row.id))}"
     >
@@ -145,6 +152,7 @@ const bodyRowTemplate = html<VioletRenderedRow, VioletDataGrid>`
               c.parent.focusMode === "cell"
                 ? String(c.parent.isSelectionCellActive(x.row.id))
                 : null}"
+            aria-describedby="${(x, c) => c.parent.rowStopDescribedByFor(x.row.id, "cell")}"
             headers="${(_x, c) => c.parent.selectionHeaderId}"
             ?hidden="${(x, c) => c.parent.selectionMode === "none"}"
         >
@@ -157,6 +165,7 @@ const bodyRowTemplate = html<VioletRenderedRow, VioletDataGrid>`
                         value="${(x) => x.row.id}"
                         name="${(x, c) => c.parent.selectionControlName}"
                         aria-label="${(x, c) => c.parent.selectionLabelFor(x.row.id, x.row.label)}"
+                        aria-describedby="${(x, c) => c.parent.rowStopDescribedByFor(x.row.id, "control")}"
                         :checked="${(x, c) => c.parent.isRowSelected(x.row.id)}"
                         :managedTabIndex="${(x, c) => c.parent.rowSelectionControlTabIndexFor(x.row.id)}"
                         @pointerdown="${(x, c) => c.parent.handleSelectionControlPointerDown(c.event as PointerEvent)}"
@@ -173,6 +182,7 @@ const bodyRowTemplate = html<VioletRenderedRow, VioletDataGrid>`
                         inline
                         tabindex="${(x, c) => String(c.parent.rowSelectionControlTabIndexFor(x.row.id))}"
                         aria-label="${(x, c) => c.parent.selectionLabelFor(x.row.id, x.row.label)}"
+                        aria-describedby="${(x, c) => c.parent.rowStopDescribedByFor(x.row.id, "control")}"
                         :checked="${(x, c) => c.parent.isRowSelected(x.row.id)}"
                         @pointerdown="${(x, c) => c.parent.handleSelectionControlPointerDown(c.event as PointerEvent)}"
                         @click="${(x, c) => c.parent.handleRowCheckboxClick(x.row.id, c.event)}"
@@ -480,6 +490,13 @@ export const template = html<VioletDataGrid>`
                                         <span class="visually-hidden" id="${(x) => x.activeCellDescribeId}">
                                             ${(x) => x.activeCellDescribeText}
                                         </span>
+                                    `,
+                                )}
+                                ${when(
+                                  (x) => x.currentRowId !== null,
+                                  html<VioletDataGrid>`
+                                        <span hidden id="${(x) => x.currentRowDescribeId}">${(x) =>
+                                          x.currentRowLabel?.trim() || "Current row"}</span>
                                     `,
                                 )}
                                 ${fullTableTemplate}

@@ -5,7 +5,7 @@ This is the backlog of guidance and evidence the pack does not have yet. `pnpm t
 fails when it is not the report the records give.
 
 - **Components:** 83, 74 with a guide.
-- **Statements:** 312 in component guides, 4 verified by a claim's check.
+- **Statements:** 315 in component guides, 4 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
@@ -45,7 +45,7 @@ fails when it is not the report the records give.
 | `violet-data-grid-pill-select` | usage, a11y-statement | `error-announcement`, `invalid` | - |
 | `violet-data-grid-rating` | usage, a11y-statement, role | - | - |
 | `violet-data-grid-reference-picker` | usage, a11y-statement | - | - |
-| `violet-data-grid` | a11y-statement, role | `selection-label`, `sort-mode` | - |
+| `violet-data-grid` | a11y-statement, role | `current-row-label`, `selection-label`, `sort-mode` | - |
 | `violet-date-picker` | - | `open` | - |
 | `violet-date-range-picker` | usage, role | `open` | - |
 | `violet-dialog` | - | `no-backdrop`, `padding` | - |

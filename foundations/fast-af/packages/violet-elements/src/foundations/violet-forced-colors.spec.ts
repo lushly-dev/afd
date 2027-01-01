@@ -71,7 +71,8 @@ async function renderGrid(): Promise<VioletDataGrid> {
 
 function cellAt(grid: VioletDataGrid, row: number, column: number): HTMLElement {
   // Body rows only, skipping the virtual spacer rows and each row's selection cell.
-  const rows = grid.shadowRoot?.querySelectorAll<HTMLTableRowElement>('tbody tr[part="row"]') ?? [];
+  const rows =
+    grid.shadowRoot?.querySelectorAll<HTMLTableRowElement>('tbody tr[part~="row"]') ?? [];
   const cell = rows[row]?.querySelectorAll<HTMLElement>("td:not(.selection-cell)")[column];
   if (!cell) {
     throw new Error(`Expected a cell at ${row}, ${column}.`);
@@ -139,6 +140,45 @@ describe.runIf(isChromium)("violet-elements under forced colours", () => {
     // The checkbox column stays Canvas, so a checked box keeps its Highlight edge.
     const selectionCell = nameCell.closest("tr")?.querySelector(".selection-cell") as HTMLElement;
     expect(getComputedStyle(selectionCell).backgroundColor).toBe(systemColor("Canvas"));
+  });
+
+  it("drops the data grid's row colours and keeps the current row's line in system colours", async () => {
+    const grid = await renderGrid();
+    for (const name of ["hover-background", "selected-background", "current-background"]) {
+      grid.style.setProperty(`--violet-data-grid-row-${name}`, "rgb(1, 2, 3)");
+    }
+    grid.style.setProperty("--violet-data-grid-row-current-line", "rgb(4, 5, 6)");
+    grid.selectionMode = "multiple";
+    grid.currentRowId = "b";
+    await nextFrame();
+    await userEvent.hover(cellAt(grid, 1, 1));
+
+    const line = (cell: Element) => getComputedStyle(cell, "::before").backgroundColor;
+    const plain = cellAt(grid, 1, 0);
+    const selectionCell = plain.closest("tr")?.querySelector(".selection-cell") as HTMLElement;
+    for (const cell of [plain, selectionCell]) {
+      expect(getComputedStyle(cell).backgroundImage).not.toContain("rgb(1, 2, 3)");
+      expect(line(cell)).toBe(systemColor("CanvasText"));
+    }
+
+    // A selected row's cells are Highlight; its checkbox cell and the active cell stay Canvas.
+    grid.selectedRowIds = ["b"];
+    await nextFrame();
+    expect(line(plain)).toBe(systemColor("HighlightText"));
+    // HighlightText can match the Canvas of the next row, so Highlight shows between them.
+    expect(getComputedStyle(plain, "::before").bottom).toBe("2px");
+    expect(line(selectionCell)).toBe(systemColor("CanvasText"));
+    await userEvent.click(plain);
+    await nextFrame();
+    expect(plain.dataset.active).toBe("true");
+    expect(getComputedStyle(plain).backgroundColor).toBe(systemColor("Canvas"));
+    expect(line(plain)).toBe(systemColor("CanvasText"));
+
+    // Keyboard focus reads as thick below as on the sides, where the outline adds to the ring.
+    await userEvent.keyboard("{ArrowRight}{ArrowLeft}");
+    await nextFrame();
+    expect(plain.matches(":focus-visible")).toBe(true);
+    expect(getComputedStyle(plain, "::after").borderBottomWidth).toBe("4px");
   });
 
   it("keeps the select trigger on Canvas with a ButtonText edge and a Highlight focus edge", async () => {
