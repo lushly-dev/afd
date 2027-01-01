@@ -1036,7 +1036,7 @@ def build_authenticated_endpoint(
         return endpoint
 
     parsed = urlparse(endpoint)
-    params = parse_qs(parsed.query)
+    params = parse_qs(parsed.query, keep_blank_values=True)
     params["token"] = [credentials["token"]]
     new_query = urlencode(params, doseq=True)
     return urlunparse(parsed._replace(query=new_query))

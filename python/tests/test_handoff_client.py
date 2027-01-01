@@ -503,10 +503,12 @@ class TestBuildAuthenticatedEndpoint:
 
     def test_preserves_existing_query_params(self):
         result = build_authenticated_endpoint(
-            "wss://example.com/chat?room=123",
+            "wss://example.com/chat?room=123&observer=&flag",
             {"token": "my-token"},
         )
         assert "room=123" in result
+        assert "observer=" in result
+        assert "flag=" in result
         assert "token=my-token" in result
 
     def test_none_credentials(self):

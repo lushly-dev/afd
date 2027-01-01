@@ -502,6 +502,9 @@ class StreamableHttpTransport(SseTransport):
                 raise auth_error from exc
             raise
 
+    async def _list_tool_page(self, session: Any, cursor: str | None) -> Any:
+        return await session.list_tools(cursor=cursor)
+
     async def list_tools(self) -> list[ToolInfo]:
         before_seq = self._post_http_auth_seq
         try:
