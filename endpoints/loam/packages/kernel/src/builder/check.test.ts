@@ -998,15 +998,17 @@ schema = { type = "object", properties = { name = { type = "string" } }, additio
 			// Uninstrumented, the spec's bound on the fastest of three runs (a run slowed by the suites sharing the
 			// machine is not the check's cost): 0.8 s on Hero, and 0.83 s (924, 934, 832 ms) on loam.yml's Linux runner,
 			// where `scripts/p7-a5-timing.mjs` runs this test alone after the covered units (#4489). The spec's 2 s is
-			// CI's (`CI=true`, section 9); elsewhere it is recorded and the run held to four times it, which still
-			// catches a hang: an idle i7-4930K took 2,011 ms at its fastest, where the runner took 0.8 to 1 s (#4570).
+			// CI's (`CI=true`, section 9). With CI unset, shared machines (AFD_SHARED_MACHINE=1) use coverage's
+			// 30 s backstop because concurrent sessions can slow all three runs (#6665). Other local runs keep
+			// 8 s since even an idle i7-4930K took 2,011 ms at its fastest (#4570).
 			const runs = [await timed(twoMiB), await timed(twoMiB), await timed(twoMiB)];
 			// The margin, in the log of loam.yml's uninstrumented step; the runs in the test's meta are how
 			// `scripts/p7-a5-timing.mjs` knows this branch ran, not the coverage backstop below.
 			(task.meta as Record<string, unknown>).p7A5UninstrumentedRuns = runs;
 			const fastest = Math.min(...runs);
 			const asserted = process.env.CI === 'true';
-			const bound = asserted ? 2_000 : 8_000;
+			const shared = !process.env.CI && process.env.AFD_SHARED_MACHINE === '1';
+			const bound = asserted ? 2_000 : shared ? 30_000 : 8_000;
 			const from = (limit: number) =>
 				`${Math.abs(Math.round(fastest - limit))} ms ${fastest < limit ? 'under' : 'at or over'} ${limit} ms`;
 			const margin = `P7-A5: three checks of a 2 MiB draft took ${runs.map(Math.round).join(', ')} ms; the fastest is ${from(2_000)}, the spec's bound (${asserted ? 'asserted' : `recorded, not asserted off CI; ${from(bound)}, the backstop held here`})`;
