@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { actionPinProblems, validateWorkflowYaml } from './ci/check-workflow-yaml.mjs';
+import { parseWorkflow } from './ci/parse-workflow.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import './view-state-package.test.mjs';
 
@@ -552,6 +553,8 @@ test('the packed consumer check runs each prebuilt host on the image that releas
 	const released = hosts('.github/workflows/release.yml');
 	assert.equal(Object.keys(released).length, 5);
 	assert.deepEqual(hosts('.github/workflows/specimen.yml'), released);
+	const specimen = parseWorkflow(read('.github/workflows/specimen.yml'));
+	assert.equal(specimen.jobs['linux-host'].runsOn, released['linux-x64-gnu']);
 });
 
 test('workflow and composite actions are pinned to full commit SHAs and stay aligned', () => {

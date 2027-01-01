@@ -116,7 +116,7 @@ const SUITE_CONFIG = [
 			requireGate(wf, 'host');
 			requireGate(wf, 'hosts');
 			requireGate(wf, 'patterns');
-			requireStepRun(wf, 'browser-and-consumers', 'test:browser');
+			requireStepRun(wf, 'browser-and-consumers', 'specimen test:browser:prebuilt');
 			requireStepRun(wf, 'stories', 'test:stories');
 			requireStepRun(wf, 'host-packages', 'build:host');
 			const hostSteps = extractCargoSteps(wf, 'host', { gate: 'host' });
@@ -130,12 +130,11 @@ const SUITE_CONFIG = [
 					run: 'pnpm -F @lushly-dev/specimen build:host && pnpm -F @lushly-dev/specimen stage:host',
 				},
 				...[
-					(step) => step.run.includes('specimen-server..." build'),
-					(step) => step.run.includes('build:host'),
-					(step) => step.run.startsWith('cargo build'),
-					(step) => step.run.includes('test:scenarios'),
-				].map((find) => {
-					const step = findStep(wf, 'patterns', find);
+					findStep(wf, 'patterns', (step) => step.run.includes('specimen-server..." build')),
+					findStep(wf, 'linux-host', (step) => step.run.startsWith('cargo build --release')),
+					findStep(wf, 'patterns', (step) => step.run.startsWith('cargo build')),
+					findStep(wf, 'patterns', (step) => step.run.includes('test:scenarios')),
+				].map((step) => {
 					return local(step, {
 						gate: 'patterns',
 						...(step.workingDirectory ? { cwd: step.workingDirectory } : {}),

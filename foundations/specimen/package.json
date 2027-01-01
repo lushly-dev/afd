@@ -54,7 +54,8 @@
 		"test": "vitest run --config vitest.unit.config.ts",
 		"pack:generate": "vitest run --config vitest.unit.config.ts src/pack-generated.test.ts -t \"files generated\" --update",
 		"build:host": "cd host && cargo build --release --locked --target-dir target",
-		"test:browser": "pnpm run build:host && vitest run && vitest run --config vitest.reference.config.ts",
+		"test:browser": "pnpm run build:host && pnpm run test:browser:prebuilt",
+		"test:browser:prebuilt": "vitest run && vitest run --config vitest.reference.config.ts",
 		"stage:host": "node host/stage.mjs"
 	},
 	"engines": {

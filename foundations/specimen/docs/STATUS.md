@@ -21,6 +21,13 @@ As of 2026-12-07.
 - **Consumers.** AFD's FAST-AF stories (`violet-elements`' `test:stories`: every story, the story contract, the static build's budgets, `pack-check` and `pack-export`) and Lushly's stories ([lushly#2116](https://github.com/lushly-dev/lushly/issues/2116), done 2026-11-11). Loam keeps its first patterns and saved copies in Specimen ([#3891](https://github.com/lushly-dev/afd/pull/3891)). `specimen brief` reads packs with no server ([#5568](https://github.com/lushly-dev/afd/issues/5568)). Umbel's `components` plugin serves the packs Specimen builds.
 - **Agent surface.** `integrations/specimen-afd` defines the commands; `endpoints/specimen-cli` and `endpoints/specimen-server` (MCP over stdio, [#1320](https://github.com/lushly-dev/afd/pull/1320)) serve them, generated from the schemas since [#3122](https://github.com/lushly-dev/afd/pull/3122).
 
+## Linux x64 host in CI
+
+In progress on `t3/ready-lushly-dev-afd-6018` ([#6018](https://github.com/lushly-dev/afd/issues/6018)).
+Specimen builds the release host on Ubuntu 22.04 for the Linux x64 package, stories, Chromium and
+Patterns. The other platforms still build in parallel. On 2026-12-31, `pnpm check:ci` confirmed
+the local suite still includes the build. The PR run will measure runner time and elapsed time.
+
 ## Site bundle
 
 Merged in #5892 (2026-12-25). `scripts/build-site-specimen.mjs` could
