@@ -30,6 +30,20 @@
 							}
 						]
 					},
+					"original": {
+						"description": "The value the token had on this node when the change was worked out, as violet-token-lineage returned it. The preview fails with CONFLICT if the stored value is different now.",
+						"anyOf": [
+							{ "type": "string" },
+							{ "type": "number" },
+							{ "type": "object" },
+							{
+								"type": "array",
+								"items": {
+									"anyOf": [{ "type": "string" }, { "type": "number" }, { "type": "object" }]
+								}
+							}
+						]
+					},
 					"metadata": {
 						"type": "object",
 						"additionalProperties": false,

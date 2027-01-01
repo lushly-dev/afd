@@ -74,6 +74,12 @@
 			"reason": "WeakMap keyed by individual MailReply element instance; entries live only for that mounted element and cannot cross scopes."
 		},
 		{
+			"file": "endpoints/loam/plugins/violet/app/src/elements/drafts.ts",
+			"name": "editsByDocument",
+			"kind": "mutated-const",
+			"reason": "Unapplied inspector edits keyed by unique document ID (doc_<12 random base-36 chars>), so they outlive the inspector element; an entry is read only for the document the shell mounted, and a page reload drops them."
+		},
+		{
 			"file": "endpoints/loam/plugins/violet/app/src/elements/selection-bus.ts",
 			"name": "latestByDocument",
 			"kind": "mutated-const",

@@ -15,6 +15,7 @@ import {
 } from '../port/engine.js';
 import { byCodePoint, orderNodeIds, orderNodesPreOrder, sortByKey } from '../port/results.js';
 import { type BatchChangeInput, parseOperationMetadata } from '../port/undo.js';
+import { sameValue } from '../same-value.js';
 
 /** Look up a token's DTCG `$type` or category on a node (for `INVALID_TOKEN_VALUE` suggestions, F12). */
 export async function tokenTypeOn(
@@ -236,6 +237,47 @@ export async function dryRunBatch(
 	return success(true);
 }
 
+/** A change to preview, with the value it was worked out from when the caller knows it. */
+export interface PreviewChangeInput extends BatchChangeInput {
+	original?: TokenValue;
+}
+
+/** Refuse changes whose token no longer holds the `original` they were worked out from. */
+async function refuseMoved(
+	engine: Engine,
+	nodeId: string,
+	changes: readonly PreviewChangeInput[]
+): Promise<CommandResult<never> | null> {
+	const conflicts: Array<{
+		index: number;
+		token: string;
+		original: TokenValue;
+		value: TokenValue;
+	}> = [];
+	for (const [index, { token, original }] of changes.entries()) {
+		if (original === undefined) continue;
+		const now = await engine.call<{ currentValue: TokenValue }>('violet-token-lineage', {
+			nodeId,
+			tokenId: token,
+		});
+		// A missing node or token is the dry run's to report.
+		if (!now.success || !now.data) continue;
+		const value = now.data.currentValue;
+		if (!sameValue(value, original)) {
+			conflicts.push({ index, token, original, value });
+		}
+	}
+	if (conflicts.length === 0) return null;
+	const tokens = [...new Set(conflicts.map(({ token }) => `'${token}'`))].join(', ');
+	return failure({
+		code: 'CONFLICT',
+		message: `${tokens} changed on node '${nodeId}' after the original value was read`,
+		suggestion:
+			'Read the new value with violet-token-lineage (also in details.conflicts), decide whether the change still holds, then run violet-change-preview again with the new value as original',
+		details: { conflicts },
+	});
+}
+
 function parseContrastRatio(text: string | undefined): number | undefined {
 	if (!text) return undefined;
 	const match = /([0-9]+(?:\.[0-9]+)?)\s*:\s*1/.exec(text);
@@ -245,7 +287,7 @@ function parseContrastRatio(text: string | undefined): number | undefined {
 export function createCheckHandlers(port: VioletPort = defaultPort) {
 	return {
 		async 'violet-change-preview'(
-			input: { document: string; node: string; changes: BatchChangeInput[] },
+			input: { document: string; node: string; changes: PreviewChangeInput[] },
 			context: AppCallContextV1
 		) {
 			return port.read(
@@ -253,11 +295,15 @@ export function createCheckHandlers(port: VioletPort = defaultPort) {
 				context,
 				'violet-change-preview',
 				async ({ db, engine, content }) => {
+					const moved = await refuseMoved(engine, input.node, input.changes);
+					if (moved) return moved;
+					// What apply takes: its guard is expectedRev, for the whole tree.
+					const changes = input.changes.map(({ original: _, ...change }) => change);
 					const staged = await dryRunBatch(
 						db,
 						engine,
 						input.node,
-						input.changes,
+						changes,
 						'violet-change-preview'
 					);
 					if (!staged.success) return staged as CommandResult<never>;
@@ -266,7 +312,7 @@ export function createCheckHandlers(port: VioletPort = defaultPort) {
 						db,
 						engine,
 						input.node,
-						input.changes,
+						changes,
 						'violet-change-preview'
 					);
 					if (!impact.success || !impact.data) return impact as CommandResult<never>;
@@ -280,7 +326,7 @@ export function createCheckHandlers(port: VioletPort = defaultPort) {
 							input: {
 								document: input.document,
 								node: input.node,
-								changes: input.changes,
+								changes,
 								expectedRev: content.rev,
 							},
 						},

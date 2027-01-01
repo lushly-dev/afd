@@ -1,6 +1,6 @@
 /**
- * @fileoverview Exit criterion 2: Specimen fixture matrix (22 specimens × 3 themes = 66 captures
- * plus 18 narrow captures at 800 px and 500 px = 84 total), scoped preview computed-style
+ * @fileoverview Exit criterion 2: Specimen fixture matrix (24 specimens × 3 themes = 72 captures
+ * plus 24 narrow captures at 800 px and 500 px = 96 total), scoped preview computed-style
  * isolation check, and axe accessibility verification across every fixture (spec §7.6, §9.2).
  */
 import { fileURLToPath } from 'node:url';
@@ -72,6 +72,10 @@ const CAPTURES: Array<[string, string[]]> = [
 		'violet-inspector-read-only',
 		['heading "Layer 2 of 2"', 'term "Offset X"', 'Read-only here. This shadow has 2 layers'],
 	],
+	[
+		'violet-inspector-conflict',
+		['This token changed while you were editing.', 'button "Load the new value"'],
+	],
 	['violet-inspector-empty', ['No token selected']],
 ].flatMap(
 	([id, expected]): Array<[string, string[]]> => [
@@ -95,7 +99,7 @@ describe('Violet in Loam Specimen matrix (spec §7.6, §9.2)', () => {
 	});
 
 	for (const theme of THEMES) {
-		it(`captures all 22 specimens cleanly in ${theme} and proves scoped preview isolation`, async () => {
+		it(`captures all 24 specimens cleanly in ${theme} and proves scoped preview isolation`, async () => {
 			for (const [id, expected] of CAPTURES) {
 				const observation = await bench.render({ id, context: { ...CONTEXT, theme } });
 				expectClean(observation, `${id}/${theme}`);
@@ -131,6 +135,7 @@ describe('Violet in Loam Specimen matrix (spec §7.6, §9.2)', () => {
 					['violet-tokens', 'table "Resolved tokens"'],
 					['violet-inspector', 'region "Pending changes"'],
 					['violet-inspector-read-only', 'heading "Layer 2 of 2"'],
+					['violet-inspector-conflict', 'button "Load the new value"'],
 				] as const) {
 					const observation = await bench.render({ id, context: narrowContext });
 					expectClean(observation, `${id}/${theme}/${width}px`);
@@ -155,9 +160,9 @@ describe('Violet in Loam Specimen matrix (spec §7.6, §9.2)', () => {
 	}
 
 	for (const theme of THEMES) {
-		it(`passes axe accessibility checks on all 22 specimens in ${theme}`, async () => {
+		it(`passes axe accessibility checks on all 24 specimens in ${theme}`, async () => {
 			const run = await bench.a11y({ context: { ...CONTEXT, theme } });
-			expect(run.counts.total).toBe(22);
+			expect(run.counts.total).toBe(24);
 			const failing = run.reports
 				.filter((report) => report.violations.length > 0 || report.failures.length > 0)
 				.map((report) => ({

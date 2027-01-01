@@ -33,6 +33,14 @@ export interface InspectorPage {
 	call: <T = unknown>(name: string, input: Record<string, unknown>) => Promise<T>;
 	/** Select a node, or a token as `node#token`, and wait for its lineage. */
 	select: (selection: string) => Promise<void>;
+	/** Tell the inspector the tree changed, as the shell does after a write. */
+	changed: () => Promise<void>;
+	/** From here on, tell it after every write its own page makes, before the write returns. */
+	notifyOnWrite: () => Promise<void>;
+	/** Hold the page's next call of a command until the returned function is called. */
+	hold: (name: string) => Promise<() => Promise<void>>;
+	/** Replace the inspector with a new one, as closing and opening its tab does. */
+	reopen: () => Promise<void>;
 	close: () => Promise<void>;
 }
 
@@ -75,16 +83,26 @@ export async function openInspector(
 		kernel.call(name, input as Record<string, unknown>)
 	);
 	await page.addScriptTag({ content: script, type: 'module' });
-	await page.evaluate(async (id) => {
-		await customElements.whenDefined('token-tree-inspector');
-		document.body.style.margin = '0';
-		document.body.append(
-			Object.assign(document.createElement('token-tree-inspector'), {
-				context: { client: { call: Reflect.get(window, 'callApp') } },
-				document: { id },
-			})
-		);
-	}, document_);
+	let holds = 0;
+	const reopen = () =>
+		page.evaluate(async (id) => {
+			await customElements.whenDefined('token-tree-inspector');
+			document.body.style.margin = '0';
+			document.body.replaceChildren(
+				Object.assign(document.createElement('token-tree-inspector'), {
+					context: { client: { call: Reflect.get(window, 'callApp') } },
+					document: { id },
+				})
+			);
+		}, document_);
+	await reopen();
+	const changed = () =>
+		page.evaluate(() => {
+			const inspector = document.querySelector('token-tree-inspector') as HTMLElement & {
+				documentChanged(change: unknown): void;
+			};
+			inspector.documentChanged({});
+		});
 	const select = async (selection: string) => {
 		await page.evaluate(async (next) => {
 			const inspector = document.querySelector('token-tree-inspector') as HTMLElement & {
@@ -102,6 +120,49 @@ export async function openInspector(
 		page,
 		call,
 		select,
+		changed,
+		notifyOnWrite: () =>
+			page.evaluate(() => {
+				const inspector = document.querySelector('token-tree-inspector') as HTMLElement & {
+					context: { client: { call(name: string, input: unknown): Promise<unknown> } };
+					documentChanged(change: unknown): void;
+				};
+				const { call } = inspector.context.client;
+				inspector.context.client.call = async (name, input) => {
+					const result = await call(name, input);
+					if (name === 'violet-change-apply') {
+						inspector.documentChanged({});
+						await new Promise((resolve) => setTimeout(resolve, 200));
+					}
+					return result;
+				};
+			}),
+		hold: async (name) => {
+			const key = `release-${++holds}`;
+			await page.evaluate(
+				([held, release]) => {
+					const { client } = (
+						document.querySelector('token-tree-inspector') as HTMLElement & {
+							context: { client: { call(name: string, input: unknown): Promise<unknown> } };
+						}
+					).context;
+					const { call } = client;
+					const released = new Promise((resolve) =>
+						Reflect.set(window, release as string, resolve)
+					);
+					client.call = async (command, input) => {
+						if (command === held) {
+							client.call = call;
+							await released;
+						}
+						return call(command, input);
+					};
+				},
+				[name, key]
+			);
+			return () => page.evaluate((release) => Reflect.get(window, release)(), key);
+		},
+		reopen,
 		close: async () => {
 			await page.close();
 			await kernel.dispose();

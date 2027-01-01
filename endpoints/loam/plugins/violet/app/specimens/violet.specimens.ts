@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 /**
  * @fileoverview Specimen fixtures for Violet in Loam (spec §7.6, U4):
- * 11 fixtures × 2 densities (`comfortable` and `compact`) = 22 specimens.
+ * 12 fixtures × 2 densities (`comfortable` and `compact`) = 24 specimens.
  * Rendered in light, dark, and high-contrast themes by `test/specimen.test.ts`.
  */
 import type { AppContextV1, DocumentRefV1 } from '@lushly-dev/loam-sdk';
@@ -133,7 +133,8 @@ const SHADOW_LAYERS = [
 	{ color: '#00000033', offsetX: '0px', offsetY: '1px', blur: '2px', spread: '0px' },
 ];
 
-function stubContext(): AppContextV1 {
+/** `tree.moved` gives every token a newer value, as if someone else had changed it. */
+function stubContext(tree = { moved: false }): AppContextV1 {
 	return {
 		instance: 'violet',
 		app: 'violet',
@@ -352,7 +353,7 @@ function stubContext(): AppContextV1 {
 							success: true,
 							data: {
 								token: 'color.text.primary',
-								value: '#ececf1',
+								value: tree.moved ? '#d8d8e4' : '#ececf1',
 								type: 'color',
 								resolvedType: 'string',
 								from: 'example/dark',
@@ -363,6 +364,17 @@ function stubContext(): AppContextV1 {
 							},
 						} as never;
 					case 'violet-change-preview':
+						if (tree.moved) {
+							const changes = args.changes as Array<{ token: string }>;
+							return {
+								success: false,
+								error: {
+									code: 'CONFLICT',
+									message: 'Changed after the original value was read',
+									details: { conflicts: changes.map(({ token }) => ({ token })) },
+								},
+							} as never;
+						}
 						return {
 							success: true,
 							data: {
@@ -472,7 +484,8 @@ function inspectorFixture(
 	density: Density,
 	name: string,
 	selection: string | null,
-	staged?: string
+	staged?: string,
+	moved = false
 ): SpecimenDefinition {
 	return {
 		render: () => {
@@ -485,16 +498,27 @@ function inspectorFixture(
 				element: wrapper,
 				ready: (async () => {
 					applyTheme(density);
-					const context = stubContext();
+					const tree = { moved: false };
+					const context = stubContext(tree);
 					if (!customElements.get('token-tree-inspector')) await defineVioletElements(context);
 					const inspector = document.createElement('token-tree-inspector') as TokenTreeInspector;
 					inspector.context = context;
-					inspector.document = DOC_REF;
+					// Staged changes are kept for a document, so each fixture has its own.
+					inspector.document = { ...DOC_REF, id: `doc_${name}_${density}` };
 					inspector.selection = selection;
 					wrapper.append(inspector);
 					await waitFrame();
 					if (staged) {
 						await inspector.stageChange(staged);
+						await waitFrame();
+					}
+					if (moved) {
+						inspector.selection = 'example/dark#color.text.muted';
+						inspector.selectionChanged();
+						await waitFrame();
+						await inspector.stageChange('#b4b4c0');
+						tree.moved = true;
+						inspector.documentChanged({ document: DOC_REF.id, command: 'violet-token-override' });
 						await waitFrame();
 					}
 				})(),
@@ -579,6 +603,18 @@ export const [Inspector, InspectorCompact] = (['comfortable', 'compact'] as cons
 export const [InspectorReadOnly, InspectorReadOnlyCompact] = (
 	['comfortable', 'compact'] as const
 ).map((d) => inspectorFixture(d, 'violet-inspector-read-only', 'example/dark#shadow.card'));
+
+export const [InspectorConflict, InspectorConflictCompact] = (
+	['comfortable', 'compact'] as const
+).map((d) =>
+	inspectorFixture(
+		d,
+		'violet-inspector-conflict',
+		'example/dark#color.text.primary',
+		'#f6f6fb',
+		true
+	)
+);
 
 export const [InspectorEmpty, InspectorEmptyCompact] = (['comfortable', 'compact'] as const).map(
 	(d) => inspectorFixture(d, 'violet-inspector-empty', null)
