@@ -74,7 +74,10 @@ describe('VioletRuntime with a preloaded source', () => {
 				{ id: 'a', value: null },
 				{ id: 'a', value: Number.NaN },
 				{ id: 'a', value: Number.POSITIVE_INFINITY },
-				{ id: 'a', value: ['#fff'] },
+				{ id: 'a', value: [['#fff']] },
+				{ id: 'a', value: ['font', null] },
+				{ id: 'a', value: [false] },
+				{ id: 'a', value: [Number.NaN] },
 				{ id: 'a', value: '#fff', resolvedAt: 5 },
 			];
 			for (const token of bad) {
@@ -87,6 +90,45 @@ describe('VioletRuntime with a preloaded source', () => {
 	});
 
 	describe('load()', () => {
+		it('loads a color alongside a two-layer shadow without changing either value', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const layers = [
+				{ offsetX: 0, offsetY: '2px', blur: '4px', color: '#123456' },
+				{ offsetX: 0, offsetY: '6px', blur: '8px', color: '#abcdef' },
+			];
+			const runtime = new VioletRuntime({
+				nodeId: 'test',
+				source: { tokens: [DARK[0], { id: 'shadow.card', value: layers }] },
+			});
+
+			await runtime.load();
+			expect(runtime.getValue('color.surface')).toBe('#121212');
+			expect(runtime.getValue('shadow.card')).toEqual(layers);
+			expect(cssVar('--color-surface')).toBe('#121212');
+			expect(cssVar('--shadow-card')).toBe('');
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining('shadow.card'));
+		});
+
+		it('keeps font lists readable while omitting them from the adopted sheet', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fonts = ['Example', 'sans-serif'];
+			const runtime = new VioletRuntime({
+				nodeId: 'test',
+				source: { tokens: [{ id: 'font.body', value: fonts }, DARK[0]] },
+			});
+			const sheet = runtime.adopt(document);
+			try {
+				await runtime.load();
+				const style = (sheet.cssRules[0] as CSSStyleRule).style;
+				expect(runtime.getValue('font.body')).toEqual(fonts);
+				expect(style.getPropertyValue('--font-body')).toBe('');
+				expect(style.getPropertyValue('--color-surface')).toBe('#121212');
+				expect(warn).toHaveBeenCalledWith(expect.stringContaining('font.body'));
+			} finally {
+				runtime.unadopt(document);
+			}
+		});
+
 		it('applies the source with no request and no cache', async () => {
 			const cacheInit = vi.spyOn(TokenCache.prototype, 'init');
 			const cacheGet = vi.spyOn(TokenCache.prototype, 'get');

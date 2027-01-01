@@ -86,6 +86,8 @@ export interface VioletBaseConfig {
 	timeout?: number;
 }
 
+type TokenPart = string | number | Record<string, unknown>;
+
 /**
  * Resolved token with value and metadata
  */
@@ -94,7 +96,7 @@ export interface Token {
 	id: string;
 
 	/** Resolved value */
-	value: string | number | Record<string, unknown>;
+	value: TokenPart | TokenPart[];
 
 	/** Node where token was resolved */
 	resolvedAt: string;
