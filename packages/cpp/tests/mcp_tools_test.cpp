@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "detail/exceptions.hpp"
 #include <doctest.h>
 
 using afd::Json;
@@ -504,6 +505,215 @@ TEST_CASE("2026-07-28: afd-call asks for a confirmation as the command's own too
                       {{"confirm", {{"action", "accept"}, {"content", {{"confirm", true}}}}}}}});
     CHECK(done["isError"] == false);
     CHECK(*fixture.deletes == 1);
+}
+
+TEST_CASE("host listings reflect this caller, including metadata and cache hints") {
+    Fixture fixture(true);
+    for (const auto strategy : {ToolStrategy::individual, ToolStrategy::grouped, ToolStrategy::lazy,
+                                ToolStrategy::hybrid}) {
+        afd::mcp::StdioServerOptions options{
+            .tool_strategy = strategy, .contexts = fixture.contexts, .tools_list_ttl_ms = 777};
+        if (strategy == ToolStrategy::hybrid)
+            options.first_class_tools = {"note-create", "note-list"};
+        int unfiltered_hooks = 0;
+        options.context_hook = [&](auto&, const auto&) { ++unfiltered_hooks; };
+        auto baseline = make_server(*fixture.registry, options);
+        options.context_hook = [](auto& context, const auto& request) {
+            context.actor->id = request.meta.value("test/user", "guest");
+        };
+        int visits = 0;
+        options.is_command_listed = [&](const auto& command, const auto& context) {
+            ++visits;
+            CHECK(command.name != "note-purge");
+            return context.actor->id == "member" || command.name == "note-list";
+        };
+        auto server = make_server(*fixture.registry, options);
+        const auto guest =
+            send(*server, request(1, "tools/list", {{"_meta", modern_meta()}}))["result"];
+        CHECK(guest["cacheScope"] == "private");
+        CHECK(guest["ttlMs"] == 0);
+        CHECK(visits == 11);
+        const Json tools = guest["tools"];
+        CHECK(tools.size() == (strategy == ToolStrategy::lazy ? 5 : 6));
+        CHECK(tools.dump().find("note-create") == std::string::npos);
+        CHECK(tools.dump().find("afd-context-list") == std::string::npos);
+        Json member = modern_meta();
+        member["test/user"] = "member";
+        CHECK(list(*server, member) == list(*baseline));
+        CHECK(unfiltered_hooks == 0);
+        CHECK(list(*server) == tools);
+        CHECK(visits == 33);
+        if (strategy == ToolStrategy::hybrid) {
+            const auto help = body(call(*server, "afd-help"));
+            CHECK(help["data"]["firstClassTools"] == Json::array({"note-list"}));
+            member["dev.afd/context"] = "reading";
+            const auto reading =
+                body(modern_call(*server, "afd-help", Json::object(), {}, {}, member));
+            CHECK(reading["data"]["firstClassTools"] == Json::array({"note-create", "note-list"}));
+        }
+        const auto discover =
+            send(*server, request(2, "server/discover", {{"_meta", member}}))["result"];
+        CHECK(discover["cacheScope"] == "public");
+        CHECK(discover["ttlMs"] == 777);
+    }
+}
+
+TEST_CASE("a listing omission behaves like absence, including suggestions and prerequisites") {
+    const auto registry = [](bool complete) {
+        auto commands = std::make_shared<afd::CommandRegistry>();
+        for (const std::string name : {"note-save", "note-list", "note-load", "note-read"}) {
+            const bool omit = name == "note-save" || name == "note-load";
+            if (!complete && omit)
+                continue;
+            afd::CommandDefinition command{
+                .name = name,
+                .description = "A note operation",
+                .handler = [](const Json&, afd::CommandContext&) { return afd::success(true); },
+                .tags = {omit ? "private" : "public"},
+                .expose = {.mcp = true}};
+            if (name == "note-read")
+                command.prerequisites = complete
+                                            ? std::vector<std::string>{"note-save", "note-list"}
+                                            : std::vector<std::string>{"note-list"};
+            REQUIRE_FALSE(commands->register_command(std::move(command)));
+        }
+        REQUIRE_FALSE(afd::register_bootstrap_commands(*commands));
+        return commands;
+    };
+    auto full = registry(true);
+    auto reduced = registry(false);
+    auto baseline = make_server(*reduced, {});
+    auto server = make_server(*full, {.is_command_listed = [](const auto& command, const auto&) {
+#if AFD_HAS_EXCEPTIONS
+        if (command.name == "note-load")
+            throw 1;
+#else
+        if (command.name == "note-load")
+            return false;
+#endif
+        return command.name != "note-save";
+    }});
+    CHECK(list(*server) == list(*baseline));
+    for (const auto& [name, input] : std::vector<std::pair<std::string, Json>>{
+             {"afd-discover", {{"offset", 1}, {"limit", 1}}},
+             {"afd-detail", {{"command", "note-save"}}},
+             {"afd-detail", {{"command", {"note-save", "note-read", "note-lod"}}}},
+             {"afd-help", Json::object()},
+             {"afd-docs", Json::object()},
+             {"afd-schema", Json::object()}}) {
+        CAPTURE(name);
+        const auto expected = body(call(*baseline, name, input));
+        REQUIRE(expected["success"] == true);
+        CHECK(body(call(*server, name, input))["data"] == expected["data"]);
+    }
+    const Json atomic{{"commands", {{{"command", "note-sav"}}}}, {"options", {{"atomic", true}}}};
+    const auto error = body(call(*server, "afd-batch", atomic))["error"];
+    REQUIRE(error["code"] == "COMMAND_NOT_FOUND");
+    CHECK(error == body(call(*baseline, "afd-batch", atomic))["error"]);
+    for (const auto* name : {"note-sav", "note"})
+        CHECK(body(call(*server, name))["error"] == body(call(*baseline, name))["error"]);
+}
+
+TEST_CASE("listing predicates see the same active context on every route") {
+    Fixture fixture(true);
+    auto server =
+        make_server(*fixture.registry,
+                    {.contexts = fixture.contexts,
+                     .is_command_listed = [](const auto& command, const auto& context) {
+                         return context.active_context == "reading" && command.name == "note-list";
+                     }});
+    auto meta = modern_meta();
+    meta["dev.afd/context"] = "reading";
+    CHECK(list(*server, meta).size() == 6);
+    for (const auto* name : {"afd-discover", "afd-help"}) {
+        const auto data = body(modern_call(*server, name, Json::object(), {}, {}, meta))["data"];
+        CHECK(data["total"] == 1);
+    }
+    CHECK(body(modern_call(*server, "afd-detail", {{"command", "note-list"}}, {}, {},
+                           meta))["data"][0]["found"] == true);
+}
+
+TEST_CASE("group names use original prerequisites while metadata omits hidden names") {
+    Fixture fixture;
+    REQUIRE_FALSE(fixture.registry->register_command(
+        {.name = "note-share",
+         .description = "Share a note",
+         .handler = [](const Json&, afd::CommandContext&) { return afd::success(true); },
+         .prerequisites = {"note-create"},
+         .expose = {.mcp = true}}));
+    auto server = make_server(
+        *fixture.registry,
+        {.tool_strategy = ToolStrategy::grouped,
+         .group_by =
+             [](const auto& command) {
+                 return command.prerequisites.empty() ? "other" : "dependent";
+             },
+         .is_command_listed = [](const auto& command,
+                                 const auto&) { return command.name != "note-create"; }});
+    const auto tools = list(*server);
+    CHECK(tools.dump().find("note-create") == std::string::npos);
+    CHECK(tool_named(tools, "dependent")["_meta"]["actions"][0]["command"] == "note-share");
+    CHECK(body(call(*server, "dependent", {{"action", "share"}}))["success"] == true);
+}
+
+TEST_CASE("a hidden group never falls through to a same-named command") {
+    Fixture fixture;
+    auto server = make_server(
+        *fixture.registry,
+        {.tool_strategy = ToolStrategy::grouped,
+         .group_by =
+             [](const auto& command) {
+                 return command.name == "note-create" ? "note-list" : "other";
+             },
+         .is_command_listed = [](const auto& command,
+                                 const auto&) { return command.name != "note-create"; }});
+    CHECK(body(call(*server, "note-list"))["error"]["code"] == "COMMAND_NOT_FOUND");
+    CHECK(body(call(*server, "note-list",
+                    {{"action", "create"}, {"params", {{"title", "x"}}}}))["success"] == true);
+}
+
+TEST_CASE("overlapping modern listings keep their own host decisions") {
+    Fixture fixture;
+    std::unique_ptr<StdioServer> server;
+    Json inner;
+    // Re-enter on the same thread. StdioServer does not allow parallel handle_message calls.
+    server = make_server(*fixture.registry,
+                         {.context_hook =
+                              [](auto& context, const auto& request) {
+                                  context.actor->id = request.meta.value("test/user", "note-list");
+                              },
+                          .is_command_listed =
+                              [&](const auto& command, const auto& context) {
+                                  if (command.name == "note-delete" &&
+                                      context.actor->id == "note-list") {
+                                      auto meta = modern_meta();
+                                      meta["test/user"] = "tag-list";
+                                      inner = list(*server, meta);
+                                  }
+                                  return context.actor->id == command.name;
+                              }});
+    const auto outer = list(*server);
+    REQUIRE(inner.size() == 6);
+    REQUIRE(outer.size() == 6);
+    CHECK(inner.back()["name"] == "tag-list");
+    CHECK(outer.back()["name"] == "note-list");
+}
+
+TEST_CASE("omitted commands still run through the usual dispatch and access checks") {
+    Fixture fixture(true);
+    auto server = make_server(
+        *fixture.registry, {.contexts = fixture.contexts,
+                            .is_command_listed = [](const auto&, const auto&) { return false; }});
+    CHECK(body(call(*server, "note-list"))["success"] == true);
+    CHECK(body(call(*server, "notes", {{"action", "list"}}))["success"] == true);
+    CHECK(body(call(*server, "afd-call", {{"command", "note-list"}}))["success"] == true);
+    const Json steps = Json::array({Json{{"command", "note-list"}}});
+    CHECK(body(call(*server, "afd-batch",
+                    {{"commands", steps}}))["results"][0]["result"]["success"] == true);
+    CHECK(body(call(*server, "afd-pipe", {{"steps", steps}}))["steps"][0]["data"] == Json::array());
+    CHECK(body(call(*server, "afd-context-enter", {{"context", "reading"}}))["success"] == true);
+    CHECK(body(call(*server, "note-create", {{"title", "x"}}))["error"]["code"] ==
+          "COMMAND_NOT_IN_CONTEXT");
 }
 
 TEST_CASE("afd-discover filters, pages and summarizes the exposed commands") {

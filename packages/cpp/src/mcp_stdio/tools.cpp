@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "detail/canonical_json.hpp"
+#include "detail/listing.hpp"
 
 namespace afd {
 inline namespace v0_3 {
@@ -413,6 +414,59 @@ std::string default_command_group(const CommandDefinition& command) {
 std::string command_action(const CommandDefinition& command) {
     const auto dash = command.name.find('-');
     return dash == std::string::npos ? command.name : command.name.substr(dash + 1);
+}
+
+std::vector<std::shared_ptr<const RegisteredCommand>>
+strategy_commands(const CommandRegistry& registry, const StdioServerOptions& options,
+                  const CommandContext& context) {
+    std::vector<std::shared_ptr<const RegisteredCommand>> commands;
+    // First-class tools span contexts. Use one host decision per command, even
+    // for a strategy that presents only a subset of the list.
+    using Commands = std::vector<std::shared_ptr<const RegisteredCommand>>;
+    const auto visible = context.call_state && context.call_state->is_command_listed
+                             ? detail::listed_commands(registry, context)
+                             : Commands{};
+    const auto append = [&](std::string_view name) {
+        if (!context.call_state || !context.call_state->is_command_listed) {
+            if (const auto command = registry.get(name);
+                command && is_exposed_to(command->definition.expose, Interface::mcp))
+                commands.push_back(command);
+            return;
+        }
+        const auto found = std::find_if(visible.begin(), visible.end(), [&](const auto& command) {
+            return command->definition.name == name;
+        });
+        if (found != visible.end())
+            commands.push_back(*found);
+    };
+    if (!options.contexts.empty()) {
+        for (const auto name : afd_context_command_names)
+            append(name);
+    }
+    if (options.tool_strategy == ToolStrategy::hybrid) {
+        for (const auto& name : *options.first_class_tools)
+            append(name);
+    }
+
+    return commands;
+}
+
+void append_groups(Json& tools, const std::vector<Listed>& entries,
+                   const std::function<std::string(const CommandDefinition&)>& group_of) {
+    std::vector<std::pair<std::string, std::vector<const Listed*>>> groups;
+    for (const auto& entry : entries) {
+        const std::string group = group_of(*entry.command);
+        auto it = std::find_if(groups.begin(), groups.end(),
+                               [&](const auto& existing) { return existing.first == group; });
+        if (it == groups.end()) {
+            groups.emplace_back(group, std::vector<const Listed*>{&entry});
+        } else {
+            it->second.push_back(&entry);
+        }
+    }
+    for (const auto& [group, members] : groups) {
+        tools.push_back(grouped_tool(group, members));
+    }
 }
 
 Json grouped_tool(const std::string& group, const std::vector<const Listed*>& members) {
