@@ -9,9 +9,9 @@
  * repository file-size convention.
  */
 
-import { executionFailure } from './command-execution.js';
 import { traceIdEntropyError, tryCreateTraceId } from './dispatch-id.js';
 import type { CommandError } from './errors.js';
+import { executionFailure } from './execution-errors.js';
 import { withDerivedIdempotencyKey } from './idempotency-keys.js';
 import type {
 	PipelineContext,
@@ -171,6 +171,7 @@ function pipelineResult(
  * @param execute - Callback to execute a single command
  * @param context - Optional context passed to every command invocation; never visible to
  *   `$input` or any other reference
+ * @param startTime - performance.now() captured before loading the runner
  * @returns The aggregated pipeline result
  *
  * @example
@@ -186,10 +187,9 @@ function pipelineResult(
 export async function executePipeline(
 	request: PipelineRequest,
 	execute: CommandExecutor,
-	context: Record<string, unknown> = {}
+	context: Record<string, unknown> = {},
+	startTime = performance.now()
 ): Promise<PipelineResult> {
-	const startTime = performance.now();
-
 	// Validate the complete envelope and its limits before invoking any command.
 	const valid = isPipelineRequest(request);
 	if (!valid) return rejectedPipeline(INVALID_REQUEST_ERROR);

@@ -12,9 +12,9 @@
  */
 
 import type { PipelineCondition, PipelineContext } from './pipeline.js';
+import { isPlainObject, MAX_NESTING_DEPTH } from './request-validation.js';
 
-/** Step inputs and the request `input` may nest at most this many objects and arrays. */
-export const MAX_NESTING_DEPTH = 64;
+export { isPlainObject, MAX_NESTING_DEPTH };
 
 /** Strings longer than this are literals and are never resolved. */
 export const MAX_REFERENCE_LENGTH = 1024;
@@ -51,13 +51,6 @@ const STEP_INDEX_PATTERN = /^\$steps\[(\d+)\]/;
 const ALIAS_PATTERN = /^[^.[\]\s]+$/;
 const DIGITS_PATTERN = /^\d+$/;
 const NAMED_SOURCES = ['$prev', '$first', '$input'] as const;
-
-/** True for objects whose prototype is `Object.prototype` or `null` (what JSON produces). */
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-	const prototype: unknown = Object.getPrototypeOf(value);
-	return prototype === Object.prototype || prototype === null;
-}
 
 /**
  * Copy step data so that steps never share objects.

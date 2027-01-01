@@ -2,7 +2,16 @@
 import type { BatchCommand, BatchRequest } from './batch.js';
 import type { CommandError } from './errors.js';
 import type { PipelineRequest, PipelineStep } from './pipeline.js';
-import { isPlainObject, MAX_NESTING_DEPTH } from './pipeline-variables.js';
+
+/** Step inputs and the request `input` may nest at most this many objects and arrays. */
+export const MAX_NESTING_DEPTH = 64;
+
+/** True for objects whose prototype is `Object.prototype` or `null` (what JSON produces). */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+	const prototype: unknown = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
+}
 
 function record(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);

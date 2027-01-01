@@ -57,25 +57,28 @@ function isAtomicBatchRequest(value: unknown): value is BatchRequest {
 	});
 }
 
+/** A host loading the runner on demand can pass its call's ISO time and performance.now() reading. */
 export async function executeBatch(
 	request: BatchRequest,
 	execute: CommandExecutor,
 	context: CommandContext = {},
-	options: ExecutorOptions = {}
+	options: ExecutorOptions = {},
+	start?: { startedAt: string; startTime: number }
 ): Promise<BatchResult> {
 	return request?.options?.atomic === true
-		? executeAtomicBatch(request, execute, context, options)
-		: executeOrdinaryBatch(request, execute, context, options);
+		? executeAtomicBatch(request, execute, context, options, start)
+		: executeOrdinaryBatch(request, execute, context, options, start);
 }
 
 export async function executeAtomicBatch(
 	request: BatchRequest,
 	execute: CommandExecutor,
 	context: CommandContext = {},
-	options: ExecutorOptions = {}
+	options: ExecutorOptions = {},
+	start?: { startedAt: string; startTime: number }
 ): Promise<BatchResult> {
-	const startedAt = new Date().toISOString();
-	const startTime = performance.now();
+	const startedAt = start?.startedAt ?? new Date().toISOString();
+	const startTime = start?.startTime ?? performance.now();
 	const devMode = options.devMode === true;
 	const maxBatchSize = options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
 	const maxBatchParallelism = options.maxBatchParallelism ?? DEFAULT_MAX_BATCH_PARALLELISM;

@@ -357,6 +357,12 @@ await registry.execute('afd-discover', {}, {}, { activeContext: 'billing' });
 await registry.execute('afd-call', { command: 'invoice-pay', input: { id: 'in-1' } });
 ```
 
+The registry imports the `afd-batch` and `afd-pipe` runners on demand. Whether they
+ship in separate files depends on the bundler. Await `registry.execute` before
+relying on a command's effects. If a browser cannot fetch a runner chunk, the
+promise rejects before any command in that request runs. Handle that rejection
+separately from a command failure, for example by offering to reload the page.
+
 | `createDirectToolSurface` option | Default | Description |
 |--------|---------|-------------|
 | `strategy` | `'individual'` | `'individual'`, `'grouped'`, `'lazy'` or `'hybrid'`: the default for `listTools`, and the strategy grouped tool calls route by |
