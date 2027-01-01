@@ -75,7 +75,7 @@ await violet.load(); // no request; writes the tokens into the adopted sheet
 await violet.switchNode('brand-light', { tokens: themes.nodes['brand-light'] });
 ```
 
-- A token needs a non-empty `id` and a string, finite number or object `value`; `resolvedAt` defaults to the node the source was given for. The runtime copies the array and each token's top level, so adding, removing or replacing tokens in your array later does not reach it; nested values are shared.
+- A token needs a non-empty `id` and a `value` that is a string, finite number, object or flat array of those kinds. Inline styles and adopted sheets skip arrays with a warning naming the token. Read the array with `getValue()`. `resolvedAt` defaults to the node the source was given for. The runtime copies the `tokens` array and each token's top level, so adding, removing or replacing tokens in your array later does not reach it; nested values are shared.
 - `load()` applies the current source. `switchNode(nodeId, source)` takes the new node's tokens; without a source it can only reapply the node the runtime already holds. An HTTP runtime refuses a source.
 - Nothing is cached and `preload()` has nothing to do: `cacheEnabled` and `timeout` are ignored.
 - Give each `ThemeManager` theme its `source`, and the manager passes it to `switchNode`:

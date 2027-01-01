@@ -170,6 +170,32 @@ function globToRegExp(pattern: string): RegExp {
 	return new RegExp(`^${source}$`);
 }
 
+function validPart(value: unknown): boolean {
+	return (
+		typeof value === 'string' ||
+		(typeof value === 'number' && Number.isFinite(value)) ||
+		(value !== null && typeof value === 'object' && !Array.isArray(value))
+	);
+}
+
+function validValue(value: unknown): boolean {
+	if (!Array.isArray(value)) return validPart(value);
+	for (const part of value) {
+		if (!validPart(part)) return false;
+	}
+	return true;
+}
+
+// Core's CSS exporter depends on this runtime. Leave composite formatting to the exporter.
+function cssScalar(token: Token): boolean {
+	if (Array.isArray(token.value)) {
+		console.warn(
+			`VioletRuntime: skipping CSS for array token "${token.id}". Read it with getValue().`,
+		);
+	}
+	return typeof token.value === 'string' || typeof token.value === 'number';
+}
+
 /**
  * Validate a preloaded source and copy its tokens, so later changes to the
  * caller's array do not reach the runtime. A token without `resolvedAt` is
@@ -188,13 +214,11 @@ function sourceTokens(source: VioletTokenSource, nodeId: string): Token[] {
 			typeof token === 'object' &&
 			typeof token.id === 'string' &&
 			token.id !== '' &&
-			(typeof value === 'string' ||
-				(typeof value === 'number' && Number.isFinite(value)) ||
-				(value !== null && typeof value === 'object' && !Array.isArray(value))) &&
+			validValue(value) &&
 			(token.resolvedAt === undefined || typeof token.resolvedAt === 'string');
 		if (!valid) {
 			throw new Error(
-				`VioletRuntime: token ${index} in the source for "${nodeId}" needs a non-empty string id, a string, finite number or object value, and a string resolvedAt if any.`,
+				`VioletRuntime: token ${index} in the source for "${nodeId}" needs a non-empty string id, a value that is a string, finite number, object or flat array of those kinds, and a string resolvedAt if any.`,
 			);
 		}
 		return { ...token, resolvedAt: token.resolvedAt ?? nodeId };
@@ -338,7 +362,7 @@ export class VioletRuntime {
 	/**
 	 * Get token value directly.
 	 */
-	getValue(tokenId: string): string | number | Record<string, unknown> | undefined {
+	getValue(tokenId: string): Token['value'] | undefined {
 		return this.tokens.get(tokenId)?.value;
 	}
 
@@ -443,7 +467,7 @@ export class VioletRuntime {
 		const current = new Set<string>();
 
 		for (const token of this.tokens.values()) {
-			if (typeof token.value === 'string' || typeof token.value === 'number') {
+			if (cssScalar(token)) {
 				const varName = tokenCustomProperty(token.id, prefix);
 				current.add(varName);
 				// The page's own value before the first write, restored by removeFromDocument().
@@ -704,7 +728,7 @@ export class VioletRuntime {
 		rule.style.cssText = '';
 		const prefix = this.config.cssPrefix;
 		for (const token of this.tokens.values()) {
-			if (typeof token.value === 'string' || typeof token.value === 'number') {
+			if (cssScalar(token)) {
 				rule.style.setProperty(tokenCustomProperty(token.id, prefix), String(token.value));
 			}
 		}
