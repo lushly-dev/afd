@@ -37,6 +37,8 @@ export default defineConfig({
 			'test/browser/renderer.test.ts',
 		],
 		environment: 'node',
+		// A loaded host can take longer than the 1 s default to render the page (#2866).
+		expect: { poll: { timeout: 10_000 } },
 		testTimeout: 60_000,
 		hookTimeout: 60_000,
 		fileParallelism: false,
