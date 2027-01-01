@@ -575,6 +575,8 @@ export async function runPack(
 	let remounts = 0;
 	const remounted = await pool([...stable].sort(), one.workers, async (id) => {
 		const tag = componentOf.get(id);
+		// Other cases can show this component, but only its own cases supply examples.
+		if (component !== undefined && tag !== component) return;
 		if (!tag || !library.has(tag)) return;
 		const original = afterRun(sourceById.get(id));
 		const second = otherById.get(id)?.find((item) => item.markup !== undefined);
