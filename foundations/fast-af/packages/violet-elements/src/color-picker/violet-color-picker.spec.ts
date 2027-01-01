@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { server, userEvent } from "vitest/browser";
 
 import {
   assertHostDescribedByLifecycle,
   assertLateSupportingTextDescribedBy,
 } from "../../test/described-by";
+import { emulateForcedColors, paintedColors, systemColor } from "../../test/forced-colors";
 import "./violet-color-picker.define";
 import "../theme/violet-theme.define";
 import { loadVioletBuiltInTheme } from "../theme/violet-theme-runtime";
@@ -664,4 +665,106 @@ describe("violet-color-picker", () => {
       await userEvent.unhover(hexInput);
     },
   );
+});
+
+describe.runIf(server.browser === "chromium")("violet-color-picker under forced colours", () => {
+  beforeEach(async () => {
+    await emulateForcedColors("dark");
+    expect(matchMedia("(forced-colors: active)").matches).toBe(true);
+  });
+
+  afterEach(async () => {
+    document.body.innerHTML = "";
+    await emulateForcedColors("none");
+  });
+
+  function presets(picker: VioletColorPicker): HTMLButtonElement[] {
+    return [...(picker.shadowRoot?.querySelectorAll<HTMLButtonElement>(".preset-button") ?? [])];
+  }
+
+  /** The chosen mark and the focus mark of a part: its edge, and its outline when it has one. */
+  function marks(element: Element): { edge: string; outline: string } {
+    const style = getComputedStyle(element);
+    return {
+      edge: `${style.borderTopWidth} ${style.borderTopColor}`,
+      outline:
+        style.outlineStyle === "none" ? "none" : `${style.outlineWidth} ${style.outlineColor}`,
+    };
+  }
+
+  it("marks only the chosen preset, and keeps that mark apart from keyboard focus", async () => {
+    const picker = await renderPicker("#2c5e4b");
+    await openEditor(picker);
+    const [first, chosen, third] = presets(picker);
+    expect(chosen.getAttribute("aria-pressed")).toBe("true");
+    const plain = `3px ${systemColor("Canvas")}`;
+    const pressed = `3px ${systemColor("Highlight")}`;
+    const focus = `2px ${systemColor("CanvasText")}`;
+
+    expect(presets(picker).map(marks)).toEqual(
+      presets(picker).map((preset) => ({
+        edge: preset === chosen ? pressed : plain,
+        outline: "none",
+      })),
+    );
+
+    picker.shadowRoot?.querySelectorAll<HTMLElement>(".channel-input")[2].focus();
+    await userEvent.tab();
+    expect(picker.shadowRoot?.activeElement).toBe(first);
+    expect(marks(first)).toEqual({ edge: plain, outline: focus });
+
+    await userEvent.tab();
+    expect(picker.shadowRoot?.activeElement).toBe(chosen);
+    expect(marks(chosen)).toEqual({ edge: pressed, outline: focus });
+    expect(marks(third)).toEqual({ edge: plain, outline: "none" });
+  });
+
+  it("outlines the trigger, the hex field and each slider on keyboard focus", async () => {
+    const picker = await renderPicker();
+    const trigger = picker.shadowRoot?.querySelector(".trigger") as HTMLElement;
+    const focus = `2px ${systemColor("Highlight")}`;
+
+    await userEvent.tab();
+    expect(picker.shadowRoot?.activeElement).toBe(trigger);
+    expect(marks(trigger).outline).toBe(focus);
+
+    const hex = await openEditor(picker);
+    expect(marks(hex).outline).toBe(focus);
+    expect(marks(trigger).outline).toBe("none");
+
+    for (const slider of picker.shadowRoot?.querySelectorAll(".channel-input") ?? []) {
+      expect(marks(slider).outline).toBe("none");
+      await userEvent.tab();
+      expect(picker.shadowRoot?.activeElement).toBe(slider);
+      expect(marks(slider).outline).toBe(focus);
+    }
+
+    // The trigger can hold focus while the panel is open, where another rule clears its outline.
+    trigger.focus();
+    expect(picker.open).toBe(true);
+    expect(trigger.matches(":focus-visible")).toBe(true);
+    expect(marks(trigger).outline).toBe(focus);
+  });
+
+  it("paints each slider's colors along its track", async () => {
+    const picker = await renderPicker("#146ba0");
+    await openEditor(picker);
+    const panel = picker.shadowRoot?.querySelector(".panel") as HTMLElement;
+    await vi.waitFor(() => expect(getComputedStyle(panel).opacity).toBe("1"));
+
+    // Off the thumb, which sits at 57%, 78% and 35% for this color.
+    const points = [
+      [0.17, 0.33, 0.83],
+      [0.1, 0.4, 0.6],
+      [0.1, 0.5, 0.9],
+    ];
+    const sliders = [...(picker.shadowRoot?.querySelectorAll(".channel-input") ?? [])];
+    expect(sliders).toHaveLength(points.length);
+    for (const [index, slider] of sliders.entries()) {
+      const colorAt = await paintedColors(slider);
+      const colors = new Set(points[index].map((x) => colorAt(x, 0.5)));
+      expect(colors.size).toBe(3);
+      expect(colors).not.toContain(systemColor("Canvas"));
+    }
+  });
 });
