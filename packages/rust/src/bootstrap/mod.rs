@@ -138,10 +138,16 @@ impl RegistryRef {
         command: &CommandDefinition,
     ) -> Option<Vec<String>> {
         let requires = command.requires.as_ref()?;
-        let requires = match &context.server().known {
-            Some(known) => known.admitted(requires),
-            None => requires.clone(),
-        };
+        let server = context.server();
+        let listed = server
+            .tool_surface
+            .as_ref()
+            .and_then(|surface| surface.visible.as_ref());
+        let requires =
+            match crate::commands::Visibility::prerequisites(listed, server.known.as_ref()) {
+                Some(known) => known.admitted(requires),
+                None => requires.clone(),
+            };
         (!requires.is_empty()).then_some(requires)
     }
 

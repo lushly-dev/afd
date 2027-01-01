@@ -48,7 +48,8 @@ pub(crate) use context::ScopeCheck;
 pub(crate) use context::UndoCheck;
 // The unit tests set the two filters a server would.
 #[cfg(any(feature = "server", test))]
-pub(crate) use context::{ToolSurface, Visibility};
+pub(crate) use context::ToolSurface;
+pub(crate) use context::Visibility;
 
 type BatchExecutionFuture<'a> =
     Pin<Box<dyn Future<Output = (usize, BatchCommandResult<serde_json::Value>)> + Send + 'a>>;

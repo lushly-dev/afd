@@ -58,7 +58,9 @@
 //! the principal binding of the actor it leaves, so map the same actor there as on the call that
 //! started the task. A refusal there is a JSON-RPC `-32600` carrying its `code` and `suggestion`.
 //!
-//! The hook does not cover `tools/list`, `server/discover` or `initialize`; to refuse a request
+//! With [`super::McpServer::with_is_command_listed`] it also runs on `tools/list`.
+//! A refusal there returns the same JSON-RPC error as a task request.
+//! The hook does not cover `server/discover` or `initialize`; to refuse a request
 //! before any MCP handling (a missing or invalid bearer token, for example), put a `tower` layer
 //! in front of [`McpServer::streamable_http_service`](super::McpServer::streamable_http_service):
 //! with the `server-auth` feature, the bearer layer of `afd::server::auth` is that layer.
@@ -116,7 +118,7 @@ use crate::{
 pub struct ContextHookRequest {
     /// The `name` of the tool being called, as the client sent it. It may name a tool that does
     /// not exist or is not exposed to MCP: the hook runs first on purpose. On `tasks/get`,
-    /// `tasks/update` and `tasks/cancel` it is the method name.
+    /// `tasks/update` and `tasks/cancel`, and on filtered `tools/list`, it is the method name.
     pub tool: String,
     request: RequestContext<RoleServer>,
 }
@@ -172,6 +174,58 @@ fn visible(error: CommandError) -> CommandError {
         cause: None,
         ..error
     }
+}
+
+/// A context hook's refusal of a task or list request, as a JSON-RPC error: only the fields a
+/// client can act on (the hook's refusal already has no `details`).
+pub(crate) fn hook_refusal(error: CommandError) -> rmcp::ErrorData {
+    let mut data = Map::new();
+    data.insert("code".into(), serde_json::json!(error.code));
+    if let Some(suggestion) = &error.suggestion {
+        data.insert("suggestion".into(), serde_json::json!(suggestion));
+    }
+    rmcp::ErrorData::invalid_request(error.message, Some(Value::Object(data)))
+}
+
+/// The same verified identity, trace and defaults for tool calls and host-filtered lists.
+pub(super) async fn request_context(
+    server: &super::McpServer,
+    name: &str,
+    context: &RequestContext<RoleServer>,
+    credentials: Option<Arc<crate::Credentials>>,
+) -> Result<(CommandContext, ContextDefaults), Box<CommandError>> {
+    let mut base = server.base_context();
+    match super::router::trace_id() {
+        Ok(Some(id)) => base = base.with_trace_id(id),
+        Ok(None) => {}
+        Err(message) => {
+            return Err(Box::new(
+                CommandError::new(crate::error_codes::COMMAND_EXECUTION_ERROR, message)
+                    .with_suggestion("The system random source failed; try again later"),
+            ));
+        }
+    }
+    // Verified credentials (`spec/authorization.md`, M4): the hook sees them and the actor they
+    // map to by default, `{ kind: "agent", id: <clientId>, onBehalfOf: <subject> }`, which also
+    // replaces an actor the hook removes.
+    let mut defaults = server.inner.context_defaults.clone();
+    if let Some(credentials) = &credentials {
+        base.credentials = Some(Arc::clone(credentials));
+        base.actor = Some(credentials.default_actor());
+        defaults.actor = Some(credentials.default_actor());
+    }
+    let mut base = build_context(
+        server.inner.context_hook.as_ref(),
+        &defaults,
+        name,
+        context,
+        base,
+    )
+    .await?;
+    // Only the server sets credentials, from the verified request: the hook cannot add, change
+    // or drop them.
+    base.credentials = credentials;
+    Ok((base, defaults))
 }
 
 /// Build the context a tool call runs with.

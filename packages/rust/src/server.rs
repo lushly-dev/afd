@@ -27,7 +27,8 @@
 //!
 //! `afd-help` reports `toolStrategy` (and, on a hybrid server, `firstClassTools` and each
 //! command's `firstClass`) when it runs behind this server. `tools/list` and `server/discover`
-//! carry the same `ttlMs` and `cacheScope`, and `tools.listChanged` is `false`: no strategy sends
+//! share cache hints unless listings are filtered. Host filtering makes `tools/list` private
+//! with zero TTL. `tools.listChanged` is `false` and no strategy sends
 //! `notifications/tools/list_changed`.
 //!
 //! Every tool result on every route carries the whole result (a `CommandResult`, or the batch or
@@ -117,6 +118,10 @@ pub const SKILLS_EXTENSION_ID: &str = rmcp::model::SKILLS_EXTENSION_ID;
 /// Default freshness hint of `tools/list` results (5 minutes).
 pub const DEFAULT_TOOLS_LIST_TTL_MS: u64 = 300_000;
 
+/// A synchronous host decision for one scope-visible command and the current request.
+pub type CommandListingPredicate =
+    Arc<dyn Fn(&CommandDefinition, &CommandContext) -> bool + Send + Sync>;
+
 pub mod approver;
 #[cfg(feature = "server-auth")]
 #[cfg_attr(docsrs, doc(cfg(feature = "server-auth")))]
@@ -200,6 +205,7 @@ struct Inner {
     /// Which callers are approvers ("Approval evidence from an approver client").
     approver: Option<ApproverPredicate>,
     context_hook: Option<ContextHook>,
+    is_command_listed: Option<CommandListingPredicate>,
     advertise_output_schema: bool,
     resources: Option<Arc<dyn ResourceProvider>>,
     resource_templates: Option<Arc<Result<Vec<Value>, String>>>,
@@ -329,6 +335,7 @@ impl McpServer {
                 human_relay: None,
                 approver: None,
                 context_hook: None,
+                is_command_listed: None,
                 advertise_output_schema: true,
                 resources: None,
                 resource_templates: None,
@@ -373,6 +380,7 @@ impl McpServer {
             human_relay: shared.human_relay.clone(),
             approver: shared.approver.clone(),
             context_hook: shared.context_hook.clone(),
+            is_command_listed: shared.is_command_listed.clone(),
             advertise_output_schema: shared.advertise_output_schema,
             resources: shared.resources.clone(),
             resource_templates: shared.resource_templates.clone(),
@@ -989,6 +997,19 @@ impl McpServer {
         self.with(|inner| inner.advertise_output_schema = advertise)
     }
 
+    /// Filter MCP listings per request after scope filtering. A false answer or an
+    /// unwinding panic omits just that command. Only listings and suggestions change.
+    /// Enforce access separately because commands remain callable by name.
+    ///
+    /// This also runs the context hook on `tools/list` and makes the result private
+    /// with zero TTL. The five meta-tools remain available.
+    pub fn with_is_command_listed<F>(self, predicate: F) -> Self
+    where
+        F: Fn(&CommandDefinition, &CommandContext) -> bool + Send + Sync + 'static,
+    {
+        self.with(|inner| inner.is_command_listed = Some(Arc::new(predicate)))
+    }
+
     /// Set the context every tool call runs with from the request itself (the actor, mapped from
     /// verified credentials or other transport data). The hook gets the request and the [`CommandContext`] being built and returns
     /// the context to use, or a [`CommandError`] that becomes the call's failed `CommandResult`.
@@ -1006,8 +1027,8 @@ impl McpServer {
     /// declared context fields are added after it too, except a name the hook set, which wins.
     /// It also runs on `tasks/get`, `tasks/update` and `tasks/cancel`, with
     /// [`ContextHookRequest::tool`] set to the method name, so the caller is bound with the same
-    /// actor as the call that started the task; a refusal there is a JSON-RPC `-32600`. It does not
-    /// run for `tools/list`, `server/discover` or `initialize`.
+    /// actor as the call that started the task; a refusal there is a JSON-RPC `-32600`. It runs on
+    /// `tools/list` only with [`Self::with_is_command_listed`], never on `server/discover` or `initialize`.
     pub fn with_context_hook<F, Fut>(self, hook: F) -> Self
     where
         F: Fn(ContextHookRequest, CommandContext) -> Fut + Send + Sync + 'static,
@@ -1180,7 +1201,7 @@ impl McpServer {
         crate::build_server_contract(active, crate::CONTRACT_VERSION)
     }
 
-    /// MCP tool definitions (`tools/list`) for this server's exposed commands under its strategy.
+    /// Static MCP tool definitions before per-request filtering for this server's exposed commands under its strategy.
     pub fn tools(&self) -> Vec<Value> {
         self.tools_in(None, None)
     }

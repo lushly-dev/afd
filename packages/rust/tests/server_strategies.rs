@@ -978,3 +978,189 @@ async fn a_group_name_routes_under_every_strategy() {
         assert!(!names(&server.tools()).contains(&"todo"));
     }
 }
+
+#[tokio::test]
+async fn host_listing_filters_every_strategy_and_description() {
+    for strategy in [
+        ToolStrategy::Individual,
+        ToolStrategy::Grouped,
+        ToolStrategy::Lazy,
+        ToolStrategy::Hybrid,
+    ] {
+        let build = |full: bool| {
+            let registry = Arc::new(CommandRegistry::new());
+            let echo = || Echo(Arc::default());
+            let mut list =
+                CommandDefinition::new("todo-list", "List", vec![], echo()).with_expose(mcp());
+            if full {
+                list = list.with_requires(["todo-write"]);
+                registry
+                    .register(
+                        CommandDefinition::new("todo-write", "Write", vec![], echo())
+                            .with_tags(vec!["premium".into()])
+                            .with_expose(mcp()),
+                    )
+                    .unwrap();
+                registry
+                    .register(
+                        CommandDefinition::new("paid-export", "Export", vec![], echo())
+                            .with_expose(mcp()),
+                    )
+                    .unwrap();
+            }
+            registry.register(list).unwrap();
+            afd::register_bootstrap_commands(&registry).unwrap();
+            let mut server = McpServer::new(registry, "listing", "1")
+                .with_tool_strategy(strategy)
+                .with_tools_list_ttl_ms(999);
+            if strategy == ToolStrategy::Hybrid {
+                let mut names = vec!["todo-list"];
+                if full {
+                    names.push("todo-write");
+                }
+                server = server.with_first_class_tools(names);
+            }
+            server
+        };
+        let absent = build(false);
+        let server = build(true).with_is_command_listed(|command, _| match command.name.as_str() {
+            "paid-export" => panic!("unavailable plan"),
+            "todo-write" => false,
+            _ => true,
+        });
+        let listed = rpc(&server, "tools/list", json!({}), json!({})).await;
+        let baseline = rpc(&absent, "tools/list", json!({}), json!({})).await;
+        assert_eq!(baseline["result"]["ttlMs"], 999);
+        let public = rpc(&server, "server/discover", json!({}), json!({})).await;
+        assert_eq!(public["result"]["cacheScope"], "public");
+        assert_eq!(public["result"]["ttlMs"], 999);
+        assert_eq!(listed["result"]["cacheScope"], "private");
+        assert_eq!(listed["result"]["ttlMs"], 0);
+        assert_eq!(
+            listed["result"]["tools"], baseline["result"]["tools"],
+            "{strategy:?}"
+        );
+        for (name, args) in [
+            ("afd-discover", json!({"limit":1})),
+            ("afd-discover", json!({"tag":["premium"]})),
+            (
+                "afd-detail",
+                json!({"command":["todo-write","todo-list","todo-writ"]}),
+            ),
+            ("afd-detail", json!({"command":"paid-export"})),
+            ("afd-help", json!({})),
+            ("afd-docs", json!({})),
+            ("afd-schema", json!({})),
+            ("todo-writ", json!({})),
+            ("todo", json!({})),
+            ("paid", json!({})),
+        ] {
+            let mut actual = call(&server, name, args.clone()).await;
+            let mut expected = call(&absent, name, args).await;
+            for answer in [&mut actual, &mut expected] {
+                if let Some(metadata) = answer.0["metadata"].as_object_mut() {
+                    metadata.remove("executionTimeMs");
+                }
+            }
+            assert_eq!(actual, expected, "{strategy:?} {name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn host_listing_does_not_gate_execution() {
+    let (server, runs) = serve(ToolStrategy::Grouped);
+    let server = server.with_is_command_listed(|_, _| false);
+    for (name, args) in [
+        ("todo-list", json!({})),
+        ("todo", json!({"action":"list"})),
+        ("afd-call", json!({"command":"todo-list"})),
+        ("afd-batch", json!({"commands":[{"command":"todo-list"}]})),
+        ("afd-pipe", json!({"steps":[{"command":"todo-list"}]})),
+    ] {
+        assert!(!call(&server, name, args).await.1, "{name}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+async fn host_listing_uses_each_requests_hook_and_defaults() {
+    let (server, _) = serve(ToolStrategy::Individual);
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let server = server
+        .with_clock(afd::fixed_clock(42))
+        .with_context_hook(move |request, _| {
+            let barrier = barrier.clone();
+            async move {
+                let meta = &request.request_context().meta;
+                if meta.get("deny").is_some() {
+                    return Err(afd::CommandError::new("DENIED", "Denied"));
+                }
+                if meta.get("overlap").is_some() {
+                    barrier.wait().await;
+                }
+                let mut fresh = CommandContext::new();
+                fresh.extra.insert(
+                    "allowed".into(),
+                    meta.get("allowed").cloned().unwrap_or_default(),
+                );
+                Ok(fresh)
+            }
+        })
+        .with_is_command_listed(|command, ctx| {
+            ctx.clock().now() == 42 && ctx.extra["allowed"] == command.name
+        });
+    let list = |meta| rpc(&server, "tools/list", json!({}), meta);
+    let (left, right) = tokio::join!(
+        list(json!({"overlap":true,"allowed":"todo-list"})),
+        list(json!({"overlap":true,"allowed":"note-add"}))
+    );
+    for (answer, name) in [(left, "todo-list"), (right, "note-add")] {
+        let tools = answer["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 6);
+        assert_eq!(tools[5]["name"], name);
+    }
+    assert_eq!(
+        list(json!({})).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let denied = list(json!({"deny":true})).await;
+    assert_eq!(denied["error"]["code"], -32600);
+    assert_eq!(denied["error"]["data"]["code"], "DENIED");
+}
+
+#[tokio::test]
+async fn host_listing_preserves_group_routing() {
+    let (server, runs) = serve(ToolStrategy::Grouped);
+    let server = server
+        .with_group_by(|command| (command.name == "note-add").then(|| "todo-list".into()))
+        .with_is_command_listed(|command, _| command.name != "note-add");
+    let (answer, failed) = call(&server, "todo-list", json!({})).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert!(failed);
+    assert_eq!(answer["error"]["code"], "COMMAND_NOT_FOUND");
+    assert!(!answer.to_string().contains("note-add"));
+}
+
+#[tokio::test]
+async fn host_listing_hook_precedes_context_selection() {
+    let (server, _) = serve(ToolStrategy::Individual);
+    let server = server
+        .with_contexts(vec![afd::ContextConfig::new("review")])
+        .unwrap()
+        .with_context_hook(|_, _| async { Err(afd::CommandError::new("DENIED", "Denied")) });
+    let plain = rpc(&server, "tools/list", json!({}), json!({})).await;
+    assert!(plain["result"]["tools"].is_array());
+    let filtered = server.with_is_command_listed(|_, _| true);
+    let denied = rpc(
+        &filtered,
+        "tools/list",
+        json!({}),
+        json!({"dev.afd/context":"unknown"}),
+    )
+    .await;
+    assert_eq!(denied["error"]["data"]["code"], "DENIED");
+}

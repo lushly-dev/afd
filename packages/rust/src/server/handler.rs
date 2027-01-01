@@ -19,7 +19,35 @@ use serde_json::{json, Value};
 use crate::commands::{BoxFuture, Visibility};
 use crate::context_fields::AFD_CONTEXT_FIELDS_META_KEY;
 
-use super::{authz, internal, panic_guard, router, tasks, McpServer, ResourceCaller};
+use super::{authz, context_hook, internal, panic_guard, router, tasks, McpServer, ResourceCaller};
+
+impl McpServer {
+    pub(super) fn listing_visibility(
+        &self,
+        scoped: Option<Visibility>,
+        mut context: crate::CommandContext,
+        scope: Option<crate::contexts::ContextScope>,
+    ) -> Option<Visibility> {
+        let Some(predicate) = self.inner.is_command_listed.clone() else {
+            return scoped;
+        };
+        let commands = self.inner.registry.command_snapshot();
+        context.context_scope = scope;
+        Some(Visibility::host(move || {
+            commands
+                .iter()
+                .filter(|cmd| cmd.expose.mcp && scoped.as_ref().is_none_or(|view| view.allows(cmd)))
+                .filter(|cmd| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        predicate(cmd, &context)
+                    }))
+                    .unwrap_or(false)
+                })
+                .map(|cmd| cmd.name.clone())
+                .collect()
+        }))
+    }
+}
 
 impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
@@ -79,21 +107,40 @@ impl ServerHandler for McpServer {
                 self.validate_strategy().map_err(internal)?;
                 self.validate_task_commands().map_err(internal)?;
                 self.check_request_instances().map_err(internal)?;
-                let active = self
-                    .request_scope(&context)?
-                    .and_then(|scope| scope.active());
-                // The context hook does not run here, so filtering reads the credentials the bearer
-                // layer verified (`spec/authorization.md`, M6, "Listing").
-                let visible = authz::visibility(self, credentials.as_ref(), None);
+                let host = self.inner.is_command_listed.is_some();
+                let base = if host {
+                    let (base, _) = context_hook::request_context(
+                        self,
+                        "tools/list",
+                        &context,
+                        credentials.clone(),
+                    )
+                    .await
+                    .map_err(|err| context_hook::hook_refusal(*err))?;
+                    Some(base)
+                } else {
+                    None
+                };
+                let scope = self.request_scope(&context)?;
+                let active = scope.as_ref().and_then(|scope| scope.active());
+                let mut visible = authz::visibility(self, credentials.as_ref(), None);
+                if let Some(base) = base {
+                    visible = self.listing_visibility(visible, base, scope);
+                    // Even lazy lists with no command tools evaluate every eligible command.
+                    if let Some(view) = &visible {
+                        view.finish(true);
+                    }
+                }
                 let mut listed = self.tools_in(active.as_deref(), visible.as_ref());
                 // A command's `requires` names only commands that exist for the caller
                 // (`spec/authorization.md`, M6, "Hidden commands").
-                if let Some(known) = authz::known(self, credentials.as_ref(), None) {
-                    admit_requires(&mut listed, &known);
+                let known = authz::known(self, credentials.as_ref(), None);
+                if let Some(filter) = Visibility::prerequisites(visible.as_ref(), known.as_ref()) {
+                    admit_requires(&mut listed, filter);
                 }
-                let ttl_ms = self.tools_list_ttl_ms();
+                let ttl_ms = if host { 0 } else { self.tools_list_ttl_ms() };
                 // A list filtered by scope varies by authorization: private, in every strategy.
-                let cache_scope = if authz::filters_listing(self) {
+                let cache_scope = if host || authz::filters_listing(self) {
                     "private"
                 } else {
                     "public"

@@ -32,6 +32,7 @@ type LoadNames = Box<dyn FnOnce() -> Names + Send + Sync>;
 /// answers, including nested calls that carry the context forward.
 #[derive(Clone)]
 pub(crate) struct Visibility {
+    host_filtered: bool,
     first: Option<Arc<CommandDefinition>>,
     rest: Arc<LazyLock<Names, LoadNames>>,
 }
@@ -46,7 +47,30 @@ impl Visibility {
         if first.is_none() {
             LazyLock::force(&rest);
         }
-        Self { first, rest }
+        Self {
+            first,
+            rest,
+            host_filtered: false,
+        }
+    }
+
+    /// Calls only need the host's answers if they produce a listing or suggestion.
+    #[cfg(feature = "server")]
+    pub(crate) fn host(load: impl FnOnce() -> Names + Send + Sync + 'static) -> Self {
+        Self {
+            first: None,
+            rest: Arc::new(LazyLock::new(Box::new(load) as LoadNames)),
+            host_filtered: true,
+        }
+    }
+
+    /// Scope alone permits known prerequisites even when they need more scopes.
+    /// With a host filter only listed prerequisites appear.
+    pub(crate) fn prerequisites<'a>(
+        listed: Option<&'a Self>,
+        known: Option<&'a Self>,
+    ) -> Option<&'a Self> {
+        listed.filter(|view| view.host_filtered).or(known)
     }
 
     /// Finish while the host still has the request state. An ordinary inline call whose
