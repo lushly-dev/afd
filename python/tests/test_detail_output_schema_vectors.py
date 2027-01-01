@@ -20,6 +20,7 @@ def test_detail_output_schema_vectors():
         result = execute_detail(commands, set(schemas), row["input"])
         if "error" in row:
             assert not result.success and result.error.code == row["error"]
+            assert result.error.suggestion
             continue
         assert result.success
         for entry, want in zip(result.data, row["expected"], strict=True):

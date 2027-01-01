@@ -295,13 +295,17 @@ def execute_detail(
         )
     remaining = 32_768
     requested = payload.get("command")
-    raw_names = requested if isinstance(requested, list) else [requested]
-    # Keep Python's legacy handling of empty names when the option is unset.
-    # Explicit requests count all strings, including misses, as the other ports do.
-    names = [name for name in raw_names if isinstance(name, str)]
-    if include is None:
-        names = [name for name in names if name]
-    names = names[:10]
+    if isinstance(requested, str):
+        names = [requested]
+    elif isinstance(requested, list) and all(isinstance(name, str) for name in requested):
+        names = requested[:10]
+    else:
+        return error(
+            "VALIDATION_ERROR",
+            "command must be a string or a list of strings",
+            suggestion="Provide { command } with one command name or a list of up to 10.",
+            details={"field": "command"},
+        )
     available_names = [command.name for command in all_registered_commands]
     command_map = {command.name: command for command in all_registered_commands}
 
