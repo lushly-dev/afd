@@ -3,11 +3,11 @@ import { type CoverageCase, computeCoverage, GUIDE_PREFIX, schemaMembers } from 
 import {
 	type CollectedCases,
 	type CoverageHost,
-	collectCases,
+	collectMappedCases,
 	runSchemas,
 } from './coverage-run.js';
 import { computeGuideCoverage } from './guide-coverage.js';
-import { checkPack } from './pack.js';
+import { checkPack, packDigest } from './pack.js';
 import { buildPack, libraryTags, type PackCase, type PackExample } from './pack-build.js';
 import { PACK_TEXT_LIMITS } from './pack-schema.js';
 import { computePatternCoverage, hasPatternCoverageScope } from './pattern-coverage.js';
@@ -19,6 +19,7 @@ import type {
 	Observation,
 	PackBuildRequest,
 	PackBuildRun,
+	PackConfig,
 	PackIndex,
 	PatternCoverage,
 	SpecimenEntry,
@@ -139,43 +140,79 @@ function projection(
 	};
 }
 
-const byId = (cases: readonly CoverageCase[]) => {
-	const grouped = new Map<string, CoverageCase[]>();
+function packLibrary(pack: PackConfig, schemas: ComponentSchema[]) {
+	const tags = new Set(libraryTags(pack, schemas));
+	return new Map(
+		schemas.filter((schema) => tags.has(schema.tag)).map((schema) => [schema.tag, schema])
+	);
+}
+
+function comparison(
+	{ id, observation }: CoverageCase,
+	library: ReadonlyMap<string, ComponentSchema>
+) {
+	return {
+		id,
+		digest: packDigest(JSON.stringify(projection(observation, library))),
+		markup:
+			observation.manifest.checkpoint.name === 'after-run'
+				? packDigest(JSON.stringify(exampleMarkup(observation.channels.dom.raw)))
+				: undefined,
+		tags: [
+			...new Set(
+				observation.channels.elements
+					.map((element) => element.tag)
+					.filter((tag) => library.has(tag))
+			),
+		],
+	};
+}
+type Comparison = ReturnType<typeof comparison>;
+
+const byId = <T extends { id: string }>(cases: readonly T[]) => {
+	const grouped = new Map<string, T[]>();
 	for (const item of cases) grouped.set(item.id, [...(grouped.get(item.id) ?? []), item]);
 	return grouped;
 };
 
 /** One pass, with each failed case retried once. */
-async function pass(
+async function pass<T extends { id: string }>(
+	retain: (item: CoverageCase) => T,
 	host: PackHost,
 	request: PackBuildRequest,
 	entries: SpecimenEntry[],
 	schemas: ComponentSchema[],
 	progress?: (message: string) => void,
-	saved?: CollectedCases
-): Promise<CollectedCases & { retried: string[] }> {
+	saved?: CollectedCases<T>
+): Promise<CollectedCases<T> & { retried: string[] }> {
 	let completed = 0;
 	const first =
 		saved ??
-		(await collectCases(host, request, {
-			entries,
-			schemas,
-			onCaseComplete: () => {
-				completed++;
-				if (completed % 50 === 0 || completed === entries.length)
-					progress?.(`${completed}/${entries.length} cases completed`);
+		(await collectMappedCases(
+			host,
+			request,
+			{
+				entries,
+				schemas,
+				onCaseComplete: () => {
+					completed++;
+					if (completed % 50 === 0 || completed === entries.length)
+						progress?.(`${completed}/${entries.length} cases completed`);
+				},
 			},
-		}));
+			retain
+		));
 	if (!first.failed.length) return { ...first, retried: [] };
 	const retried = new Set(first.failed.map((item) => item.id));
 	progress?.(`Retrying ${retried.size} failed cases`);
-	const again = await collectCases(
+	const again = await collectMappedCases(
 		host,
 		{ ...request, workers: 1 },
-		{ entries: entries.filter((entry) => retried.has(entry.id)), schemas }
+		{ entries: entries.filter((entry) => retried.has(entry.id)), schemas },
+		retain
 	);
 	// A case that failed may have left captures from before its failure; only its retry counts.
-	const earlier = (cases: CoverageCase[]) => cases.filter((item) => !retried.has(item.id));
+	const earlier = (cases: T[]) => cases.filter((item) => !retried.has(item.id));
 	return {
 		...first,
 		cases: [...earlier(first.cases), ...again.cases],
@@ -201,7 +238,7 @@ export interface SavedPackPass {
 	/** The ids of the cases it ran, in configuration order. */
 	entries: string[];
 	timeoutMs: number | undefined;
-	pass: CollectedCases;
+	pass: CollectedCases<Comparison>;
 }
 
 /**
@@ -221,9 +258,12 @@ export async function capturePackPass(
 	const workers = request.workers ?? config.config.test?.workers ?? DEFAULT_SUITE_WORKERS;
 	const schemas =
 		known ?? (await runSchemas(host, undefined, { workers, timeoutMs: request.timeoutMs }));
+	const library = packLibrary(config.config.pack, schemas);
 	const entries = config.entries;
 	const pass = entries.length
-		? await collectCases(host, { ...request, workers }, { entries, schemas })
+		? await collectMappedCases(host, { ...request, workers }, { entries, schemas }, (item) =>
+				comparison(item, library)
+			)
 		: { entries, schemas, cases: [], guideCases: [], failed: [], skipped: 0, workers };
 	return {
 		bundle: host.bundle(),
@@ -337,14 +377,19 @@ function indexOf(
 	bundle: string,
 	config: string,
 	library: ReadonlyMap<string, ComponentSchema>,
-	passes: readonly CollectedCases[]
+	passes: readonly CollectedCases<CoverageCase | Comparison>[]
 ): PackIndex {
 	const cases: Record<string, Set<string>> = Object.fromEntries(
 		[...library.keys()].map((tag) => [tag, new Set<string>()])
 	);
 	for (const { cases: captured, guideCases, failed } of passes) {
-		for (const { id, observation } of [...captured, ...guideCases])
-			for (const element of observation.channels.elements) cases[element.tag]?.add(id);
+		for (const item of [...captured, ...guideCases]) {
+			const tags =
+				'tags' in item
+					? item.tags
+					: item.observation.channels.elements.map((element) => element.tag);
+			for (const tag of tags) cases[tag]?.add(item.id);
+		}
 		for (const { id } of failed) for (const tag of Object.keys(cases)) cases[tag]?.add(id);
 	}
 	return {
@@ -377,17 +422,15 @@ export async function runPack(
 	}
 	const workers = request.workers ?? config.config.test?.workers ?? DEFAULT_SUITE_WORKERS;
 	const schemas = await runSchemas(host, undefined, { workers, timeoutMs: request.timeoutMs });
-	const bySchema = new Map(schemas.map((schema) => [schema.tag, schema]));
-	const tags = new Set(libraryTags(pack, schemas));
-	const library = new Map([...bySchema].filter(([tag]) => tags.has(tag)));
+	const library = packLibrary(pack, schemas);
 	const { component } = request;
-	if (component !== undefined && !tags.has(component))
+	if (component !== undefined && !library.has(component))
 		throw new Error(
 			`${component} is not one of the library's components: a schema has to describe it, and its tag start with ${pack.prefix}.`
 		);
 	const { entries, selection } = select(host, request, library);
 
-	const none: CollectedCases & { retried: string[] } = {
+	const none: CollectedCases<never> & { retried: string[] } = {
 		entries,
 		schemas,
 		cases: [],
@@ -397,11 +440,15 @@ export async function runPack(
 		workers: 1,
 		retried: [],
 	};
-	const capturePass = async (number: number) => {
+	const capturePass = async <T extends { id: string }>(
+		number: number,
+		retain: (item: CoverageCase) => T
+	) => {
 		const phase = `Capture pass ${number}/2`;
 		progress?.(`${phase} (${entries.length} cases)`);
 		return entries.length
 			? pass(
+					retain,
 					host,
 					request,
 					entries,
@@ -430,48 +477,55 @@ export async function runPack(
 					'The kept pass was taken on this bundle, configuration, schemas, cases and timeout.',
 			}
 		: undefined;
-	const reusePass = async () => {
+	const full = (item: CoverageCase) => item;
+	const summarize = (item: CoverageCase) => comparison(item, library);
+	const reusePass = async (kept: SavedPackPass) => {
 		progress?.(`Capture pass 1/2 kept from an earlier run (${entries.length} cases)`);
 		return pass(
+			summarize,
 			host,
 			request,
 			entries,
 			schemas,
 			progress && ((message) => progress(`Capture pass 1/2 - ${message}`)),
-			{ ...(saved as SavedPackPass).pass, workers }
+			{ ...kept.pass, workers }
 		);
 	};
 	if (firstPass && !firstPass.reused) progress?.(`Not reusing a kept pass: ${firstPass.reason}`);
-	const one = saved ? await reusePass() : await capturePass(1);
-	const two = await capturePass(2);
+	// Fresh records use pass one. A contract's saved renders are comparison evidence only.
+	const kept = saved ? await reusePass(saved) : undefined;
+	const source = await capturePass(kept ? 2 : 1, full);
+	const otherPass = kept ?? (await capturePass(2, summarize));
+	const one = saved ? otherPass : source;
+	const two = saved ? source : otherPass;
 	progress?.('Comparing capture passes and computing coverage');
 	const failedIds = new Set([...one.failed, ...two.failed].map((item) => item.id));
 	const failed = [
 		...one.failed,
 		...two.failed.filter((item) => !one.failed.some((f) => f.id === item.id)),
 	].sort((a, b) => (a.id < b.id ? -1 : 1));
-	const firstById = byId([...one.cases, ...one.guideCases]);
-	const secondById = byId([...two.cases, ...two.guideCases]);
+	const sourceById = byId([...source.cases, ...source.guideCases]);
+	const otherById = byId([...otherPass.cases, ...otherPass.guideCases]);
 	const unstable: string[] = [];
 	const stable = new Set<string>();
 	// A case seen in one pass only did not show the same thing twice.
-	for (const id of new Set([...firstById.keys(), ...secondById.keys()])) {
+	for (const id of new Set([...sourceById.keys(), ...otherById.keys()])) {
 		if (failedIds.has(id)) continue;
-		const captures = firstById.get(id) ?? [];
-		const other = secondById.get(id);
-		const left = JSON.stringify(captures.map((item) => projection(item.observation, library)));
-		const right = JSON.stringify(
-			(other ?? []).map((item) => projection(item.observation, library))
-		);
-		if (left === right) stable.add(id);
+		const captures = sourceById.get(id) ?? [];
+		const other = otherById.get(id);
+		if (
+			other &&
+			captures.length === other.length &&
+			captures.every(
+				(item, i) =>
+					packDigest(JSON.stringify(projection(item.observation, library))) === other[i]?.digest
+			)
+		)
+			stable.add(id);
 		else unstable.push(id);
 	}
 	unstable.sort();
 	const keep = (cases: readonly CoverageCase[]) => cases.filter((item) => stable.has(item.id));
-	// With a kept first pass, the records come from pass 2, the one taken under the pack's options
-	// alone: the kept pass shared its story renders with the contract, and the comparison above
-	// sees only what a record's projection holds.
-	const source = saved ? two : one;
 	const cases = keep(source.cases);
 	const guideCases = keep(source.guideCases);
 
@@ -522,16 +576,15 @@ export async function runPack(
 	const remounted = await pool([...stable].sort(), one.workers, async (id) => {
 		const tag = componentOf.get(id);
 		if (!tag || !library.has(tag)) return;
-		const [original, second] = saved
-			? [afterRun(secondById.get(id)), afterRun(firstById.get(id))]
-			: [afterRun(firstById.get(id)), afterRun(secondById.get(id))];
+		const original = afterRun(sourceById.get(id));
+		const second = otherById.get(id)?.find((item) => item.markup !== undefined);
 		if (!original || !second) return;
 		const html = exampleMarkup(original.observation.channels.dom.raw);
 		const omit = (reason: string) => ({ tag, from: id, reason });
 		if (!html.includes(`<${tag}`)) {
 			return omit('Its markup does not hold the component.');
 		}
-		if (html !== exampleMarkup(second.observation.channels.dom.raw)) {
+		if (packDigest(JSON.stringify(html)) !== second.markup) {
 			return omit('Its markup differs between the two passes.');
 		}
 		if ([...html].length > PACK_TEXT_LIMITS.example) {
@@ -624,7 +677,7 @@ export async function runPack(
 	// Format 2 holds only verified, ungated, and out-of-context keep bases: any missing gated
 	// setup blocks packing with PATTERN_SETUP_MISSING (`spec.md` §5.5, §6.2).
 	for (const impl of patternCoverage?.implementations ?? []) {
-		if (impl.kind !== 'component' || !impl.tag || !tags.has(impl.tag)) continue;
+		if (impl.kind !== 'component' || !impl.tag || !library.has(impl.tag)) continue;
 		if (component && impl.tag !== component) continue;
 		const resolvedPattern = resolvePatternTarget(config.patterns, pack.library, config.root, {
 			library: impl.patternLibrary,
@@ -733,7 +786,7 @@ export async function runPack(
 		...(firstPass ? { firstPass } : {}),
 		...(component || !host.bundle()
 			? {}
-			: { index: indexOf(host.bundle() as string, config.digest, library, [one, two]) }),
+			: { index: indexOf(host.bundle() as string, config.digest, library, [source, otherPass]) }),
 		cases: {
 			total: entries.length,
 			passed: stable.size,
