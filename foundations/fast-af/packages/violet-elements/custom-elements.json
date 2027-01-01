@@ -4287,6 +4287,11 @@
             },
             {
               "kind": "field",
+              "name": "#handleBeforeToggle",
+              "privacy": "private"
+            },
+            {
+              "kind": "field",
               "name": "#handleViewportChange",
               "privacy": "private",
               "readonly": true
@@ -4299,6 +4304,16 @@
                 "text": "ElementInternals"
               },
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "#resetHexDraft",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",

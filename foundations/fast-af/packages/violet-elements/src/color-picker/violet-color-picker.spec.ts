@@ -412,6 +412,81 @@ describe("violet-color-picker", () => {
       await nextFrame();
     }
 
+    it.each(["close", "toggleOpen", "open"] as const)(
+      "discards unfinished text when %s closes and immediately reopens the editor",
+      async (method) => {
+        const picker = method === "close" ? await renderEmptyPicker() : await renderPicker();
+        const panel = picker.shadowRoot!.querySelector<HTMLElement>(".panel")!;
+        const input = picker.shadowRoot!.querySelector<HTMLInputElement>(".hex-input")!;
+        await afterOpenChange(picker, () => picker.toggleOpen());
+        input.value = "not a color";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        expect(picker.hexDraft).toBe("not a color");
+
+        const changes: Event[] = [];
+        picker.addEventListener("open-change", (event) => changes.push(event));
+        const toggled = new Promise<Event>((resolve) => {
+          panel.addEventListener("toggle", resolve, { once: true });
+        });
+        if (method === "open") {
+          picker.open = false;
+          picker.open = true;
+        } else {
+          picker[method]();
+          picker.toggleOpen();
+        }
+
+        expect(input.value).toBe(picker.currentSelectedColor);
+        expect(picker.hexDraft).toBe(picker.currentSelectedColor);
+        input.value = "#24";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+
+        expect(await toggled).toMatchObject({ oldState: "open", newState: "open" });
+        expect(changes).toEqual([]);
+        expect(input.value).toBe("#24");
+        expect(picker.hexDraft).toBe("#24");
+      },
+    );
+
+    it("keeps valid shorthand for the blur that follows closing", async () => {
+      const picker = await renderPicker();
+      const input = await openEditor(picker);
+      await userEvent.keyboard("#246");
+      await afterOpenChange(picker, () => {
+        picker.close();
+        // Some browsers restore focus immediately, others defer the blur.
+        input.blur();
+      });
+      expect(picker.value).toBe("#224466");
+      expect(input.value).toBe("#224466");
+    });
+
+    it("discards unfinished text on an outside click and reports light-dismiss", async () => {
+      const picker = await renderPicker();
+      const outside = document.createElement("button");
+      document.body.prepend(outside);
+      await afterOpenChange(picker, () => picker.toggleOpen());
+      // Keep blur from clearing the draft before native light dismissal.
+      picker.shadowRoot!.querySelector<HTMLInputElement>(".channel-input")!.focus();
+      const input = picker.shadowRoot!.querySelector<HTMLInputElement>(".hex-input")!;
+      input.value = "not a color";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const atClose: string[] = [];
+      picker.shadowRoot!.querySelector(".panel")!.addEventListener("beforetoggle", () => {
+        atClose.push(input.value);
+      });
+      const changes: unknown[] = [];
+      picker.addEventListener("open-change", (event) =>
+        changes.push((event as CustomEvent).detail),
+      );
+
+      await afterOpenChange(picker, () => userEvent.click(outside));
+      expect(atClose).toEqual(["#146ba0"]);
+      expect(changes).toEqual([{ open: false, reason: "light-dismiss" }]);
+      expect(input.value).toBe("#146ba0");
+      expect(picker.hexDraft).toBe("#146ba0");
+    });
+
     it("opens and closes via the open property and echoes open-change without a reason", async () => {
       const picker = await renderPicker();
       const panel = picker.shadowRoot?.querySelector(".panel") as HTMLElement;
