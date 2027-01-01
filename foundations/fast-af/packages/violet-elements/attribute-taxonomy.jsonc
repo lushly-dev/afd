@@ -1025,10 +1025,20 @@
       "property": "openOnFocus",
       "valueType": "boolean",
       "category": "behavior",
-      "definition": "Opens the component's popup list when its input receives focus, before anything is typed.",
-      "useFor": ["comboboxes whose choices a person should see before typing"],
+      "definition": "Opens the component's popup list when it receives focus, before anything is typed.",
+      "useFor": ["comboboxes whose choices a person should see before typing", "grid cell editors whose edit starts on the choices"],
       "doNotUseFor": ["opening a popup on hover", "the popup's current open state (use open)"],
-      "usedBy": ["violet-combobox"]
+      "usedBy": ["violet-combobox", "violet-data-grid-pill-select"]
+    },
+    {
+      "name": "no-search",
+      "property": "noSearch",
+      "valueType": "boolean",
+      "category": "behavior",
+      "definition": "Leaves out the search box a popup list shows by default.",
+      "useFor": ["lists short enough to read at a glance"],
+      "doNotUseFor": ["long lists", "disabling a search box that stays visible"],
+      "usedBy": ["violet-data-grid-pill-select"]
     },
     {
       "name": "locale",

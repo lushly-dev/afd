@@ -1423,6 +1423,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"no-search"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.no-search",
+			"text": "Leaves out the search box a popup list shows by default. Not for: long lists; disabling a search box that stays visible."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"open"
 				]
 			},
@@ -1438,7 +1448,7 @@
 			},
 			"basis": "authored",
 			"id": "taxonomy.open-on-focus",
-			"text": "Opens the component's popup list when its input receives focus, before anything is typed. Not for: opening a popup on hover; the popup's current open state (use open)."
+			"text": "Opens the component's popup list when it receives focus, before anything is typed. Not for: opening a popup on hover; the popup's current open state (use open)."
 		},
 		{
 			"appliesTo": {

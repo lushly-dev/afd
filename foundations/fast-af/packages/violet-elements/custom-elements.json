@@ -18317,7 +18317,32 @@
           "members": [
             {
               "kind": "field",
+              "name": "#focusTarget",
+              "privacy": "private",
+              "type": {
+                "text": "\"search\" | \"first\" | \"last\" | \"selected\" | null"
+              },
+              "default": "null",
+              "description": "What takes focus once the opening list is drawn."
+            },
+            {
+              "kind": "field",
+              "name": "#followFrame",
+              "privacy": "private",
+              "type": {
+                "text": "number"
+              },
+              "default": "0"
+            },
+            {
+              "kind": "field",
               "name": "#handleDocumentPointerDown",
+              "privacy": "private",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#handleFocusIn",
               "privacy": "private",
               "readonly": true
             },
@@ -18328,6 +18353,26 @@
               "readonly": true
             },
             {
+              "kind": "field",
+              "name": "#pressedClosed",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "Whether the press on the trigger began with the list closed, so its click must not close it."
+            },
+            {
+              "kind": "field",
+              "name": "#triggerVisibility",
+              "privacy": "private",
+              "type": {
+                "text": "IntersectionObserver | null"
+              },
+              "default": "null",
+              "description": "Sees the trigger leave every scroller around it, in any shadow root."
+            },
+            {
               "kind": "method",
               "name": "close",
               "privacy": "private",
@@ -18336,6 +18381,35 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "closeOnEscape",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "KeyboardEvent"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "closeToTrigger",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Moves focus before the list and its focused control are removed, so it never leaves this element."
             },
             {
               "kind": "field",
@@ -18407,6 +18481,31 @@
             },
             {
               "kind": "method",
+              "name": "focusNextOptionStartingWith",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "key",
+                  "type": {
+                    "text": "string"
+                  }
+                },
+                {
+                  "name": "currentIndex",
+                  "type": {
+                    "text": "number"
+                  }
+                }
+              ],
+              "description": "Type-ahead for a list with no search box: each press moves to the next match, wrapping round."
+            },
+            {
+              "kind": "method",
               "name": "focusOptionByIndex",
               "privacy": "private",
               "return": {
@@ -18447,7 +18546,19 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "description": "Without scrolling: a press elsewhere closes the list, and the page must not move under it."
+            },
+            {
+              "kind": "method",
+              "name": "followTrigger",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Keeps the list beside the trigger while it is open. Each frame reads where the trigger is,\nbecause scroll events of an outer shadow root, such as a dialog's body, do not reach this\nelement, and a changed search or option list resizes the panel."
             },
             {
               "kind": "method",
@@ -18466,6 +18577,25 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "method",
+              "name": "handleListKeydown",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "KeyboardEvent"
+                  }
+                }
+              ],
+              "description": "A long list, or a press between options, can put focus on the list itself."
             },
             {
               "kind": "method",
@@ -18556,6 +18686,28 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "handleTriggerMouseDown",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "description": "Keeps focus in an open list when the trigger is pressed."
+            },
+            {
+              "kind": "method",
+              "name": "hide",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Closes the list, returning focus to the trigger when it was in the list."
+            },
+            {
               "kind": "field",
               "name": "instanceId",
               "type": {
@@ -18579,6 +18731,18 @@
             },
             {
               "kind": "field",
+              "name": "noSearch",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "description": "Leaves out the search box; the list then opens with focus on the current option.",
+              "default": "false",
+              "attribute": "no-search",
+              "reflects": true
+            },
+            {
+              "kind": "field",
               "name": "open",
               "type": {
                 "text": "boolean"
@@ -18597,6 +18761,18 @@
               }
             },
             {
+              "kind": "field",
+              "name": "openOnFocus",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "description": "Opens the list when focus arrives, so a grid cell's edit starts on its choices. Choosing the\ncurrent option again also emits `change`, and Escape in the list also reaches the grid. The\nopen list covers a column's `editorHint`.",
+              "default": "false",
+              "attribute": "open-on-focus",
+              "reflects": true
+            },
+            {
               "kind": "method",
               "name": "openPanel",
               "privacy": "private",
@@ -18609,7 +18785,7 @@
                 {
                   "name": "focusTarget",
                   "type": {
-                    "text": "\"search\" | \"first\" | \"last\" | \"selected\""
+                    "text": "PanelFocusTarget"
                   }
                 }
               ]
@@ -18652,6 +18828,16 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "panelElement",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "HTMLElement | null"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "panelId",
               "type": {
@@ -18669,6 +18855,28 @@
               "privacy": "public",
               "attribute": "placeholder",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "positionPanel",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Puts the list below the trigger, above it when only that side has room, and in the viewport."
+            },
+            {
+              "kind": "method",
+              "name": "presentPanel",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Shows the drawn list beside the trigger, with the current option in view, and focuses it."
             },
             {
               "kind": "method",
@@ -18755,6 +18963,27 @@
             },
             {
               "kind": "method",
+              "name": "show",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Opens the list and moves focus into it: to the search box, or to the current option without one."
+            },
+            {
+              "kind": "method",
+              "name": "stopFollowingTrigger",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "triggerElement",
               "privacy": "private",
               "return": {
@@ -18836,6 +19065,24 @@
               },
               "default": "\"\"",
               "fieldName": "errorText"
+            },
+            {
+              "name": "open-on-focus",
+              "description": "Opens the list when focus arrives, so a grid cell's edit starts on its choices. Choosing the\ncurrent option again also emits `change`, and Escape in the list also reaches the grid. The\nopen list covers a column's `editorHint`.",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "openOnFocus"
+            },
+            {
+              "name": "no-search",
+              "description": "Leaves out the search box; the list then opens with focus on the current option.",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "noSearch"
             }
           ],
           "superclass": {

@@ -543,4 +543,307 @@ describe("violet-data-grid-pill-select", () => {
     expect(caret.borderBottomStyle).toBe("solid");
     expect(caret.borderLeftStyle).toBe("none");
   });
+
+  const shadowOf = <T extends HTMLElement>(
+    element: VioletDataGridPillSelect,
+    selector: string,
+  ): T => {
+    const match = element.shadowRoot?.querySelector<T>(selector);
+    if (!match) throw new Error(`Expected ${selector}.`);
+    return match;
+  };
+
+  it("keeps the list closed on focus and its search box shown unless asked otherwise", async () => {
+    const element = await renderPillSelect();
+    element.focus();
+    await nextFrame();
+    await nextFrame();
+    expect(element.open).toBe(false);
+
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".search")),
+    );
+  });
+
+  it("opens and closes through show() and hide()", async () => {
+    const element = await renderPillSelect();
+    element.show();
+    await vi.waitFor(() =>
+      expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".search")),
+    );
+
+    element.hide();
+    expect(element.open).toBe(false);
+    await nextFrame();
+    expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".trigger"));
+  });
+
+  it("opens in the top layer, outside an ancestor that clips and stacks", async () => {
+    const element = await renderPillSelect();
+    const clip = document.createElement("div");
+    clip.style.cssText = "overflow:hidden;block-size:32px;transform:translateX(0);z-index:0";
+    const cover = document.createElement("div");
+    cover.style.cssText = "position:relative;z-index:9;block-size:300px;background:white";
+    document.body.append(clip, cover);
+    clip.append(element);
+    element.show();
+
+    const option = await vi.waitFor(() =>
+      shadowOf(element, '[data-option-value="Direct Outside"]'),
+    );
+    await nextFrame();
+    const rect = option.getBoundingClientRect();
+    const hit = element.shadowRoot?.elementFromPoint(rect.left + 12, rect.top + rect.height / 2);
+    expect(hit?.closest(".option")).toBe(option);
+  });
+
+  it("lines the list up with the pill's start edge in both directions", async () => {
+    const element = await renderPillSelect();
+    const holder = document.createElement("div");
+    holder.style.cssText = "margin-left:20px;inline-size:300px";
+    document.body.append(holder);
+    holder.append(element);
+    for (const [dir, edge] of [
+      ["ltr", "left"],
+      ["rtl", "right"],
+    ] as const) {
+      holder.dir = dir;
+      element.show();
+      await vi.waitFor(() =>
+        expect(shadowOf(element, ".panel").matches(":popover-open")).toBe(true),
+      );
+      expect(shadowOf(element, ".panel").getBoundingClientRect()[edge]).toBeCloseTo(
+        shadowOf(element, ".trigger").getBoundingClientRect()[edge],
+        0,
+      );
+      element.hide();
+      await nextFrame();
+    }
+  });
+
+  it("closes when it is moved, and opens again for the focus that follows", async () => {
+    const element = await renderPillSelect();
+    element.openOnFocus = true;
+    element.focus();
+    await vi.waitFor(() => expect(shadowOf(element, ".panel").matches(":popover-open")).toBe(true));
+    const home = document.createElement("div");
+    document.body.append(home);
+    home.append(element);
+    await nextFrame();
+    expect(element.open).toBe(false);
+
+    element.focus();
+    await vi.waitFor(() => expect(shadowOf(element, ".panel").matches(":popover-open")).toBe(true));
+  });
+
+  it("stays beside its pill when a scroller in an outer shadow root moves or its options change", async () => {
+    const element = await renderPillSelect();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const scroller = document.createElement("div");
+    scroller.style.cssText = "overflow:auto;block-size:200px;margin-block-start:300px";
+    const inner = document.createElement("div");
+    inner.style.cssText = "block-size:900px;padding-block-start:80px";
+    host.attachShadow({ mode: "open" }).append(scroller);
+    scroller.append(inner);
+    const innerHost = document.createElement("div");
+    inner.append(innerHost);
+    innerHost.attachShadow({ mode: "open" }).append(element);
+    await nextFrame();
+    element.show();
+    await vi.waitFor(() => expect(shadowOf(element, ".panel").matches(":popover-open")).toBe(true));
+    const rect = (selector: string) => shadowOf(element, selector).getBoundingClientRect();
+    const gap = () => rect(".panel").top - rect(".trigger").bottom;
+    const before = gap();
+
+    scroller.scrollTop = 50;
+    await nextFrame();
+    await nextFrame();
+    expect(gap()).toBeCloseTo(before, 0);
+
+    element.hide();
+    element.show();
+    await nextFrame();
+    scroller.scrollTop = 20;
+    await nextFrame();
+    await nextFrame();
+    expect(gap()).toBeCloseTo(before, 0);
+
+    element.options = Array.from({ length: 30 }, (_, index) => ({
+      value: `choice-${index}`,
+      label: `Choice ${index}`,
+    }));
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+    expect(rect(".panel").bottom).toBeLessThanOrEqual(window.innerHeight);
+  });
+
+  it("closes once its pill scrolls out of view, and a press elsewhere lands without a jump", async () => {
+    const element = await renderPillSelect();
+    const scroller = document.createElement("div");
+    scroller.style.cssText = "overflow:auto;block-size:120px";
+    const spacer = document.createElement("div");
+    spacer.style.blockSize = "900px";
+    const outside = document.createElement("button");
+    outside.textContent = "Outside";
+    scroller.append(element, spacer);
+    document.body.append(scroller, outside);
+    await nextFrame();
+
+    element.show();
+    await vi.waitFor(() => expect(shadowOf(element, ".panel").matches(":popover-open")).toBe(true));
+    await nextFrame();
+    await nextFrame();
+    scroller.scrollTop = 300;
+    await vi.waitFor(() => expect(element.open).toBe(false));
+    expect(scroller.scrollTop).toBe(300);
+
+    // Pressing away while the pill is only partly in view does not scroll it back either.
+    scroller.scrollTop = 0;
+    element.show();
+    await vi.waitFor(() => expect(shadowOf(element, ".panel").matches(":popover-open")).toBe(true));
+    scroller.scrollTop = 14;
+    await nextFrame();
+    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true }));
+    expect(element.open).toBe(false);
+    expect(scroller.scrollTop).toBe(14);
+  });
+
+  it("marks only the current choice with a visible check", async () => {
+    const element = await renderPillSelect();
+    element.show();
+    await vi.waitFor(() => shadowOf(element, ".option"));
+
+    const marked = [...(element.shadowRoot?.querySelectorAll<HTMLElement>(".option") ?? [])]
+      .filter((option) => {
+        const mark = getComputedStyle(option, "::after");
+        return mark.content !== "none" && mark.borderBottomStyle === "solid";
+      })
+      .map((option) => option.dataset.optionValue);
+    expect(marked).toEqual(["Direct Cover"]);
+  });
+
+  it("brings a current choice below the fold into view when the list opens on its search", async () => {
+    const element = await renderPillSelect();
+    element.options = Array.from({ length: 30 }, (_, index) => ({
+      value: `choice-${index}`,
+      label: `Choice ${index}`,
+    }));
+    element.value = "choice-25";
+    element.show();
+    await vi.waitFor(() =>
+      expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".search")),
+    );
+
+    const list = shadowOf(element, ".options").getBoundingClientRect();
+    const current = shadowOf(element, '[data-option-value="choice-25"]').getBoundingClientRect();
+    expect(current.top).toBeGreaterThanOrEqual(list.top);
+    expect(current.bottom).toBeLessThanOrEqual(list.bottom);
+  });
+
+  it("draws its options in the host's font", async () => {
+    const element = await renderPillSelect();
+    element.style.setProperty("--violet-data-grid-font-family", "Georgia, serif");
+    element.show();
+    await vi.waitFor(() => shadowOf(element, ".option-pill"));
+    expect(getComputedStyle(shadowOf(element, ".option-pill")).fontFamily).toBe("Georgia, serif");
+  });
+
+  it("without its search box, opens on the current choice and keeps the arrow keys in the list", async () => {
+    const element = await renderPillSelect();
+    element.noSearch = true;
+    element.value = "Transplant Cover";
+    await nextFrame();
+    const active = () => element.shadowRoot?.activeElement?.getAttribute("data-option-value");
+
+    await userEvent.click(shadowOf(element, ".trigger"));
+    await vi.waitFor(() => expect(active()).toBe("Transplant Cover"));
+    expect(element.shadowRoot?.querySelector(".search")).toBeNull();
+
+    await userEvent.keyboard("{ArrowUp}{ArrowUp}");
+    expect(active()).toBe("Direct Cover");
+    await userEvent.keyboard("{End}");
+    expect(active()).toBe("Direct Outside");
+    await userEvent.keyboard("t");
+    expect(active()).toBe("Transplant Cover");
+    await userEvent.keyboard("d");
+    expect(active()).toBe("Direct Outside");
+    await userEvent.keyboard("d");
+    expect(active()).toBe("Direct Cover");
+
+    await userEvent.click(shadowOf(element, ".trigger"));
+    expect(element.open).toBe(false);
+    expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".trigger"));
+  });
+
+  it("with open-on-focus, opens for the Tab key and one press, and not when focus returns", async () => {
+    const element = await renderPillSelect();
+    element.openOnFocus = true;
+    element.noSearch = true;
+    const before = document.createElement("button");
+    before.textContent = "Before";
+    document.body.prepend(before);
+
+    before.focus();
+    await userEvent.keyboard("{Tab}");
+    await vi.waitFor(() =>
+      expect(element.shadowRoot?.activeElement?.getAttribute("role")).toBe("option"),
+    );
+    await userEvent.keyboard("{Escape}");
+    await nextFrame();
+    await nextFrame();
+    expect(element.open).toBe(false);
+    expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".trigger"));
+
+    before.focus();
+    await userEvent.click(shadowOf(element, ".trigger"));
+    await nextFrame();
+    expect(element.open).toBe(true);
+    await userEvent.click(shadowOf(element, ".trigger"));
+    expect(element.open).toBe(false);
+  });
+
+  it("keeps typing in the search box when it matches nothing", async () => {
+    const element = await renderPillSelect();
+    await userEvent.click(shadowOf(element, ".trigger"));
+    await vi.waitFor(() =>
+      expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".search")),
+    );
+    await userEvent.keyboard("zzz");
+    await vi.waitFor(() => shadowOf(element, ".empty"));
+    await userEvent.keyboard("{ArrowDown}{ArrowUp}{Backspace}");
+    expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".search"));
+    expect((shadowOf(element, ".search") as HTMLInputElement).value).toBe("zz");
+  });
+
+  it("closes with Escape when the list itself has focus", async () => {
+    const element = await renderPillSelect();
+    element.options = Array.from({ length: 30 }, (_, index) => ({
+      value: `choice-${index}`,
+      label: `Choice ${index}`,
+    }));
+    element.show();
+    await vi.waitFor(() => shadowOf(element, ".search"));
+    const list = shadowOf(element, ".options");
+    list.tabIndex = -1;
+    list.focus();
+    expect(element.shadowRoot?.activeElement).toBe(list);
+    await userEvent.keyboard("{Escape}");
+    expect(element.open).toBe(false);
+    expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".trigger"));
+  });
+
+  it("keeps focus and Escape working when it opens with no options", async () => {
+    const element = await renderPillSelect();
+    element.noSearch = true;
+    element.options = [];
+    element.show();
+    await vi.waitFor(() =>
+      expect(element.shadowRoot?.activeElement).toBe(shadowOf(element, ".trigger")),
+    );
+    await userEvent.keyboard("{Escape}");
+    expect(element.open).toBe(false);
+  });
 });

@@ -1,8 +1,15 @@
+import { html } from "@lushly-dev/fast-element";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
+import "./violet-data-grid.define";
 import "./violet-data-grid-pill-select.define";
-import type { VioletDataGridEditorOption } from "./violet-data-grid";
+import type {
+  VioletDataGrid,
+  VioletDataGridCellTemplateContext,
+  VioletDataGridChangeDetail,
+  VioletDataGridEditorOption,
+} from "./violet-data-grid";
 import type { VioletDataGridPillSelect } from "./violet-data-grid-pill-select";
 
 type PillSelectStoryArgs = {
@@ -217,6 +224,111 @@ export const Invalid: Story = {
       expect(trigger.hasAttribute("aria-invalid")).toBe(false);
       expect(trigger.hasAttribute("aria-errormessage")).toBe(false);
       expect(shadow.querySelector('[part="error-message"]')).toBeNull();
+    });
+  },
+};
+
+const sunOptions: VioletDataGridEditorOption[] = [
+  { value: "Full sun", label: "Full sun", tone: "gold" },
+  { value: "Part sun", label: "Part sun", tone: "olive" },
+  { value: "Shade", label: "Shade", tone: "blue" },
+];
+
+type PlantRow = { name: string; sun: string };
+
+const choiceEditorTemplate = html<VioletDataGridCellTemplateContext<PlantRow>>`
+    <violet-data-grid-pill-select
+        class="cell-editor"
+        data-cell-editor="custom"
+        data-commit-on-change="true"
+        data-row-id="${(x) => x.rowId}"
+        data-column-id="${(x) => x.columnId}"
+        control-label="${(x) => `Edit ${x.columnLabel} for ${x.rowLabel}`}"
+        open-on-focus
+        no-search
+        :value="${(x) => x.editValue ?? ""}"
+        :options="${(x) => x.editorOptions ?? []}"
+    ></violet-data-grid-pill-select>
+`;
+
+/** A short list without its search box, opened by the focus that arrives on it. */
+export const FewChoices: Story = {
+  args: { value: "Part sun", controlLabel: "Sun", placeholder: "Choose", options: sunOptions },
+  render: (args) => {
+    const element = renderPillSelect(args) as VioletDataGridPillSelect;
+    element.openOnFocus = true;
+    element.noSearch = true;
+    return element;
+  },
+  play: async ({ canvasElement }) => {
+    const element = canvasElement.querySelector(
+      "violet-data-grid-pill-select",
+    ) as VioletDataGridPillSelect;
+    element.focus();
+    await waitFor(() => {
+      const focused = element.shadowRoot?.activeElement as HTMLElement | null;
+      expect(focused?.dataset.optionValue).toBe("Part sun");
+      expect(focused?.getAttribute("aria-selected")).toBe("true");
+    });
+    expect(element.shadowRoot?.querySelector(".search")).toBeNull();
+  },
+};
+
+/** A grid column of fixed choices: an edit starts on the open list, and a choice ends it. */
+export const CellEditor: Story = {
+  args: { value: "Part sun", controlLabel: "Sun", placeholder: "Choose", options: sunOptions },
+  render: () => {
+    const grid = document.createElement("violet-data-grid") as VioletDataGrid;
+    grid.ariaLabel = "Plants";
+    grid.focusMode = "cell";
+    grid.stickyHeader = true;
+    grid.columns = [
+      { id: "name", label: "Plant", value: (row) => (row as PlantRow).name },
+      {
+        id: "sun",
+        label: "Sun",
+        editable: true,
+        editor: "custom",
+        value: (row) => (row as PlantRow).sun,
+        editorTemplate: choiceEditorTemplate,
+        editorOptions: sunOptions,
+      },
+    ];
+    grid.rows = ["Black currant", "Romanesco", "Sweet basil"].map((name) => ({
+      id: name,
+      label: name,
+      data: { name, sun: "Part sun" },
+    }));
+    grid.addEventListener("cell-change", (event) => {
+      const { rowId, value } = (event as CustomEvent<VioletDataGridChangeDetail>).detail;
+      grid.rows = grid.rows.map((row) =>
+        row.id === rowId
+          ? { ...row, data: { ...(row.data as PlantRow), sun: String(value) } }
+          : row,
+      );
+    });
+    return grid;
+  },
+  play: async ({ canvasElement }) => {
+    const grid = canvasElement.querySelector("violet-data-grid") as VioletDataGrid;
+    const cell = () =>
+      grid.shadowRoot?.querySelector<HTMLElement>(
+        'td[data-row-id="Romanesco"][data-column-id="sun"]',
+      );
+    await waitFor(() => expect(cell()).toBeTruthy());
+    grid.activeCell = { rowId: "Romanesco", columnId: "sun" };
+    grid.shadowRoot?.querySelector<HTMLElement>(".table-scroll")?.focus();
+    await userEvent.keyboard("{Enter}");
+    const focusedOption = () =>
+      (
+        grid.shadowRoot?.querySelector("violet-data-grid-pill-select")?.shadowRoot
+          ?.activeElement as HTMLElement | null
+      )?.dataset.optionValue;
+    await waitFor(() => expect(focusedOption()).toBe("Part sun"));
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    await waitFor(() => {
+      expect(grid.editingCell).toBeNull();
+      expect(cell()?.textContent).toContain("Shade");
     });
   },
 };
