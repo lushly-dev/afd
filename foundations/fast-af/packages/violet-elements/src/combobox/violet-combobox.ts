@@ -323,6 +323,8 @@ export class VioletCombobox extends FASTElement {
   #committedValue: string | null = null;
   #activeOption: VioletOption | null = null;
   #pendingInitialEmptyValue = false;
+  // Markup can still resolve a late option. Restored text never implies a choice.
+  #pendingSource: "markup" | "restore" | null = null;
   #syncingActive = false;
   #syncingSelection = false;
   /** The text and choice the last `change` carried, so a commit that changes neither is quiet. */
@@ -448,10 +450,13 @@ export class VioletCombobox extends FASTElement {
       this.#defaultExplicitEmpty = this.getAttribute("value") === "";
       this.#pendingInitialEmptyValue = this.#defaultExplicitEmpty;
     }
-    this.handleSlotChange();
+    this.#syncOptions(this.#defaultValue === undefined || this.#pendingSource === "markup");
     if (this.#defaultValue === undefined) {
       this.#defaultValue = this.getAttribute("value") ?? this.value;
       this.#defaultSelectedOptionValue = this.#selectedOption?.value ?? null;
+      if (!this.#selectedOption && this.hasAttribute("value")) {
+        this.#pendingSource = "markup";
+      }
     }
     this.#lastCommitted = this.#committedKey();
     this.#syncFormState();
@@ -535,7 +540,21 @@ export class VioletCombobox extends FASTElement {
   }
 
   public formStateRestoreCallback(state: File | string | FormData | null): void {
-    if (typeof state === "string") {
+    if (state instanceof FormData) {
+      const text = state.get("text");
+      const choice = state.get("choice");
+      if (typeof text !== "string" || (choice !== null && typeof choice !== "string")) {
+        return;
+      }
+      this.#pendingInitialEmptyValue = false;
+      this.#setSelectedOption(null);
+      this.value = text;
+      this.#committedValue = choice;
+      this.#pendingSource = "restore";
+      this.#syncOptions(false);
+      this.#lastCommitted = this.#committedKey();
+    } else if (typeof state === "string") {
+      // Older states contain only the submitted string. Keep their option lookup.
       this.#setSelectedOption(null);
       this.options.forEach((option) => {
         option.selected = false;
@@ -576,6 +595,11 @@ export class VioletCombobox extends FASTElement {
   }
 
   public handleSlotChange(): void {
+    this.#syncOptions(this.#pendingSource !== "restore");
+  }
+
+  // Only initialization and option changes infer a choice from the displayed text.
+  #syncOptions(inferChoice: boolean): void {
     const options = this.options;
     // While the panel is open with no active selection, the user is filtering; do not
     // auto-select a newly arrived option or overwrite their filter query.
@@ -596,7 +620,7 @@ export class VioletCombobox extends FASTElement {
       selected = getSelectedOption(options, this.#committedValue);
     }
 
-    if (!selected && !filteringOpen) {
+    if (inferChoice && !selected && !filteringOpen) {
       const lookupValue =
         this.value !== "" ? this.value : this.#pendingInitialEmptyValue ? "" : null;
       selected = getSelectedOption(options, lookupValue);
@@ -613,14 +637,21 @@ export class VioletCombobox extends FASTElement {
 
     if (selected) {
       this.#pendingInitialEmptyValue = false;
+      const restoring = this.#pendingSource === "restore";
+      const newChoice = this.#selectedOption !== selected && !restoring;
       this.#setSelectedOption(selected);
+      if (restoring && this.value !== selected.labelText) {
+        // The first slotchange can follow restoration of a separately edited label.
+        this.#pendingSource = "restore";
+      }
 
       if (
-        !this.open ||
-        hadSelection ||
-        !this.value ||
-        this.value === selected.value ||
-        normalizeMatchText(this.value) === normalizeMatchText(selected.labelText)
+        (inferChoice || newChoice) &&
+        (!this.open ||
+          hadSelection ||
+          !this.value ||
+          this.value === selected.value ||
+          normalizeMatchText(this.value) === normalizeMatchText(selected.labelText))
       ) {
         this.value = selected.labelText;
       }
@@ -630,8 +661,8 @@ export class VioletCombobox extends FASTElement {
       }
     } else if (
       this.#selectedOption !== null ||
-      this.#committedValue !== null ||
-      (!this.open && !this.value)
+      (this.#pendingSource !== "restore" &&
+        (this.#committedValue !== null || (!this.open && !this.value)))
     ) {
       const before = this.#committedKey();
       this.#setSelectedOption(null);
@@ -821,6 +852,10 @@ export class VioletCombobox extends FASTElement {
   }
 
   public valueChanged(): void {
+    if (this.#pendingSource === "restore" && this.#selectedOption === null) {
+      this.#committedValue = null;
+    }
+    this.#pendingSource = null;
     if (this.value !== "") {
       this.#pendingInitialEmptyValue = false;
     }
@@ -851,6 +886,7 @@ export class VioletCombobox extends FASTElement {
     if (this.#syncingSelection) {
       return;
     }
+    this.#pendingSource = null;
     this.#committedValue = this.selectedOptionValue === "" ? null : this.selectedOptionValue;
     if (this.$fastController.isConnected) {
       this.#selectedOption =
@@ -1050,6 +1086,7 @@ export class VioletCombobox extends FASTElement {
   }
 
   #setSelectedOption(option: VioletOption | null): void {
+    this.#pendingSource = null;
     this.#selectedOption = option;
     this.#committedValue = option ? option.value : null;
     this.#syncingSelection = true;
@@ -1172,6 +1209,9 @@ export class VioletCombobox extends FASTElement {
     if (this.#selectedOption) {
       return this.#selectedOption.value;
     }
+    if (this.#pendingSource === "restore" && this.#committedValue !== null) {
+      return this.#committedValue;
+    }
     return this.value || null;
   }
 
@@ -1194,7 +1234,13 @@ export class VioletCombobox extends FASTElement {
       this.#describedBy.schedule();
     }
     this.#internals.ariaInvalid = invalid ? "true" : "false";
-    this.#internals.setFormValue(submittedValue, submittedValue);
+    // A missing choice means free text. An empty string is a real option value.
+    const state = new FormData();
+    state.set("text", this.value);
+    if (this.#committedValue !== null) {
+      state.set("choice", this.#committedValue);
+    }
+    this.#internals.setFormValue(submittedValue, state);
 
     if (this.effectiveDisabled) {
       this.#internals.setValidity({});

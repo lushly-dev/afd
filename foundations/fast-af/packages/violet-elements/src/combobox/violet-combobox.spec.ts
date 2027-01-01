@@ -1063,6 +1063,125 @@ describe("violet-combobox", () => {
   });
 
   describe("form participation", () => {
+    for (const action of ["move", "restore"]) {
+      it.each([
+        { text: "North Station", choice: null },
+        { text: "North Station", choice: "north" },
+        { text: "Other", choice: "north" },
+        { text: "None", choice: "" },
+        { text: "Elsewhere", choice: null },
+      ])(`preserves "$text" with choice $choice on ${action}`, async ({ text, choice }) => {
+        const { form, combobox } = await renderForm((element) => {
+          element.append(createOption("North Station", "north"), createOption("None", ""));
+        });
+        const save = vi.spyOn(ElementInternals.prototype, "setFormValue");
+        onTestFinished(() => save.mockRestore());
+        if (choice !== null) {
+          combobox.selectValue(choice);
+        }
+        combobox.value = text;
+        await nextFrame();
+        const check = () => {
+          expect(getInput(combobox).value).toBe(text);
+          expect(combobox.value).toBe(text);
+          expect(combobox.selectedOptionValue).toBe(choice ?? "");
+          expect(
+            combobox.options.filter((option) => option.selected).map((option) => option.value),
+          ).toEqual(choice === null ? [] : [choice]);
+          expect(new FormData(form).get("source")).toBe(choice ?? text);
+        };
+        check();
+        const state = save.mock.calls.at(-1)?.[1];
+        if (action === "restore") {
+          combobox.selectValue("coop");
+          await nextFrame();
+        }
+        const event = vi.fn();
+        combobox.addEventListener("input", event);
+        combobox.addEventListener("change", event);
+        if (action === "move") {
+          const group = document.createElement("div");
+          form.append(group);
+          group.append(combobox);
+        } else {
+          combobox.formStateRestoreCallback(state ?? null);
+        }
+        await nextFrame();
+        check();
+        expect(event).not.toHaveBeenCalled();
+      });
+    }
+
+    it("shows the label of a choice assigned while detached", async () => {
+      const { form, combobox } = await renderForm();
+      combobox.selectValue("coop");
+      combobox.remove();
+      combobox.selectedOptionValue = "regional";
+      form.append(combobox);
+      await nextFrame();
+
+      expect(getInput(combobox).value).toBe("Regional catalog");
+      expect(new FormData(form).get("source")).toBe("regional");
+    });
+
+    it.each([
+      { text: "Local co-op", choice: null },
+      { text: "Other", choice: "coop" },
+    ])("keeps restored text through the first slot update ($text)", async ({ text, choice }) => {
+      const { form, combobox } = await renderForm();
+      const save = vi.spyOn(ElementInternals.prototype, "setFormValue");
+      onTestFinished(() => save.mockRestore());
+      if (choice !== null) {
+        combobox.selectValue(choice);
+      }
+      combobox.value = text;
+      const state = save.mock.calls.at(-1)?.[1];
+      const restored = document.createElement("violet-combobox") as VioletCombobox;
+      restored.name = "source";
+      restored.append(createOption("Local co-op", "coop"));
+      form.replaceChildren(restored);
+      restored.formStateRestoreCallback(state ?? null);
+      await nextFrame();
+
+      expect(restored.value).toBe(text);
+      expect(restored.selectedOptionValue).toBe(choice ?? "");
+      expect(new FormData(form).get("source")).toBe(choice ?? text);
+      restored.formStateRestoreCallback("coop");
+      expect(restored.selectedOptionValue).toBe("coop");
+      expect(restored.value).toBe("Local co-op");
+    });
+
+    it("keeps the restored choice while waiting for late options with duplicate labels", async () => {
+      const { form, combobox } = await renderForm();
+      const save = vi.spyOn(ElementInternals.prototype, "setFormValue");
+      onTestFinished(() => save.mockRestore());
+      combobox.selectValue("coop");
+      const state = save.mock.calls.at(-1)?.[1];
+      combobox.replaceChildren();
+      await nextFrame();
+      combobox.formStateRestoreCallback(state ?? null);
+      expect(new FormData(form).get("source")).toBe("coop");
+      combobox.append(createOption("Local co-op", "other"), createOption("Local co-op", "coop"));
+      await nextFrame();
+
+      expect(combobox.selectedOptionValue).toBe("coop");
+      expect(getOption(combobox, "coop").selected).toBe(true);
+    });
+
+    it("resolves a markup value when options arrive while disconnected", async () => {
+      const { form, combobox } = await renderForm((element) =>
+        element.setAttribute("value", "late"),
+      );
+      combobox.remove();
+      combobox.append(createOption("Late arrival", "late"));
+      await nextFrame();
+      form.append(combobox);
+      await nextFrame();
+
+      expect(combobox.selectedOptionValue).toBe("late");
+      expect(combobox.value).toBe("Late arrival");
+    });
+
     it("is form associated and reports its form", async () => {
       const { form, combobox } = await renderForm();
 
