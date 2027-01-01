@@ -23,8 +23,8 @@
 	"devDependencies": {
 		"@lushly-dev/violet-elements": "workspace:*",
 		"@types/ws": "^8.18.1",
-		"tsx": "^4.23.15",
-		"typescript": "^7.0.2",
+		"tsx": "^4.23.16",
+		"typescript": "^7.1.2",
 		"vite": "^8.3.0",
 		"vitest": "^5.1.2"
 	}
