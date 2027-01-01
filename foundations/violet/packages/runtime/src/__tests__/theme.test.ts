@@ -76,6 +76,7 @@ describe('ThemeManager', () => {
 		it('should not switch if already on theme', async () => {
 			// Set current theme to dark
 			await themes.apply('brand-dark');
+			vi.mocked(mockRuntime.getCurrentNodeId).mockReturnValue('brand-dark');
 			vi.clearAllMocks();
 
 			// Try to switch to dark again

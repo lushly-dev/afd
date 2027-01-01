@@ -225,6 +225,14 @@ function sourceTokens(source: VioletTokenSource, nodeId: string): Token[] {
 	});
 }
 
+// A source refusal is known synchronously, but callers still receive a rejected promise.
+// Keep it distinct from failures after a switch has started (e.g. a network error).
+const refusedSwitches = new WeakSet<Promise<unknown>>();
+
+export function wasRefused(request: Promise<unknown>): request is Promise<never> {
+	return refusedSwitches.has(request);
+}
+
 /**
  * VioletRuntime - Web SDK for dynamic token loading and application.
  *
@@ -518,10 +526,17 @@ export class VioletRuntime {
 	 * `source`; it may be omitted only to reapply the node it already holds.
 	 * An HTTP runtime refuses a source.
 	 */
-	async switchNode(nodeId: string, source?: VioletTokenSource): Promise<Token[]> {
-		// Checked before anything starts, so a refused switch supersedes nothing.
-		const preloaded = this.nextSource(nodeId, source);
+	switchNode(nodeId: string, source?: VioletTokenSource): Promise<Token[]> {
+		try {
+			return this.switchValidated(nodeId, this.nextSource(nodeId, source));
+		} catch (error) {
+			const refusal = Promise.reject(error);
+			refusedSwitches.add(refusal);
+			return refusal;
+		}
+	}
 
+	private async switchValidated(nodeId: string, preloaded: Token[] | null): Promise<Token[]> {
 		await this.init();
 
 		const generation = ++this.generation;
