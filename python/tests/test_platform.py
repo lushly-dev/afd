@@ -1,6 +1,8 @@
 """Tests for afd.platform module."""
 
+import asyncio
 import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -241,6 +243,36 @@ class TestExecCommand:
         result = await exec_command(["nonexistent_command_xyz123"])
         assert is_exec_error(result)
         assert result.error_code == ExecErrorCode.SPAWN_FAILED
+
+    async def test_timeout_stops_descendant(self, tmp_path):
+        # A listening socket closes on exit even if the orphan is still a zombie.
+        child = """
+import socket, time
+from pathlib import Path
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(64)
+    Path("port").write_text(str(sock.getsockname()[1]))
+    time.sleep(8)
+"""
+        parent = """
+import subprocess, sys
+subprocess.run([sys.executable, "-c", sys.argv[1]],
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+"""
+        result = await exec_command(
+            [sys.executable, "-c", parent, child], ExecOptions(timeout=1500, cwd=str(tmp_path))
+        )
+        assert result.error_code == ExecErrorCode.TIMEOUT
+        port = int((tmp_path / "port").read_text())
+        for _ in range(20):
+            with socket.socket() as probe:
+                probe.settimeout(0.1)
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    await asyncio.sleep(0.05)
+                    continue
+                return
+        pytest.fail("descendant still listening after timeout")
 
     async def test_timeout_kills_process(self):
         result = await exec_command(
