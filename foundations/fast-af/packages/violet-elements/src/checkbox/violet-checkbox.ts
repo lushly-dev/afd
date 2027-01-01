@@ -329,8 +329,8 @@ export class VioletCheckbox extends FASTElement {
   readonly #hostAriaObserver = new MutationObserver(() => this.#syncControlState());
   // A described-by target can appear after the host connects without the attribute changing, so focus re-links it.
   readonly #handleFocusIn = (): void => this.#syncDescribedBy();
-  #defaultChecked: boolean;
-  #defaultIndeterminate: boolean;
+  #defaultChecked?: boolean;
+  #defaultIndeterminate?: boolean;
 
   @observable
   declare public hasSupporting: boolean;
@@ -420,18 +420,12 @@ export class VioletCheckbox extends FASTElement {
     this.name = "";
     this.value = "on";
     this.required = false;
-    this.#defaultChecked = false;
-    this.#defaultIndeterminate = false;
   }
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultChecked = this.hasAttribute("checked")
-      ? this.getAttribute("checked") !== "false"
-      : this.checked;
-    this.#defaultIndeterminate = this.hasAttribute("indeterminate")
-      ? this.getAttribute("indeterminate") !== "false"
-      : this.indeterminate;
+    this.#defaultChecked ??= this.checked;
+    this.#defaultIndeterminate ??= this.indeterminate;
     this.#syncLabelState();
     this.#syncSupportingState();
     this.#syncControlState();
@@ -488,8 +482,8 @@ export class VioletCheckbox extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.checked = this.#defaultChecked;
-    this.indeterminate = this.#defaultIndeterminate;
+    this.checked = this.#defaultChecked ?? false;
+    this.indeterminate = this.#defaultIndeterminate ?? false;
   }
 
   public get explicitAriaLabel(): string | null {

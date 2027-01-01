@@ -213,7 +213,7 @@ export class VioletTimePicker extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValue = "";
+  #defaultValue?: string;
   readonly #describedBy = new HostDescribedByController(
     this,
     () => this.inputElement,
@@ -290,7 +290,7 @@ export class VioletTimePicker extends FASTElement {
   public connectedCallback(): void {
     super.connectedCallback();
     this.#syncInputElement();
-    this.#defaultValue = this.value;
+    this.#defaultValue ??= this.value ?? "";
     this.#syncFormState();
     this.#describedBy.connect();
   }
@@ -399,7 +399,7 @@ export class VioletTimePicker extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     // Also when the value is unchanged: an incomplete entry reads as "" and must go too.
     this.#syncInputElement(true);
     this.#syncFormState();

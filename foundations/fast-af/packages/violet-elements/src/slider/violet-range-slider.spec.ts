@@ -57,6 +57,34 @@ describe("violet-range-slider", () => {
     document.body.innerHTML = "";
   });
 
+  it.each([
+    ["40", "70"],
+    ["5", "10"], // The edited end is below the original start.
+  ])("resets a moved range slider from %s–%s to its first values", async (start, end) => {
+    const form = document.createElement("form");
+    const slider = document.createElement("violet-range-slider") as VioletRangeSlider;
+    slider.name = "level";
+    slider.valueStart = "20";
+    slider.valueEnd = "80";
+    form.append(slider);
+    document.body.append(form);
+    await nextFrame();
+    slider.valueStart = start;
+    slider.valueEnd = end;
+    await nextFrame();
+    form.appendChild(slider);
+    form.reset();
+    await nextFrame();
+
+    expect(form.checkValidity()).toBe(true);
+    expect(slider.valueStart).toBe("20");
+    expect(slider.shadowRoot?.querySelectorAll("input")[0].value).toBe("20");
+    expect(new FormData(form).get("level-start")).toBe("20");
+    expect(slider.valueEnd).toBe("80");
+    expect(slider.shadowRoot?.querySelectorAll("input")[1].value).toBe("80");
+    expect(new FormData(form).get("level-end")).toBe("80");
+  });
+
   it("names each thumb with the visible label followed by its own label", async () => {
     const slider = await renderRangeSlider(
       `<violet-range-slider label="Price"></violet-range-slider>`,

@@ -3244,18 +3244,16 @@
               "name": "#defaultChecked",
               "privacy": "private",
               "type": {
-                "text": "boolean"
-              },
-              "default": "false"
+                "text": "boolean | undefined"
+              }
             },
             {
               "kind": "field",
               "name": "#defaultIndeterminate",
               "privacy": "private",
               "type": {
-                "text": "boolean"
-              },
-              "default": "false"
+                "text": "boolean | undefined"
+              }
             },
             {
               "kind": "method",
@@ -4273,9 +4271,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
+                "text": "string | undefined"
               },
-              "default": "\"\"",
               "description": "The value when the picker was connected, which a form reset restores."
             },
             {
@@ -6319,9 +6316,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -28547,9 +28543,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -33357,9 +33352,8 @@
               "name": "#defaultFiles",
               "privacy": "private",
               "type": {
-                "text": "File[]"
-              },
-              "default": "[]"
+                "text": "File[] | undefined"
+              }
             },
             {
               "kind": "field",
@@ -42465,9 +42459,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "method",
@@ -44035,9 +44028,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -44755,9 +44747,8 @@
               "name": "#defaultExplicitValue",
               "privacy": "private",
               "type": {
-                "text": "string | null"
-              },
-              "default": "null"
+                "text": "string | null | undefined"
+              }
             },
             {
               "kind": "field",
@@ -47332,18 +47323,16 @@
               "name": "#defaultValueEnd",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
               "name": "#defaultValueStart",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -48540,9 +48529,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -50000,9 +49988,8 @@
               "name": "#defaultChecked",
               "privacy": "private",
               "type": {
-                "text": "boolean"
-              },
-              "default": "false"
+                "text": "boolean | undefined"
+              }
             },
             {
               "kind": "method",
@@ -52195,9 +52182,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -52889,9 +52875,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",
@@ -54690,9 +54675,8 @@
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
-                "text": "string"
-              },
-              "default": "\"\""
+                "text": "string | undefined"
+              }
             },
             {
               "kind": "field",

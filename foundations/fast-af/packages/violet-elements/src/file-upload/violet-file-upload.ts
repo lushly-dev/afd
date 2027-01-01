@@ -571,7 +571,7 @@ export class VioletFileUpload extends FASTElement {
   readonly supportingId: string;
   readonly errorId: string;
   readonly summaryId: string;
-  #defaultFiles: File[];
+  #defaultFiles?: File[];
   #dragDepth: number;
   #lastNativeSelectionKey: string;
   #invalidFromRejection: boolean;
@@ -626,7 +626,6 @@ export class VioletFileUpload extends FASTElement {
     this.supportingId = `violet-file-upload-supporting-${violetFileUploadCount}`;
     this.errorId = `violet-file-upload-error-${violetFileUploadCount}`;
     this.summaryId = `violet-file-upload-summary-${violetFileUploadCount}`;
-    this.#defaultFiles = [];
     this.#dragDepth = 0;
     this.#lastNativeSelectionKey = "";
     this.#invalidFromRejection = false;
@@ -654,7 +653,7 @@ export class VioletFileUpload extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultFiles = [...this.files];
+    this.#defaultFiles ??= [...this.files];
     this.#syncHostState();
     this.#syncFormState();
     // The browse button renders after this, so anchor validation to it once it has.
@@ -721,7 +720,7 @@ export class VioletFileUpload extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.files = [...this.#defaultFiles];
+    this.files = [...(this.#defaultFiles ?? [])];
     this.customValidationMessage = "";
     if (this.#invalidFromRejection) {
       this.#invalidFromRejection = false;

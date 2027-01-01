@@ -338,7 +338,7 @@ export class VioletSlider extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValue: string;
+  #defaultValue?: string;
   #activePointerId: number | null;
   /** An `input` has announced an edit that no `change` has committed yet. */
   #commitPending = false;
@@ -384,7 +384,6 @@ export class VioletSlider extends FASTElement {
     this.inputId = `violet-slider-${violetSliderCount}`;
     this.supportingTextId = `${this.inputId}-supporting`;
     this.errorTextId = `${this.inputId}-error`;
-    this.#defaultValue = "";
     this.#activePointerId = null;
     this.label = "";
     this.supportingText = "";
@@ -438,9 +437,9 @@ export class VioletSlider extends FASTElement {
     if (this.name && this.getAttribute("name") !== this.name) {
       this.setAttribute("name", this.name);
     }
-    this.#defaultValue = this.getAttribute("value") ?? this.value;
     this.#syncHostAttributes();
     this.#syncValue();
+    this.#defaultValue ??= this.value;
     this.#syncFormState();
     this.#describedBy.connect();
   }

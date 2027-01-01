@@ -422,8 +422,8 @@ export class VioletRangeSlider extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValueStart: string;
-  #defaultValueEnd: string;
+  #defaultValueStart?: string;
+  #defaultValueEnd?: string;
   #activeThumb: "start" | "end" | null;
   #activePointerId: number | null;
   /** An `input` has announced an edit that no `change` has committed yet. */
@@ -475,8 +475,6 @@ export class VioletRangeSlider extends FASTElement {
     this.labelId = `violet-range-slider-${violetRangeSliderCount}-label`;
     this.labelStartId = `violet-range-slider-${violetRangeSliderCount}-label-start`;
     this.labelEndId = `violet-range-slider-${violetRangeSliderCount}-label-end`;
-    this.#defaultValueStart = "";
-    this.#defaultValueEnd = "";
     this.#activeThumb = null;
     this.#activePointerId = null;
     this.label = "";
@@ -529,17 +527,18 @@ export class VioletRangeSlider extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultValueStart = this.getAttribute("value-start") ?? this.valueStart;
-    this.#defaultValueEnd = this.getAttribute("value-end") ?? this.valueEnd;
     this.#syncHostAttributes();
     this.#syncValues();
+    this.#defaultValueStart ??= this.valueStart;
+    this.#defaultValueEnd ??= this.valueEnd;
     this.#syncFormState();
     this.#describedBy.connect();
   }
 
   public formResetCallback(): void {
-    this.valueStart = this.#defaultValueStart || this.min || "0";
+    // Each assignment clamps the start to the end, which may still be below the original start.
     this.valueEnd = this.#defaultValueEnd || this.max || "100";
+    this.valueStart = this.#defaultValueStart || this.min || "0";
     this.#syncValues();
     this.#syncFormState();
   }

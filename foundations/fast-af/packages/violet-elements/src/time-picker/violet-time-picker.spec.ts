@@ -508,8 +508,10 @@ describe("violet-time-picker", () => {
       typeInto(picker, "14:00");
       expect(new FormData(form).get("start")).toBe("14:00");
 
+      form.appendChild(picker);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(true);
 
       expect(picker.value).toBe("09:30");
       expect(getInput(picker).value).toBe("09:30");
@@ -518,10 +520,15 @@ describe("violet-time-picker", () => {
 
     it("clears to empty on form reset when it started empty", async () => {
       const { form, picker } = await renderInForm();
+      picker.required = true;
       typeInto(picker, "14:00");
 
+      expect(picker.checkValidity()).toBe(true);
+      form.appendChild(picker);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(false);
+      expect(getInput(picker).value).toBe("");
 
       expect(picker.value).toBe("");
       expect(new FormData(form).has("start")).toBe(false);

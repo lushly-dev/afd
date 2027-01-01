@@ -451,21 +451,50 @@ describe("violet-text-field", () => {
       await userEvent.keyboard("-edited");
       expect(field.value).toBe("initial-edited");
 
+      (form as HTMLFormElement).appendChild(field);
       (form as HTMLFormElement).reset();
       await nextFrame();
+      expect((form as HTMLFormElement).checkValidity()).toBe(true);
 
       expect(field.value).toBe("initial");
       expect(input(field).value).toBe("initial");
       expect(new FormData(form as HTMLFormElement).get("email")).toBe("initial");
     });
 
+    it("resets a moved field whose value attribute was removed before connection", async () => {
+      const { field, form } = await renderField({
+        inForm: true,
+        configure: (el) => {
+          el.setAttribute("value", "initial");
+          el.removeAttribute("value");
+          el.required = true;
+        },
+      });
+      field.value = "typed";
+      await nextFrame();
+      (form as HTMLFormElement).appendChild(field);
+      (form as HTMLFormElement).reset();
+      await nextFrame();
+
+      expect(field.value).toBe("");
+      expect(input(field).value).toBe("");
+      expect(field.checkValidity()).toBe(false);
+      expect(new FormData(form as HTMLFormElement).get("email")).toBe("");
+    });
+
     it("resets to empty when no initial value was provided", async () => {
       const { field, form } = await renderField({ inForm: true });
+      field.required = true;
 
       field.value = "typed";
       await nextFrame();
+      expect(field.checkValidity()).toBe(true);
+      (form as HTMLFormElement).appendChild(field);
       (form as HTMLFormElement).reset();
       await nextFrame();
+      expect((form as HTMLFormElement).checkValidity()).toBe(false);
+      expect(input(field).value).toBe("");
+      expect(new FormData(form as HTMLFormElement).get("email")).toBe("");
 
       expect(field.value).toBe("");
     });

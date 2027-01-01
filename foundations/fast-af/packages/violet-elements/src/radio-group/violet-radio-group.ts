@@ -114,7 +114,7 @@ export class VioletRadioGroup extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValue: string;
+  #defaultValue?: string;
   #synchronizing: boolean;
 
   @observable
@@ -182,7 +182,6 @@ export class VioletRadioGroup extends FASTElement {
     super();
     this.#internals = this.attachInternals();
     this.#internals.role = "radiogroup";
-    this.#defaultValue = "";
     this.#synchronizing = false;
     this.radios = [];
     this.validationMessageText = "";
@@ -201,7 +200,7 @@ export class VioletRadioGroup extends FASTElement {
     super.connectedCallback();
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.handleSlotChange();
-    this.#defaultValue = this.value;
+    this.#defaultValue ??= this.value;
     this.#syncAccessibilityState();
     this.#syncFormState();
   }
@@ -242,7 +241,7 @@ export class VioletRadioGroup extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     this.#synchronizeRadios();
   }
 

@@ -11,9 +11,9 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-async function renderControl(): Promise<VioletSegmentedControl> {
+async function renderControl(initial = "overview"): Promise<VioletSegmentedControl> {
   document.body.innerHTML = `
-        <violet-segmented-control value="overview">
+        <violet-segmented-control value="${initial}">
             <violet-segment value="overview">Overview</violet-segment>
             <violet-segment value="planting">Planting</violet-segment>
             <violet-segment value="irrigation">Irrigation</violet-segment>
@@ -44,6 +44,25 @@ function trackChanges(control: VioletSegmentedControl): string[] {
 describe("violet-segmented-control", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it.each(["overview", ""])("resets a moved control to %s", async (initial) => {
+    const control = await renderControl(initial);
+    control.required = true;
+    const form = document.createElement("form");
+    document.body.append(form);
+    control.name = "view";
+    form.append(control);
+    control.value = "planting";
+    await nextFrame();
+    form.appendChild(control);
+    form.reset();
+    await nextFrame();
+
+    expect(control.value).toBe(initial);
+    expect(control.querySelector("[checked]")?.getAttribute("value") ?? "").toBe(initial);
+    expect(form.checkValidity()).toBe(Boolean(initial));
+    expect(new FormData(form).get("view")).toBe(initial || null);
   });
 
   it("fails validation when invalid, even with a value, and passes once invalid is cleared", async () => {

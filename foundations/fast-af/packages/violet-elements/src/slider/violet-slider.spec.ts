@@ -71,6 +71,26 @@ describe("violet-slider", () => {
     document.body.innerHTML = "";
   });
 
+  it("resets a moved slider to its first values", async () => {
+    const form = document.createElement("form");
+    const slider = document.createElement("violet-slider") as VioletSlider;
+    slider.name = "level";
+    slider.value = "30";
+    form.append(slider);
+    document.body.append(form);
+    await nextFrame();
+    slider.value = "60";
+    await nextFrame();
+    form.appendChild(slider);
+    form.reset();
+    await nextFrame();
+
+    expect(form.checkValidity()).toBe(true);
+    expect(slider.value).toBe("30");
+    expect(slider.shadowRoot?.querySelectorAll("input")[0].value).toBe("30");
+    expect(new FormData(form).get("level")).toBe("30");
+  });
+
   it("normalizes programmatic values against min, max, and step", async () => {
     const slider = await renderSlider({
       value: "43",
