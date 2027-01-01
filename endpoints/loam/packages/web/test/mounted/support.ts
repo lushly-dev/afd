@@ -1,19 +1,16 @@
 /** What the mounted suites share. */
 
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appPack } from '@lushly-dev/loam-cli';
 import type { Page } from 'playwright';
-import { kernelCall } from '../browser/harness';
+import { kernelCall, packOutput } from '../browser/harness';
 import type { UmbelInstance } from './umbel-fixture';
 
 const UMBEL_APP = fileURLToPath(new URL('../../../../apps/umbel', import.meta.url));
 
 /** `loam app pack` on the first-party headless `umbel` manifest (7.2). */
 export async function packUmbel(): Promise<string> {
-	const out = join(await mkdtemp(join(tmpdir(), 'loam-pack-umbel-')), 'package');
+	const out = await packOutput('umbel');
 	const result = await appPack({ dir: UMBEL_APP, out });
 	if (!result.out) throw new Error(JSON.stringify(result.report.refusals));
 	return out;

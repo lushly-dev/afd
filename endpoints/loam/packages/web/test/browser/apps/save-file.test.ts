@@ -3,8 +3,7 @@
  * slow read included, and a save nobody clicked for gives nothing. The desktop's half is `file_save`'s own tests and
  * Mail's in the desktop suite.
  */
-import { cp, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,6 +15,7 @@ import {
 	openApp,
 	openShell,
 	packApp,
+	packOutput,
 	serveDeployment,
 } from '../harness';
 
@@ -59,7 +59,7 @@ let browser: Browser;
 let site: DeploymentSite;
 
 beforeAll(async () => {
-	const directory = join(await mkdtemp(join(tmpdir(), 'loam-save-file-')), 'package');
+	const directory = await packOutput('save-file');
 	await cp(await packApp('hello'), directory, { recursive: true });
 	await rename(join(directory, 'dist/native.js'), join(directory, 'dist/hello.js'));
 	await writeFile(join(directory, 'dist/native.js'), MODULE);

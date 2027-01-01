@@ -40,7 +40,7 @@ import {
 	type Page,
 	webkit,
 } from 'playwright';
-import { onTestFailed } from 'vitest';
+import { afterAll, onTestFailed } from 'vitest';
 import { createMountRelay, type MountRelay } from '../mounted/mount-relay';
 
 /** The engines a suite can launch (#706): Chromium for every suite, Firefox and WebKit for those `vitest.engines.config.ts` names. */
@@ -249,6 +249,27 @@ export function loam(
 }
 
 const packed = new Map<string, Promise<string>>();
+const packDirectories = new Set<string>();
+
+/** Track the parent before packing so a rejected pack is cleaned up too. */
+export async function packOutput(key: string): Promise<string> {
+	const directory = await mkdtemp(join(tmpdir(), `loam-pack-${key}-`));
+	packDirectories.add(directory);
+	return join(directory, 'package');
+}
+
+afterAll(async () => {
+	// A failed Promise.all in setup can leave sibling packs writing their output.
+	await Promise.allSettled(packed.values());
+	packed.clear();
+	const directories = [...packDirectories];
+	packDirectories.clear();
+	const results = await Promise.allSettled(
+		directories.map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 3 }))
+	);
+	const failure = results.find((result) => result.status === 'rejected');
+	if (failure) throw failure.reason;
+});
 
 /** `loam app pack` on an app's built source, once a run, in a temporary directory. */
 export function packApp(
@@ -262,7 +283,7 @@ export function packApp(
 	const held = packed.get(key);
 	if (held) return held;
 	const pack = (async () => {
-		const out = join(await mkdtemp(join(tmpdir(), `loam-pack-${key}-`)), 'package');
+		const out = await packOutput(key);
 		const result = await appPack({
 			dir: join(APPS, app),
 			...(app === 'hello' ? { manifest: `manifests/${kind}.toml` } : {}),
