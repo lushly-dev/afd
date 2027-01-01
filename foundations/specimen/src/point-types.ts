@@ -6,6 +6,7 @@ export interface PointContextInput {
 	container?: { width: number; height?: number } | string;
 	theme?: SpecimenContext['theme'];
 	locale?: string;
+	pointer?: SpecimenContext['pointer'];
 	reducedMotion?: SpecimenContext['reducedMotion'];
 	motion?: SpecimenContext['motion'];
 	themeMedia?: SpecimenContext['themeMedia'];

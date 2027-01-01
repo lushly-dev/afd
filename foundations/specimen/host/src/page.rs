@@ -1116,6 +1116,13 @@ pub async fn emulate(page: &Page<'_>, context: &Value) -> Result<Viewport> {
         .get("reducedMotion")
         .and_then(Value::as_str)
         .unwrap_or("no-preference");
+    if let Some(pointer) = context.get("pointer").and_then(Value::as_str) {
+        page.send(
+            "Emulation.setTouchEmulationEnabled",
+            json!({ "enabled": pointer == "coarse" }),
+        )
+        .await?;
+    }
     let commands = [
         (
             "Emulation.setDeviceMetricsOverride",

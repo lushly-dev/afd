@@ -161,8 +161,14 @@ describe('point helpers and pure contracts (§4.0–§4.4)', () => {
 
 	it('converts string and structured context inputs and formats flat Point.context maps', () => {
 		expect(
-			normalizePointContextInput({ theme: 'dark', viewport: '1280x800', container: '375' })
+			normalizePointContextInput({
+				pointer: 'coarse',
+				theme: 'dark',
+				viewport: '1280x800',
+				container: '375',
+			})
 		).toEqual({
+			pointer: 'coarse',
 			theme: 'dark',
 			viewport: { width: 1280, height: 800 },
 			container: { width: 375 },
@@ -188,6 +194,11 @@ describe('point helpers and pure contracts (§4.0–§4.4)', () => {
 				viewport: { width: 1280, height: 800 },
 			})
 		).toEqual({ theme: 'dark', viewport: '1280x800' });
+		expect(formatPointContext({ ...defaultContext, pointer: 'fine' })).toEqual({
+			pointer: 'fine',
+			theme: 'light',
+			viewport: '1280x720',
+		});
 	});
 
 	it('builds bounded points with nearest-first ancestors, capped neighbourhood, 200-char text cap and zero page-wide data', () => {

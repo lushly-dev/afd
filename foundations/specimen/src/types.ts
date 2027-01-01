@@ -38,6 +38,7 @@ export interface SpecimenContext {
 	/** `high-contrast` is the light color scheme with `prefers-contrast: more`. */
 	theme: 'light' | 'dark' | 'high-contrast';
 	locale: string;
+	pointer?: 'coarse' | 'fine';
 	reducedMotion: 'reduce' | 'no-preference';
 	motion: 'natural' | 'settled';
 	/**

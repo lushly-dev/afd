@@ -18,6 +18,16 @@ import { type Discovery, discoverNativeBindings, discoverStories } from './stori
 import type { BenchConfig, BenchOptions, SpecimenContext, SpecimenEntry } from './types.js';
 import { parseConfig, parseContext } from './validate.js';
 
+/** The context axes the host emulates over CDP, so a story sees them as a real browser would. */
+export const HOST_EMULATES = [
+	'viewport',
+	'pixel-ratio',
+	'color-scheme',
+	'contrast',
+	'reduced-motion',
+	'pointer',
+	'locale',
+];
 export const defaultContext: SpecimenContext = {
 	viewport: { width: 1280, height: 720 },
 	theme: 'light',

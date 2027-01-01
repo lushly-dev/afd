@@ -54,6 +54,7 @@ export const pointContextInputSchema = z.strictObject({
 		.describe(CONTEXT_FIELD_HELP.container),
 	theme: requestContextSchema.shape.theme,
 	locale: requestContextSchema.shape.locale,
+	pointer: requestContextSchema.shape.pointer,
 	reducedMotion: requestContextSchema.shape.reducedMotion,
 	motion: requestContextSchema.shape.motion,
 	themeMedia: contextSchema.shape.themeMedia.describe(CONTEXT_FIELD_HELP.themeMedia),

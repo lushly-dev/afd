@@ -278,6 +278,10 @@ describe('captureContentHash and computeSetId', () => {
 		const scrollSetId = computeSetId(setInput(scrollHash));
 
 		expect(baseSetId).toMatch(SET_ID_PATTERN);
+		const input = setInput(baseHash);
+		const withPointer = (pointer: 'coarse' | 'fine') =>
+			computeSetId({ ...input, context: { ...input.context, pointer } });
+		expect(new Set([baseSetId, withPointer('coarse'), withPointer('fine')]).size).toBe(3);
 		expect(eventSetId).not.toBe(baseSetId);
 		expect(scrollSetId).not.toBe(baseSetId);
 		expect(eventSetId).not.toBe(scrollSetId);
