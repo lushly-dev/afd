@@ -126,10 +126,169 @@ jobs:
       AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
       AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Generated from queue.yml by pnpm ci:sync (#5398).
+      - id: first
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          filter: blob:none
+          fetch-depth: 100
+          persist-credentials: false
+      - name: Allow one repeat of a stalled checkout
+        if: steps.first.outcome == 'failure'
+        shell: bash
+        env:
+          STALL_SECONDS: '55'
+          WINDOW_SECONDS: '30'
+          SLOW_BYTES_PER_SECOND: '1000000'
+          DELAY_SECONDS: '10'
+        run: |
+          workspace=$(realpath "${GITHUB_WORKSPACE:?}")
+          # The Git processes of this checkout. Process names are cut to 15 characters.
+          ours() {
+            local pid
+            for pid in $(pgrep -x 'git|git-remote-http' || true); do
+              [ "$(readlink "/proc/$pid/cwd" || true)" != "$workspace" ] || echo "$pid"
+            done
+          }
+          # A line for each: its id, name and age in seconds, then over its connections their number,
+          # the bytes left to read, the bytes ever received, the milliseconds since the last, and
+          # the monotonic time of the reading. Of three quick looks it takes the one with the fewest
+          # bytes left: a look can fall between data arriving and Git reading it, while a slow runner
+          # is behind at every one.
+          measure() {
+            local pids pid process look now processes=''
+            pids=$(ours)
+            [ -n "$pids" ] || return 0
+            for pid in $pids; do
+              process=$(ps -o comm=,etimes= -p "$pid") || continue
+              processes+="$pid $process"$'\n'
+            done
+            [ -n "$processes" ] || return 0
+            for look in 1 2 3; do
+              read -r now _ < /proc/uptime
+              ss -Htnpi | awk -v now="$now" -v list="$processes" '
+                function field(name) {
+                  return match($0, name ":[0-9]+") ? substr($0, RSTART + length(name) + 1) + 0 : 0
+                }
+                BEGIN {
+                  n = split(list, lines, "\n")
+                  for (i = 1; i <= n; i++) {
+                    if (split(lines[i], parts) >= 3) {
+                      pid = parts[1]
+                      order[++count] = pid
+                      meta[pid] = parts[2] " " parts[3]
+                    }
+                  }
+                }
+                /^[^ \t-]/ {
+                  n_cur = 0
+                  split("", hit)
+                  rest = $0
+                  while (match(rest, /pid=[0-9]+,/)) {
+                    p = substr(rest, RSTART + 4, RLENGTH - 5)
+                    if ((p in meta) && !(p in hit)) {
+                      hit[p] = 1
+                      cur[++n_cur] = p
+                      links[p]++
+                      unread[p] += $2
+                    }
+                    rest = substr(rest, RSTART + RLENGTH)
+                  }
+                  next
+                }
+                n_cur > 0 && /^[ \t]/ {
+                  r = field("bytes_received")
+                  q = field("lastrcv")
+                  for (i = 1; i <= n_cur; i++) {
+                    p = cur[i]
+                    received[p] += r
+                    if (!(p in seen) || q < least[p]) { seen[p] = 1; least[p] = q }
+                  }
+                }
+                END {
+                  for (i = 1; i <= count; i++) {
+                    p = order[i]
+                    print i, p, meta[p], links[p] + 0, unread[p] + 0, received[p] + 0, least[p] + 0, now
+                  }
+                }'
+              [ "$look" -eq 3 ] || sleep 0.03
+            done | sort -s -n -k 1,1 -k 6,6 -k 5,5 | awk '!seen[$1]++ { $1 = ""; sub(/^ /, ""); print }'
+          }
+          # The logs are public: numbers only, and never an address.
+          report() {
+            local pid name age links unread received quiet _
+            [ -n "$1" ] || echo 'No Git process of this checkout is running.'
+            while read -r pid name age links unread received quiet _; do
+              [ -n "$pid" ] || continue
+              [ "$received" -gt 0 ] && quiet="$quiet ms ago" || quiet=never
+              echo "$name $pid: $age s old, $links connection(s), last data $quiet, $unread bytes unread, $received received"
+            done <<< "$1"
+          }
+          # The bytes ever received and reading time of each first fetch that has a connection and nothing left to read.
+          waiting() {
+            awk -v age="$STALL_SECONDS" '
+              $2 == "git-remote-http" && $3 >= age && $4 > 0 && $5 == 0 { print $1, $6, $8 }' <<< "$1"
+          }
+          before=$(measure)
+          report "$before"
+          speeds=''
+          if [ -n "$(waiting "$before")" ]; then
+            sleep "$WINDOW_SECONDS"
+            after=$(measure)
+            echo "After $WINDOW_SECONDS more seconds:"
+            report "$after"
+            # The bytes a second of each that waits at both looks and is under the limit,
+            # divided by the time actually elapsed between the two readings.
+            speeds=$(awk -v limit="$SLOW_BYTES_PER_SECOND" -v seconds="$WINDOW_SECONDS" '
+              NR == FNR { had[$1] = $2; at[$1] = $3; next }
+              $1 in had && $2 >= had[$1] {
+                elapsed = $3 - at[$1]
+                if (elapsed <= 0) elapsed = seconds
+                speed = int(($2 - had[$1]) / elapsed)
+                if (speed < limit) print speed
+              }
+            ' <(waiting "$before") <(waiting "$after"))
+          fi
+          if [ -z "$speeds" ]; then
+            echo '::error::The checkout failed, and not on a stalled or very slow first fetch, so it is not repeated.'
+            exit 1
+          fi
+          # Nothing of the first attempt reaches the second: its processes, files or credentials.
+          for _ in {1..50}; do
+            left=$(ours)
+            [ -n "$left" ] || break
+            kill -KILL $left 2>/dev/null || true
+            sleep 0.1
+          done
+          if [ -n "$left" ]; then
+            echo '::error::The stalled fetch is still running, so the checkout is not repeated.'
+            exit 1
+          fi
+          rm -f "${RUNNER_TEMP:?}"/git-credentials-*.config
+          find "$workspace" -mindepth 1 -delete
+          # For the step that measures a repeat that failed.
+          { declare -p workspace; declare -f ours measure report; } > "$RUNNER_TEMP/measure-checkout.sh"
+          echo "::warning::The first fetch stalled or was very slow (${speeds//$'\n'/, } bytes a second). Repeating the checkout once."
+          sleep "$DELAY_SECONDS"
+      - id: second
+        if: steps.first.outcome == 'failure'
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 100
+          persist-credentials: false
+      - name: Say that the repeat failed too
+        if: failure() && steps.second.outcome == 'failure'
+        shell: bash
+        run: |
+          source "${RUNNER_TEMP:?}/measure-checkout.sh"
+          report "$(measure)"
+          echo '::error::The repeated checkout failed too, so this job fails. A git-remote-http listed above is a fetch that was not done when its time ran out. If none is, the checkout says why it failed.'
+          exit 1
+      - name: Confirm the commit under test
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # End of generated checkout.
       - id: host
         run: node scripts/affected.mjs gate --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path packages/examples/todo/backends/rust/ --path foundations/specimen/defaults/pack/ --path foundations/specimen/fixtures/pack/ --path foundations/specimen/schema/pack/ --path foundations/specimen/docs/pack-format.md --path foundations/fast-af/packages/violet-elements/pack/ --path foundations/fast-af/packages/violet-elements/specimen.config.json --path foundations/fast-af/packages/violet-elements/package.json --path .cargo/config.toml --path architecture.json --path spec/plugin-manifest.core.v1.json --path spec/vectors/plugin-manifest.json --path .github/workflows/umbel.yml
       # The conformance job checks Umbel against AFD's clients; the Loam OS host is downstream of

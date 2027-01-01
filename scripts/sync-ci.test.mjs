@@ -170,7 +170,7 @@ test('repository workflows and generated suites are in sync with workflow-graph.
 	assert.equal(result.suites, Object.keys(WORKFLOW_GRAPH).length);
 });
 
-test('syncCi detects workflow path drift and suites.generated.mjs drift and repairs both with --write', (t) => {
+test('syncCi detects and repairs path, checkout and generated suite drift', (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'afd-sync-ci-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	mkdirSync(join(dir, '.github'), { recursive: true });
@@ -181,7 +181,11 @@ test('syncCi detects workflow path drift and suites.generated.mjs drift and repa
 		join(dir, 'scripts/affected/suites.generated.mjs')
 	);
 
-	// Plant drift in one workflow path filter and in suites.generated.mjs.
+	// The recovery step is generated from queue.yml even for the original pilot.
+	const health = join(dir, '.github/workflows/health-dashboard.yml');
+	const original = readFileSync(health, 'utf8');
+	writeFileSync(health, original.replace('fetch-depth: 100', 'fetch-depth: 1'));
+
 	const rustPath = join(dir, '.github/workflows/rust.yml');
 	const rustOrig = readFileSync(rustPath, 'utf8');
 	writeFileSync(rustPath, rustOrig.replace("      - '.cargo/config.toml'\n", ''), 'utf8');
@@ -191,15 +195,18 @@ test('syncCi detects workflow path drift and suites.generated.mjs drift and repa
 
 	const check = syncCi(dir, { write: false });
 	assert.deepEqual(check.drifted, [
+		'.github/workflows/health-dashboard.yml',
 		'.github/workflows/rust.yml',
 		'scripts/affected/suites.generated.mjs',
 	]);
 
 	const fixed = syncCi(dir, { write: true });
 	assert.deepEqual(fixed.drifted, [
+		'.github/workflows/health-dashboard.yml',
 		'.github/workflows/rust.yml',
 		'scripts/affected/suites.generated.mjs',
 	]);
+	assert.equal(readFileSync(health, 'utf8'), original);
 	assert.deepEqual(syncCi(dir, { write: false }).drifted, []);
 
 	// Removing push.paths completely is rejected instead of passing silently.
