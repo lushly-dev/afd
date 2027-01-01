@@ -891,25 +891,22 @@ struct StdioServer::State {
         }
         const Json action = member(arguments, "action");
         if (!action.is_string() || action.get_ref<const std::string&>().empty()) {
-            // The actions the caller is shown: those of the active context.
+            // Use one context-filtered listing for action hints and spelling suggestions.
+            // Group membership comes from the original definitions, before host filtering.
+            std::set<std::string> member_names;
+            for (const auto& command : members) {
+                member_names.insert(command->definition.name);
+            }
             std::string actions;
             std::vector<std::string> names;
-            const auto visible = listing_filter ? callable(info.active_context, context) : members;
-            for (const auto& command : visible) {
-                if (listing_filter) {
-                    names.push_back(command->definition.name);
-                    if (std::none_of(members.begin(), members.end(), [&](const auto& candidate) {
-                            return candidate->definition.name == command->definition.name;
-                        }))
-                        continue;
-                }
-                if (in_context(command->definition, info.active_context)) {
+            for (const auto& command : callable(info.active_context, context)) {
+                names.push_back(command->definition.name);
+                if (member_names.count(command->definition.name)) {
                     actions += (actions.empty() ? "" : ", ") +
                                surface::command_action(command->definition);
                 }
             }
-            // Preserve grouped routing even when all its actions were omitted.
-            if (listing_filter && actions.empty())
+            if (actions.empty())
                 return tool_result(failure(detail::unknown_command(name, names, true)));
             return tool_result(failure(create_error(
                 error_codes::INVALID_GROUPED_CALL,
