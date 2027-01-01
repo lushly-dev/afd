@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { KeyBook } from './book.js';
 import {
 	createKeyHost,
 	type KeyApp,
@@ -932,6 +933,100 @@ describe('a person’s key, used by an app that never sees it (#6509)', () => {
 			void waiting;
 		}
 	});
+
+	it.each([
+		{ checked: true, same: false },
+		{ checked: false, same: false },
+		{ checked: false, same: true },
+	])(
+		'keeps the later save’s date and check result (checked=$checked, same key=$same)',
+		async ({ checked, same }) => {
+			const { store } = mapStore();
+			const state = await mkdtemp(join(tmpdir(), 'loam-keys-'));
+			cleanups.push(() => rm(state, { recursive: true, force: true }));
+			const looking = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			let now = 0;
+			const book = new KeyBook({
+				name: 'loam-keys',
+				apps: [],
+				file: join(state, 'keys.json'),
+				now: () => now,
+				store: {
+					...store,
+					async read(...args) {
+						const snapshot = await store.read(...args);
+						if (now === 0) {
+							looking.resolve();
+							await release.promise;
+						}
+						return snapshot;
+					},
+				},
+			});
+			const earlier = book.save('gemini', CANARY.gemini, !checked);
+			await looking.promise;
+			now = 1000;
+			await book.save('gemini', same ? CANARY.gemini : `${CANARY.gemini}2`, checked);
+			now = 2000;
+			release.resolve();
+			await earlier;
+			expect((await book.list()).services.find(({ id }) => id === 'gemini')).toMatchObject({
+				saved: new Date(1000).toISOString(),
+				checked,
+			});
+		}
+	);
+
+	it.each([true, false])(
+		'keeps the replacement after a late write acknowledgment (same key=%s)',
+		async (same) => {
+			const { store } = mapStore();
+			const state = await mkdtemp(join(tmpdir(), 'loam-keys-'));
+			cleanups.push(() => rm(state, { recursive: true, force: true }));
+			const reading = Promise.withResolvers<void>();
+			const written = Promise.withResolvers<void>();
+			const replaced = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			const resumeFirst = Promise.withResolvers<void>();
+			let reads = 0;
+			let writes = 0;
+			const book = new KeyBook({
+				name: 'loam-keys',
+				apps: [],
+				file: join(state, 'keys.json'),
+				store: {
+					...store,
+					async write(...args) {
+						await store.write(...args);
+						if (++writes === 2) {
+							written.resolve();
+							await replaced.promise;
+						}
+					},
+					async read(...args) {
+						const snapshot = await store.read(...args);
+						if (++reads === 1) reading.resolve();
+						else if (reads === 2) replaced.resolve();
+						if (reads === 1) await resumeFirst.promise;
+						else if (reads === 2) await finish.promise;
+						return snapshot;
+					},
+				},
+			});
+			const first = book.save('gemini', `${CANARY.gemini}1`, false);
+			await reading.promise;
+			const middle = book.save('gemini', CANARY.gemini, false);
+			await written.promise;
+			const last = book.save('gemini', same ? CANARY.gemini : `${CANARY.gemini}2`, true);
+			await middle;
+			finish.resolve();
+			await last;
+			resumeFirst.resolve();
+			await first;
+			expect((await book.list()).services.find(({ id }) => id === 'gemini')?.checked).toBe(true);
+		}
+	);
 
 	it('leaves None in place when an earlier choice is still waiting for the store', async () => {
 		const { store } = mapStore({ gemini: CANARY.gemini });
