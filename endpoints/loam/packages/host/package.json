@@ -30,7 +30,7 @@
 	},
 	"dependencies": {
 		"@better-auth/oauth-provider": "1.7.32",
-		"@hono/node-server": "2.1.6",
+		"@hono/node-server": "2.2.0",
 		"@lushly-dev/afd-client": "workspace:*",
 		"@lushly-dev/afd-core": "workspace:*",
 		"@lushly-dev/afd-server": "workspace:*",
@@ -41,7 +41,7 @@
 		"@lushly-dev/loam-kernel": "workspace:*",
 		"@lushly-dev/loam-manifest": "workspace:*",
 		"@lushly-dev/local-db": "workspace:*",
-		"@modelcontextprotocol/client": "2.4.0",
+		"@modelcontextprotocol/client": "2.6.0",
 		"better-auth": "1.7.32",
 		"hono": "4.13.17",
 		"nodemailer": "10.6.1",
@@ -50,7 +50,7 @@
 	"devDependencies": {
 		"@types/node": "^26.6.12",
 		"@vitest/coverage-v8": "^5.1.2",
-		"ajv": "^8.20.0",
+		"ajv": "^8.21.0",
 		"happy-dom": "^21.0.4",
 		"rimraf": "^6.1.4",
 		"smtp-server": "3.21.11",
