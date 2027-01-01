@@ -105,6 +105,9 @@ std::string_view tool_strategy_name(ToolStrategy strategy) noexcept;
 /// A grouped tool's name for a command; `std::nullopt` or an empty name is `general`.
 using GroupBy = std::function<std::optional<std::string>(const CommandDefinition& command)>;
 
+/// Synchronous host decision for one exposed command on one listing.
+using IsCommandListed = std::function<bool(const CommandDefinition&, const CommandContext&)>;
+
 /// The `_meta` key a client sets to `true` to acknowledge a confirm-gated call.
 inline constexpr std::string_view confirm_meta_key = "dev.afd/confirm";
 
@@ -358,6 +361,7 @@ struct SkillCatalog {
 };
 
 /// The request a context is built for, as `StdioServerOptions::context_hook` sees it (`tools/call`,
+/// `tools/list` with `is_command_listed`,
 /// and `subscriptions/listen` / `resources/subscribe` when `resource_subscriptions` is enabled).
 struct RequestInfo {
     /// The negotiated (2025) or requested (2026-07-28) protocol version.
@@ -414,11 +418,11 @@ struct StdioServerOptions {
     /// milliseconds. The call then fails as unanswered, so one unanswered form cannot hold up the
     /// connection for good. Default: 10 minutes, as long as an answer counts.
     std::int64_t elicitation_timeout_ms = 600000;
-    /// Called for every `tools/call` — and for `subscriptions/listen` and `resources/subscribe`
-    /// when `resource_subscriptions` is enabled — after the server filled the context (`surface`
-    /// MCP, an `agent` actor, and for `tools/call` a trace id and cancellation), to add what the
-    /// host knows, such as the actor's id, verified credentials, or trusted context-field values.
-    /// Never set `approval` here from anything the request carries.
+    /// Called for every `tools/call` and filtered `tools/list` — and for `subscriptions/listen` and
+    /// `resources/subscribe` when `resource_subscriptions` is enabled — after the server filled the
+    /// context (`surface` MCP, an `agent` actor, and for `tools/call` a trace id and cancellation),
+    /// to add what the host knows, such as the actor's id, verified credentials, or trusted
+    /// context-field values. Never set `approval` here from anything the request carries.
     std::function<void(CommandContext& context, const RequestInfo& request)> context_hook;
     /// Called if `serve` stops before `in` reaches EOF (for example, when writing to `out`
     /// fails), so a host using a blocking input stream can close or unblock `in` before the
@@ -450,6 +454,10 @@ struct StdioServerOptions {
     /// Receives internal hook errors (such as exceptions thrown by `can_subscribe`,
     /// `context_hook`, or audience predicates) without leaking details to the MCP caller.
     std::function<void(std::string_view message)> on_error;
+    /// Ask afresh on each listing, after context_hook. False or an exception omits the
+    /// command. Modern tools/list is then private with zero TTL. Enforce access separately:
+    /// the predicate never gates execution. Parallel batch steps may call it concurrently.
+    IsCommandListed is_command_listed;
 };
 
 /// Sends a request (`{"method", "params"}`) to the client and returns its `result`, or
@@ -487,7 +495,7 @@ public:
     /// thread watches for `notifications/cancelled` and elicitation responses while a call runs.
     void serve(std::istream& in, std::ostream& out);
 
-    /// The tools `tools/list` returns with no active context, by the server's strategy.
+    /// The tools `tools/list` returns with no active context, using empty request metadata.
     [[nodiscard]] Json tools() const;
 
     /// Publishes a resource update notification (`spec/resource-subscriptions.md`, RS4) to every

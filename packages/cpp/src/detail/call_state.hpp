@@ -36,6 +36,8 @@ struct CallState {
     bool direct_call = false;
     std::shared_ptr<DirectApprovalState> direct_approval;
     bool remote = false;
+    std::shared_ptr<const std::function<bool(const CommandDefinition&, const CommandContext&)>>
+        is_command_listed;
     std::optional<std::string> tool_strategy;
     std::optional<std::vector<std::string>> first_class_tools;
     std::shared_ptr<McpApprovalRelay> mcp_approval_relay;

@@ -18,6 +18,7 @@
 #include "detail/exceptions.hpp"
 #include "detail/idempotency.hpp"
 #include "detail/json_io.hpp"
+#include "detail/listing.hpp"
 #include "detail/meta_keys.hpp"
 #include "detail/middleware_tag.hpp"
 #include "detail/output_budget.hpp"
@@ -142,6 +143,14 @@ std::string issue_summary(const ValidationFailure& failure) {
 }
 
 } // namespace
+
+CommandError detail::unknown_command(std::string_view name,
+                                     const std::vector<std::string>& candidates, bool remote) {
+    return create_error(error_codes::COMMAND_NOT_FOUND,
+                        "Command '" + truncate_name(name) + "' not found",
+                        {.suggestion = not_found_suggestion(name, candidates, remote),
+                         .recovery = call_recovery(not_found_listing(candidates, remote))});
+}
 
 // TypeScript's notFoundSuggestion. The unknown name is untrusted and never echoed. It names a
 // tool only where the host provides it (spec/error-codes.md, D4): afd-discover for a remote call
@@ -608,10 +617,8 @@ CommandRegistry::validate_command_for_atomic(std::string_view name, const Json& 
         }
     }
     if (!command) {
-        return create_error(error_codes::COMMAND_NOT_FOUND,
-                            "Command '" + truncate_name(name) + "' not found",
-                            {.suggestion = not_found_suggestion(name, candidates, remote),
-                             .recovery = call_recovery(not_found_listing(candidates, remote))});
+        detail::filter_suggestions(*this, context, candidates);
+        return detail::unknown_command(name, candidates, remote);
     }
     const auto& definition = command->definition;
     if (context.surface && !is_exposed_to(definition.expose, *context.surface)) {
@@ -821,10 +828,8 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     // 1-2. Lookup and exposure. A command hidden from this surface is reported as not exposed,
     // and never offered as a suggestion.
     if (!command) {
-        return failure(create_error(
-            error_codes::COMMAND_NOT_FOUND, "Command '" + truncate_name(name) + "' not found",
-            {.suggestion = not_found_suggestion(name, candidates, remote),
-             .recovery = call_recovery(not_found_listing(candidates, remote))}));
+        detail::filter_suggestions(*this, context, candidates);
+        return failure(detail::unknown_command(name, candidates, remote));
     }
     const auto& definition = command->definition;
     if (context.surface && !is_exposed_to(definition.expose, *context.surface)) {

@@ -20,6 +20,7 @@
 
 #include "detail/call_state.hpp"
 #include "detail/json_io.hpp"
+#include "detail/listing.hpp"
 #include "detail/output_budget.hpp"
 
 namespace afd {
@@ -48,8 +49,9 @@ CommandDefinition bootstrap_command(std::string name, std::string description, J
 
 /// The commands a call may have described: those exposed to MCP and available in its active
 /// context (the scope's, when the MCP server set one).
-std::vector<std::shared_ptr<const RegisteredCommand>> describable(const CommandRegistry& registry,
-                                                                  const CommandContext& context) {
+std::vector<std::shared_ptr<const RegisteredCommand>>
+describable(const CommandRegistry& registry, const CommandContext& context,
+            std::vector<std::string>* first_class = nullptr) {
     std::optional<std::string> active =
         context.context_scope ? context.context_scope->active() : context.active_context;
     // An empty name is no context, as the registry's own check reads it.
@@ -57,7 +59,16 @@ std::vector<std::shared_ptr<const RegisteredCommand>> describable(const CommandR
         active.reset();
     }
     std::vector<std::shared_ptr<const RegisteredCommand>> commands;
-    for (auto& command : registry.list_by_exposure(Interface::mcp)) {
+    auto visible = detail::listed_commands(registry, context);
+    // Hybrid first-class metadata spans contexts and ignores afd-help's search filter.
+    if (first_class && context.call_state && context.call_state->is_command_listed) {
+        std::erase_if(*first_class, [&](const auto& name) {
+            return std::none_of(visible.begin(), visible.end(), [&](const auto& command) {
+                return command->definition.name == name;
+            });
+        });
+    }
+    for (auto& command : visible) {
         const auto& contexts = command->definition.contexts;
         if (!active || contexts.empty() ||
             std::find(contexts.begin(), contexts.end(), *active) != contexts.end()) {
@@ -134,11 +145,11 @@ CommandResult afd_help(const CommandRegistry& registry, const Json& input,
     const std::string needle = lower(filter);
 
     const detail::CallState* call_state = detail::read_call_state(context);
-    const std::optional<std::vector<std::string>>* first_class_tools =
-        call_state && call_state->first_class_tools ? &call_state->first_class_tools : nullptr;
+    auto first_class_tools = call_state ? call_state->first_class_tools : std::nullopt;
     Json commands = Json::array();
     Json grouped = Json::object();
-    for (const auto& command : describable(registry, context)) {
+    for (const auto& command :
+         describable(registry, context, first_class_tools ? &*first_class_tools : nullptr)) {
         const auto& definition = command->definition;
         if (filtered) {
             const bool tag_match =
@@ -151,9 +162,8 @@ CommandResult afd_help(const CommandRegistry& registry, const Json& input,
             }
         }
         Json info = help_entry(definition, full);
-        if (first_class_tools &&
-            std::find((*first_class_tools)->begin(), (*first_class_tools)->end(),
-                      definition.name) != (*first_class_tools)->end()) {
+        if (first_class_tools && std::find(first_class_tools->begin(), first_class_tools->end(),
+                                           definition.name) != first_class_tools->end()) {
             info["firstClass"] = true;
         }
         const std::string category = definition.category && !definition.category->empty()
@@ -173,7 +183,7 @@ CommandResult afd_help(const CommandRegistry& registry, const Json& input,
         output["toolStrategy"] = *call_state->tool_strategy;
     }
     if (first_class_tools) {
-        output["firstClassTools"] = **first_class_tools;
+        output["firstClassTools"] = *first_class_tools;
     }
     if (!registry.context_fields().empty()) {
         Json fields = Json::array();

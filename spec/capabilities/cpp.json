@@ -663,9 +663,12 @@
 			"evidence": ["packages/cpp/tests/mcp_tools_test.cpp"]
 		},
 		"mcp.host-listing": {
-			"status": "planned",
-			"note": "(#6487)",
-			"evidence": []
+			"status": "yes",
+			"note": "(`StdioServerOptions::is_command_listed`)",
+			"evidence": [
+				"packages/cpp/include/afd/mcp_stdio.hpp",
+				"packages/cpp/tests/mcp_tools_test.cpp"
+			]
 		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",

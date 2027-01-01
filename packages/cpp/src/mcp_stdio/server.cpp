@@ -37,6 +37,7 @@
 #include "detail/hmac.hpp"
 #include "detail/idempotency.hpp"
 #include "detail/json_io.hpp"
+#include "detail/listing.hpp"
 #include "detail/output_budget.hpp"
 #include "detail/sha256.hpp"
 #include "mcp_stdio/resources.hpp"
@@ -122,6 +123,10 @@ definition_of(const std::shared_ptr<const RegisteredCommand>& command) {
 struct StdioServer::State {
     const CommandRegistry& registry;
     StdioServerOptions options;
+    std::shared_ptr<const IsCommandListed> listing_filter =
+        options.is_command_listed
+            ? std::make_shared<const IsCommandListed>(std::move(options.is_command_listed))
+            : nullptr;
     std::string key;
     // The 2025 connection: set by initialize.
     bool initialized = false;
@@ -374,9 +379,9 @@ struct StdioServer::State {
 
     /// The commands exposed to MCP and available in `active`, in registration order.
     [[nodiscard]] std::vector<std::shared_ptr<const RegisteredCommand>>
-    callable(const std::optional<std::string>& active) const {
+    callable(const std::optional<std::string>& active, const CommandContext& context) const {
         std::vector<std::shared_ptr<const RegisteredCommand>> commands;
-        for (auto& command : registry.list_by_exposure(Interface::mcp)) {
+        for (auto& command : detail::listed_commands(registry, context)) {
             if (in_context(command->definition, active)) {
                 commands.push_back(std::move(command));
             }
@@ -405,7 +410,8 @@ struct StdioServer::State {
         return surface::default_command_group(command);
     }
 
-    [[nodiscard]] Json tools(const std::optional<std::string>& active = std::nullopt) const {
+    [[nodiscard]] Json tools(const std::optional<std::string>& active,
+                             const CommandContext& context) const {
         // Every strategy lists the five meta-tools first, in the hybrid order (#533).
         Json tools = Json::array();
         for (const auto* name :
@@ -416,26 +422,11 @@ struct StdioServer::State {
         // context; hybrid then lists its first-class tools in configured order (H3, H4).
         if (options.tool_strategy == ToolStrategy::lazy ||
             options.tool_strategy == ToolStrategy::hybrid) {
-            if (!options.contexts.empty()) {
-                for (const auto name : afd_context_command_names) {
-                    if (const auto command = registry.get(name);
-                        command && is_exposed_to(command->definition.expose, Interface::mcp)) {
-                        tools.push_back(command_tool(command->definition));
-                    }
-                }
-            }
-            if (options.tool_strategy == ToolStrategy::hybrid) {
-                for (const auto& name : *options.first_class_tools) {
-                    // `create` checked each; one unregistered or unexposed since is left out.
-                    if (const auto command = registry.get(name);
-                        command && is_exposed_to(command->definition.expose, Interface::mcp)) {
-                        tools.push_back(command_tool(command->definition));
-                    }
-                }
-            }
+            for (const auto& command : surface::strategy_commands(registry, options, context))
+                tools.push_back(command_tool(command->definition));
             return tools;
         }
-        const auto commands = callable(active);
+        const auto commands = callable(active, context);
         const auto entries = listed(commands);
         if (options.tool_strategy == ToolStrategy::individual) {
             for (const auto& entry : entries) {
@@ -443,20 +434,12 @@ struct StdioServer::State {
             }
             return tools;
         }
-        std::vector<std::pair<std::string, std::vector<const surface::Listed*>>> groups;
-        for (const auto& entry : entries) {
-            const std::string group = group_of(*entry.command);
-            auto it = std::find_if(groups.begin(), groups.end(),
-                                   [&](const auto& existing) { return existing.first == group; });
-            if (it == groups.end()) {
-                groups.emplace_back(group, std::vector<const surface::Listed*>{&entry});
-            } else {
-                it->second.push_back(&entry);
-            }
-        }
-        for (const auto& [group, members] : groups) {
-            tools.push_back(surface::grouped_tool(group, members));
-        }
+        surface::append_groups(tools, entries, [&](const auto& command) {
+            // Group by the original prerequisites, even when the description omits some.
+            const auto original =
+                listing_filter && options.group_by ? registry.get(command.name) : nullptr;
+            return group_of(original ? original->definition : command);
+        });
         return tools;
     }
 
@@ -607,6 +590,11 @@ struct StdioServer::State {
         }
         context.context_scope = scope;
         cs.remote = true;
+        cs.is_command_listed = listing_filter;
+        // The registry applies the scope on dispatch. Meta-tools and tools/list
+        // bypass dispatch, so their predicates need the same active context here.
+        if (listing_filter && scope)
+            context.active_context = info.active_context;
         cs.tool_strategy = std::string(tool_strategy_name(options.tool_strategy));
         cs.first_class_tools = options.tool_strategy == ToolStrategy::hybrid
                                    ? options.first_class_tools
@@ -905,12 +893,24 @@ struct StdioServer::State {
         if (!action.is_string() || action.get_ref<const std::string&>().empty()) {
             // The actions the caller is shown: those of the active context.
             std::string actions;
-            for (const auto& command : members) {
+            std::vector<std::string> names;
+            const auto visible = listing_filter ? callable(info.active_context, context) : members;
+            for (const auto& command : visible) {
+                if (listing_filter) {
+                    names.push_back(command->definition.name);
+                    if (std::none_of(members.begin(), members.end(), [&](const auto& candidate) {
+                            return candidate->definition.name == command->definition.name;
+                        }))
+                        continue;
+                }
                 if (in_context(command->definition, info.active_context)) {
                     actions += (actions.empty() ? "" : ", ") +
                                surface::command_action(command->definition);
                 }
             }
+            // Preserve grouped routing even when all its actions were omitted.
+            if (listing_filter && actions.empty())
+                return tool_result(failure(detail::unknown_command(name, names, true)));
             return tool_result(failure(create_error(
                 error_codes::INVALID_GROUPED_CALL,
                 "Grouped tool '" + name + "' requires an 'action' parameter",
@@ -945,14 +945,15 @@ struct StdioServer::State {
                       context);
     }
 
-    Json afd_discover(const Json& arguments, const RequestInfo& info) {
+    Json afd_discover(const Json& arguments, const RequestInfo& info,
+                      const CommandContext& context) {
         auto parsed = surface::parse_meta_args(
             "afd-discover", arguments,
             "Provide optional { category, tag, tagMode, search, includeMutation, limit, offset }");
         if (!parsed) {
             return tool_result(failure(parsed.error()));
         }
-        const auto commands = callable(info.active_context);
+        const auto commands = callable(info.active_context, context);
         std::vector<const CommandDefinition*> definitions;
         for (const auto& command : commands) {
             definitions.push_back(&command->definition);
@@ -960,7 +961,7 @@ struct StdioServer::State {
         return tool_result(surface::discover(definitions, *parsed));
     }
 
-    Json afd_detail(const Json& arguments, const RequestInfo& info) {
+    Json afd_detail(const Json& arguments, const RequestInfo& info, const CommandContext& context) {
         auto parsed = surface::parse_meta_args(
             "afd-detail", arguments,
             "Provide { command: \"command-name\" } or { command: [\"name-1\", \"name-2\"] } (max "
@@ -968,7 +969,7 @@ struct StdioServer::State {
         if (!parsed) {
             return tool_result(failure(parsed.error()));
         }
-        const auto commands = callable(info.active_context);
+        const auto commands = callable(info.active_context, context);
         const auto entries = listed(commands);
         std::vector<const surface::Listed*> pointers;
         std::vector<std::string> names;
@@ -1505,10 +1506,10 @@ struct StdioServer::State {
             return afd_pipe(arguments, params, info, ask, context);
         }
         if (name == "afd-discover") {
-            return afd_discover(arguments, info);
+            return afd_discover(arguments, info, context);
         }
         if (name == "afd-detail") {
-            return afd_detail(arguments, info);
+            return afd_detail(arguments, info, context);
         }
         // 2. A grouped tool: under `grouped`, and under every other strategy when no exposed
         // command has the name, so a grouped call keeps working whichever list is served (#2632).
@@ -1628,12 +1629,18 @@ struct StdioServer::State {
                 }
             }
             if (method == "tools/list") {
-                Json result{{"tools", tools(info.active_context)}};
+                CommandContext context;
+                if (listing_filter) {
+                    context = call_context(info, cancellation, scope);
+                    if (!context.trace_id)
+                        return error_response(id, -32603, "Internal error");
+                }
+                Json result{{"tools", tools(info.active_context, context)}};
                 if (!modern) {
                     return response(id, std::move(result));
                 }
-                result["ttlMs"] = ttl_ms();
-                result["cacheScope"] = "public";
+                result["ttlMs"] = listing_filter ? 0 : ttl_ms();
+                result["cacheScope"] = listing_filter ? "private" : "public";
                 return response(id, modern_result(std::move(result)));
             }
             if (method == "tools/call") {
@@ -1899,7 +1906,13 @@ std::optional<std::string> StdioServer::handle_message(std::string_view line,
 }
 
 Json StdioServer::tools() const {
-    return state_->tools();
+    CommandContext context;
+    if (state_->listing_filter) {
+        context = state_->call_context({}, {}, nullptr);
+        if (!context.trace_id)
+            return Json::array();
+    }
+    return state_->tools(std::nullopt, context);
 }
 
 std::optional<std::string>

@@ -8,6 +8,7 @@
 #include "afd/errors.hpp"
 #include "afd/json.hpp"
 #include "afd/mcp_stdio.hpp"
+#include "afd/registry.hpp"
 #include "afd/result.hpp"
 
 #include <functional>
@@ -45,6 +46,15 @@ struct Listed {
     Json tool;
     bool accepts_confirm = false;
 };
+
+/// The context and first-class tools for lazy and hybrid, in advertised order.
+std::vector<std::shared_ptr<const RegisteredCommand>>
+strategy_commands(const CommandRegistry& registry, const StdioServerOptions& options,
+                  const CommandContext& context);
+
+/// Append one grouped tool per group in first appearance order.
+void append_groups(Json& tools, const std::vector<Listed>& entries,
+                   const std::function<std::string(const CommandDefinition&)>& group_of);
 
 /// The grouped tool `group` of `members`: `{ action, params }`, `_meta.actions`, and the actions'
 /// schemas as `params.anyOf` when they fit in 8,192 UTF-16 code units and hold no `$ref`.
