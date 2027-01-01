@@ -1,6 +1,7 @@
 import { Updates } from "@lushly-dev/fast-element";
 
 import type { VioletDataGrid } from "./violet-data-grid";
+import { resolveCellEditability } from "./violet-data-grid-editability";
 import {
   beginEditingState,
   cancelEditingState as clearEditingState,
@@ -50,6 +51,7 @@ export class VioletDataGridEditSessionController {
   #editorRestoreFrame: number | null = null;
   #editingEditorElement: VioletCellEditorLike | null = null;
   #nextEditingSessionId = 0;
+  #shownReason: { location: VioletDataGridCellLocation; text: string } | null = null;
   #editingSession: VioletDataGridEditingSession | null = null;
   #resolvingEditingSessionId: number | null = null;
   #presentationRetainingSessionId: number | null = null;
@@ -174,6 +176,10 @@ export class VioletDataGridEditSessionController {
   public retainForPresentationChange(): void {
     this.#captureActiveEditorSelection();
     this.#cancelEditIfSourceTargetInvalidated();
+    const shown = this.#shownReason;
+    if (shown && this.#sourceEditability(shown.location)?.reason !== shown.text) {
+      this.clearShownReason();
+    }
     this.#presentationRetainingSessionId = this.#editingSession?.id ?? null;
   }
 
@@ -326,6 +332,11 @@ export class VioletDataGridEditSessionController {
       cell ? editStringForRawValue(cell.rawValue) : "",
     );
     if (!nextState) {
+      this.clearShownReason();
+      if (cell?.readonlyReason) {
+        this.#shownReason = { location, text: cell.readonlyReason };
+        this.#grid.editAnnouncement = cell.readonlyReason;
+      }
       return;
     }
 
@@ -339,6 +350,14 @@ export class VioletDataGridEditSessionController {
     this.#grid.editingValue = nextState.editingValue;
     this.#grid.editingCell = nextState.editingCell;
     this.#grid.$emit("edit-start", location);
+  }
+
+  /** Takes down the reason a cell could not be edited, and leaves any other status alone. */
+  public clearShownReason(): void {
+    if (this.#shownReason && this.#grid.editAnnouncement === this.#shownReason.text) {
+      this.#grid.editAnnouncement = "";
+    }
+    this.#shownReason = null;
   }
 
   public commitActiveEdit(): boolean {
@@ -589,13 +608,19 @@ export class VioletDataGridEditSessionController {
     if (!location) {
       return;
     }
-    const rowExists = (this.#grid.rows ?? []).some((row) => row.id === location.rowId);
-    const column = (this.#grid.columns ?? []).find(
-      (candidate) => candidate.id === location.columnId,
-    );
-    if (!rowExists || !column?.editable || column.editor === "checkbox") {
+    const source = this.#sourceEditability(location);
+    if (!source?.editable || source.editor === "checkbox") {
       this.cancelActiveEdit();
     }
+  }
+
+  /** What the current `rows` and `columns` say, which may not be presented yet. */
+  #sourceEditability({ rowId, columnId }: VioletDataGridCellLocation) {
+    const row = (this.#grid.rows ?? []).find((candidate) => candidate.id === rowId);
+    const column = (this.#grid.columns ?? []).find((candidate) => candidate.id === columnId);
+    return row && column
+      ? { ...resolveCellEditability(column, row.data), editor: column.editor }
+      : null;
   }
 
   #observeOverlayGeometry(targets: Element[]): void {

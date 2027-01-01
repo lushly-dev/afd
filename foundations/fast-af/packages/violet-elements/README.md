@@ -497,3 +497,5 @@ The drag handle keeps its small visual square with a transparent 24 × 24 CSS px
 pointer target inside the selected corner cell. Grid navigation and editing keys
 remain available; the labelled fill buttons are separate Tab stops before the grid.
 For custom fill controls or larger ranges, call `fillSelection(direction, count)`.
+If the application does not handle `cell-fill`, set `noFill` to remove the handle and the
+buttons.

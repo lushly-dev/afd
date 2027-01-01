@@ -5,11 +5,13 @@ import {
   editorOptionsForColumn as resolveEditorOptionsForColumn,
   serializeCellValue as serializeGridCellValue,
 } from "./violet-data-grid-data";
+import { isEditableColumn, resolveCellEditability } from "./violet-data-grid-editability";
 import { decorateRowWithInteractionCache } from "./violet-data-grid-interaction";
 import { firstCellLocation as resolveFirstCellLocation } from "./violet-data-grid-navigation";
 import type {
   VioletDataGridCellLocation,
   VioletDataGridCellRange,
+  VioletDataGridColumn,
   VioletDataGridEditorOption,
   VioletDataGridRow,
   VioletInteractionSnapshot,
@@ -65,6 +67,7 @@ export interface VioletPresentationSourceColumnLike<RowData = unknown> {
   headerPart?: string;
   cellPart?: string;
   editable?: boolean;
+  editableFor?: VioletDataGridColumn<RowData>["editableFor"];
   editor?: "text" | "number" | "checkbox" | "select" | "custom";
   cellTemplate?: ContentTemplate;
   editorTemplate?: ContentTemplate;
@@ -325,6 +328,7 @@ export function createPresentedCell<RowData, EditorOption>(
 ) {
   const rawValue = options.cellValueFor(row, column);
   const editor = column.source.editor ?? "text";
+  const { editable, reason } = resolveCellEditability(column.source, row.data);
   const cellId =
     options.cellIdPrefixForRow !== undefined && column.sanitizedId !== undefined
       ? `${options.cellIdPrefixForRow}-${column.sanitizedId}`
@@ -354,7 +358,9 @@ export function createPresentedCell<RowData, EditorOption>(
     active: false,
     selected: false,
     rangeEdge: "",
-    editable: column.source.editable ?? false,
+    editable,
+    readonlyReason: reason,
+    rowLocked: !editable && isEditableColumn(column.source),
     editor,
     editing: false,
     editValue: "",

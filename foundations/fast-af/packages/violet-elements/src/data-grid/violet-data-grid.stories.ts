@@ -430,6 +430,7 @@ type GridArgs = {
   virtualize: boolean;
   estimatedRowHeight: number;
   overscanCount: number;
+  noFill?: boolean;
   maxInlineSize?: string;
   blockSize?: string;
   virtualizedMaxBlockSize?: string;
@@ -449,6 +450,7 @@ type VioletDataGridElement = HTMLElement & {
   busy: boolean;
   density: "compact" | "natural" | "comfortable";
   focusMode: VioletDataGridFocusMode;
+  noFill: boolean;
   selectionMode: "none" | "single" | "multiple";
   showFilter: boolean;
   stickyHeader: boolean;
@@ -508,6 +510,7 @@ function renderGrid(args: GridArgs): HTMLElement {
   grid.busy = args.busy;
   grid.density = args.density;
   grid.focusMode = args.focusMode;
+  grid.noFill = args.noFill ?? false;
   grid.selectionMode = args.selectionMode;
   grid.showFilter = args.showFilter;
   grid.stickyHeader = args.stickyHeader;
@@ -577,6 +580,7 @@ const meta: Meta<GridArgs> = {
       control: "inline-radio",
       options: ["none", "single", "multiple"],
     },
+    noFill: { control: "boolean" },
     showFilter: { control: "boolean" },
     showToolbarAction: { control: "boolean" },
     stickyHeader: { control: "boolean" },
@@ -2420,6 +2424,48 @@ export const CellAutofillStopsAtLockedBoundary: Story = {
     } finally {
       grid.removeEventListener("cell-fill", handleCellFill);
     }
+  },
+};
+
+const lockedReason = "From the seed packet, so it cannot be corrected here.";
+
+/** Romanesco's days to maturity are locked. Trying to edit them shows why. */
+export const EditableByRow: Story = {
+  args: {
+    columns: editableColumns.map((column) =>
+      column.id === "dtm"
+        ? {
+            ...column,
+            editableFor: (row: CultivationRow) =>
+              row.commonName !== "Romanesco" || { editable: false, reason: lockedReason },
+          }
+        : column,
+    ),
+    busy: false,
+    density: "natural",
+    focusMode: "cell",
+    noFill: true,
+    selectionMode: "none",
+    showFilter: false,
+    showToolbarAction: false,
+    stickyHeader: false,
+    virtualize: false,
+    estimatedRowHeight: 32,
+    overscanCount: 5,
+    rows,
+    filterState: {},
+  },
+  play: async ({ canvasElement }) => {
+    const grid = canvasElement.querySelector("violet-data-grid") as VioletDataGridElement;
+    await waitFor(() => expect(grid.presentedRows.length).toBe(rows.length));
+    grid.activeCell = { rowId: "romanesco", columnId: "dtm" };
+    grid.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(grid.editingCell).toBeNull();
+      expect(grid.shadowRoot?.querySelector(".edit-status")?.textContent).toBe(lockedReason);
+      expect(grid.shadowRoot?.querySelector(".fill-actions")).toBeNull();
+    });
   },
 };
 

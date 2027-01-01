@@ -907,6 +907,16 @@
       "usedBy": ["violet-data-grid"]
     },
     {
+      "name": "no-fill",
+      "property": "noFill",
+      "valueType": "boolean",
+      "category": "behavior",
+      "definition": "Removes a data grid's own fill controls: the fill handle and the Fill down and Fill right buttons.",
+      "useFor": ["grids whose application does not handle `cell-fill`"],
+      "doNotUseFor": ["making cells read-only", "blocking an application's own `fillSelection()` calls"],
+      "usedBy": ["violet-data-grid"]
+    },
+    {
       "name": "show-filter",
       "property": "showFilter",
       "valueType": "boolean",

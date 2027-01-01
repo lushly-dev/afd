@@ -78,8 +78,10 @@ const richCellBodyTemplate = html<VioletPresentedCell>`
                         ),
                       )}"
                     aria-label="${(x) => `${x.columnLabel} for ${x.rowLabel}`}"
+                    aria-describedby="${(x) => (x.readonlyReason ? `${x.cellId}-reason` : null)}"
                     :checked="${(x) => normalizeBooleanCellValue(x.rawValue)}"
-                    ?disabled="${(x) => !x.editable}"
+                    ?disabled="${(x) => !x.editable && !x.rowLocked}"
+                    aria-disabled="${(x) => (x.rowLocked ? "true" : null)}"
                     @click="${(x, c) =>
                       (c.parentContext.parent as VioletDataGrid).handleCellCheckboxClick(
                         x.rowId,
@@ -87,6 +89,11 @@ const richCellBodyTemplate = html<VioletPresentedCell>`
                         c.event,
                       )}"
                 ></violet-checkbox>
+                ${when(
+                  (x) => x.readonlyReason,
+                  html<VioletPresentedCell>`<span id="${(x) => `${x.cellId}-reason`}" hidden
+                      >${(x) => x.readonlyReason}</span>`,
+                )}
             </span>
         `,
     )}
@@ -410,7 +417,7 @@ export const template = html<VioletDataGrid>`
                         `,
                     )}
                     ${when(
-                      (x) => x.focusMode === "cell",
+                      (x) => x.focusMode === "cell" && !x.noFill,
                       html<VioletDataGrid>`
                           <div class="fill-actions" role="group" aria-label="Fill selection">
                               <button class="fill-action" type="button"

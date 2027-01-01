@@ -15,6 +15,15 @@
     {
       "id": "data-grid.sort-missing-last",
       "text": "Set sortMissingLast: true on a sortable column to keep blank or whitespace-only text, null, undefined and NaN last in both directions. Omit it for the default order. External sorting always keeps the supplied row order."
+    },
+    {
+      "id": "data-grid.editable-by-row",
+      "text": "To lock a cell in some rows, give a column editableFor, a function of row.data that returns true, false or { editable: false, reason }. Call resolveCellEditability(column, row.data) in your own clear or undo."
+    },
+    {
+      "id": "data-grid.no-fill",
+      "text": "Set noFill when your application does not handle cell-fill. It removes the fill handle and the Fill down and Fill right buttons.",
+      "members": ["noFill"]
     }
   ],
   "stateless": "Composite widget holding selection, sorting and editing across many rows and cells; deferred to #4977."

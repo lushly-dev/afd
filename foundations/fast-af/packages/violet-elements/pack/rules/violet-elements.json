@@ -1423,6 +1423,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"no-fill"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.no-fill",
+			"text": "Removes a data grid's own fill controls: the fill handle and the Fill down and Fill right buttons. Not for: making cells read-only; blocking an application's own `fillSelection()` calls."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"no-search"
 				]
 			},

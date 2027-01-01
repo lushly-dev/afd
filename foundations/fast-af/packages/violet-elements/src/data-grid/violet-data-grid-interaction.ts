@@ -4,6 +4,7 @@ import {
   isFillPreviewCell as computeIsFillPreviewCell,
   rangeEdgeForCell as computeRangeEdgeForCell,
 } from "./violet-data-grid-cell-state";
+import { hasEditableCellWithin } from "./violet-data-grid-editability";
 import type {
   VioletDataGridBounds,
   VioletDataGridCellLocation,
@@ -26,23 +27,13 @@ export function buildInteractionSnapshot(input: {
   rovingDataTarget: VioletInteractionSnapshot["rovingDataTarget"];
   rangeBounds: VioletInteractionSnapshot["selectionBounds"];
   fillCandidate: VioletInteractionSnapshot["fillHandleLocation"];
-  presentedColumns: readonly { source: { editable?: boolean } }[];
-  hasRows: boolean;
+  presentedColumns: readonly VioletPresentedColumn[];
+  presentedRows: readonly VioletPresentedRow[];
   activeCellDescribedBy: string | null;
 }): VioletInteractionSnapshot {
-  let hasEditableFillSource = false;
-  if (
-    input.rangeBounds &&
-    input.rangeBounds.rowStart <= input.rangeBounds.rowEnd &&
-    input.hasRows
-  ) {
-    for (let c = input.rangeBounds.columnStart; c <= input.rangeBounds.columnEnd; c += 1) {
-      if (input.presentedColumns[c]?.source.editable) {
-        hasEditableFillSource = true;
-        break;
-      }
-    }
-  }
+  const hasEditableFillSource =
+    input.rangeBounds !== null &&
+    hasEditableCellWithin(input.presentedRows, input.presentedColumns, input.rangeBounds);
   return {
     selectionBounds: input.selectionBounds,
     fillPreviewBounds: input.fillPreviewBounds,
@@ -368,7 +359,7 @@ export function computeGridInteractionSnapshot(options: {
   focusedSelectionRowId: string | null;
   editingCell: VioletDataGridCellLocation | null;
   presentedColumns: readonly VioletPresentedColumn[];
-  hasRows: boolean;
+  presentedRows: readonly VioletPresentedRow[];
   activeCellDescribeId: string;
   activeCellDescribeText: string;
 }): VioletInteractionSnapshot {
@@ -394,7 +385,7 @@ export function computeGridInteractionSnapshot(options: {
       ? options.locationForIndices(fillBounds.rowEnd, fillBounds.columnEnd)
       : null,
     presentedColumns: options.presentedColumns,
-    hasRows: options.hasRows,
+    presentedRows: options.presentedRows,
     activeCellDescribedBy: options.activeCellDescribeText ? options.activeCellDescribeId : null,
   });
 }

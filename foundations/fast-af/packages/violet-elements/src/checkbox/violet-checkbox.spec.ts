@@ -367,6 +367,51 @@ describe("violet-checkbox", () => {
       },
     );
 
+    it("passes the host's aria-disabled to the input and stays focusable", async () => {
+      const { checkbox } = await renderCheckbox({
+        label: "Accept terms",
+        configure: (el) => el.setAttribute("aria-disabled", "true"),
+      });
+      expect(input(checkbox).getAttribute("aria-disabled")).toBe("true");
+      checkbox.focus();
+      expect(checkbox.shadowRoot!.activeElement).toBe(input(checkbox));
+
+      checkbox.removeAttribute("aria-disabled");
+      await nextFrame();
+      expect(input(checkbox).hasAttribute("aria-disabled")).toBe(false);
+    });
+
+    it.runIf(isChromium)(
+      "rings the focused checkbox in forced colors while aria-disabled",
+      async () => {
+        const session = cdp() as unknown as {
+          send(method: string, params: object): Promise<unknown>;
+        };
+        const forceColors = (value: string) =>
+          session.send("Emulation.setEmulatedMedia", {
+            features: [{ name: "forced-colors", value }],
+          });
+        await forceColors("active");
+        try {
+          const rings: string[] = [];
+          for (const ariaDisabled of ["false", "true"]) {
+            const { checkbox } = await renderCheckbox({
+              label: "Accept terms",
+              configure: (el) => el.setAttribute("aria-disabled", ariaDisabled),
+            });
+            const box = getComputedStyle(checkbox.shadowRoot!.querySelector(".box")!);
+            const unfocused = box.outline;
+            await userEvent.tab();
+            rings.push(`${box.outline} ${box.outlineOffset}`);
+            expect(box.outline, ariaDisabled).not.toBe(unfocused);
+          }
+          expect(rings[1]).toBe(rings[0]);
+        } finally {
+          await forceColors("none");
+        }
+      },
+    );
+
     it("prefers an explicit aria-label on the host", async () => {
       const { checkbox } = await renderCheckbox({
         label: "Accept terms",

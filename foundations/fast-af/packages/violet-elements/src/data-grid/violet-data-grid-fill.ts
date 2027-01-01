@@ -404,7 +404,7 @@ export class VioletDataGridFillController {
   }
 
   public shouldShowFillHandleForCell(rowId: string, columnId: string): boolean {
-    if (this.#grid.focusMode !== "cell") {
+    if (this.#grid.focusMode !== "cell" || this.#grid.noFill) {
       return false;
     }
 

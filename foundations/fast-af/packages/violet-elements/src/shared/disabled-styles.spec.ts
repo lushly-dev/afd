@@ -76,6 +76,11 @@ const CONTROLS: readonly [markup: string, faded: string[], solid: string[]][] = 
     [".surface", ".trigger-copy", ".summary", ".browse-button"],
   ],
   ["<violet-checkbox disabled>A</violet-checkbox>", [".box", ".label"], [".supporting"]],
+  [
+    "<violet-checkbox aria-disabled='true'>A</violet-checkbox>",
+    [".box", ".label"],
+    [".control-shell", ".supporting"],
+  ],
   ["<violet-radio disabled>A</violet-radio>", [".control", ".label"], [".supporting"]],
   ["<violet-switch disabled>A</violet-switch>", [".track", ".label"], [".supporting"]],
   ["<violet-slider disabled></violet-slider>", [".rail", ".thumb"], [".control-shell"]],
@@ -226,25 +231,56 @@ describe("unavailable controls", () => {
     },
   );
 
-  it("keeps the ring of a radio disabled while it has focus solid", async () => {
-    const radio = await mount("<violet-radio>A</violet-radio>");
-    radio.focus({ focusVisible: true } as FocusOptions);
-    radio.setAttribute("disabled", "");
-    await new Promise(requestAnimationFrame);
-    expect(radio.matches(":focus-visible")).toBe(true);
-    for (const selector of [".control", ".label"]) {
-      expect(shown(part(radio, selector)), selector).toBeCloseTo(FADE);
-    }
-    const shell = part(radio, ".control-shell");
-    const ring = getComputedStyle(shell, "::before");
-    expect(shown(shell) * Number(ring.opacity)).toBe(1);
-    expect(ring.boxShadow).not.toBe("none");
-    const mark = part(radio, ".control").getBoundingClientRect();
-    expect([Number.parseFloat(ring.width), Number.parseFloat(ring.height)]).toEqual([
-      mark.width,
-      mark.height,
-    ]);
-  });
+  it.each([
+    ["radio", "disabled", ":host", ".control"],
+    ["checkbox", "aria-disabled", ".input", ".box"],
+  ])(
+    "keeps the ring of a %s made %s while it has focus solid",
+    async (name, attribute, focused, markSelector) => {
+      const host = await mount(`<violet-${name}>A</violet-${name}>`);
+      const control = focused === ":host" ? host : (part(host, focused) as HTMLElement);
+      control.focus({ focusVisible: true } as FocusOptions);
+      host.setAttribute(attribute, "true");
+      await new Promise(requestAnimationFrame);
+      expect(control.matches(":focus-visible")).toBe(true);
+      for (const selector of [markSelector, ".label"]) {
+        expect(shown(part(host, selector)), selector).toBeCloseTo(FADE);
+      }
+      expect(getComputedStyle(part(host, markSelector)).boxShadow).toBe("none");
+      const shell = part(host, ".control-shell");
+      const ring = getComputedStyle(shell, "::before");
+      expect(shown(shell) * Number(ring.opacity)).toBe(1);
+      expect(ring.boxShadow).not.toBe("none");
+      const mark = part(host, markSelector).getBoundingClientRect();
+      const frame = shell.getBoundingClientRect();
+      const ringAt = [ring.left, ring.top, ring.width, ring.height].map(Number.parseFloat);
+      const markAt = [mark.left - frame.left, mark.top - frame.top, mark.width, mark.height];
+      for (const [index, value] of ringAt.entries()) {
+        expect(value).toBeCloseTo(markAt[index], 0);
+      }
+    },
+  );
+
+  it.each(["", "rtl"])(
+    "sizes an inline checkbox's ring to its mark, not its label %s",
+    async (dir) => {
+      const checkbox = await mount(
+        `<violet-checkbox inline dir="${dir}">Water the tomatoes</violet-checkbox>`,
+      );
+      (part(checkbox, ".input") as HTMLElement).focus({ focusVisible: true } as FocusOptions);
+      const shell = part(checkbox, ".control-shell");
+      const frame = shell.getBoundingClientRect();
+      const mark = part(checkbox, ".box").getBoundingClientRect();
+      expect(frame.width, "the label widens the shell").toBeGreaterThan(mark.width * 2);
+      const ring = getComputedStyle(shell, "::before");
+      expect(ring.boxShadow).not.toBe("none");
+      const ringAt = [ring.left, ring.top, ring.width, ring.height].map(Number.parseFloat);
+      const markAt = [mark.left - frame.left, mark.top - frame.top, mark.width, mark.height];
+      for (const [index, value] of ringAt.entries()) {
+        expect(value).toBeCloseTo(markAt[index], 0);
+      }
+    },
+  );
 
   if (server.browser === "chromium") {
     it("leaves the state to system colours in forced colours", async () => {

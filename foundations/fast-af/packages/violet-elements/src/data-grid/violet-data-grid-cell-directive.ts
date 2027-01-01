@@ -25,6 +25,11 @@ function setNullableAttr(el: HTMLElement, name: string, value: string | null): v
   }
 }
 
+/** Why the cell cannot be edited. In row focus mode only a checkbox could have been. */
+function reasonTitle(cell: VioletPresentedCell): string | null {
+  return (cell.cellRole || cell.editor === "checkbox" ? cell.readonlyReason : null) ?? null;
+}
+
 /**
  * Stateless FAST attribute directive that diffs the previous and next immutable
  * {@link VioletPresentedCell} bound to a `<td>` and writes only changed DOM
@@ -60,6 +65,7 @@ export class SyncDataCellDirective extends StatelessAttachedAttributeDirective<u
       setNullableAttr(td, "tabindex", cell.tabIndex);
       setNullableAttr(td, "aria-keyshortcuts", cell.ariaKeyShortcuts);
       setNullableAttr(td, "aria-describedby", cell.ariaDescribedBy);
+      setNullableAttr(td, "title", reasonTitle(cell));
       td.setAttribute("headers", cell.headerId);
       td.setAttribute("part", cell.resolvedCellPartText);
       td.setAttribute("data-align", cell.align);
@@ -94,6 +100,9 @@ export class SyncDataCellDirective extends StatelessAttachedAttributeDirective<u
       }
       if (prev.ariaDescribedBy !== cell.ariaDescribedBy) {
         setNullableAttr(td, "aria-describedby", cell.ariaDescribedBy);
+      }
+      if (reasonTitle(prev) !== reasonTitle(cell)) {
+        setNullableAttr(td, "title", reasonTitle(cell));
       }
       if (prev.headerId !== cell.headerId) {
         td.setAttribute("headers", cell.headerId);

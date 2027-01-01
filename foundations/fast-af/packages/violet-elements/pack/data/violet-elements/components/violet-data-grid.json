@@ -68,6 +68,17 @@
 				]
 			},
 			{
+				"basis": "observed",
+				"default": false,
+				"description": "Turns off the grid's own ways to fill in cell focus mode: the fill handle and the Fill down and Fill right buttons. For an application that does not handle `cell-fill`. `fillSelection()` still works.",
+				"name": "no-fill",
+				"property": "noFill",
+				"rules": [
+					"taxonomy.no-fill"
+				],
+				"type": "boolean"
+			},
+			{
 				"basis": "declared",
 				"description": "Verb for what a single-selection radio does, such as \"Open\": radios are named \"<selection-label> <row label>\" and the selection column header \"<selection-label>\". Only with `selection-mode=\"single\"`.",
 				"name": "selection-label",
@@ -535,6 +546,7 @@
 		"taxonomy.busy",
 		"taxonomy.density",
 		"taxonomy.focus-mode",
+		"taxonomy.no-fill",
 		"taxonomy.selection-label",
 		"taxonomy.selection-mode",
 		"taxonomy.show-filter",
@@ -561,6 +573,16 @@
 			"basis": "authored",
 			"id": "data-grid.sort-missing-last",
 			"text": "Set sortMissingLast: true on a sortable column to keep blank or whitespace-only text, null, undefined and NaN last in both directions. Omit it for the default order. External sorting always keeps the supplied row order."
+		},
+		{
+			"basis": "authored",
+			"id": "data-grid.editable-by-row",
+			"text": "To lock a cell in some rows, give a column editableFor, a function of row.data that returns true, false or { editable: false, reason }. Call resolveCellEditability(column, row.data) in your own clear or undo."
+		},
+		{
+			"basis": "authored",
+			"id": "data-grid.no-fill",
+			"text": "Set noFill when your application does not handle cell-fill. It removes the fill handle and the Fill down and Fill right buttons."
 		}
 	]
 }
