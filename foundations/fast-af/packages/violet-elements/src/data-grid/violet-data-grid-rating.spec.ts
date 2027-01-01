@@ -1,8 +1,10 @@
-import { Updates } from "@lushly-dev/fast-element";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { html, Updates } from "@lushly-dev/fast-element";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cdp, server, userEvent } from "vitest/browser";
 
+import "./violet-data-grid.define";
 import "./violet-data-grid-rating.define";
+import type { VioletDataGrid } from "./violet-data-grid";
 import type { VioletDataGridRating } from "./violet-data-grid-rating";
 import {
   normalizeRatingMax,
@@ -32,6 +34,41 @@ async function renderRating(
   await Updates.next();
 
   return element;
+}
+
+/** Emulates a forced-colours theme through the DevTools protocol, which only Chromium offers. */
+async function emulateForcedColors(active: boolean): Promise<void> {
+  const session = cdp() as unknown as { send(method: string, params?: object): Promise<unknown> };
+  await session.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "forced-colors", value: active ? "active" : "none" },
+      { name: "prefers-color-scheme", value: active ? "dark" : "light" },
+    ],
+  });
+}
+
+/** What a system colour resolves to in the current colour scheme. */
+function systemColor(name: string): string {
+  const probe = document.createElement("span");
+  probe.style.color = name;
+  document.body.append(probe);
+  const value = getComputedStyle(probe).color;
+  probe.remove();
+  return value;
+}
+
+/** How each star is drawn: its fill, `none` for an outline, and its edge. */
+function drawnStars(element: Element): { fill: string; edge: string }[] {
+  return [...(element.shadowRoot?.querySelectorAll(".star-shape path") ?? [])].map((shape) => {
+    const style = getComputedStyle(shape);
+    return { fill: style.fill, edge: style.stroke };
+  });
+}
+
+/** A 3 of 5 rating drawn in one system colour: 3 filled stars, then 2 outlined ones. */
+function threeOfFive(color: string): { fill: string; edge: string }[] {
+  const edge = systemColor(color);
+  return [edge, edge, edge, "none", "none"].map((fill) => ({ fill, edge }));
 }
 
 describe("violet-data-grid-rating", () => {
@@ -208,6 +245,122 @@ describe("violet-data-grid-rating", () => {
     expect(element.shadowRoot?.querySelector(".control")?.getAttribute("role")).toBe("img");
   });
 });
+
+describe.runIf(server.browser === "chromium")(
+  "violet-data-grid-rating under forced colours",
+  () => {
+    beforeEach(async () => {
+      await emulateForcedColors(true);
+      expect(matchMedia("(forced-colors: active)").matches).toBe(true);
+    });
+
+    afterEach(async () => {
+      document.body.innerHTML = "";
+      await emulateForcedColors(false);
+    });
+
+    it.each([
+      ["editable", {}],
+      ["read-only", { readonly: true }],
+      ["disabled", { disabled: true }],
+      ["read-only and disabled", { readonly: true, disabled: true }],
+    ])("fills 3 stars and outlines 2 for a 3 of 5 %s rating", async (_state, overrides) => {
+      const element = await renderRating({ rating: 3, ...overrides });
+
+      expect(drawnStars(element)).toEqual(threeOfFive("CanvasText"));
+    });
+
+    it("keeps empty stars outlined while the pointer is over the control", async () => {
+      const element = await renderRating({ rating: 3 });
+      const star = element.shadowRoot?.querySelector<HTMLElement>('.star[data-index="5"]');
+      if (!star) throw new Error("Expected a rendered star.");
+
+      await userEvent.hover(star);
+
+      expect(star.matches(".control:hover .star")).toBe(true);
+      await vi.waitFor(() => expect(drawnStars(element)).toEqual(threeOfFive("CanvasText")));
+    });
+
+    it("draws keyboard focus as Canvas in a Highlight ring, so it shows on any row", async () => {
+      const element = await renderRating({ rating: 3 });
+      const control = element.shadowRoot?.querySelector(".control") as HTMLElement;
+
+      await userEvent.tab();
+
+      expect(control.matches(":focus-visible")).toBe(true);
+      const style = getComputedStyle(control);
+      expect(style.backgroundColor).toBe(systemColor("Canvas"));
+      expect(style.outlineStyle).toBe("solid");
+      expect(style.outlineColor).toBe(systemColor("Highlight"));
+      expect(drawnStars(element)).toEqual(threeOfFive("CanvasText"));
+    });
+
+    it("draws the stars in the text colour of a selected row and of its current cell", async () => {
+      const grid = document.createElement("violet-data-grid") as VioletDataGrid;
+      Object.assign(grid, {
+        columns: [
+          {
+            id: "display",
+            label: "Display",
+            width: "160px",
+            cellTemplate: html`
+              <violet-data-grid-rating readonly :rating="${() => 3}"></violet-data-grid-rating>
+            `,
+          },
+          {
+            id: "editor",
+            label: "Editor",
+            width: "160px",
+            cellTemplate: html`
+              <violet-data-grid-rating :rating="${() => 3}"></violet-data-grid-rating>
+            `,
+          },
+        ],
+        rows: [
+          { id: "a", data: {} },
+          { id: "b", data: {} },
+        ],
+        focusMode: "cell",
+        selectionMode: "multiple",
+        selectedRowIds: ["a"],
+        virtualize: false,
+      });
+      document.body.append(grid);
+      const ratings = await vi.waitFor(() => {
+        const found = [
+          ...(grid.shadowRoot?.querySelectorAll<HTMLElement>("violet-data-grid-rating") ?? []),
+        ];
+        expect(found).toHaveLength(4);
+        return found.slice(0, 2);
+      });
+
+      for (const rating of ratings) {
+        const cell = rating.closest("td") as HTMLElement;
+        expect(getComputedStyle(cell).backgroundColor).toBe(systemColor("Highlight"));
+        expect(drawnStars(rating)).toEqual(threeOfFive("HighlightText"));
+      }
+
+      // The editable form keeps those colours under the pointer.
+      const editor = ratings[1] as HTMLElement;
+      const control = editor.shadowRoot?.querySelector(".control") as HTMLElement;
+      await userEvent.hover(control);
+      expect(control.matches(":hover")).toBe(true);
+      // Longer than the stars' colour transition, which would hide a wrong colour at its start.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(drawnStars(editor)).toEqual(threeOfFive("HighlightText"));
+
+      for (const rating of ratings) {
+        const cell = rating.closest("td") as HTMLElement;
+        // The cell's own padding, so the click sets no star.
+        await userEvent.click(cell, { position: { x: 3, y: 3 } });
+        await vi.waitFor(() => expect(cell.dataset.active).toBe("true"));
+        expect(cell.closest("tr")?.dataset.selected).toBe("true");
+        expect(getComputedStyle(cell).backgroundColor).toBe(systemColor("Canvas"));
+        await vi.waitFor(() => expect(drawnStars(rating)).toEqual(threeOfFive("CanvasText")));
+      }
+    });
+  },
+);
 
 describe("rating values", () => {
   it("normalizes scales and preserves empty serialization", () => {
