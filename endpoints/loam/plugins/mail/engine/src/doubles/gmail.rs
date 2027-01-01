@@ -179,6 +179,8 @@ pub enum SendFault {
     SentThenDropped,
     /// Sent, and never answered, with the connection left open.
     SentThenStalled,
+    /// Sent, with the successful response delayed.
+    SentThenDelayed(std::time::Duration),
 }
 
 /// One `messages.send` the scripted server carried out.
@@ -1110,6 +1112,10 @@ async fn handle_send(
         // Unwinding ends the connection's task, and so the connection,
         // without running the panic hook.
         Some(SendFault::SentThenDropped) => std::panic::resume_unwind(Box::new(())),
+        Some(SendFault::SentThenDelayed(delay)) => {
+            tokio::time::sleep(delay).await;
+            json_response(StatusCode::OK, sent)
+        }
         Some(SendFault::SentThenStalled) => std::future::pending().await,
         _ => json_response(StatusCode::OK, sent),
     }

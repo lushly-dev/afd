@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afd::{
     ActorKind, ApprovalPolicy, CommandContext, CommandDefinition, CommandError, CommandHandler,
@@ -317,7 +317,7 @@ struct SendReplySet {
     engine: Arc<Engine>,
     /// `mail-replyset-part-send`: only the replies `replies` names, which it
     /// requires. Otherwise `mail-replyset-send`, which reads no `replies` and
-    /// sends every unsent reply, as before.
+    /// targets all unsent replies within the call budget.
     part: bool,
 }
 
@@ -334,6 +334,7 @@ impl CommandHandler for SendReplySet {
 
 impl SendReplySet {
     async fn run(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
+        let started = Instant::now();
         let is_terminal_human = context.interface == Some(CommandInterface::Cli)
             && context
                 .actor
@@ -424,7 +425,26 @@ impl SendReplySet {
         let mut outcomes: Vec<Value> = Vec::with_capacity(pending.len());
         let mut sent_copy_session = SentCopySession::new(&self.engine, &account);
 
+        // Only whole-set sends may stop early. Loam treats a successful part
+        // send as confirmation that every named reply went out. Reserve the
+        // last quarter for timing variation, closing IMAP and saving the set.
+        // MCP enforces the server default without setting timeout_ms. An
+        // explicit zero disables the deadline, including that default.
+        let call = match context.timeout_ms {
+            Some(ms) => Duration::from_millis(ms),
+            None if is_approver_mcp => self.engine.limits().call,
+            None => Duration::ZERO,
+        };
+        let budget = (!self.part && !call.is_zero()).then_some(call - call / 4);
+        let mut slowest = Duration::ZERO;
         for reply in &pending {
+            // Before recording another handover, allow at least as long as
+            // the slowest completed reply, including its Sent copy.
+            if sent_this_run > 0 && budget.is_some_and(|limit| started.elapsed() + slowest >= limit)
+            {
+                break;
+            }
+            let reply_started = Instant::now();
             let body = reply.text.as_deref().unwrap_or_default();
             let now = context.clock().now();
             let message_id = match new_message_id(&account.address) {
@@ -559,6 +579,7 @@ impl SendReplySet {
                     }
                     sent_this_run += 1;
                     let sent_copy = sent_copy_session.append(&wire_bytes).await;
+                    slowest = slowest.max(reply_started.elapsed());
                     if sent_copy {
                         let _ = self
                             .engine
@@ -654,8 +675,7 @@ impl SendReplySet {
 
         sent_copy_session.close().await;
         let finished_at = context.clock().now();
-        // A part send that leaves a reply unsent leaves the set `partial`; a
-        // send of every unsent reply, as `mail-replyset-send` is, leaves it `sent`.
+        // A named part or a time-limited send can leave replies unsent.
         let final_state = if already_sent + sent_this_run == total_replies {
             ReplySetState::Sent
         } else {
@@ -687,7 +707,7 @@ impl SendReplySet {
         if !set_saved {
             // A part send names only what it sent, never the set's other
             // replies, which it left unsent.
-            let message = if named.is_some() {
+            let message = if named.is_some() || sent_this_run < pending.len() {
                 "every reply of this send was accepted by the provider, but the local send record could not be fully updated"
             } else {
                 "all replies were accepted by the provider, but the local send record could not be fully updated"
@@ -780,7 +800,7 @@ impl<'a> SentCopySession<'a> {
     }
 }
 
-/// `mail-replyset-send`: sends every unsent reply in a reviewed reply set at
+/// `mail-replyset-send`: sends unsent replies within the call budget at
 /// the terminal or through an approver over MCP after preview and approval
 /// (section 10.3, M18 amended, M29; plugin.spec.md sections 5, 7, 18).
 #[must_use]
