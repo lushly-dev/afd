@@ -207,14 +207,30 @@ def test_receipts_have_unique_names_and_the_newest_is_kept(state: Path) -> None:
     assert first != second and first.exists() and second.exists()
 
 
-def test_the_job_does_not_rerun_every_hour_while_space_stays_low() -> None:
-    gib = 1024**3
-    last = {"still_low": ["/V"], "free_after": {"/V": 10 * gib}}
-    same = [{"mount": "/V", "below_threshold": True, "free_gb": 10.2}]
-    worse = [{"mount": "/V", "below_threshold": True, "free_gb": 8.5}]
-    assert setup._newly_low(same, last) == []
-    assert setup._newly_low(worse, last) == ["/V"]
-    assert setup._newly_low(same, {}) == ["/V"]
+@pytest.mark.parametrize(("free_gb", "expected"), [(10, True), (8.5, True), (25, False)])
+def test_the_job_retries_each_hour_while_space_stays_low(
+    state: Path, monkeypatch: pytest.MonkeyPatch, free_gb: float, expected: bool
+) -> None:
+    calls = []
+
+    async def fake_reclaim(**kwargs):
+        calls.append(kwargs["trigger"])
+        return SimpleNamespace(success=True, data={"still_low": []})
+
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
+    monkeypatch.setattr(setup, "REACH", False)
+    volume = {"mount": "/V", "below_threshold": free_gb < 20, "free_gb": free_gb}
+    monkeypatch.setattr(setup, "_volumes_now", lambda settings: [volume])
+    last = {
+        "at": setup.datetime.fromtimestamp(time.time() - 3600, setup.UTC).isoformat(),
+        "still_low": ["/V"],
+        "free_after": {"/V": 10 * 1024**3},
+    }
+    state.mkdir()
+    (state / "status.json").write_text(json.dumps({"last_apply": last}))
+    result = asyncio.run(setup._disk_work(setup.MachineSettings(), force=False))
+    assert result.success and result.data["ran"] is expected
+    assert calls == (["low"] if expected else [])
 
 
 def test_the_job_reports_a_refused_reclaim(

@@ -22,7 +22,7 @@ import pytest
 from botcore.commands.disk import lock, schedule, setup, steps
 from botcore.commands.disk.settings import MachineSettings, load_machine_settings
 from botcore.commands.skill_usage import store as usage_store
-from tests.test_disk_report import age_worktree, repo  # noqa: F401
+from tests.test_disk_report import age_worktree, git, repo  # noqa: F401
 from tests.test_skill_usage import T3Store, stamp
 
 TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
@@ -2438,6 +2438,31 @@ def test_setup_writes_the_machines_name_down_once(
     monkeypatch.setattr(usage_store.platform, "node", lambda: "shed-2.guest.network")
     run(setup.disk_setup(install_schedule=False))
     assert load_machine_settings()[0].skill_usage_machine == "shed"
+
+
+def test_status_warns_only_about_expired_keeps(
+    repo: dict[str, Path], state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(schedule, "current", lambda: None)
+    today = setup.date.today().isoformat()
+    for name, until in (("old", "2000-01-01"), ("fresh", today)):
+        git(
+            repo["main"],
+            "worktree",
+            "lock",
+            "--reason",
+            f"botcore-keep until={until}",
+            str(repo[name]),
+        )
+
+    warnings = run(setup.disk_status())["warnings"]
+    expired = [warning for warning in warnings if "disk-unkeep" in warning]
+    assert len(expired) == 1
+    assert str(repo["old"]) in expired[0] and "2000-01-01" in expired[0]
+    days = (setup.date.fromisoformat(today) - setup.date(2000, 1, 1)).days
+    assert str(days) in expired[0]
+    assert "disk-keep" in expired[0] and str(repo["fresh"]) not in expired[0]
+    assert "botcore-keep until=2000-01-01" in git(repo["main"], "worktree", "list", "--porcelain")
 
 
 def test_the_job_tells_the_reclaim_a_volume_newly_below_its_threshold_started_it(
