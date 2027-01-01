@@ -7,7 +7,13 @@
  * marked as written by others, as 5.1 reads it; with `whole`, all of it is.
  */
 
-import type { ConfirmationPreviewV1, OverlayFromV1, OverlayV1 } from '@lushly-dev/loam-sdk';
+import type {
+	ConfirmationPreviewV1,
+	ConfirmationRecordV1,
+	OverlayFromV1,
+	OverlayV1,
+} from '@lushly-dev/loam-sdk';
+import type { PageReaders } from './elements/page-reader.js';
 
 /**
  * What text shows otherwise than it is, by Unicode's own properties. Each part begins with a cheap test of one character,
@@ -272,6 +278,81 @@ export function previewWords(preview: ConfirmationPreviewV1 | undefined): string
 	};
 	walk(preview.data, '', false);
 	return [...head, ...lines];
+}
+
+/** What a browser takes longer over in a long text: letters written right to left, and marks. */
+const SLOW =
+	/[\p{M}\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+
+/**
+ * Whether a question's input or preview is more than a page lays out at once as one text, so it is read in blocks
+ * (phase 4 specification, 7.2, #6491), or a list left some of it out (10.2). By its JSON first, which costs little to
+ * make, then by its words: a preview's repeat a value's whole path, so a server can have short JSON make long ones. 256
+ * units of `אa` over and over take WebKit a few milliseconds as one text.
+ */
+export function isLong({
+	input,
+	preview,
+}: {
+	input?: unknown;
+	preview?: ConfirmationPreviewV1 | undefined;
+}): boolean {
+	if (
+		preview?.truncated ||
+		(input as { truncated?: unknown } | null | undefined)?.truncated === true
+	)
+		return true;
+	const long = (text = '') => text.length > 2048 || (text.length > 256 && SLOW.test(text));
+	return (
+		long(JSON.stringify(input)) ||
+		long(JSON.stringify(preview?.data)) ||
+		long(inputWords(input)) ||
+		long(previewWords(preview).join('\n'))
+	);
+}
+
+/** What a question whose reader did not load says in its place, in every list. */
+export const UNLOADED = 'The input did not load. Check your connection, then try again.';
+
+/**
+ * The readers of the long inputs listed in `root`, loaded with the first of them. They are given this module, as `words`
+ * (`input-blocks.ts` says why). One that failed to load may be asked for again.
+ */
+export async function pageReaders(
+	words: typeof import('./preview-words.js'),
+	root: ShadowRoot
+): Promise<PageReaders> {
+	const [{ PageReaders }, { inputReader }] = await Promise.all([
+		import('./elements/page-reader.js'),
+		import('./elements/input-reader.js'),
+	]);
+	return new PageReaders(words, inputReader, root);
+}
+
+/** What a question asks for, as a list shows it. */
+type Asked = Partial<Pick<ConfirmationRecordV1, 'input' | 'preview' | 'grants' | 'commands'>>;
+type Line = ['input' | 'preview', string];
+
+/** An `app-preview`'s grants and commands (phase 7's section 6), the draft author's words shown as text. */
+export function grantLines({ grants = [], commands = [] }: Asked): Line[] {
+	return [
+		...grants.map(
+			({ name, reason }): Line => ['preview', `Grant ${name}: ${visible(reason ?? '')}`]
+		),
+		...commands.map(
+			({ name, title }): Line => ['preview', `Command ${name}${title ? `: ${visible(title)}` : ''}`]
+		),
+	];
+}
+
+/**
+ * A question's short details as a list shows them, each line with what it is of: in the slot's order ({@link
+ * slotWords}), the input, then a released mounted command's preview (phase 5 specification, 7.2), then its grants.
+ */
+export function listLines(asked: Asked): Line[] {
+	const lines = previewWords(asked.preview).map((line): Line => ['preview', line]);
+	const changed = asked.preview?.changed ? lines.splice(0, 1) : [];
+	return [...changed, ['input', inputWords(asked.input)], ...lines, ...grantLines(asked)];
 }
 
 /** A confirmation's details in the slot: "Changed since you looked." first, then the input, then the preview (7.2). */

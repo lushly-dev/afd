@@ -3,7 +3,7 @@
  * marked, bounded. What it does not prove: the surfaces that draw it (Chromium's confirmation and copilot files).
  */
 import { describe, expect, it } from 'vitest';
-import { previewWords, slotWords, visible } from './preview-words.js';
+import { isLong, listLines, previewWords, slotWords, visible } from './preview-words.js';
 
 const draft = {
 	draft: 'drf_1',
@@ -166,4 +166,38 @@ describe('previewWords', () => {
 		]);
 		expect(slotWords('No input', ['a']).split('\n')).toEqual(['No input', 'a']);
 	});
+});
+
+describe('isLong', () => {
+	const preview = { command: 'x-show', digest: 'd' };
+	it.each([
+		['a short input', { input: { to: 'דנה' } }, false],
+		["plain text of a list's length", { input: 'a'.repeat(2000) }, false],
+		['plain text past it', { input: 'a'.repeat(2100) }, true],
+		['letters written right to left, far sooner', { input: 'אa'.repeat(200) }, true],
+		['marks', { input: 'e\u0301'.repeat(200) }, true],
+		['a long preview', { input: 1, preview: { ...preview, data: 'a'.repeat(2100) } }, true],
+		['an input the list left out', { input: { truncated: true, bytes: 9 } }, true],
+		['a preview the list left out', { input: 1, preview: { ...preview, truncated: true } }, true],
+		[
+			'a preview of short JSON whose words repeat a long path',
+			{ input: 1, preview: { ...preview, data: { ['k'.repeat(1000)]: Array(300).fill({}) } } },
+			true,
+		],
+		['no input', {}, false],
+	])('%s', (_, asked, long) => {
+		expect(isLong(asked as Parameters<typeof isLong>[0])).toBe(long);
+	});
+});
+
+it('lists that a preview changed before the input, then the rest of it, then what is asked for', () => {
+	const preview = { command: 'x-show', digest: 'd', changed: true as const };
+	const grants = [{ name: 'net', reason: 'To\u202E send' }] as never;
+	expect(listLines({ input: { a: 1 }, preview, grants })).toEqual([
+		['preview', 'Changed since you looked.'],
+		['input', 'a: 1'],
+		['preview', 'What x-show shows it will do:'],
+		['preview', 'Grant net: To\\u{202E} send'],
+	]);
+	expect(listLines({ input: 1 })).toEqual([['input', '1']]);
 });
