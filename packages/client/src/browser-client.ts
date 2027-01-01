@@ -17,7 +17,6 @@ import type {
 	CommandResult,
 	McpTool,
 	McpToolCallResult,
-	McpToolsListResult,
 	PipelineOptions,
 	PipelineRequest,
 	PipelineResult,
@@ -41,6 +40,7 @@ import {
 	StreamableHttpTransport,
 	type StreamableHttpTransportOptions,
 } from './streamable-http-transport.js';
+import { checkAtomicBatchSupport, listToolPages } from './tool-list.js';
 import {
 	atomicBatchUnsupportedResult,
 	atomicBatchUnsupportedToolResult,
@@ -53,7 +53,6 @@ import {
 	pipeFailure,
 	pipeResult,
 	SERVER_DEADLINE_MARGIN_MS,
-	supportsAtomicBatch,
 } from './tool-outcomes.js';
 
 /** Options for {@link BrowserMcpClient}: the transport's, and the request timeout. */
@@ -126,8 +125,8 @@ export class BrowserMcpClient {
 		try {
 			await transport.connect(signal ? AbortSignal.any([signal, bounded.signal]) : bounded.signal);
 			clearTimeout(timer);
-			const listed = await this.request<McpToolsListResult>('tools/list', undefined, { signal });
-			if (this.transport === transport) this.tools = listed.tools;
+			const tools = await this.readTools(signal);
+			if (this.transport === transport) this.tools = tools;
 		} catch (error) {
 			clearTimeout(timer);
 			if (this.transport === transport) this.disconnect();
@@ -157,17 +156,20 @@ export class BrowserMcpClient {
 		return this.transport?.getServerContract();
 	}
 
-	private async checkAtomicBatchSupport(): Promise<boolean> {
-		if (supportsAtomicBatch(this.getServerContract(), this.tools)) return true;
-		if (this.tools.length === 0) {
-			try {
-				const listed = await this.request<McpToolsListResult>('tools/list', undefined, {});
-				this.tools = Array.isArray(listed?.tools) ? listed.tools : [];
-			} catch {
-				return false;
-			}
-		}
-		return supportsAtomicBatch(this.getServerContract(), this.tools);
+	private checkAtomicBatchSupport(signal?: AbortSignal): Promise<boolean> {
+		return checkAtomicBatchSupport(this.getServerContract(), this.tools, async () => {
+			this.tools = await this.readTools(signal);
+			return this.tools;
+		});
+	}
+
+	private readTools(signal?: AbortSignal): Promise<McpTool[]> {
+		return listToolPages(
+			this.request.bind(this),
+			() => this.transport,
+			signal,
+			this.options.rawToolsList
+		);
 	}
 
 	/**
@@ -181,7 +183,7 @@ export class BrowserMcpClient {
 		options: BrowserCallOptions = {}
 	): Promise<CommandResult<T>> {
 		if (isAtomicBatchCall(name, args) && this.isConnected()) {
-			if (!(await this.checkAtomicBatchSupport())) {
+			if (!(await this.checkAtomicBatchSupport(options?.signal))) {
 				const cmds = Array.isArray(args.commands) ? (args.commands as BatchCommand[]) : [];
 				return callResult<T>(atomicBatchUnsupportedToolResult(cmds, new Date().toISOString()));
 			}

@@ -301,6 +301,7 @@ const BROWSER_MODULES = [
 	'src/request-abort.ts',
 	'src/result-parsing.ts',
 	'src/streamable-http-transport.ts',
+	'src/tool-list.ts',
 	'src/tool-outcomes.ts',
 ];
 
