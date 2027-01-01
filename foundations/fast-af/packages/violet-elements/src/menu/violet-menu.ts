@@ -167,7 +167,10 @@ export class VioletMenu extends FASTElement {
   public readonly anchorName: string;
 
   #id: number;
+  #wiredItems: VioletMenuItem[] = [];
   #activeIndex = -1;
+  #activeItem: VioletMenuItem | undefined;
+  #recoveredFocus = false;
   /** What had focus as the menu last opened or closed. */
   #focusedAtToggle: Element | null = null;
   #searchBuffer = "";
@@ -198,14 +201,19 @@ export class VioletMenu extends FASTElement {
   public connectedCallback(): void {
     super.connectedCallback();
     this.#panel?.addEventListener("beforetoggle", this.#handleBeforeToggle);
+    this.#panel?.addEventListener("focusin", this.#handleFocusIn);
+    this.#wireItemEvents(this.#items);
     this.#syncAnchoring();
-    this.#syncTriggerAria();
+    // FAST restores pre-upgrade properties before the controller is connected.
+    this.openChanged();
   }
 
   public disconnectedCallback(): void {
     // Removing the host dismisses its native popover without a closing toggle.
     // Reset silently so reconnecting syncs the trigger to the closed panel.
     this.open = false;
+    this.#wireItemEvents([]);
+    this.#activeItem = undefined;
     this.#focusedAtToggle = null;
     this.#clearTypeAhead();
     this.#fallbackPosition.stop(this.#panel);
@@ -319,6 +327,12 @@ export class VioletMenu extends FASTElement {
       return true;
     }
 
+    // A key can arrive before slotchange updates the position.
+    const focused = items.find((item) => item.matches(":focus-within"));
+    if (focused) {
+      this.#trackFocus(focused, items.indexOf(focused));
+    }
+
     switch (event.key) {
       case "ArrowDown": {
         event.preventDefault();
@@ -347,10 +361,8 @@ export class VioletMenu extends FASTElement {
       case "Enter":
       case " ": {
         event.preventDefault();
-        const active = items[this.#activeIndex];
-        if (active && !active.disabled) {
-          // The item's `invoke` closes the menu (#handleItemInvoke).
-          active.$emit("invoke");
+        if (focused && !focused.disabled && !this.#recoveredFocus) {
+          focused.$emit("invoke");
           this.#close("invoke");
         }
         return false;
@@ -430,7 +442,24 @@ export class VioletMenu extends FASTElement {
    * Handles slotchange on the default slot (menu items).
    */
   public handleItemsSlotChange(): void {
-    this.#wireItemEvents();
+    const items = this.#items;
+    this.#wireItemEvents(items);
+    if (!this.#activeItem || !this.#panel?.matches(":popover-open")) {
+      return;
+    }
+    const index = items.indexOf(this.#activeItem);
+    if (index !== -1) {
+      this.#activeIndex = index;
+      return;
+    }
+
+    // Recover the old position without letting a pending Enter activate its new occupant.
+    const replacement = Math.min(this.#activeIndex, items.length - 1);
+    this.#activeItem = undefined;
+    this.#activeIndex = -1;
+    if (replacement >= 0 && deepActiveElement() === document.body) {
+      this.#focusItem(replacement, true);
+    }
   }
 
   /* -------------------------------------------------------------- */
@@ -557,6 +586,8 @@ export class VioletMenu extends FASTElement {
    */
   #handleBeforeToggle = (): void => {
     this.#activeIndex = -1;
+    this.#activeItem = undefined;
+    this.#recoveredFocus = false;
     this.#clearTypeAhead();
     this.#focusedAtToggle = deepActiveElement();
   };
@@ -620,15 +651,35 @@ export class VioletMenu extends FASTElement {
   /**
    * Moves focus to the item at the given index.
    */
-  #focusItem(index: number): void {
+  #focusItem(index: number, recovered = false): void {
     const items = this.#items;
     if (index < 0 || index >= items.length) {
       return;
     }
 
-    this.#activeIndex = index;
-    items[index]?.focus();
+    const item = items[index];
+    this.#trackFocus(item, index);
+    if (recovered) {
+      this.#recoveredFocus = true;
+    }
+    item.focus();
   }
+
+  #trackFocus(item: VioletMenuItem, index: number): void {
+    if (item !== this.#activeItem) {
+      this.#recoveredFocus = false;
+    }
+    this.#activeItem = item;
+    this.#activeIndex = index;
+  }
+
+  #handleFocusIn = (event: Event): void => {
+    const items = this.#items;
+    const index = items.findIndex((item) => item === event.target);
+    if (index >= 0) {
+      this.#trackFocus(items[index], index);
+    }
+  };
 
   /**
    * Returns the next valid index in the given direction (wrapping).
@@ -683,18 +734,22 @@ export class VioletMenu extends FASTElement {
     }
   }
 
-  /**
-   * Listens for `invoke` events from menu items to auto-close.
-   */
-  #wireItemEvents(): void {
-    for (const item of this.#items) {
-      // Remove previous listener to avoid duplicates
+  #wireItemEvents(items: VioletMenuItem[]): void {
+    for (const item of this.#wiredItems) {
       item.removeEventListener("invoke", this.#handleItemInvoke);
+    }
+    this.#wiredItems = items;
+    for (const item of items) {
       item.addEventListener("invoke", this.#handleItemInvoke);
     }
   }
 
-  #handleItemInvoke = (): void => {
+  #handleItemInvoke = (event: Event): void => {
+    // A moved item can fire before slotchange. Its original path also survives
+    // an action removing its own item during dispatch.
+    if (!event.composedPath().includes(this)) {
+      return;
+    }
     // Preserve a destination opened by the action (for example a dialog),
     // but return menu focus to its trigger when the action stays in place.
     const root = this.getRootNode() as Document | ShadowRoot;
