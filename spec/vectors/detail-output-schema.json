@@ -118,6 +118,66 @@
 				"includeOutputSchema": 1
 			},
 			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "missing command",
+			"input": {
+				"includeOutputSchema": false
+			},
+			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "missing command without options",
+			"input": {},
+			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "non-text command",
+			"input": {
+				"command": 123
+			},
+			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "mixed names with a large schema",
+			"input": {
+				"command": ["big-item0", 123],
+				"includeOutputSchema": true
+			},
+			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "non-text names before the eleventh name",
+			"input": {
+				"command": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "small-one"]
+			},
+			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "non-text name after the tenth name",
+			"input": {
+				"command": [
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					"small-one",
+					false
+				]
+			},
+			"error": "VALIDATION_ERROR"
+		},
+		{
+			"name": "empty name counts as a miss without options",
+			"input": {
+				"command": ["", "small-one"]
+			},
+			"expected": ["absent", "full"]
 		}
 	]
 }
