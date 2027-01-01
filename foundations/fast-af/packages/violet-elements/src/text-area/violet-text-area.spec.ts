@@ -495,6 +495,21 @@ describe("violet-text-area", () => {
       expect(area.checkValidity()).toBe(true);
     });
 
+    it("resets a moved area without a value attribute to empty", async () => {
+      const { area, form } = await renderArea({ inForm: true });
+      area.required = true;
+      area.value = "draft";
+      await nextFrame();
+      (form as HTMLFormElement).appendChild(area);
+      (form as HTMLFormElement).reset();
+      await nextFrame();
+
+      expect(area.value).toBe("");
+      expect(textarea(area).value).toBe("");
+      expect(area.checkValidity()).toBe(false);
+      expect(new FormData(form as HTMLFormElement).get("notes")).toBe("");
+    });
+
     it("restores its initial value on form reset", async () => {
       const { area, form } = await renderArea({
         inForm: true,
@@ -507,8 +522,10 @@ describe("violet-text-area", () => {
       await userEvent.keyboard("-edited");
       expect(area.value).toBe("initial-edited");
 
+      (form as HTMLFormElement).appendChild(area);
       (form as HTMLFormElement).reset();
       await nextFrame();
+      expect((form as HTMLFormElement).checkValidity()).toBe(true);
 
       expect(area.value).toBe("initial");
       expect(textarea(area).value).toBe("initial");

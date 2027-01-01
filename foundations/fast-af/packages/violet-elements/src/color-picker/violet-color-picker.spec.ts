@@ -14,13 +14,13 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-async function renderPicker(): Promise<VioletColorPicker> {
+async function renderPicker(initial = "#146ba0"): Promise<VioletColorPicker> {
   document.body.innerHTML = "";
   const form = document.createElement("form");
   const picker = document.createElement("violet-color-picker") as VioletColorPicker;
   picker.label = "Accent color";
   picker.name = "accent-color";
-  picker.value = "#146ba0";
+  picker.value = initial;
   form.append(picker);
   document.body.append(form);
   await customElements.whenDefined("violet-color-picker");
@@ -338,21 +338,27 @@ describe("violet-color-picker", () => {
     expect(input.value).toBe("#146ba0");
   });
 
-  it("restores the initial color and visible hex draft together on form reset", async () => {
-    const picker = await renderPicker();
-    const form = picker.closest("form") as HTMLFormElement;
-    const input = picker.shadowRoot?.querySelector(".hex-input") as HTMLInputElement;
+  it.each(["#146ba0", ""])(
+    "restores the initial color %s and hex draft on form reset",
+    async (initial) => {
+      const picker = await renderPicker(initial);
+      picker.required = true;
+      const form = picker.closest("form") as HTMLFormElement;
+      const input = picker.shadowRoot?.querySelector(".hex-input") as HTMLInputElement;
 
-    picker.value = "#2c5e4b";
-    await nextFrame();
-    form.reset();
-    await nextFrame();
+      picker.value = "#2c5e4b";
+      await nextFrame();
+      form.appendChild(picker);
+      form.reset();
+      await nextFrame();
+      expect(form.checkValidity()).toBe(Boolean(initial));
 
-    expect(picker.value).toBe("#146ba0");
-    expect(input.value).toBe("#146ba0");
-    expect(picker.panelTitleText).toBe("Selected color");
-    expect(new FormData(form).get("accent-color")).toBe("#146ba0");
-  });
+      expect(picker.value).toBe(initial);
+      expect(input.value).toBe(initial);
+      expect(picker.panelTitleText).toBe(initial ? "Selected color" : "No color selected");
+      expect(new FormData(form).get("accent-color")).toBe(initial || null);
+    },
+  );
 
   describe("closed panel", () => {
     it("is not laid out and ignores pointer events while closed", async () => {

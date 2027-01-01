@@ -261,7 +261,7 @@ export class VioletTextArea extends FASTElement {
       ),
   );
   #syncScheduled = false;
-  #defaultValue: string;
+  #defaultValue?: string;
 
   public readonly inputId: string;
 
@@ -377,12 +377,11 @@ export class VioletTextArea extends FASTElement {
     this.invalid = false;
     this.name = "";
     this.required = false;
-    this.#defaultValue = "";
   }
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultValue = this.getAttribute("value") ?? this.value ?? "";
+    this.#defaultValue ??= this.value ?? "";
     this.#syncFormState();
     this.#scheduleSync();
     this.#describedBy.connect();
@@ -414,7 +413,7 @@ export class VioletTextArea extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     this.#syncFormState();
     this.#scheduleSync();
   }

@@ -249,7 +249,7 @@ export class VioletTextField extends FASTElement {
       null,
     () => this.#syncFormState(),
   );
-  #defaultValue: string;
+  #defaultValue?: string;
 
   public readonly inputId: string;
 
@@ -406,13 +406,12 @@ export class VioletTextField extends FASTElement {
     this.invalid = false;
     this.name = "";
     this.required = false;
-    this.#defaultValue = "";
   }
 
   public connectedCallback(): void {
     super.connectedCallback();
     this.#writeControl();
-    this.#defaultValue = this.getAttribute("value") ?? this.value ?? "";
+    this.#defaultValue ??= this.value ?? "";
     this.#syncFormState();
     this.#describedBy.connect();
   }
@@ -445,7 +444,7 @@ export class VioletTextField extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     // Also when the value is unchanged: a partial entry, such as "-", reads as "" and must go too.
     this.#writeControl(true);
     this.#syncFormState();

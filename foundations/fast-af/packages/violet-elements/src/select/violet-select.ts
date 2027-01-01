@@ -313,7 +313,7 @@ export class VioletSelect extends FASTElement {
 
   readonly #internals: ElementInternals;
   #explicitValue: string | null = null;
-  #defaultExplicitValue: string | null = null;
+  #defaultExplicitValue?: string | null;
   #selectedOption: VioletOption | null = null;
   #activeOption: VioletOption | null = null;
   #reflectingValue = false;
@@ -464,7 +464,10 @@ export class VioletSelect extends FASTElement {
       attributeFilter: ["value", "label", "disabled"],
     });
     this.handleSlotChange();
-    this.#defaultExplicitValue = this.#explicitValue;
+    // null is a captured absence of selection, distinct from an explicit empty option.
+    if (this.#defaultExplicitValue === undefined) {
+      this.#defaultExplicitValue = this.#explicitValue;
+    }
     this.#syncFormState();
     this.#applyOpenState(false);
     this.#describedBy.connect();
@@ -553,7 +556,7 @@ export class VioletSelect extends FASTElement {
     this.options.forEach((option) => {
       option.selected = false;
     });
-    this.#setExplicitValue(this.#defaultExplicitValue, true);
+    this.#setExplicitValue(this.#defaultExplicitValue ?? null, true);
     this.handleSlotChange();
   }
 

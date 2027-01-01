@@ -20,12 +20,13 @@ function createFile(name: string, type: string, contents = "sample", repetitions
   return new File([contents.repeat(repetitions)], name, { type });
 }
 
-async function renderUpload(): Promise<VioletFileUpload> {
+async function renderUpload(initial: File[] = []): Promise<VioletFileUpload> {
   document.body.innerHTML = "";
   const form = document.createElement("form");
   const upload = document.createElement("violet-file-upload") as VioletFileUpload;
   upload.label = "Upload field map";
   upload.name = "field-map";
+  upload.files = initial;
   form.append(upload);
   document.body.append(form);
   await customElements.whenDefined("violet-file-upload");
@@ -60,6 +61,26 @@ function systemColor(name: string): string {
 describe("violet-file-upload", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it.each([false, true])("resets a moved upload with initial file: %s", async (filled) => {
+    const initial = filled ? [createFile("first.txt", "text/plain")] : [];
+    const upload = await renderUpload(initial);
+    const form = upload.closest("form") as HTMLFormElement;
+    upload.required = true;
+    upload.files = [createFile("map.txt", "text/plain")];
+    await nextFrame();
+    expect(new FormData(form).has("field-map")).toBe(true);
+    form.appendChild(upload);
+    form.reset();
+    await nextFrame();
+
+    expect(upload.files).toEqual(initial);
+    expect(upload.shadowRoot?.querySelector(".summary")?.textContent).toContain(
+      filled ? "first.txt" : "No file selected yet.",
+    );
+    expect(form.checkValidity()).toBe(filled);
+    expect((new FormData(form).get("field-map") as File | null)?.name).toBe(initial[0]?.name);
   });
 
   it("renders a browse action and empty summary", async () => {

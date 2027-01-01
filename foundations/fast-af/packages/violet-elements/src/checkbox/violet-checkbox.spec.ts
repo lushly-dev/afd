@@ -625,6 +625,29 @@ describe("violet-checkbox", () => {
       expect((form as HTMLFormElement).checkValidity()).toBe(true);
     });
 
+    it("resets checked and indeterminate by attribute presence", async () => {
+      const { checkbox, form } = await renderCheckbox({
+        label: "Accept",
+        inForm: true,
+        configure: (el) => {
+          el.setAttribute("checked", "false");
+          el.setAttribute("indeterminate", "false");
+          el.required = true;
+        },
+      });
+      expect(checkbox.checked).toBe(true);
+      expect(checkbox.indeterminate).toBe(true);
+      input(checkbox).click();
+      await nextFrame();
+      (form as HTMLFormElement).reset();
+      await nextFrame();
+
+      expect(input(checkbox).checked).toBe(true);
+      expect(input(checkbox).indeterminate).toBe(true);
+      expect(checkbox.checkValidity()).toBe(true);
+      expect(new FormData(form as HTMLFormElement).get("terms")).toBe("on");
+    });
+
     it("restores its initial checked and indeterminate state on form reset", async () => {
       const { checkbox, form } = await renderCheckbox({
         label: "Accept",
@@ -639,8 +662,11 @@ describe("violet-checkbox", () => {
       await nextFrame();
       expect(checkbox.checked).toBe(false);
 
+      (form as HTMLFormElement).appendChild(checkbox);
       (form as HTMLFormElement).reset();
       await nextFrame();
+      expect((form as HTMLFormElement).checkValidity()).toBe(true);
+      expect(input(checkbox).checked).toBe(checkbox.checked);
 
       expect(checkbox.checked).toBe(true);
       expect(checkbox.indeterminate).toBe(true);
@@ -649,13 +675,18 @@ describe("violet-checkbox", () => {
 
     it("resets an initially unchecked checkbox to unchecked", async () => {
       const { checkbox, form } = await renderCheckbox({ label: "Accept", inForm: true });
+      checkbox.required = true;
 
       input(checkbox).click();
       await nextFrame();
       expect(checkbox.checked).toBe(true);
 
+      expect(checkbox.checkValidity()).toBe(true);
+      (form as HTMLFormElement).appendChild(checkbox);
       (form as HTMLFormElement).reset();
       await nextFrame();
+      expect((form as HTMLFormElement).checkValidity()).toBe(false);
+      expect(input(checkbox).checked).toBe(checkbox.checked);
 
       expect(checkbox.checked).toBe(false);
       expect(new FormData(form as HTMLFormElement).has("terms")).toBe(false);

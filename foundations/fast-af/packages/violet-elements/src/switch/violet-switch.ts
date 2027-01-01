@@ -365,7 +365,7 @@ export class VioletSwitch extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultChecked: boolean;
+  #defaultChecked?: boolean;
 
   @observable
   declare public hasSupporting: boolean;
@@ -431,7 +431,6 @@ export class VioletSwitch extends FASTElement {
     this.name = "";
     this.value = "on";
     this.required = false;
-    this.#defaultChecked = false;
   }
 
   readonly #describedBy = new HostDescribedByController(
@@ -446,9 +445,7 @@ export class VioletSwitch extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultChecked = this.hasAttribute("checked")
-      ? this.getAttribute("checked") !== "false"
-      : this.checked;
+    this.#defaultChecked ??= this.checked;
     this.#syncLabelState();
     this.#syncSupportingState();
     this.#syncControlState();
@@ -501,7 +498,7 @@ export class VioletSwitch extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.checked = this.#defaultChecked;
+    this.checked = this.#defaultChecked ?? false;
   }
 
   public get explicitAriaLabel(): string | null {

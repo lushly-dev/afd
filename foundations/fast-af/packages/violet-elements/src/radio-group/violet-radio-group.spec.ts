@@ -18,7 +18,7 @@ function createRadio(value: string, label: string): VioletRadio {
   return radio;
 }
 
-async function renderGroup(): Promise<{
+async function renderGroup(initial = "broadcast"): Promise<{
   form: HTMLFormElement;
   group: VioletRadioGroup;
   radios: VioletRadio[];
@@ -30,7 +30,7 @@ async function renderGroup(): Promise<{
   group.label = "Propagation method";
   group.name = "propagationMethod";
   group.required = true;
-  group.value = "broadcast";
+  group.value = initial;
 
   const radios = [
     createRadio("broadcast", "Broadcast sowing"),
@@ -73,6 +73,21 @@ describe("violet-radio-group", () => {
     expect(formData.get("propagationMethod")).toBe("direct");
   });
 
+  it("resets a moved required group to no selection", async () => {
+    const { form, group, radios } = await renderGroup("");
+    group.value = "direct";
+    await nextFrame();
+    expect(form.checkValidity()).toBe(true);
+    form.appendChild(group);
+    form.reset();
+    await nextFrame();
+
+    expect(group.value).toBe("");
+    expect(radios.every((radio) => !radio.checked)).toBe(true);
+    expect(form.checkValidity()).toBe(false);
+    expect(new FormData(form).has("propagationMethod")).toBe(false);
+  });
+
   it("supports roving keyboard selection and form reset", async () => {
     const { form, group, radios } = await renderGroup();
 
@@ -91,8 +106,11 @@ describe("violet-radio-group", () => {
     expect(radios[1]?.checked).toBe(true);
     expect(document.activeElement).toBe(radios[1]);
 
+    form.appendChild(group);
     form.reset();
     await nextFrame();
+    expect(form.checkValidity()).toBe(true);
+    expect(new FormData(form).get("propagationMethod")).toBe("broadcast");
 
     expect(group.value).toBe("broadcast");
     expect(radios[0]?.checked).toBe(true);

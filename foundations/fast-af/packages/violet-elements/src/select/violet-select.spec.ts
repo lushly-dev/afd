@@ -695,6 +695,24 @@ describe("violet-select", () => {
       return { form, select, options: [warm, none, cold] as const };
     }
 
+    it.each([null, "warm"])("resets a moved select to %s", async (initial) => {
+      const { form, select } = renderEmptyValueForm((el) => {
+        el.required = true;
+        if (initial !== null) el.value = initial;
+      });
+      await nextFrame();
+      select.selectValue("cold");
+      await nextFrame();
+      form.appendChild(select);
+      form.reset();
+      await nextFrame();
+
+      expect(select.value).toBe(initial ?? "");
+      expect(select.selectedLabel).toBe(initial ? "Warm" : "");
+      expect(form.checkValidity()).toBe(initial !== null);
+      expect(new FormData(form).get("tone")).toBe(initial);
+    });
+
     it("activates, chooses, displays in the trigger and submits an empty-value option", async () => {
       const { form, select, options } = renderEmptyValueForm();
       const [, none] = options;
@@ -759,8 +777,10 @@ describe("violet-select", () => {
       await nextFrame();
       expect(new FormData(form).get("tone")).toBe("cold");
 
+      form.appendChild(select);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(true);
       expect(select.value).toBe("");
       expect(select.selectedLabel).toBe("None");
       expect(none.selected).toBe(true);

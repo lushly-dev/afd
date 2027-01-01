@@ -124,7 +124,7 @@ export class VioletSegmentedControl extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValue: string;
+  #defaultValue?: string;
   #synchronizing: boolean;
 
   @observable
@@ -156,7 +156,6 @@ export class VioletSegmentedControl extends FASTElement {
     super();
     this.#internals = this.attachInternals();
     this.#internals.role = "radiogroup";
-    this.#defaultValue = "";
     this.#synchronizing = false;
     this.segments = [];
     this.validationMessageText = "";
@@ -177,7 +176,7 @@ export class VioletSegmentedControl extends FASTElement {
     }
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.handleSlotChange();
-    this.#defaultValue = this.value;
+    this.#defaultValue ??= this.value ?? "";
     this.#syncAccessibilityState();
     this.#syncFormState();
     // Segments render their buttons after this, so anchor validation to the Tab stop once they have.
@@ -196,7 +195,7 @@ export class VioletSegmentedControl extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     this.#synchronizeSegments();
   }
 

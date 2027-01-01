@@ -57,6 +57,31 @@ describe("violet-switch", () => {
     document.body.innerHTML = "";
   });
 
+  it.each([null, "", "false"])("resets a switch with checked=%s", async (attribute) => {
+    const form = document.createElement("form");
+    const element = document.createElement("violet-switch") as VioletSwitch;
+    element.name = "setting";
+    element.value = "enabled";
+    element.required = true;
+    if (attribute !== null) element.setAttribute("checked", attribute);
+    form.append(element);
+    document.body.append(form);
+    await nextFrame();
+    const initial = attribute !== null;
+    expect(element.checked).toBe(initial);
+    element.checked = !initial;
+    await nextFrame();
+    // Isolate boolean attribute parsing from reconnection.
+    if (attribute !== "false") form.appendChild(element);
+    form.reset();
+    await nextFrame();
+
+    expect(element.checked).toBe(initial);
+    expect(element.shadowRoot?.querySelector("input")?.checked).toBe(initial);
+    expect(form.checkValidity()).toBe(initial);
+    expect(new FormData(form).get("setting")).toBe(initial ? "enabled" : null);
+  });
+
   it("fades a disabled switch's track and label but keeps its supporting text readable", async () => {
     const element = await renderSwitch({
       label: "Enable harvest sync",

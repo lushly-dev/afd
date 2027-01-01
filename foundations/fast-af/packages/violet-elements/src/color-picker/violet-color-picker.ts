@@ -599,7 +599,7 @@ export class VioletColorPicker extends FASTElement {
   // The color `change` compares against: the last author-set or committed value, normalized.
   #committedColor = "";
   /** The value when the picker was connected, which a form reset restores. */
-  #defaultValue = "";
+  #defaultValue?: string;
   #applyingColor = false;
   /**
    * Why `open` is about to change: a person's reason, `null` for a script's write, or
@@ -702,7 +702,7 @@ export class VioletColorPicker extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.#defaultValue = this.value;
+    this.#defaultValue ??= this.value ?? "";
     this.#committedColor = this.currentSelectedColor;
     this.syncFromColor(this.value);
     this.#syncFormState();
@@ -1112,7 +1112,7 @@ export class VioletColorPicker extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     this.syncFromColor(this.value);
     this.#syncFormState();
   }

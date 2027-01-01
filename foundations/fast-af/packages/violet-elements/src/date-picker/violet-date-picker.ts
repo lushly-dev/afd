@@ -315,7 +315,7 @@ export class VioletDatePicker extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValue = "";
+  #defaultValue?: string;
   #stopDialogObserver: (() => void) | null = null;
   #cause: string | undefined = undefined;
 
@@ -436,7 +436,7 @@ export class VioletDatePicker extends FASTElement {
     window.addEventListener("resize", this.#handleViewportChange);
     window.addEventListener("scroll", this.#handleViewportChange, true);
     this.#syncInputElement();
-    this.#defaultValue = this.value;
+    this.#defaultValue ??= this.value ?? "";
     this.#syncFormState();
     this.#applyOpenState(false);
     this.#describedBy.connect();
@@ -751,7 +751,7 @@ export class VioletDatePicker extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue;
+    this.value = this.#defaultValue ?? "";
     // Also when the value is unchanged: an incomplete entry reads as "" and must go too.
     this.#syncInputElement(true);
     this.#syncFormState();

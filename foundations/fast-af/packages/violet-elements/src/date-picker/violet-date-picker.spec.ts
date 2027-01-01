@@ -1249,8 +1249,10 @@ describe("violet-date-picker", () => {
       picker.value = "2026-04-02";
       expect(new FormData(form).get("planting")).toBe("2026-04-02");
 
+      form.appendChild(picker);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(true);
 
       expect(picker.value).toBe("2026-03-23");
       expect(getInput(picker).value).toBe("2026-03-23");
@@ -1259,10 +1261,15 @@ describe("violet-date-picker", () => {
 
     it("clears to empty on form reset when it started empty", async () => {
       const { form, picker } = await renderInForm();
+      picker.required = true;
       picker.value = "2026-04-02";
 
+      expect(picker.checkValidity()).toBe(true);
+      form.appendChild(picker);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(false);
+      expect(getInput(picker).value).toBe("");
 
       expect(picker.value).toBe("");
       expect(new FormData(form).has("planting")).toBe(false);

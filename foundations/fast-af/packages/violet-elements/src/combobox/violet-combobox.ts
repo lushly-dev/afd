@@ -316,7 +316,7 @@ export class VioletCombobox extends FASTElement {
   public static readonly formAssociated = true;
 
   readonly #internals: ElementInternals;
-  #defaultValue: string;
+  #defaultValue?: string;
   #defaultSelectedOptionValue: string | null;
   #defaultExplicitEmpty = false;
   #selectedOption: VioletOption | null = null;
@@ -408,7 +408,6 @@ export class VioletCombobox extends FASTElement {
   public constructor() {
     super();
     this.#internals = this.attachInternals();
-    this.#defaultValue = "";
     this.#defaultSelectedOptionValue = null;
     this.open = false;
     this.validationMessageText = "";
@@ -445,11 +444,15 @@ export class VioletCombobox extends FASTElement {
       attributes: true,
       attributeFilter: ["value", "label", "disabled"],
     });
-    this.#defaultExplicitEmpty = this.hasAttribute("value") && this.getAttribute("value") === "";
-    this.#pendingInitialEmptyValue = this.#defaultExplicitEmpty;
+    if (this.#defaultValue === undefined) {
+      this.#defaultExplicitEmpty = this.getAttribute("value") === "";
+      this.#pendingInitialEmptyValue = this.#defaultExplicitEmpty;
+    }
     this.handleSlotChange();
-    this.#defaultValue = this.getAttribute("value") ?? this.value;
-    this.#defaultSelectedOptionValue = this.#selectedOption ? this.#selectedOption.value : null;
+    if (this.#defaultValue === undefined) {
+      this.#defaultValue = this.getAttribute("value") ?? this.value;
+      this.#defaultSelectedOptionValue = this.#selectedOption?.value ?? null;
+    }
     this.#lastCommitted = this.#committedKey();
     this.#syncFormState();
     this.#applyOpenState(false);
@@ -558,14 +561,15 @@ export class VioletCombobox extends FASTElement {
         this.#setSelectedOption(option);
         this.value = option.labelText;
       } else {
-        this.value = this.#defaultValue;
+        this.value = this.#defaultValue ?? "";
       }
     } else if (this.#defaultExplicitEmpty) {
       this.#pendingInitialEmptyValue = true;
       this.value = "";
     } else {
       this.#pendingInitialEmptyValue = false;
-      this.value = this.#defaultValue;
+      // An explicit value attribute can supply a default to an initially blank field.
+      this.value = this.#defaultValue || (this.getAttribute("value") ?? "");
     }
     this.handleSlotChange();
     this.#lastCommitted = this.#committedKey();

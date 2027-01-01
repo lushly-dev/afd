@@ -1168,8 +1168,11 @@ describe("violet-combobox", () => {
       await nextFrame();
       expect(new FormData(form).get("source")).toBe("reserve");
 
+      form.appendChild(combobox);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(true);
+      expect(getInput(combobox).value).toBe(combobox.value);
 
       expect(combobox.selectedOptionValue).toBe("regional");
       expect(combobox.value).toBe("Regional catalog");
@@ -1180,11 +1183,16 @@ describe("violet-combobox", () => {
 
     it("clears everything on form reset when there was no initial value", async () => {
       const { form, combobox } = await renderForm();
+      combobox.required = true;
       combobox.selectValue("coop");
       await nextFrame();
 
+      expect(combobox.checkValidity()).toBe(true);
+      form.appendChild(combobox);
       form.reset();
       await nextFrame();
+      expect(form.checkValidity()).toBe(false);
+      expect(getInput(combobox).value).toBe(combobox.value);
 
       expect(combobox.value).toBe("");
       expect(combobox.selectedOptionValue).toBe("");
