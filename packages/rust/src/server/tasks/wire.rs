@@ -76,17 +76,6 @@ pub(crate) fn without_tasks(capabilities: &mut ServerCapabilities) {
     }
 }
 
-/// A context hook's refusal of a `tasks/*` request, as a JSON-RPC error: only the fields a
-/// client can act on (the hook's refusal already has no `details`).
-pub(super) fn hook_refusal(error: CommandError) -> ErrorData {
-    let mut data = Map::new();
-    data.insert("code".into(), json!(error.code));
-    if let Some(suggestion) = &error.suggestion {
-        data.insert("suggestion".into(), json!(suggestion));
-    }
-    ErrorData::invalid_request(error.message, Some(Value::Object(data)))
-}
-
 /// One answer for every limit (the owner's, the store's, the process's running tasks), so the
 /// answer says no more than that a limit was reached.
 pub(super) fn task_limit() -> CommandError {

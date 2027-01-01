@@ -195,6 +195,8 @@ pub(crate) struct Call<'a> {
     scope: Option<ContextScope>,
     /// The hook's context, with the server's invariants (see the module docs).
     base: CommandContext,
+    /// Group routing depends on the scope view, before host filtering.
+    scoped: Option<Visibility>,
     /// The listing filter of an authorized caller (`spec/authorization.md`, M6, "Listing").
     visible: Option<Visibility>,
     /// Which commands exist for an authorized caller (M6, "Hidden commands"): any other is
@@ -219,6 +221,11 @@ impl Call<'_> {
             .filter(|command| command.is_accessible_in_context(active.as_deref()))
             .filter(|command| self.shows(command))
             .collect()
+    }
+
+    fn unknown(&self, name: &str) -> Result<CallToolResponse, ErrorData> {
+        let callable: Vec<String> = self.callable().iter().map(|cmd| cmd.name.clone()).collect();
+        refused(crate::commands::command_not_found(name, &callable, true))
     }
 
     /// Whether a listing shows `command` to this caller.
@@ -685,12 +692,7 @@ impl Call<'_> {
         let name = args["command"].as_str().unwrap_or_default();
         let Some(command) = self.exposed(name) else {
             // An unexposed command gets the same answer as an unknown one (D4).
-            let callable: Vec<String> = self
-                .callable()
-                .iter()
-                .map(|command| command.name.clone())
-                .collect();
-            return refused(crate::commands::command_not_found(name, &callable, true));
+            return self.unknown(name);
         };
         if let Some(denied) = self.denial(&command) {
             return denied;
@@ -728,7 +730,7 @@ impl Call<'_> {
                     &commands,
                     |command| self.server.command_tool(command),
                     &args,
-                    self.known.as_ref(),
+                    Visibility::prerequisites(self.visible.as_ref(), self.known.as_ref()),
                     authz::scope_qualifier(self.server),
                 );
                 // What this server does with each command's `task` (`with_inline_gated_tasks`).
@@ -1125,6 +1127,15 @@ impl Call<'_> {
             .map(|command| command_action(command))
             .collect();
         if actions.is_empty() {
+            // A host can omit every action from the hint, but cannot turn a grouped
+            // request into a direct call to a command with the same name.
+            if self.server.inner.is_command_listed.is_some()
+                && members
+                    .iter()
+                    .any(|cmd| self.scoped.as_ref().is_none_or(|view| view.allows(cmd)))
+            {
+                return Some(self.unknown(name));
+            }
             return None;
         }
         Some(refused(
@@ -1257,41 +1268,11 @@ pub(crate) async fn route(
     // credentials alone, which the hook cannot change.
     let inline = Some(name);
     let known = authz::known(server, credentials.as_ref(), inline);
-    let mut base = server.base_context();
-    match trace_id() {
-        Ok(Some(id)) => base = base.with_trace_id(id),
-        Ok(None) => {}
-        Err(message) => {
-            return refused(
-                CommandError::new(error_codes::COMMAND_EXECUTION_ERROR, message)
-                    .with_suggestion("The system random source failed; try again later"),
-            );
-        }
-    }
-    // Verified credentials (`spec/authorization.md`, M4): the hook sees them and the actor they
-    // map to by default, `{ kind: "agent", id: <clientId>, onBehalfOf: <subject> }`, which also
-    // replaces an actor the hook removes.
-    let mut defaults = server.inner.context_defaults.clone();
-    if let Some(credentials) = &credentials {
-        base.credentials = Some(Arc::clone(credentials));
-        base.actor = Some(credentials.default_actor());
-        defaults.actor = Some(credentials.default_actor());
-    }
-    let mut base = match context_hook::build_context(
-        server.inner.context_hook.as_ref(),
-        &defaults,
-        name,
-        context,
-        base,
-    )
-    .await
-    {
-        Ok(base) => base,
-        Err(error) => return refused(*error),
-    };
-    // Only the server sets credentials, from the verified request: the hook cannot add, change
-    // or drop them.
-    base.credentials = credentials;
+    let (mut base, defaults) =
+        match context_hook::request_context(server, name, context, credentials).await {
+            Ok(base) => base,
+            Err(error) => return refused(*error),
+        };
     // M6 after routing: every call that carries credentials is decided again, after the hook and
     // before the confirmation gate, so a missing scope reaches neither a handler nor a person.
     let args = request.arguments.clone().unwrap_or_default();
@@ -1309,6 +1290,12 @@ pub(crate) async fn route(
             _ => refused(error),
         };
     }
+    // Listing decisions use the host's context before caller-supplied fields are added.
+    let listing_base = server
+        .inner
+        .is_command_listed
+        .as_ref()
+        .map(|_| base.clone());
     // The declared context fields from `_meta`, after the hook so a name it set wins. `rmcp`
     // moves `params._meta` into the request context on both eras and both transports.
     context_hook::add_declared_fields(
@@ -1374,12 +1361,18 @@ pub(crate) async fn route(
     };
     let scope = server.request_scope(context)?;
     let visible = authz::visibility(server, base.credentials.as_ref(), inline);
+    let scoped = listing_base.as_ref().and(visible.clone());
+    let visible = match listing_base {
+        Some(context) => server.listing_visibility(visible, context, scope.clone()),
+        None => visible,
+    };
     let call = Call {
         server,
         request,
         context,
         scope,
         base,
+        scoped,
         visible,
         known,
         approver,

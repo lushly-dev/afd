@@ -29,9 +29,9 @@ use super::input_runner::{
     rebind_relay_gate, run_relay_gate, JobShared, PrecheckRelay, TaskRelayJob,
 };
 use super::wire::{
-    completion, declares_tasks, detailed, hook_refusal, internal, internal_error_object,
-    is_task_id, missing_capability, new_task_id, run_timeout, task_input_disabled, task_limit,
-    task_not_found, token_expired, wire_task,
+    completion, declares_tasks, detailed, internal, internal_error_object, is_task_id,
+    missing_capability, new_task_id, run_timeout, task_input_disabled, task_limit, task_not_found,
+    token_expired, wire_task,
 };
 use super::{
     InMemoryTaskStore, TaskChange, TaskOptions, TaskOwner, TaskRecord, TaskState, TaskStore,
@@ -637,7 +637,7 @@ impl McpServer {
             base,
         )
         .await
-        .map_err(|error| hook_refusal(*error))?;
+        .map_err(|error| context_hook::hook_refusal(*error))?;
         // The verified credentials, whatever the hook did with them.
         let Ok(binding) = crate::principal_binding(base.actor.as_ref(), credentials.as_deref())
         else {

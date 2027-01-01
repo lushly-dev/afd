@@ -1406,3 +1406,33 @@ async fn a_hidden_command_does_not_shadow_a_group() {
         }
     }
 }
+
+#[tokio::test]
+async fn host_listing_only_sees_scope_visible_commands() {
+    let (mut main, _) = Served::pair(ToolStrategy::Individual, || Hiding);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    main.server = main.server.with_is_command_listed(move |command, ctx| {
+        seen.lock().unwrap().push(command.name.clone());
+        ctx.credentials.is_some() && command.name != "notes-list"
+    });
+    let [plain, _] = metas();
+    let token = reader();
+    let answer = main.send("tools/list", json!({}), &plain, &token).await;
+    let names = asked.lock().unwrap().clone();
+    assert!(names.iter().any(|name| name == "notes-list"));
+    assert!(!names
+        .iter()
+        .any(|name| name == "notes-write" || name == "notes-read"));
+    assert!(answer.text.contains("memo-read"));
+    assert!(!answer.text.contains("notes-list"));
+    let denied = main
+        .send(
+            "tools/call",
+            call("notes-write", Some(json!({"space":"a"}))),
+            &plain,
+            &token,
+        )
+        .await;
+    assert_eq!(denied.status, 403);
+}

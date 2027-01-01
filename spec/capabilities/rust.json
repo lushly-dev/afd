@@ -626,9 +626,9 @@
 			"evidence": ["packages/rust/tests/server_strategies.rs"]
 		},
 		"mcp.host-listing": {
-			"status": "planned",
-			"note": "(#6487)",
-			"evidence": []
+			"status": "yes",
+			"note": "(`with_is_command_listed`)",
+			"evidence": ["packages/rust/src/server.rs", "packages/rust/tests/server_strategies.rs"]
 		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",
