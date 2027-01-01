@@ -311,6 +311,19 @@ describe('P6-E5: discovery and the session at workspace level (8.1 step 10)', ()
 			name: 'afd-help',
 			arguments: { format: 'full', filter: 'n' },
 		});
+		for (const includeOutputSchema of [false, true, null]) {
+			const request = discover('afd-detail', { command: 'a', includeOutputSchema, extra: 1 });
+			const decision = decideMessage(request, context()) as Decision;
+			expect(JSON.parse(rebuildMessage(request, decision).body).params.arguments).toEqual(
+				includeOutputSchema === null ? { command: 'a' } : { command: 'a', includeOutputSchema }
+			);
+		}
+		expect(
+			decideMessage(
+				discover('afd-detail', { command: 'a', includeOutputSchema: 'false' }),
+				context()
+			)
+		).toMatchObject({ code: 'REQUEST_INVALID' });
 		const detail = discover('afd-detail', { command: ['a', 'b'], other: true });
 		expect(
 			JSON.parse(rebuildMessage(detail, decideMessage(detail, context()) as Decision).body).params

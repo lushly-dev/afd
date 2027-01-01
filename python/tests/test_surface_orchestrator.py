@@ -1,5 +1,7 @@
 """Tests for the validate_command_surface orchestrator, suppressions, strict mode, and prerequisite rules."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from afd.testing.surface.rules import (
@@ -130,6 +132,14 @@ class TestMissingOutputAndContextRules:
         findings = check_missing_output_schema([_cmd("todo-list")])
         assert len(findings) == 1
         assert findings[0].rule == "missing-output-schema"
+
+        result = validate_command_surface(
+            [
+                {"name": "todo-list", "description": "List tasks", "has_output_schema": True},
+                SimpleNamespace(name="todo-get", description="Get a task", has_output_schema=True),
+            ]
+        )
+        assert not any(f.rule == "missing-output-schema" for f in result.findings)
 
     def test_missing_context_rule(self):
         findings = check_missing_context([_cmd("todo-list")], ["editing"])

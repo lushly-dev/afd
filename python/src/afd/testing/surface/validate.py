@@ -51,6 +51,8 @@ def _normalize_commands(commands: list[Any]) -> list[SurfaceCommand]:
                     description=str(cmd.get("description", "")),
                     category=cmd.get("category"),
                     json_schema=cmd.get("jsonSchema") or cmd.get("json_schema"),
+                    has_output_schema=cmd.get("hasOutputSchema") is True
+                    or cmd.get("has_output_schema") is True,
                     output_json_schema=(
                         cmd.get("outputJsonSchema")
                         or cmd.get("output_schema")
@@ -95,6 +97,8 @@ def _normalize_commands(commands: list[Any]) -> list[SurfaceCommand]:
                 category=category,
                 json_schema=json_schema,
                 output_json_schema=output_json_schema,
+                has_output_schema=getattr(cmd, "hasOutputSchema", None) is True
+                or getattr(cmd, "has_output_schema", None) is True,
                 requires=requires,
                 contexts=contexts,
                 mutation=_bool_or_none(getattr(cmd, "mutation", None)),

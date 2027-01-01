@@ -322,6 +322,12 @@ function discoveryArguments(
 				: undefined;
 	if (names === undefined)
 		return refusal('REQUEST_INVALID', '`command` is not a name or a list of at most 10');
+	const { includeOutputSchema } = args;
+	if (includeOutputSchema != null) {
+		if (typeof includeOutputSchema !== 'boolean')
+			return refusal('REQUEST_INVALID', '`includeOutputSchema` is not a boolean');
+		return { command: names, includeOutputSchema };
+	}
 	return { command: names };
 }
 

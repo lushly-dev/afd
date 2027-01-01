@@ -294,10 +294,16 @@ function fakeClient(names: string[], pageSize = 200): SurfaceClient & { calls: s
 				return success(data) as CommandResult<T>;
 			}
 			if (name === 'afd-detail') {
+				expect(args.includeOutputSchema).toBe(false);
 				const requested = args.command as string[];
 				expect(requested.length).toBeLessThanOrEqual(10);
 				const data = requested.map((n) => ({
 					name: n,
+					outputSchemaOmitted:
+						n === 'item-op0'
+							? { reason: 'not-requested', bytes: 40000, suggestion: 'Fetch separately' }
+							: undefined,
+					outputSchema: n === 'item-op1' ? { type: 'string' } : undefined,
 					found: true,
 					description: `Run the ${n} operation on stored items`,
 					category: n.split('-')[0],
@@ -338,6 +344,12 @@ describe('surface commands from other servers', () => {
 		expect(set.commands.map((command) => command.name)).toEqual(names);
 		expect(client.calls.filter((name) => name === 'afd-discover')).toHaveLength(3);
 		expect(client.calls.filter((name) => name === 'afd-detail')).toHaveLength(3);
+		const missing = validateCommandSurface(set.commands)
+			.findings.filter((finding) => finding.rule === 'missing-output-schema')
+			.flatMap((finding) => finding.commands);
+		expect(missing).toEqual(names.slice(2));
+		expect(set.commands[0]?.outputJsonSchema).toBeUndefined();
+		expect(set.commands[1]?.outputJsonSchema).toEqual({ type: 'string' });
 	});
 
 	it('validates grouped tools as tools, with a warning, when discovery fails', async () => {

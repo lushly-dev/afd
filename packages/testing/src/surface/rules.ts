@@ -460,7 +460,7 @@ export function checkMissingOutputSchema(commands: SurfaceCommand[]): SurfaceFin
 	const findings: SurfaceFinding[] = [];
 
 	for (const cmd of commands) {
-		if (!cmd.outputJsonSchema) {
+		if (!cmd.outputJsonSchema && !cmd.hasOutputSchema) {
 			findings.push({
 				rule: 'missing-output-schema',
 				severity: 'info',

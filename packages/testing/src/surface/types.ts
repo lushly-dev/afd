@@ -332,6 +332,8 @@ export interface SurfaceCommand {
 	requires?: string[];
 	examples?: CommandExample[];
 	outputJsonSchema?: JsonSchema;
+	/** A declared output schema may be omitted from a discovery response. */
+	hasOutputSchema?: boolean;
 	contexts?: string[];
 	/** Whether the command declares `mutation: true` (or `false`). */
 	mutation?: boolean;

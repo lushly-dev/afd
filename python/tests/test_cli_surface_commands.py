@@ -80,6 +80,7 @@ class FakeTransport:
                 },
             }
         if name == "afd-detail":
+            assert arguments["includeOutputSchema"] is False
             assert len(arguments["command"]) <= 10
             return {
                 "success": True,
@@ -87,6 +88,16 @@ class FakeTransport:
                     {
                         "name": command,
                         "found": True,
+                        "outputSchemaOmitted": (
+                            {
+                                "reason": "not-requested",
+                                "bytes": 40000,
+                                "suggestion": "Fetch separately",
+                            }
+                            if command == "item-op0"
+                            else None
+                        ),
+                        "outputSchema": {"type": "string"} if command == "item-op1" else None,
                         "description": f"Run the {command} operation on stored items",
                         "category": command.split("-")[0],
                         "inputSchema": {"type": "object", "properties": {}},
@@ -242,6 +253,15 @@ async def test_lazy_server_is_enumerated_with_discover_and_detail():
     assert _names(commands) == names
     assert transport.calls.count("afd-discover") == 3
     assert transport.calls.count("afd-detail") == 3
+    missing = [
+        name
+        for finding in validate_command_surface(commands).findings
+        if finding.rule == "missing-output-schema"
+        for name in finding.commands
+    ]
+    assert missing == names[2:]
+    assert commands[0]["outputJsonSchema"] is None
+    assert commands[1]["outputJsonSchema"] == {"type": "string"}
     assert warnings == []
 
 

@@ -270,6 +270,8 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
 ### 6. Hosts and distribution
 
+- [#6447](https://github.com/lushly-dev/afd/issues/6447) in progress on `t3/ready-lushly-dev-afd-6447-2`. The hosted relay forwards the output schema choice for `afd-detail` ([checks](sessions/2026-12-31-t3-ready-lushly-dev-afd-6447-2.md)).
+
 - **Detail and merged steps:** [archived 2026-11-23](STATUS.archive-2026-11-phases-3-6-2.md#6-hosts-and-distribution).
 - **Steps** ([plan](phases/6-hosts/spec.md#20-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
   - 8, M2, the production profile: merged in [#3514](https://github.com/lushly-dev/afd/pull/3514), 2026-11-30 (SMTP mail, `SIGHUP` TLS reload, 10 s drain, structured stdout logs + relay refusal metrics, complete read-only `doctor`, `loam-host health`, P6-H9, P6-H10, P6-M1; [its record](phases/6-hosts/spec.md#status), [session](sessions/2026-11-29-lush-loam-p6-step-8-production-profile.md)).

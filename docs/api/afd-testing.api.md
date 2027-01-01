@@ -821,6 +821,7 @@ export interface SurfaceCommand {
 	requires?: string[];
 	examples?: CommandExample<unknown>[];
 	outputJsonSchema?: JsonSchema;
+	hasOutputSchema?: boolean;
 	contexts?: string[];
 	mutation?: boolean;
 	idempotency?: string;
@@ -1426,6 +1427,7 @@ export interface SurfaceCommand {
 	requires?: string[];
 	examples?: CommandExample<unknown>[];
 	outputJsonSchema?: JsonSchema;
+	hasOutputSchema?: boolean;
 	contexts?: string[];
 	mutation?: boolean;
 	idempotency?: string;
