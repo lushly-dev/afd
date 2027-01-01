@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from afd.core.commands import CommandContext, CommandDefinition, CommandParameter
 from afd.core.result import CommandResult, success
 from afd.core.wire import WireModel
-from afd.server.auth_view import listed_commands, scope_view_of
+from afd.server.auth_view import ListingPredicate, bootstrap_listing
 from afd.server.bootstrap.afd_context import BOOTSTRAP_EXPOSE
 from afd.server.validation import _input_validation_failure
 
@@ -290,8 +290,9 @@ async def _afd_schema_handler(
     context: CommandContext | None,
     get_commands: Callable[[], list[CommandDefinition]],
     get_json_schema: Callable[[CommandDefinition], dict[str, Any]] | None = None,
+    is_command_listed: ListingPredicate | None = None,
 ) -> CommandResult[AfdSchemaOutput]:
-    commands = listed_commands(get_commands(), scope_view_of(context))
+    commands, _ = bootstrap_listing(get_commands(), context, is_command_listed)
     schemas: list[SchemaInfo] = []
     used_type_names: set[str] = set()
 
@@ -340,6 +341,7 @@ async def _afd_schema_handler(
 def create_afd_schema_command(
     get_commands: Callable[[], list[CommandDefinition]],
     get_json_schema: Callable[[CommandDefinition], dict[str, Any]] | None = None,
+    is_command_listed: ListingPredicate | None = None,
 ) -> CommandDefinition:
     """Create the ``afd-schema`` bootstrap command."""
 
@@ -353,7 +355,9 @@ def create_afd_schema_command(
             )
         except ValidationError as exc:
             return _input_validation_failure(AfdSchemaInput, input, exc)
-        return await _afd_schema_handler(parsed_input, context, get_commands, get_json_schema)
+        return await _afd_schema_handler(
+            parsed_input, context, get_commands, get_json_schema, is_command_listed
+        )
 
     return CommandDefinition(
         name="afd-schema",

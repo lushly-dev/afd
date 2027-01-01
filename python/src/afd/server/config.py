@@ -19,6 +19,7 @@ from afd.core.pipeline import create_pipeline_failure
 from afd.core.result import failure
 from afd.server.approver import ApproverPredicate
 from afd.server.auth import McpAuthOptions
+from afd.server.auth_view import ListingPredicate
 from afd.server.bootstrap.afd_context import AFD_CONTEXT_META_KEY
 from afd.server.context_fields import ContextField
 from afd.server.context_hook import ContextHook
@@ -111,7 +112,8 @@ class ServerConfig:
     actor: Actor | None = None
     context_hook: ContextHook | None = None
     """Per-request hook (``afd.server.context_hook``) invoked once per MCP ``tools/call`` before
-    the request-state boundary, confirmation gate and command lookup."""
+    the request-state boundary, confirmation gate and command lookup. With
+    ``is_command_listed`` it also runs for ``tools/list``."""
     confirmations: str = "off"
     confirmation_key: bytes | bytearray | memoryview | str | None = None
     first_class_tools: list[str] | None = None
@@ -175,11 +177,15 @@ class ServerConfig:
     behind the transport security ``allowed_hosts`` (the loopback hosts when DNS rebinding
     protection is off, so a public host must be listed) and ``max_request_body_size``. An
     unset ``version`` is the server's own. Stdio and SSE do not serve it."""
+    is_command_listed: ListingPredicate | None = None
+    """Synchronous per-request MCP listing filter. Execution still needs its own access checks."""
     prepared_server_card: PreparedServerCard | None = field(init=False, default=None, repr=False)
     """``server_card`` with its ``version`` resolved and its bytes and ``ETag`` frozen, set at
     construction so an invalid card fails before anything is served (SC2)."""
 
     def __post_init__(self) -> None:
+        if self.is_command_listed is not None and not callable(self.is_command_listed):
+            raise TypeError("is_command_listed must be callable")
         if self.server_card is not None:
             self.prepared_server_card = self.server_card.prepare(self.version)
 

@@ -13,7 +13,7 @@ from afd.core.approval import approval_mode
 from afd.core.commands import CommandContext, CommandDefinition, CommandParameter
 from afd.core.result import CommandResult, success
 from afd.core.wire import WireModel
-from afd.server.auth_view import listed_commands, scope_view_of
+from afd.server.auth_view import ListingPredicate, bootstrap_listing
 from afd.server.bootstrap.afd_context import BOOTSTRAP_EXPOSE
 from afd.server.validation import _input_validation_failure
 
@@ -55,8 +55,9 @@ async def _afd_docs_handler(
     input: AfdDocsInput,
     context: CommandContext | None,
     get_commands: Callable[[], list[CommandDefinition]],
+    is_command_listed: ListingPredicate | None = None,
 ) -> CommandResult[AfdDocsOutput]:
-    commands = listed_commands(get_commands(), scope_view_of(context))
+    commands, _ = bootstrap_listing(get_commands(), context, is_command_listed)
     if input.command:
         commands = [command for command in commands if command.name == input.command]
 
@@ -180,6 +181,7 @@ async def _afd_docs_handler(
 
 def create_afd_docs_command(
     get_commands: Callable[[], list[CommandDefinition]],
+    is_command_listed: ListingPredicate | None = None,
 ) -> CommandDefinition:
     """Create the ``afd-docs`` bootstrap command."""
 
@@ -193,7 +195,7 @@ def create_afd_docs_command(
             )
         except ValidationError as exc:
             return _input_validation_failure(AfdDocsInput, input, exc)
-        return await _afd_docs_handler(parsed_input, context, get_commands)
+        return await _afd_docs_handler(parsed_input, context, get_commands, is_command_listed)
 
     return CommandDefinition(
         name="afd-docs",

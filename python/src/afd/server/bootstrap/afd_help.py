@@ -18,7 +18,7 @@ from afd.core.commands import (
 from afd.core.contract import CONTRACT_VERSION
 from afd.core.result import CommandResult, success
 from afd.core.wire import WireModel
-from afd.server.auth_view import listed_commands, scope_view_of
+from afd.server.auth_view import ListingPredicate, bootstrap_listing, scope_view_of
 from afd.server.bootstrap.afd_context import BOOTSTRAP_EXPOSE
 from afd.server.context_fields import ContextField, describe_context_fields
 from afd.server.validation import _input_validation_failure
@@ -90,11 +90,20 @@ async def _afd_help_handler(
     first_class_tools: list[str] | None = None,
     context_fields: list[dict[str, Any]] | None = None,
     scope_qualifier: str | None = None,
+    is_command_listed: ListingPredicate | None = None,
 ) -> CommandResult[AfdHelpOutput]:
     view = scope_view_of(context)
-    all_commands = listed_commands(get_commands(), view)
+    all_commands, listed_names = bootstrap_listing(get_commands(), context, is_command_listed)
     shown_first_class = (
-        [name for name in first_class_tools if view is None or view.shown(name)]
+        [
+            name
+            for name in first_class_tools
+            if (
+                name in listed_names
+                if is_command_listed is not None
+                else view is None or view.shown(name)
+            )
+        ]
         if first_class_tools is not None
         else None
     )
@@ -173,6 +182,7 @@ def create_afd_help_command(
     first_class_tools: list[str] | None = None,
     context_fields: Sequence[ContextField] | None = None,
     scope_qualifier: str | None = None,
+    is_command_listed: ListingPredicate | None = None,
 ) -> CommandDefinition:
     """Create the ``afd-help`` bootstrap command.
 
@@ -203,6 +213,7 @@ def create_afd_help_command(
             first_class_tools,
             described,
             scope_qualifier,
+            is_command_listed,
         )
 
     return CommandDefinition(

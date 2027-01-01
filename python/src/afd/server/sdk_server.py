@@ -77,6 +77,8 @@ def create_sdk_server(server: MCPServer) -> Any:
         else "public"
     )
     hint = CacheHint(ttl_ms=ttl_ms, scope=tools_list_scope)
+    if server.config.is_command_listed is not None:
+        hint = CacheHint(ttl_ms=0, scope="private")
     # When task advertisement can vary by verified credentials on HTTP, discovery must
     # not be cached publicly across anonymous and authenticated callers.
     discover_hint = (
@@ -240,8 +242,30 @@ def create_sdk_server(server: MCPServer) -> Any:
                 req_dec = view.decide_request()
                 if req_dec != "proceed":
                     raise server._insufficient_scope_rpc_error(view, req_dec.forbidden)
+            context = None
+            if (
+                server.config.is_command_listed is not None
+                and server.config.context_hook is not None
+            ):
+                outcome = await server._run_context_hook("tools/list", CURRENT_REQUEST.get())
+                if outcome.refusal is not None:
+                    from mcp import MCPError
+                    from mcp_types import INTERNAL_ERROR, INVALID_REQUEST
+
+                    from afd.core.errors import ErrorCodes
+
+                    refusal = outcome.refusal
+                    if refusal.code == ErrorCodes.INTERNAL_ERROR:
+                        raise MCPError(code=INTERNAL_ERROR, message="Internal error")
+                    data = {
+                        key: value
+                        for key in ("code", "suggestion", "retryable")
+                        if (value := getattr(refusal, key)) is not None
+                    }
+                    raise MCPError(code=INVALID_REQUEST, message=refusal.message, data=data)
+                context = outcome.context
             with bound_request():
-                return server._tool_list().sdk_tools()
+                return server._tool_list(context).sdk_tools()
 
         def _tool_input_schema(self, name: str) -> dict[str, Any] | None:
             # SDK internal (afd.server.sdk_internals): the low-level server reads it to

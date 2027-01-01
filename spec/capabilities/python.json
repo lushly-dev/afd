@@ -684,9 +684,9 @@
 			"evidence": ["python/src/afd/server/tools.py", "python/tests/test_mcp_server_tools.py"]
 		},
 		"mcp.host-listing": {
-			"status": "planned",
-			"note": "(#6487)",
-			"evidence": []
+			"status": "yes",
+			"note": "(`is_command_listed`)",
+			"evidence": ["python/src/afd/server/auth_view.py", "python/tests/test_mcp_auth_scopes.py"]
 		},
 		"mcp.strategy-hybrid": {
 			"status": "yes",

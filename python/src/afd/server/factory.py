@@ -116,8 +116,10 @@ from afd.server.auth_resource import ProtectedResource
 from afd.server.auth_rules import Credentials
 from afd.server.auth_scopes import ScopeChallenge
 from afd.server.auth_view import (
+    ListingPredicate,
     ScopeAuthority,
     ScopeView,
+    host_lists,
     scope_view_of,
 )
 from afd.server.batch_execution import execute_batch, execute_pipeline_request
@@ -890,6 +892,7 @@ class MCPServer:
                     command.advertised_input_schema or command.input_schema or {}
                 ),
             }
+            options["is_command_listed"] = self.config.is_command_listed
             options["tool_strategy"] = self.config.tool_strategy
             if self.config.tool_strategy == "hybrid":
                 options["first_class_tools"] = list(self.config.first_class_tools or [])
@@ -900,11 +903,11 @@ class MCPServer:
             if self.config.contexts:
                 options["get_contexts"] = self.list_contexts
                 options["context_state"] = self._context_state
-            # Discovery commands are served over MCP, so they only see
-            # MCP-exposed commands.
+            # Host filtering precedes context filtering so hybrid metadata stays complete.
             self._bootstrap_commands = get_bootstrap_commands(
                 lambda: self.list_exposed_commands(
-                    interface="mcp", include_bootstrap=True, context_filtered=True
+                    interface="mcp",
+                    context_filtered=self.config.is_command_listed is None,
                 ),
                 options=options,
             )
@@ -1032,7 +1035,7 @@ class MCPServer:
                 if _in_context(candidate, active_context)
                 and _is_allowed(context, candidate.name)
                 and (not interface or self._is_exposed_to(candidate, interface))
-                and (view is None or view.shown(candidate.name))
+                and self._is_shown_for_execution(candidate, context)
             ]
             return command_not_found(
                 name,
@@ -1194,7 +1197,10 @@ class MCPServer:
         context: CommandContext,
     ) -> bool:
         view = scope_view_of(context)
-        return view is None or view.shown(command.name)
+        return (view is None or view.shown(command.name)) and (
+            (context.extra or {}).get("interface") != "mcp"
+            or host_lists(command, context, self.config.is_command_listed)
+        )
 
     @contextmanager
     def _context_scope_for_execution(
@@ -1674,6 +1680,8 @@ class MCPServer:
                     refuse_composite_task=composite_task_error,
                     get_admitted_credentials=self._current_admitted_credentials,
                     get_scope_view=self._current_scope_view,
+                    is_command_listed=self.config.is_command_listed,
+                    listing_defaults=ContextDefaults(self.config.clock, self.config.random),
                     max_batch_size=self.config.max_batch_size,
                     max_batch_parallelism=self.config.max_batch_parallelism,
                     scope_qualifier=self._scope_qualifier(),
@@ -1744,8 +1752,8 @@ class MCPServer:
 
         return self._tool_list().copy_definitions()
 
-    def _tool_list(self) -> _ToolList:
-        return cached_tool_list(self)
+    def _tool_list(self, context: CommandContext | None = None) -> _ToolList:
+        return cached_tool_list(self, context)
 
     def get_mcp_tools(self) -> list[dict[str, Any]]:
         """Compatibility wrapper returning current MCP-visible tool definitions."""
@@ -1837,7 +1845,7 @@ class MCPServer:
         return create_sdk_server(self)
 
     async def _run_context_hook(self, tool_name: str, request_context: Any) -> HookOutcome:
-        """Run the server's per-request context hook once for ``tools/call``."""
+        """Run the server context hook for a tool call or filtered listing."""
         hook = self.config.context_hook
         if hook is None:
             raise RuntimeError("context_hook is not configured")
@@ -1963,6 +1971,7 @@ def create_server(
     clock: Clock | None = None,
     random: RandomSource | None = None,
     actor: Actor | None = None,
+    is_command_listed: ListingPredicate | None = None,
     context_hook: ContextHook | None = None,
     confirmations: str = "off",
     confirmation_key: bytes | bytearray | memoryview | str | None = None,
@@ -2039,6 +2048,9 @@ def create_server(
         actor: Default actor for commands called over MCP when ``context_hook``
             is not set or leaves ``context.actor`` unset. Default: ``Actor(kind="agent")``.
             Direct ``server.execute()`` calls get no default actor.
+        is_command_listed: Synchronous (command, context) MCP listing filter. Only True
+            includes a command. Calls keep their access checks. With this option,
+            context_hook also runs for tools/list (tool="tools/list").
         context_hook: Per-request hook ``(request, context) -> CommandContext | CommandError``
             (sync or async; see ``afd.server.context_hook``) invoked once per MCP
             ``tools/call`` (before the request-state boundary, confirmation gate and
@@ -2053,7 +2065,7 @@ def create_server(
             (``details`` and ``cause`` are stripped). The resolved actor is bound into
             confirmation and approval-relay ``requestState`` alongside any SDK-verified
             token (#532, #800), and hook ``extra`` values win over declared ``_meta``
-            context fields. Does not run on ``tools/list``, ``server/discover``,
+            context fields. Does not run on ``server/discover``,
             ``initialize`` or ``server.execute()``.
         confirmations: Enforce ``confirm_prompt`` on MCP calls
             (``spec/confirmations.md``): ``"off"`` (the default),
@@ -2133,6 +2145,7 @@ def create_server(
         random=random,
         actor=actor,
         context_hook=context_hook,
+        is_command_listed=is_command_listed,
         confirmations=confirmations,
         confirmation_key=confirmation_key,
         instances=instances,
