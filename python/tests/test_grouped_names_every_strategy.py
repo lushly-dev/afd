@@ -109,13 +109,32 @@ async def test_ambiguity_is_checked_before_context_filtering():
     assert wrong_context.error.code == "COMMAND_NOT_IN_CONTEXT"
 
 
-async def test_empty_action_when_all_shown_members_are_out_of_context():
+async def test_omitted_group_suggests_only_listed_names_without_dispatch():
+    server = _server(
+        tool_strategy="grouped", is_command_listed=lambda cmd, ctx: cmd.name != "todo-lit"
+    )
+
+    @server.command(name="todo-lit", description="Hidden", category="todo-lis", expose=MCP)
+    async def hidden(input: Any):
+        return success({})
+
+    @server.command(name="todo-lis", description="Collision", category="other", expose=MCP)
+    async def collision(input: Any):
+        pytest.fail("unexpected dispatch")
+
+    result = await server.call_tool("todo-lis", {})
+    assert result.error.code == "COMMAND_NOT_FOUND"
+    assert "todo-list" in result.error.suggestion
+    assert "todo-lit" not in result.error.suggestion
+
+
+@pytest.mark.parametrize("predicate", [None, lambda cmd, ctx: True])
+async def test_empty_action_when_all_shown_members_are_out_of_context(predicate):
     from afd.server.types import ContextConfig
 
-    # Empty action when all shown members of a group belong to another context still returns
-    # INVALID_GROUPED_CALL naming the shown actions, matching TypeScript and Rust (#3302).
     doc_server = create_server(
         "doc-app",
+        is_command_listed=predicate,
         tool_strategy="grouped",
         contexts=[ContextConfig(name="edit"), ContextConfig(name="review")],
     )
@@ -134,8 +153,8 @@ async def test_empty_action_when_all_shown_members_are_out_of_context():
     empty_other_ctx = await doc_server.call_tool("doc", {"action": ""})
     assert empty_other_ctx.success is False
     assert empty_other_ctx.error is not None
-    assert empty_other_ctx.error.code == "INVALID_GROUPED_CALL"
-    assert "read" in (empty_other_ctx.error.suggestion or "")
+    assert empty_other_ctx.error.code == "COMMAND_NOT_FOUND"
+    assert "read" not in (empty_other_ctx.error.suggestion or "")
 
 
 async def test_the_individual_list_has_no_group_tool_but_the_command_runs_by_name():

@@ -751,12 +751,17 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				);
 			}
 
-			// In grouped mode, if tool is a known group but action is missing/invalid,
-			// return a helpful error instead of falling through. Only a group with a member the
-			// caller is shown answers so, and it names only those members' actions (M6).
-			const shownGroupCommands = listCommands(allowedGroupCommands, callContext);
-			if (shownGroupCommands.length > 0) {
-				const availableActions = shownGroupCommands.map(commandAction);
+			// Scope decides whether the group exists (M6). A listing can remove every
+			// hint, but must never redirect the call to a same-named command.
+			if (allowedGroupCommands.some((cmd) => !view || view.shown(cmd.name))) {
+				const listed = reachable(listCommands(commands(), callContext));
+				const names = new Set(listed.map((cmd) => cmd.name));
+				const availableActions = allowedGroupCommands
+					.filter((cmd) => names.has(cmd.name))
+					.map(commandAction);
+				if (!availableActions.length) {
+					return refuse(notFoundError(toolName, [...names], notFoundNext(can)));
+				}
 
 				return out(
 					{

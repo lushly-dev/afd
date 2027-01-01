@@ -1119,24 +1119,27 @@ impl Call<'_> {
                 .await,
             );
         }
-        // A group whose every action the caller may not see looks like a tool that does not
-        // exist (`spec/authorization.md`, M6, "Listing").
+        // Only scope can make a group fall through to direct routing (M6).
+        let scoped = if self.server.inner.is_command_listed.is_some() {
+            &self.scoped
+        } else {
+            &self.visible
+        };
+        if !members
+            .iter()
+            .any(|cmd| scoped.as_ref().is_none_or(|view| view.allows(cmd)))
+        {
+            return None;
+        }
+        let active = self.active();
         let actions: Vec<String> = members
             .iter()
+            .filter(|command| command.is_accessible_in_context(active.as_deref()))
             .filter(|command| self.shows(command))
             .map(|command| command_action(command))
             .collect();
         if actions.is_empty() {
-            // A host can omit every action from the hint, but cannot turn a grouped
-            // request into a direct call to a command with the same name.
-            if self.server.inner.is_command_listed.is_some()
-                && members
-                    .iter()
-                    .any(|cmd| self.scoped.as_ref().is_none_or(|view| view.allows(cmd)))
-            {
-                return Some(self.unknown(name));
-            }
-            return None;
+            return Some(self.unknown(name));
         }
         Some(refused(
             CommandError::new(

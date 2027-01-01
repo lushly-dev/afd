@@ -1164,3 +1164,44 @@ async fn host_listing_hook_precedes_context_selection() {
     .await;
     assert_eq!(denied["error"]["data"]["code"], "DENIED");
 }
+
+#[tokio::test]
+async fn missing_action_only_suggests_actions_in_the_active_context() {
+    for filtered in [false, true] {
+        let (registry, runs) = registry();
+        registry
+            .register(
+                CommandDefinition::new("todo-read", "Read", vec![], Echo(runs.clone()))
+                    .with_category("todo-lis")
+                    .with_contexts(["edit"])
+                    .with_expose(mcp()),
+            )
+            .unwrap();
+        let mut server = McpServer::new(registry, "strategies", "1.0.0")
+            .with_tool_strategy(ToolStrategy::Grouped)
+            .with_contexts(vec![
+                afd::ContextConfig::new("edit"),
+                afd::ContextConfig::new("review"),
+            ])
+            .unwrap();
+        if filtered {
+            server = server.with_is_command_listed(|_, _| true);
+        }
+        let response = rpc(
+            &server,
+            "tools/call",
+            json!({"name":"todo-lis","arguments":{}}),
+            json!({"dev.afd/context":"review"}),
+        )
+        .await;
+        let result: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(result["error"]["code"], "COMMAND_NOT_FOUND", "{result}");
+        assert!(result["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("todo-list"));
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+}

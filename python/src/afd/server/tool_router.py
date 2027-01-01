@@ -836,13 +836,12 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if selection.kind == "not_in_context_action" and selection.command is not None:
                 return not_in_context(selection.command, active_context, view)
             if selection.kind == "missing_action":
-                actions = selection.available_actions
-                if deps.is_command_listed is not None:
-                    actions = tuple(derive_group_action(cmd) for cmd in listing(members))
+                # Use one listing for both hints. An empty listing cannot turn the
+                # group into a direct call to a command with the same name.
+                names = dict.fromkeys(cmd.name for cmd in listing(known_commands))
+                actions = [derive_group_action(cmd) for cmd in members if cmd.name in names]
                 if not actions:
-                    # A listing decision must never redirect a missing action to a
-                    # same-named command. Keep explicit action routing unchanged.
-                    return command_not_found(tool_name, [], "afd-discover")
+                    return command_not_found(tool_name, list(names), "afd-discover")
                 return error(
                     "INVALID_GROUPED_CALL",
                     f"Grouped tool '{tool_name}' requires an action parameter",

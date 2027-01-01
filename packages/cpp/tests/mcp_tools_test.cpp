@@ -672,6 +672,27 @@ TEST_CASE("a hidden group never falls through to a same-named command") {
                     {{"action", "create"}, {"params", {{"title", "x"}}}}))["success"] == true);
 }
 
+TEST_CASE("missing action suggestions use the active context with or without a host filter") {
+    for (bool filtered : {false, true}) {
+        Fixture fixture(true);
+        afd::mcp::StdioServerOptions options{.tool_strategy = ToolStrategy::grouped,
+                                             .group_by =
+                                                 [](const auto& command) {
+                                                     return command.name == "note-create"
+                                                                ? "note-lis"
+                                                                : "other";
+                                                 },
+                                             .contexts = fixture.contexts};
+        if (filtered)
+            options.is_command_listed = [](const auto&, const auto&) { return true; };
+        auto server = make_server(*fixture.registry, options);
+        const Json reading{{"dev.afd/context", "reading"}};
+        const auto result = body(modern_call(*server, "note-lis", Json::object(), {}, {}, reading));
+        CHECK(result["error"]["code"] == "COMMAND_NOT_FOUND");
+        CHECK(result["error"]["suggestion"].dump().find("note-list") != std::string::npos);
+    }
+}
+
 TEST_CASE("overlapping modern listings keep their own host decisions") {
     Fixture fixture;
     std::unique_ptr<StdioServer> server;
