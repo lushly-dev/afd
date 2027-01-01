@@ -12,6 +12,7 @@ import { tokenCopyCommand } from './copy.js';
 import { tokenOverrideCommand } from './override.js';
 import { tokenRemoveCommand } from './remove.js';
 import { tokensResolveCommand } from './resolve.js';
+import { tokenSubtractCommand } from './subtract.js';
 
 describe('violet-token-remove command', () => {
 	let context: CommandContext;
@@ -63,6 +64,24 @@ describe('violet-token-remove command', () => {
 			context,
 		);
 		expect(again.success).toBe(true);
+	});
+
+	it('undoes a second add without disturbing the earlier add and subtract', async () => {
+		const token = { nodeId: 'app', tokenId: 'color.brand' };
+		await tokenAddCommand.handler({ ...token, value: '#111111' }, context);
+		await tokenSubtractCommand.handler(token, context);
+		const before = await context.db.getOperations('app');
+		expect(before.map((op) => op.type)).toEqual(['add', 'subtract']);
+		const again = await tokenAddCommand.handler({ ...token, value: '#222222' }, context);
+		expect((await resolved('app')).get(token.tokenId)).toBe('#222222');
+
+		const result = await tokenRemoveCommand.handler(
+			{ nodeId: 'app', operationId: again.data?.operationId },
+			context,
+		);
+		expect(result.success).toBe(true);
+		expect(await context.db.getOperations('app')).toEqual(before);
+		expect((await resolved('app')).has(token.tokenId)).toBe(false);
 	});
 
 	it('records the removal in the audit log', async () => {

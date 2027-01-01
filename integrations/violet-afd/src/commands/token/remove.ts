@@ -1,4 +1,5 @@
 import { operationTarget } from '@lushly-dev/violet-core/analysis';
+import { InheritanceResolutionError, resolveNodeTokenMap } from '@lushly-dev/violet-core/engine';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
@@ -115,10 +116,17 @@ export const tokenRemoveCommand = defineVioletCommand<typeof InputSchema, Output
 			// Removing an add takes the token away from every node that reads it: one that
 			// still changes, copies, includes or references it would be left pointing at
 			// a token that no longer exists
-			const addedTokens = new Set(targets.filter((op) => op.type === 'add').map(operationTarget));
+			const adds = targets.filter((op) => op.type === 'add');
+			const addedTokens = new Set(adds.map(operationTarget));
 			if (addedTokens.size > 0 && !input.force) {
 				const removing = new Set(targets.map((op) => op.id));
-				const dependents = await dependentsOf(context, input.nodeId, addedTokens, removing);
+				const dependents = await dependentsOf(
+					context,
+					input.nodeId,
+					addedTokens,
+					removing,
+					input.operationId ? adds[0]?.sequence : undefined,
+				);
 				if (dependents.length > 0) {
 					const visible = bound
 						? dependents.filter((entry) => bound.liveIds.has(entry.node))
@@ -226,6 +234,7 @@ async function dependentsOf(
 	nodeId: string,
 	tokenIds: ReadonlySet<string>,
 	removing: ReadonlySet<string>,
+	addSequence: number | undefined,
 ): Promise<Array<{ node: string; why: string }>> {
 	const { db } = context;
 	const live = (await db.listNodes()).filter((node) => !node.deletedAt);
@@ -244,11 +253,39 @@ async function dependentsOf(
 			}
 		}
 	}
+	// Copies follow the source's current value. Keep its unexpanded references:
+	// they resolve against the destination's tokens, not the source's.
+	const sources = new Map<string, Awaited<ReturnType<typeof resolveNodeTokenMap>>>();
+	async function operationValue(op: OperationRecord) {
+		if (op.type !== 'copy' || !op.fromNode) return parseValue(op);
+		let tokens = sources.get(op.fromNode);
+		if (!tokens) {
+			try {
+				tokens = await resolveNodeTokenMap(db, op.fromNode);
+			} catch (error) {
+				// As in resolvePreviousValue, an unresolvable source supplies no value.
+				if (!(error instanceof InheritanceResolutionError)) throw error;
+				tokens = new Map();
+			}
+			sources.set(op.fromNode, tokens);
+		}
+		return tokens.get(op.tokenId)?.value;
+	}
+
 	const found: Array<{ node: string; why: string }> = [];
 	for (const node of live) {
 		const reads = reading.has(node.id);
 		for (const op of await db.getOperations(node.id)) {
 			if (removing.has(op.id)) continue;
+			// Earlier changes to this token cannot depend on the add. Other tokens
+			// still resolve references against the final map, regardless of order.
+			if (
+				node.id === nodeId &&
+				addSequence !== undefined &&
+				op.sequence < addSequence &&
+				tokenIds.has(operationTarget(op))
+			)
+				continue;
 			const copies =
 				op.type === 'copy' &&
 				op.fromNode !== null &&
@@ -259,7 +296,7 @@ async function dependentsOf(
 				? 'copies it'
 				: changes
 					? 'changes it'
-					: reads && referencesToken(parseValue(op), tokenIds)
+					: reads && referencesToken(await operationValue(op), tokenIds)
 						? 'references it'
 						: null;
 			if (why) {
