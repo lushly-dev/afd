@@ -39863,6 +39863,14 @@
             },
             {
               "kind": "field",
+              "name": "#activeItem",
+              "privacy": "private",
+              "type": {
+                "text": "VioletMenuItem | undefined"
+              }
+            },
+            {
+              "kind": "field",
               "name": "#anchorElement",
               "privacy": "private",
               "type": {
@@ -39951,6 +39959,10 @@
                   "type": {
                     "text": "number"
                   }
+                },
+                {
+                  "name": "recovered",
+                  "default": "false"
                 }
               ],
               "description": "Moves focus to the item at the given index."
@@ -39971,6 +39983,11 @@
               "name": "#handleBeforeToggle",
               "privacy": "private",
               "description": "Starts each opening and each close with no active item and no type-ahead. `beforetoggle` is\nnot queued as `toggle` is, so this holds for a reopening in the same task too (#5676)."
+            },
+            {
+              "kind": "field",
+              "name": "#handleFocusIn",
+              "privacy": "private"
             },
             {
               "kind": "field",
@@ -40092,6 +40109,15 @@
               "description": "Positions the panel below (or above) the trigger using the shared overlay\nstrategy: CSS Anchor Positioning when supported, fixed geometry fallback otherwise."
             },
             {
+              "kind": "field",
+              "name": "#recoveredFocus",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
               "kind": "method",
               "name": "#scriptCause",
               "privacy": "private",
@@ -40142,6 +40168,30 @@
               "description": "Syncs aria-haspopup and aria-expanded on the trigger element."
             },
             {
+              "kind": "method",
+              "name": "#trackFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "item",
+                  "type": {
+                    "text": "VioletMenuItem"
+                  }
+                },
+                {
+                  "name": "index",
+                  "type": {
+                    "text": "number"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "#trigger",
               "privacy": "private",
@@ -40157,6 +40207,15 @@
               "default": "new TriggerPress()"
             },
             {
+              "kind": "field",
+              "name": "#wiredItems",
+              "privacy": "private",
+              "type": {
+                "text": "VioletMenuItem[]"
+              },
+              "default": "[]"
+            },
+            {
               "kind": "method",
               "name": "#wireItemEvents",
               "privacy": "private",
@@ -40165,7 +40224,14 @@
                   "text": "void"
                 }
               },
-              "description": "Listens for `invoke` events from menu items to auto-close."
+              "parameters": [
+                {
+                  "name": "items",
+                  "type": {
+                    "text": "VioletMenuItem[]"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",

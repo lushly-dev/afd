@@ -264,6 +264,89 @@ describe("violet-menu", () => {
       expect(document.activeElement).toBe(item);
     }
 
+    it.each([
+      ["removing", "{Enter}"],
+      ["inserting", " "],
+      ["reordering", "{Enter}"],
+    ])("invokes only the focused item after %s an earlier item", async (change, key) => {
+      const menu = await renderMenu(threeItems);
+      const [first, second] = menu.querySelectorAll("violet-menu-item");
+      const invoked: EventTarget[] = [];
+      menu.addEventListener("invoke", (event) => invoked.push(event.target!));
+      const trigger = menu.querySelector("button")!;
+      trigger.focus();
+      await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+      if (change === "removing") first.remove();
+      else if (change === "inserting") first.before(first.cloneNode(true));
+      else menu.append(first);
+      await settle(second);
+      await userEvent.keyboard(key);
+      expect(invoked).toEqual([second]);
+      expect(document.activeElement).toBe(trigger);
+    });
+
+    it.each([1, 2])(
+      "recovers focus without activating the replacement at index %i",
+      async (index) => {
+        const menu = await renderMenu(threeItems);
+        const items = menu.querySelectorAll("violet-menu-item");
+        const invoked = vi.fn();
+        menu.addEventListener("invoke", invoked);
+        menu.querySelector("button")!.focus();
+        await userEvent.keyboard(index === 1 ? "{ArrowDown}{ArrowDown}" : "{ArrowUp}");
+        items[index].remove();
+        await settle(items[index === 1 ? 2 : 1]);
+        await userEvent.keyboard("{Enter} ");
+        expect(invoked).not.toHaveBeenCalled();
+        await userEvent.keyboard("{ArrowDown}{Enter}");
+        expect(invoked).toHaveBeenCalledTimes(1);
+        expect(invoked.mock.calls[0][0].target).toBe(items[0]);
+      },
+    );
+
+    it("recovers focus when a disabled item focused directly is removed", async () => {
+      const menu = await renderMenu(threeItems);
+      const [first, second, third] = menu.querySelectorAll<HTMLElement>("violet-menu-item");
+      second.setAttribute("disabled", "");
+      menu.show();
+      await settle(first);
+      second.focus();
+      await settle(second);
+      second.remove();
+      await settle(third);
+      await userEvent.keyboard("{Enter}");
+      expect(menu.shadowRoot!.querySelector(".panel")!.matches(":popover-open")).toBe(true);
+    });
+
+    it.each(["stop", "remove"])(
+      "closes when the item handles invoke locally (%s)",
+      async (action) => {
+        const menu = await renderMenu(threeItems);
+        const item = menu.querySelector("violet-menu-item")!;
+        item.addEventListener("invoke", (event) => {
+          if (action === "remove") item.remove();
+          else event.stopPropagation();
+        });
+        menu.show();
+        await settle(item);
+        await userEvent.click(item.shadowRoot!.querySelector<HTMLElement>(".control")!);
+        expect(menu.shadowRoot!.querySelector(".panel")!.matches(":popover-open")).toBe(false);
+        expect(document.activeElement).toBe(menu.querySelector("button"));
+      },
+    );
+
+    it("leaves the original menu open when a transferred item is invoked", async () => {
+      const menu = await renderMenu(threeItems + threeItems);
+      const other = document.querySelectorAll("violet-menu")[1];
+      const item = menu.querySelector("violet-menu-item")!;
+      menu.show();
+      await untilOpen(menu);
+      other.append(item);
+      await nextFrame();
+      item.shadowRoot!.querySelector<HTMLElement>(".control")!.click();
+      expect(menu.shadowRoot!.querySelector(".panel")!.matches(":popover-open")).toBe(true);
+    });
+
     it("keeps a second ArrowDown pressed straight after the opening one", async () => {
       const menu = await renderMenu(threeItems);
       const items = menu.querySelectorAll("violet-menu-item");
@@ -404,6 +487,29 @@ describe("violet-menu's open state (#4226)", () => {
             <violet-menu-item>Delete</violet-menu-item>
         </violet-menu>
     `;
+
+  it.each(["connection", "definition"])("opens once when set before %s", async (before) => {
+    const tag = before === "definition" ? "late-violet-menu" : "violet-menu";
+    const menu = document.createElement(tag) as VioletMenu;
+    menu.innerHTML =
+      '<button slot="trigger">Open</button><violet-menu-item>Edit</violet-menu-item>';
+    const heard = listen(menu, ["open-change"]);
+    menu.open = true;
+    document.body.append(menu);
+    if (before === "definition") {
+      const { VioletMenu, violetMenuDefinition } = await import("./violet-menu");
+      const { defineVioletElement } = await import("../shared/define-element");
+      await defineVioletElement(class extends VioletMenu {}, {
+        ...violetMenuDefinition,
+        name: tag,
+      });
+    }
+    await settled();
+    expect(menu.open).toBe(true);
+    expect(menu.querySelector("button")!.getAttribute("aria-expanded")).toBe("true");
+    expect(menu.shadowRoot!.querySelector(".panel")!.matches(":popover-open")).toBe(true);
+    expect(heard).toEqual([["open-change", { open: true }]]);
+  });
 
   it("closes silently when moved and opens again on the next click", async () => {
     const menu = await renderMenu(template);

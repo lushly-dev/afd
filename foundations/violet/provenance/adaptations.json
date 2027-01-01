@@ -10,6 +10,12 @@
     "derived": "New file cut verbatim from part of an upstream file",
     "afd-authored": "Written for the import"
   },
+  "afd_authored_changes": {
+    "foundations/fast-af/packages/violet-elements/src/menu/violet-menu.ts": {
+      "#6641": "Preserves keyboard focus across item changes and handles invocation in the current menu.",
+      "#6642": "Shows the panel on connection when open was set before attachment or upgrade."
+    }
+  },
   "files": [
     {
       "path": "docs/features/complete/platform-monorepo/violet-transition.md",
