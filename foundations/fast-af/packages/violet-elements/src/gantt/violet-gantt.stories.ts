@@ -1,3 +1,4 @@
+import { claim } from "@lushly-dev/specimen/evidence";
 import { expect, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -250,6 +251,12 @@ const baselineArgs: GanttStoryArgs = {
   height: "30rem",
 };
 
+function getGantt(canvasElement: HTMLElement): VioletGantt {
+  const gantt = canvasElement.querySelector<VioletGantt>("violet-gantt");
+  if (!gantt) throw new Error("Expected the Gantt chart to render.");
+  return gantt;
+}
+
 export const Overview: Story = {
   args: baselineArgs,
   play: async ({ canvasElement }) => {
@@ -295,11 +302,113 @@ export const WideControlledViewport: Story = {
 
 export const HierarchyAndMultipleItems: Story = {
   args: { ...baselineArgs, selectedItemId: "research-window" },
+  play: async ({ canvasElement }) => {
+    const gantt = getGantt(canvasElement);
+    const research = () => gantt.shadowRoot?.querySelector('[part~="row"][data-row-id="research"]');
+    await claim(gantt, "guide:gantt.expanded-row-ids", "reveals-child-row", () =>
+      waitFor(() => expect(research()?.getAttribute("aria-level")).toBe("2")),
+    );
+    await claim(gantt, "guide:gantt.status", "ready-hides-status", () =>
+      expect(gantt.shadowRoot?.querySelector('[part="status"]')).toBeNull(),
+    );
+    await claim(gantt, "guide:gantt.item-time", "renders-range-bars", () => {
+      expect(research()?.querySelector('[part~="work"]')?.textContent).toContain("Interviews");
+      expect(research()?.querySelector('[part~="window"]')?.textContent).toContain(
+        "Evidence window",
+      );
+    });
+    await claim(gantt, "guide:gantt.selected-item-id", "presses-only-selected-item", () =>
+      expect(
+        [...research()!.querySelectorAll('[aria-pressed="true"]')].map((item) =>
+          item.getAttribute("data-item-id"),
+        ),
+      ).toEqual(["research-window"]),
+    );
+  },
+};
+
+export const RowItems: Story = {
+  args: {
+    ...baselineArgs,
+    rows: [
+      { id: "research", label: "Research", itemIds: ["review", "wrong-row"] },
+      { id: "delivery", label: "Delivery", itemIds: [] },
+    ],
+    items: ["unlisted", "wrong-row", "review"].map((id) => ({
+      id,
+      rowId: id === "wrong-row" ? "delivery" : "research",
+      label: "Review",
+      time: { kind: "day-point", at: "2026-09-12" },
+      presentation: "milestone",
+      provenance: "planned",
+    })),
+    expandedRowIds: [],
+  },
+  play: async ({ canvasElement }) => {
+    const gantt = getGantt(canvasElement);
+    await waitFor(() => expect(gantt.shadowRoot?.querySelector('[part~="row"]')).toBeTruthy());
+    const item = (id: string) => gantt.shadowRoot?.querySelector(`[data-item-id="${id}"]`);
+    await claim(gantt, "guide:gantt.rows", "requires-listed-id", () => {
+      expect(item("review")?.textContent).toContain("Review");
+      expect(item("unlisted")).toBeNull();
+    });
+    await claim(gantt, "guide:gantt.items", "requires-matching-row", () => {
+      expect(item("review")?.closest("[data-row-id]")?.getAttribute("data-row-id")).toBe(
+        "research",
+      );
+      expect(item("wrong-row")).toBeNull();
+    });
+  },
+};
+
+export const ShowToday: Story = {
+  args: baselineArgs,
+  play: async ({ canvasElement }) => {
+    const gantt = getGantt(canvasElement);
+    await claim(gantt, "guide:gantt.viewport", "counts-days-before-end", async () => {
+      const firstDay = new Intl.DateTimeFormat(gantt.resolvedLocale, {
+        dateStyle: "full",
+        timeZone: "UTC",
+      }).format(new Date("2026-09-01"));
+      await waitFor(() =>
+        expect(gantt.shadowRoot?.querySelector('[part="day"]')?.getAttribute("title")).toBe(
+          firstDay,
+        ),
+      );
+      expect(gantt.dayWidth).toBe(40);
+      expect(gantt.chartWidth).toBe(41 * gantt.dayWidth);
+    });
+    await claim(gantt, "guide:gantt.today", "centers-supplied-day", () => {
+      expect(gantt.showToday()).toBe(true);
+      expect(gantt.viewport).toEqual({
+        start: "2026-08-22",
+        endExclusive: "2026-10-02",
+        scale: "day",
+      });
+      gantt.today = null;
+      expect(gantt.showToday()).toBe(false);
+    });
+  },
 };
 
 export const SelectedAndFocused: Story = {
   args: { ...baselineArgs, selectedItemId: "research-window", focusItemId: "research-review" },
 };
+
+function checkStatus(kind: VioletGanttStatus["kind"]) {
+  return async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+    const gantt = getGantt(canvasElement);
+    await claim(gantt, "guide:gantt.status", `shows-${kind}-status`, () =>
+      waitFor(() => {
+        const status = gantt.shadowRoot?.querySelector('[part="status"]');
+        expect(status?.getAttribute("data-kind")).toBe(kind);
+        expect(status?.textContent?.trim()).toBe(
+          kind === "loading" ? "Loading schedule…" : gantt.status.message,
+        );
+      }),
+    );
+  };
+}
 
 export const Loading: Story = {
   args: {
@@ -308,8 +417,10 @@ export const Loading: Story = {
     items: [],
     status: { kind: "loading", message: "Loading schedule…" },
   },
+  play: checkStatus("loading"),
 };
 export const Empty: Story = {
+  play: checkStatus("empty"),
   args: {
     ...baselineArgs,
     rows: [],
@@ -318,6 +429,7 @@ export const Empty: Story = {
   },
 };
 export const ErrorState: Story = {
+  play: checkStatus("error"),
   name: "Error",
   args: {
     ...baselineArgs,
@@ -332,6 +444,16 @@ export const Unscheduled: Story = {
     expandedRowIds: [],
     rows: [unscheduledRow],
     items: [unscheduledItem],
+  },
+  play: async ({ canvasElement }) => {
+    const gantt = getGantt(canvasElement);
+    await claim(gantt, "guide:gantt.item-time", "marks-null-time-unscheduled", () =>
+      waitFor(() =>
+        expect(gantt.shadowRoot?.querySelector('[part~="unscheduled"]')?.textContent).toContain(
+          "Retrospective",
+        ),
+      ),
+    );
   },
 };
 export const LongLabels: Story = {
