@@ -1,6 +1,7 @@
 import { css, type ElementStyles } from "@lushly-dev/fast-element";
 
 import { hiddenStyles } from "../shared/hidden-styles";
+import { invalidStyles } from "../shared/invalid-styles";
 
 export const violetActionTokenDefaults: ElementStyles = css`
     ${hiddenStyles}
@@ -67,6 +68,7 @@ export const violetActionTokenDefaults: ElementStyles = css`
 
 export const violetFieldTokenDefaults: ElementStyles = css`
     ${hiddenStyles}
+    ${invalidStyles}
 
     :host {
         color: var(--violet-color-text-primary, #181b1a);

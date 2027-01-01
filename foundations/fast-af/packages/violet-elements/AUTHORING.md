@@ -130,6 +130,8 @@ with no fallback, is invalid and the property takes its inherited or initial val
 - **Borders are quiet by default.** Boundaries take `color.border.subtle`; emphasis and selection
   take `color.border.strong` or the state's border (`color.control.selected.border`,
   `color.field.border.invalid`). Dividers in dense layouts are quieter than container borders.
+  Forced colours drop the invalid colour, so `invalidStyles` (`src/shared/invalid-styles.ts`)
+  breaks the edge of an invalid field; name the part that draws a new field's border there.
   Focus comes from `color.focus.ring` and `size.focus-ring.width`, never from a repurposed border.
 - **States come from the shared families first.** Hover and pressed take the family's tokens
   (`color.action.*.hover`, `.pressed`, `color.surface.pressed`) and read as related to the
