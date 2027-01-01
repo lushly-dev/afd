@@ -10,6 +10,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { pastCeiling } from './ceiling.js';
+import { changeFile, type DraftFile } from './draft-files.js';
 import { type SendRecord, Sends, stateWords, WAITING_TEXT } from './draft-send.js';
 import type { Evidence } from './reading.js';
 import { outcomeUnknown } from './replyset-outcome.js';
@@ -54,6 +55,7 @@ interface DraftData {
 	state: string;
 	from?: string | null;
 	content: {
+		files?: DraftFile[];
 		to?: string[];
 		cc?: string[];
 		bcc?: string[];
@@ -163,8 +165,14 @@ export class Reply {
 	 * The draft as the engine last returned it, so its revision is the one the person saw. Its Cc and Bcc, which
 	 * this slice does not edit, are shown read-only and saved as they are.
 	 */
-	draft: { id: number; revision: number; from: string | null; cc: string[]; bcc: string[] } | null =
-		null;
+	draft: {
+		files?: DraftFile[];
+		id: number;
+		revision: number;
+		from: string | null;
+		cc: string[];
+		bcc: string[];
+	} | null = null;
 	/** True when the fields hold what the draft holds. */
 	saved = true;
 
@@ -487,6 +495,7 @@ export class Reply {
 	#take(data: DraftData): void {
 		this.#state = data.state;
 		this.draft = {
+			files: data.content.files ?? [],
 			id: data.draft,
 			revision: data.revision,
 			from: data.from ?? null,
@@ -548,6 +557,38 @@ export class Reply {
 			return 'changed';
 		}
 		return 'same';
+	}
+
+	async changeFile(choice: File | string): Promise<void> {
+		const release = this.#hold();
+		const epoch = this.#epoch;
+		const current = () => epoch === this.#epoch && this.attached;
+		try {
+			const removing = typeof choice === 'string';
+			if (!removing && (!(await this.#saveFirst(() => {})) || !this.saved)) return;
+			if (!this.draft || !current() || this.phase !== 'ready' || this.#held(this.held)) return;
+			this.#reads++;
+			const { id, revision } = this.draft;
+			this.#set('saving', { tone: 'info', text: removing ? 'Removing file' : 'Attaching file' });
+			const result = await changeFile(this.#client, id, revision, choice, current);
+			if (epoch !== this.#epoch) return;
+			if (!result.success || !result.data?.content) {
+				if (
+					CHANGED.has(result.error?.code ?? '') &&
+					(await this.#reread(epoch, id, revision)) !== 'same'
+				)
+					return;
+				this.#set('ready', {
+					tone: 'danger',
+					text: messageOf(result, 'Check the draft before trying again'),
+				});
+				return;
+			}
+			this.#take(result.data);
+			this.#set('ready', { tone: 'success', text: removing ? 'File removed' : 'File attached' });
+		} finally {
+			release();
+		}
 	}
 
 	/** Saves the fields as the draft: made on the first save, updated by its revision after. */

@@ -1491,6 +1491,25 @@ fn prepare_draft_send(
         .and_then(serde_json::Value::as_str)
         .map(printable)
         .unwrap_or_default();
+    if let Some(files) = data
+        .pointer("/content/files")
+        .and_then(serde_json::Value::as_array)
+    {
+        for file in files {
+            lines.push(format!(
+                "Attachment {} ({} bytes, {}{}), SHA-256 {}",
+                printable(file["name"].as_str().unwrap_or_default()),
+                file["size"],
+                printable(file["type"].as_str().unwrap_or_default()),
+                if file["typeDiffers"] == true {
+                    " – type differs"
+                } else {
+                    ""
+                },
+                file["sha256"].as_str().unwrap_or_default()
+            ));
+        }
+    }
     lines.push(format!("Subject, as written in the draft: {subject}"));
     let body = data
         .pointer("/content/body")

@@ -1412,6 +1412,8 @@ fn store_upgrades_from_migration_18_to_19() {
              DROP TABLE replyset_question;
              DROP TABLE replyset_reply;
              DROP TABLE replyset;
+             ALTER TABLE draft DROP COLUMN files;
+             ALTER TABLE draft DROP COLUMN size_limit;
              PRAGMA user_version = 18;",
         )
         .unwrap();

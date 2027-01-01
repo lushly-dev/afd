@@ -100,3 +100,19 @@ steps:
       error:
         code: DRAFT_NOT_FOUND
         suggestion: { contains: mail-draft-list }
+  # Only the app can supply bytes. The desktop suite exercises the picker and
+  # checks the decoded file on the scripted SMTP server after confirmation.
+  - description: An agent cannot attach a file in an edit
+    command: mail-draft-update
+    input: { draft: "${{ steps[0].data.draft }}", revision: 4, files: [], body: Changed }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+  - description: An agent cannot supply files when making a draft either
+    command: mail-draft-create
+    input: { to: [kai@example.net], files: [] }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR

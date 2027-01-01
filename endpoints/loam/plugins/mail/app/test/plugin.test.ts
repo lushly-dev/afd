@@ -111,6 +111,18 @@ afterEach(async () => {
 });
 
 describe('mail loam-plugin.toml', () => {
+	it('grants file changes only through explicit app entries', async () => {
+		const mount = await readAppManifest(MOUNT_ROOT);
+		const plugin = entryOf(await readFile(PLUGIN_TOML, 'utf8'), 'engine.mount.commands');
+		for (const command of ['mail-draft-file-add', 'mail-draft-file-remove']) {
+			expect(mount.mount?.tools?.map(({ tool }) => tool)).not.toContain(command);
+			expect(plugin.get(command)).toEqual({
+				expose: { agent: false, apps: true },
+				effects: ['store-write'],
+			});
+		}
+	});
+
 	// Packing both apps and checking both plugin formats took 6.7 s under CPU contention (#5354).
 	it('passes loam plugin check and packs cleanly to a directory bundle and .loam-plugin archive', async () => {
 		const scratch = await mkdtemp(join(tmpdir(), 'loam-mail-plugin-test-'));
@@ -178,9 +190,9 @@ describe('mail loam-plugin.toml', () => {
 		const mountTools = new Set((mountManifest.mount?.tools ?? []).map(({ tool }) => tool));
 		const commands = checked.manifest?.engine?.mount?.commands ?? {};
 		for (const [cmd, override] of Object.entries(commands)) {
-			// A message's HTML alone is not listed, so no entry older than it, and no trust, opens it to an agent.
+			// Only explicit app entries grant access to rendering and the file picker.
 			expect(mountTools.has(cmd), `${cmd} in mount/loam-app.toml`).toBe(
-				cmd !== 'mail-message-render'
+				!['mail-message-render', 'mail-draft-file-add', 'mail-draft-file-remove'].includes(cmd)
 			);
 			if (override?.preview) {
 				expect(
@@ -310,7 +322,7 @@ describe('mail loam-plugin.toml', () => {
 		]);
 		for (const command of calls) {
 			expect(mountTools.has(command), `${command} in mount/loam-app.toml`).toBe(
-				command !== 'mail-message-render'
+				!['mail-message-render', 'mail-draft-file-add', 'mail-draft-file-remove'].includes(command)
 			);
 			expect(plugin.get(command)?.expose.apps, `${command} needs expose.apps`).toBe(true);
 		}
@@ -330,7 +342,10 @@ describe('mail loam-plugin.toml', () => {
 			});
 		// Trust opens ordinary mailbox changes (D251). Settlement has a stricter entry below.
 		for (const command of CHANGES) {
-			if (command !== 'mail-outbound-settle')
+			if (command.startsWith('mail-draft-file-')) {
+				expect(plugin.get(command)?.effects, command).toEqual(['store-write']);
+				expect(plugin.get(command)?.expose, command).toEqual({ agent: false, apps: true });
+			} else if (command !== 'mail-outbound-settle')
 				expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
 		}
 		// A held command: the copilot may ask, the person confirms with its preview (5.3).

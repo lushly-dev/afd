@@ -540,6 +540,15 @@ impl RouterSender {
 
 #[async_trait]
 impl MailSender for RouterSender {
+    async fn size_limit(&self, account: &AccountRow) -> Result<Option<usize>, ProviderError> {
+        match self.routes.get(&account.provider) {
+            Some(sender) => sender.size_limit(account).await,
+            None => Err(ProviderError::Unavailable(
+                "there is no sender for this account",
+            )),
+        }
+    }
+
     async fn send(
         &self,
         account: &AccountRow,

@@ -120,7 +120,7 @@ checks when this folder, apart from `docs/`, or the `afd` crate changes.
 
 `mount/` holds the Loam mount package (`mount/loam-app.toml`, `kind = "mounted"`, `plugin.id = "mail"`,
 `mount = { prefix = "mail", transport = "http" }`) with `[[mount.tools]]` effects matching the
-engine's MCP-exposed commands, but `mail-message-render`'s, which the entry gives. See
+engine's MCP-exposed commands, except for message rendering and draft file changes, whose effects the entry gives. See
 [the plugin specification](docs/plugin.spec.md#12-mounting-by-hand-until-loams-step-9) for the full contract.
 
 1. Start the engine on a fixed port:
@@ -334,6 +334,14 @@ engine's MCP-exposed commands, but `mail-message-render`'s, which the entry give
    # Even when Mail is trusted, only the person can say whether the message went.
    expose = { agent = false, apps = true }
 
+   [apps.mail.commands."mail-draft-file-add"]
+   expose = { agent = false, apps = true }
+   effects = ["store-write"]
+
+   [apps.mail.commands."mail-draft-file-remove"]
+   expose = { agent = false, apps = true }
+   effects = ["store-write"]
+
    [apps.mail.commands."mail-draft-discard"]
    expose = { apps = true }
 
@@ -461,7 +469,17 @@ From F7i it also has `drafts` and `draft/<id>`: the open drafts and the discarde
 each goes, a new message from the account the person picks, a draft with each recipient's reason
 (a recipient the person has never written to is marked new), discard and restore, and Send, held
 and asked in Loam's slot with `mail-draft-show`'s preview. Loam shows a send whole only up to 79
-recipients and 64 KiB, so the view refuses Send past either before asking, and says how to fit.
+recipients without files and 64 KiB. The view explains what to shorten if the question would be too long.
+
+If you copied an older deployment, add the `mail-draft-file-add` and `mail-draft-file-remove`
+entries from step 4 to enable attachments.
+
+Choose **Attach file** in a new message or a reply, then pick a file on your computer. Check its
+name and size and use **Remove** to take it off the draft. The send question includes every file's
+name, size, detected type and SHA-256. Up to ten files fit, with fewer recipients for each file.
+The whole encoded message must fit in 20 MB for iCloud or 25 MB for Gmail, or less if the server
+says so. Mail checks the space before reading the file. Reply sets take no files.
+
 A thread can be snoozed until a day the person picks. The inbox lists each send whose outcome is
 not known, and the person settles it with "It went" or "It did not go"
 (`mail-outbound-settle`). The app never sends one again itself. If you copied an older deployment

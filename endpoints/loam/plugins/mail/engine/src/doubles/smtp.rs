@@ -33,6 +33,8 @@ pub struct ReceivedMail {
 /// A fault to inject on the next connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SmtpFault {
+    /// Announce a smaller maximum message size.
+    Size(usize),
     /// Close the connection before `DATA` (after `RCPT TO`).
     DropBeforeData,
     /// Accept `DATA` body + `.\r\n`, record it as received, and close the
@@ -103,7 +105,12 @@ impl SmtpWorld {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
+            let files: Vec<_> = mail_parser::MessageParser::default().parse(&mail.data).map(|msg|msg.attachments().map(|part|{
+                let decoded=part.decoded();
+                serde_json::json!({"size":decoded.len(),"sha256":Sha256::digest(&decoded).iter().map(|b| format!("{b:02x}")).collect::<String>()})
+            }).collect()).unwrap_or_default();
             let entry = serde_json::json!({
+                "files":files,
                 "kind": "smtp",
                 "from": mail.from,
                 "to": mail.to,
@@ -216,7 +223,11 @@ async fn serve(stream: TcpStream, world: Arc<Mutex<SmtpWorld>>) {
             } else {
                 ""
             };
-            let reply = format!("250-scripted.smtp\r\n{tls_line}{auth_line}250 OK\r\n");
+            let size_line = match fault {
+                Some(SmtpFault::Size(limit)) => format!("250-SIZE {limit}\r\n"),
+                _ => String::new(),
+            };
+            let reply = format!("250-scripted.smtp\r\n{tls_line}{size_line}{auth_line}250 OK\r\n");
             if write.write_all(reply.as_bytes()).await.is_err() {
                 return;
             }

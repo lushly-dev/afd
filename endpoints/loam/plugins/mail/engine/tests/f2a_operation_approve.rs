@@ -208,6 +208,8 @@ fn migration_20_adds_proposal_generation_and_backfills_existing_proposals() {
                  VALUES (2, 'mail-trash', 'move', 'trash', '{}', 'agent', 'tok_a',
                          'proposed', 200, 10, NULL, 0,
                          'agent', 'tok_a', 200, 9999999999999);
+             ALTER TABLE draft DROP COLUMN files;
+             ALTER TABLE draft DROP COLUMN size_limit;
              PRAGMA user_version = 19;",
         )
         .unwrap();

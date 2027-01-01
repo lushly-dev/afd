@@ -270,6 +270,7 @@ impl Store {
         }
         note_change(&transaction, now, "account-removed", account.0)?;
         transaction.commit()?;
+        let _ = self.collect_files();
         let mut removed = Removed {
             messages: u64::try_from(messages).unwrap_or(0),
             files: 0,

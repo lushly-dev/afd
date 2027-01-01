@@ -12,6 +12,7 @@ mod bursts;
 mod classes;
 mod decisions;
 mod derived;
+mod draft_files;
 mod drafts;
 mod operations;
 mod parts;
@@ -405,6 +406,7 @@ pub struct Store {
     /// The search index, opened when it is first needed.
     index: Option<Index>,
     index_directory: std::path::PathBuf,
+    file_directory: std::path::PathBuf,
     _lock: HomeLock,
 }
 
@@ -471,13 +473,18 @@ impl Store {
             tokens::ensure_proof_key(&connection, wall_clock())?;
         }
         restrict_database()?;
-        Ok(Self {
+        let store = Self {
+            file_directory: home.blobs().join("drafts"),
             connection,
             log,
             index: None,
             index_directory: home.index(),
             _lock: lock,
-        })
+        };
+        if migrations.len() == schema::MIGRATIONS.len() {
+            let _ = store.collect_files();
+        }
+        Ok(store)
     }
 
     /// The schema's version: the number of migrations applied.

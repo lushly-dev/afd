@@ -20,6 +20,7 @@ export interface DraftFields {
 	draftBcc: string;
 	draftSubject: string;
 	draftBody: string;
+	draftFiles: import('./draft-files.js').DraftFile[];
 	draftRecipients: RecipientLine[];
 	draftFrom: string;
 	draftSaveLine: string;
@@ -46,6 +47,7 @@ export const DRAFT_FIELDS: ReadonlyArray<keyof DraftFields> = [
 	'draftBcc',
 	'draftSubject',
 	'draftBody',
+	'draftFiles',
 	'draftRecipients',
 	'draftFrom',
 	'draftSaveLine',
@@ -93,6 +95,7 @@ export function syncDrafts(host: DraftFields, view: DraftsView): void {
 				: view.saved
 					? `Saved, at revision ${shown.revision}`
 					: 'Changed since it was saved';
+	host.draftFiles = shown?.content.files ?? [];
 	host.draftState = view.mode === 'new' ? 'new' : (shown?.state ?? '');
 	host.draftEditable = view.editable;
 	host.draftOutcome = view.outcome;

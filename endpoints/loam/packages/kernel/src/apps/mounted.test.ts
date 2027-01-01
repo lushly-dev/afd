@@ -1652,6 +1652,27 @@ describe('what a hostile server cannot do with its size or its shape (9.9)', () 
 		expect(result.metadata?.['dev.loam/seq']).toEqual(expect.any(Number));
 	});
 
+	it('keeps a mounted file window’s facts without copying its bytes into the journal', () => {
+		const facts = { name: 'note.bin', type: '', size: 3, from: 0 };
+		const record = boundRecorded({
+			command: 'work-file-add',
+			input: { ...facts, bytes: 'YWJj' },
+			context: { replay: 'recorded' },
+			result: { success: true, data: { sha256: 'digest' } },
+		} as never);
+		expect(record.input).toEqual(facts);
+	});
+
+	it('omits the byte string even when a mounted file window failed validation', () => {
+		const record = boundRecorded({
+			command: 'work-file-add',
+			input: { bytes: 'YWJj', type: null },
+			context: { replay: 'recorded' },
+			result: { success: false, error: { code: 'INVALID_INPUT', message: 'Invalid input' } },
+		} as never);
+		expect(record.input).toEqual({ type: null });
+	});
+
 	it('bounds a recorded entry in its error and metadata too', () => {
 		const large = 'x'.repeat(RECORDED_RESULT_MAX_BYTES);
 		const bounded = boundRecorded({

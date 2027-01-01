@@ -17,6 +17,7 @@ export const ELEMENT_FIELDS: readonly string[] = [
 	'to',
 	'subject',
 	'body',
+	'replyFiles',
 	'draftLine',
 	'replyHeld',
 	'cc',

@@ -143,6 +143,13 @@ fn register_all(
     registry: &Arc<CommandRegistry>,
     engine: &Arc<Engine>,
 ) -> Result<(), afd::RegistryError> {
+    // The default validator drops unknown fields. Refuse files explicitly,
+    // including null and empty lists, before validation can erase them.
+    let without_files = |command: afd::CommandDefinition| {
+        let mut schema = serde_json::json!(afd::command_to_mcp_tool(&command).input_schema);
+        schema["properties"]["files"] = serde_json::Value::Bool(false);
+        registry.register_with_schema(command, schema)
+    };
     // Commands are registered here, a step at a time.
     registry.register(commands::rebuild(Arc::clone(engine)))?;
     registry.register(commands::sync(Arc::clone(engine)))?;
@@ -187,8 +194,10 @@ fn register_all(
     registry.register(operations::undo(Arc::clone(engine)))?;
     registry.register(operations::approve(Arc::clone(engine)))?;
     registry.register(operations::dismiss(Arc::clone(engine)))?;
-    registry.register(drafts::create(Arc::clone(engine)))?;
-    registry.register(drafts::update(Arc::clone(engine)))?;
+    without_files(drafts::create(Arc::clone(engine)))?;
+    without_files(drafts::update(Arc::clone(engine)))?;
+    registry.register(drafts::file_command(Arc::clone(engine), true))?;
+    registry.register(drafts::file_command(Arc::clone(engine), false))?;
     registry.register(drafts::discard(Arc::clone(engine)))?;
     registry.register(drafts::restore(Arc::clone(engine)))?;
     registry.register(drafts::list(Arc::clone(engine)))?;
@@ -201,10 +210,10 @@ fn register_all(
     registry.register(records::list(Arc::clone(engine)))?;
     registry.register(records::propose(Arc::clone(engine)))?;
     registry.register(records::withdraw(Arc::clone(engine)))?;
-    registry.register(replysets::create(Arc::clone(engine)))?;
-    registry.register(replysets::update(Arc::clone(engine)))?;
+    without_files(replysets::create(Arc::clone(engine)))?;
+    without_files(replysets::update(Arc::clone(engine)))?;
     registry.register(replysets::next(Arc::clone(engine)))?;
-    registry.register(replysets::submit(Arc::clone(engine)))?;
+    without_files(replysets::submit(Arc::clone(engine)))?;
     registry.register(replysets::show(Arc::clone(engine)))?;
     registry.register(replysets::list(Arc::clone(engine)))?;
     registry.register(replysets::preview(Arc::clone(engine)))?;
