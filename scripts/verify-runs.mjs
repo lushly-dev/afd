@@ -959,7 +959,7 @@ export async function runPlan({
 			const test = group.commands?.find(([name]) => name === 'test');
 			if (test?.[1] === 'passed') test[1] = 'failed';
 		}
-		const stepResult = signal ? 'stopped' : files?.length ? 'failed' : result;
+		const stepResult = stepSignal ? 'stopped' : files?.length ? 'failed' : result;
 		results.push({
 			name: step.name,
 			result: stepResult,

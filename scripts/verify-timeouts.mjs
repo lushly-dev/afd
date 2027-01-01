@@ -116,8 +116,8 @@ function vitestCommand(scripts) {
 	return scripts.test.match(/(?:^|&& )(vitest run(?: --config [\w.-]+)?)$/)?.[1].split(' ');
 }
 
-async function runVitest(dir, args, env, retry, launch) {
-	const folder = mkdtempSync(join(tmpdir(), 'afd-vitest-'));
+async function runVitest(dir, args, env, retry, { launch, parent = tmpdir() }) {
+	const folder = mkdtempSync(join(parent, 'afd-vitest-'));
 	try {
 		const path = join(folder, 'results.json');
 		const command = retry
@@ -161,7 +161,7 @@ function rerunFile({ dir, file }, { env = process.env, launch }) {
 			AFD_VITEST_RERUN: '1',
 		},
 		true,
-		launch
+		{ launch }
 	);
 }
 
@@ -232,7 +232,8 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
 			dir,
 			[...args, ...(args.includes('--coverage') ? ['--coverage.reportOnFailure'] : [])],
 			env,
-			false
+			false,
+			{ parent: folder }
 		);
 	} else {
 		execTool('pnpm', ['run', 'test', ...args], { cwd: dir, stdio: 'inherit', env });
