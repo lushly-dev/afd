@@ -500,27 +500,67 @@ def shown_only(items: Sequence[_T], view: ScopeView | None) -> list[_T]:
     return [item for item in items if view.shown(item.name)]
 
 
+ListingPredicate = Callable[[CommandDefinition, CommandContext], bool]
+
+
+def host_lists(
+    command: CommandDefinition, context: CommandContext, predicate: ListingPredicate | None
+) -> bool:
+    """A host decision only affects the current listing or suggestion."""
+    if predicate is None:
+        return True
+    try:
+        return predicate(command, context) is True
+    except Exception:
+        return False
+
+
 def listed_commands(
     commands: Sequence[CommandDefinition],
     view: ScopeView | None,
+    predicate: ListingPredicate | None = None,
+    context: CommandContext | None = None,
 ) -> list[CommandDefinition]:
-    """Commands as the caller of ``view`` may see them listed: those it is shown, with each
-    command's ``requires`` naming only commands that exist for it (M6, "Hidden commands")."""
-    if view is None:
-        return list(commands)
-    result: list[CommandDefinition] = []
-    for command in commands:
-        if not view.shown(command.name):
-            continue
-        if command.requires and any(not view.known(req) for req in command.requires):
-            filtered_reqs = [req for req in command.requires if view.known(req)]
-            result.append(dataclasses.replace(command, requires=filtered_reqs))
-        else:
-            result.append(command)
+    """Apply scope first. Reuse this listing's decisions for every prerequisite."""
+    shown = shown_only(commands, view)
+    include: Callable[[str], bool]
+    if predicate is not None:
+        ctx = context or CommandContext()
+        shown = [cmd for cmd in shown if host_lists(cmd, ctx, predicate)]
+        include = {cmd.name for cmd in shown}.__contains__
+    elif view is not None:
+        # Scope alone distinguishes known from shown (M6).
+        include = view.known
+    else:
+        return shown
+    result = []
+    for command in shown:
+        if command.requires and any(not include(req) for req in command.requires):
+            command = dataclasses.replace(
+                command, requires=[req for req in command.requires if include(req)]
+            )
+        result.append(command)
     return result
 
 
+def bootstrap_listing(
+    commands: Sequence[CommandDefinition],
+    context: CommandContext | None,
+    predicate: ListingPredicate | None,
+) -> tuple[list[CommandDefinition], set[str]]:
+    """Keep hybrid first-class names and prerequisites independent of the active context."""
+    shown = listed_commands(commands, scope_view_of(context), predicate, context)
+    names = {cmd.name for cmd in shown}
+    if predicate is not None and context is not None:
+        active = (context.extra or {}).get("active_context")
+        shown = [cmd for cmd in shown if _command_in_context(cmd, active)]
+    return shown, names
+
+
 __all__ = [
+    "ListingPredicate",
+    "bootstrap_listing",
+    "host_lists",
     "GroupedSelection",
     "ScopeAuthority",
     "ScopeView",

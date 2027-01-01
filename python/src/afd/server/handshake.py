@@ -13,11 +13,14 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from afd.core.actor import Actor, with_context_defaults
+from afd.core.commands import CommandContext
 from afd.core.contract import (
     CONTRACT_META_KEY,
     PYTHON_SUPPORTED_PROFILES,
     build_server_contract,
 )
+from afd.server.auth import credentials_actor
 from afd.server.auth_view import listed_commands
 from afd.server.instance_state import approval_process_state
 from afd.server.session_context import is_modern_protocol
@@ -144,7 +147,7 @@ class ToolList:
         return list(self._sdk_tools)
 
 
-def cached_tool_list(server: MCPServer) -> ToolList:
+def cached_tool_list(server: MCPServer, context: CommandContext | None = None) -> ToolList:
     """The tool list this request sees, built once per strategy, context and commands.
 
     Building a tool list copies every command's input schema and, under ``grouped``,
@@ -159,7 +162,24 @@ def cached_tool_list(server: MCPServer) -> ToolList:
     exposed = server.list_exposed_commands(
         interface="mcp", include_bootstrap=True, context_filtered=False
     )
-    listed = listed_commands(exposed, server._current_scope_view())
+    predicate = server.config.is_command_listed
+    view = server._current_scope_view()
+    if predicate is not None and context is None:
+        credentials = server._current_admitted_credentials()
+        context = CommandContext(
+            credentials=credentials,
+            actor=credentials_actor(credentials)
+            if credentials
+            else server.config.actor or Actor(kind="agent"),
+            clock=server.config.clock,
+            random=server.config.random,
+        )
+    if context is not None:
+        context = with_context_defaults(context)
+        context.extra.update(
+            interface="mcp", remote=True, active_context=server._context_state.get_active()
+        )
+    listed = listed_commands(exposed, view, predicate, context)
     active_context = server._context_state.get_active()
     first_class = server.config.first_class_tools
     key = (
@@ -173,7 +193,7 @@ def cached_tool_list(server: MCPServer) -> ToolList:
         server.config.advertise_output_schema,
         server._scope_qualifier(),
     )
-    cached = server._tool_lists.get(key)
+    cached = server._tool_lists.get(key) if predicate is None else None
     if cached is None or cached.group_by is not server.config.group_by:
         if len(server._tool_lists) >= _MAX_TOOL_LISTS:
             server._tool_lists.clear()
@@ -190,7 +210,8 @@ def cached_tool_list(server: MCPServer) -> ToolList:
             ),
             server.config.group_by,
         )
-        server._tool_lists[key] = cached
+        if predicate is None:
+            server._tool_lists[key] = cached
     return cached
 
 

@@ -150,7 +150,7 @@ from afd.server.auth_scopes import (
     request_decision,
     static_decision,
 )
-from afd.server.auth_view import ScopeView
+from afd.server.auth_view import ListingPredicate, ScopeView
 from afd.server.bootstrap import (
     ContextConfig,
     ContextState,
@@ -519,6 +519,7 @@ __all__ = [
     "ScopeDecision",
     "ScopeMissing",
     "ScopeResolver",
+    "ListingPredicate",
     "ScopeView",
     "ScopeWarning",
     "SigningAlgorithm",

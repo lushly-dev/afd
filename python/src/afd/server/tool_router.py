@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from afd.core.actor import Actor
+from afd.core.actor import Actor, ContextDefaults, with_context_defaults
 from afd.core.batch import (
     DEFAULT_MAX_BATCH_PARALLELISM,
     DEFAULT_MAX_BATCH_SIZE,
@@ -38,12 +38,12 @@ from afd.server.approval_relay import (
 from afd.server.approver import bind_approver, current_approver_call
 from afd.server.auth import credentials_actor
 from afd.server.auth_view import (
+    ListingPredicate,
     ScopeView,
     known_only,
     listed_commands,
     scope_view_of,
     select_grouped_call,
-    shown_only,
 )
 from afd.server.config import refuse_apps_tool_call
 from afd.server.confirmations import (
@@ -67,7 +67,7 @@ from afd.server.lazy_tools import (
     execute_detail,
     execute_discover,
 )
-from afd.server.tools import derive_group_name
+from afd.server.tools import derive_group_action, derive_group_name
 
 
 @dataclass
@@ -106,6 +106,8 @@ class ToolRouterDeps:
     # the caller's own actor (a context hook's) and credentials.
     idempotency: IdempotencyStep | None = None
     idempotency_caller: Callable[[Any, Any], IdempotencyCaller | None] | None = None
+    is_command_listed: ListingPredicate | None = None
+    listing_defaults: ContextDefaults | None = None
     # The server's scope qualifier: afd-detail names each command's scopes qualified (M6).
     scope_qualifier: str | None = None
 
@@ -571,6 +573,19 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
         known_all_commands = known_only(all_commands, view)
         known_by_name = commands_by_name if view is None else _index_by_name(known_commands)
 
+        def listing(commands: list[CommandDefinition]) -> list[CommandDefinition]:
+            context = None
+            if deps.is_command_listed is not None:
+                context = mcp_context(
+                    "listing", active_context, view, caller_context, generate_trace=False
+                )
+                context = with_context_defaults(context, deps.listing_defaults)
+            return [
+                cmd
+                for cmd in listed_commands(commands, view, deps.is_command_listed, context)
+                if is_command_accessible(cmd, active_context)
+            ]
+
         if tool_name == "afd-call":
             payload = {} if args is None else args
             command_name = payload.get("command") if isinstance(payload, dict) else None
@@ -586,11 +601,7 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 # An unexposed or hidden command gets the same answer as an unknown one, so a
                 # remote caller cannot learn that it exists (spec/error-codes.md, D4; M6).
                 # The router serves afd-discover in every strategy, so the caller can call it.
-                callable_names = [
-                    item.name
-                    for item in shown_only(known_commands, view)
-                    if is_command_accessible(item, active_context)
-                ]
+                callable_names = [item.name for item in listing(known_commands)]
                 return command_not_found(command_name, callable_names, "afd-discover")
 
             if not is_command_accessible(command, active_context):
@@ -636,25 +647,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             )
 
         if tool_name == "afd-discover":
-            visible_commands = listed_commands(
-                [
-                    command
-                    for command in known_commands
-                    if is_command_accessible(command, active_context)
-                ],
-                view,
-            )
-            return execute_discover(visible_commands, {} if args is None else args)
+            return execute_discover(listing(known_commands), {} if args is None else args)
 
         if tool_name == "afd-detail":
-            visible_all_commands = listed_commands(
-                [
-                    command
-                    for command in known_all_commands
-                    if is_command_accessible(command, active_context)
-                ],
-                view,
-            )
+            visible_all_commands = listing(known_all_commands)
             return execute_detail(
                 visible_all_commands,
                 exposed_command_names,
@@ -840,12 +836,19 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if selection.kind == "not_in_context_action" and selection.command is not None:
                 return not_in_context(selection.command, active_context, view)
             if selection.kind == "missing_action":
+                actions = selection.available_actions
+                if deps.is_command_listed is not None:
+                    actions = tuple(derive_group_action(cmd) for cmd in listing(members))
+                if not actions:
+                    # A listing decision must never redirect a missing action to a
+                    # same-named command. Keep explicit action routing unchanged.
+                    return command_not_found(tool_name, [], "afd-discover")
                 return error(
                     "INVALID_GROUPED_CALL",
                     f"Grouped tool '{tool_name}' requires an action parameter",
                     suggestion=(
                         "Provide { action: '<action>', params: {...} }. "
-                        f"Available actions: {', '.join(selection.available_actions)}"
+                        f"Available actions: {', '.join(actions)}"
                     ),
                 )
             if selection.kind == "ambiguous":

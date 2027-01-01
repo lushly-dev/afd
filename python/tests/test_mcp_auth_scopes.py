@@ -205,10 +205,12 @@ def _build_todo_server(
     include_hidden: bool = True,
     with_task: bool = False,
     ran: list[str] | None = None,
+    **options: Any,
 ):
     executed = ran if ran is not None else []
     server = create_server(
         "scopes-test",
+        **options,
         tool_strategy=tool_strategy,  # type: ignore[arg-type]
         bootstrap=bootstrap,
         first_class_tools=first_class_tools,
@@ -1997,3 +1999,270 @@ async def test_tasks_resolver_visible_false_exec_refusal_and_hidden_required_tas
         )
         pipe_body = json.loads(pipe.json()["result"]["content"][0]["text"])
         assert pipe_body["steps"][0]["error"]["code"] == "COMMAND_NOT_FOUND"
+
+
+async def _listed(client, token=None):
+    response = await client.post(
+        "/mcp",
+        json=_rpc("tools/list", {"_meta": MODERN_META}),
+        headers=_headers("tools/list", None, token),
+    )
+    return response.json()["result"]
+
+
+@pytest.mark.parametrize("strategy", ["individual", "grouped", "lazy", "hybrid"])
+async def test_host_listing_intersects_scope_without_changing_calls(strategy):
+    asked = []
+
+    def listed(command, context):
+        asked.append(command.name)
+        return command.name != "todo-create"
+
+    server, ran = _build_todo_server(
+        tool_strategy=strategy,
+        filter_tools_by_scope=True,
+        bootstrap=True,
+        tools_list_ttl_ms=1234,
+        is_command_listed=listed,
+        first_class_tools=["todo-list", "todo-create"] if strategy == "hybrid" else None,
+    )
+    reader, writer = _token("todo:read"), _token("todo:read todo:write")
+    async with _http_client(server) as client:
+        result = await _listed(client, writer)
+        assert result["cacheScope"] == "private" and result["ttlMs"] == 0
+        assert "todo-purge" not in asked and asked.count("todo-create") == 1
+        assert "todo-create" not in json.dumps(result)
+        names = {item["name"] for item in result["tools"]}
+        if strategy in ("lazy", "hybrid"):
+            assert {"afd-call", "afd-discover", "afd-detail", "afd-pipe", "afd-batch"} <= names
+        if strategy == "hybrid":
+            help_data = _tool_payload(await _call(client, writer, "afd-help"))["data"]
+            assert help_data["firstClassTools"] == ["todo-list"]
+            assert "todo-create" not in json.dumps(help_data)
+        if strategy == "grouped":
+            todo = next(t for t in result["tools"] if t["name"] == "todo")
+            assert [a["action"] for a in todo["_meta"]["actions"]] == ["list", "archive"]
+            suggestion = _tool_payload(await _call(client, writer, "todo"))["error"]["suggestion"]
+            assert "list" in suggestion and "create" not in suggestion
+            await _call(client, writer, "todo", {"action": "create", "params": {}})
+            assert ran == ["todo-create"]
+        if strategy == "individual":
+            assert "todo-list" in names
+            discovery = await client.post(
+                "/mcp",
+                json=_rpc("server/discover", {"_meta": MODERN_META}),
+                headers=_headers("server/discover", None, writer),
+            )
+            hints = discovery.json()["result"]
+            assert hints["cacheScope"] == "public" and hints["ttlMs"] == 1234
+            step = {"command": "todo-create", "input": {}}
+            for name, args in (
+                ("todo-create", {}),
+                ("afd-call", step),
+                ("afd-batch", {"commands": [step]}),
+                ("afd-pipe", {"steps": [step]}),
+            ):
+                _expect_forbidden(await _call(client, reader, name, args), "todo:write")
+                await _call(client, writer, name, args)
+            assert ran == ["todo-create"] * 4
+
+
+async def test_host_listing_uses_request_hook_without_sharing_decisions():
+    upgraded = False
+
+    async def hook(request, context):
+        context.extra["premium"] = upgraded or context.credentials.subject == "premium"
+        await asyncio.sleep(0)
+        return context
+
+    def listed(command, context):
+        if command.name == "todo-create":
+            raise RuntimeError("unavailable")
+        return command.name != "todo-purge" or context.extra["premium"]
+
+    server, _ = _build_todo_server(context_hook=hook, is_command_listed=listed)
+    basic, premium = _token("todo:read"), _token("todo:read", sub="premium")
+    async with _http_client(server) as client:
+        a, b = await asyncio.gather(_listed(client, basic), _listed(client, premium))
+        assert "todo-list" in json.dumps(a) and "todo-purge" not in json.dumps(a)
+        assert "todo-purge" in json.dumps(b) and "todo-create" not in json.dumps(b)
+        for token, expected in ((basic, False), (premium, True)):
+            detail = await _call(client, token, "afd-detail", {"command": "todo-purge"})
+            assert _tool_payload(detail)["data"][0]["found"] is expected
+        upgraded = True
+        assert "todo-purge" in json.dumps(await _listed(client, basic))
+
+
+async def test_host_listing_discovery_matches_absent_command():
+    def build(hidden):
+        server = create_server(
+            "listing",
+            is_command_listed=(lambda cmd, ctx: cmd.name != "todo-purge") if hidden else None,
+        )
+        for name in (
+            ["todo-list", "todo-purge", "todo-export"] if hidden else ["todo-list", "todo-export"]
+        ):
+
+            @server.command(
+                name=name,
+                description=name,
+                input_schema=EmptyInput,
+                expose=MCP,
+                tags=["admin"] if name == "todo-purge" else [],
+                requires=(["todo-list", "todo-purge"] if hidden else ["todo-list"])
+                if name == "todo-export"
+                else [],
+            )
+            async def run(inp):
+                return success({})
+
+        return server
+
+    server, twin = build(True), build(False)
+    assert server.get_tool_definitions() == twin.get_tool_definitions()
+    page = (await server.call_tool("afd-discover", {"limit": 1, "offset": 1})).data
+    assert page["total"] == page["filtered"] == 2 and not page["hasMore"]
+    assert page["commands"][0]["name"] == "todo-export" and "admin" not in page["availableTags"]
+    for command in ("todo-purge", ["todo-export", "todo-purge", "todo-purg"]):
+        args = {"command": command}
+        assert (await server.call_tool("afd-detail", args)).data == (
+            await twin.call_tool("afd-detail", args)
+        ).data
+    for name, args in (("afd-call", {"command": "todo-purg"}), ("todo-purg", {})):
+        assert "todo-purge" not in (await server.call_tool(name, args)).error.suggestion
+
+
+async def test_host_listing_empty_group_falls_through():
+    server, _ = _build_todo_server(
+        tool_strategy="grouped", is_command_listed=lambda cmd, ctx: False
+    )
+    result = await server.call_tool("todo", {})
+    assert result.error.code == "COMMAND_NOT_FOUND"
+
+
+async def test_host_listing_context_and_first_class_tools():
+    from afd.server.types import ContextConfig
+
+    server = create_server(
+        "listing",
+        bootstrap=True,
+        tool_strategy="hybrid",
+        contexts=[ContextConfig(name="reading"), ContextConfig(name="editing")],
+        first_class_tools=["doc-read", "doc-edit"],
+        is_command_listed=lambda cmd, ctx: cmd.name != "doc-delete",
+    )
+
+    @server.command(
+        name="doc-read",
+        description="Read",
+        input_schema=EmptyInput,
+        expose=MCP,
+        requires=["doc-edit", "doc-delete"],
+    )
+    async def read(inp):
+        return success({})
+
+    @server.command(
+        name="doc-edit",
+        description="Edit",
+        input_schema=EmptyInput,
+        expose=MCP,
+        contexts=["editing"],
+    )
+    async def edit(inp):
+        return success({})
+
+    @server.command(name="doc-delete", description="Delete", input_schema=EmptyInput, expose=MCP)
+    async def delete(inp):
+        return success({})
+
+    await server.call_tool("afd-context-enter", {"context": "reading"})
+    help_data = (await server.call_tool("afd-help")).data
+    assert help_data.first_class_tools == ["doc-read", "doc-edit"]
+    entries = {c.name: c for c in help_data.commands}
+    assert "doc-edit" not in entries and "doc-delete" not in entries
+    assert entries["doc-read"].requires == ["doc-edit"]
+    for tool in ("afd-docs", "afd-schema"):
+        data = (await server.call_tool(tool)).data
+        assert "doc-read" in str(data) and "doc-delete" not in str(data)
+    assert (await server.call_tool("afd-docs", {"command": "doc-delete"})).data.command_count == 0
+
+
+async def test_host_listing_context_hook_errors():
+    from afd import CommandError
+    from afd.server.types import ContextConfig
+
+    def hook(request, context):
+        return CommandError(
+            code="FORBIDDEN", message="Unavailable", suggestion="Retry later", retryable=True
+        )
+
+    server = create_server(
+        "listing",
+        contexts=[ContextConfig(name="editing")],
+        context_hook=hook,
+        is_command_listed=lambda cmd, ctx: True,
+    )
+    async with _http_client(server) as client:
+        response = await client.post(
+            "/mcp",
+            json=_rpc("tools/list", {"_meta": {**MODERN_META, "dev.afd/context": "unknown"}}),
+            headers=_headers("tools/list", None),
+        )
+        assert response.json()["error"]["data"] == {
+            "code": "FORBIDDEN",
+            "suggestion": "Retry later",
+            "retryable": True,
+        }
+
+
+async def test_host_listing_clock_defaults():
+    server, _ = _build_todo_server(
+        bootstrap=True,
+        is_command_listed=lambda cmd, ctx: ctx.clock.now() == NOW * 1000 and ctx.random is not None,
+    )
+    async with _http_client(server) as client:
+        token = _token("todo:read")
+        assert "todo-list" in json.dumps(await _listed(client, token))
+        for tool in ("afd-discover", "afd-help"):
+            assert "todo-list" in json.dumps(
+                _tool_payload(await _call(client, token, tool))["data"]
+            )
+        detail = _tool_payload(await _call(client, token, "afd-detail", {"command": "todo-list"}))
+        assert detail["data"][0]["found"]
+
+
+async def test_host_listing_does_not_reroute_missing_group_action():
+    server, ran = _build_todo_server(
+        tool_strategy="grouped", confirmations="enforce", is_command_listed=lambda cmd, ctx: False
+    )
+
+    @server.command(
+        name="todo-list-all",
+        category="todo-admin",
+        description="List all",
+        input_schema=EmptyInput,
+        expose=MCP,
+    )
+    async def list_all(inp):
+        return success({})
+
+    @server.command(
+        name="todo-admin",
+        category="other",
+        description="Manage todos",
+        confirm_prompt="Manage?",
+        mutation=True,
+        scopes=["todo:admin"],
+        input_schema=EmptyInput,
+        expose=MCP,
+    )
+    async def manage(inp):
+        ran.append("todo-admin")
+        return success({})
+
+    async with _http_client(server) as client:
+        for scope in ("todo:read", "todo:admin"):
+            result = _tool_payload(await _call(client, _token(scope), "todo-admin"))
+            assert result["error"]["code"] == "COMMAND_NOT_FOUND"
+        assert not ran

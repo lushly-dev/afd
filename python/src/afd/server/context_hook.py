@@ -59,7 +59,8 @@ journal downstream.
 
 The hook also runs on ``tasks/get``, ``tasks/update`` and ``tasks/cancel``
 (with :attr:`ContextHookRequest.tool` set to the MCP method name) before task
-owner lookup. It does not run on ``tools/list``, ``server/discover``,
+owner lookup. With ``is_command_listed`` it also runs for ``tools/list`` with that
+method name as the tool. It does not run on ``server/discover``,
 ``initialize`` or in-process ``server.execute()``. On MCP 2026-07-28 Streamable
 HTTP, the SDK also
 validates ``x-mcp-header`` tool schemas before middleware runs (standard AFD
