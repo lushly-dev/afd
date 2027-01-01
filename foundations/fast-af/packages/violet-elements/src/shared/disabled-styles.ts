@@ -1,8 +1,11 @@
 import { css } from "@lushly-dev/fast-element";
 
+/** How much of its colour an unavailable control's text, icon or mark keeps. */
+const DISABLED_OPACITY = "0.55";
+
 /**
- * Hatch the control without dimming its text or changing the hit area. Keep
- * dashed edges for drop targets and let system colours replace the pattern.
+ * The cursor and forced-colours outline of an unavailable control. Apply it to the control, and
+ * `disabledContentStyles` to the text and icons in it.
  */
 export const disabledStyles = css.partial`
     cursor: not-allowed;
@@ -17,24 +20,25 @@ export const disabledStyles = css.partial`
             outline-color: Highlight;
         }
     }
+`;
+
+/**
+ * Fade the text, icon or mark of an unavailable control. Opacity multiplies, so name the parts
+ * that hold the content: never an element that can draw a focus ring while unavailable (a natively
+ * disabled one loses focus) or that holds a popup or message, nor a part inside another faded one. System colours show the state in forced colours.
+ */
+export const disabledContentStyles = css.partial`
     @media (forced-colors: none) {
-        /* State and hover background shorthands must not erase the cue. */
-        background-image: repeating-linear-gradient(
-            135deg,
-            transparent 0 5px,
-            color-mix(in srgb, currentColor 20%, transparent) 5px 6px
-        ) !important;
+        opacity: ${DISABLED_OPACITY};
     }
 `;
 
-/** A compact mark needs closer stripes, including on a mid-tone switch track. */
-export const disabledMarkStyles = css.partial`
-    ${disabledStyles}
+/**
+ * Fade options through an inherited value rather than opacity on the list, so an unavailable
+ * option in an unavailable list fades once.
+ */
+export const disabledOptionStyles = css.partial`
     @media (forced-colors: none) {
-        background-image: repeating-linear-gradient(
-            135deg,
-            transparent 0 3px,
-            color-mix(in srgb, currentColor 48%, transparent) 3px 4px
-        ) !important;
+        --_option-content-opacity: ${DISABLED_OPACITY};
     }
 `;

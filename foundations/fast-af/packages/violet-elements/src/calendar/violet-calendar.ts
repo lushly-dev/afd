@@ -22,7 +22,7 @@ import {
   type VioletCalendarCell,
 } from "../date-time/violet-date-utils";
 import { logicalArrowKey } from "../foundations/violet-direction";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletCalendarSelectionMode = "single" | "range";
@@ -169,6 +169,7 @@ const styles = css`
     .nav:disabled,
     .day-button:disabled {
         ${disabledStyles}
+        ${disabledContentStyles}
     }
 
     @media (forced-colors: active) {

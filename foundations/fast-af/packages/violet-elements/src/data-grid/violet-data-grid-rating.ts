@@ -8,7 +8,7 @@ import {
   repeat,
   when,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
@@ -51,6 +51,10 @@ const styles = css`
 
     :host([disabled]) .control {
         ${disabledStyles}
+    }
+
+    :host([disabled]) .star {
+        ${disabledContentStyles}
     }
 
     .root {

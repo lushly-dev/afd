@@ -10,7 +10,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import type { VioletFileUpload } from "../file-upload/violet-file-upload";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
   attachmentItemsFromFiles,
@@ -70,6 +70,7 @@ const styles = css`
 
     :host([disabled]) .selection {
         ${disabledStyles}
+        ${disabledContentStyles}
     }
 
     .root {

@@ -5,7 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -85,8 +85,14 @@ const styles = css`
     }
 
     :host([disabled]) .trigger {
-        color: var(--_text-muted);
+        @media (forced-colors: active) {
+            color: var(--_text-muted);
+        }
         ${disabledStyles}
+    }
+
+    :host([disabled]) :is(.heading-content, .indicator) {
+        ${disabledContentStyles}
     }
 
     .heading-content {

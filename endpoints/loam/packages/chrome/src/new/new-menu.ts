@@ -192,6 +192,10 @@ const styles = css`
 		opacity: 1;
 		color: var(--violet-color-text-secondary);
 	}
+	/* The label holds the reason, which has to stay readable. */
+	violet-menu-item[disabled]::part(label) {
+		opacity: 1;
+	}
 	/* As a row of the panel says it, under the name. */
 	.why {
 		display: block;

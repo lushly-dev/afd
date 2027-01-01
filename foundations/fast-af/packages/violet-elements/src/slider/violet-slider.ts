@@ -9,7 +9,7 @@ import {
 import { isRtl, stepRangeInputInVisualDirection } from "../foundations/violet-direction";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -197,16 +197,7 @@ const styles = css`
     :host([disabled]) .visual,
     :host(:disabled) .visual {
         ${disabledStyles}
-    }
-
-    :host([disabled]) .rail,
-    :host(:disabled) .rail {
-        background: color-mix(in srgb, var(--_rail-background) 55%, var(--_surface-page));
-    }
-
-    :host([disabled]) .fill,
-    :host(:disabled) .fill {
-        background: color-mix(in srgb, var(--_selection-fill) 55%, var(--_surface-page));
+        ${disabledContentStyles}
     }
 
     :host([disabled]) .thumb,

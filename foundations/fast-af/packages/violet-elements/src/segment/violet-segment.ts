@@ -6,7 +6,7 @@ import {
   Observable,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import {
   violetActionTokenDefaults,
@@ -75,6 +75,7 @@ const styles = css`
     :host([disabled]) .button,
     :host([aria-disabled="true"]) .button {
         ${disabledStyles}
+        ${disabledContentStyles}
     }
 
     @media (forced-colors: active) {

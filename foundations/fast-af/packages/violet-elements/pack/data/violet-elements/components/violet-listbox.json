@@ -83,6 +83,11 @@
 			},
 			{
 				"basis": "declared",
+				"default": "0.55",
+				"name": "--_option-content-opacity"
+			},
+			{
+				"basis": "declared",
 				"default": "var(--violet-listbox-max-block-size, 18rem)",
 				"name": "--_panel-max-block"
 			},

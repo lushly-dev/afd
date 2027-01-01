@@ -65,6 +65,10 @@ const HOOKS: Readonly<Record<string, { readers: readonly string[]; why: string; 
       readers: ["../option/violet-option.ts"],
       why: "inherited from an open select/combobox or focused listbox; transparent at rest",
     },
+    "--_option-content-opacity": {
+      readers: ["../option/violet-option.ts"],
+      why: "set once by an unavailable list or option, so nested ones fade once; 1 otherwise",
+    },
     "--_text-link": {
       readers: ["../conversation/violet-source-citation.ts"],
       why: "preserve the citation override for consumers; links otherwise use the theme accent (#2237)",

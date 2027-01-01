@@ -5,7 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import {
   violetFieldTokenDefaults,
@@ -69,6 +69,13 @@ const styles = css`
     :host([aria-disabled="true"]) .surface {
         border-radius: inherit;
         ${disabledStyles}
+    }
+
+    :host([disabled]) .label,
+    :host([aria-disabled="true"]) .label,
+    :host([disabled][data-appearance][aria-selected="true"]) .indicator,
+    :host([aria-disabled="true"][data-appearance][aria-selected="true"]) .indicator {
+        ${disabledContentStyles}
     }
 
     :host(:focus-visible) {

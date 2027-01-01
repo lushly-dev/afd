@@ -10,7 +10,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import type { VioletListbox } from "../listbox/violet-listbox";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import type { VioletDataGridEditorOption } from "./violet-data-grid";
 import {
@@ -79,6 +79,7 @@ const styles = css`
 
     :host([disabled]) .selection {
         ${disabledStyles}
+        ${disabledContentStyles}
     }
 
     .root {

@@ -9,7 +9,7 @@ import {
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
 import { observeAttribute, reflectStringAttribute } from "../listbox/violet-selection-helpers";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledOptionStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
 let violetOptionId = 0;
@@ -100,8 +100,16 @@ const styles = css`
     }
 
     .control.disabled {
-        color: var(--_text-secondary);
         ${disabledStyles}
+        ${disabledOptionStyles}
+    }
+
+    /* The description stays readable: it often says why the option is unavailable. */
+    .before,
+    .label,
+    .after,
+    .control::after {
+        opacity: var(--_option-content-opacity, 1);
     }
 
     .before,
