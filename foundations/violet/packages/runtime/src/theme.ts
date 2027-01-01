@@ -139,8 +139,11 @@ export class ThemeManager {
 			throw new Error(`Theme not found: ${nodeId}`);
 		}
 
+		// load() reads the current node after init(), when a pending switch may have changed it.
 		const request =
-			this.runtime.getCurrentNodeId() === nodeId ? this.runtime.load() : this.switchRuntime(theme);
+			this.requestedTheme === null && this.runtime.getCurrentNodeId() === nodeId
+				? this.runtime.load()
+				: this.switchRuntime(theme);
 		if (wasRefused(request)) return request;
 
 		const seq = this.begin(nodeId);

@@ -1,16 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VioletRuntime } from '../client.js';
 import { ThemeManager } from '../theme.js';
 
 const tokens = (value: string) => ({ tokens: [{ id: 'color.page', value }] });
 
-async function manager() {
-	const runtime = new VioletRuntime({ nodeId: 'light', source: tokens('white') });
+async function manager(http = false) {
+	const runtime = new VioletRuntime(
+		http
+			? { nodeId: 'light', apiUrl: 'https://themes.example', cacheEnabled: false }
+			: { nodeId: 'light', source: tokens('white') },
+	);
 	await runtime.load();
 	const themes = new ThemeManager(runtime, {
 		themes: [
-			{ nodeId: 'light', name: 'Light', source: tokens('white') },
-			{ nodeId: 'dark', name: 'Dark', source: tokens('black') },
+			{ nodeId: 'light', name: 'Light', source: http ? undefined : tokens('white') },
+			{ nodeId: 'dark', name: 'Dark', source: http ? undefined : tokens('black') },
 			{ nodeId: 'missing', name: 'Missing source' },
 		],
 		defaultTheme: 'light',
@@ -39,6 +43,7 @@ describe('two toggles', () => {
 });
 
 afterEach(() => {
+	vi.unstubAllGlobals();
 	document.documentElement.removeAttribute('style');
 	localStorage.removeItem('theme-toggle');
 });
@@ -87,3 +92,31 @@ it('reapplies the selected theme when the runtime has moved to another node', as
 	await themes.switch('light');
 	expect(runtime.getCurrentNodeId()).toBe('light');
 });
+
+it.each(['preloaded', 'HTTP'])(
+	'apply wins over a pending switch with %s tokens',
+	async (source) => {
+		if (source === 'HTTP') {
+			vi.stubGlobal('fetch', async (url: string) => {
+				const data = tokens(url.endsWith('/light/tokens') ? 'white' : 'black');
+				return Response.json({ success: true, data });
+			});
+		}
+		const { runtime, themes } = await manager(source === 'HTTP');
+		await themes.apply('light');
+		const changes: string[] = [];
+		themes.onChange(({ nodeId }) => changes.push(nodeId));
+		// A named switch emits theme:change even when HTTP timing keeps Light current.
+		const switches: string[] = [];
+		runtime.on('theme:change', ({ nodeId }) => switches.push(nodeId));
+
+		await Promise.all([themes.switch('dark'), themes.apply('light')]);
+
+		expect.soft(document.documentElement.style.getPropertyValue('--color-page')).toBe('white');
+		expect.soft(runtime.getCurrentNodeId()).toBe('light');
+		expect.soft(themes.getCurrentTheme()?.nodeId).toBe('light');
+		expect.soft(themes.getSavedTheme()).toBe('light');
+		expect(changes).toEqual(['light']);
+		expect(switches.at(-1)).toBe('light');
+	},
+);
