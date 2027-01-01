@@ -17,6 +17,21 @@ import type {
 	DocumentRefV1,
 	LoamEditorElementV1,
 } from '@lushly-dev/loam-sdk';
+import { sameValue } from '../same-value.js';
+import {
+	cancelStaged,
+	editsFor,
+	enqueue,
+	hasDraft,
+	type NodeEdits,
+	type StagedChange,
+	type StagedEntry,
+	sameEntries,
+	setStaged,
+	settleApplied,
+	stagedEntries,
+	type TokenEdit,
+} from './drafts.js';
 import { FocusKeeper } from './focus-keeper.js';
 import {
 	type ReadOnlyValue,
@@ -38,10 +53,25 @@ export interface LineageEntry {
 }
 
 export interface PendingChange {
-	operation: 'override';
 	token: string;
 	value: string | number;
+	conflict: boolean;
 }
+
+/** What `violet-change-preview` lists when a token moved after its change was worked out. */
+interface Conflict {
+	token: string;
+}
+
+/** A preview, and the staged changes it was made of. */
+interface Preview {
+	summary: PreviewSummary;
+	input: Record<string, unknown>;
+	entries: StagedEntry[];
+}
+
+/** What went wrong: reading the value, the staged changes as a whole, or the last one asked for. */
+type Problem = 'value' | 'changes' | 'attempt';
 
 interface PreviewSummary {
 	changed: number;
@@ -141,6 +171,21 @@ const styles = css`
 		padding: 0;
 		list-style: none;
 	}
+	.pending-item,
+	.conflict {
+		display: grid;
+		justify-items: start;
+		gap: var(--violet-space-stack-tight);
+		overflow-wrap: anywhere;
+	}
+	.visually-hidden {
+		position: absolute;
+		inline-size: 1px;
+		block-size: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
 	.actions {
 		display: flex;
 		flex-wrap: wrap;
@@ -155,6 +200,19 @@ const styles = css`
 		}
 	}
 `;
+
+const summaryText = (summary: PreviewSummary | null): string =>
+	`${summary?.changed ?? 0} changed, ${summary?.shielded ?? 0} shielded, ${summary?.violationsIntroduced ?? 0} violations introduced`;
+
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+/** A failed command as one line: what went wrong, then what to do. */
+function errorText(error: { message: string; suggestion?: string } | undefined, fallback: string) {
+	const hint = error?.suggestion ? ` — ${error.suggestion}` : '';
+	return `${error?.message ?? fallback}${hint}`;
+}
+
+const TREE_CHANGED = 'The tree changed. Check the new summary, then apply again.';
 
 /** The parts of a value there is no field for, and why. Focusable, so a keyboard can scroll them. */
 const readOnlyTemplate = html<TokenTreeInspector>`
@@ -207,23 +265,48 @@ const fieldTemplate = html<TokenTreeInspector>`
 			></span>`
 		)}
 	</div>
+	${when(
+		(x) => x.conflict,
+		html<TokenTreeInspector>`<div class="conflict">
+			<p>This token changed while you were editing.</p>
+			<violet-button
+				appearance="secondary"
+				?disabled="${(x) => x.applying}"
+				@click="${(x) => x.loadNewValue(x.selectedToken)}"
+				>Load the new value</violet-button
+			>
+		</div>`
+	)}
 	<div class="actions" ?hidden="${(x) => x.document?.readOnly === true}">
 		<violet-button
 			appearance="secondary"
-			?disabled="${(x) => x.applying || x.holdsNumber === undefined}"
+			?disabled="${(x) => x.applying || x.conflict || x.holdsNumber === undefined}"
 			@click="${(x) => x.stageChange()}"
 			>Stage change</violet-button
 		>
+		${when(
+			(x) => x.draft && !x.conflict,
+			html<TokenTreeInspector>`<violet-button
+				appearance="quiet"
+				@click="${(x) => x.discardDraft()}"
+				>Discard edit</violet-button
+			>`
+		)}
 	</div>
 `;
 
 const template = html<TokenTreeInspector>`
 	<p class="error-banner" role="alert">${(x) => x.error}</p>
-	<p class="status-banner" role="status">${(x) => x.status}</p>
+	<p
+		class="${(x) => (x.status === '' || x.conflict || x.pending.length > 0 ? 'visually-hidden' : 'status-banner')}"
+		role="status"
+	>${(x) => x.status}</p>
 	${when(
 		(x) => !x.selectedToken,
 		html<TokenTreeInspector>`
 			<violet-empty-state
+				data-heading
+				tabindex="-1"
 				heading="No token selected"
 				message="Select a token in the editor to inspect its lineage and stage changes."
 			></violet-empty-state>
@@ -233,7 +316,7 @@ const template = html<TokenTreeInspector>`
 		(x) => Boolean(x.selectedToken),
 		html<TokenTreeInspector>`
 			<section class="section" aria-label="Selected token">
-				<h2>${(x) => x.selectedToken}</h2>
+				<h2 data-heading tabindex="-1">${(x) => x.selectedToken}</h2>
 				<p class="muted">${(x) => `${x.selectedNode} · from ${x.resolvedFrom || x.selectedNode}`}</p>
 			</section>
 			<section class="section" aria-label="Value">
@@ -269,32 +352,45 @@ const template = html<TokenTreeInspector>`
 		(x) => x.pending.length > 0,
 		html<TokenTreeInspector>`
 			<section class="pending-box" aria-label="Pending changes">
-				<h3>Pending changes (${(x) => x.pending.length})</h3>
+				<h3 data-pending tabindex="-1">Pending changes (${(x) => x.pending.length})</h3>
 				<ul class="pending-list">
 					${repeat(
 						(x) => x.pending,
-						html<PendingChange>`<li class="mono">
-							${(item) => `${item.token} = ${item.value}`}
+						html<PendingChange, TokenTreeInspector>`<li class="pending-item">
+							<span class="mono">${(item) => `${item.token} = ${item.value}`}</span>
+							${when(
+								(item, c) => item.conflict && item.token !== c.parent.selectedToken,
+								html<PendingChange, TokenTreeInspector>`<div class="conflict">
+									<p>This token changed while you were editing.</p>
+									<violet-button
+										appearance="secondary"
+										aria-description="${(item) => item.token}"
+										?disabled="${(_item, c) => c.parent.applying}"
+										@click="${(item, c) => c.parent.loadNewValue(item.token)}"
+										>Load the new value</violet-button
+									>
+								</div>`
+							)}
 						</li>`
 					)}
 				</ul>
 				${when(
 					(x) => x.previewSummary !== null,
 					html<TokenTreeInspector>`
-						<p class="muted" role="status">
-							${(x) =>
-								`${x.previewSummary?.changed ?? 0} changed, ${x.previewSummary?.shielded ?? 0} shielded, ${x.previewSummary?.violationsIntroduced ?? 0} violations introduced`}
-						</p>
+						<p class="muted">${(x) => summaryText(x.previewSummary)}</p>
 					`
 				)}
 				<div class="actions">
 					<violet-button
 						appearance="primary"
-						?disabled="${(x) => x.applying}"
+						?disabled="${(x) => x.applying || x.staging || x.previewSummary === null}"
 						@click="${(x) => x.applyPending()}"
 						>Apply</violet-button
 					>
-					<violet-button appearance="secondary" @click="${(x) => x.cancelPending()}"
+					<violet-button
+						appearance="secondary"
+						?disabled="${(x) => x.applying}"
+						@click="${(x) => x.cancelPending()}"
 						>Cancel</violet-button
 					>
 				</div>
@@ -340,14 +436,49 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	declare applying: boolean;
 	declare status: string;
 	declare error: string;
-
-	#applyInput: Record<string, unknown> | null = null;
+	/** A change of the selected node waits for its preview, so Apply would not hold it. */
+	declare staging: boolean;
+	/** The selected token moved under the person's edit. */
+	declare conflict: boolean;
+	/** The field holds text that is not staged. */
+	declare draft: boolean;
+	/** Whether the selected token holds a number; undefined while its value is not known. */
 	declare holdsNumber: boolean | undefined;
+
+	/** The edits kept for the selected node. */
+	#edits: NodeEdits | null = null;
+	/** The selected token's stored value. */
+	#stored: unknown;
+	/** What Apply would send. */
+	#preview: Preview | null = null;
+	/** The preview whose summary has been on screen, until there is none to apply. */
+	#seen: Preview | null = null;
+	/** The node this inspector is applying to, which may no longer be the selected one. */
+	#mine: NodeEdits | null = null;
+	readonly #onWritten = (written: ReadonlyMap<string, unknown>): void => {
+		if (written.has(this.selectedToken)) {
+			// What is typed from here on is an edit over the value just written, and a read begun
+			// before the write is out of date.
+			this.#stored = written.get(this.selectedToken);
+			this.#turn++;
+		}
+		if (this.#mine !== this.#edits) this.#refresh(true);
+	};
+	#problems: Partial<Record<Problem, string>> = {};
+	/** A conflict was found that the status line has not told of. */
+	#untold = false;
+	/** The refresh that waits its turn, so that a burst of changes asks for one. */
+	#waiting: { edits: NodeEdits; readValue: boolean } | null = null;
 	#turn = 0;
 	readonly #focus = new FocusKeeper(this, (section) =>
-		section === 'Value' ? ['violet-text-field, [role="group"]'] : []
+		section === 'Value'
+			? [
+					'[aria-label="Value"] .conflict violet-button:not([disabled])',
+					'violet-text-field, [role="group"]',
+					'[data-heading]',
+				]
+			: ['.conflict violet-button:not([disabled])', '[data-pending]', '[data-heading]']
 	);
-	#stageTurn = 0;
 	#unsubscribeSelection: (() => void) | null = null;
 
 	constructor() {
@@ -363,6 +494,9 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.applying = false;
 		this.status = '';
 		this.error = '';
+		this.staging = false;
+		this.conflict = false;
+		this.draft = false;
 	}
 
 	override connectedCallback(): void {
@@ -370,11 +504,16 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.#focus.connect();
 		this.#bindSelectionBus();
 		this.syncSelection();
+		this.#edits?.watchers.add(this.#onWritten);
+		this.#refresh(false);
 	}
 
 	override disconnectedCallback(): void {
 		this.#unsubscribeSelection?.();
 		this.#unsubscribeSelection = null;
+		// A value read before closing may be old by the time it arrives.
+		this.#turn++;
+		this.#edits?.watchers.delete(this.#onWritten);
 		super.disconnectedCallback();
 	}
 
@@ -384,7 +523,9 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 
 	documentChanged(_change: DocumentChangeV1): void {
 		this.#bindSelectionBus();
-		void this.loadLineage();
+		this.#bindEdits();
+		// An apply reads its own node again when it is done.
+		if (!this.#mine || this.#mine !== this.#edits) this.#refresh(true);
 	}
 
 	#bindSelectionBus(): void {
@@ -405,44 +546,124 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 
 	#applySelection(raw: unknown): void {
 		const { node, token } = parseSelection(raw);
-		if (node !== this.selectedNode) {
-			++this.#stageTurn;
-			this.applying = false;
-			this.pending = [];
-			this.previewSummary = null;
-			this.#applyInput = null;
-		}
-		if (node !== this.selectedNode || token !== this.selectedToken) {
-			this.#clearValue();
-			this.error = '';
-		}
+		const moved = node !== this.selectedNode || token !== this.selectedToken;
 		this.selectedNode = node;
 		this.selectedToken = token;
+		this.#bindEdits();
+		if (moved) {
+			this.status = '';
+			this.#report('attempt', '');
+			this.#report('value', '');
+			this.#clearValue();
+			this.#show();
+		}
 		void this.loadLineage();
 	}
 
 	/** Nothing is known of the selected token's value: it is still to be read, or could not be. */
 	#clearValue(): void {
+		this.#stored = undefined;
 		this.holdsNumber = undefined;
 		this.lineage = [];
 		this.resolvedFrom = '';
-		this.draftValue = '';
+		this.draftValue = this.#edits?.tokens.get(this.selectedToken)?.text ?? '';
 		this.readOnlyValue = null;
 		void this.#focus.check();
 	}
 
+	/** Show the edits kept for the selected node, previewing its staged changes again. */
+	#bindEdits(): void {
+		const docId = this.document?.id;
+		const edits = docId && this.selectedNode ? editsFor(docId, this.selectedNode) : null;
+		if (edits === this.#edits) return;
+		this.#edits?.watchers.delete(this.#onWritten);
+		this.#edits = edits;
+		if (this.isConnected) edits?.watchers.add(this.#onWritten);
+		this.#untold = false;
+		this.#report('changes', '');
+		this.#setPreview(null);
+		this.#show();
+		// An apply another inspector asked for writes the value this one is about to read.
+		this.#refresh(edits?.applying === true);
+	}
+
+	#show(): void {
+		const edits = this.#edits;
+		const edit = edits?.tokens.get(this.selectedToken);
+		this.applying = edits?.applying === true;
+		this.staging = (edits?.staging ?? 0) > 0;
+		this.conflict = edit?.conflict === true;
+		this.draft = hasDraft(edit);
+		this.pending = edits
+			? stagedEntries(edits).map(([token, { conflict }, { value }]) => ({
+					token,
+					value,
+					conflict: conflict === true,
+				}))
+			: [];
+		void this.#focus.check();
+	}
+
+	#setPreview(preview: Preview | null): void {
+		this.#preview = preview;
+		this.previewSummary = preview?.summary ?? null;
+		if (!preview) this.#seen = null;
+		// The second frame starts once the first, which draws the summary, has been shown.
+		requestAnimationFrame(() =>
+			requestAnimationFrame(() => {
+				if (this.#preview === preview) this.#seen = preview;
+			})
+		);
+		void this.#focus.check();
+	}
+
+	#report(problem: Problem, text: string): void {
+		this.#problems[problem] = text;
+		this.error = [...new Set(Object.values(this.#problems))].filter(Boolean).join(' ');
+	}
+
+	/** Say what was done, and name every token of the node that moved when one more did. */
+	#announce(done = ''): void {
+		const moved = this.#edits
+			? [...this.#edits.tokens].filter(([, edit]) => edit.conflict).map(([token]) => token)
+			: [];
+		const news =
+			this.#untold && moved.length > 0 ? `${moved.join(', ')} changed while you were editing.` : '';
+		this.#untold = false;
+		const said = [done, news].filter(Boolean).join(' ');
+		if (said) this.status = said;
+	}
+
 	onValueInput(event: Event): boolean {
 		const field = event.currentTarget as (HTMLElement & { value?: string }) | null;
-		this.draftValue = field?.value ?? '';
+		const text = field?.value ?? '';
+		this.draftValue = text;
+		const tokens = this.#edits?.tokens;
+		if (tokens && this.holdsNumber !== undefined) {
+			const edit = tokens.get(this.selectedToken);
+			const asStored = text === formatTokenValue(this.#stored);
+			if (edit) edit.text = text;
+			else if (!asStored) tokens.set(this.selectedToken, { text, original: this.#stored });
+			if (edit && asStored && !edit.staged && !edit.conflict) tokens.delete(this.selectedToken);
+			this.#show();
+		}
 		void Updates.next().then(() => paintSwatches(this.shadowRoot));
 		return true;
 	}
 
 	async loadLineage(): Promise<void> {
+		await this.#readValue();
+		this.#announce();
+	}
+
+	async #readValue(): Promise<void> {
+		if (!this.isConnected) return;
 		const turn = ++this.#turn;
 		const docId = this.document?.id;
 		if (!docId || !this.context || !this.selectedNode || !this.selectedToken) {
 			this.#clearValue();
+			this.#report('value', '');
+			this.#show();
 			return;
 		}
 		const res = await this.context.client.call<{
@@ -459,22 +680,26 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		});
 		if (turn !== this.#turn) return;
 		if (!res.success || !res.data) {
-			const hint = res.error?.suggestion ? ` — ${res.error.suggestion}` : '';
-			this.error = `${res.error?.message ?? 'Could not read token lineage'}${hint}`;
+			this.#report('value', errorText(res.error, 'Could not read token lineage'));
 			this.#clearValue();
 			// An alias that does not resolve still leaves the value as stored.
 			const stored = res.error?.details?.stored as { value: unknown; type?: string } | undefined;
 			if (stored) {
-				this.readOnlyValue = readOnlyValue(stored.value, stored.type);
-				if (!this.readOnlyValue) this.draftValue = formatTokenValue(stored.value);
+				this.#stored = stored.value;
+				if (!this.#checkDraft()) {
+					this.readOnlyValue = readOnlyValue(stored.value, stored.type);
+					if (!this.readOnlyValue) this.draftValue = formatTokenValue(stored.value);
+				}
 			}
 			void Updates.next().then(() => paintSwatches(this.shadowRoot));
 			return;
 		}
-		this.error = '';
+		this.#report('value', '');
 		this.resolvedFrom = res.data.from;
-		this.draftValue = formatTokenValue(res.data.value);
-		this.readOnlyValue = readOnlyValue(res.data.value, res.data.type);
+		this.#stored = res.data.value;
+		const edit = this.#checkDraft();
+		this.draftValue = edit?.text ?? formatTokenValue(res.data.value);
+		this.readOnlyValue = edit ? null : readOnlyValue(res.data.value, res.data.type);
 		void this.#focus.check();
 		// The chain too: a weight given by name, or stored as text, goes back to a number.
 		this.holdsNumber =
@@ -489,82 +714,297 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		void Updates.next().then(() => paintSwatches(this.shadowRoot));
 	}
 
-	async stageChange(overrideValue?: string): Promise<void> {
-		if (this.applying || this.holdsNumber === undefined || this.readOnlyValue) return;
-		const docId = this.document?.id;
-		const targetNode = this.selectedNode;
-		const targetToken = this.selectedToken;
-		if (!docId || !this.context || !targetNode || !targetToken) return;
-		const nextValue = parseDraft(overrideValue ?? this.draftValue, this.holdsNumber);
-		const existingIndex = this.pending.findIndex((item) => item.token === targetToken);
-		if (existingIndex === -1 && this.pending.length >= MAX_PENDING_CHANGES) {
-			this.error = `At most ${MAX_PENDING_CHANGES} changes can be batched in one preview; apply or cancel before adding another.`;
-			return;
-		}
-		const nextList: PendingChange[] =
-			existingIndex >= 0
-				? this.pending.map((item, idx) =>
-						idx === existingIndex
-							? { operation: 'override', token: targetToken, value: nextValue }
-							: item
-					)
-				: [...this.pending, { operation: 'override', token: targetToken, value: nextValue }];
+	/** The selected token's edit, held against the value just read. */
+	#checkDraft(): TokenEdit | undefined {
+		const edits = this.#edits;
+		const token = this.selectedToken;
+		const edit = edits?.tokens.get(token);
+		if (!edits || !edit || edits.applying) return edit;
+		const moved = !sameValue(edit.original, this.#stored);
+		// Moved back: the staged changes have no preview since it moved.
+		if (!moved && edit.conflict && edit.staged) this.#refresh(false);
+		this.#markConflicts(edits, new Set(moved ? [token] : []), [[token, edit]]);
+		return edit;
+	}
 
-		const stageTurn = ++this.#stageTurn;
-		const preview = await this.context.client.call<{
+	/** Record which of the edits `checked` moved. What is staged has no preview while one has. */
+	#markConflicts(
+		edits: NodeEdits,
+		moved: ReadonlySet<string>,
+		checked: Iterable<readonly [string, TokenEdit, ...unknown[]]>
+	): void {
+		for (const [token, edit] of checked) {
+			if (edits.tokens.get(token) !== edit) continue;
+			if (moved.has(token) && !edit.conflict && this.#edits === edits) this.#untold = true;
+			edit.conflict = moved.has(token);
+		}
+		if (this.#edits !== edits) return;
+		if (stagedEntries(edits).some(([, { conflict }]) => conflict)) this.#setPreview(null);
+		this.#show();
+	}
+
+	/** Preview changes, and record which of their tokens moved. `moved` is null when none did. */
+	async #ask(edits: NodeEdits, entries: readonly StagedEntry[]) {
+		const result = await (this.context as AppContextV1).client.call<{
 			summary: PreviewSummary;
 			apply: { command: string; input: Record<string, unknown> };
 		}>('violet-change-preview', {
-			document: docId,
-			node: targetNode,
-			changes: nextList,
+			document: edits.document,
+			node: edits.node,
+			changes: entries.map(([token, { original }, { value }]) => ({
+				operation: 'override',
+				token,
+				value,
+				original,
+			})),
 		});
-		if (stageTurn !== this.#stageTurn || this.selectedNode !== targetNode) return;
-		if (!preview.success || !preview.data) {
-			const hint = preview.error?.suggestion ? ` — ${preview.error.suggestion}` : '';
-			this.error = `${preview.error?.message ?? 'Preview failed'}${hint}`;
+		const details = result.error?.details as { conflicts?: Conflict[] } | undefined;
+		const moved = details?.conflicts?.length
+			? new Set(details.conflicts.map(({ token }) => token))
+			: null;
+		if (result.success || moved) this.#markConflicts(edits, moved ?? new Set(), entries);
+		return { result, moved };
+	}
+
+	/** Preview the staged changes again, until the preview is of what is staged by then. */
+	async #previewStaged(edits: NodeEdits): Promise<void> {
+		while (this.#edits === edits && this.context) {
+			const entries = stagedEntries(edits);
+			if (entries.length === 0) {
+				this.#setPreview(null);
+				this.#report('changes', '');
+				return;
+			}
+			const { result, moved } = await this.#ask(edits, entries);
+			if (this.#edits !== edits) return;
+			if (!sameEntries(entries, stagedEntries(edits))) continue;
+			const { data } = result;
+			this.#setPreview(
+				result.success && data ? { summary: data.summary, input: data.apply.input, entries } : null
+			);
+			const known = result.success || moved;
+			this.#report('changes', known ? '' : errorText(result.error, 'Preview failed'));
 			return;
 		}
-		this.error = '';
-		this.pending = nextList;
-		this.previewSummary = preview.data.summary;
-		this.#applyInput = preview.data.apply.input;
+	}
+
+	/** Preview what is staged again, and read the value too if asked, once the work before is done. */
+	#refresh(readValue: boolean): void {
+		const edits = this.#edits;
+		if (!edits) return;
+		if (this.#waiting?.edits === edits) {
+			this.#waiting.readValue ||= readValue;
+			return;
+		}
+		const request = { edits, readValue };
+		this.#waiting = request;
+		void enqueue(edits, async () => {
+			if (this.#waiting === request) this.#waiting = null;
+			if (this.#edits !== edits || !this.isConnected) return;
+			this.#show();
+			if (request.readValue) await this.#readValue();
+			await this.#previewStaged(edits);
+			if (this.#edits === edits) this.#announce();
+		});
+	}
+
+	async stageChange(overrideValue?: string): Promise<void> {
+		const edits = this.#edits;
+		const token = this.selectedToken;
+		const { holdsNumber } = this;
+		if (!edits || !this.context || !token || holdsNumber === undefined) return;
+		if (this.applying || this.conflict || this.readOnlyValue) return;
+		const text = overrideValue ?? this.draftValue;
+		const edit: TokenEdit = edits.tokens.get(token) ?? { text, original: this.#stored };
+		const attempt: StagedChange = { text, value: parseDraft(text, holdsNumber) };
+		edit.text = text;
+		edit.attempt = attempt;
+		edits.tokens.set(token, edit);
+		this.draftValue = text;
+		edits.staging++;
+		this.#report('attempt', '');
+		this.#show();
+		await enqueue(edits, async () => {
+			try {
+				await this.#stage(edits, token, edit, attempt);
+			} finally {
+				edits.staging--;
+				if (edit.attempt === attempt) edit.attempt = undefined;
+				if (this.#edits === edits) this.#show();
+			}
+		});
+	}
+
+	async #stage(
+		edits: NodeEdits,
+		token: string,
+		edit: TokenEdit,
+		attempt: StagedChange
+	): Promise<void> {
+		const wanted = () => edits.tokens.get(token) === edit && edit.attempt === attempt;
+		if (!wanted()) return;
+		let entries = stagedEntries(edits);
+		if (!edit.staged && entries.length >= MAX_PENDING_CHANGES) {
+			this.#refused(
+				edits,
+				token,
+				`At most ${MAX_PENDING_CHANGES} changes can be batched in one preview; apply or cancel before adding another.`
+			);
+			return;
+		}
+		const change: StagedEntry = [token, edit, attempt];
+		entries = edit.staged
+			? entries.map((entry) => (entry[0] === token ? change : entry))
+			: [...entries, change];
+		let asked = await this.#ask(edits, entries);
+		// Others that moved hide whether this change is a good one: ask again without them.
+		while (wanted() && asked.moved && !asked.moved.has(token)) {
+			const { moved } = asked;
+			entries = entries.filter(([other]) => !moved.has(other));
+			asked = await this.#ask(edits, entries);
+		}
+		const { result, moved } = asked;
+		const shown = this.#edits === edits;
+		if (!wanted()) return;
+		if (moved) {
+			if (shown) this.#announce();
+			return;
+		}
+		if (!result.success || !result.data) {
+			// The preview of what is already staged stands.
+			this.#refused(edits, token, errorText(result.error, 'Preview failed'));
+			if (shown) this.#announce();
+			return;
+		}
+		setStaged(edits, token, attempt);
+		if (!shown) return;
+		const { summary, apply } = result.data;
+		const whole = sameEntries(entries, stagedEntries(edits));
+		this.#setPreview(whole ? { summary, input: apply.input, entries } : null);
+		if (whole) this.#report('changes', '');
+		this.#show();
+		const waiting = this.pending.filter(({ conflict }) => conflict).map((item) => item.token);
+		this.#untold = false;
+		this.status = `Staged ${token} as ${attempt.text}. ${
+			waiting.length > 0
+				? `Not ready to apply: ${waiting.join(', ')} changed while you were editing.`
+				: `${summaryText(summary)}.`
+		}`;
+	}
+
+	/** Say why a change was not staged, and which one when the person has gone on to another. */
+	#refused(edits: NodeEdits, token: string, why: string): void {
+		const where = this.#edits === edits ? '' : ` on ${edits.node}`;
+		const here = !where && token === this.selectedToken;
+		this.#report('attempt', here ? why : `${token} was not staged${where}. ${why}`);
+	}
+
+	/** Say what was done to a node, by name when the person has gone on to another. */
+	#finish(edits: NodeEdits, done: string): void {
+		if (this.#edits === edits) this.#announce(done && `${done}.`);
+		else if (done) this.status = `${done} on ${edits.node}.`;
+	}
+
+	/** Move focus from a button that goes away once pressed. */
+	#leaveButton(selector: string): void {
+		if (this.shadowRoot?.activeElement?.localName !== 'violet-button') return;
+		this.shadowRoot.querySelector<HTMLElement>(selector)?.focus();
 	}
 
 	async applyPending(): Promise<void> {
-		if (this.applying || !this.context || !this.#applyInput) return;
-		this.applying = true;
-		const stageTurn = ++this.#stageTurn;
-		try {
-			const applied = await this.context.client.call('violet-change-apply', this.#applyInput);
-			if (stageTurn !== this.#stageTurn) return;
-			if (!applied.success) {
-				const hint = applied.error?.suggestion ? ` — ${applied.error.suggestion}` : '';
-				this.error = `${applied.error?.message ?? 'Apply failed'}${hint}`;
-				return;
-			}
-			const count = this.pending.length;
-			this.pending = [];
-			this.previewSummary = null;
-			this.#applyInput = null;
-			this.error = '';
-			this.status = `Applied ${count} change${count === 1 ? '' : 's'}.`;
-			await this.loadLineage();
-		} finally {
-			if (stageTurn === this.#stageTurn) {
-				this.applying = false;
-			}
+		const edits = this.#edits;
+		const pressed = this.#preview;
+		const { context } = this;
+		if (!edits || !context || !pressed || edits.applying || edits.staging > 0) return;
+		if (this.#seen && !sameValue(this.#seen.summary, pressed.summary)) {
+			// The press was meant for the summary this one is just replacing.
+			this.#report('attempt', TREE_CHANGED);
+			return;
 		}
+		this.#leaveButton('[data-heading]');
+		edits.applying = true;
+		this.#mine = edits;
+		this.#report('attempt', '');
+		this.#show();
+		await enqueue(edits, async () => {
+			const { entries } = pressed;
+			let applied: Awaited<ReturnType<typeof context.client.call>> | undefined;
+			try {
+				// Send the preview the person saw. Its revision refuses it if the tree has moved on.
+				if (sameEntries(entries, stagedEntries(edits))) {
+					applied = await context.client.call('violet-change-apply', pressed.input);
+				}
+				if (applied?.success) settleApplied(edits, entries);
+			} finally {
+				edits.applying = false;
+				if (this.#mine === edits) this.#mine = null;
+				if (this.#edits === edits) this.#show();
+			}
+			const done = applied?.success ? `Applied ${plural(entries.length, 'change')}` : '';
+			const stale = !applied || applied.error?.code === 'OPERATION_NOT_ALLOWED';
+			const problem = done ? '' : stale ? TREE_CHANGED : errorText(applied?.error, 'Apply failed');
+			this.#finish(edits, done);
+			if (this.#edits === edits) {
+				await this.#readValue();
+				await this.#previewStaged(edits);
+			}
+			if (this.#edits !== edits) {
+				if (problem) this.#report('attempt', `Nothing was applied to ${edits.node}. ${problem}`);
+			} else if (problem && !this.pending.some(({ conflict }) => conflict)) {
+				this.#report('attempt', problem);
+			}
+			this.#finish(edits, '');
+		});
 	}
 
-	cancelPending(): void {
-		++this.#stageTurn;
-		this.applying = false;
-		this.pending = [];
-		this.previewSummary = null;
-		this.#applyInput = null;
-		this.error = '';
-		this.status = '';
+	async cancelPending(): Promise<void> {
+		const edits = this.#edits;
+		if (!edits || edits.applying) return;
+		this.#leaveButton('[data-heading]');
+		await enqueue(edits, async () => {
+			const count = cancelStaged(edits);
+			if (this.#edits === edits) {
+				this.#setPreview(null);
+				this.#report('changes', '');
+				this.#report('attempt', '');
+				this.#show();
+			}
+			this.#finish(edits, `Canceled ${plural(count, 'staged change')}`);
+			if (this.#edits === edits) await this.loadLineage();
+		});
+	}
+
+	/** Put the field back to what is staged for the token, or else to its stored value. */
+	async discardDraft(): Promise<void> {
+		const edits = this.#edits;
+		const edit = edits?.tokens.get(this.selectedToken);
+		if (!edits || !edit) return;
+		edit.attempt = undefined;
+		if (edit.staged) edit.text = edit.staged.text;
+		else edits.tokens.delete(this.selectedToken);
+		const stored = this.#stored === undefined ? '' : formatTokenValue(this.#stored);
+		this.draftValue = edit.staged?.text ?? stored;
+		this.#report('attempt', '');
+		this.#show();
+		await Updates.next();
+		paintSwatches(this.shadowRoot);
+	}
+
+	/** Give up the edit of a token that moved, and read what it holds now. */
+	async loadNewValue(token: string): Promise<void> {
+		const edits = this.#edits;
+		if (!edits || edits.applying || !edits.tokens.delete(token)) return;
+		if (token !== this.selectedToken) this.#leaveButton('[data-pending]');
+		// The field cannot be typed in until the value is read, so nothing typed is lost.
+		if (token === this.selectedToken) this.#clearValue();
+		this.#show();
+		await enqueue(edits, async () => {
+			if (this.#edits !== edits) return;
+			await this.#readValue();
+			await this.#previewStaged(edits);
+			if (this.#edits !== edits) return;
+			this.#announce(`Loaded the new value of ${token}. Your edit was removed.`);
+		});
 	}
 }
 
@@ -582,6 +1022,9 @@ observable(TokenTreeInspector.prototype, 'previewSummary');
 observable(TokenTreeInspector.prototype, 'applying');
 observable(TokenTreeInspector.prototype, 'status');
 observable(TokenTreeInspector.prototype, 'error');
+observable(TokenTreeInspector.prototype, 'staging');
+observable(TokenTreeInspector.prototype, 'conflict');
+observable(TokenTreeInspector.prototype, 'draft');
 
 export const tokenTreeInspectorDefinition = {
 	name: 'token-tree-inspector',

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Exit criterion 1: runs all 15 JTBD scenarios in `scenarios/` (including the 10
+ * @fileoverview Exit criterion 1: runs all 16 JTBD scenarios in `scenarios/` (including the 10
  * `slice`-tagged scenarios) against `createAppTestKernel`, plus deterministic `replay()` on each
  * scenario (spec §9.1).
  */
@@ -39,8 +39,8 @@ describe('violet-tree JTBD scenarios (spec §9.1)', () => {
 		await warm.kernel.dispose();
 	}, 30_000);
 
-	it('discovers all 15 scenario files including 10 slice-tagged scenarios', async () => {
-		expect(scenarioFiles).toHaveLength(15);
+	it('discovers all 16 scenario files including 10 slice-tagged scenarios', async () => {
+		expect(scenarioFiles).toHaveLength(16);
 		let sliceCount = 0;
 		for (const file of scenarioFiles) {
 			const parsed = await parseScenarioFile(join(SCENARIOS_DIR, file));

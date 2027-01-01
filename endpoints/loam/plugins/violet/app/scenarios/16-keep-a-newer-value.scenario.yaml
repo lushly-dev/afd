@@ -1,0 +1,95 @@
+# The job behind #5849's second part. The data is invented: the `example` template.
+
+name: Keep a value someone else just changed
+description: >-
+  When I worked out a token change from a value I read earlier, and someone has changed that token
+  since, I want the preview to refuse my change and show me the new value, so that I never write
+  over their work without seeing it.
+job: keep-a-newer-value
+
+steps:
+  - description: A tree document is created from the example template
+    command: document-create
+    input: { type: violet-tree, template: example, title: Example tree }
+    expect:
+      success: true
+      data:
+        id: { exists: true }
+  - description: I read the page color I want to change
+    command: violet-token-lineage
+    input: { document: "${{ steps[0].data.id }}", node: example, token: color.surface.page }
+    expect:
+      success: true
+      data:
+        value: "#ffffff"
+  - description: While the value is as I read it, the preview passes and its apply step is ready to run
+    command: violet-change-preview
+    input:
+      document: "${{ steps[0].data.id }}"
+      node: example
+      changes:
+        - { operation: override, token: color.surface.page, value: "#fafafa", original: "#ffffff" }
+    expect:
+      success: true
+      data:
+        written: false
+        apply:
+          input:
+            changes:
+              - { operation: override, token: color.surface.page, value: "#fafafa" }
+  - description: Someone else changes the same color
+    command: violet-token-override
+    input:
+      document: "${{ steps[0].data.id }}"
+      node: example
+      token: color.surface.page
+      value: "#f4f4f8"
+    expect:
+      success: true
+  - description: The same preview now names the change that is out of date and the value it would lose
+    command: violet-change-preview
+    input:
+      document: "${{ steps[0].data.id }}"
+      node: example
+      changes:
+        - { operation: override, token: color.text.primary, value: "#000000" }
+        - { operation: override, token: color.surface.page, value: "#fafafa", original: "#ffffff" }
+    expect:
+      success: false
+      error:
+        code: CONFLICT
+        suggestion: { contains: violet-token-lineage }
+        details:
+          conflicts:
+            - { index: 1, token: color.surface.page, original: "#ffffff", value: "#f4f4f8" }
+  - description: With the new value as its original, the change can be previewed and applied
+    command: violet-change-preview
+    input:
+      document: "${{ steps[0].data.id }}"
+      node: example
+      changes:
+        - { operation: override, token: color.surface.page, value: "#fafafa", original: "#f4f4f8" }
+    expect:
+      success: true
+  - description: A value stored in parts is added
+    command: violet-token-add
+    input:
+      document: "${{ steps[0].data.id }}"
+      node: example
+      token: shadow.card
+      value: { color: "#000000", offsetX: 0px, offsetY: 4px, blur: 8px, spread: 0px }
+      metadata: { type: shadow }
+    expect:
+      success: true
+  - description: I send its value back with the parts in another order, and that is not a change
+    command: violet-change-preview
+    input:
+      document: "${{ steps[0].data.id }}"
+      node: example
+      changes:
+        - operation: override
+          token: shadow.card
+          value: { color: "#111111", offsetX: 0px, offsetY: 4px, blur: 8px, spread: 0px }
+          original: { spread: 0px, blur: 8px, offsetY: 4px, offsetX: 0px, color: "#000000" }
+    expect:
+      success: true

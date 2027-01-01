@@ -94,7 +94,7 @@ endpoints/loam/plugins/violet/
       port/                    the engine port (5): engine.ts, content.ts, results.ts, suggestions.ts, undo.ts
       interface.ts             the bundled components' interface (6.4)
       elements/                the editor (with its node column and five views), inspector, and main view (7)
-    scenarios/                 the fifteen scenarios, moved here from docs/features/active/violet-app/scenarios/
+    scenarios/                 the sixteen scenarios, fifteen moved here from docs/features/active/violet-app/scenarios/
     specimens/                 specimen.config.json, violet.specimens.ts (7.6)
     test/                      scenarios.test.ts, port.test.ts, specimen.test.ts, boundary.test.ts
 ```
@@ -634,16 +634,22 @@ first, with the old and new value, who made each and the reason given."
 
 **`violet-change-preview`** — shared staging dry-run + `changes.impact`. "Preview token changes on
 a node without writing: which nodes change, which are shielded by their own override, and which
-contrast rules break. Apply exactly that with the apply step it returns."
+contrast rules break. Apply exactly that with the apply step it returns. Give a change the value you
+read as `original` and the preview fails with CONFLICT if that value has moved since."
 
 - Input: `{ document, node, changes }`, `changes` 1 to 50 of `{ operation: 'add', token, value,
-  metadata? }`, `{ operation: 'override', token, value }` or `{ operation: 'reset', token }`;
+  metadata? }`, `{ operation: 'override', token, value }` or `{ operation: 'reset', token }`, each
+  with an optional `original`;
   `metadata` is `{ type?, category?, tier?, description? }` of `TokenMetadataSchema`.
 - Output: `{ written: false, summary: { changed, shielded, violationsIntroduced }, nodes: [{ id, effect, violationsIntroduced }], apply: { command: 'violet-change-apply', input } }`,
   where `changed` sums `summary.effects.changes + summary.effects.added + summary.effects.removed`
   (so adds and removes are counted beside value overrides, `impact.ts:489-510`), `shielded` is
   `summary.effects.shielded`, and `apply.input` carries `{ document, node, changes, expectedRev }`
   with `expectedRev` set to the tree's current `rev`.
+- **`original`** is the token's stored value on the node, as `violet-token-lineage` returned it, when
+  the change was worked out. If any stored value differs now, the preview fails with `CONFLICT`
+  before the dry run, and `details.conflicts` lists each as `{ index, token, original, value }`.
+  The order of an object's keys does not matter. Without `original` nothing is compared. `apply.input` leaves it out: `expectedRev` guards the apply.
 - **Shared preview/apply staging rule:** before calling `changes.impact`, both
   `violet-change-preview` and `violet-change-apply` execute the exact batch in order (`token.add`,
   `token.override`, `token.remove`) inside a transaction (always rolled back in preview; committed
@@ -654,7 +660,8 @@ contrast rules break. Apply exactly that with the apply step it returns."
   `token.reset`'s `INVALID_PARENT` on roots, `token/reset.ts:66-72`) and to `reset` when an
   ancestor provides it.
 - Errors: `NODE_NOT_FOUND`, `TOKEN_NOT_FOUND`, `TOKEN_ALREADY_EXISTS`, `INVALID_TOKEN_VALUE`,
-  `OPERATION_NOT_ALLOWED`, `VALIDATION_ERROR` (Violet's "reaches more than N nodes"). Scenario 05.
+  `OPERATION_NOT_ALLOWED`, `CONFLICT`, `VALIDATION_ERROR` (Violet's "reaches more than N nodes").
+  Scenarios 05, 16.
 
 **`violet-theme-preview`** — `tokens.resolve` and `checkCssTokenValue`. "Return the custom
 properties a preview of a node applies (--violet-color-text-primary: #1b1b1f), and any value refused as
@@ -725,7 +732,8 @@ for a token, so it follows its parent again; on the node that added the token, t
 violet-change-preview showed them."
 
 - Input: `{ document, node, changes, reason?, expectedRev? }`, `changes` as
-  `violet-change-preview`'s. When `expectedRev` is supplied (as `violet-change-preview`'s
+  `violet-change-preview`'s without `original`, which the schema refuses. When `expectedRev` is
+  supplied (as `violet-change-preview`'s
   `apply.input` always populates it) and does not equal the tree's current `rev`, the handler
   refuses before writing with `OPERATION_NOT_ALLOWED` (5.8). Direct callers (including Scenario 05)
   may omit `expectedRev`.
@@ -841,6 +849,7 @@ whose `id` the scenarios use. With `afd-default` it is scenario 14's start.
 | 13 two trees | slice | `violet-token-override`, `violet-tree-compare` |
 | 14 from the default | | `violet-interface-check` |
 | 15 history | | `violet-token-override`, `violet-change-list` |
+| 16 keep a newer value | | `violet-change-preview`, `violet-token-lineage`, `violet-token-override` |
 
 Every command is called by a scenario. What no scenario reaches is tested by port units (9.1):
 `violet-node-list`'s `unexported`, `violet-tree-import`'s `exportedRev` (F1) and `metadata` on adds.
@@ -919,6 +928,22 @@ the root on Loam's light values; 7.6's scoped fixture proves it.
   `summary` (nodes changed, shielded, violations introduced, each as text) and Apply and Cancel.
   Apply calls `violet-change-apply` with the preview's `apply.input`; Cancel clears the list. A
   list longer than 50 changes refuses the 51st with the limit stated. *(The batching is U3.)*
+- **Edits are kept** for each document, node and token until they are applied or discarded, or the
+  page reloads: text typed and not staged (Discard edit puts it back) and staged changes. They
+  outlive the element. Staged changes shown again are previewed again before Apply is enabled. Text
+  typed after staging stays as a draft when the staged change is applied or canceled.
+- **A newer value is never written over.** Every previewed change carries its `original`. When a
+  token moved, the inspector says "This token changed while you were editing." beside it and keeps
+  the person's text; Stage and Apply wait until they press **Load the new value**.
+- **Focus and announcements.** On Apply or Cancel, focus goes to the token's heading (the empty
+  state when no token is selected); after Discard edit or Load the new value, to the field, or to
+  the pending changes when the token loaded is not the selected one. When a conflict disables or
+  removes the button that had focus, focus goes to Load the new value. Any other change to the tree
+  leaves focus alone. One always-present status line announces staging, applying, loading, canceling
+  and conflicts, and names every token that moved. Errors are an alert.
+- **Order.** Previews, applies and cancels of one node run one after another, in every inspector
+  showing it. Apply waits for a change being staged, and sends the preview the person saw: if the tree
+  moved since, nothing is written and the new summary is shown for another press.
 
 ### 7.6 Layout classes and Specimen
 
@@ -946,12 +971,13 @@ as `endpoints/loam/packages/web/test/browser/specimen.test.ts:242-257` does for 
 | `violet-sidebar` | Editor, node column (U1) | `example`'s four nodes, one selected |
 | `violet-inspector` | Inspector | A token's lineage, a pending change and its preview |
 | `violet-inspector-read-only` | Inspector | A shadow of two layers, one with an alias, and why it has no field |
+| `violet-inspector-conflict` | Inspector | Two staged changes whose tokens changed elsewhere, one of them selected |
 | `violet-inspector-empty` | Inspector | Nothing selected |
 
-That is 11 specimens, 22 with their compact twins, and 66 captures. The layout classes are the
+That is 12 specimens, 24 with their compact twins, and 72 captures. The layout classes are the
 shell's and need the shell, which the plugin's suite does not load (D109); `violet-tokens`,
-`violet-inspector` and `violet-inspector-read-only` are also captured at 800 and 500 px wide, where the editor's own one-view and
-stacked rules apply, 18 more captures. The `medium` overlay and `compact` inspector drawer /
+`violet-inspector`, `violet-inspector-read-only` and `violet-inspector-conflict` are also captured at 800 and 500 px wide, where the editor's own one-view and
+stacked rules apply, 24 more captures. The `medium` overlay and `compact` inspector drawer /
 collapsed node column are checked by hand in 9.3. Each is **clean** when its console has no errors,
 its ARIA snapshot is not empty and names the expected rows, and no `Context mismatch` is reported
 (the `expectClean` rule of the web suite). `violet-preview-scoped` also asserts, by computed style,
@@ -1018,7 +1044,7 @@ plugin", and "the boundary check is due with the first plugin that has a TypeScr
   `kernel.call(command, input)` after `resolveStepReferences`, and judges it with
   `evaluateResult`. Arrays of objects match in order and length (`runner/evaluator.ts:182-220`),
   so 5.6's orders are tested.
-- **All fifteen run**; the ten tagged `slice` are exit criterion 1. Each scenario also ends with
+- **All sixteen run**; the ten tagged `slice` are exit criterion 1. Each scenario also ends with
   `replay()`, which must not throw (5.4).
 - **Undo**, which scenarios cannot express: for every undoable mutation (excluding
   `violet-tree-import`, which advertises no undo), a unit runs the mutation, runs its `undoCommand`
@@ -1054,8 +1080,8 @@ plugin", and "the boundary check is due with the first plugin that has a TypeScr
 
 ### 9.2 Exit criterion 2: Specimen fixtures render clean
 
-`test:specimen` renders the 22 specimens of 7.6 in three themes, 66 captures, and the
-18 narrow captures, each clean
+`test:specimen` renders the 24 specimens of 7.6 in three themes, 72 captures, and the
+24 narrow captures, each clean
 by 7.6's rule, with the scoped assertion; and axe over each, as `notes`' accessibility suite does.
 It runs in the `violet` job, never in `loam.yml` (D109).
 
