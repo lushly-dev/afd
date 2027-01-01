@@ -3,7 +3,7 @@
  * P7-A5's timing, uninstrumented (phase 7 specification, section 9; #4489). `loam.yml` and `pnpm check` run the
  * kernel's suite under V8's coverage, which slows `app-check` several times over, so there the timing test holds only
  * a 30 s backstop. This runs that one test with coverage off, where it holds the spec's bound on CI (`CI=true`) and,
- * elsewhere, records it and holds an 8 s backstop (#4570), and fails unless that
+ * elsewhere, records it and holds the local backstop (#4570, #6665). The step fails unless that
  * test, in its own file and no other, ran and passed on its uninstrumented branch (`p7-a5-report.mjs`): a renamed,
  * skipped or filtered-out test, a same-titled test elsewhere, or one that fell back to the coverage backstop, cannot
  * pass the step.
@@ -58,5 +58,5 @@ if (failure) {
 console.log(
 	process.env.CI === 'true'
 		? `P7-A5 timing: '${TITLE}' ran uninstrumented and held the spec's 2 s (${timings} ms).`
-		: `P7-A5 timing: '${TITLE}' ran uninstrumented and passed its 8 s backstop off CI; the spec's 2 s is recorded, not asserted (${timings} ms).`
+		: `P7-A5 timing: '${TITLE}' ran uninstrumented and passed its local backstop off CI; the spec's 2 s is recorded, not asserted (${timings} ms).`
 );
