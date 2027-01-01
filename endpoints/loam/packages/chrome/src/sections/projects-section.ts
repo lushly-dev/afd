@@ -428,13 +428,16 @@ export class LoamProjectsSection extends FASTElement {
 				const parts = (await review) ?? this.parts;
 				if (read !== this.#reads) return;
 				// Its documents, in a chunk of its own: a home that shows parts never asks for it.
-				const documents =
-					parts > 0
-						? null
-						: await (await import('./project-documents.js')).documentsCard(
-								{ kernel, project: this.project, base: this.base, lookup: this.#lookup() },
-								this.documents
-							);
+				let documents: DocumentsCard | null = null;
+				if (parts === 0) {
+					const { documentsCard } = await import('./project-documents.js');
+					// Leaving the home while the chunk loads clears the project.
+					if (read !== this.#reads) return;
+					documents = await documentsCard(
+						{ kernel, project: this.project, base: this.base, lookup: this.#lookup() },
+						this.documents
+					);
+				}
 				if (read !== this.#reads) return;
 				this.parts = parts;
 				this.documents = documents;
