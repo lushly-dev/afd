@@ -43,12 +43,12 @@ export interface CoverageHost {
 }
 
 /** What one pass over the selected cases gathered. */
-export interface CollectedCases {
+export interface CollectedCases<T = CoverageCase> {
 	entries: SpecimenEntry[];
 	schemas: ComponentSchema[];
-	cases: CoverageCase[];
+	cases: T[];
 	/** Captures taken only for a guide claim at an earlier checkpoint. */
-	guideCases: CoverageCase[];
+	guideCases: T[];
 	failed: CoverageRun['cases']['failed'];
 	skipped: number;
 	workers: number;
@@ -109,16 +109,28 @@ export async function runSchemas(
 	).filter((schema) => schema !== undefined);
 }
 
+interface CollectionOptions {
+	entries?: SpecimenEntry[];
+	schemas?: ComponentSchema[];
+	onCaseComplete?: () => void;
+}
+
 /** Run each entry once, and keep the captures of those that passed. */
-export async function collectCases(
+export function collectCases(
 	host: CoverageHost,
 	request: CoverageRequest,
-	options: {
-		entries?: SpecimenEntry[];
-		schemas?: ComponentSchema[];
-		onCaseComplete?: () => void;
-	} = {}
+	options: CollectionOptions = {}
 ): Promise<CollectedCases> {
+	return collectMappedCases(host, request, options, (item) => item);
+}
+
+/** Reduce each capture before storing it so comparison passes need no observation buffer. */
+export async function collectMappedCases<T>(
+	host: CoverageHost,
+	request: CoverageRequest,
+	options: CollectionOptions,
+	retain: (item: CoverageCase) => T
+): Promise<CollectedCases<T>> {
 	const { config, prepare, runStory, render } = host;
 	const tags = options.schemas ? [] : schemaTags(config, request.component);
 	const entries =
@@ -132,8 +144,8 @@ export async function collectCases(
 	const observe = observedProperties(schemas);
 	const failed: CoverageRun['cases']['failed'] = [];
 	let skipped = 0;
-	const cases: CoverageCase[] = [];
-	const guideCases: CoverageCase[] = [];
+	const cases: T[] = [];
+	const guideCases: T[] = [];
 	await pool(entries, workers, async ({ id, story }) => {
 		try {
 			if (story) {
@@ -141,12 +153,12 @@ export async function collectCases(
 				if (outcome.status === 'failed')
 					failed.push({ id, message: outcome.failures[0]?.message ?? 'The story failed.' });
 				else if (outcome.status !== 'passed' || !observation) skipped++;
-				else cases.push({ id, observation });
+				else cases.push(retain({ id, observation }));
 				return;
 			}
 			const observation = await render(id, 'after-run', timeoutMs, observe);
 			if (!observation) return;
-			cases.push({ id, observation });
+			cases.push(retain({ id, observation }));
 			// A claim about an earlier checkpoint needs that checkpoint's own capture. One taken only
 			// for a guide claim is evidence for `guides@1` alone, so adding guides never adds a
 			// capture to `schema-partitions@1`.
@@ -169,7 +181,7 @@ export async function collectCases(
 			] as const)
 				for (const checkpoint of checkpoints) {
 					const capture = await render(id, checkpoint, timeoutMs, observe);
-					if (capture) into.push({ id, observation: capture });
+					if (capture) into.push(retain({ id, observation: capture }));
 				}
 		} catch (error) {
 			failed.push({ id, message: error instanceof Error ? error.message : String(error) });

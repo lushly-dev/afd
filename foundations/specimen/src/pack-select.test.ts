@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { queryObjects } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config.js';
 import { retryTransientInspect, runSchemas } from './coverage-run.js';
@@ -87,6 +88,34 @@ function host(
 }
 
 describe('a pack run’s passes', () => {
+	it('releases comparison observations before computing coverage', async () => {
+		class ComparisonPayload {}
+		const fake = host((id, call) => {
+			const capture = observation(id, 'after-run', {
+				domRaw: id === 'example-field--default' ? `<example-field>${call}</example-field>` : '',
+				elements:
+					id === 'checks--select-open' && call === 2
+						? [element('root/example-dropdown:1', 'example-dropdown')]
+						: undefined,
+			});
+			return call === 2 ? Object.assign(capture, { payload: new ComparisonPayload() }) : capture;
+		});
+		let retained: number | undefined;
+		const run = await runPack(fake, { workers: 1 }, (message) => {
+			if (message.startsWith('Comparing capture passes'))
+				retained = queryObjects(ComparisonPayload, { format: 'count' });
+		});
+		expect(run.cases.unstable).toEqual(['checks--select-open']);
+		expect(run.index?.cases['example-dropdown']).toEqual(['checks--select-open']);
+		expect(run.examples.leftOut).toContainEqual({
+			tag: 'example-field',
+			from: 'example-field--default',
+			reason: 'Its markup differs between the two passes.',
+		});
+		expect(fake.remounts.has('example-field--default')).toBe(false);
+		expect(retained).toBe(0);
+	});
+
 	it('takes a case that passes on its retry, and drops the attempt that failed', async () => {
 		const run = await runPack(
 			host((id, call) => {
@@ -197,6 +226,13 @@ describe('a pack run’s passes', () => {
 
 describe('a first pass kept from an earlier run (#3114)', () => {
 	const render = (id: string) => observation(id, 'after-run');
+
+	it('keeps comparison data without observations for reuse', async () => {
+		const saved = await capturePackPass(host(render), { workers: 1 });
+		expect(saved.pass.cases).toHaveLength(config.entries.length);
+		for (const item of [...saved.pass.cases, ...saved.pass.guideCases])
+			expect(item).not.toHaveProperty('observation');
+	});
 
 	it('runs only pass 2 when the kept pass matches, and builds the same pack', async () => {
 		const plain = host(render);

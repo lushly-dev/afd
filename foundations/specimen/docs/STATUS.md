@@ -96,6 +96,8 @@ One rule is not on the issues: an issue that adds a decision, note, job or patte
 
 ## Session log
 
+- **2027-01-01** ([#6543](https://github.com/lushly-dev/afd/issues/6543), in progress). Pack builds now keep digests and library tags from the comparison pass, including saved passes. The pack selection tests passed, and a synthetic 1,200-case build produced identical files with 89.5 MiB retained after pass two, down from 165.0 MiB. Review and merge remain.
+
 - **2026-12-29** ([#6413](https://github.com/lushly-dev/afd/issues/6413), in progress). Specimen tests now retry temporary directory removal up to ten times when Windows briefly locks a folder after the bench closes. Compared the 52 edited test files and their shared Vite fixture with the base and verified that only retry options and formatting changed.
 
 - **2026-12-25** (in progress): the MCP server records a person's decision on a design card only for the text the person was asked about (`wrapSpecimenHumanRelay` in `endpoints/specimen-server/src/server.ts`). It kept that text's digest in memory and skipped the check without one, as when the card did not read at the time, after a restart, or when the relay named the question by a new state. The cards now go into the input the relay binds, as `decidedCards`, so a card that changes is asked about again, and the person's page can show exactly what is bound. A card that changes after the answer is `STALE_CARD`, and a card that does not read is refused before anyone is asked. Five of the six new tests in `server.test.ts` failed before the fix; the late change was refused before too.
