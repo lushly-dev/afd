@@ -277,6 +277,7 @@ export function computeSetId(input: {
 		...(input.context.container ? { container: input.context.container } : {}),
 		theme: input.context.theme,
 		locale: input.context.locale,
+		...(input.context.pointer ? { pointer: input.context.pointer } : {}),
 		reducedMotion: input.context.reducedMotion,
 		motion: input.context.motion,
 		...(input.context.themeMedia ? { themeMedia: input.context.themeMedia } : {}),

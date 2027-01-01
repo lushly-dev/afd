@@ -99,6 +99,20 @@ describe('one context and lifecycle contract across drivers', () => {
 		}
 	});
 
+	it.each(['coarse', 'fine', undefined] as const)(
+		'emulates primary pointer %s without resizing',
+		async (pointer) => {
+			const capture = await bench.render({
+				id: 'context-probe',
+				context: pointer ? { pointer } : {},
+			});
+			const probe = element(capture, (entry) => entry.attributes['data-probe'] === 'context');
+			expect(probe.attributes['data-pointer']).toBe(pointer ?? 'fine');
+			expect(capture.manifest.context.pointer).toBe(pointer);
+			expect(capture.manifest.context.observed.width).toBe(defaultContext.viewport.width);
+		}
+	);
+
 	describe.each(contextMatrix)('the $name context', ({ context }) => {
 		it('reaches the specimen unchanged through the bench', async () => {
 			const capture = await bench.render({ id: 'context-probe', context });

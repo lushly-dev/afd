@@ -315,6 +315,7 @@ const contextValues: Record<string, unknown[]> = {
 	container: [undefined, ...sizes],
 	theme: ['light', 'dark', 'high-contrast', 'sepia', 'High-Contrast', '', 1],
 	locale: ['en-US', 'fr-FR', 'zh-Hant-TW', 'en_US', 'not a locale', '', 'en-US,fr', 7],
+	pointer: ['coarse', 'fine', 'touch', null, 1],
 	reducedMotion: ['reduce', 'no-preference', 'none'],
 	motion: ['natural', 'settled', 'paused'],
 };

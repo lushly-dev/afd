@@ -14,6 +14,7 @@ export const recordedContextSchema = z.strictObject({
 		.optional(),
 	theme: z.enum(['light', 'dark', 'high-contrast']),
 	locale: z.string().min(1),
+	pointer: z.enum(['coarse', 'fine']).optional(),
 	reducedMotion: z.enum(['reduce', 'no-preference']),
 	motion: z.enum(['natural', 'settled']),
 	themeMedia: z.literal('browser-default').optional(),
@@ -39,6 +40,7 @@ export const CONTEXT_FIELD_HELP = {
 	theme:
 		"The theme to render in. Default: the story's own, else light. Naming one overrides the story's only where the project's preview declares a theme global.",
 	locale: 'The locale, as a BCP 47 tag such as fr-FR. Default en-US.',
+	pointer: 'Primary CSS pointer type. Omit to keep the browser default.',
 	reducedMotion:
 		'What the page is told of reduced motion. Default no-preference, or reduce for specimen-themes.',
 	motion: 'Let animations run (natural, the default) or pause them (settled).',
@@ -54,6 +56,7 @@ export const requestContextSchema = contextSchema
 		viewport: contextSchema.shape.viewport.describe(CONTEXT_FIELD_HELP.viewport),
 		container: contextSchema.shape.container.describe(CONTEXT_FIELD_HELP.container),
 		theme: contextSchema.shape.theme.describe(CONTEXT_FIELD_HELP.theme),
+		pointer: contextSchema.shape.pointer.describe(CONTEXT_FIELD_HELP.pointer),
 		reducedMotion: contextSchema.shape.reducedMotion.describe(CONTEXT_FIELD_HELP.reducedMotion),
 		motion: contextSchema.shape.motion.describe(CONTEXT_FIELD_HELP.motion),
 		themeMedia: contextSchema.shape.themeMedia.describe(CONTEXT_FIELD_HELP.themeMedia),

@@ -97,6 +97,7 @@ const CONTEXT_KEYS = [
 	'container',
 	'theme',
 	'locale',
+	'pointer',
 	'reducedMotion',
 	'motion',
 	'themeMedia',
@@ -109,6 +110,7 @@ const contextField: Record<
 	container: (value, path) => size(value, path, true),
 	theme: (value, path) => choice(value, path, ['light', 'dark', 'high-contrast']),
 	locale,
+	pointer: (value, path) => choice(value, path, ['coarse', 'fine']),
 	reducedMotion: (value, path) => choice(value, path, ['reduce', 'no-preference']),
 	motion: (value, path) => choice(value, path, ['natural', 'settled']),
 	themeMedia: (value, path) => choice(value, path, ['browser-default']),
@@ -123,7 +125,7 @@ export function parseContext(
 	const fields = record(value, path, CONTEXT_KEYS);
 	const context: Fields = {};
 	for (const key of CONTEXT_KEYS) {
-		const optional = partial || key === 'container' || key === 'themeMedia';
+		const optional = partial || key === 'pointer' || key === 'container' || key === 'themeMedia';
 		if (fields[key] === undefined) {
 			if (!optional) fail(`${path}.${key}`, 'required');
 			continue;

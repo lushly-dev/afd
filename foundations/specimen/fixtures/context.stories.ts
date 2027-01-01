@@ -51,6 +51,8 @@ export const ContextProbe = {
 		return {
 			element: wrapper,
 			ready: nextFrame().then(() => {
+				wrapper.dataset.pointer =
+					['coarse', 'fine'].find((value) => matchMedia(`(pointer: ${value})`).matches) ?? 'none';
 				wrapper.dataset.report = JSON.stringify(report(wrapper, marker));
 			}),
 		};

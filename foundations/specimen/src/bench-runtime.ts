@@ -15,6 +15,7 @@ import {
 	bundled,
 	defaultContext,
 	digest,
+	HOST_EMULATES,
 	type LoadedConfig,
 	loadConfig,
 	resolveContext,
@@ -156,15 +157,6 @@ import {
 const HOST_GRACE = 30_000;
 /** A retained story's deadline: Vitest's `testTimeout` in browser mode, its incumbent's runner. */
 const DEFAULT_STORY_TIMEOUT_MS = 15_000;
-/** The context axes the host emulates over CDP, so a story sees them as a real browser would. */
-const HOST_EMULATES = [
-	'viewport',
-	'pixel-ratio',
-	'color-scheme',
-	'contrast',
-	'reduced-motion',
-	'locale',
-];
 const bench = createRequire(import.meta.url)('../package.json') as {
 	name: string;
 	version: string;

@@ -40,6 +40,7 @@ const KNOWN_CONTEXT_KEYS = new Set([
 	'container',
 	'theme',
 	'locale',
+	'pointer',
 	'reducedMotion',
 	'motion',
 	'themeMedia',
@@ -231,6 +232,7 @@ export function formatPointContext(
 	if (resolved.motion !== defaultContext.motion || explicit?.motion !== undefined) {
 		context.motion = resolved.motion;
 	}
+	if (resolved.pointer) context.pointer = resolved.pointer;
 	if (resolved.themeMedia !== undefined) {
 		context.themeMedia = resolved.themeMedia;
 	}

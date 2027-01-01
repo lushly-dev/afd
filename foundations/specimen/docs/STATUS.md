@@ -96,6 +96,8 @@ One rule is not on the issues: an issue that adds a decision, note, job or patte
 
 ## Session log
 
+- **2027-01-01** ([#1967](https://github.com/lushly-dev/afd/issues/1967), in progress). Capture and point contexts accept a primary pointer type. The point and set tests failed before the change and passed afterward. Chromium confirmed both pointer types and the default at a fixed viewport in the driver tests. Pattern gates and implementation limits wait for the reader rollout in [#5596](https://github.com/lushly-dev/afd/issues/5596).
+
 - **2027-01-01** ([#6543](https://github.com/lushly-dev/afd/issues/6543), in progress). Pack builds now keep digests and library tags from the comparison pass, including saved passes. The pack selection tests passed, and a synthetic 1,200-case build produced identical files with 89.5 MiB retained after pass two, down from 165.0 MiB. Review and merge remain.
 
 - **2026-12-29** ([#6413](https://github.com/lushly-dev/afd/issues/6413), in progress). Specimen tests now retry temporary directory removal up to ten times when Windows briefly locks a folder after the bench closes. Compared the 52 edited test files and their shared Vite fixture with the base and verified that only retry options and formatting changed.
