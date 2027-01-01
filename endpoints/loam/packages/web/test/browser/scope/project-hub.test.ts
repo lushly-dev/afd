@@ -4,7 +4,7 @@
  * kernel's own answer; the others give the hub a team's year of work, which no test could make in good time.
  */
 
-import { type Browser, chromium, type Page } from 'playwright';
+import { type Browser, chromium, type Page, type Route } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
 	axe,
@@ -744,6 +744,8 @@ describe('the project hub (#5769)', () => {
 	it('opens One-offs, the project everybody shares, and makes it the first time', async () => {
 		const opened = await openShell(browser, site.root);
 		const { page } = opened;
+		const stacks: string[] = [];
+		page.on('pageerror', (error) => stacks.push(error.stack ?? error.message));
 		const button = section(page).getByRole('button', { name: 'One-offs' });
 		const answers = (given: Record<string, object>) =>
 			section(page).evaluate((element, given) => {
@@ -762,6 +764,11 @@ describe('the project hub (#5769)', () => {
 			}, given);
 		await kernelCall(page, 'section-open', { section: 'projects' });
 		await button.waitFor();
+		// Leave the first home while its documents card is still loading.
+		const card = Promise.withResolvers<Route>();
+		await page.route(/\/assets\/project-documents-[^/]+\.js$/, (route) => card.resolve(route), {
+			times: 1,
+		});
 		for (const visit of ['made', 'found']) {
 			await kernelCall(page, 'section-open', { section: 'projects' });
 			await button.click();
@@ -770,8 +777,14 @@ describe('the project hub (#5769)', () => {
 				'Small things that belong to no other project, for everybody to see.'
 			);
 			expect(page.url(), visit).toContain('/p/one-offs');
+			const pending = visit === 'made' ? await card.promise : undefined;
 			await kernelCall(page, 'scope-set', { project: null });
 			await expect.poll(() => names(page), { message: visit }).toEqual(['One-offs']);
+			if (pending) {
+				await pending.continue();
+				await pending.request().response();
+				await settle(page);
+			}
 		}
 		const refusal = (message: string, code?: string) => ({
 			success: false,
@@ -840,7 +853,7 @@ describe('the project hub (#5769)', () => {
 		]);
 		expect(await said(page)).toBe('');
 		expect(page.url()).not.toContain('/p/');
-		expect(opened.errors).toEqual([]);
+		expect(opened.errors, stacks.join('\n')).toEqual([]);
 		await opened.context.close();
 	});
 
