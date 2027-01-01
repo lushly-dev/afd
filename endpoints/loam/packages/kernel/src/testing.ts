@@ -669,7 +669,21 @@ export async function replayKernel(
 ): Promise<ReplayKernelResult> {
 	// Without the recording store's unsaved-write warnings, everywhere the replay reads an entry: what it compares, what
 	// it answers from a record, and a nested answer (#861).
-	const sorted = entries.map(withoutUnsavedWarning).sort((a, b) => a.seq - b.seq);
+	const sorted = entries
+		.map((entry) => {
+			// D277's old browser record also preceded the handoff. Only its result key changed (#6544).
+			if (
+				entry.command === 'page-save-settle' &&
+				entry.result.success &&
+				sameJson(entry.result.data, { saved: true })
+			)
+				return withoutUnsavedWarning({
+					...entry,
+					result: { ...entry.result, data: { requested: true } },
+				});
+			return withoutUnsavedWarning(entry);
+		})
+		.sort((a, b) => a.seq - b.seq);
 	// A replay stops at the first entry kept truncated or missing taint context (section 11, #2325), or the checks its call
 	// passed (#5933): what it did is not in the journal.
 	const cut = sorted.findIndex(

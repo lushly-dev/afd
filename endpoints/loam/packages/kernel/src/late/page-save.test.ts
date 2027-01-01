@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountedMailfix } from '../../scenarios/mailfix-mount.js';
 import { P4_PROJECTS, p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { replayKernel } from '../testing.js';
-import type { KernelEvent, ModelKeysV1, MountedUiSlotV1 } from '../types.js';
+import type { KernelEvent, KernelPorts, ModelKeysV1, MountedUiSlotV1 } from '../types.js';
 import {
 	type PageSaveDeps,
 	SAVE_BYTES,
@@ -584,7 +584,7 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 		seeded = undefined;
 	});
 
-	async function opened(saves = true, keeps = false) {
+	async function opened(saves: boolean | KernelPorts['download'] = true, keeps = false) {
 		const saved: string[] = [];
 		seeded = await p5Base({
 			provider: false,
@@ -597,7 +597,9 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 				},
 			}),
 			mailfixEntry: { views: true },
-			...(saves ? { download: async (name: string) => void saved.push(name) } : {}),
+			...(saves
+				? { download: saves === true ? async (name: string) => void saved.push(name) : saves }
+				: {}),
 			...(keeps ? { modelKeys: async () => ({}) as ModelKeysV1 } : {}),
 		});
 		const made = seeded;
@@ -625,6 +627,98 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 	}
 	const trust = (made: SeededKernel, trusted: boolean) =>
 		made.kernel.call('workspace-app-set', { instance: 'mailfix', trusted });
+
+	it('refuses a visible frame in a hidden desktop window before recording its request', async () => {
+		const prepare = vi.fn().mockResolvedValue({ success: true, data: { saved: true } });
+		const { made, save } = await opened({
+			maxBytes: 64 * 1024 * 1024,
+			hidden: () => true,
+			save: prepare,
+		});
+		expect((await trust(made, true)).success).toBe(true);
+		await expect(save()).rejects.toMatchObject({ details: { rpcCode: -32000 } });
+		expect(prepare).not.toHaveBeenCalled();
+		expect((await made.journal.read()).some(({ command }) => command === 'page-save-settle')).toBe(
+			false
+		);
+	});
+
+	it('stops before recording or preparing a desktop file if the page hides during confirmation', async () => {
+		const prepare = vi.fn();
+		const { made, slot, question } = await opened({
+			maxBytes: 64 * 1024 * 1024,
+			hidden: () => false,
+			save: prepare,
+		});
+		let visible = true;
+		const pending = slot.view.downloadFile?.(PNG, false, () => visible);
+		const declined = expect(pending).rejects.toMatchObject({ details: { rpcCode: -32000 } });
+		await vi.waitFor(async () => expect(await question()).toBeTruthy());
+		visible = false;
+		await made.kernel.call('overlay-dismiss', { overlayId: await question(), result: 'save' });
+		await declined;
+		expect(prepare).not.toHaveBeenCalled();
+		expect((await made.journal.read()).some(({ command }) => command === 'page-save-settle')).toBe(
+			false
+		);
+	});
+
+	it('waits for another press after the person cancels the system window', async () => {
+		const choose = vi
+			.fn()
+			.mockResolvedValueOnce({ success: true, data: { saved: false } })
+			.mockResolvedValueOnce({ success: true, data: { saved: true } });
+		const { made, save } = await opened({
+			maxBytes: 64 * 1024 * 1024,
+			hidden: () => false,
+			save: choose,
+		});
+		expect((await trust(made, true)).success).toBe(true);
+		await expect(save()).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+		await expect(save(false)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+		expect(choose).toHaveBeenCalledTimes(1);
+		expect(await save()).toEqual({});
+		expect(choose).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(['hidden', 'closed', 'disabled', 'untrusted'])(
+		'rechecks a page that became %s before the desktop window opens',
+		async (change) => {
+			const reading = Promise.withResolvers<void>();
+			const ready = Promise.withResolvers<void>();
+			const ask = vi.fn();
+			const { made, slot, save } = await opened({
+				maxBytes: 64 * 1024 * 1024,
+				hidden: () => false,
+				async save(_name, _file, _instance, recheck) {
+					reading.resolve();
+					await ready.promise;
+					recheck();
+					ask();
+					return { success: true, data: { saved: true } };
+				},
+			});
+			expect((await trust(made, true)).success).toBe(true);
+			let visible = true;
+			const pending = slot.view.downloadFile?.(PNG, true, () => visible);
+			await reading.promise;
+			await expect(save()).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+			if (change === 'hidden') visible = false;
+			if (change === 'closed')
+				await made.kernel.call('shell-open', {
+					target: { kind: 'section', section: 'inbox', scope: { workspace: 'personal' } },
+				});
+			if (change === 'disabled')
+				expect(
+					(await made.kernel.call('workspace-app-set', { instance: 'mailfix', enabled: false }))
+						.success
+				).toBe(true);
+			if (change === 'untrusted') expect((await trust(made, false)).success).toBe(true);
+			ready.resolve();
+			await expect(pending).rejects.toMatchObject({ details: { rpcCode: -32000 } });
+			expect(ask).not.toHaveBeenCalled();
+		}
+	);
 
 	it('offers it only where the host saves files, and measures no such message', async () => {
 		const { slot } = await opened(false);
@@ -685,6 +779,14 @@ describe('#6471: a page saves a file through the whole kernel', () => {
 			}))
 		);
 		expect(JSON.stringify(entries)).not.toContain(PNG.contents[0]?.resource.blob);
+		// A journal may span the upgrade from D277's old browser-only record.
+		const requests = entries.filter(({ command }) => command === 'page-save-settle');
+		expect(requests.map(({ result }) => result.data)).toEqual([
+			{ requested: true },
+			{ requested: true },
+		]);
+		const first = requests[0];
+		if (first) first.result.data = { saved: true };
 		const store = new MemoryAdapter();
 		await store.batch(
 			P4_PROJECTS.map((record) => ({

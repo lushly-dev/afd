@@ -64,6 +64,7 @@ const PAGE = `<!doctype html>
 	<button data-run="link">Link</button>
 	<button data-run="xhtml maths unknown" data-turn>Code</button>
 	<button data-run="large">Large</button>
+	<button data-run="desktop">Desktop limit</button>
 	<button data-run="forged" data-after="${PRESS_OVER_MS}">Forge</button>
 	<button data-run="none">Nothing</button>
 	<button data-run="cover">Cover</button>
@@ -86,8 +87,8 @@ const PAGE = `<!doctype html>
 			all.onclick = () => run('text');
 			return;
 		}
-		if (what === 'large') FILES.large = { contents: [{ type: 'resource', resource: {
-			uri: 'film.wav', mimeType: 'audio/wav', blob: 'A'.repeat(134_000_000) } }] };
+		if (what === 'large' || what === 'desktop') FILES[what] = { contents: [{ type: 'resource', resource: {
+			uri: 'film.wav', mimeType: 'audio/wav', blob: 'A'.repeat(what === 'large' ? 134_000_000 : 89_478_488) } }] };
 		if (what === 'forged') {
 			// The name only the sandbox's own frame may send, others that hold it, and a press only the person may make.
 			for (const method of [
@@ -177,8 +178,37 @@ interface Said {
 }
 
 /** The page of `instance` in main, with every file the browser saves. */
-async function openView(instance: string) {
-	const opened: ShellPage = await openShell(browser, site.origin);
+async function openView(instance: string, desktop?: 'save' | 'cancel' | 'full' | 'error') {
+	const context = desktop ? await browser.newContext() : undefined;
+	// Keep the HTTP mount and IndexedDB. Only the shell gets the desktop bridge.
+	await context?.addInitScript((answer) => {
+		if (window !== top) return;
+		const saves: unknown[] = [];
+		Object.assign(window, {
+			saves,
+			__TAURI_INTERNALS__: {
+				async invoke(command: string, bytes: Uint8Array, options: { headers: object }) {
+					if (command === 'store_open') throw 'Command store_open not found';
+					if (command !== 'file_save') return null;
+					const shell = document.querySelector('loam-shell') as unknown as {
+						journal: { read(): Promise<{ command: string; result: { data: unknown } }[]> };
+					};
+					const record = (await shell.journal.read()).findLast(
+						(entry) => entry.command === 'page-save-settle'
+					);
+					saves.push({
+						headers: options.headers,
+						bytes: [...bytes],
+						recorded: record?.result.data,
+					});
+					if (answer === 'full') throw 'FILE_SAVE_FAILED';
+					if (answer === 'error') throw new Error('EIO /private/folder/file.png');
+					return answer === 'save';
+				},
+			},
+		});
+	}, desktop);
+	const opened: ShellPage = await openShell(browser, site.origin, {}, context);
 	const { page } = opened;
 	const downloads: Download[] = [];
 	page.on('download', (download) => void downloads.push(download));
@@ -223,6 +253,92 @@ const records = async (page: Page) =>
 	(await journal(page))
 		.filter(({ command }) => command === 'page-save-settle')
 		.map(({ input }) => input);
+
+const windows = (page: Page) =>
+	page.evaluate(() => (window as unknown as { saves: unknown[] }).saves);
+
+describe('#6544: saving a mounted page’s file on the desktop', () => {
+	it('hands the trusted press and exact bytes to the system window', async () => {
+		const { opened, page, inner, downloads, press, said } = await openView('known', 'save');
+		expect(
+			await inner.evaluate(() => (window as unknown as { offered: object }).offered)
+		).toMatchObject({ downloadFile: {} });
+		await press('Download');
+		expect((await said(1))[0]?.result).toEqual({});
+		expect(await windows(page)).toEqual([
+			{
+				headers: { 'Loam-File-Name': 'My%20icon.png', 'Loam-File-App': 'known' },
+				bytes: [...BYTES],
+				recorded: { requested: true },
+			},
+		]);
+		expect(await inner.evaluate(() => '__TAURI_INTERNALS__' in window)).toBe(false);
+		expect(downloads).toEqual([]);
+		expect(await question(page).count()).toBe(0);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('asks before a scripted click, a forged press or a second file gets a window', async () => {
+		const { opened, page, press, said } = await openView('known', 'save');
+		await press('Forge');
+		await question(page).waitFor({ timeout: 20_000 });
+		expect(await windows(page)).toEqual([]);
+		expect(await question(page).textContent()).toContain('notes.md');
+		await question(page).getByRole('button', { name: 'Save' }).click();
+		await said(1);
+		expect(await records(page)).toMatchObject([{ asked: true, name: 'notes.md' }]);
+		await page.waitForTimeout(PRESS_OVER_MS);
+		await press('In turn');
+		await question(page).waitFor({ timeout: 20_000 });
+		expect(await windows(page)).toHaveLength(2);
+		await question(page).getByRole('button', { name: 'Cancel' }).click();
+		expect((await said(3))[2]).toMatchObject({ error: { code: -32000 } });
+		expect(await windows(page)).toHaveLength(2);
+		await opened.context.close();
+	});
+
+	it('asks first for an untrusted app and reports system cancellation and failures without paths', async () => {
+		for (const outcome of ['cancel', 'full', 'error'] as const) {
+			const { opened, page, press, said } = await openView('stranger', outcome);
+			await press('Download');
+			await question(page).waitFor();
+			expect(await windows(page)).toEqual([]);
+			await question(page).getByRole('button', { name: 'Save' }).click();
+			const [reply] = await said(1);
+			expect(reply).toMatchObject({ error: { code: -32000, message: expect.any(String) } });
+			expect(reply?.result).toBeUndefined();
+			expect(JSON.stringify(reply)).not.toMatch(/private|EIO|file.png|FILE_SAVE_FAILED/);
+			expect(await windows(page)).toMatchObject([{ recorded: { requested: true } }]);
+			await opened.context.close();
+		}
+	});
+
+	it('does not open the system window for a page hidden while Loam asks', async () => {
+		const { opened, page, press, said } = await openView('stranger', 'save');
+		await press('Download');
+		await question(page).waitFor();
+		await page
+			.locator('loam-main loam-view-frame[data-mounted-ui]')
+			.evaluate((view) => view.toggleAttribute('hidden', true));
+		await question(page).getByRole('button', { name: 'Save' }).click();
+		expect(await said(1)).toMatchObject([{ error: { code: -32000 } }]);
+		expect(await windows(page)).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('refuses a file between the desktop and browser limits before asking', async () => {
+		const { opened, page, press, said } = await openView('stranger', 'save');
+		await press('Desktop limit');
+		expect(await said(1)).toMatchObject([
+			{ error: { code: -32000, message: expect.stringContaining('64 MiB') } },
+		]);
+		expect(await windows(page)).toEqual([]);
+		expect(await records(page)).toEqual([]);
+		expect(await question(page).count()).toBe(0);
+		await opened.context.close();
+	});
+});
 
 describe('#6471: a mounted app’s page saves a file in Chromium', () => {
 	it('saves at once, byte for byte, when the person presses a button in a trusted app’s page', async () => {

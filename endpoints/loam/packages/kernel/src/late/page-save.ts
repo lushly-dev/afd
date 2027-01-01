@@ -38,7 +38,7 @@ export interface PageSaveDeps {
 		options: CallOptions,
 		fields: KernelCallFields
 	): Promise<CommandResult<T>>;
-	/** Boot's own calls, which no person, app or agent reaches: the record of a saved file is one. */
+	/** Boot's own calls, which no person, app or agent reaches: the record of a save request is one. */
 	runBoot(name: string, input: unknown): Promise<{ success: boolean }>;
 	overlays: Pick<OverlayStore, 'whenClosed'>;
 	summaries(): AppSummary[];
@@ -73,7 +73,9 @@ const refused = (message: string, suggestion: string, code = 'VIEW_CALL_REFUSED'
 const notSaved = ({ why, suggestion }: NotSavedV1) => refused(why, suggestion);
 const tooLarge = (most: number) =>
 	refused(
-		`The file is over ${most / 1_000_000} MB, the most Loam saves${most === SAVE_BYTES ? '' : ' of this kind'}`,
+		most === SAVE_BYTES || most === SAVE_CHECKED_BYTES
+			? `The file is over ${most / 1_000_000} MB, the most Loam saves${most === SAVE_BYTES ? '' : ' of this kind'}`
+			: `The file is over ${most / (1024 * 1024)} MiB, the most Loam saves on the desktop`,
 		'Save a smaller file, or save it in parts',
 		'INPUT_TOO_LARGE'
 	);
@@ -203,10 +205,11 @@ function lookOf(name: string, mimeType: string): 'drawing' | 'data' | undefined 
  */
 async function bytesIn(
 	{ name, mimeType, text, blob = '' }: ReturnType<typeof fileIn>,
-	live: () => boolean
+	live: () => boolean,
+	limit: number
 ): Promise<Blob> {
 	let look = lookOf(name, mimeType);
-	const most = look ? SAVE_CHECKED_BYTES : SAVE_BYTES;
+	const most = look ? Math.min(SAVE_CHECKED_BYTES, limit) : limit;
 	if (blob.length % 4 > 0) throw unreadable();
 	// Before anything is read: base64 says its size, and text is never shorter in bytes.
 	const least =
@@ -352,11 +355,25 @@ export async function savePage(
 	app.busy = true;
 	try {
 		const given = fileIn(params);
-		const file = await bytesIn(given, live);
-		here();
+		const download = deps.apps().download;
+		if (!download) throw closing();
+		const desktop = typeof download !== 'function';
+		const file = await bytesIn(given, live, desktop ? download.maxBytes : SAVE_BYTES);
 		const { name, mimeType } = given;
 		// Read now, so that an app the owner stopped trusting a moment ago asks.
 		const asked = !(pressed && deps.apps().trusted?.(instance) === true);
+		const recheck = () => {
+			here();
+			if (desktop && download.hidden()) throw unseen();
+			const app = deps.summaries().find((each) => each.instance === instance);
+			if (!app?.available || app.state !== 'ready' || (!asked && !deps.apps().trusted?.(instance)))
+				throw refused(
+					'The app is no longer available or trusted here',
+					'Open the app and try again'
+				);
+		};
+		if (desktop) recheck();
+		else here();
 		if (asked && !(await saysYes(deps, { instance, live, ends }, name, file.size))) {
 			app.declined = true;
 			throw refused(
@@ -364,9 +381,8 @@ export async function savePage(
 				'Leave it, and save it when they press for it again'
 			);
 		}
-		const download = deps.apps().download;
-		if (!download) throw closing();
-		// First the record, then the file: nothing is saved that the journal does not know of.
+		if (desktop && asked) recheck();
+		// Record the request before handing it to the host. The person can still cancel there.
 		const kept = await deps.runBoot('page-save-settle', {
 			instance,
 			name,
@@ -376,7 +392,20 @@ export async function savePage(
 		});
 		if (!kept.success)
 			throw refused('Loam could not record the file, so it was not saved', 'Try again in a moment');
-		await download(name, file);
+		if (!desktop) {
+			await download(name, file);
+			return {};
+		}
+		const result = await download.save(name, file, instance, recheck);
+		if (!result.success)
+			throw refused(
+				result.error?.message ?? 'Loam could not save the file',
+				result.error?.suggestion ?? 'Try saving the file again'
+			);
+		if (!result.data?.saved) {
+			app.declined = true;
+			throw refused('The person did not save the file', 'Wait until they ask to save it again');
+		}
 		return {};
 	} finally {
 		app.busy = false;

@@ -575,7 +575,21 @@ export interface KernelPorts {
 	 * Saves a file that a mounted app's page made, under a name the kernel made safe, as a browser does a download (#6471).
 	 * Absent where the host has no such way, and then no page is told that it may save one.
 	 */
-	download?: ((name: string, file: Blob) => Promise<void>) | undefined;
+	download?:
+		| ((name: string, file: Blob) => Promise<void>)
+		| {
+				maxBytes: number;
+				/** A visible frame can still belong to a hidden desktop window. */
+				hidden(): boolean;
+				/** The shell alone asks the system. Recheck the page after reading the bytes, just before IPC. */
+				save(
+					name: string,
+					file: Blob,
+					instance: string,
+					recheck: () => void
+				): Promise<CommandResult<{ saved: boolean }>>;
+		  }
+		| undefined;
 	/** The person's own keys, where this host keeps them (app keys amendment, #6509). It loads with the first use. */
 	modelKeys?: (() => Promise<ModelKeysV1>) | undefined;
 	/**

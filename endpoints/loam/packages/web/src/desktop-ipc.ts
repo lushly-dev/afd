@@ -19,6 +19,9 @@ export type DesktopInvoke = (
 	options?: { headers: Record<string, string> }
 ) => Promise<unknown>;
 
+/** The desktop's MAX_FILE, checked before Loam asks and again before IPC. */
+export const FILE_MAX_BYTES = 64 * 1024 * 1024;
+
 interface TauriHost {
 	__TAURI_INTERNALS__?: { invoke?: DesktopInvoke };
 }
