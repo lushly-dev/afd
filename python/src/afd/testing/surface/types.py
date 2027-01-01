@@ -117,6 +117,8 @@ class SurfaceCommand:
     """Whether the command declares ``mutation``, or ``None`` when the source does not say."""
     idempotency: str | None = None
     """What it declares about repeats (``spec/idempotency.md``, D1): ``natural`` or ``keyed``."""
+    has_output_schema: bool = False
+    """A declared output schema may be omitted from a discovery response."""
 
 
 @dataclass

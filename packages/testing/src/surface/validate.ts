@@ -73,6 +73,7 @@ function outputSchemaOf(cmd: unknown): SurfaceCommand['outputJsonSchema'] {
  */
 function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 	return commands.map((cmd) => {
+		const hasOutputSchema = (cmd as SurfaceCommand).hasOutputSchema === true;
 		if (isZodCommand(cmd)) {
 			const zod = cmd as {
 				name: string;
@@ -93,6 +94,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 				requires: zod.requires,
 				examples: zod.examples,
 				outputJsonSchema: outputSchemaOf(cmd),
+				hasOutputSchema,
 				contexts: zod.contexts,
 				mutation: zod.mutation,
 				idempotency: zod.idempotency,
@@ -108,6 +110,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 				requires: cmd.requires,
 				examples: cmd.examples,
 				outputJsonSchema: outputSchemaOf(cmd),
+				hasOutputSchema,
 				contexts: cmd.contexts,
 				mutation: cmd.mutation,
 				idempotency: cmd.idempotency,
@@ -123,6 +126,7 @@ function normalizeCommands(commands: unknown[]): SurfaceCommand[] {
 			requires: generic.requires as string[] | undefined,
 			examples: generic.examples as SurfaceCommand['examples'],
 			outputJsonSchema: outputSchemaOf(cmd),
+			hasOutputSchema,
 			contexts: generic.contexts as string[] | undefined,
 			mutation: typeof generic.mutation === 'boolean' ? generic.mutation : undefined,
 			idempotency: typeof generic.idempotency === 'string' ? generic.idempotency : undefined,

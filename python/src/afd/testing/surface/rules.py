@@ -581,7 +581,7 @@ def check_missing_output_schema(commands: list[SurfaceCommand]) -> list[SurfaceF
     """Flag commands without an output schema declaration."""
     findings: list[SurfaceFinding] = []
     for cmd in commands:
-        if not cmd.output_json_schema:
+        if not cmd.output_json_schema and not cmd.has_output_schema:
             findings.append(
                 SurfaceFinding(
                     rule="missing-output-schema",

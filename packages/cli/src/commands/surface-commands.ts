@@ -289,7 +289,10 @@ async function discoverCommands(
 	const commands: SurfaceCommand[] = [];
 	for (let i = 0; i < wanted.length; i += DETAIL_BATCH_SIZE) {
 		const batch = wanted.slice(i, i + DETAIL_BATCH_SIZE);
-		const entries = await callData<unknown>(client, 'afd-detail', { command: batch });
+		const entries = await callData<unknown>(client, 'afd-detail', {
+			command: batch,
+			includeOutputSchema: false,
+		});
 		if (!Array.isArray(entries)) throw new Error('afd-detail returned no command list');
 		for (const entry of entries) {
 			if (!isRecord(entry) || entry.found !== true || typeof entry.name !== 'string') continue;
@@ -307,6 +310,7 @@ function detailToSurfaceCommand(entry: Json): SurfaceCommand {
 		category: typeof entry.category === 'string' ? entry.category : undefined,
 		jsonSchema: schemaOf(entry.inputSchema),
 		outputJsonSchema: schemaOf(entry.outputSchema),
+		hasOutputSchema: isRecord(entry.outputSchemaOmitted) || isRecord(entry.outputSchema),
 		// Older servers' afd-detail leaves these out (#474).
 		requires: optionalArray<string>(entry.requires),
 		examples: optionalArray<NonNullable<SurfaceCommand['examples']>[number]>(entry.examples),

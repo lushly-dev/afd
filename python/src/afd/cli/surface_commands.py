@@ -226,7 +226,10 @@ async def _discover_commands(transport: Transport) -> list[dict[str, Any]]:
     for start in range(0, len(wanted), DETAIL_BATCH_SIZE):
         batch = wanted[start : start + DETAIL_BATCH_SIZE]
         details = _payload(
-            await transport.call_tool("afd-detail", {"command": batch}), "afd-detail"
+            await transport.call_tool(
+                "afd-detail", {"command": batch, "includeOutputSchema": False}
+            ),
+            "afd-detail",
         )
         if not isinstance(details, list):
             raise RuntimeError("afd-detail returned no command list")
@@ -242,6 +245,8 @@ async def _discover_commands(transport: Transport) -> list[dict[str, Any]]:
                     "category": entry.get("category"),
                     "jsonSchema": entry.get("inputSchema"),
                     "outputJsonSchema": entry.get("outputSchema"),
+                    "hasOutputSchema": isinstance(entry.get("outputSchemaOmitted"), dict)
+                    or isinstance(entry.get("outputSchema"), dict),
                     "requires": entry.get("requires"),
                     "contexts": entry.get("contexts"),
                     "mutation": entry.get("mutation"),
