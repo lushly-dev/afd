@@ -1218,6 +1218,13 @@ class MCPServer:
         self, command: CommandDefinition, data: Any, context: CommandContext
     ) -> Any:
         clear_relay_evidence(context)
+        if self.config.bootstrap and command.name in AFD_BOOTSTRAP_COMMAND_NAMES:
+            # Direct calls bypass the MCP router. Give the listing predicate and the
+            # subsequent context filter the same session state without editing caller data.
+            context.extra = {
+                **(context.extra or {}),
+                "active_context": self._context_state.get_active(),
+            }
         handler = owned_entry(command.handler, VALIDATED_ENTRY)
         # The shared executor coerces what this returns (#1760). A host's decorator around an AFD
         # wrapper is called as it is, so it runs.

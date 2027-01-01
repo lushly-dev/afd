@@ -2140,6 +2140,38 @@ async def test_host_listing_empty_group_falls_through():
     assert result.error.code == "COMMAND_NOT_FOUND"
 
 
+@pytest.mark.parametrize("tool", ["afd-help", "afd-docs", "afd-schema"])
+async def test_bootstrap_listing_matches_mcp_in_active_context(tool):
+    from afd.server.types import ContextConfig
+
+    async def listing(predicate):
+        server = create_server(
+            "listing",
+            bootstrap=True,
+            contexts=[ContextConfig(name="reading"), ContextConfig(name="editing")],
+            is_command_listed=predicate,
+        )
+
+        @server.command(
+            name="doc-edit",
+            description="Edit",
+            input_schema=EmptyInput,
+            expose=MCP,
+            contexts=["editing"],
+        )
+        async def edit(inp):
+            return success({})
+
+        assert (await server.call_tool("afd-context-enter", {"context": "reading"})).success
+        mcp = await server.call_tool(tool)
+        direct = await server.execute(tool, {})
+        assert mcp.success and direct.success
+        assert direct.data == mcp.data
+        return direct.data
+
+    assert await listing(None) == await listing(lambda cmd, ctx: True)
+
+
 async def test_host_listing_context_and_first_class_tools():
     from afd.server.types import ContextConfig
 
@@ -2178,6 +2210,7 @@ async def test_host_listing_context_and_first_class_tools():
 
     await server.call_tool("afd-context-enter", {"context": "reading"})
     help_data = (await server.call_tool("afd-help")).data
+    assert (await server.execute("afd-help", {})).data == help_data
     assert help_data.first_class_tools == ["doc-read", "doc-edit"]
     entries = {c.name: c for c in help_data.commands}
     assert "doc-edit" not in entries and "doc-delete" not in entries
