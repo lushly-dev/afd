@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { server } from "vitest/browser";
+import { server, userEvent } from "vitest/browser";
 
 const isWebKit = server.browser === "webkit";
 
@@ -67,6 +67,30 @@ describe("violet-radio", () => {
     await nextFrame();
 
     expect(radio.checked).toBe(true);
+  });
+
+  it.each(["ltr", "rtl"])("keeps the inline focus ring around the control in %s", async (dir) => {
+    const radio = await renderRadio({ inline: true, label: "Sow directly in the garden bed" });
+    radio.checked = true;
+    radio.dir = dir;
+    const previous = document.createElement("button");
+    document.body.prepend(previous);
+    previous.focus();
+    await userEvent.tab();
+
+    expect(radio.matches(":focus-visible")).toBe(true);
+    const shell = radio.shadowRoot?.querySelector(".control-shell") as HTMLElement;
+    const mark = radio.shadowRoot?.querySelector(".control") as HTMLElement;
+    const ring = getComputedStyle(shell, "::before");
+    expect(ring.boxShadow).not.toBe("none");
+    expect(Number.parseFloat(ring.width)).toBe(mark.offsetWidth);
+    expect(Number.parseFloat(ring.height)).toBe(mark.offsetHeight);
+    const bounds = mark.getBoundingClientRect();
+    const start = bounds.left - shell.getBoundingClientRect().left;
+    expect(Number.parseFloat(ring.left)).toBeCloseTo(start, 1);
+    const dot = mark.querySelector(".dot") as HTMLElement;
+    const rect = dot.getBoundingClientRect();
+    expect(rect.left + rect.width / 2).toBeCloseTo(bounds.left + bounds.width / 2, 1);
   });
 
   it.each([" ", "Enter"])(

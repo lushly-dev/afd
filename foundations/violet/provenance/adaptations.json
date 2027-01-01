@@ -1,6 +1,7 @@
 {
   "kind": "reviewed-import-adaptations",
   "integration_notes": {
+    "#6655": "violet-elements (outside the imported files below) sizes the radio focus ring from the control and centers the checked dot in both text directions.",
     "#6644": "violet-elements (outside the imported files below) forwards live aria-label changes to switch, slider and text field inputs."
   },
   "source_revision": "59b4bfa64a8cf423322b857c5c697e110201e0f2",
