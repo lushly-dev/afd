@@ -5,11 +5,8 @@ Provides the Click-based command-line interface.
 """
 
 import asyncio
-import contextlib
 import importlib.util
-import json
 import math
-import os
 import sys
 import uuid
 from collections.abc import Callable
@@ -84,6 +81,7 @@ from afd.cli.output import (
     print_warning,
 )
 from afd.cli.request_meta import confirm_option, meta_options, resolve_meta
+from afd.cli.state import load_state, save_state
 
 # Read from here by `validate --surface` (afd.cli.inspect_commands), so tests patch it here.
 from afd.cli.surface_commands import (  # noqa: F401
@@ -91,9 +89,7 @@ from afd.cli.surface_commands import (  # noqa: F401
 )
 from afd.cli.terminal import configure_stdio, safe_json, terminal_text
 from afd.cli.token_store import (
-    TOKEN_DIR_MODE,
     TokenStoreError,
-    restrict_state_file,
 )
 from afd.transports import (
     ElicitationHandler,
@@ -121,46 +117,11 @@ def validate_command_surface(commands: list[Any], options: Any = None) -> Any:
 
 
 def _load_state() -> dict[str, Any]:
-    """Load CLI state from disk after verifying/restricting private permissions."""
-    if STATE_FILE.exists():
-        restrict_state_file(STATE_FILE)
-        try:
-            return json.loads(STATE_FILE.read_text())
-        except (json.JSONDecodeError, OSError):
-            pass
-    return {}
+    return load_state(STATE_FILE)
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    """Atomically save CLI state to disk with owner-only permissions established before writing."""
-    import secrets
-
-    from afd.cli.token_store import open_private_exclusive_file
-
-    STATE_FILE.parent.mkdir(mode=TOKEN_DIR_MODE, parents=True, exist_ok=True)
-    restrict_state_file(STATE_FILE)
-    temp_path = STATE_FILE.parent / f".state.{secrets.token_hex(8)}.tmp"
-    fd: int | None = None
-    try:
-        fd = open_private_exclusive_file(temp_path)
-        payload = json.dumps(state, indent=2).encode("utf-8")
-        view = memoryview(payload)
-        written = 0
-        while written < len(payload):
-            n = os.write(fd, view[written:])
-            if n <= 0:
-                raise OSError("Short write to CLI state file")
-            written += n
-        os.close(fd)
-        fd = None
-        os.replace(temp_path, STATE_FILE)
-    except Exception:
-        if fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-        with contextlib.suppress(OSError):
-            temp_path.unlink()
-        raise
+    save_state(STATE_FILE, state)
 
 
 def _get_transport(

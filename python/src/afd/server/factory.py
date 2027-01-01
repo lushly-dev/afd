@@ -22,7 +22,6 @@ from typing import (
 )
 
 from pydantic import BaseModel
-from pydantic import ValidationError as PydanticValidationError
 
 from afd.core.actor import Actor, ContextDefaults
 from afd.core.approval import ApprovalPolicy
@@ -87,10 +86,9 @@ from afd.core.result import (
 )
 from afd.core.schema_validation import (
     DEFAULT_MAX_VALIDATION_ISSUES,
-    SchemaValidationError,
     resolve_max_validation_issues,
 )
-from afd.core.single_executor import CommandExecutionConfig, execute_command, report_error_sync
+from afd.core.single_executor import CommandExecutionConfig, execute_command
 from afd.core.streaming import StreamChunk, StreamOptions
 from afd.server import approver as _approver
 from afd.server import idempotency_lane as lane
@@ -125,6 +123,7 @@ from afd.server.auth_view import (
 from afd.server.batch_execution import execute_batch, execute_pipeline_request
 from afd.server.bootstrap import ContextState, get_bootstrap_commands
 from afd.server.callability import can_call, not_found_guide
+from afd.server.command_input import check_command_input
 from afd.server.config import (
     DEFAULT_COMMAND_TIMEOUT_MS as DEFAULT_COMMAND_TIMEOUT_MS,
 )
@@ -166,7 +165,6 @@ from afd.server.decorators import (
     define_command,
     get_command_metadata,
     has_command_metadata,
-    validate_command_input,
 )
 from afd.server.elicitation import MAX_IN_BAND_ROUNDS, ElicitationRound
 from afd.server.execution_config import execution_config
@@ -277,7 +275,6 @@ from afd.server.types import (
     ToolStrategy,
 )
 from afd.server.up_front_check import check_approved_at_run
-from afd.server.validation import _input_validation_failure
 
 TInput = TypeVar("TInput", bound=BaseModel)
 TOutput = TypeVar("TOutput")
@@ -1078,43 +1075,7 @@ class MCPServer:
     def _check_input(self, command: CommandDefinition, input: Any) -> tuple[bool, Any]:
         """The input ``command`` runs with (defaults applied), or the call's ``VALIDATION_ERROR``:
         execution's first check, which a task's input also meets before it is recorded."""
-        metadata = get_command_metadata(command.handler)
-        input_schema = metadata.input_schema if metadata is not None else command.input_schema
-        try:
-            data = validate_command_input(
-                input_schema, input, max_issues=self._max_validation_issues
-            )
-        except (PydanticValidationError, SchemaValidationError) as exc:
-            if input_schema is None:
-                raise
-            return (
-                False,
-                _input_validation_failure(
-                    input_schema,
-                    {} if input is None else input,
-                    exc,
-                    max_issues=self._max_validation_issues,
-                ),
-            )
-        except Exception as exc:
-            # A validator that raises something other than ValueError or
-            # AssertionError: the input is still what failed, as in TypeScript.
-            logger.error("Input validation for '%s' raised", command.name, exc_info=exc)
-            report_error_sync(self.config.on_error, exc)
-            return (
-                False,
-                error(
-                    "VALIDATION_ERROR",
-                    "Input validation failed",
-                    suggestion=(
-                        f"Input validation threw: {exc}"
-                        if self.config.dev_mode
-                        else f"Check the input against the input schema of '{command.name}' "
-                        "(afd-detail returns it) and retry"
-                    ),
-                ),
-            )
-        return True, data
+        return check_command_input(command, input, self.config, self._max_validation_issues)
 
     async def _validate_for_execution(
         self,
