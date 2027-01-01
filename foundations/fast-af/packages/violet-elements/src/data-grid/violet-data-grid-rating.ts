@@ -134,6 +134,38 @@ const styles = css`
         line-height: 1;
         white-space: nowrap;
     }
+
+    /*
+     * Forced colours paint filled and empty stars alike, so the fill carries the value: an empty
+     * star is only an outline. The stars take the surrounding text colour, which a data grid sets
+     * to HighlightText in a selected row.
+     */
+    @media (forced-colors: active) {
+        :host,
+        .star,
+        .star[data-filled="true"],
+        .control[data-interactive="true"]:hover .star[data-filled="false"] {
+            color: inherit;
+        }
+
+        /*
+         * Forced colours drop the focus ring's box-shadow and lay its tint over the row. Like the
+         * grid's current cell, a focused control is Canvas in a Highlight ring, so it shows on both.
+         */
+        .control:focus-visible {
+            outline: 2px solid Highlight;
+            background: Canvas;
+            color: CanvasText;
+        }
+
+        .star-shape {
+            stroke: currentColor;
+        }
+
+        .star[data-filled="false"] .star-shape {
+            fill: none;
+        }
+    }
 `;
 
 const interactiveTemplate = html<VioletDataGridRating>`
