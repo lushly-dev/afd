@@ -1,5 +1,8 @@
 {
   "kind": "reviewed-import-adaptations",
+  "integration_notes": {
+    "#6644": "violet-elements (outside the imported files below) forwards live aria-label changes to switch, slider and text field inputs."
+  },
   "source_revision": "59b4bfa64a8cf423322b857c5c697e110201e0f2",
   "scope": "Every imported file; future edits to listed files require explicit adaptation updates. Violet Elements is a separate integration (#1783), so its form reset fix (#6643) changes no imported files.",
   "classifications": {

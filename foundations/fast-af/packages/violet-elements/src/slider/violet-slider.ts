@@ -8,7 +8,11 @@ import {
 } from "@lushly-dev/fast-element";
 import { isRtl, stepRangeInputInVisualDirection } from "../foundations/violet-direction";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
-import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
+import {
+  HostDescribedByController,
+  hostAriaLabel,
+  resolveShadowCaptions,
+} from "../shared/described-by";
 import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
@@ -284,7 +288,7 @@ const template = html<VioletSlider>`
                 name="${(x) => x.name}"
                 ?disabled="${(x) => x.effectiveDisabled}"
                 ?required="${(x) => x.required}"
-                aria-label="${(x) => x.label || x.getAttribute("aria-label") || ""}"
+                aria-label="${(x) => x.label || hostAriaLabel(x) || ""}"
                 aria-invalid="${(x) => (!x.effectiveDisabled && x.invalid ? "true" : "false")}"
                 aria-orientation="${(x) => x.orientation}"
                 aria-valuetext="${(x) => x.valueText || null}"
@@ -441,7 +445,7 @@ export class VioletSlider extends FASTElement {
     this.#syncValue();
     this.#defaultValue ??= this.value;
     this.#syncFormState();
-    this.#describedBy.connect();
+    this.#describedBy.connect("aria-label");
   }
 
   public formStateRestoreCallback(state: File | string | FormData | null): void {

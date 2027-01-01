@@ -1,4 +1,10 @@
-import { type FASTElement, Updates } from "@lushly-dev/fast-element";
+import { type FASTElement, Observable, Updates } from "@lushly-dev/fast-element";
+
+/** Make the native host attribute observable to FAST template bindings. */
+export function hostAriaLabel(host: HTMLElement): string | null {
+  Observable.track(host, "aria-label");
+  return host.ariaLabel;
+}
 
 /**
  * Describes a form control inside `host`'s shadow root by the host's `aria-describedby`
@@ -96,14 +102,19 @@ export class HostDescribedByController {
     this.#host = host;
     this.#resolveControls = resolveControls;
     this.#resolveCaption = resolveCaption;
-    this.#observer = new MutationObserver(() => this.schedule());
+    this.#observer = new MutationObserver((records) => {
+      for (const attributeName of new Set(records.map((record) => record.attributeName))) {
+        if (attributeName === "aria-label") Observable.notify(host, attributeName);
+        else this.schedule();
+      }
+    });
     this.#handleFocusIn = () => this.sync();
   }
 
-  public connect(): void {
+  /** Opt in to label changes only for controls using hostAriaLabel in their template. */
+  public connect(...additionalAttributes: "aria-label"[]): void {
     this.#observer.observe(this.#host, {
-      attributes: true,
-      attributeFilter: ["aria-describedby"],
+      attributeFilter: ["aria-describedby", ...additionalAttributes],
     });
     this.#host.addEventListener("focusin", this.#handleFocusIn);
     this.sync();
