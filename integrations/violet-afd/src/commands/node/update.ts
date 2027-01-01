@@ -154,6 +154,13 @@ export const nodeUpdateCommand = defineVioletCommand<typeof InputSchema, Output>
 				updates.name = input.updates.name;
 				changedFields.push('name');
 			}
+			if (
+				input.updates.description !== undefined &&
+				input.updates.description !== node.description
+			) {
+				updates.description = input.updates.description;
+				changedFields.push('description');
+			}
 			if (input.updates.type !== undefined && input.updates.type !== node.type) {
 				updates.type = input.updates.type;
 				changedFields.push('type');

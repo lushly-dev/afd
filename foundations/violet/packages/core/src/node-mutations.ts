@@ -203,6 +203,7 @@ export async function createNode(
 	const node: Node = {
 		id: nodeId,
 		name: input.name,
+		...(input.description !== undefined ? { description: input.description } : {}),
 		parentId,
 		type: input.type ?? 'custom',
 		owner: input.owner,

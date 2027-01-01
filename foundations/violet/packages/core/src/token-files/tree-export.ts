@@ -102,6 +102,7 @@ function droppedMetadataFields(metadata: Partial<TokenMetadata>): string[] {
 function droppedNodeFields(node: Node): string[] {
 	const fields: string[] = [];
 	if (node.name !== node.id) fields.push('name');
+	if (node.description !== undefined) fields.push('description');
 	if (node.owner) fields.push('owner');
 	if (node.status !== 'active') fields.push('status');
 	if (node.sunsetAt) fields.push('sunsetAt');

@@ -73,6 +73,12 @@ describe('violet-export-record command', () => {
 		);
 	});
 
+	it('includes node descriptions in the history record', async () => {
+		await context.db.updateNode('client', { description: 'Client tokens' });
+		const files = byNode(await record(context));
+		expect(files.client.node.description).toBe('Client tokens');
+	});
+
 	it('records a tree holding a subtract, a reset and a copy, which violet-export-tree refuses', async () => {
 		const refused = await exportTreeCommand.handler({}, context);
 		expect(refused.success).toBe(false);

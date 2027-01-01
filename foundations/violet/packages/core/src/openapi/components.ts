@@ -172,6 +172,7 @@ export function openApiComponents() {
 				type: 'object',
 				properties: {
 					name: { type: 'string', minLength: 1 },
+					description: { type: 'string' },
 					type: { type: 'string' },
 					owner: { type: 'string' },
 					status: {

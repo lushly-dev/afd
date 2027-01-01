@@ -30,6 +30,7 @@ const OutputSchema = z.object({
 	node: z.object({
 		id: z.string(),
 		name: z.string(),
+		description: z.string().optional(),
 		parentId: z.string().nullable(),
 		type: NodeTypeSchema,
 		status: NodeStatusSchema,

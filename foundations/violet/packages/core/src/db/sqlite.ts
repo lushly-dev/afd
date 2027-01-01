@@ -181,6 +181,7 @@ export class SQLiteDatabase implements IDatabase {
 				name TEXT NOT NULL,
 				parent_id TEXT,
 				type TEXT NOT NULL DEFAULT 'custom',
+				description TEXT,
 				owner TEXT,
 				status TEXT NOT NULL DEFAULT 'active',
 				-- Deprecation plan (#117)
@@ -331,7 +332,7 @@ export class SQLiteDatabase implements IDatabase {
 			CREATE INDEX IF NOT EXISTS idx_proposals_proposed_at ON proposals(proposed_at DESC);
 		`);
 		this.upgradeAuditSequence();
-		this.upgradeDeprecationPlan();
+		this.upgradeNodeMetadata();
 		this.upgradeConstraintReason();
 		this.upgradeProtectedNodes();
 	}
@@ -360,13 +361,13 @@ export class SQLiteDatabase implements IDatabase {
 	}
 
 	/**
-	 * Give a nodes table made before #117 its sunset date and replacement
-	 * columns. Both are nullable, so existing nodes simply have no plan.
+	 * Add nullable metadata columns without changing existing rows.
 	 */
-	private upgradeDeprecationPlan(): void {
+	private upgradeNodeMetadata(): void {
 		const columns = this.db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string }>;
 		const names = new Set(columns.map((column) => column.name));
 		this.db.transaction(() => {
+			if (!names.has('description')) this.db.exec('ALTER TABLE nodes ADD COLUMN description TEXT');
 			if (!names.has('sunset_at')) this.db.exec('ALTER TABLE nodes ADD COLUMN sunset_at TEXT');
 			if (!names.has('replaced_by')) this.db.exec('ALTER TABLE nodes ADD COLUMN replaced_by TEXT');
 		})();
@@ -403,8 +404,8 @@ export class SQLiteDatabase implements IDatabase {
 	async createNode(node: Node): Promise<void> {
 		this.db
 			.prepare(
-				`INSERT INTO nodes (id, name, parent_id, type, owner, status, sunset_at, replaced_by, includes, include_policy, tags, protected, created_at, updated_at, deleted_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO nodes (id, name, parent_id, type, owner, status, sunset_at, replaced_by, includes, include_policy, tags, protected, created_at, updated_at, deleted_at, description)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			)
 			.run(
 				node.id,
@@ -422,6 +423,7 @@ export class SQLiteDatabase implements IDatabase {
 				node.createdAt,
 				node.updatedAt,
 				node.deletedAt,
+				node.description ?? null,
 			);
 	}
 
@@ -436,6 +438,10 @@ export class SQLiteDatabase implements IDatabase {
 		if (updates.type !== undefined) {
 			setClauses.push('type = ?');
 			values.push(updates.type);
+		}
+		if (updates.description !== undefined) {
+			setClauses.push('description = ?');
+			values.push(updates.description);
 		}
 		if (updates.owner !== undefined) {
 			setClauses.push('owner = ?');
@@ -1203,6 +1209,7 @@ interface NodeRow {
 	name: string;
 	parent_id: string | null;
 	type: string;
+	description: string | null;
 	owner: string | null;
 	status: string;
 	sunset_at: string | null;
@@ -1263,6 +1270,7 @@ function rowToNode(row: NodeRow): Node {
 		name: row.name,
 		parentId: row.parent_id,
 		type: row.type as Node['type'],
+		...(row.description != null ? { description: row.description } : {}),
 		owner: row.owner || undefined,
 		status: row.status as Node['status'],
 		...(row.sunset_at ? { sunsetAt: row.sunset_at } : {}),

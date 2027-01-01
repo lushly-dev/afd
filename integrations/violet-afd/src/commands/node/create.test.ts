@@ -13,6 +13,17 @@ describe('violet-node-create command', () => {
 		context = { db, actor: 'test', traceId: 'test-trace' };
 	});
 
+	it('persists a description through violet-node-create', async () => {
+		initializeCore();
+		const result = await registry.execute(
+			'violet-node-create',
+			{ name: 'Shop', description: 'Tokens for the shop' },
+			context,
+		);
+		expect(result.data).toMatchObject({ node: { description: 'Tokens for the shop' } });
+		expect((await db.getNode('shop'))?.description).toBe('Tokens for the shop');
+	});
+
 	it('should create a root node', async () => {
 		const result = await nodeCreateCommand.handler(
 			{
