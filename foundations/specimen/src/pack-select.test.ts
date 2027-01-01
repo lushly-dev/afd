@@ -53,6 +53,11 @@ const observation = (
 		},
 	}) as unknown as Observation;
 
+const renderExample = (id: string) => {
+	const tag = id.startsWith('example-select') ? 'example-select' : 'example-field';
+	return observation(id, 'after-run', { domRaw: `<${tag}></${tag}>` });
+};
+
 function host(
 	render: (id: string, call: number) => Observation | null,
 	remount?: (id: string, call: number) => Observation | null
@@ -141,12 +146,8 @@ describe('a pack run’s passes', () => {
 	});
 
 	it('reports pack phases and preserves records when remounts finish out of order', async () => {
-		const render = (id: string) => {
-			const tag = id.startsWith('example-select') ? 'example-select' : 'example-field';
-			return observation(id, 'after-run', { domRaw: `<${tag}></${tag}>` });
-		};
-		const serial = await runPack(host(render), { workers: 1 });
-		const parallel = host(render);
+		const serial = await runPack(host(renderExample), { workers: 1 });
+		const parallel = host(renderExample);
 		const capture = parallel.capture;
 		const firstId = 'example-field--default';
 		const secondId = 'example-field--invalid';
@@ -390,6 +391,19 @@ describe('a one-component build', () => {
 		config: config.digest,
 		cases: { 'example-option': ['example-select--default'] },
 		...overrides,
+	});
+
+	it('remounts only the requested component’s examples and preserves its full-build record', async () => {
+		const full = await runPack(host(renderExample), { workers: 1 });
+		for (const component of ['example-select', 'example-option']) {
+			const fake = host(renderExample);
+			const run = await runPack(fake, { component, workers: 1 });
+			const path = `data/example/components/${component}.json`;
+			expect(run.files).toEqual({ [path]: full.files[path] });
+			expect([...fake.remounts.keys()]).toEqual(
+				component === 'example-select' ? ['example-select--default'] : []
+			);
+		}
 	});
 
 	it('runs only the cases the index lists, and writes only its record', async () => {
