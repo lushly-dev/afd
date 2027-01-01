@@ -315,16 +315,17 @@ pub async fn run(host: &Host, context: afd::CommandContext, command: &str, input
 /// Read every space's files into the stores and index them, as the operator's person through the
 /// library.
 pub async fn refresh(host: &Host) {
-    for space in ["alpha", "beta"] {
+    for (space, reader) in [("alpha", "corp/ada"), ("beta", "corp/bo")] {
         for command in ["sources-sync", "knowledge-index"] {
-            let context = library(host, human("corp/ada"));
-            // `beta` is not ada's to read; the embedder syncs it as bo.
-            let context = if space == "beta" {
-                library(host, human("corp/bo"))
-            } else {
-                context
-            };
-            let answer = run(host, context, command, json!({ "space": space })).await;
+            let answer = hosted::setup_through_limits_timeout(|| {
+                run(
+                    host,
+                    library(host, human(reader)),
+                    command,
+                    json!({ "space": space }),
+                )
+            })
+            .await;
             assert_eq!(answer["success"], true, "{command} {space}: {answer}");
         }
     }

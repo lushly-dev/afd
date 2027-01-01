@@ -45,12 +45,14 @@ async fn workspace(kit: &TestIdp, clock: &ManualClock, hidden: bool) -> Workspac
     std::fs::create_dir_all(&keys).unwrap();
     std::fs::write(keys.join("cursor.key"), [7u8; 32]).unwrap();
     let host = relay_kit::host(dir.path(), kit, clock);
-    let synced = run(
-        &host,
-        library(&host, human("corp/ada")),
-        "sources-sync",
-        json!({ "space": "alpha" }),
-    )
+    let synced = relay_kit::hosted::setup_through_limits_timeout(|| {
+        run(
+            &host,
+            library(&host, human("corp/ada")),
+            "sources-sync",
+            json!({ "space": "alpha" }),
+        )
+    })
     .await;
     assert_eq!(synced["success"], true, "{synced}");
     let served = Served::start(&host).await;
