@@ -8,12 +8,12 @@ type Pixel = [number, number, number];
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-/** A grid whose first row is selected, under a sticky header the host keeps above the rows. */
-async function renderGrid(): Promise<VioletDataGrid> {
+/** A grid whose first row is selected, with a host-styled header. */
+async function renderGrid(stickyHeader = true): Promise<VioletDataGrid> {
   const grid = document.createElement("violet-data-grid") as VioletDataGrid;
   grid.setAttribute("aria-label", "Plants");
   grid.focusMode = "cell";
-  grid.stickyHeader = true;
+  grid.stickyHeader = stickyHeader;
   grid.selectionMode = "multiple";
   grid.selectedRowIds = ["0"];
   grid.columns = [
@@ -31,6 +31,19 @@ async function renderGrid(): Promise<VioletDataGrid> {
   await nextFrame();
   await nextFrame();
   return grid;
+}
+
+async function renderScrollableGrid(dir = "ltr") {
+  const grid = await renderGrid(false);
+  grid.dir = dir;
+  const scroll = grid.shadowRoot!.querySelector<HTMLElement>(".table-scroll")!;
+  scroll.style.width = "360px";
+  scroll.style.height = "155px";
+  await nextFrame();
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+  expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+  await userEvent.click(cell(grid, 0, "name"));
+  return { grid, scroll };
 }
 
 function cell(grid: VioletDataGrid, row: number, column: string): HTMLElement {
@@ -101,6 +114,60 @@ async function ringOf(grid: VioletDataGrid, target: HTMLElement) {
 describe("violet-data-grid active cell ring", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it.each(["ltr", "rtl"])("keeps keyboard focus inside the %s scrollport", async (dir) => {
+    const { grid, scroll } = await renderScrollableGrid(dir);
+    const start = scroll.scrollLeft;
+    for (const column of ["bed", "notes"]) {
+      await userEvent.keyboard(dir === "rtl" ? "{ArrowLeft}" : "{ArrowRight}");
+      await nextFrame();
+      const target = cell(grid, 0, column);
+      expect(grid.shadowRoot!.activeElement).toBe(target);
+      const left = scroll.getBoundingClientRect().left + scroll.clientLeft;
+      const box = target.getBoundingClientRect();
+      expect(box.left).toBeGreaterThanOrEqual(left);
+      expect(box.right).toBeLessThanOrEqual(left + scroll.clientWidth);
+      if (column === "bed") {
+        expect(scroll.scrollLeft).toBe(start);
+      }
+    }
+  });
+
+  it.each(["ltr", "rtl"])("clears a reserved scrollbar gutter in %s", async (dir) => {
+    const { grid, scroll } = await renderScrollableGrid(dir);
+    // Cross the edge at an interior column so the scroll range extends past the gutter.
+    scroll.style.width = "280px";
+    scroll.style.scrollbarGutter = "stable";
+    const innerWidth = scroll.offsetWidth - 2; // Two 1px borders.
+    if (scroll.clientWidth === innerWidth) {
+      // Overlay platforms can ignore stable gutters. Model a 15px classic scrollbar there.
+      Object.defineProperty(scroll, "clientWidth", { value: innerWidth - 15 });
+      if (dir === "rtl") {
+        Object.defineProperty(scroll, "clientLeft", { value: scroll.clientLeft + 15 });
+      }
+    }
+    expect(scroll.clientWidth).toBeLessThan(innerWidth);
+    await userEvent.keyboard(dir === "rtl" ? "{ArrowLeft}" : "{ArrowRight}");
+    await nextFrame();
+    const target = cell(grid, 0, "bed");
+    expect(grid.shadowRoot!.activeElement).toBe(target);
+    const left = scroll.getBoundingClientRect().left + scroll.clientLeft;
+    const box = target.getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(left);
+    expect(box.right).toBeLessThanOrEqual(left + scroll.clientWidth);
+  });
+
+  it("keeps keyboard focus above the horizontal scrollbar without virtualization", async () => {
+    const { grid, scroll } = await renderScrollableGrid();
+    for (const row of [1, 2, 3]) {
+      await userEvent.keyboard("{ArrowDown}");
+      await nextFrame();
+      const target = cell(grid, row, "name");
+      expect(grid.shadowRoot!.activeElement).toBe(target);
+      const top = scroll.getBoundingClientRect().top + scroll.clientTop;
+      expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(top + scroll.clientHeight);
+    }
   });
 
   it("paints all four edges under a sticky header, in one color for pointer, keyboard and editing", async () => {
