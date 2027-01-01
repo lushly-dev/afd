@@ -111,7 +111,8 @@ const STYLES = `
 		font-weight: var(--violet-type-label-weight);
 	}
 	.section,
-	.notice {
+	.notice,
+	ul {
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}
@@ -125,8 +126,6 @@ const STYLES = `
 		gap: var(--violet-space-inline-tight);
 	}
 	ul {
-		display: grid;
-		gap: var(--violet-space-stack-group);
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -148,7 +147,9 @@ const STYLES = `
 		font-weight: var(--violet-weight-semibold);
 	}
 	.notice:focus-visible,
-	h1:focus-visible {
+	h1:focus-visible,
+	.action:focus-visible,
+	a:focus-visible {
 		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
 		outline-offset: var(--violet-shell-size-focus);
 	}
@@ -197,11 +198,6 @@ const STYLES = `
 	}
 	.action.danger:hover {
 		background: var(--violet-color-action-danger-hover);
-	}
-	.action:focus-visible,
-	a:focus-visible {
-		outline: var(--violet-shell-size-focus) solid var(--violet-color-focus-ring);
-		outline-offset: var(--violet-shell-size-focus);
 	}
 	a {
 		color: inherit;
@@ -425,6 +421,7 @@ export class LoamInbox extends HTMLElement {
 		const notices = more ? [...this.#notices] : [];
 		const last = this.#notices.at(-1);
 		let cursor = more ? this.#cursor : null;
+		let end: NotificationV1 | undefined;
 		// As far down as it was shown, so what a person reads on a later page stays (#6491).
 		do {
 			const answer = (await kernel.call<Page>('notification-list', {
@@ -442,7 +439,15 @@ export class LoamInbox extends HTMLElement {
 			notices.push(...answer.data.notifications);
 			({ cursor } = answer.data);
 			this.#unread = answer.data.unread;
-		} while (!more && cursor && last && last.createdAt < (notices.at(-1)?.createdAt ?? 0));
+			end = answer.data.notifications.at(-1);
+			// Match the kernel's newestFirst order even if the old last notice was archived.
+		} while (
+			!more &&
+			cursor &&
+			last &&
+			end &&
+			(end.createdAt > last.createdAt || (end.createdAt === last.createdAt && end.id < last.id))
+		);
 		if (!(await this.#load(notices)) || mine !== this.#reads) return;
 		this.#notices = notices;
 		this.#cursor = cursor;

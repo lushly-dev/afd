@@ -866,6 +866,58 @@ describe('#6491: a long input is read in parts, and holds nothing up', () => {
 		await page.context().close();
 	});
 
+	// Keep the kernel's pages and cursors. For the long question, present the three
+	// preceding notices in its millisecond with ids that sort before its ntf_ id.
+	const smallPages = (page: Page, questionTime?: number) =>
+		page.evaluate((time) => {
+			type Notice = { title: string; id: string; createdAt: number };
+			const { kernel } = document.querySelector('loam-shell') as unknown as {
+				kernel: {
+					call(
+						name: string,
+						input?: { limit?: number }
+					): Promise<{ data?: { notifications: Notice[] } }>;
+				};
+			};
+			const call = kernel.call.bind(kernel);
+			kernel.call = async (name, input) => {
+				if (name !== 'notification-list' || !input?.limit) return call(name, input);
+				const result = await call(name, { ...input, limit: 3 });
+				if (time !== undefined) {
+					for (const notice of result.data?.notifications ?? []) {
+						const rank = ['Three', 'Two', 'One'].indexOf(notice.title);
+						if (rank >= 0) {
+							notice.createdAt = time;
+							notice.id = `before-${rank}`;
+						}
+					}
+				}
+				return result;
+			};
+		}, questionTime);
+
+	it('in the inbox: refreshing stops past a removed last notice among tied notices', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await page.clock.setFixedTime(Date.now());
+		for (let i = 0; i < 9; i++)
+			await kernelCall(page, 'notification-push', { title: `Notice ${i}` });
+		await smallPages(page);
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		const inbox = page.locator('loam-main loam-inbox');
+		const more = inbox.getByRole('button', { name: 'Show more', exact: true });
+		await more.click();
+		const notices = inbox.locator('.notice');
+		await expect.poll(() => notices.count()).toBe(6);
+		const ids = await notices.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-id')));
+		await kernelCall(page, 'notification-archive', { notification: ids[5] });
+		await expect.poll(() => inbox.locator(`[data-id="${ids[5]}"]`).count()).toBe(0);
+		expect(await notices.count()).toBe(6);
+		await more.click();
+		await expect.poll(() => notices.count()).toBe(8);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
+
 	it('in the inbox: a question on a later page stays as it is read, and one that ended is read without an answer', async () => {
 		const { page, errors } = await openShell(browser, site.origin);
 		await openApp(page, 'tally');
@@ -875,15 +927,10 @@ describe('#6491: a long input is read in parts, and holds nothing up', () => {
 			.toContain('confirmation');
 		for (const title of ['One', 'Two', 'Three'])
 			await kernelCall(page, 'notification-push', { title });
-		// The kernel's own pages, three notices long.
-		await page.evaluate(() => {
-			const { kernel } = document.querySelector('loam-shell') as unknown as {
-				kernel: { call(name: string, input?: { limit?: number }): Promise<unknown> };
-			};
-			const call = kernel.call.bind(kernel);
-			kernel.call = (name, input) =>
-				call(name, name === 'notification-list' && input?.limit ? { ...input, limit: 3 } : input);
-		});
+		const listed = (await kernelCall(page, 'notification-list', { kind: 'confirmation' })) as {
+			data: { notifications: [{ createdAt: number }] };
+		};
+		await smallPages(page, listed.data.notifications[0].createdAt);
 		await kernelCall(page, 'section-open', { section: 'inbox' });
 		const inbox = page.locator('loam-main loam-inbox');
 		const show = inbox.getByRole('button', { name: /^Show the full input of / });
@@ -896,6 +943,13 @@ describe('#6491: a long input is read in parts, and holds nothing up', () => {
 		expect(before).toMatchObject(SECOND);
 		await kernelCall(page, 'notification-push', { title: 'Nudge' });
 		await expect.poll(() => inbox.getByText('Nudge', { exact: true }).count()).toBe(1);
+		expect(await read.count()).toBe(1);
+		expect(await stands(read)).toEqual(before);
+		// The first page now ends on a newer notice and the second on a tie.
+		for (const title of ['Nudge 2', 'Nudge 3'])
+			await kernelCall(page, 'notification-push', { title });
+		await expect.poll(() => inbox.getByText('Nudge 3', { exact: true }).count()).toBe(1);
+		expect(await read.count()).toBe(1);
 		expect(await stands(read)).toEqual(before);
 		await read.getByRole('button', { name: /^Decline / }).click();
 		await expect.poll(() => read.getByRole('button', { name: /^Decline / }).count()).toBe(0);
