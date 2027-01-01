@@ -86,8 +86,8 @@ const styles = css`
 
     .dot {
         position: absolute;
-        inset-inline-start: 50%;
-        inset-block-start: 50%;
+        left: 50%;
+        top: 50%;
         inline-size: var(--_dot-size);
         block-size: var(--_dot-size);
         border-radius: var(--_radius-full);
@@ -118,7 +118,8 @@ const styles = css`
     :host(:focus-visible) .control-shell::before {
         content: "";
         position: absolute;
-        inset-inline: 0;
+        inset-inline-start: 0;
+        inline-size: var(--_control-size);
         aspect-ratio: 1;
         border-radius: var(--_radius-full);
         box-shadow:
