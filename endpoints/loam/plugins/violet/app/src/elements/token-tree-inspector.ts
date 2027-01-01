@@ -285,7 +285,7 @@ const fieldTemplate = html<TokenTreeInspector>`
 			>Stage change</violet-button
 		>
 		${when(
-			(x) => x.draft && !x.conflict,
+			(x) => x.canDiscard,
 			html<TokenTreeInspector>`<violet-button
 				appearance="quiet"
 				@click="${(x) => x.discardDraft()}"
@@ -441,7 +441,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	/** The selected token moved under the person's edit. */
 	declare conflict: boolean;
 	/** The field holds text that is not staged. */
-	declare draft: boolean;
+	declare canDiscard: boolean;
 	/** Whether the selected token holds a number; undefined while its value is not known. */
 	declare holdsNumber: boolean | undefined;
 
@@ -496,7 +496,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.error = '';
 		this.staging = false;
 		this.conflict = false;
-		this.draft = false;
+		this.canDiscard = false;
 	}
 
 	override connectedCallback(): void {
@@ -593,7 +593,8 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.applying = edits?.applying === true;
 		this.staging = (edits?.staging ?? 0) > 0;
 		this.conflict = edit?.conflict === true;
-		this.draft = hasDraft(edit);
+		this.canDiscard =
+			hasDraft(edit) && (!this.conflict || (this.#stored === undefined && !!this.#problems.value));
 		this.pending = edits
 			? stagedEntries(edits).map(([token, { conflict }, { value }]) => ({
 					token,
@@ -656,15 +657,17 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		this.#announce();
 	}
 
-	async #readValue(): Promise<void> {
-		if (!this.isConnected) return;
-		const turn = ++this.#turn;
+	async #readValue(load?: { token: string; edit: TokenEdit; text: string }): Promise<boolean> {
+		if (!this.isConnected) return false;
 		const docId = this.document?.id;
-		if (!docId || !this.context || !this.selectedNode || !this.selectedToken) {
+		const token = load?.token ?? this.selectedToken;
+		// A pending row must not supersede the field's own read.
+		const turn = token === this.selectedToken ? ++this.#turn : this.#turn;
+		if (!docId || !this.context || !this.selectedNode || !token) {
 			this.#clearValue();
 			this.#report('value', '');
 			this.#show();
-			return;
+			return false;
 		}
 		const res = await this.context.client.call<{
 			token: string;
@@ -676,23 +679,46 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		}>('violet-token-lineage', {
 			document: docId,
 			node: this.selectedNode,
-			token: this.selectedToken,
+			token,
 		});
-		if (turn !== this.#turn) return;
+		if (turn !== this.#turn || this.document?.id !== docId) return false;
+		// An unresolved alias still has a stored value we can load.
+		const stored = res.error?.details?.stored as { value: unknown; type?: string } | undefined;
+		if (load) {
+			const edits = this.#edits;
+			if (!edits || edits.tokens.get(token) !== load.edit || load.edit.text !== load.text)
+				return false;
+			if ((!res.success || !res.data) && !stored) {
+				this.#report(
+					token === this.selectedToken ? 'value' : 'attempt',
+					errorText(res.error, 'Could not read token lineage')
+				);
+				if (token === this.selectedToken) {
+					this.#clearValue();
+					this.#show();
+				}
+				return false;
+			}
+			this.#report('attempt', '');
+			if (token !== this.selectedToken) this.#leaveButton('[data-pending]');
+			edits.tokens.delete(token);
+			this.#show();
+			if (token !== this.selectedToken) return true;
+		}
 		if (!res.success || !res.data) {
 			this.#report('value', errorText(res.error, 'Could not read token lineage'));
 			this.#clearValue();
-			// An alias that does not resolve still leaves the value as stored.
-			const stored = res.error?.details?.stored as { value: unknown; type?: string } | undefined;
 			if (stored) {
 				this.#stored = stored.value;
 				if (!this.#checkDraft()) {
 					this.readOnlyValue = readOnlyValue(stored.value, stored.type);
 					if (!this.readOnlyValue) this.draftValue = formatTokenValue(stored.value);
 				}
+			} else {
+				this.#show();
 			}
 			void Updates.next().then(() => paintSwatches(this.shadowRoot));
-			return;
+			return !!stored;
 		}
 		this.#report('value', '');
 		this.resolvedFrom = res.data.from;
@@ -712,6 +738,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 			swatch: step.value !== undefined && isColorValue(step.value) ? step.value.trim() : '',
 		}));
 		void Updates.next().then(() => paintSwatches(this.shadowRoot));
+		return true;
 	}
 
 	/** The selected token's edit, held against the value just read. */
@@ -990,19 +1017,25 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		paintSwatches(this.shadowRoot);
 	}
 
-	/** Give up the edit of a token that moved, and read what it holds now. */
+	/** Remove the conflicting edit only once its replacement is available. */
 	async loadNewValue(token: string): Promise<void> {
 		const edits = this.#edits;
-		if (!edits || edits.applying || !edits.tokens.delete(token)) return;
-		if (token !== this.selectedToken) this.#leaveButton('[data-pending]');
-		// The field cannot be typed in until the value is read, so nothing typed is lost.
-		if (token === this.selectedToken) this.#clearValue();
-		this.#show();
+		const edit = edits?.tokens.get(token);
+		if (!edits || edits.applying || !edit) return;
+		const load = { token, edit, text: edit.text };
+		const selected = this.selectedToken;
 		await enqueue(edits, async () => {
-			if (this.#edits !== edits) return;
-			await this.#readValue();
+			if (
+				this.#edits !== edits ||
+				this.document?.id !== edits.document ||
+				this.selectedToken !== selected
+			)
+				return;
+			if (edits.tokens.get(token) !== edit || edit.text !== load.text) return;
+			if (!(await this.#readValue(load))) return;
+			const loaded = this.#turn;
 			await this.#previewStaged(edits);
-			if (this.#edits !== edits) return;
+			if (this.#edits !== edits || loaded !== this.#turn) return;
 			this.#announce(`Loaded the new value of ${token}. Your edit was removed.`);
 		});
 	}
@@ -1024,7 +1057,7 @@ observable(TokenTreeInspector.prototype, 'status');
 observable(TokenTreeInspector.prototype, 'error');
 observable(TokenTreeInspector.prototype, 'staging');
 observable(TokenTreeInspector.prototype, 'conflict');
-observable(TokenTreeInspector.prototype, 'draft');
+observable(TokenTreeInspector.prototype, 'canDiscard');
 
 export const tokenTreeInspectorDefinition = {
 	name: 'token-tree-inspector',

@@ -934,7 +934,8 @@ the root on Loam's light values; 7.6's scoped fixture proves it.
   typed after staging stays as a draft when the staged change is applied or canceled.
 - **A newer value is never written over.** Every previewed change carries its `original`. When a
   token moved, the inspector says "This token changed while you were editing." beside it and keeps
-  the person's text; Stage and Apply wait until they press **Load the new value**.
+  the person's text. **Load the new value** removes the edit only when the value arrives. If the
+  read fails, they can retry or discard the edit. Stage and Apply wait for the conflict to clear.
 - **Focus and announcements.** On Apply or Cancel, focus goes to the token's heading (the empty
   state when no token is selected); after Discard edit or Load the new value, to the field, or to
   the pending changes when the token loaded is not the selected one. When a conflict disables or
