@@ -65,16 +65,20 @@ export function scrollCellIntoScrollContainer(
   }
   const cellRect = cell.getBoundingClientRect();
   const scrollRect = scrollContainer.getBoundingClientRect();
-  if (cellRect.left < scrollRect.left) {
-    scrollContainer.scrollLeft += cellRect.left - scrollRect.left;
-  } else if (cellRect.right > scrollRect.right) {
-    scrollContainer.scrollLeft += cellRect.right - scrollRect.right;
+  const left = scrollRect.left + scrollContainer.clientLeft;
+  const right = left + scrollContainer.clientWidth;
+  if (cellRect.left < left) {
+    scrollContainer.scrollLeft += cellRect.left - left;
+  } else if (cellRect.right > right) {
+    scrollContainer.scrollLeft += cellRect.right - right;
   }
   if (!virtualize) {
-    if (cellRect.top < scrollRect.top) {
-      scrollContainer.scrollTop += cellRect.top - scrollRect.top;
-    } else if (cellRect.bottom > scrollRect.bottom) {
-      scrollContainer.scrollTop += cellRect.bottom - scrollRect.bottom;
+    const top = scrollRect.top + scrollContainer.clientTop;
+    const bottom = top + scrollContainer.clientHeight;
+    if (cellRect.top < top) {
+      scrollContainer.scrollTop += cellRect.top - top;
+    } else if (cellRect.bottom > bottom) {
+      scrollContainer.scrollTop += cellRect.bottom - bottom;
     }
   }
 }
