@@ -121,6 +121,8 @@ describe.runIf(isChromium)("violet-elements under forced colours", () => {
     expect(getComputedStyle(active, "::after").borderTopColor).toBe(highlight);
     expect(getComputedStyle(active).outlineStyle).toBe("solid");
     expect(getComputedStyle(active).outlineColor).toBe(highlight);
+    // The focus outline sits just inside the 2px ring; at the same offset the ring would hide it.
+    expect(getComputedStyle(active).outlineOffset).toBe("-4px");
   });
 
   it("draws selected data grid rows with Highlight", async () => {

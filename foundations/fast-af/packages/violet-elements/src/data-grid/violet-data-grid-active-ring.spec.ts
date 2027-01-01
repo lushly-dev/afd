@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+
+import "./violet-data-grid.define";
+import type { VioletDataGrid } from "./violet-data-grid";
+
+type Pixel = [number, number, number];
+
+const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+/** A grid whose first row is selected, under a sticky header the host keeps above the rows. */
+async function renderGrid(): Promise<VioletDataGrid> {
+  const grid = document.createElement("violet-data-grid") as VioletDataGrid;
+  grid.setAttribute("aria-label", "Plants");
+  grid.focusMode = "cell";
+  grid.stickyHeader = true;
+  grid.selectionMode = "multiple";
+  grid.selectedRowIds = ["0"];
+  grid.columns = [
+    { id: "name", label: "Name", width: "140px", editable: true },
+    { id: "bed", label: "Bed", width: "120px" },
+    { id: "notes", label: "Notes", width: "120px" },
+  ];
+  grid.rows = ["Alder", "Birch", "Cedar", "Dogwood"].map((name, index) => ({
+    id: String(index),
+    data: { name, bed: "North", notes: "Shade" },
+  }));
+  const hostStyle = document.createElement("style");
+  hostStyle.textContent = "violet-data-grid::part(header-cell) { z-index: 2; }";
+  document.body.append(hostStyle, grid);
+  await nextFrame();
+  await nextFrame();
+  return grid;
+}
+
+function cell(grid: VioletDataGrid, row: number, column: string): HTMLElement {
+  return grid.shadowRoot!.querySelector<HTMLElement>(
+    `td[data-row-id="${row}"][data-column-id="${column}"]`,
+  )!;
+}
+
+/** Reads what the browser painted, so a header lying over the ring counts as no ring. */
+async function paintedPixels(grid: VioletDataGrid): Promise<(x: number, y: number) => Pixel> {
+  const base64 = await page.elementLocator(grid).screenshot({ save: false });
+  const image = new Image();
+  image.src = `data:image/png;base64,${base64}`;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const context = canvas.getContext("2d")!;
+  context.drawImage(image, 0, 0);
+  const box = grid.getBoundingClientRect();
+  const scale = image.width / box.width;
+  return (x, y) => {
+    const data = context.getImageData(
+      Math.floor((x - box.left) * scale),
+      Math.floor((y - box.top) * scale),
+      1,
+      1,
+    ).data;
+    return [data[0]!, data[1]!, data[2]!];
+  };
+}
+
+function luminance(pixel: Pixel): number {
+  const [red, green, blue] = pixel.map((value) => {
+    const channel = value / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  }) as Pixel;
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function contrast(first: Pixel, second: Pixel): number {
+  const [low, high] = [luminance(first), luminance(second)].sort((a, b) => a - b);
+  return (high! + 0.05) / (low! + 0.05);
+}
+
+/** The painted color 1px inside each edge of the cell, and the cell's own background. */
+async function ringOf(grid: VioletDataGrid, target: HTMLElement) {
+  const at = await paintedPixels(grid);
+  const box = target.getBoundingClientRect();
+  const left = box.left + target.clientLeft;
+  const top = box.top + target.clientTop;
+  const right = left + target.clientWidth;
+  const bottom = top + target.clientHeight;
+  // Off-center, clear of the cell's text and of the fill handle in its corner.
+  const x = left + target.clientWidth * 0.6;
+  const y = top + target.clientHeight * 0.3;
+  return {
+    background: at(x, top + 5),
+    edges: {
+      top: at(x, top + 1),
+      right: at(right - 1, y),
+      bottom: at(x, bottom - 1),
+      left: at(left + 1, y),
+    },
+  };
+}
+
+describe("violet-data-grid active cell ring", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("paints all four edges under a sticky header, in one color for pointer, keyboard and editing", async () => {
+    const grid = await renderGrid();
+    // A theme's ring that clears 3:1 only when it is opaque; at 82% it does not.
+    grid.style.setProperty("--violet-color-focus-ring", "#5f86a0");
+    const name = cell(grid, 0, "name");
+
+    // The grid focuses the cell from script, which browsers show as keyboard focus unless the
+    // pointer last focused something else.
+    const before = document.createElement("div");
+    before.tabIndex = 0;
+    before.textContent = "Before the grid";
+    grid.before(before);
+    await userEvent.click(before);
+    await userEvent.click(name);
+    await nextFrame();
+    expect(name.closest("tr")?.dataset.selected).toBe("true");
+    expect(name.matches(":focus-visible")).toBe(false);
+    const pointer = await ringOf(grid, name);
+
+    await userEvent.keyboard("{ArrowRight}{ArrowLeft}");
+    await nextFrame();
+    expect(name.matches(":focus-visible")).toBe(true);
+    const keyboard = await ringOf(grid, name);
+
+    await userEvent.keyboard("{F2}");
+    await nextFrame();
+    expect(name.querySelector(".cell-editor")).not.toBeNull();
+    const editing = await ringOf(grid, name);
+
+    for (const ring of [pointer, keyboard, editing]) {
+      for (const [edge, color] of Object.entries(ring.edges)) {
+        expect(contrast(color, ring.background), edge).toBeGreaterThanOrEqual(3);
+        expect(color, edge).toEqual(keyboard.edges.top);
+      }
+    }
+  });
+});

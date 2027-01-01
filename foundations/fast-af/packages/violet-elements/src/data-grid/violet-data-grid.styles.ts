@@ -27,7 +27,7 @@ export const styles = css`
         --_error-background: var(--violet-color-state-danger-background, #f7e4df);
         --_error-border: var(--violet-color-state-danger-border, transparent);
         --_error-text: var(--violet-color-state-danger-text, #c42a1a);
-        --_active-cell-ring: var(--violet-data-grid-active-cell-ring, color-mix(in srgb, var(--_focus-ring) 82%, transparent));
+        --_active-cell-ring: var(--violet-data-grid-active-cell-ring, var(--_focus-ring));
         --_active-cell-ring-width: var(--violet-data-grid-active-cell-ring-width, var(--violet-size-focus-ring-width, 2px));
         --_space-inline-sm: var(--violet-space-inline-tight, 4px);
         --_space-inline-md: var(--violet-space-inline-group, 8px);
@@ -427,10 +427,11 @@ export const styles = css`
         background: color-mix(in srgb, var(--_surface-selected) 62%, var(--_surface-page));
     }
 
+    /* Inside the cell, so a sticky header, a pinned column or the scroller's edge cannot cover it. */
     td[data-active="true"]::after {
         content: "";
         position: absolute;
-        inset: calc(-1 * var(--_active-cell-ring-width));
+        inset: 0;
         pointer-events: none;
         z-index: var(--_layer-raised);
         border: var(--_active-cell-ring-width) solid var(--_active-cell-ring);
@@ -772,9 +773,10 @@ export const styles = css`
             border-color: Highlight;
         }
 
+        /* Inside the ring, so keyboard focus reads thicker than the active cell alone. */
         td[tabindex]:focus-visible {
             outline: 2px solid Highlight;
-            outline-offset: -2px;
+            outline-offset: calc(-2px - var(--_active-cell-ring-width));
         }
 
         .column-resizer::before {
