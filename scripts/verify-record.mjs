@@ -92,10 +92,11 @@ export function buildRecord({
 			tree: before.tree,
 			base: before.base,
 			scope,
-			results: results.map(({ name, ok, retried }) => ({
+			results: results.map(({ name, ok, retried, timeouts }) => ({
 				name,
 				ok,
 				...(retried === 'passed' ? { retried } : {}),
+				...(timeouts ? { timeouts } : {}),
 			})),
 			...(partial
 				? {

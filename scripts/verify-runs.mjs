@@ -50,7 +50,8 @@
  *   is kept only when `lefthook.yml` gives the group that command, so no text of the log is kept.
  * - `retry`, once a failed step's one retry ends (`--retry-failed`, lushly-dev/afd#2997): the same
  *   fields as its `step` line, which keeps the first attempt's result. The step's result is the
- *   retry's: a step whose `step` line failed and whose `retry` line passed passed, as a flake.
+ *   retry's. A local file retry also gives the number of timed-out files (`timeout_files`).
+ *   A step whose `step` line failed and whose `retry` line passed passed, as a flake.
  * - `end`, once the run ends: `status` (`passed`, `failed` or `stopped`), `finished`, `seconds`,
  *   `tree_at_end` (the same id taken again: a run whose two ids differ changed under it, or null
  *   when interrupted before completion), and optionally `interrupted` (the signal or early-exit
@@ -92,6 +93,7 @@ import { homedir, constants as osConstants } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { snapshotPaths } from './affected/worktrees.mjs';
 import { MAX_RETRIED_STEPS, RETRIES_MARKER } from './verify-steps.mjs';
+import { retryFiles } from './verify-timeouts.mjs';
 
 export const VERSION = 1;
 export const STATE_ENV = 'AFD_VERIFY_RUNS_STATE';
@@ -588,9 +590,10 @@ export function startRun({
 				...(group ? { group } : {}),
 			});
 		},
-		retry(index, { result, seconds, group }) {
+		retry(index, { result, seconds, group, timeoutFiles }) {
 			write('retry', {
 				index,
+				...(timeoutFiles ? { timeout_files: timeoutFiles } : {}),
 				result,
 				seconds: Math.round(seconds * 100) / 100,
 				...(group ? { group } : {}),
@@ -915,17 +918,19 @@ export async function runPlan({
 	runs,
 	keepGoing = false,
 	retryFailed = false,
+	retryTimeouts = retryFiles,
 	isInterrupted = () => null,
 	log = (line) => console.error(line),
 	now = () => Date.now(),
 }) {
-	const attempt = async (step) => {
+	let pending;
+	const attempt = async (step, run = execute) => {
 		const started = now();
 		let result = 'passed';
 		let group;
 		let failure = null;
 		try {
-			group = (await execute(step)) ?? undefined;
+			group = (await run(step)) ?? undefined;
 		} catch (error) {
 			failure = error;
 			result = error?.signal ? 'stopped' : 'failed';
@@ -946,7 +951,15 @@ export async function runPlan({
 		const { result, group, failure, seconds } = await attempt(step);
 		const signal = isInterrupted();
 		const stepSignal = signal ?? failure?.signal ?? null;
-		const stepResult = signal ? 'stopped' : result;
+		const files = group?.timeoutFiles;
+		if (files) delete group.timeoutFiles;
+		if (files?.length) {
+			if (!failure) pending = { index, files, group: structuredClone(group) };
+			// Lefthook saw the package receipts succeed. The tests are still unproven.
+			const test = group.commands?.find(([name]) => name === 'test');
+			if (test?.[1] === 'passed') test[1] = 'failed';
+		}
+		const stepResult = signal ? 'stopped' : files?.length ? 'failed' : result;
 		results.push({
 			name: step.name,
 			result: stepResult,
@@ -969,9 +982,11 @@ export async function runPlan({
 		// A step stopped directly by a signal ends the plan even under --keep-going / --retry-failed (#3461).
 		if (stepResult === 'stopped') break;
 	}
-	if (!retryFailed || results.some(({ result }) => result === 'stopped')) return results;
+	if ((!retryFailed && !pending) || results.some(({ result }) => result === 'stopped'))
+		return results;
 	const failed = [...results.entries()].filter(([, { result }]) => result === 'failed');
 	if (failed.length === 0) return results;
+	if (pending && (failed.length !== 1 || failed[0][0] !== pending.index)) return results;
 	if (failed.length > MAX_RETRIED_STEPS) {
 		log(
 			`\n[verify] ${failed.length} steps failed; --retry-failed retries at most ` +
@@ -986,7 +1001,15 @@ export async function runPlan({
 		// A group step prints no line of its own, so open its retry as verify's other steps open
 		// theirs: what the retry prints is then read as this step's, not the last one's.
 		if (steps[index].group) log(`\n[verify] ${steps[index].name}`);
-		const { result, group, failure, seconds } = await attempt(steps[index]);
+		const { result, group, failure, seconds } = await attempt(
+			steps[index],
+			pending
+				? async () => {
+						entry.timeouts = await retryTimeouts(pending.files);
+					}
+				: execute
+		);
+		if (pending && failure) log(`[verify] ${failure.message}`);
 		const signal = isInterrupted();
 		const retrySignal = signal ?? failure?.signal ?? null;
 		const retryResult = signal ? 'stopped' : result;
@@ -996,7 +1019,14 @@ export async function runPlan({
 		entry.retried =
 			retryResult === 'passed' ? 'passed' : retryResult === 'stopped' ? 'stopped' : 'failed';
 		if (retrySignal) entry.signal = retrySignal;
-		runs.retry(index, { result: retryResult, seconds, group });
+		runs.retry(index, {
+			result: retryResult,
+			seconds,
+			// The collector uses the last group it sees. Keep the first failure
+			// when recovery fails and restore the complete group only on a pass.
+			group: pending && entry.ok ? pending.group : group,
+			...(pending ? { timeoutFiles: pending.files.length } : {}),
+		});
 		if (signal) throw stopError(signal);
 		if (retryResult === 'stopped') break; // a signal ends the retries too
 	}
@@ -1119,6 +1149,7 @@ export async function runRecorded({
 	runs,
 	keepGoing = false,
 	retryFailed = false,
+	retryTimeouts,
 	interrupted = () => null,
 	treeAtEnd,
 	report = () => {},
@@ -1132,6 +1163,7 @@ export async function runRecorded({
 			runs,
 			keepGoing,
 			retryFailed,
+			retryTimeouts,
 			isInterrupted: interrupted,
 		});
 	} catch (error) {

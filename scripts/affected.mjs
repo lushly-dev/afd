@@ -66,7 +66,7 @@ import {
 	formatRustDiskFloorError,
 	rustOutputDirsForPlan,
 } from './cargo-target.mjs';
-import { bashCommand } from './release/exec-tool.mjs';
+import { bashCommand, windowsCommandLine } from './release/exec-tool.mjs';
 import { defaultTargets, sweep } from './rust-sweep.mjs';
 import { splitPlan } from './verify-carry.mjs';
 import { buildRecord, currentIdentity, recordPath, writeRecord } from './verify-record.mjs';
@@ -86,6 +86,7 @@ import {
 	writeSummary,
 } from './verify-runs.mjs';
 import { summaryLines } from './verify-steps.mjs';
+import { localTimeoutRun, retryFiles, runWorkspaceTests } from './verify-timeouts.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = process.platform === 'win32';
@@ -647,7 +648,7 @@ export function missingTools(
  * having run nothing. Release sets it so Changesets' push skips the git hooks, so the gate drops it.
  */
 export function checkEnvironment(all, environment = process.env) {
-	const { LEFTHOOK, LEFTHOOK_EXCLUDE, ...rest } = environment;
+	const { LEFTHOOK, LEFTHOOK_EXCLUDE, AFD_TIMEOUT_RUN, ...rest } = environment;
 	return { ...rest, AFD_SCOPE: all ? 'all' : (environment.AFD_SCOPE ?? '') };
 }
 function runCheck(all) {
@@ -879,10 +880,25 @@ async function verify(scope, options) {
 	try {
 		results = await runRecorded({
 			steps,
-			execute: (step) => executeStep(step, { onChild, isInterrupted: guard.interrupted }),
+			execute: (step) =>
+				executeStep(step, {
+					onChild,
+					isInterrupted: guard.interrupted,
+					retryFailed: options.retryFailed,
+				}),
 			runs,
 			keepGoing: options.keepGoing,
 			retryFailed: options.retryFailed,
+			retryTimeouts: (files) =>
+				retryFiles(files, undefined, {
+					launch: (args, opts) => {
+						const signal = guard.interrupted();
+						if (signal) throw Object.assign(new Error('verify stopped'), { signal });
+						return windows
+							? spawnStep(windowsCommandLine('pnpm', args), null, { ...opts, shell: true, onChild })
+							: spawnStep('pnpm', args, { ...opts, onChild });
+					},
+				}),
 			interrupted: guard.interrupted,
 			treeAtEnd: () => workingTree(root),
 			report: async (ran) => {
@@ -960,8 +976,11 @@ export function verifySteps(plan, { skipCheck = false, all = false } = {}) {
 	return steps;
 }
 
-async function executeStep(step, { onChild = () => {}, isInterrupted = () => null } = {}) {
-	if (step.group) return runCheckGroup(step.all, { onChild });
+async function executeStep(
+	step,
+	{ onChild = () => {}, isInterrupted = () => null, retryFailed } = {}
+) {
+	if (step.group) return runCheckGroup(step.all, { onChild, retryFailed });
 	console.error(`\n[verify] ${step.name}`);
 	const cwd = join(root, step.cwd ?? '.');
 	const exec = stepExecution(step.run, { cwd });
@@ -978,14 +997,33 @@ async function executeStep(step, { onChild = () => {}, isInterrupted = () => nul
  * `lefthook run check` with its output passed through, and what its closing summary says of
  * each of the group's commands in lefthook.yml.
  */
-function runCheckGroup(all, { onChild = () => {} } = {}) {
-	return runGroup('npx', ['lefthook', 'run', 'check'], {
-		cwd: root,
-		shell: windows,
-		env: checkEnvironment(all),
-		commands: groupCommands(readFileSync(join(root, 'lefthook.yml'), 'utf8'), 'check'),
-		onChild,
-	});
+async function runCheckGroup(all, { onChild, retryFailed }) {
+	const commands = groupCommands(readFileSync(join(root, 'lefthook.yml'), 'utf8'), 'check');
+	const env = checkEnvironment(all);
+	// The factory's explicit whole-step retry is a separate mode. Never stack retries.
+	const run = !retryFailed && commands.includes('test') ? localTimeoutRun(env) : null;
+	try {
+		const group = await runGroup('npx', ['lefthook', 'run', 'check'], {
+			cwd: root,
+			shell: windows,
+			env: run?.env ?? env,
+			commands,
+			onChild,
+		});
+		if (run) group.timeoutFiles = run.files();
+		return group;
+	} catch (error) {
+		// Another command may have failed after the package tests deferred a file.
+		// Keep the original failure even when no complete test report exists.
+		if (run && error.group) {
+			try {
+				error.group.timeoutFiles = run.files();
+			} catch {}
+		}
+		throw error;
+	} finally {
+		run?.close();
+	}
 }
 
 /** Grade the coverage the scope's test run wrote (scripts/check-coverage-ratchets.mjs). */
@@ -1211,7 +1249,24 @@ async function main(argv) {
 		case 'run': {
 			const [script] = options.positional;
 			if (!script) throw new Error('run needs a package script name');
-			if (!runAffectedScript({ scope, script, options, preCommit })) return;
+			if (
+				script === 'test' &&
+				process.env.CI === undefined &&
+				process.env.AFD_STRICT_TESTS !== '1' &&
+				process.env.AFD_TIMEOUT_RUN
+			) {
+				console.error(`[affected] test: ${describeRun(scope, scope.affected)}`);
+				const lane = leftToLanes(scope);
+				const selected = readWorkspace(root).filter(
+					(pkg) => scope.affected.includes(pkg.name) && !lane.has(pkg.name)
+				);
+				runWorkspaceTests(
+					root,
+					selected,
+					options,
+					scriptEnvironment(script, process.env, availableParallelism(), scope)
+				);
+			} else if (!runAffectedScript({ scope, script, options, preCommit })) return;
 			// The coverage floors live in the ratchets config, not in Vitest's thresholds, so the
 			// run that wrote the reports grades them, over the same scope (#2831).
 			if (script === 'test' && options.passthrough.includes('--coverage')) runRatchets(scope);

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { checkEnvironment } from './affected.mjs';
 import {
 	cleanHookEnvironment,
 	decide,
@@ -24,6 +25,9 @@ import {
 	writeRecord,
 } from './verify-record.mjs';
 import { checkExternalRecord, REFUSED } from './verify-record-check.mjs';
+import { runPlan } from './verify-runs.mjs';
+import { localTimeoutRun, readAttempt, retryFiles, TIMEOUT_EXIT } from './verify-timeouts.mjs';
+import TimeoutReporter from './verify-timeouts-reporter.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -463,5 +467,244 @@ describe('in a repository', () => {
 		assert.equal(bad.code, REFUSED);
 		assert.equal(bad.accepted, false);
 		assert.match(bad.reason, /could not be parsed/);
+	});
+});
+
+describe('local timeout recovery (#6570)', () => {
+	const dir = resolve('packages/example');
+	const file = join(dir, 'slow.test.ts');
+	const timeout = {
+		name: 'TestTimeoutError',
+		message:
+			'Test timed out in 5000ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".',
+	};
+	const assertion = { ...timeout, name: 'AssertionError' };
+	const row = (name, errors = []) => ({
+		id: name,
+		name,
+		errors,
+		state: errors.length ? 'failed' : 'passed',
+		ms: errors.length ? 5012 : 18,
+		limit: 5000,
+	});
+	const slow = row('suite > slow', [timeout]);
+	const other = row('other');
+	const result = (tests = [slow, other], path = file) => ({ dir, file: path, tests });
+	const passed = result([row(slow.name), other]);
+
+	it('finishes the plan before one whole-file run and keeps the timings on the pass', async () => {
+		const order = [];
+		const results = await runPlan({
+			steps: [{ name: CHECK, group: 'check' }, { name: 'another suite' }],
+			runs: { step() {}, retry() {} },
+			execute(step) {
+				order.push(step.name);
+				if (step.group) return { timeoutFiles: [result()] };
+			},
+			retryTimeouts: (files) =>
+				retryFiles(files, (first) => {
+					order.push(first.file);
+					return passed;
+				}),
+		});
+		assert.deepEqual(order, [CHECK, 'another suite', file]);
+		const record = recordFor({ results });
+		assert.equal(record.results[0].retried, 'passed');
+		assert.deepEqual(record.results[0].timeouts, [
+			{ file, test: slow.name, firstMs: 5012, secondMs: 18 },
+		]);
+	});
+
+	it('records the test failure and the recovered command separately for the gate collector', async () => {
+		const steps = [];
+		const retries = [];
+		const runs = {
+			step(_index, data) {
+				steps.push(data);
+			},
+			retry(_index, data) {
+				retries.push(data);
+			},
+		};
+		await runPlan({
+			steps: [{ name: CHECK, group: 'check' }],
+			runs,
+			execute: () => ({
+				timeoutFiles: [result()],
+				commands: [
+					['test', 'passed', 1],
+					['lint', 'passed', 1],
+				],
+			}),
+			retryTimeouts: () => retryFiles([result()], () => passed),
+		});
+		assert.deepEqual(steps[0].group.commands, [
+			['test', 'failed', 1],
+			['lint', 'passed', 1],
+		]);
+		assert.deepEqual(retries[0].group.commands, [
+			['test', 'passed', 1],
+			['lint', 'passed', 1],
+		]);
+	});
+
+	it('keeps a declared platform skip but refuses a new skip on rerun', async (t) => {
+		const folder = mkdtempSync(join(tmpdir(), 'afd-reporter-'));
+		t.after(() => rmSync(folder, { recursive: true, force: true }));
+		const path = join(folder, 'results.json');
+		const moduleId = resolve('example.test.ts');
+		const skipped = {
+			id: 'platform',
+			fullName: 'platform',
+			options: { mode: 'skip', timeout: 5000 },
+			result: () => ({ state: 'skipped' }),
+			diagnostic: () => undefined,
+		};
+		const failed = {
+			id: slow.id,
+			fullName: slow.name,
+			options: { mode: 'run', timeout: 5000 },
+			result: () => slow,
+			diagnostic: () => ({ duration: slow.ms }),
+		};
+		const module = {
+			moduleId,
+			state: () => 'failed',
+			errors: () => [],
+			children: {
+				allSuites: () => [],
+				allTests: (state) => (state === 'failed' ? [failed] : [failed, skipped]),
+			},
+		};
+		const reporter = new TimeoutReporter();
+		const previous = process.exitCode;
+		const env = process.env;
+		try {
+			process.env = { ...env, AFD_VITEST_REPORT: path };
+			process.exitCode = 0;
+			reporter.onTestRunStart([module]);
+			process.exitCode = 1;
+			reporter.onTestRunEnd([module], [], 'failed');
+			assert.equal(process.exitCode, TIMEOUT_EXIT);
+			reporter.onProcessTimeout();
+			assert.equal(process.exitCode, 1);
+			process.exitCode = 0;
+			reporter.onTestRunStart([module]);
+			process.exitCode = 1;
+			failed.diagnostic = () => ({ retryCount: 1, duration: slow.ms });
+			reporter.onTestRunEnd([module], [], 'failed');
+			assert.equal(process.exitCode, 1);
+		} finally {
+			process.env = env;
+			process.exitCode = previous;
+		}
+		const [first] = readRecord(path);
+		const second = { ...first, tests: [row(slow.name), first.tests[1]] };
+		assert.equal((await retryFiles([first], () => second)).length, 1);
+		await assert.rejects(async () =>
+			retryFiles([first], () => ({
+				...second,
+				tests: [{ ...first.tests[1], id: slow.id, name: slow.name }, first.tests[1]],
+			}))
+		);
+	});
+
+	it('refuses a repeated timeout, a new failure or a missing sibling without a third attempt', async () => {
+		for (const second of [
+			result(),
+			result([row(slow.name), row('other', [assertion])]),
+			result([row(slow.name)]),
+		]) {
+			let attempts = 0;
+			await assert.rejects(async () =>
+				retryFiles([result()], () => {
+					attempts++;
+					return second;
+				})
+			);
+			assert.equal(attempts, 1);
+		}
+	});
+
+	it('refuses mixed failures across files, within a file or within a single test, and over five files', async () => {
+		for (const files of [
+			[result(), result([row('broken', [assertion])], join(dir, 'broken.test.ts'))],
+			[result([slow, row('broken', [assertion])])],
+			[result([row('both', [timeout, assertion])])],
+			Array.from({ length: 6 }, (_, i) => result(undefined, join(dir, `${i}.test.ts`))),
+		]) {
+			let attempts = 0;
+			await assert.rejects(async () =>
+				retryFiles(files, () => {
+					attempts++;
+					return passed;
+				})
+			);
+			assert.equal(attempts, 0);
+		}
+	});
+
+	it('never retries when another gate fails', async () => {
+		let attempted = false;
+		const results = await runPlan({
+			steps: [{ name: CHECK, group: 'check' }, { name: 'lint' }],
+			runs: { step() {}, retry() {} },
+			keepGoing: true,
+			execute(step) {
+				if (step.group) return { timeoutFiles: [result()] };
+				throw new Error('lint failed');
+			},
+			retryTimeouts() {
+				attempted = true;
+			},
+		});
+		assert.equal(attempted, false);
+		assert.equal(recordFor({ results }), undefined);
+	});
+
+	it('keeps receipt directories local to the check that created them', () => {
+		const env = { AFD_TIMEOUT_RUN: 'previous', AFD_STRICT_TESTS: '1' };
+		for (const cleaned of [cleanHookEnvironment(env), checkEnvironment(false, env)]) {
+			assert.equal(cleaned.AFD_TIMEOUT_RUN, undefined);
+			assert.equal(cleaned.AFD_STRICT_TESTS, '1');
+		}
+	});
+
+	it('records a signal during the file retry as stopped', async () => {
+		const [step] = await runPlan({
+			steps: [{ name: CHECK, group: 'check' }],
+			execute: () => ({ timeoutFiles: [result()] }),
+			runs: { step() {}, retry() {} },
+			retryTimeouts: async () => {
+				throw Object.assign(new Error('interrupted'), { signal: 'SIGTERM' });
+			},
+		});
+		assert.equal(step.retried, 'stopped');
+		assert.equal(step.signal, 'SIGTERM');
+		assert.equal(step.ok, false);
+	});
+
+	it('does not enable recovery with CI set, even to the empty string', () => {
+		for (const CI of ['', 'false', 'true']) assert.equal(localTimeoutRun({ CI }), null);
+		assert.equal(localTimeoutRun({ AFD_STRICT_TESTS: '1' }), null);
+		const run = localTimeoutRun({});
+		try {
+			assert.throws(run.files, { code: 'ENOENT' });
+			writeFileSync(join(run.env.AFD_TIMEOUT_RUN, 'complete.json'), '{}');
+			assert.throws(run.files, /report/);
+		} finally {
+			run.close();
+		}
+	});
+
+	it('refuses a runner crash, absent results and a later coverage failure', () => {
+		for (const [status, report] of [
+			[null, [result()]],
+			[TIMEOUT_EXIT, undefined],
+			[1, [result()]],
+			[TIMEOUT_EXIT, []],
+		]) {
+			assert.throws(() => readAttempt(status, report));
+		}
 	});
 });

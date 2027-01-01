@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execTool } from './release/exec-tool.mjs';
 import { acceptRecord, currentIdentity, readRecord, recordPath } from './verify-record.mjs';
+import { localTimeoutRun, retryFiles } from './verify-timeouts.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FACTORY_REF = /^refs\/factory\/(queue|hosts)\/./;
@@ -70,7 +71,9 @@ export function decide({ updates, git, read = readRecord, now = Date.now() }) {
  * clearing those variables would otherwise write to AFD's own repository (#2257).
  */
 export function cleanHookEnvironment(environment = process.env) {
-	return Object.fromEntries(Object.entries(environment).filter(([name]) => !/^git_/i.test(name)));
+	return Object.fromEntries(
+		Object.entries(environment).filter(([name]) => !/^(git_|AFD_TIMEOUT_RUN$)/i.test(name))
+	);
 }
 
 /** Run the `pre-push-checks` lefthook group without Git's hook environment. */
@@ -80,11 +83,14 @@ export function runPrePushChecks({
 	lefthook = join(root, 'node_modules/.bin/lefthook'),
 	stdio = 'inherit',
 } = {}) {
-	execTool(lefthook, ['run', 'pre-push-checks'], {
-		cwd,
-		env: cleanHookEnvironment(env),
-		stdio,
-	});
+	const clean = cleanHookEnvironment(env);
+	const run = cwd === root ? localTimeoutRun(clean) : null;
+	try {
+		execTool(lefthook, ['run', 'pre-push-checks'], { cwd, env: run?.env ?? clean, stdio });
+		if (run) return retryFiles(run.files(), undefined, { env: clean });
+	} finally {
+		run?.close();
+	}
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -99,8 +105,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	} else {
 		console.log(`pre-push: running the checks (${reason})`);
 		try {
-			runPrePushChecks();
+			await runPrePushChecks();
 		} catch (error) {
+			if (!error.status) console.error(`pre-push: ${error.message}`);
 			process.exitCode = error.status || 1;
 		}
 	}
