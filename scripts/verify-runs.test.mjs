@@ -12,7 +12,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -47,6 +47,8 @@ import {
 	sweepTemporaryIndexes,
 	workingTree,
 } from './verify-runs.mjs';
+
+import { localTimeoutRun } from './verify-timeouts.mjs';
 
 const repoRoot = join(import.meta.dirname, '..');
 // What no line of a record may hold: it is in a step's output, a file of the tree and a commit
@@ -1509,6 +1511,42 @@ test('POSIX stopVerifyChild signals the process group so shell descendants die o
 	}
 });
 
+test('closing a run removes interrupted package reports and leaves another run intact', (t) => {
+	const dir = temporary(t, 'afd-package-');
+	const run = localTimeoutRun({ TMPDIR: dir, TMP: dir, TEMP: dir });
+	const other = localTimeoutRun({});
+	t.after(() => other.close());
+	t.after(() => run.close());
+	writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+	// Stop the package process at the pnpm boundary, before its finally can run.
+	const stub = join(dir, 'stop.cjs');
+	writeFileSync(
+		stub,
+		`
+		require('node:child_process').spawnSync = (...args) => {
+			const { env } = args.at(-1);
+			require('node:fs').writeFileSync('path', env.AFD_VITEST_REPORT);
+			process.exit(143);
+		};
+		require('node:module').syncBuiltinESMExports();
+	`
+	);
+	const child = spawnSync(
+		process.execPath,
+		['--require', stub, join(import.meta.dirname, 'verify-timeouts.mjs')],
+		{
+			cwd: dir,
+			env: { ...process.env, ...run.env },
+		}
+	);
+	assert.equal(child.status, 143, child.stderr?.toString());
+	const report = dirname(readFileSync(join(dir, 'path'), 'utf8'));
+	assert.ok(existsSync(report));
+	run.close();
+	assert.equal(existsSync(report), false);
+	assert.ok(existsSync(join(other.env.AFD_TIMEOUT_RUN, 'request.json')));
+});
+
 test('runPlan stops on direct child signal under --keep-going and on interruption during --retry-failed (review pass 1)', async (t) => {
 	const folder = join(temporary(t, 'afd-verify-direct-signal-'), 'runs');
 	// Direct child signal stops later steps under --keep-going and records interrupted in end.
@@ -1532,11 +1570,16 @@ test('runPlan stops on direct child signal under --keep-going and on interruptio
 		treeAtEnd: () => 't1',
 		execute: async (step) => {
 			ranDirect.push(step.name);
-			throw Object.assign(new Error('killed'), { signal: 'SIGTERM', status: 143 });
+			throw Object.assign(new Error('killed'), {
+				signal: 'SIGTERM',
+				status: 143,
+				group: { timeoutFiles: [{ file: 'slow.test.ts' }] },
+			});
 		},
 	});
 	assert.deepEqual(ranDirect, ['killed-step'], 'later-step must not start after direct SIGTERM');
 	assert.equal(directResults.length, 1);
+	assert.equal(directResults[0].result, 'stopped');
 	const directEnd = readLines(join(folder, RECORD_FILE)).find(
 		(line) => line.run === directRuns.id && line.kind === 'end'
 	);
