@@ -10,7 +10,7 @@ import {
   Updates,
   when,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import {
   violetFieldTokenDefaults,
@@ -261,8 +261,14 @@ const styles = css`
     }
 
     .row[aria-disabled="true"] {
-        color: var(--_text-muted);
+        @media (forced-colors: active) {
+            color: var(--_text-muted);
+        }
         ${disabledStyles}
+    }
+
+    .row[aria-disabled="true"] :is(.row-icon, .name, .meta) {
+        ${disabledContentStyles}
     }
 
     .row-icon {

@@ -5,7 +5,7 @@ import {
   html,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -107,6 +107,12 @@ const styles = css`
 
     .button[disabled] {
         ${disabledStyles}
+    }
+
+    /* The current page is disabled because you are on it, not because it is unavailable. */
+    .button[disabled]:not([aria-current="page"]),
+    :host([disabled]) :is(.button, .ellipsis) {
+        ${disabledContentStyles}
     }
 
     .ellipsis {

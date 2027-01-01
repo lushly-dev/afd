@@ -22,6 +22,7 @@ import {
   violetControlDensityStyles,
 } from "../shared/control-density";
 import { HostDescribedByController, resolveShadowCaptions } from "../shared/described-by";
+import { disabledContentStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -111,6 +112,11 @@ const styles = css`
         cursor: not-allowed;
         transform: none;
         box-shadow: none;
+    }
+
+    /* The browse button fades itself; the text beside it and the messages stay readable. */
+    :host(:is([disabled], :disabled)) :is(.leading-icon, .dropzone-title) {
+        ${disabledContentStyles}
     }
 
     .surface.dropzone {

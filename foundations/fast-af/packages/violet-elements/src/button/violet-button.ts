@@ -7,7 +7,7 @@ import {
   type PartialFASTElementDefinition,
   Updates,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -120,6 +120,10 @@ const styles = css`
     .control[disabled] {
         ${disabledStyles}
         box-shadow: none;
+    }
+
+    .control[disabled] :is(.label, slot[name="before"], slot[name="after"]) {
+        ${disabledContentStyles}
     }
 
     .label {

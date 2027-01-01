@@ -9,7 +9,7 @@ import {
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
 import type { VioletOption } from "../option/violet-option";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledOptionStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 import {
   findOriginatingOption,
@@ -65,6 +65,7 @@ const styles = css`
 
     :host([disabled]) .control {
         ${disabledStyles}
+        ${disabledOptionStyles}
     }
 
     @media (forced-colors: active) {

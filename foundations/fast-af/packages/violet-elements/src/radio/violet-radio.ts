@@ -9,7 +9,7 @@ import {
   when,
 } from "@lushly-dev/fast-element";
 import { isDisabledByFieldset } from "../foundations/violet-form-disabled";
-import { disabledMarkStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 const styles = css`
@@ -81,8 +81,7 @@ const styles = css`
         background: var(--_surface-card);
         transition:
             background-color var(--_duration-fast) var(--_easing-standard),
-            border-color var(--_duration-fast) var(--_easing-standard),
-            box-shadow var(--_duration-base) var(--_easing-standard);
+            border-color var(--_duration-fast) var(--_easing-standard);
     }
 
     .dot {
@@ -115,7 +114,13 @@ const styles = css`
         border-color: var(--_field-border-hover);
     }
 
-    :host(:focus-visible) .control {
+    /* The ring is not part of the mark: a radio disabled while it has focus keeps it, and fades. */
+    :host(:focus-visible) .control-shell::before {
+        content: "";
+        position: absolute;
+        inset-inline: 0;
+        aspect-ratio: 1;
+        border-radius: var(--_radius-full);
         box-shadow:
             0 0 0 2px var(--_surface-page),
             0 0 0 4px var(--_focus-ring);
@@ -132,9 +137,12 @@ const styles = css`
     }
 
     /* Supporting text often says why the control is unavailable, so it stays readable. */
-    :host([disabled]) .control,
-    :host([aria-disabled="true"]) .control {
-        ${disabledMarkStyles}
+    :host(:is([disabled], [aria-disabled="true"])) .control {
+        ${disabledStyles}
+    }
+
+    :host(:is([disabled], [aria-disabled="true"])) :is(.control, .label) {
+        ${disabledContentStyles}
     }
 
     /*
@@ -191,7 +199,6 @@ const styles = css`
             forced-color-adjust: none;
             border-color: ButtonText;
             background: Canvas;
-            box-shadow: none;
         }
 
         :host([checked]) .control {
@@ -206,7 +213,6 @@ const styles = css`
         :host(:focus-visible) .control {
             outline: 2px solid Highlight;
             outline-offset: 2px;
-            box-shadow: none;
         }
 
         :host([disabled]) .control,

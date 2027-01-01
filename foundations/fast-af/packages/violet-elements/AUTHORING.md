@@ -123,9 +123,10 @@ with no fallback, is invalid and the property takes its inherited or initial val
 - **Text pairs by role.** Primary content takes `color.text.primary`; labels, metadata and helper
   text take `color.text.secondary` or `color.text.muted`. Text on a strong action takes that
   action's own text token (`color.action.primary.text`), not a general text colour. Placeholders
-  take `color.field.placeholder`, never primary text at lowered opacity. No longer true: the
-  skill's matching rule for disabled text. The interface has no disabled token, and the elements
-  dim a disabled control as a whole (`violet-text-field` sets `opacity: 0.5` on its frame).
+  take `color.field.placeholder`, never primary text at lowered opacity. The interface has no
+  disabled token: an unavailable control fades its text, icons and marks with
+  `disabledContentStyles` (`src/shared/disabled-styles.ts`), never its focus ring, popup or
+  supporting text, nor a heading or title beside it.
 - **Borders are quiet by default.** Boundaries take `color.border.subtle`; emphasis and selection
   take `color.border.strong` or the state's border (`color.control.selected.border`,
   `color.field.border.invalid`). Dividers in dense layouts are quieter than container borders.

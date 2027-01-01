@@ -93,6 +93,11 @@
 			},
 			{
 				"basis": "declared",
+				"default": "0.55",
+				"name": "--_option-content-opacity"
+			},
+			{
+				"basis": "declared",
 				"default": "var(--violet-color-control-selected-foreground, #1b5f80)",
 				"name": "--_option-mark"
 			},

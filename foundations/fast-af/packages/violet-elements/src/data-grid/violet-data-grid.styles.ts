@@ -1,4 +1,5 @@
 import { css } from "@lushly-dev/fast-element";
+import { disabledContentStyles } from "../shared/disabled-styles";
 import { hiddenStyles } from "../shared/hidden-styles";
 
 export const styles = css`
@@ -120,8 +121,8 @@ export const styles = css`
     }
 
     .fill-action:disabled {
-        color: var(--_text-muted);
         cursor: default;
+        ${disabledContentStyles}
     }
 
     .fill-action:focus-visible {

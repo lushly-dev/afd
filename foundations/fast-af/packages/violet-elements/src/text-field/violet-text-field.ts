@@ -10,7 +10,7 @@ import {
 } from "@lushly-dev/fast-element";
 import { installFormDisabled } from "../foundations/violet-form-disabled";
 import { HostDescribedByController } from "../shared/described-by";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletTextFieldType =
@@ -115,9 +115,10 @@ const styles = css`
         ${disabledStyles}
     }
 
-    :host([disabled]) .control,
-    :host(:disabled) .control {
+    :host(:is([disabled], :disabled)) .control,
+    :host(:is([disabled], :disabled)) ::slotted([slot="before"]) {
         cursor: not-allowed;
+        ${disabledContentStyles}
     }
 
     :host([invalid]) .control-frame {

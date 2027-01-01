@@ -7,7 +7,7 @@ import {
   type PartialFASTElementDefinition,
   ref,
 } from "@lushly-dev/fast-element";
-import { disabledStyles } from "../shared/disabled-styles";
+import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -83,8 +83,16 @@ const styles = css`
     }
 
     :host([disabled]) .row {
-        color: var(--_text-muted);
+        @media (forced-colors: active) {
+            color: var(--_text-muted);
+        }
         ${disabledStyles}
+    }
+
+    :host([disabled]) :is(.label, .meta),
+    :host([disabled][aria-expanded]) .toggle,
+    :host([disabled]) ::slotted([slot="start"]) {
+        ${disabledContentStyles}
     }
 
     .toggle {
