@@ -1098,8 +1098,8 @@ is below its threshold (or `pressure=True`) it also strips `when = "pressure"` p
 lowers the idle threshold to 1 day, then 6 hours. Never follows links or junctions. One run per
 machine; every run writes a receipt (the response's `receipt`) and updates status.json in the
 state folder (`BOTCORE_DISK_STATE` overrides it). A receipt says what started the run
-(`trigger`: `scheduled` for the job's daily run, `low` when the hourly job saw a volume newly
-below its threshold or one still below it lose another gigabyte, `forced` for
+(`trigger`: `scheduled` for the job's daily run, `low` when the hourly job saw any watched volume
+below its threshold, `forced` for
 `disk-run --force`, `manual` for disk_reclaim itself; status's `last_apply` carries it too),
 the volumes below threshold when it started (`low_before`) and free space before and after
 (`free_before`, `volumes_before`, `free_after`, `volumes_after`).
@@ -1152,7 +1152,7 @@ the `error` it was refused with); null when the machine names no checkout. A ref
 checkout makes it not `ok`: a warning, and a problem after a day.
 
 Everything the status reads has 20 seconds in all: the settings and what the job wrote
-first, then the scheduler, the volumes and Cargo's settings as they are now. When the
+first, then the scheduler, the volumes, Git worktree locks and Cargo's settings. When the
 machine does not answer, `problems` says what the status was reading, `schedule` is null and
 `volumes` empty, and the rest is what the job last wrote, the idle-worktree warnings
 included. The read is left where it waits, and a status asked again waits for that one.
@@ -1161,7 +1161,9 @@ When the job's own files do not answer the error is `DISK_STATE_UNANSWERED`.
 ## disk_keep(path, until=None, reason="") / disk_unkeep(path)
 Protect a linked worktree from every disk action with a `git worktree lock` whose reason starts
 `botcore-keep until=<date>` (14 days by default). Past its date a keep still protects and the
-report lists it. disk_unkeep releases only a botcore keep, never another tool's lock.
+report lists it. disk_status warns with its path, expiration date and days overdue, without
+measuring the folder. Renew it with disk_keep or release it with disk_unkeep.
+disk_unkeep releases only a botcore keep, never another tool's lock.
 
 ## disk_restore(path)
 Recreate a worktree a tier 2 reclaim removed, at the same path and commit: on its branch if the

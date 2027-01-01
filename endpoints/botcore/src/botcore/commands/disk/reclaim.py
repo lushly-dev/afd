@@ -1057,7 +1057,7 @@ def _low(ctx: Context) -> list[str]:
 
 
 #: What started a run, as each receipt records it: the job's daily cadence, the hourly job seeing a
-#: volume newly below its threshold (or one still below it lose another gigabyte),
+#: watched volume below its threshold,
 #: `disk-run --force`, or `disk-reclaim` called directly.
 TRIGGERS = ("scheduled", "low", "forced", "manual")
 

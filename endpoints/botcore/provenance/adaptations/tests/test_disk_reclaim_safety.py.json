@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "a4a74d0403e165b4a3f736697b4a23e00fbcd05e38e3563e92a0d341fff38af8",
+  "current_import_sha256": "ebfb1d05df0a10a4367d8138258477e485cc18287707083228bfa21aa20cb8fb",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene verification fixes: lasting tool paths, git timeouts (lushly-dev/afd#1690); disk hygiene: deep and long-path walks, Windows lock record (lushly-dev/afd#1688, #1689); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Fix seven disk-hygiene safety and planning faults (#6032)"
+  "import_reason": "disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene verification fixes: lasting tool paths, git timeouts (lushly-dev/afd#1690); disk hygiene: deep and long-path walks, Windows lock record (lushly-dev/afd#1688, #1689); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Fix seven disk-hygiene safety and planning faults (#6032); Retry low volumes hourly and warn about expired worktree keeps (#6633)"
 }

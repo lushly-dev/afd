@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,14 @@ from afd import CommandResult, error, success
 from botcore.commands.disk import schedule
 from botcore.commands.disk.caches import aged_base
 from botcore.commands.disk.cargo import cargo_check, cargo_roots
-from botcore.commands.disk.git import GitError, list_worktrees, path_key
+from botcore.commands.disk.finished import keep_until
+from botcore.commands.disk.git import (
+    GitError,
+    git_out,
+    list_worktrees,
+    parse_worktree_list,
+    path_key,
+)
 from botcore.commands.disk.lock import waited_lock
 from botcore.commands.disk.scan import (
     exists,
@@ -104,8 +111,6 @@ HEARTBEAT_SECONDS = 3 * 3600
 # before a scheduled program reads some of them. Elsewhere an hour with nothing due reads
 # free space and no folder, as before.
 REACH = sys.platform == "darwin"
-# Space that must disappear before a still-low volume is worth another full run that day
-NEW_LOSS_BYTES = 1024**3
 TOOLS = ("git", "pnpm", "uv", "gh", "node")
 SYSTEM_PATH = {
     "darwin": ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
@@ -621,13 +626,39 @@ def _saved() -> tuple[MachineSettings, Path, bool, dict[str, Any], dict[str, Any
     return settings, path, found, status, _read_json("check.json")
 
 
+def _expired_keeps(settings: MachineSettings) -> list[str]:
+    """Read only Git's lock records. Neither they nor status.json hold worktree sizes."""
+    today = date.today()
+    warnings: dict[Path, str] = {}
+    for repo in settings.repos:
+        try:
+            listing = git_out(expand(repo), "worktree", "list", "--porcelain", "-z", timeout=2.0)
+        except GitError:
+            continue
+        for tree in parse_worktree_list(listing):
+            until = keep_until(tree.locked)
+            if not until:
+                continue
+            try:
+                days = (today - date.fromisoformat(until)).days
+            except ValueError:
+                continue
+            if days > 0:
+                age = "1 day" if days == 1 else f"{days} days"
+                warnings[tree.path] = (
+                    f"{tree.path} is still protected by a keep that expired on {until} "
+                    f"({age} ago). Release it with disk-unkeep or renew it with disk-keep."
+                )
+    return list(warnings.values())
+
+
 def _live(settings: MachineSettings, status: dict[str, Any]) -> dict[str, Any]:
     """What `disk-status` reads from the machine as it is now, and not from the job's files:
     the scheduler, the watched volumes, which counted repositories are still registered,
-    and what Cargo's settings say."""
+    expired keeps and what Cargo's settings say."""
     doing("asking the scheduler")
     found = {"schedule": schedule.current(), "volumes": _volumes_now(settings)}
-    found["counted"] = _counted_warnings(settings, status)
+    found["counted"] = _counted_warnings(settings, status) + _expired_keeps(settings)
     doing("reading Cargo's settings")
     return {**found, "cargo": cargo_check(settings)["problems"]}
 
@@ -871,26 +902,6 @@ def _write_check(update: dict[str, Any]) -> None:
         _update_check(lambda data: data.update(update))
     except OSError:
         pass
-
-
-def _newly_low(volumes: list[dict[str, Any]], last_apply: dict[str, Any]) -> list[str]:
-    """Low volumes worth a run now: not already low after the last run, or losing more space.
-
-    A volume the last run could not bring back above its threshold waits for the daily run,
-    unless another gigabyte has gone since: retrying every hour would change nothing.
-    """
-    still = set(last_apply.get("still_low") or [])
-    free_after = last_apply.get("free_after") or {}
-    out = []
-    for vol in volumes:
-        if not vol["below_threshold"]:
-            continue
-        mount = vol["mount"]
-        before = free_after.get(mount)
-        free_now = (vol.get("free_gb") or 0) * 1024**3
-        if mount not in still or before is None or free_now < before - NEW_LOSS_BYTES:
-            out.append(mount)
-    return out
 
 
 def _outcome(previous: object, failure: str | None, found: dict[str, Any]) -> dict[str, Any]:
@@ -1347,7 +1358,11 @@ def _reach(settings: MachineSettings) -> None:
 
 
 async def _disk_work(settings: MachineSettings, force: bool) -> CommandResult[dict[str, Any]]:
-    """The disk part of the job: nothing here waits on, or fails with, the collection."""
+    """Retry every hour while any volume is low, even if free space has not changed.
+
+    A process may have stopped or output may have aged enough to reclaim since the last run.
+    Nothing here waits on, or fails with, the collection.
+    """
     from botcore.commands.disk.reclaim import run_reclaim
 
     apply_tool_path(settings)
@@ -1357,12 +1372,11 @@ async def _disk_work(settings: MachineSettings, force: bool) -> CommandResult[di
         _reach(settings)
     last_apply = _read_status().get("last_apply") or {}
     age = _age_hours(last_apply.get("at"))
-    newly_low = _newly_low(volumes, last_apply)
-    due = force or bool(newly_low) or age is None or age * 3600 >= FULL_RUN_SECONDS
+    due = force or bool(low) or age is None or age * 3600 >= FULL_RUN_SECONDS
     if not due:
         _write_check({})
         return success(data={"ran": False, "low": low, "last_apply_hours_ago": age})
-    trigger = "forced" if force else "low" if newly_low else "scheduled"
+    trigger = "forced" if force else "low" if low else "scheduled"
     result = await run_reclaim(
         tier=2 if settings.remove_landed else 1, apply=True, pressure=False, trigger=trigger
     )
