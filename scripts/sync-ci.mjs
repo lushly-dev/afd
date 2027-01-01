@@ -9,7 +9,7 @@
  *
  * Usage:
  *   node scripts/sync-ci.mjs --check   # exit 1 on any drift between graph, workflows, and suites
- *   node scripts/sync-ci.mjs --write   # rewrite drifted workflow path blocks and suites.generated.mjs
+ *   node scripts/sync-ci.mjs --write   # rewrite drifted workflow paths, scope checkouts and suites.generated.mjs
  */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -1091,6 +1091,34 @@ export function renderSuitesModule(suites, check) {
 	return header;
 }
 
+// A local action isn't available until checkout, and a reusable workflow can't supply
+// steps inside the job that runs the gates. Generate those steps from queue.yml (#5398).
+function scopeCheckout(queue) {
+	const lines = queue.split(/\r?\n/);
+	const first = lines.indexOf('      - id: first');
+	const confirm = lines.indexOf('      - name: Confirm the commit under test');
+	const next = lines.findIndex((line, i) => i > confirm && line.startsWith('      - '));
+	if (first < 0 || confirm <= first || next < 0)
+		throw new Error('queue.yml: cannot find the checkout steps');
+	// Scope always needs the checkout. Only queue has a different path on other events.
+	return lines
+		.slice(first, next)
+		.filter(
+			(line) =>
+				line !== "        if: github.event_name == 'merge_group'" && !line.startsWith('      #')
+		);
+}
+
+function rewriteScopeCheckout(file, text, steps) {
+	const eol = text.includes('\r\n') ? '\r\n' : '\n';
+	const lines = text.split(eol);
+	const start = lines.indexOf('      # Generated from queue.yml by pnpm ci:sync (#5398).');
+	const end = lines.indexOf('      # End of generated checkout.');
+	if (start < 0 || end <= start) throw new Error(`${file}: missing scope checkout markers`);
+	lines.splice(start + 1, end - start - 1, ...steps);
+	return lines.join(eol);
+}
+
 export function syncCi(root, { write = false } = {}) {
 	const yamlProblems = workflowYamlProblems(root);
 	if (yamlProblems.length > 0) {
@@ -1132,11 +1160,13 @@ export function syncCi(root, { write = false } = {}) {
 		}
 	}
 
-	// 2. Sync push.paths and pull_request.paths for each workflow in WORKFLOW_GRAPH.
+	// 2. Sync workflow paths and the checkout before affected.mjs gate.
+	const checkout = scopeCheckout(parsed.get('queue.yml').text);
 	for (const file of graphKeys) {
 		const { text, wf } = parsed.get(file);
 		const expectedPaths = resolveWorkflowPaths(file);
-		const updated = rewriteWorkflowPaths(text, expectedPaths);
+		const paths = rewriteWorkflowPaths(text, expectedPaths);
+		const updated = wf.gates.size ? rewriteScopeCheckout(file, paths, checkout) : paths;
 		if (updated !== text) {
 			const rewrittenYaml = validateWorkflowYaml(updated);
 			if (!rewrittenYaml.valid) {

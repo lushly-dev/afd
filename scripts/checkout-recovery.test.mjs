@@ -39,21 +39,21 @@ const job = (file, name) =>
 const checkouts = ({ steps }) =>
 	(steps ?? []).filter((step) => step.uses?.startsWith('actions/checkout@'));
 
-/** The checkout inputs of every job that asks `affected.mjs gate` what to run, by workflow and job. */
-const scopeCheckouts = Object.fromEntries(
+/** Every job that asks `affected.mjs gate` what to run, by workflow and job. */
+const scopes = Object.fromEntries(
 	readdirSync(join(root, '.github/workflows')).flatMap((file) => {
 		const { jobs } = validateWorkflowYaml(
 			readFileSync(join(root, '.github/workflows', file), 'utf8')
 		).value;
 		return Object.entries(jobs)
 			.filter(([, { steps }]) => steps?.some(({ run }) => run?.includes('affected.mjs gate')))
-			.map(([id, scope]) => [`${file} ${id}`, checkouts(scope).map((step) => step.with)]);
+			.map(([id, scope]) => [`${file} ${id}`, scope]);
 	})
 );
-/** Still to move to the shape health-dashboard.yml has (#5398). */
-const LAZY_SCOPES = [
+const SCOPE_JOBS = [
 	'conformance.yml scope',
 	'fast-af.yml scope',
+	'health-dashboard.yml scope',
 	'loam-desktop.yml scope',
 	'loam-plugins.yml scope',
 	'loam.yml scope',
@@ -148,27 +148,41 @@ describe('file contents come with the fetch', () => {
 	});
 
 	it('fetches the history and files a scope job reads at once', () => {
-		const lazy = Object.keys(scopeCheckouts).filter((name) =>
-			scopeCheckouts[name].some((step) => step.filter)
-		);
-		assert.deepEqual(lazy.sort(), LAZY_SCOPES);
-		const moved = Object.keys(scopeCheckouts).filter((name) => !LAZY_SCOPES.includes(name));
-		assert.ok(moved.includes('health-dashboard.yml scope'));
-		for (const name of moved)
+		assert.deepEqual(Object.keys(scopes).sort(), SCOPE_JOBS);
+		for (const [name, scope] of Object.entries(scopes)) {
+			const inputs = { 'fetch-depth': 100, 'persist-credentials': false };
 			assert.deepEqual(
-				scopeCheckouts[name],
-				[{ 'fetch-depth': 100, 'persist-credentials': false }],
+				checkouts(scope).map((step) => step.with),
+				[inputs, inputs],
 				name
 			);
+		}
+	});
+
+	it('uses the queue recovery unchanged before the gates, on every scope event', () => {
+		// Only queue's first checkout and commit check are specific to merge groups.
+		const { if: _merge, ...checkout } = first;
+		const { if: _group, ...verify } = confirm;
+		const recovery = [checkout, allow, repeat, again, verify];
+		for (const [name, scope] of Object.entries(scopes)) {
+			assert.equal(scope['timeout-minutes'], 5, name);
+			assert.equal(scope['runs-on'], 'ubuntu-latest', name);
+			assert.deepEqual(scope.steps.slice(0, recovery.length), recovery, name);
+			assert.match(scope.steps[recovery.length].run, /^node scripts\/affected\.mjs gate /, name);
+		}
 	});
 
 	it('leaves a scope or queue job nothing to read from the remote after its checkout', (t) => {
 		const { base } = scratch(t);
 		const { url, head } = upstream(base);
-		const [scope] = scopeCheckouts['health-dashboard.yml scope'];
-		for (const [name, inputs] of Object.entries({ scope, queue: first.with })) {
-			const { checkout, run } = offline(base, name, url, head, inputs);
-			assert.equal(checkout.status, 0, checkout.stderr);
+		// Replay each distinct set of fetch options once, including the repeat.
+		const seen = new Set();
+		for (const step of [first, repeat, ...Object.values(scopes).flatMap(checkouts)]) {
+			const key = JSON.stringify(step.with);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const { checkout, run } = offline(base, String(seen.size), url, head, step.with);
+			assert.equal(checkout.status, 0, `${key}: ${checkout.stderr}`);
 			// What the job reads: the merge base, the changed files and, for a lockfile, its old text.
 			assert.equal(run('merge-base', 'HEAD^', 'HEAD').status, 0);
 			assert.equal(run('diff', '--name-only', '--no-renames', 'HEAD^').stdout, 'file.txt\n');

@@ -752,10 +752,23 @@ test('a shallow checkout selects what full history does, or everything', (t) => 
 		gitIn(shallow)(['checkout', '-q', 'FETCH_HEAD']);
 		return (...bases) => resolveScope({ root: shallow, bases, git: gitIn(shallow) });
 	};
+	// Use all the actual scope gates, including Loam's hosted lane, on synthetic changes.
+	const repo = dirname(import.meta.dirname);
+	write('architecture.json', { lanes: readLanes(repo) });
+	const gates = SUITES.flatMap((suite) =>
+		Array.from(readSuiteTrigger(repo, suite).gates, ([id, args]) => ({
+			name: `${suite.workflow} ${id}`,
+			options: parseArgs(['gate', ...args], {}),
+		}))
+	);
+	const selected = (scope) =>
+		gates.filter(({ options }) => gate(scope, options).run).map(({ name }) => name);
 	const same = (shallow, base) => {
 		const full = resolveScope({ root, bases: [base], git });
 		assert.equal(full.mode, 'affected');
-		const { mode, files, affected } = shallow(base);
+		const result = shallow(base);
+		const { mode, files, affected } = result;
+		assert.deepEqual(selected(result), selected(full));
 		assert.deepEqual([mode, files, affected], [full.mode, full.files, full.affected]);
 	};
 
@@ -767,10 +780,15 @@ test('a shallow checkout selects what full history does, or everything', (t) => 
 	const group = clone('group');
 	same(group, 'HEAD^');
 	same(group, boundary);
+	// A CLI change reaches some suites and skips others.
+	const near = selected(group(boundary));
+	assert.ok(near.includes('conformance.yml todo'));
+	assert.ok(!near.includes('health-dashboard.yml run'));
 	// Past the depth the base is missing, so nothing is left out.
 	const missing = group(far);
 	assert.equal(missing.mode, 'all');
 	assert.match(missing.reason, /no base/);
+	assert.equal(selected(missing).length, gates.length);
 	// So the merge queue job runs a workflow whose paths the change may or may not match. With no
 	// base named it looks for main, which its checkout never fetches.
 	const runs = (base) => {
