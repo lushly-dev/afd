@@ -1,5 +1,11 @@
 # @lushly-dev/specimen-afd
 
+## 2.2.0-preview.10
+
+### Minor Changes
+
+- [#6652](https://github.com/lushly-dev/afd/pull/6652) [`ff14bcb`](https://github.com/lushly-dev/afd/commit/ff14bcb2a50239b2fef9ffa3fd52c63db7f29126) Thanks [@Falkicon](https://github.com/Falkicon)! - Set `context.pointer` to `coarse` or `fine` to capture the same viewport with different primary pointer types ([#1967](https://github.com/lushly-dev/afd/issues/1967)).
+
 ## 2.2.0-preview.9
 
 ### Minor Changes

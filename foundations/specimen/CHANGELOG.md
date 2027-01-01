@@ -1,5 +1,19 @@
 # @lushly-dev/specimen
 
+## 2.2.0-preview.13
+
+### Minor Changes
+
+- [#6652](https://github.com/lushly-dev/afd/pull/6652) [`ff14bcb`](https://github.com/lushly-dev/afd/commit/ff14bcb2a50239b2fef9ffa3fd52c63db7f29126) Thanks [@Falkicon](https://github.com/Falkicon)! - Set `context.pointer` to `coarse` or `fine` to capture the same viewport with different primary pointer types ([#1967](https://github.com/lushly-dev/afd/issues/1967)).
+
+### Patch Changes
+
+- [#6620](https://github.com/lushly-dev/afd/pull/6620) [`0fa80b1`](https://github.com/lushly-dev/afd/commit/0fa80b1358edfab586a08bea246110d1e9ea29e9) Thanks [@Falkicon](https://github.com/Falkicon)! - Building or checking one component's pack record now remounts only that component's examples. Cases that show it inside another component still contribute coverage ([#6436](https://github.com/lushly-dev/afd/issues/6436)).
+
+- [#5112](https://github.com/lushly-dev/afd/pull/5112) [`102e4cd`](https://github.com/lushly-dev/afd/commit/102e4cd266571396abab34b23b81e780f24f227b) Thanks [@Falkicon](https://github.com/Falkicon)! - `contract` no longer counts a story's `parameters.docs.description` or `parameters.a11yException` as present when it is set to `undefined` or is blank ([#4762](https://github.com/lushly-dev/afd/issues/4762)).
+
+- [#6625](https://github.com/lushly-dev/afd/pull/6625) [`80b728e`](https://github.com/lushly-dev/afd/commit/80b728e49f5c662f052e6e8c6bb82e0634acf450) Thanks [@Falkicon](https://github.com/Falkicon)! - Reduce memory use when building large packs by keeping only comparison data from the comparison pass, including saved passes ([#6543](https://github.com/lushly-dev/afd/issues/6543)).
+
 ## 2.2.0-preview.12
 
 ### Minor Changes

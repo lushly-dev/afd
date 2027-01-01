@@ -1,5 +1,17 @@
 # @lushly-dev/violet-runtime
 
+## 0.3.0-preview.10
+
+### Patch Changes
+
+- [#6658](https://github.com/lushly-dev/afd/pull/6658) [`cc7b64b`](https://github.com/lushly-dev/afd/commit/cc7b64b168ea616cd446aae69facf591fe9622c9) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep an in-progress theme switch active when the runtime refuses a later request. Choosing the saved theme again now restores it if the page shows another theme.
+
+- [#6596](https://github.com/lushly-dev/afd/pull/6596) [`d5a14ee`](https://github.com/lushly-dev/afd/commit/d5a14ee4fe12c92aacf182e83177b00ea8085ebe) Thanks [@Falkicon](https://github.com/Falkicon)! - Preloaded token sources now keep layered shadows, font lists and other flat arrays readable alongside scalar tokens. Inline styles and adopted stylesheets skip array values with a warning naming the token ([#6540](https://github.com/lushly-dev/afd/issues/6540)).
+
+- [#6548](https://github.com/lushly-dev/afd/pull/6548) [`21593c5`](https://github.com/lushly-dev/afd/commit/21593c52f3fa88329f5f33151b517f93a3f4d013) Thanks [@Falkicon](https://github.com/Falkicon)! - Toggling twice during a theme transition returns to the original theme.
+  Following the system theme now applies a saved preference even when the page loaded a different theme.
+  Reloading tokens removes obsolete inline properties and restores any prior page values.
+
 ## 0.3.0-preview.9
 
 No changes in this release.

@@ -1,5 +1,64 @@
 # @lushly-dev/violet-elements
 
+## 0.2.0-preview.11
+
+### Minor Changes
+
+- [#6566](https://github.com/lushly-dev/afd/pull/6566) [`52b7058`](https://github.com/lushly-dev/afd/commit/52b7058ff05139d6cdad0a95e7013b8b80c5f7a2) Thanks [@Falkicon](https://github.com/Falkicon)! - Set `sortMissingLast: true` on a sortable data grid column to keep blank text, null, undefined and NaN last in both directions when sorting locally.
+
+- [#6621](https://github.com/lushly-dev/afd/pull/6621) [`9441913`](https://github.com/lushly-dev/afd/commit/944191359bd2f621c63c4d698df539c2cc3e2f99) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-data-grid-pill-select` can edit a grid cell as a list of choices ([#6155](https://github.com/lushly-dev/afd/issues/6155)). Both options are off by default:
+
+  - **`open-on-focus`** opens the list as the edit starts. Choosing the current option again then ends the edit, if the editor sets `data-commit-on-change="true"`, and one Escape cancels it. The open list covers a column's `editorHint`.
+  - **`no-search`** leaves out the search box for a short list. The list opens with focus on the current option, and typing a letter moves to the next option that starts with it.
+
+  `show()` and `hide()` open and close the list from code.
+
+  The list now opens in the top layer, so a grid's scroll area no longer clips it and a sticky header or pinned column no longer covers it. It closes when its pill scrolls out of view. A check marks the current option, and options use the grid's font. Remove any `z-index` raised on the cell and any `::part(panel)` rule that positioned the list.
+
+- [#6577](https://github.com/lushly-dev/afd/pull/6577) [`0dcf131`](https://github.com/lushly-dev/afd/commit/0dcf131c247fce6dda476939c27f0c77f4d3ead0) Thanks [@Falkicon](https://github.com/Falkicon)! - The switch, slider and both range slider thumbs now include hints referenced by the host's `aria-describedby` before their supporting text or error message ([#5627](https://github.com/lushly-dev/afd/issues/5627)).
+
+### Patch Changes
+
+- [#6579](https://github.com/lushly-dev/afd/pull/6579) [`a3f8e6e`](https://github.com/lushly-dev/afd/commit/a3f8e6e92431f21c51d58a5a4f99fc9a8e511181) Thanks [@Falkicon](https://github.com/Falkicon)! - Explain how to set `columns` and `rows` in the `violet-data-grid` component guide so cell values appear under the intended headers. The guide shows where to put row data and how `render` and `value` override the default field lookup.
+
+- [#6659](https://github.com/lushly-dev/afd/pull/6659) [`04fc023`](https://github.com/lushly-dev/afd/commit/04fc02385a029aaa79b16ff71c6d13e4c71d743e) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep the focused data grid cell clear of scrollbars when navigating with the keyboard, including on right-to-left pages.
+
+- [#6549](https://github.com/lushly-dev/afd/pull/6549) [`8db87fd`](https://github.com/lushly-dev/afd/commit/8db87fd068507ea887571be6193c685b2ed8e656) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-data-grid` preserves trailing blank rows on copy and paste. Copying a single blank now produces a `cell-paste` change, so applications that treat a blank as a clear can erase an existing value. An empty clipboard still does nothing ([#5785](https://github.com/lushly-dev/afd/issues/5785)).
+
+- [#6549](https://github.com/lushly-dev/afd/pull/6549) [`8db87fd`](https://github.com/lushly-dev/afd/commit/8db87fd068507ea887571be6193c685b2ed8e656) Thanks [@Falkicon](https://github.com/Falkicon)! - When a column's `parse` throws, `violet-data-grid` skips that cell and keeps the other changes in a paste or numeric fill. A rejected checkbox toggle leaves the checkbox unchanged and emits no `cell-change` ([#5693](https://github.com/lushly-dev/afd/issues/5693)).
+
+- [#6671](https://github.com/lushly-dev/afd/pull/6671) [`9012013`](https://github.com/lushly-dev/afd/commit/9012013323f38712fbed34dc96233368d92da361) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-color-swatch` and `violet-color-picker` now work in forced colors (high contrast). A swatch shows its color inside an edge in the text color, or a checkerboard when it has no value. Before, every swatch was blank. In the picker, the chosen preset and keyboard focus each have a visible mark, and each slider shows its colors.
+
+- [#6597](https://github.com/lushly-dev/afd/pull/6597) [`478b297`](https://github.com/lushly-dev/afd/commit/478b297761b207a923762b9e8476431af2b802d4) Thanks [@Falkicon](https://github.com/Falkicon)! - Closing `violet-color-picker` now discards unfinished hex text even when the editor reopens immediately. The field shows the current color or stays empty if no color is selected.
+
+- [#6615](https://github.com/lushly-dev/afd/pull/6615) [`1f7a882`](https://github.com/lushly-dev/afd/commit/1f7a88287830847c0210182667b2dad1acc32121) Thanks [@Falkicon](https://github.com/Falkicon)! - Show how to connect rows and items in `violet-gantt` and how to supply folders, files and selection IDs to `violet-file-explorer`. The Gantt guide also explains how to set the date range, expansion, selection, loading message and date for `showToday()`.
+
+- [#6602](https://github.com/lushly-dev/afd/pull/6602) [`9eee15a`](https://github.com/lushly-dev/afd/commit/9eee15aab8f2cf847c2ce93bafc0578e69be815b) Thanks [@Falkicon](https://github.com/Falkicon)! - Show unavailable controls with fainter text, icons and marks instead of a stripe pattern. Focus rings, popups, supporting text and forced colours keep their look ([#6582](https://github.com/lushly-dev/afd/issues/6582)).
+
+- [#6556](https://github.com/lushly-dev/afd/pull/6556) [`33ec08d`](https://github.com/lushly-dev/afd/commit/33ec08dc948cb8f9d0f8af683abe389be050236b) Thanks [@Falkicon](https://github.com/Falkicon)! - Screen readers can now read a new error or supporting text with a focused select or text field even when an earlier description update is still pending.
+
+- [#6593](https://github.com/lushly-dev/afd/pull/6593) [`23d55c5`](https://github.com/lushly-dev/afd/commit/23d55c5a4db31bf68ebaf5c962c929f3cf32ab36) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-data-grid` draws the active cell's ring inside the cell, so a sticky header, a pinned column or the edge of the scroll area no longer hides part of it. The ring is now one opaque color, `--violet-color-focus-ring`, for pointer, keyboard and editing. `--violet-data-grid-active-cell-ring` still overrides it for pointer and editing ([#6510](https://github.com/lushly-dev/afd/issues/6510)).
+
+- [#6545](https://github.com/lushly-dev/afd/pull/6545) [`d7f07b0`](https://github.com/lushly-dev/afd/commit/d7f07b05c9e9dbf1839c304599db710ee86e4698) Thanks [@Falkicon](https://github.com/Falkicon)! - In a virtualized `violet-data-grid` with a sticky header, arrow keys and Page Up and Page Down keep the focused cell fully visible below the header and above the horizontal scrollbar ([#6530](https://github.com/lushly-dev/afd/issues/6530)).
+
+- [#6578](https://github.com/lushly-dev/afd/pull/6578) [`7e1769f`](https://github.com/lushly-dev/afd/commit/7e1769f28228a8629557f4dd17a7e337ad2da9fe) Thanks [@Falkicon](https://github.com/Falkicon)! - Violet elements such as `violet-icon` now respect the HTML `hidden` attribute, so hidden controls leave the tab order. Removing the attribute restores their layout ([#5655](https://github.com/lushly-dev/afd/issues/5655)).
+
+- [#6661](https://github.com/lushly-dev/afd/pull/6661) [`b0a9836`](https://github.com/lushly-dev/afd/commit/b0a9836a190d01aacda5d8ac91bb5a3782bbd356) Thanks [@Falkicon](https://github.com/Falkicon)! - Switches, sliders and text fields now update their accessible names when the host's `aria-label` changes, even while focused.
+
+- [#6657](https://github.com/lushly-dev/afd/pull/6657) [`626a609`](https://github.com/lushly-dev/afd/commit/626a609e59c3ae661234581e17d0e2d151e63b66) Thanks [@Falkicon](https://github.com/Falkicon)! - Enter and Space now invoke the focused menu item when earlier items change. Removing the focused item moves focus to its replacement and waits for keyboard navigation before activation. Moving an item to another menu no longer closes its former menu.
+
+- [#6657](https://github.com/lushly-dev/afd/pull/6657) [`626a609`](https://github.com/lushly-dev/afd/commit/626a609e59c3ae661234581e17d0e2d151e63b66) Thanks [@Falkicon](https://github.com/Falkicon)! - Setting `open` on a menu before it connects or before its definition loads now shows the panel on connection and sends one `open-change` event.
+
+- [#6551](https://github.com/lushly-dev/afd/pull/6551) [`99240b0`](https://github.com/lushly-dev/afd/commit/99240b0e69cc48e8b2bd0eda98ce5cddfd03b66c) Thanks [@Falkicon](https://github.com/Falkicon)! - Moving an open `violet-menu` now closes it silently and clears the trigger's expanded state. Pressing Tab immediately after opening the menu keeps focus on the next control.
+
+- [#6660](https://github.com/lushly-dev/afd/pull/6660) [`ee68570`](https://github.com/lushly-dev/afd/commit/ee6857035a3cd7efaa2234f4a0c220d30b49c242) Thanks [@Falkicon](https://github.com/Falkicon)! - Moving a Violet form control after editing it now preserves the value that Reset restores. Switches and checkboxes also restore their original checked state when the checked attribute is present with the text "false".
+
+- [#6623](https://github.com/lushly-dev/afd/pull/6623) [`7e017d2`](https://github.com/lushly-dev/afd/commit/7e017d236da33f4fa8bf20d41a05ea2595ea727a) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-data-grid-rating` now shows its value in forced colors (high contrast): empty stars are outlines and filled stars are solid. Before, every star looked full. In a selected data grid row, the stars use the row's `HighlightText` color, and a rating with keyboard focus has a visible ring.
+
+- [#6574](https://github.com/lushly-dev/afd/pull/6574) [`abdf5f7`](https://github.com/lushly-dev/afd/commit/abdf5f7e2cd78032a07114a357b92388e02e9ed1) Thanks [@Falkicon](https://github.com/Falkicon)! - Checkboxes, radio buttons and switches now use the field border color at rest so they stay visible in themes with subtle decorative borders.
+
+- [#6564](https://github.com/lushly-dev/afd/pull/6564) [`10bec72`](https://github.com/lushly-dev/afd/commit/10bec72ce8c79444f59fdfc2c895e490c3f461c9) Thanks [@Falkicon](https://github.com/Falkicon)! - Forms now reject unfinished dates in `violet-date-picker` and `violet-text-field type="date"`, and unfinished times in `violet-time-picker`. Previously, forms could submit these entries as empty. Check `validity.badInput` to distinguish them from a cleared field. Editing a segment can change validity without firing `input` or `change` when the value stays empty.
+
 ## 0.2.0-preview.10
 
 ### Patch Changes

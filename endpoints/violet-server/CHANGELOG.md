@@ -1,5 +1,13 @@
 # @lushly-dev/violet-server
 
+## 0.3.0-preview.10
+
+### Patch Changes
+
+- Updated dependencies [[`b4f733b`](https://github.com/lushly-dev/afd/commit/b4f733bab18a074cbdd8ec0280515e39c63fae24), [`c031b23`](https://github.com/lushly-dev/afd/commit/c031b2368545d4978885087aca79880277fcd99b), [`43e8a15`](https://github.com/lushly-dev/afd/commit/43e8a150c8198ec8d6adde83b21e7a92210563b8), [`41bcf89`](https://github.com/lushly-dev/afd/commit/41bcf89ad12c0b1664613ac67bce7fed7a716427), [`a8d776d`](https://github.com/lushly-dev/afd/commit/a8d776d574b15387453562fcfa4fdac6e150ab29), [`ae23540`](https://github.com/lushly-dev/afd/commit/ae2354066f9e98dc7860e951dd2512c14e062bd3)]:
+  - @lushly-dev/violet-core@0.3.0-preview.10
+  - @lushly-dev/violet-afd@0.3.0-preview.10
+
 ## 0.3.0-preview.9
 
 ### Minor Changes
