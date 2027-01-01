@@ -229,7 +229,7 @@ describe('violet-node-update command', () => {
 		);
 		await registry.execute(
 			'violet-node-update',
-			{ id: 'client-b', updates: { status: 'deprecated', sunsetAt: '2027-01-01' } },
+			{ id: 'client-b', updates: { status: 'deprecated', sunsetAt: '2199-01-01' } },
 			rootCtx,
 		);
 		await registry.execute(
@@ -250,7 +250,7 @@ describe('violet-node-update command', () => {
 		);
 		expect(updated.success).toBe(true);
 		expect(JSON.stringify(updated)).not.toContain('client-b');
-		expect(JSON.stringify(updated)).not.toContain('2027-01-01');
+		expect(JSON.stringify(updated)).not.toContain('2199-01-01');
 
 		// Even if root later deletes client-b, bound caller updating client-a still succeeds without leaking client-b
 		await registry.execute('violet-node-delete', { id: 'client-b', force: true }, rootCtx);
