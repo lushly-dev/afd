@@ -2832,11 +2832,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "8536c7e760d8f6f414aa98055b5ea5e8f9dc6365711d2e1770bc5fae5076cabd",
+      "current_import_sha256": "ae59a8a601af209b30c909ee432c2105af97c281a240c3951ccb56c98ebc1c7a",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers"
+      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers; Deduplicate Specimen EventRecorder per dispatch so reused Event instances record each dispatch (#6770); Deduplicate Specimen EventRecorder per dispatch via outermost observed capture listener (#6770)"
     },
     {
       "path": "foundations/specimen/fixtures/events/specimen.config.json",
@@ -2844,11 +2844,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "9720501295f0154c67ac1880361e3e76f9e863bcbd83b8922dac8c1343ea7bab",
+      "current_import_sha256": "c2da403e81fae055734ec0189d9607d466e7dddbd835382403ea18bc234673df",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers"
+      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers; Deduplicate Specimen EventRecorder per dispatch so reused Event instances record each dispatch (#6770); Deduplicate Specimen EventRecorder per dispatch via outermost observed capture listener (#6770)"
     },
     {
       "path": "foundations/specimen/src/browser/events.ts",
@@ -2856,11 +2856,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "af0e4c8026251e985c659a81ad802ca5af3aeeda49dd53bb0c5689963881a8b2",
+      "current_import_sha256": "688d7df87b2cc92815d9fa733de7df5a1eb16d5654b9ed857e88fea041ce9902",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers; Implement Patterns Phase B Step B2 (#2145): press action, capture 0.10 ARIA states, role sets/name matchers, and portable expectations with host-climb; Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037)"
+      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers; Implement Patterns Phase B Step B2 (#2145): press action, capture 0.10 ARIA states, role sets/name matchers, and portable expectations with host-climb; Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); Deduplicate Specimen EventRecorder per dispatch so reused Event instances record each dispatch (#6770); Deduplicate Specimen EventRecorder per dispatch via outermost observed capture listener (#6770)"
     },
     {
       "path": "foundations/specimen/src/events.test.ts",
@@ -2868,11 +2868,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "e666f0de3742d323b341b3a2089be1ed53b1ee746f7ef0752d4aac2b50bc00fe",
+      "current_import_sha256": "0814f3eee7ae14420495d20ac480276d86a54819b34359e9179b35c17794da32",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers; Record absent event expectations and preserve event checkpoint evidence (#6732)"
+      "import_reason": "T06 step 5: specimen-matrix and declared event history; T07 step 2: claims, expectations and waivers; Record absent event expectations and preserve event checkpoint evidence (#6732); Deduplicate Specimen EventRecorder per dispatch so reused Event instances record each dispatch (#6770); Deduplicate Specimen EventRecorder per dispatch via outermost observed capture listener (#6770)"
     },
     {
       "path": "foundations/specimen/experiments/check-index.mjs",
@@ -8962,11 +8962,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "9e35a977838a6f2e3cba6c0306482fd6dc567c8a747fa39dc26956bce756f8ab",
+      "current_import_sha256": "8e4c5898803984397c3704ddcc97b7568465d2f7d33638e97bb2d85edb58eb38",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915); Retry temporary directory cleanup in Specimen tests on Windows (#6413); Record in the status page that the server ties a card approval to the text the person was shown.; Treat an undefined or blank docs description or a11yException as absent in the story contract (#4762); Share the Linux x64 host across Specimen CI suites and retain both browser test runs (#6018); Reduce memory retained by fresh pack builds (#6543); Reduce memory retained by pack builds (#6543); Support coarse and fine primary pointers in capture contexts (#1967).; Limit example remounts to the requested component (#6436); Record absent event expectations and preserve event checkpoint evidence (#6732); Order keep-waiver and removal cards by decision or creation timestamp (#6752); Withdraw provisional panel answer decisions on panel-review withdraw (#6754); Mark unmatched pattern filter coverage incomplete with a reason (#6774)"
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915); Retry temporary directory cleanup in Specimen tests on Windows (#6413); Record in the status page that the server ties a card approval to the text the person was shown.; Treat an undefined or blank docs description or a11yException as absent in the story contract (#4762); Share the Linux x64 host across Specimen CI suites and retain both browser test runs (#6018); Reduce memory retained by fresh pack builds (#6543); Reduce memory retained by pack builds (#6543); Support coarse and fine primary pointers in capture contexts (#1967).; Limit example remounts to the requested component (#6436); Record absent event expectations and preserve event checkpoint evidence (#6732); Order keep-waiver and removal cards by decision or creation timestamp (#6752); Withdraw provisional panel answer decisions on panel-review withdraw (#6754); Mark unmatched pattern filter coverage incomplete with a reason (#6774); Deduplicate Specimen EventRecorder per dispatch so reused Event instances record each dispatch (#6770); Deduplicate Specimen EventRecorder per dispatch via outermost observed capture listener (#6770)"
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",

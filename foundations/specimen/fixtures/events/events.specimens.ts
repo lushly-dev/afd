@@ -195,3 +195,101 @@ export const NotInert = {
 		{ id: 'inert', expect: { event: 'click', target: 'control', since: 'activate', absent: true } },
 	],
 };
+
+/** Keeps one Event instance and dispatches it again on every click; root, host and shadowRoot all listen. */
+class FixtureReusedEvent extends HTMLElement {
+	connectedCallback(): void {
+		const inner = button('Send');
+		const reused = new CustomEvent('ping', {
+			bubbles: true,
+			composed: true,
+			detail: { ok: true },
+		});
+		inner.addEventListener('click', () => {
+			inner.dispatchEvent(reused);
+			if (this.hasAttribute('twice')) inner.dispatchEvent(reused);
+		});
+		this.attachShadow({ mode: 'open' }).append(inner);
+	}
+}
+customElements.define('fixture-reused-event', FixtureReusedEvent);
+
+export const ReusedEvent = {
+	render: () => document.createElement('fixture-reused-event'),
+	targets: {
+		host: { selector: 'fixture-reused-event' },
+		inner: { role: 'button', name: 'Send' },
+	},
+	events: [{ type: 'ping', target: 'host' }],
+	scenario: [
+		{ id: 'first', action: { click: 'inner' } },
+		{ expect: { event: 'ping', target: 'host', since: 'first', timeoutMs: 100 } },
+		{ id: 'second', action: { click: 'inner' } },
+		{ expect: { event: 'ping', target: 'host', since: 'second', timeoutMs: 100 } },
+	],
+};
+
+export const ReusedEventSync = {
+	render: () => {
+		const element = document.createElement('fixture-reused-event');
+		element.setAttribute('twice', '');
+		return element;
+	},
+	targets: {
+		host: { selector: 'fixture-reused-event' },
+		inner: { role: 'button', name: 'Send' },
+	},
+	events: [{ type: 'ping', target: 'host' }],
+	scenario: [
+		{ id: 'burst', action: { click: 'inner' } },
+		{ expect: { event: 'ping', target: 'host', since: 'burst', timeoutMs: 100 } },
+	],
+};
+
+/** Reinitialises one Event object to a different declared type synchronously and dispatches both. */
+export const ReusedEventRetyped = {
+	render: () => {
+		const control = button('Send');
+		const reused = new Event('ping', { bubbles: true, composed: true });
+		control.addEventListener('click', () => {
+			control.dispatchEvent(reused);
+			reused.initEvent('pong', true, false);
+			control.dispatchEvent(reused);
+		});
+		return control;
+	},
+	targets: { control: { role: 'button', name: 'Send' } },
+	events: [{ type: 'ping' }, { type: 'pong' }],
+	scenario: [
+		{ id: 'retype', action: { click: 'control' } },
+		{ expect: { event: 'pong', since: 'retype', timeoutMs: 100 } },
+	],
+};
+
+/** Ancestor observes one type while a shadow descendant dispatches a different non-composed type. */
+class FixtureNestedTypes extends HTMLElement {
+	connectedCallback(): void {
+		const inner = button('Nested');
+		inner.addEventListener('click', () =>
+			inner.dispatchEvent(new CustomEvent('inner-ping', { bubbles: false, composed: false }))
+		);
+		this.attachShadow({ mode: 'open' }).append(inner);
+	}
+}
+customElements.define('fixture-nested-types', FixtureNestedTypes);
+
+export const NonComposedDifferentType = {
+	render: () => document.createElement('fixture-nested-types'),
+	targets: {
+		host: { selector: 'fixture-nested-types' },
+		inner: { role: 'button', name: 'Nested' },
+	},
+	events: [
+		{ type: 'outer-only', target: 'host' },
+		{ type: 'inner-ping', target: 'inner' },
+	],
+	scenario: [
+		{ id: 'trigger', action: { click: 'inner' } },
+		{ expect: { event: 'inner-ping', target: 'inner', since: 'trigger', timeoutMs: 100 } },
+	],
+};

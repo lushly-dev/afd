@@ -43,27 +43,33 @@ export function recordEvents(root: Element, declared: EventDeclaration[]): Event
 	const bound = new Map<string, Element>();
 	const hostFallback = new Map<string, Element>();
 	const intervals = new Map<string, number>();
-	const seen = new WeakSet<Event>();
-	const removers: (() => void)[] = [];
+	const listeners: [EventTarget, string][] = [];
 	let interval = 0;
 	let step: string | null = null;
 
-	const observe = (node: EventTarget, type: string, listener: EventListener) => {
-		node.addEventListener(type, listener, true);
-		removers.push(() => node.removeEventListener(type, listener, true));
+	const observe = (node: EventTarget, type: string) => {
+		node.addEventListener(type, record, true);
+		listeners.push([node, type]);
 	};
-	const record = (event: Event, listeningFor: string | null) => {
-		if (seen.has(event)) return;
-		seen.add(event);
+	const record = (event: Event) => {
 		const path = event.composedPath();
+		const index = event.currentTarget ? path.indexOf(event.currentTarget) : -1;
+		// Only the outermost observed capture listener on this dispatch's path records it.
+		if (
+			index !== -1 &&
+			listeners.some(([node, type]) => type === event.type && path.indexOf(node) > index)
+		)
+			return;
 		const declarations = declared.filter((item) => item.type === event.type);
 		const exact =
-			listeningFor ??
 			declarations.find((item) => {
 				const target = item.target ? bound.get(item.target) : undefined;
-				return target !== undefined && path.includes(target);
-			})?.target ??
-			null;
+				return (
+					target !== undefined &&
+					(path.includes(target) ||
+						(target.shadowRoot !== null && path.includes(target.shadowRoot)))
+				);
+			})?.target ?? null;
 		// Reserve form-associated host fallback for events originating on the host itself, so an
 		// event from a sibling control inside a shared shadow host cannot satisfy another target.
 		const named =
@@ -89,8 +95,7 @@ export function recordEvents(root: Element, declared: EventDeclaration[]): Event
 			detail: event instanceof CustomEvent ? describe(event.detail ?? null) : null,
 		});
 	};
-	for (const type of new Set(declared.map((item) => item.type)))
-		observe(root, type, (event) => record(event, null));
+	for (const type of new Set(declared.map((item) => item.type))) observe(root, type);
 
 	return {
 		bind(name, element) {
@@ -100,13 +105,11 @@ export function recordEvents(root: Element, declared: EventDeclaration[]): Event
 			if (host) hostFallback.set(name, host);
 			for (const item of declared)
 				if (item.target === name) {
-					observe(element, item.type, (event) => record(event, name));
-					if (element.shadowRoot)
-						observe(element.shadowRoot, item.type, (event) => record(event, name));
+					observe(element, item.type);
+					if (element.shadowRoot) observe(element.shadowRoot, item.type);
 					if (host) {
-						observe(host, item.type, (event) => record(event, null));
-						if (host.shadowRoot)
-							observe(host.shadowRoot, item.type, (event) => record(event, null));
+						observe(host, item.type);
+						if (host.shadowRoot) observe(host.shadowRoot, item.type);
 					}
 				}
 		},
@@ -163,7 +166,7 @@ export function recordEvents(root: Element, declared: EventDeclaration[]): Event
 			};
 		},
 		dispose() {
-			for (const remove of removers.splice(0)) remove();
+			for (const [node, type] of listeners.splice(0)) node.removeEventListener(type, record, true);
 		},
 	};
 }

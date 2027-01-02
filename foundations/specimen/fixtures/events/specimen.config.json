@@ -89,6 +89,30 @@
 			"title": "Events/NotInert",
 			"module": "./events.specimens.ts",
 			"exportName": "NotInert"
+		},
+		{
+			"id": "reused-event",
+			"title": "Events/ReusedEvent",
+			"module": "./events.specimens.ts",
+			"exportName": "ReusedEvent"
+		},
+		{
+			"id": "reused-event-sync",
+			"title": "Events/ReusedEventSync",
+			"module": "./events.specimens.ts",
+			"exportName": "ReusedEventSync"
+		},
+		{
+			"id": "reused-event-retyped",
+			"title": "Events/ReusedEventRetyped",
+			"module": "./events.specimens.ts",
+			"exportName": "ReusedEventRetyped"
+		},
+		{
+			"id": "non-composed-different-type",
+			"title": "Events/NonComposedDifferentType",
+			"module": "./events.specimens.ts",
+			"exportName": "NonComposedDifferentType"
 		}
 	]
 }

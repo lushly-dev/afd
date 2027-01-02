@@ -56,6 +56,95 @@ describe('declared events and the context matrix', () => {
 		});
 	});
 
+	it('records each dispatch of a reused Event object once, even when several listeners hear it', async () => {
+		const observation = await capture('reused-event');
+		const pings = observation.channels.events.history.filter((event) => event.type === 'ping');
+		expect(pings).toEqual([
+			{
+				type: 'ping',
+				target: 'host',
+				step: 'first',
+				composed: true,
+				bubbles: true,
+				trusted: false,
+				detail: { ok: true },
+			},
+			{
+				type: 'ping',
+				target: 'host',
+				step: 'second',
+				composed: true,
+				bubbles: true,
+				trusted: false,
+				detail: { ok: true },
+			},
+		]);
+	});
+
+	it('records two synchronous dispatches of the same Event object once each', async () => {
+		const observation = await capture('reused-event-sync');
+		const pings = observation.channels.events.history.filter((event) => event.type === 'ping');
+		expect(pings).toEqual([
+			{
+				type: 'ping',
+				target: 'host',
+				step: 'burst',
+				composed: true,
+				bubbles: true,
+				trusted: false,
+				detail: { ok: true },
+			},
+			{
+				type: 'ping',
+				target: 'host',
+				step: 'burst',
+				composed: true,
+				bubbles: true,
+				trusted: false,
+				detail: { ok: true },
+			},
+		]);
+	});
+
+	it('records a reused Event object reinitialized to another declared type synchronously', async () => {
+		const observation = await capture('reused-event-retyped');
+		expect(observation.channels.events.history).toEqual([
+			{
+				type: 'ping',
+				target: null,
+				step: 'retype',
+				composed: true,
+				bubbles: true,
+				trusted: false,
+				detail: null,
+			},
+			{
+				type: 'pong',
+				target: null,
+				step: 'retype',
+				composed: true,
+				bubbles: true,
+				trusted: false,
+				detail: null,
+			},
+		]);
+	});
+
+	it('does not let an ancestor observing a different event type suppress a non-composed inner event', async () => {
+		const observation = await capture('non-composed-different-type');
+		expect(observation.channels.events.history).toEqual([
+			{
+				type: 'inner-ping',
+				target: 'inner',
+				step: 'trigger',
+				composed: false,
+				bubbles: false,
+				trusted: false,
+				detail: null,
+			},
+		]);
+	});
+
 	it('does not let an earlier event satisfy a later step', async () => {
 		await expect(capture('earlier')).rejects.toThrow(
 			"Expected event 'announce' since step 'activate'; saw no declared event."
