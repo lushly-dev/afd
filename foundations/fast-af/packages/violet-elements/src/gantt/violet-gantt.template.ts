@@ -168,7 +168,7 @@ export const template = html<VioletGantt>`
     <div
       class="viewport"
       part="viewport"
-      tabindex="${(x) => (x.renderedRows.length === 0 ? "0" : null)}"
+      tabindex="${(x) => (x.renderedRows.length === 0 ? "0" : "-1")}"
       @scroll="${(x) => {
         x.handleScroll();
         return true;
