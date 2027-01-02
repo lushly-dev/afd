@@ -556,6 +556,63 @@ describe('updateVersionPr', () => {
 		);
 	});
 
+	it('removes later Windows junctions and files after an unlink failure', async (t) => {
+		const { unlinkNodeModules } = await import('./release-version-pr.mjs');
+		const candidate = mkdtempSync(join(tmpdir(), 'afd-links-'));
+		t.after(() => rmSync(candidate, { recursive: true, force: true }));
+		const modules = join(candidate, 'node_modules');
+		const blocked = join(modules, 'blocked');
+		const link = join(modules, 'link');
+		const copy = join(modules, 'copy');
+		mkdirSync(blocked, { recursive: true });
+		// A directory requires rmdir on Unix too. Exercise an actual junction on Windows.
+		if (process.platform === 'win32') symlinkSync(blocked, link, 'junction');
+		else mkdirSync(link);
+		writeFileSync(copy, 'copy');
+		assert.throws(
+			() =>
+				unlinkNodeModules(
+					candidate,
+					[
+						{ path: blocked, kind: 'file' },
+						{ path: link, kind: 'link' },
+						{ path: copy, kind: 'file' },
+					],
+					'win32'
+				),
+			{ path: blocked }
+		);
+		assert.ok(existsSync(blocked));
+		assert.equal(existsSync(link), false);
+		assert.equal(existsSync(copy), false);
+	});
+
+	it('removes the worktree even when a temporary node_modules entry cannot be unlinked', async (t) => {
+		const { root, nm } = fixture(t);
+		let directory;
+		await assert.rejects(
+			updateVersionPr({
+				root,
+				route: 'npm-main',
+				repository: 'fixture/repo',
+				readToken: 'fixture',
+				api: fakeApi().api,
+				versionCommand(candidate) {
+					directory = dirname(candidate);
+					t.after(() => rmSync(directory, { recursive: true, force: true }));
+					const copy = join(candidate, 'node_modules', '.sentinel');
+					rmSync(copy);
+					mkdirSync(copy);
+				},
+			}),
+			(error) => ['EISDIR', 'EPERM'].includes(error.code)
+		);
+		assert.equal(shell(root, 'git', ['worktree', 'list']).trim().split('\n').length, 1);
+		assert.equal(existsSync(directory), false);
+		assert.equal(readFileSync(join(nm, '.sentinel'), 'utf8'), 'intact\n');
+		assert.ok(existsSync(join(nm, '@changesets/cli')));
+	});
+
 	// Before #452 `changeset version` crashed on every push. The step must fail, and so the Release
 	// run, which is what scheduled-failure-issue.yml reports (#470), and must leave the PR alone.
 	it('fails the step and touches no branch or PR when versioning crashes (#470)', async (t) => {

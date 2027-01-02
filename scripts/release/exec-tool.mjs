@@ -27,7 +27,9 @@ const UNSAFE = /["%^&|<>\r\n]/;
 /** What to start and whether it needs cmd.exe, for a command on a platform. */
 export function toolCommand(command, platform = process.platform, exists = existsSync) {
 	// Windows paths are parsed as Windows paths whatever platform asks.
-	if (platform !== 'win32' || win32.extname(command) !== '') return { file: command, shell: false };
+	if (platform !== 'win32') return { file: command, shell: false };
+	const extension = win32.extname(command).toLowerCase();
+	if (extension) return { file: command, shell: extension === '.cmd' || extension === '.bat' };
 	if (/[\\/]/.test(command)) {
 		const shim = `${command}.cmd`;
 		return exists(shim) ? { file: shim, shell: true } : { file: command, shell: false };
@@ -42,7 +44,9 @@ export function windowsCommandLine(file, args) {
 			const text = String(argument);
 			if (UNSAFE.test(text))
 				throw new Error(`Refusing to pass ${JSON.stringify(text)} through cmd.exe`);
-			return text === '' || /\s/.test(text) ? `"${text}"` : text;
+			if (text && !/\s/.test(text)) return text;
+			// Double trailing backslashes so the downstream argv parser sees the closing quote.
+			return `"${text.replace(/\\+$/, '$&$&')}"`;
 		})
 		.join(' ');
 }

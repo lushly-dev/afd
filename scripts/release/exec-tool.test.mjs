@@ -15,13 +15,16 @@ import {
 const DRIVE = 'X:';
 
 test('outside Windows every command starts directly', () => {
-	for (const command of ['pnpm', 'git', '/repo/node_modules/.bin/lefthook'])
+	for (const command of ['pnpm', 'pnpm.cmd', 'git', '/repo/node_modules/.bin/lefthook'])
 		assert.deepEqual(toolCommand(command, 'linux'), { file: command, shell: false });
 });
 
 test('on Windows only shims go through cmd.exe', () => {
 	assert.deepEqual(toolCommand('pnpm', 'win32'), { file: 'pnpm', shell: true });
 	assert.deepEqual(toolCommand('git', 'win32'), { file: 'git', shell: false });
+	for (const file of ['pnpm.cmd', 'build.bat', `${DRIVE}\\My Tools\\RUN.CmD`]) {
+		assert.deepEqual(toolCommand(file, 'win32'), { file, shell: true });
+	}
 	const node = `${DRIVE}\\node\\node.exe`;
 	assert.deepEqual(toolCommand(node, 'win32'), { file: node, shell: false });
 	const bin = `${DRIVE}\\repo\\node_modules\\.bin\\lefthook`;
@@ -41,6 +44,12 @@ test('cmd.exe arguments are quoted when they hold spaces, and refused when cmd.e
 		windowsCommandLine('pnpm', ['pack', '--pack-destination', destination, '']),
 		`pnpm pack --pack-destination "${destination}" ""`
 	);
+	for (const suffix of ['\\', '\\\\']) {
+		assert.equal(
+			windowsCommandLine('pnpm', [destination + suffix, '--json']),
+			`pnpm "${destination}${suffix}${suffix}" --json`
+		);
+	}
 	for (const unsafe of ['%PATH%', 'a&b', 'a|b', 'a>b', 'a<b', 'a^b', 'say "hi"', 'a\nb'])
 		assert.throws(() => windowsCommandLine('pnpm', [unsafe]), /Refusing to pass/);
 });
