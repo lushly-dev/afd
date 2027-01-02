@@ -339,6 +339,255 @@ describe("violet-color-picker", () => {
     expect(input.value).toBe("#146ba0");
   });
 
+  it("moves Hue by 1 per arrow key from #181b1a and #2c5e4b, keeps 360, and preserves hue across lightness extremes (#6741)", async () => {
+    const picker = await renderPicker("#181b1a");
+    await openEditor(picker);
+    const hueInput = picker.shadowRoot?.querySelector(`#${picker.hueInputId}`) as HTMLInputElement;
+    const lightnessInput = picker.shadowRoot?.querySelector(
+      `#${picker.lightnessInputId}`,
+    ) as HTMLInputElement;
+
+    const initialDarkHue = picker.hue;
+    hueInput.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await nextFrame();
+    expect(picker.hue).toBe(initialDarkHue + 1);
+    expect(hueInput.value).toBe(String(initialDarkHue + 1));
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await nextFrame();
+    expect(picker.hue).toBe(initialDarkHue);
+    expect(hueInput.value).toBe(String(initialDarkHue));
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await nextFrame();
+    expect(picker.hue).toBe(initialDarkHue - 1);
+    expect(hueInput.value).toBe(String(initialDarkHue - 1));
+
+    picker.value = "#2c5e4b";
+    await nextFrame();
+    const initialMintHue = picker.hue;
+    hueInput.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await nextFrame();
+    expect(picker.hue).toBe(initialMintHue + 1);
+    expect(hueInput.value).toBe(String(initialMintHue + 1));
+
+    // Moving Hue to 360 stays at 360 rather than wrapping back to 0.
+    hueInput.value = "360";
+    hueInput.dispatchEvent(new Event("input", { bubbles: true }));
+    hueInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+    expect(picker.hue).toBe(360);
+    expect(hueInput.value).toBe("360");
+
+    // Moving Lightness to 0 or 100 and back preserves the chosen hue and saturation.
+    picker.value = "#146ba0";
+    await nextFrame();
+    const chosenHue = picker.hue;
+    const chosenSaturation = picker.saturation;
+    const chosenLightness = picker.lightness;
+
+    lightnessInput.value = "0";
+    lightnessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    lightnessInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+    expect(picker.hue).toBe(chosenHue);
+    expect(picker.saturation).toBe(chosenSaturation);
+    expect(hueInput.value).toBe(String(chosenHue));
+    expect(picker.value).toBe("#000000");
+
+    lightnessInput.value = "100";
+    lightnessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    lightnessInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+    expect(picker.hue).toBe(chosenHue);
+    expect(picker.saturation).toBe(chosenSaturation);
+    expect(hueInput.value).toBe(String(chosenHue));
+    expect(picker.value).toBe("#ffffff");
+
+    lightnessInput.value = String(chosenLightness);
+    lightnessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    lightnessInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+    expect(picker.hue).toBe(chosenHue);
+    expect(picker.saturation).toBe(chosenSaturation);
+    expect(picker.value).toBe("#14699f");
+  });
+
+  it("keeps preserved slider positions when blurring the unedited hex field (#6741)", async () => {
+    const picker = await renderPicker("#146ba0");
+    const hexInput = await openEditor(picker);
+    const hueInput = picker.shadowRoot?.querySelector(`#${picker.hueInputId}`) as HTMLInputElement;
+    const lightnessInput = picker.shadowRoot?.querySelector(
+      `#${picker.lightnessInputId}`,
+    ) as HTMLInputElement;
+
+    const chosenHue = picker.hue;
+    const chosenSaturation = picker.saturation;
+    const chosenLightness = picker.lightness;
+
+    lightnessInput.value = "0";
+    lightnessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    lightnessInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+
+    // Closing, reopening (auto-focusing the hex field), and tabbing out must not reset hue/saturation.
+    picker.close();
+    await nextFrame();
+    await nextFrame();
+    await openEditor(picker);
+    await userEvent.tab();
+    await nextFrame();
+    expect(picker.hue).toBe(chosenHue);
+    expect(picker.saturation).toBe(chosenSaturation);
+    expect(hueInput.value).toBe(String(chosenHue));
+
+    lightnessInput.value = String(chosenLightness);
+    lightnessInput.dispatchEvent(new Event("input", { bubbles: true }));
+    lightnessInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+    expect(picker.value).toBe("#14699f");
+
+    // Blurring the unedited hex field at Hue 360 keeps 360 instead of snapping to 0.
+    hueInput.value = "360";
+    hueInput.dispatchEvent(new Event("input", { bubbles: true }));
+    hueInput.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextFrame();
+    hexInput.focus();
+    await userEvent.tab();
+    await nextFrame();
+    expect(picker.hue).toBe(360);
+    expect(hueInput.value).toBe("360");
+  });
+
+  it("enters the empty state without throwing when the value attribute is removed (#6741)", async () => {
+    const picker = await renderPicker("#146ba0");
+    const form = picker.closest("form") as HTMLFormElement;
+    const hexInput = picker.shadowRoot?.querySelector(".hex-input") as HTMLInputElement;
+    picker.required = true;
+
+    expect(() => picker.removeAttribute("value")).not.toThrow();
+    await nextFrame();
+
+    expect(picker.value).toBe("");
+    expect(picker.hasAttribute("value")).toBe(false);
+    expect(picker.currentSelectedColor).toBe("");
+    expect(picker.hexDraft).toBe("");
+    expect(hexInput.value).toBe("");
+    expect(picker.panelTitleText).toBe("No color selected");
+    expect(picker.triggerValueText).toBe("Choose color");
+    expect(new FormData(form).get("accent-color")).toBeNull();
+    expect(picker.checkValidity()).toBe(false);
+  });
+
+  it("marks a non-hex value invalid, omits it from form submission, and does not show Selected color (#6741)", async () => {
+    const picker = await renderPicker("#146ba0");
+    const form = picker.closest("form") as HTMLFormElement;
+
+    picker.value = "red";
+    await nextFrame();
+
+    expect(picker.validity.badInput).toBe(true);
+    expect(picker.validity.valid).toBe(false);
+    expect(picker.checkValidity()).toBe(false);
+    expect(form.checkValidity()).toBe(false);
+    expect(new FormData(form).get("accent-color")).toBeNull();
+    expect(picker.panelTitleText).toBe("No color selected");
+
+    picker.required = true;
+    await nextFrame();
+    expect(picker.checkValidity()).toBe(false);
+
+    picker.value = "#2c5e4b";
+    await nextFrame();
+    expect(picker.validity.badInput).toBe(false);
+    expect(picker.checkValidity()).toBe(true);
+    expect(picker.panelTitleText).toBe("Selected color");
+    expect(new FormData(form).get("accent-color")).toBe("#2c5e4b");
+  });
+
+  it("reverts a previewed too-long hex entry back to the last committed color on blur or close and emits input (#6741)", async () => {
+    const picker = await renderPicker("#146ba0");
+    const events = trackEvents(picker);
+
+    const input = await openEditor(picker);
+    await userEvent.keyboard("#2c5e4b80");
+    await userEvent.tab();
+    await nextFrame();
+
+    expect(picker.value).toBe("#146ba0");
+    expect(input.value).toBe("#146ba0");
+    expect(events).toEqual([
+      { type: "input", value: "#2c5e4b" },
+      { type: "input", value: "#146ba0" },
+    ]);
+
+    // Closing the popover directly while hexDraft holds an invalid entry after a 6-digit preview
+    // (without blurring the hex field first) also reverts via #handleBeforeToggle.
+    events.length = 0;
+    input.value = "#2c5e4b";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.value = "#2c5e4b80";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(picker.value).toBe("#2c5e4b");
+
+    picker.close();
+    await nextFrame();
+    await nextFrame();
+
+    expect(picker.value).toBe("#146ba0");
+    expect(input.value).toBe("#146ba0");
+    expect(events).toEqual([
+      { type: "input", value: "#2c5e4b" },
+      { type: "input", value: "#146ba0" },
+    ]);
+  });
+
+  it("focuses the trigger on a failed submit of an empty required picker (#6741)", async () => {
+    document.body.innerHTML =
+      '<form><button type="button">Before</button><violet-color-picker label="Accent color" name="accent-color" required></violet-color-picker><button type="submit">Save</button></form>';
+    await customElements.whenDefined("violet-color-picker");
+    await nextFrame();
+    const form = document.querySelector("form") as HTMLFormElement;
+    const before = form.querySelector('button[type="button"]') as HTMLButtonElement;
+    const submit = form.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const picker = form.querySelector("violet-color-picker") as VioletColorPicker;
+    const trigger = picker.shadowRoot?.querySelector(".trigger") as HTMLButtonElement;
+
+    let submitted = false;
+    let invalidCount = 0;
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitted = true;
+    });
+    picker.addEventListener("invalid", () => {
+      invalidCount += 1;
+    });
+
+    before.focus();
+    expect(document.activeElement).toBe(before);
+    form.requestSubmit();
+    expect(submitted).toBe(false);
+    expect(invalidCount).toBe(1);
+    expect(document.activeElement).toBe(picker);
+    expect(picker.shadowRoot?.activeElement).toBe(trigger);
+
+    before.focus();
+    expect(document.activeElement).toBe(before);
+    await userEvent.click(submit);
+    expect(submitted).toBe(false);
+    expect(invalidCount).toBe(2);
+    expect(document.activeElement).toBe(picker);
+    expect(picker.shadowRoot?.activeElement).toBe(trigger);
+
+    before.focus();
+    expect(document.activeElement).toBe(before);
+    expect(picker.reportValidity()).toBe(false);
+    expect(document.activeElement).toBe(picker);
+    expect(picker.shadowRoot?.activeElement).toBe(trigger);
+  });
+
   it.each(["#146ba0", ""])(
     "restores the initial color %s and hex draft on form reset",
     async (initial) => {

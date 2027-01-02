@@ -4401,6 +4401,16 @@
             },
             {
               "kind": "method",
+              "name": "#revertInvalidHex",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "#scriptCause",
               "privacy": "private",
               "return": {
@@ -4453,6 +4463,10 @@
                   "type": {
                     "text": "boolean"
                   }
+                },
+                {
+                  "name": "syncChannels",
+                  "default": "true"
                 }
               ]
             },
@@ -5389,7 +5403,7 @@
                 {
                   "name": "value",
                   "type": {
-                    "text": "string"
+                    "text": "string | null | undefined"
                   }
                 }
               ]
@@ -5423,6 +5437,15 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "triggerElement",
+              "type": {
+                "text": "HTMLButtonElement | null"
+              },
+              "privacy": "private",
+              "readonly": true
             },
             {
               "kind": "field",
@@ -5735,6 +5758,14 @@
           ]
         },
         {
+          "kind": "variable",
+          "name": "colorValueConverter",
+          "type": {
+            "text": "object"
+          },
+          "default": "{ fromView(value: unknown): string { return value == null ? \"\" : String(value); }, toView(value: unknown): string | null { return value == null ? null : String(value); }, }"
+        },
+        {
           "kind": "function",
           "name": "hexToHsl",
           "return": {
@@ -5746,7 +5777,7 @@
             {
               "name": "value",
               "type": {
-                "text": "string"
+                "text": "string | null | undefined"
               }
             }
           ]
@@ -5763,7 +5794,7 @@
             {
               "name": "value",
               "type": {
-                "text": "string"
+                "text": "string | null | undefined"
               }
             }
           ]
@@ -5854,7 +5885,7 @@
             {
               "name": "value",
               "type": {
-                "text": "string"
+                "text": "string | null | undefined"
               }
             }
           ]
@@ -5923,6 +5954,14 @@
           "name": "clamp",
           "declaration": {
             "name": "clamp",
+            "module": "src/color-picker/violet-color-utils.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "colorValueConverter",
+          "declaration": {
+            "name": "colorValueConverter",
             "module": "src/color-picker/violet-color-utils.ts"
           }
         },

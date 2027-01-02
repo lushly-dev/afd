@@ -6,7 +6,7 @@ import {
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
 
-import { normalizeHexColor } from "../color-picker/violet-color-utils";
+import { colorValueConverter, normalizeHexColor } from "../color-picker/violet-color-utils";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 export type VioletColorSwatchShape = "square" | "circle";
@@ -50,17 +50,17 @@ const styles = css`
         box-shadow: inset 0 0 0 1px color-mix(in srgb, white 24%, transparent);
         overflow: hidden;
         background:
+            linear-gradient(var(--_swatch-color, transparent), var(--_swatch-color, transparent)),
             linear-gradient(45deg, color-mix(in srgb, var(--_text-primary) 6%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in srgb, var(--_text-primary) 6%, transparent) 75%),
-            linear-gradient(45deg, color-mix(in srgb, var(--_text-primary) 6%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in srgb, var(--_text-primary) 6%, transparent) 75%),
-            var(--_swatch-color, transparent);
+            linear-gradient(45deg, color-mix(in srgb, var(--_text-primary) 6%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in srgb, var(--_text-primary) 6%, transparent) 75%);
         background-position:
             0 0,
-            0.375rem 0.375rem,
-            0 0;
+            0 0,
+            0.375rem 0.375rem;
         background-size:
+            auto,
             0.75rem 0.75rem,
-            0.75rem 0.75rem,
-            auto;
+            0.75rem 0.75rem;
     }
 
     :host([shape="circle"]) .swatch {
@@ -129,7 +129,7 @@ export class VioletColorSwatch extends FASTElement {
   }
 }
 
-attr(VioletColorSwatch.prototype, "value");
+attr({ converter: colorValueConverter })(VioletColorSwatch.prototype, "value");
 attr(VioletColorSwatch.prototype, "label");
 attr({ mode: "boolean" })(VioletColorSwatch.prototype, "decorative");
 attr(VioletColorSwatch.prototype, "shape");
