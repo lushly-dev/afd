@@ -198,7 +198,7 @@ alfred/
 │   │   ├── __init__.py     # Re-exports AFDLinter, LintIssue, LintResult, Severity, Language
 │   │   ├── ambient.py      # Ambient time/randomness scanners (Python, Rust, C++)
 │   │   ├── linters.py      # AFDLinter multi-language architecture linter
-│   │   └── ts_scan.py      # TypeScript source masking and handler span scanner
+│   │   └── ts_scan.py      # TypeScript source masking, handler span and command-name scanner
 │   └── commands/
 │       ├── __init__.py             # Re-exports all commands
 │       ├── _error_contracts_ts.py  # TypeScript/JS parser for alfred_error_contracts

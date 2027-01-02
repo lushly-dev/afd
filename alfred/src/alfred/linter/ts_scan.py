@@ -1,12 +1,13 @@
 """Scanning of TypeScript source for the AFD linter.
 
 ``_mask_ts_source`` blanks string literals, comments and regex literals while
-keeping offsets, and ``_ts_handler_spans`` finds the inline handlers of
-``defineCommand(...)`` calls in the masked text.
+keeping offsets, ``_ts_handler_spans`` finds the inline handlers of
+``defineCommand(...)`` calls in the masked text, and ``_ts_command_names``
+reads their static string ``name`` properties.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 # One bracket matcher for every masked-source scanner: the Rust and C++ scans in ambient.py use it too.
 from alfred.linter.ambient import _CLOSERS, _OPENERS, _match_close
@@ -15,6 +16,13 @@ _DEFINE_COMMAND_RE = re.compile(r"\bdefineCommand\b")
 # A `handler` property at the start of an options-object property:
 # `handler: ...`, `handler(...)`, `async handler(...)` or `handler<T>(...)`.
 _HANDLER_KEY_RE = re.compile(r"\s*(?:async\s+)?handler\s*[:(<]")
+# Top-level `name: '...'` (or quoted `'name'` / `"name"`) property in masked source,
+# where string literal and static template literal contents are blanked to whitespace.
+_NAME_PROP_RE = re.compile(
+    r"\s*(?P<key>name|(?P<kq>['\"])\s*(?P=kq))\s*:\s*"
+    r"(?P<vq>['\"`])(?P<val>\s*)(?P=vq)(?:\s+(?:as|satisfies)\s+.*|\s*)$",
+    re.DOTALL,
+)
 
 
 def _mask_ts_source(content: str) -> str:
@@ -226,33 +234,40 @@ def _opens_type_arguments(masked: str, k: int, limit: int) -> bool:
     return False
 
 
-def _ts_handler_spans(masked: str) -> list[tuple[int, int]]:
-    """Source spans of the inline handlers of ``defineCommand(...)`` calls.
-
-    Only the ``handler`` property at the top level of the options object
-    counts. A handler passed by reference (``handler: runCreate``) yields a
-    span holding just that name, so its body elsewhere is not checked.
-    """
-    spans: list[tuple[int, int]] = []
+def _iter_define_command_properties(masked: str) -> Iterator[tuple[int, int]]:
+    """Yield ``(start, end)`` spans for each top-level property of ``defineCommand({...})``."""
+    n = len(masked)
     for match in _DEFINE_COMMAND_RE.finditer(masked):
         k = match.end()
-        while k < len(masked) and masked[k].isspace():
+        while k < n and masked[k].isspace():
             k += 1
-        if k < len(masked) and masked[k] == "<":
+        if k < n and masked[k] == "<":
             # Skip explicit type arguments: defineCommand<Input, Output>(...).
             angle = 0
-            while k < len(masked):
-                if masked[k] == "<":
+            depth = 0
+            while k < n:
+                ch = masked[k]
+                if ch in _OPENERS:
+                    depth += 1
+                elif ch in _CLOSERS:
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif ch == ";" and depth == 0:
+                    break
+                elif ch == "<":
                     angle += 1
-                elif masked[k] == ">" and masked[k - 1] != "=":
+                elif ch == ">" and masked[k - 1] != "=":
                     angle -= 1
                     if angle == 0:
                         k += 1
                         break
                 k += 1
-            while k < len(masked) and masked[k].isspace():
+            if angle != 0:
+                continue
+            while k < n and masked[k].isspace():
                 k += 1
-        if k >= len(masked) or masked[k] != "(":
+        if k >= n or masked[k] != "(":
             continue  # an import or other mention, not a call
         call_end = _match_close(masked, k)
         brace = masked.find("{", k, call_end)
@@ -263,7 +278,34 @@ def _ts_handler_spans(masked: str) -> list[tuple[int, int]]:
         pos = brace + 1
         while pos < obj_end:
             prop_end = _property_end(masked, pos, obj_end)
-            if _HANDLER_KEY_RE.match(masked, pos, prop_end):
-                spans.append((pos, prop_end))
+            yield pos, prop_end
             pos = prop_end + 1
-    return spans
+
+
+def _ts_handler_spans(masked: str) -> list[tuple[int, int]]:
+    """Source spans of the inline handlers of ``defineCommand(...)`` calls.
+
+    Only the ``handler`` property at the top level of the options object
+    counts. A handler passed by reference (``handler: runCreate``) yields a
+    span holding just that name, so its body elsewhere is not checked.
+    """
+    return [
+        (pos, prop_end)
+        for pos, prop_end in _iter_define_command_properties(masked)
+        if _HANDLER_KEY_RE.match(masked, pos, prop_end)
+    ]
+
+
+def _ts_command_names(content: str, masked: str) -> list[tuple[int, str]]:
+    """``(offset, name)`` for static string ``name`` properties of ``defineCommand({...})``."""
+    names: list[tuple[int, str]] = []
+    for pos, prop_end in _iter_define_command_properties(masked):
+        match = _NAME_PROP_RE.fullmatch(masked, pos, prop_end)
+        if match is None:
+            continue
+        if match.group("kq") is not None:
+            key = content[match.start("key") + 1 : match.end("key") - 1]
+            if key != "name":
+                continue
+        names.append((match.start("key"), content[match.start("val") : match.end("val")]))
+    return names
