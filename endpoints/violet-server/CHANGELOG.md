@@ -1,5 +1,13 @@
 # @lushly-dev/violet-server
 
+## 0.3.0-preview.11
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @lushly-dev/violet-core@0.3.0-preview.11
+  - @lushly-dev/violet-afd@0.3.0-preview.11
+
 ## 0.3.0-preview.10
 
 ### Patch Changes

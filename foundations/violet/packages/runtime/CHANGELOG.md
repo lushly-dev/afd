@@ -1,5 +1,11 @@
 # @lushly-dev/violet-runtime
 
+## 0.3.0-preview.11
+
+### Patch Changes
+
+- [#6688](https://github.com/lushly-dev/afd/pull/6688) [`d84b17a`](https://github.com/lushly-dev/afd/commit/d84b17ace4fbc17973b2b250dcf8b39a06bb61f3) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep the page and saved theme in sync when you apply a theme while another theme is switching.
+
 ## 0.3.0-preview.10
 
 ### Patch Changes

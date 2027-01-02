@@ -1,5 +1,19 @@
 # Change Log - @microsoft/fast-element
 
+## 3.1.4-preview.4
+
+### Patch Changes
+
+- [#6817](https://github.com/lushly-dev/afd/pull/6817) [`b1cc9f1`](https://github.com/lushly-dev/afd/commit/b1cc9f14fe964902c5e32abe03816ebb785c306d) Thanks [@Falkicon](https://github.com/Falkicon)! - Release external binding subscriptions on disconnect, including dependencies acquired after reconnect. Clear stale observation records and run orchestrated cleanup once per connection.
+
+- [#6884](https://github.com/lushly-dev/afd/pull/6884) [`f1463d7`](https://github.com/lushly-dev/afd/commit/f1463d7584f994e3aa92c9c08b481327f9dfef61) Thanks [@Falkicon](https://github.com/Falkicon)! - Injected properties with `respectConnection: true` now return the new container's value after a FAST element moves ([#6719](https://github.com/lushly-dev/afd/issues/6719)).
+
+- [#6821](https://github.com/lushly-dev/afd/pull/6821) [`6389c81`](https://github.com/lushly-dev/afd/commit/6389c81dbc498b65178eee754974202aa8bee029) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep attributes and properties in sync after a change callback or converter throws. Restore the current event after a nested event handler returns or a handler throws.
+
+- [#6812](https://github.com/lushly-dev/afd/pull/6812) [`d0427ce`](https://github.com/lushly-dev/afd/commit/d0427ced06243cd16319397b069ca8115a77daf6) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep repeat positions current after sorting, reversing and updating hydrated lists. Sorting and reversing observed arrays no longer add a `sorted` key.
+
+- [#6805](https://github.com/lushly-dev/afd/pull/6805) [`ead816f`](https://github.com/lushly-dev/afd/commit/ead816fb34f439cf4905f8ba0111ae8237663b18) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix `render()` so replacing an item updates the existing view when the template stays the same. Hydrated child bindings can now read `parent` and `parentContext` on first bind.
+
 ## 3.1.4-preview.3
 
 ### Patch Changes

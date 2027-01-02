@@ -1,5 +1,15 @@
 # @lushly-dev/specimen-afd
 
+## 2.2.0-preview.11
+
+### Minor Changes
+
+- [#6777](https://github.com/lushly-dev/afd/pull/6777) [`b63ea85`](https://github.com/lushly-dev/afd/commit/b63ea854ba33aa134ff793eba0eed9f96158197b) Thanks [@Falkicon](https://github.com/Falkicon)! - Record `absent: true` on `ExpectationRecord` for absent event expectations so coverage claims on `event:<name>` stay `asserted` when only an `absent: true` expectation ran, and record the matching capture's own checkpoint in event coverage evidence ([#6732](https://github.com/lushly-dev/afd/issues/6732)).
+
+- [#6863](https://github.com/lushly-dev/afd/pull/6863) [`34c253c`](https://github.com/lushly-dev/afd/commit/34c253c40f1faaf88815c3d2dd68552b59a9e621) Thanks [@Falkicon](https://github.com/Falkicon)! - Withdrawing a `panel-review` run now marks provisional `answer` decision records created by that run as withdrawn (`withdrawn: true`, `withdrawnAt`, `withdrawnReason`) without modifying person-made answers or other runs, and `specimen-review` and `decision-list` exclude withdrawn provisional panel answers so questions answered only by the withdrawn panel reopen ([#6754](https://github.com/lushly-dev/afd/issues/6754)).
+
+- [#6879](https://github.com/lushly-dev/afd/pull/6879) [`d506917`](https://github.com/lushly-dev/afd/commit/d506917421fa142a4e37c84abf288f8c654fd2cb) Thanks [@Falkicon](https://github.com/Falkicon)! - Pattern coverage (`patterns@1`) now marks `complete: false` and sets `reason` when an explicit `pattern` filter matches no implementations, while leaving components with no applicable patterns complete when no `pattern` filter is given ([#6774](https://github.com/lushly-dev/afd/issues/6774)).
+
 ## 2.2.0-preview.10
 
 ### Minor Changes
