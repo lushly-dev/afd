@@ -8,32 +8,39 @@ import { createAppTestKernel } from '@lushly-dev/loam-testing';
 import { type Browser, chromium } from 'playwright';
 import { build, type Rolldown } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { buildInspectorPage, openInspector } from './inspector-page.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 let browser: Browser;
 let script: string;
+let pageScript: string;
 
 beforeAll(async () => {
-	const built = (await build({
-		root: ROOT,
-		configFile: false,
-		logLevel: 'silent',
-		build: {
-			write: false,
-			lib: {
-				entry: `${ROOT}src/elements/token-tree-inspector.ts`,
-				formats: ['iife'],
-				name: 'Inspector',
+	const [built, bundledPage, launched] = await Promise.all([
+		build({
+			root: ROOT,
+			configFile: false,
+			logLevel: 'silent',
+			build: {
+				write: false,
+				lib: {
+					entry: `${ROOT}src/elements/token-tree-inspector.ts`,
+					formats: ['iife'],
+					name: 'Inspector',
+				},
 			},
-		},
-	})) as Rolldown.RolldownOutput[];
+		}) as Promise<Rolldown.RolldownOutput[]>,
+		buildInspectorPage(),
+		chromium.launch(),
+	]);
 	script = built[0]?.output[0].code ?? '';
-	browser = await chromium.launch();
+	pageScript = bundledPage;
+	browser = launched;
 }, 60_000);
 afterAll(() => browser?.close());
 
 interface Edit {
-	type: string;
+	type?: string;
 	from: string | number;
 	/** A value a command gives the token before the person edits it. */
 	between?: string;
@@ -64,14 +71,14 @@ async function weightAfter(
 			...at,
 			token,
 			value,
-			metadata: { type },
+			...(type ? { metadata: { type } } : {}),
 		});
 		expect(added.success, JSON.stringify(added.error)).toBe(true);
 	}
 	const added = await kernel.call('violet-token-add', {
 		...at,
 		value: from,
-		...(targets ? {} : { metadata: { type } }),
+		...(!targets && type ? { metadata: { type } } : {}),
 	});
 	expect(added.success, JSON.stringify(added.error)).toBe(true);
 	if (between) await kernel.call('violet-token-override', { ...at, value: between });
@@ -158,6 +165,36 @@ it.each([
 		{ type: 'number', from: '{weight.missing}', targets: {}, typed: '12' },
 		'{weight.missing}',
 	],
+	[
+		'a broken alias on a number token',
+		{ type: 'number', from: '{weight.missing}', typed: '12' },
+		12,
+	],
+	[
+		'a broken alias on a font weight token',
+		{ type: 'fontWeight', from: '{weight.missing}', typed: '600' },
+		600,
+	],
+	[
+		'a broken alias over a number in lineage',
+		{ from: 700, between: '{weight.missing}', typed: '600' },
+		600,
+	],
+	[
+		'a broken alias repaired to a valid alias on an untyped token',
+		{
+			type: 'number',
+			from: '{weight.missing}',
+			targets: { 'weight.base': 8 },
+			typed: '{weight.base}',
+		},
+		'{weight.base}',
+	],
+	[
+		'digits over a broken alias on a text token',
+		{ type: 'string', from: '{weight.missing}', typed: '0012' },
+		'0012',
+	],
 	['a decimal opacity', { type: 'number', from: 0.5, typed: '0.75' }, 0.75],
 	['zero', { type: 'number', from: 0.5, typed: '0' }, 0],
 	['a font weight given by name', { type: 'fontWeight', from: 700, typed: 'bold' }, 'bold'],
@@ -170,4 +207,37 @@ it.each([
 	['digits in a text token', { type: 'string', from: '700', typed: '600' }, '600'],
 ])('exports %s after a change in the inspector', async (_case, edit, expected) => {
 	expect(await weightAfter('inspector', edit)).toBe(expected);
+});
+
+it('lets a broken color alias be edited and staged in the inspector', async () => {
+	const inspector = await openInspector(browser, pageScript, {
+		tokens: [{ token: 'color.broken', value: '{color.missing}', type: 'color' }],
+	});
+	try {
+		await inspector.select('example#color.broken');
+		const textbox = inspector.page.getByRole('textbox', { name: 'Token value' });
+		const stageButton = inspector.page.getByRole('button', { name: 'Stage change' });
+		const alert = inspector.page.locator('[role=alert]');
+		await expect.poll(() => alert.textContent()).toContain('color.missing');
+		expect(await textbox.inputValue()).toBe('{color.missing}');
+		expect(await textbox.isEditable()).toBe(true);
+		expect(await stageButton.isEnabled()).toBe(true);
+
+		await textbox.fill('#112233');
+		await stageButton.click();
+		const applyButton = inspector.page.getByRole('button', { name: 'Apply' });
+		await applyButton.waitFor();
+		await expect.poll(() => applyButton.isEnabled()).toBe(true);
+		await applyButton.click();
+		await expect.poll(() => alert.textContent()).toBe('');
+
+		const exported = await inspector.call<{ content: { files: { content: string }[] } }>(
+			'violet-tree-export',
+			{}
+		);
+		const files = exported.content.files.map(({ content }) => JSON.parse(content));
+		expect(files.find((file) => file.color?.broken)?.color.broken.$value).toBe('#112233');
+	} finally {
+		await inspector.close();
+	}
 });
