@@ -137,7 +137,8 @@ fn follow(
     // When it went away: when the store took it out of All Mail, which a
     // move into trash or junk, or a pass that found it there, does at once
     // with its categories. A mark or a move between trash and junk while
-    // it is away leaves that moment as it was.
+    // it is away leaves that moment as it was. If All Mail is the target,
+    // show_moved has already added a new, open observation there.
     let away_since: Option<i64> = if going {
         None
     } else {
@@ -149,12 +150,12 @@ fn follow(
                    AND mailbox.account_id = (SELECT account_id FROM mailbox WHERE id = ?1)
                    AND observation.validity = mailbox.validity
                    AND observation.provider_id = ?2
+                   AND observation.ended_at IS NOT NULL
                  ORDER BY observation.id DESC LIMIT 1",
                 params![to, provider_id],
                 |row| row.get(0),
             )
             .optional()?
-            .flatten()
     };
     let mut statement = transaction.prepare_cached(
         "SELECT mailbox.id, mailbox.validity, mailbox.role = 'all',

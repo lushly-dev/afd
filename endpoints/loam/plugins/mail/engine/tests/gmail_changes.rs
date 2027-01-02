@@ -217,6 +217,22 @@ impl Fixture {
             .unwrap()
     }
 
+    fn move_all(&self, from: &str, to: &str) {
+        let made = self.person(
+            "mail-selection-create",
+            json!({ "mailbox": self.mailbox(from) }),
+        );
+        assert_eq!(made["success"], true, "{made}");
+        self.changed(
+            "mail-label",
+            json!({
+                "selection": made["data"]["selection"],
+                "expectedCount": made["data"]["count"],
+                "mailbox": self.mailbox(to),
+            }),
+        );
+    }
+
     /// Each current place in the store: its mailbox's key and the message's
     /// subject.
     fn shown(&self) -> Vec<(String, String)> {
@@ -746,31 +762,28 @@ fn a_mark_in_the_trash_still_lets_its_undo_put_the_category_back() {
 }
 
 #[test]
+fn trash_then_all_mail_puts_the_category_back_before_sync() {
+    let fixture = Fixture::new();
+    let message = fixture.message("n0");
+    fixture.changed("mail-trash", json!({ "messages": [message] }));
+    fixture.move_all("TRASH", "ALL");
+
+    let shown = fixture.shown();
+    assert!(shown.contains(&("ALL".into(), "About n0".into())));
+    assert!(shown.contains(&("CATEGORY_UPDATES".into(), "About n0".into())));
+    fixture.shown_as_synced();
+}
+
+#[test]
 fn trash_then_spam_then_the_inbox_puts_the_category_back() {
     let fixture = Fixture::new();
     let message = fixture.message("n0");
     fixture.changed("mail-trash", json!({ "messages": [message] }));
     fixture.shown_as_synced();
-    // Each move names the mailbox the message is in: it is in no other.
-    let moved = |from: &str, to: &str| {
-        let made = fixture.person(
-            "mail-selection-create",
-            json!({ "mailbox": fixture.mailbox(from) }),
-        );
-        assert_eq!(made["success"], true, "{made}");
-        fixture.changed(
-            "mail-label",
-            json!({
-                "selection": made["data"]["selection"],
-                "expectedCount": made["data"]["count"],
-                "mailbox": fixture.mailbox(to),
-            }),
-        );
-    };
-    moved("TRASH", "SPAM");
+    fixture.move_all("TRASH", "SPAM");
     assert!(fixture.labels("m0").contains(&"SPAM".to_string()));
     fixture.shown_as_synced();
-    moved("SPAM", "INBOX");
+    fixture.move_all("SPAM", "INBOX");
     let labels = fixture.labels("m0");
     assert!(
         labels.contains(&"CATEGORY_UPDATES".to_string()),
