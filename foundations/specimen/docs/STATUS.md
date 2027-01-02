@@ -96,6 +96,8 @@ One rule is not on the issues: an issue that adds a decision, note, job or patte
 
 ## Session log
 
+- **2027-01-01** ([#6732](https://github.com/lushly-dev/afd/issues/6732), in progress). Coverage no longer treats an `absent: true` event expectation as proof that an `event:<name>` obligation fired: `ExpectationRecord` records `absent: true` when an event expectation checks for absence, and `unproven()` requires a non-absent event expectation. Event obligation evidence now reads the matching capture's own checkpoint and element instead of taking the first target for the specimen id. Verified with `vitest run src/coverage.test.ts src/events.test.ts src/coverage-evidence-count.test.ts` after confirming the two new regression tests failed on `main`.
+
 - **2027-01-01** ([#1967](https://github.com/lushly-dev/afd/issues/1967), in progress). Capture and point contexts accept a primary pointer type. The point and set tests failed before the change and passed afterward. Chromium confirmed both pointer types and the default at a fixed viewport in the driver tests. Pattern gates and implementation limits wait for the reader rollout in [#5596](https://github.com/lushly-dev/afd/issues/5596).
 
 - **2027-01-01** ([#6436](https://github.com/lushly-dev/afd/issues/6436), merged in [#6620](https://github.com/lushly-dev/afd/pull/6620)). A one-component pack build remounts only examples owned by that component. Both capture passes still include cases that render it inside another component. Verified with `vitest run src/pack-select.test.ts` and byte comparisons of the field and nested option records from 33 synthetic cases.

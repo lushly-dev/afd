@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSpecimenBench, type SpecimenBench } from './bench.js';
 import * as scenarioSupport from './browser/expectations.js';
@@ -375,4 +377,180 @@ describe('specimen-coverage', () => {
 			code: 'CAPTURE_SET_NOT_FOUND',
 		});
 	});
+});
+
+describe('event coverage claims and checkpoint evidence', () => {
+	let root: string;
+	let eventBench: SpecimenBench;
+
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), 'specimen-coverage-events-'));
+		await writeFile(
+			join(root, 'custom-elements.json'),
+			JSON.stringify({
+				schemaVersion: '1.0.0',
+				modules: [
+					{
+						kind: 'javascript-module',
+						path: 'events.specimens.ts',
+						declarations: [
+							{
+								kind: 'class',
+								name: 'FixtureEventBox',
+								customElement: true,
+								tagName: 'fixture-event-box',
+								attributes: [{ name: 'open', type: { text: 'boolean' }, default: 'false' }],
+								events: [{ name: 'changed' }],
+							},
+						],
+					},
+				],
+			})
+		);
+		await writeFile(
+			join(root, 'events.specimens.ts'),
+			`
+class FixtureEventBox extends HTMLElement {
+	connectedCallback() {
+		this.tabIndex = 0;
+		this.style.display = 'block';
+		this.style.height = '20px';
+	}
+}
+if (!customElements.get('fixture-event-box'))
+	customElements.define('fixture-event-box', FixtureEventBox);
+
+function box(fireOnClick = false, open = false) {
+	const element = document.createElement('fixture-event-box');
+	if (open) element.setAttribute('open', '');
+	if (fireOnClick)
+		element.addEventListener('click', () => element.dispatchEvent(new CustomEvent('changed')));
+	return element;
+}
+
+export const AbsentEvent = {
+	render: () => box(false),
+	targets: { box: { selector: 'fixture-event-box' } },
+	events: [{ type: 'changed', target: 'box' }],
+	scenario: [
+		{ id: 'idle', action: { focus: 'box' } },
+		{
+			id: 'no-change',
+			expect: { event: 'changed', target: 'box', since: 'idle', absent: true, timeoutMs: 20 },
+		},
+	],
+	coverage: [
+		{
+			target: 'box',
+			obligation: 'event:changed',
+			checkpoint: 'after-run',
+			expectations: ['no-change'],
+		},
+	],
+};
+
+export const SeenEvent = {
+	render: () => box(true),
+	targets: { box: { selector: 'fixture-event-box' } },
+	events: [{ type: 'changed', target: 'box' }],
+	scenario: [
+		{ id: 'activate', action: { click: 'box' } },
+		{ id: 'saw-change', expect: { event: 'changed', target: 'box', since: 'activate' } },
+	],
+	coverage: [
+		{
+			target: 'box',
+			obligation: 'event:changed',
+			checkpoint: 'after-run',
+			expectations: ['saw-change'],
+		},
+	],
+};
+
+export const TwoCheckpoints = {
+	render: () => box(true, true),
+	targets: { box: { selector: 'fixture-event-box' } },
+	events: [{ type: 'changed', target: 'box' }],
+	scenario: [
+		{ id: 'activate', action: { click: 'box' } },
+		{ id: 'saw-change', expect: { event: 'changed', target: 'box', since: 'activate' } },
+		{ id: 'is-open', expect: { target: 'box', state: { attribute: 'open', equals: '' } } },
+		{ capture: 'early' },
+	],
+	coverage: [
+		{
+			target: 'box',
+			obligation: 'property:open=true',
+			checkpoint: 'early',
+			expectations: ['is-open'],
+		},
+	],
+};
+`
+		);
+		await writeFile(
+			join(root, 'specimen.config.json'),
+			JSON.stringify({
+				manifest: './custom-elements.json',
+				specimens: [
+					{
+						id: 'absent-event',
+						title: 'Events/Absent',
+						module: './events.specimens.ts',
+						exportName: 'AbsentEvent',
+					},
+					{
+						id: 'seen-event',
+						title: 'Events/Seen',
+						module: './events.specimens.ts',
+						exportName: 'SeenEvent',
+					},
+					{
+						id: 'two-checkpoints',
+						title: 'Events/TwoCheckpoints',
+						module: './events.specimens.ts',
+						exportName: 'TwoCheckpoints',
+					},
+				],
+			})
+		);
+		eventBench = await createSpecimenBench({ root });
+	}, 60_000);
+
+	afterAll(async () => {
+		await eventBench?.close();
+		if (root) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	});
+
+	it('keeps an event obligation asserted when its only expectation is absent, while verifying one that saw it', async () => {
+		const absentRun = await eventBench.coverage({ filter: { ids: ['absent-event'] } });
+		const absentEvent = absentRun.components
+			.find((component) => component.tag === 'fixture-event-box')
+			?.obligations.find((item) => item.id === 'event:changed');
+		expect(absentEvent?.level).toBe('asserted');
+		expect(absentEvent?.reason).toBe("No expectation it names saw the event 'changed'.");
+
+		const seenRun = await eventBench.coverage({ filter: { ids: ['seen-event'] } });
+		const seenEvent = seenRun.components
+			.find((component) => component.tag === 'fixture-event-box')
+			?.obligations.find((item) => item.id === 'event:changed');
+		expect(seenEvent?.level).toBe('verified');
+		expect(seenEvent?.reason).toBeUndefined();
+
+		expect(coverageRunSchema.parse(absentRun)).toBeTruthy();
+		expect(coverageRunSchema.parse(seenRun)).toBeTruthy();
+	}, 60_000);
+
+	it('names both early and after-run checkpoints when both captures hold the event', async () => {
+		const multiRun = await eventBench.coverage({ filter: { ids: ['two-checkpoints'] } });
+		const multiEvent = multiRun.components
+			.find((component) => component.tag === 'fixture-event-box')
+			?.obligations.find((item) => item.id === 'event:changed');
+		expect(multiEvent?.level).toBe('represented');
+		expect(multiEvent?.evidence.map((item) => item.checkpoint).sort()).toEqual([
+			'after-run',
+			'early',
+		]);
+		expect(coverageRunSchema.parse(multiRun)).toBeTruthy();
+	}, 60_000);
 });

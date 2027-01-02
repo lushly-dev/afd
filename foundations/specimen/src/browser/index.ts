@@ -528,6 +528,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 					kind,
 					target: expectation.target ?? null,
 					...('event' in expectation ? { event: expectation.event } : {}),
+					...('event' in expectation && expectation.absent ? { absent: true } : {}),
 					...(detail === undefined ? {} : { detail }),
 				});
 		},
