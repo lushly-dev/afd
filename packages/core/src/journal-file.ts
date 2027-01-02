@@ -12,6 +12,7 @@ import {
 	type JournalRange,
 	type JournalRecord,
 	type JournalSink,
+	journalEntry,
 	journalRangeLast,
 	parseJournal,
 	selectJournalRange,
@@ -53,7 +54,7 @@ export class FileJournalSink implements JournalSink {
 	/** The last `seq` written, once the existing file has been read; unset by a failed write. */
 	private lastSeq: number | undefined;
 	/** Serializes appends so lines and `seq` values stay in order. */
-	private queue: Promise<unknown> = Promise.resolve();
+	private queue: Promise<void> = Promise.resolve();
 
 	constructor(readonly path: string) {}
 
@@ -68,7 +69,7 @@ export class FileJournalSink implements JournalSink {
 				else if (existing.unterminated) prefix = '\n';
 				await mkdir(dirname(this.path), { recursive: true });
 			}
-			const entry: JournalEntry = { seq: baseSeq + 1, ...record };
+			const entry = journalEntry(baseSeq + 1, record);
 			const line = `${prefix}${serializeJournalEntry(entry)}\n`;
 			// Part of the line may land before a write fails: the next append then reads the file again.
 			this.lastSeq = undefined;
@@ -76,8 +77,11 @@ export class FileJournalSink implements JournalSink {
 			this.lastSeq = entry.seq;
 			return entry;
 		});
-		// A failed append must not block the ones after it.
-		this.queue = write.catch(() => {});
+		// A failed append must not block the ones after it, and settled entries are not retained.
+		this.queue = write.then(
+			() => undefined,
+			() => undefined
+		);
 		return write;
 	}
 

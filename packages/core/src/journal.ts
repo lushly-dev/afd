@@ -137,6 +137,16 @@ export interface JournalSink {
 }
 
 /**
+ * Build a {@link JournalEntry} with `seq` first, ignoring any `seq` carried on `record`.
+ *
+ * @internal Shared by the sinks in this package; not exported from the package root.
+ */
+export function journalEntry(seq: number, record: JournalRecord): JournalEntry {
+	const { seq: _seq, ...rest } = record as JournalRecord & { seq?: unknown };
+	return { seq, ...rest };
+}
+
+/**
  * `range.last`, checked: undefined for none.
  *
  * @internal Shared by the sinks in this package; not exported from the package root.
@@ -195,7 +205,7 @@ export class MemoryJournalSink implements JournalSink {
 
 	async append(record: JournalRecord): Promise<JournalEntry> {
 		const last = this.entries[this.entries.length - 1];
-		const entry: JournalEntry = { seq: (last?.seq ?? 0) + 1, ...record };
+		const entry = journalEntry((last?.seq ?? 0) + 1, record);
 		this.entries.push(entry);
 		return entry;
 	}

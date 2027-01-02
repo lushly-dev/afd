@@ -10,6 +10,7 @@ import {
 	type JournalRange,
 	type JournalRecord,
 	type JournalSink,
+	journalEntry,
 	journalRangeLast,
 	serializeJournalEntry,
 } from './journal.js';
@@ -146,7 +147,7 @@ export class IndexedDbJournalSink implements JournalSink {
 	/** Counts {@link close} calls, so work started before one does not run after it. */
 	private generation = 0;
 	/** Settles once every append started so far has finished. */
-	private appending: Promise<unknown> = Promise.resolve();
+	private appending: Promise<void> = Promise.resolve();
 
 	constructor(options: IndexedDbJournalSinkOptions) {
 		if (typeof options?.name !== 'string' || options.name === '') {
@@ -231,7 +232,11 @@ export class IndexedDbJournalSink implements JournalSink {
 	/** Append `record` with the next `seq`. Takes the writer lock first (see {@link lock}). */
 	append(record: JournalRecord): Promise<JournalEntry> {
 		const appended = this.write(record);
-		this.appending = Promise.allSettled([this.appending, appended]);
+		const settled = appended.then(
+			() => undefined,
+			() => undefined
+		);
+		this.appending = Promise.all([this.appending, settled]).then(() => undefined);
 		return appended;
 	}
 
@@ -331,7 +336,7 @@ export class IndexedDbJournalSink implements JournalSink {
 		try {
 			const transaction = transact(db, 'readwrite');
 			const last = await settle(transaction.store.openCursor(null, 'prev'), 'read the last entry');
-			const entry: JournalEntry = { seq: ((last?.key as number | undefined) ?? 0) + 1, ...record };
+			const entry = journalEntry(((last?.key as number | undefined) ?? 0) + 1, record);
 			await settle(
 				transaction.store.add(JSON.parse(serializeJournalEntry(entry))),
 				'append an entry'

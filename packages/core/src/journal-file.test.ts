@@ -137,4 +137,43 @@ describe('FileJournalSink', () => {
 		expect((await torn.append(record('c'))).seq).toBe(2);
 		expect((await torn.read()).map((entry) => entry.command)).toEqual(['a', 'c']);
 	});
+
+	it('assigns consecutive seq numbers when a returned entry is appended again and after reopening (#6800)', async () => {
+		const path = await tempPath();
+		const sink = new FileJournalSink(path);
+		const first = await sink.append(record('a'));
+		const second = await sink.append(first);
+
+		const reopened = new FileJournalSink(path);
+		const third = await reopened.append(second);
+
+		expect([first.seq, second.seq, third.seq]).toEqual([1, 2, 3]);
+		expect((await reopened.read()).map((entry) => entry.seq)).toEqual([1, 2, 3]);
+	});
+
+	it('releases settled entries from the queue while reads still wait after a rejection (#6800)', async () => {
+		const path = await tempPath();
+		const sink = new FileJournalSink(path);
+		await sink.append(record('a'));
+
+		const queue = () => (sink as unknown as { queue: Promise<unknown> }).queue;
+		expect(await queue()).toBeUndefined();
+
+		const unserializable: JournalRecord = {
+			...record('bad'),
+			input: { big: 1n },
+		};
+		const failed = sink.append(unserializable);
+		failed.catch(() => {});
+		const pending = sink.append(record('after-rejection'));
+
+		const entries = await sink.read();
+		await expect(failed).rejects.toThrow(TypeError);
+		expect((await pending).seq).toBe(2);
+		expect(entries.map((entry) => [entry.seq, entry.command])).toEqual([
+			[1, 'a'],
+			[2, 'after-rejection'],
+		]);
+		expect(await queue()).toBeUndefined();
+	});
 });
