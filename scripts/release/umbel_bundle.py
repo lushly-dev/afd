@@ -658,6 +658,10 @@ def inspect_bundle(
             f"Bundle members {sorted(members_data.keys())} do not match expected {sorted(expected_members)}"
         )
 
+    expected_license = _read_regular_file(root / "LICENSE", "Repository LICENSE")
+    if members_data["LICENSE"] != expected_license:
+        raise ValueError("Bundle LICENSE differs from repository LICENSE")
+
     manifest = json.loads(members_data["manifest.json"].decode("utf-8"))
     validate_mcpb_manifest_schema(manifest, schema)
 

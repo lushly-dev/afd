@@ -1,5 +1,6 @@
 import semver from 'semver';
 import { AUTOMATIC_ROUTES, discoverDistributions, planRelease } from '../release/control.mjs';
+import { registryName } from '../release/manifest-requirements.mjs';
 
 /** Admitted units with release intent; with no route, those on every automatic route. */
 export function pendingUnits(inventory, fragments, route) {
@@ -26,21 +27,37 @@ export function selectDefault({ root, inventory, fragments, registryEvidence, ro
 	};
 	for (const fragment of fragments)
 		for (const a of fragment.units) for (const b of fragment.units) edge(a, b);
+	const unitsById = new Map(inventory.units.map((unit) => [unit.id, unit]));
 	for (const distribution of all.filter((entry) => pending.includes(entry.unit))) {
-		for (const requirement of distribution.dependencyRequirements) {
+		const requirements = [
+			...distribution.dependencyRequirements,
+			...(unitsById.get(distribution.unit)?.prerequisites ?? []),
+		];
+		for (const requirement of requirements) {
+			const canonicalName = registryName(requirement.registry, requirement.name);
 			const dependency = all.find(
-				(entry) => entry.registry === requirement.registry && entry.name === requirement.name
+				(entry) =>
+					entry.registry === requirement.registry &&
+					registryName(entry.registry, entry.name) === canonicalName
 			);
 			if (!dependency) continue;
+			if (typeof requirement.range !== 'string') {
+				edge(distribution.unit, dependency.unit);
+				continue;
+			}
 			let range = requirement.range.replace(/^workspace:/, '');
 			if (requirement.range.startsWith('workspace:') && ['*', '^', '~'].includes(range))
 				range = range === '*' ? dependency.version : `${range}${dependency.version}`;
 			const published = registryEvidence.find(
-				(entry) => entry.registry === requirement.registry && entry.name === requirement.name
+				(entry) =>
+					entry.registry === requirement.registry &&
+					registryName(entry.registry, entry.name) === canonicalName
 			);
 			if (
 				!semver.validRange(range) ||
-				!published?.versions.some((version) => semver.satisfies(version, range))
+				!published?.versions.some(
+					(version) => semver.valid(version) && semver.satisfies(version, range)
+				)
 			)
 				edge(distribution.unit, dependency.unit);
 		}

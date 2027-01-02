@@ -249,6 +249,59 @@ test('a staged, untagged version counts its changelog Breaking changes section',
 	});
 });
 
+test('a staged release rejects a breaking change on a patch or post-1.0 minor bump (#6785)', () => {
+	const patchZero = '## [0.1.1] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v0.1.0'], version: '0.1.1', changelog: patchZero }, (dir) => {
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 1, result.out);
+	});
+	const minorOne = '## [1.1.0] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v1.0.0'], version: '1.1.0', changelog: minorOne }, (dir) => {
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 1, result.out);
+	});
+	const patchOne = '## [1.0.1] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v1.0.0'], version: '1.0.1', changelog: patchOne }, (dir) => {
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 1, result.out);
+	});
+	// Breaking semver boundaries still pass: 0.x -> 1.0.0 and 1.x -> 2.0.0.
+	const toOne = '## [1.0.0] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v0.9.0'], version: '1.0.0', changelog: toOne }, (dir) => {
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 0, result.out);
+	});
+	const toTwo = '## [2.0.0] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v1.0.0'], version: '2.0.0', changelog: toTwo }, (dir) => {
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 0, result.out);
+	});
+});
+
+test('a pending breaking fragment does not excuse a staged non-breaking release with Breaking changes (#6785)', () => {
+	const patchZero = '## [0.1.1] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v0.1.0'], version: '0.1.1', changelog: patchZero }, (dir) => {
+		writeFileSync(join(dir, '.changeset/unrelated-python.md'), BREAKING);
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 1, result.out);
+		assert.match(result.out, /not a breaking semver bump/);
+	});
+	const minorOne = '## [1.1.0] - 2026-12-04\n\n### Breaking changes\n\n- `bar` is gone.\n';
+	withFixture({ tags: ['python-v1.0.0'], version: '1.1.0', changelog: minorOne }, (dir) => {
+		writeFileSync(join(dir, '.changeset/unrelated-python.md'), BREAKING.replace('minor', 'major'));
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 1, result.out);
+		assert.match(result.out, /not a breaking semver bump/);
+	});
+	// A valid non-breaking staged release (no Breaking changes in CHANGELOG) still accepts a new pending breaking fragment.
+	const minorAdded = '## [1.1.0] - 2026-12-04\n\n### Added\n\n- `baz`.\n';
+	withFixture({ tags: ['python-v1.0.0'], version: '1.1.0', changelog: minorAdded }, (dir) => {
+		writeFileSync(join(dir, '.changeset/new-break-python.md'), BREAKING.replace('minor', 'major'));
+		const result = run(dir, fakeGriffe(dir, { stderr: REMOVED, status: 1 }));
+		assert.equal(result.status, 0, result.out);
+	});
+});
+
 test('a Breaking changes heading inside fenced code does not count', () =>
 	withFixture({}, (dir) => {
 		writeFileSync(

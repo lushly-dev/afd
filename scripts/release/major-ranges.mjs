@@ -58,9 +58,13 @@ export function pendingMajorRanges(root, inventory) {
 		let json;
 		try {
 			json = JSON.parse(readFileSync(join(root, manifest), 'utf8'));
-		} catch {
-			continue;
+		} catch (error) {
+			throw new Error(`${manifest}: cannot read or parse manifest (${error.message})`, {
+				cause: error,
+			});
 		}
+		if (!json || typeof json !== 'object' || Array.isArray(json))
+			throw new Error(`${manifest}: manifest must be a JSON object`);
 		// Changesets rewrites the group's own internal ranges in the version step.
 		if (members.has(json.name)) continue;
 		for (const field of FIELDS) {

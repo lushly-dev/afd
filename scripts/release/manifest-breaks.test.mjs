@@ -433,6 +433,8 @@ test('a version pull request that already moved the major passes after its fragm
 	const { failures } = run(t, (h) => {
 		h[SERVER].version = '3.0.0';
 		h[SERVER].peerDependencies['@fixture/core'] = '^3.0.0';
+		// CLI peers on SERVER via workspace:^, so a major version PR moves CLI's major too.
+		h[CLI].version = '3.0.0';
 	});
 	assert.deepEqual(failures, []);
 });
@@ -443,6 +445,50 @@ test('a version pull request leaves workspace:^ peers alone', (t) => {
 		h[CLI].version = '2.6.0';
 	});
 	assert.deepEqual(failures, []);
+});
+
+test('unchanged workspace:^, workspace:~, and workspace:* peers report narrowing across a major bump (#6785)', (t) => {
+	const versionOf = (name, side) =>
+		name === SERVER ? (side === 'before' ? '2.0.0' : '3.0.0') : null;
+	for (const [spec, beforeResolved, afterResolved] of [
+		['workspace:^', '^2.0.0', '^3.0.0'],
+		['workspace:~', '~2.0.0', '~3.0.0'],
+		['workspace:*', '2.0.0', '3.0.0'],
+	]) {
+		const pkg = { name: CLI, peerDependencies: { [SERVER]: spec } };
+		const found = manifestBreaks(pkg, pkg, versionOf);
+		assert.equal(found.length, 1, `expected narrowing for ${spec}`);
+		assert.equal(found[0].field, `peerDependencies.${SERVER}`);
+		assert.ok(
+			found[0].change.includes(beforeResolved) && found[0].change.includes(afterResolved),
+			`expected resolved ranges ${beforeResolved} and ${afterResolved} in: ${found[0].change}`
+		);
+	}
+	// End-to-end: SERVER bumps major while CLI keeps an unchanged workspace:^ peer and stays on 2.5.0.
+	const { failures } = run(t, (h) => {
+		h[SERVER].version = '3.0.0';
+	});
+	assert.equal(failures.length, 1, failures.join('\n'));
+	assert.ok(failures[0].startsWith(`${paths[CLI]}: peerDependencies.${SERVER}: `), failures[0]);
+	assert.ok(failures[0].includes(`no "major" fragment for "${CLI}"`), failures[0]);
+	// Adding a major fragment for CLI or bumping CLI's major too records the break.
+	assert.deepEqual(
+		run(
+			t,
+			(h) => {
+				h[SERVER].version = '3.0.0';
+			},
+			{ 'cli-major.md': fragment(CLI, 'major') }
+		).failures,
+		[]
+	);
+	assert.deepEqual(
+		run(t, (h) => {
+			h[SERVER].version = '3.0.0';
+			h[CLI].version = '3.0.0';
+		}).failures,
+		[]
+	);
 });
 
 test('a package absent at the base is new and is not compared', (t) => {

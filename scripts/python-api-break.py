@@ -6,9 +6,10 @@ when griffe reports a breaking change, requires a pending `afd-python` fragment 
 `.changeset/` with a non-empty `### Breaking changes` section. With none, it fails
 naming each changed object.
 
-A version staged by the version PR but not tagged yet (the manifest's version is
-above the tag's) has consumed its fragments into `python/CHANGELOG.md`, so a
-non-empty `### Breaking changes` section under that version's heading counts too.
+A version staged by the version PR but not tagged yet (the manifest's version
+crosses a breaking boundary above the tag's) has consumed its fragments into
+`python/CHANGELOG.md`, so a non-empty `### Breaking changes` section under that
+version's heading counts too.
 
 The fragment must bump `minor` or `major` before 1.0, and `major` from 1.0: a
 breaking change is never a patch. Fenced code is not read, as the release tooling
@@ -191,6 +192,16 @@ def version_of(text: str) -> tuple[int, int, int]:
     return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
 
 
+def is_breaking_bump(
+    tag_version: tuple[int, int, int], manifest_version: tuple[int, int, int]
+) -> bool:
+    """Whether `manifest_version` crosses a breaking semver boundary from `tag_version`:
+    minor or major before 1.0, major from 1.0."""
+    if tag_version[0] == 0:
+        return manifest_version[:2] > tag_version[:2]
+    return manifest_version[0] > tag_version[0]
+
+
 def run(args: argparse.Namespace) -> int:
     if not args.griffe:
         raise CheckError(
@@ -233,26 +244,39 @@ def run(args: argparse.Namespace) -> int:
 
     with open(os.path.join(args.root, args.manifest), "rb") as handle:
         manifest_version = tomllib.load(handle)["project"]["version"]
+    man_ver = version_of(manifest_version)
+    tag_ver = version_of(tag[len(TAG_PREFIX) :]) if TAG.match(tag) else None
+    staged_above_tag = tag_ver is not None and man_ver > tag_ver
+    staged_changelog_breaking = False
+    if staged_above_tag:
+        with open(os.path.join(args.root, args.changelog), encoding="utf-8") as handle:
+            staged_changelog_breaking = staged_release_entry(handle.read(), manifest_version)
+
     # Before 1.0 a breaking change is a minor; from 1.0 it is a major.
-    bumps = ("minor", "major") if version_of(manifest_version)[0] == 0 else ("major",)
+    bumps = ("minor", "major") if man_ver[0] == 0 else ("major",)
     changeset_dir = os.path.join(args.root, args.changesets)
     pending, breaking = fragments_with_breaking_entry(args.root, changeset_dir, bumps)
     print(f"griffe reports {len(breakages)} breaking change(s) since {tag}:")
     for item in breakages:
         print(f"  {item['object']}: {item['change']} ({item['file']}:{item['line']})")
+
+    # A staged version above the tag whose changelog already records Breaking changes must itself
+    # cross a breaking semver boundary; an unrelated pending fragment cannot excuse it.
+    if staged_changelog_breaking and tag_ver is not None and not is_breaking_bump(tag_ver, man_ver):
+        print(
+            f"::error::Staged version {manifest_version} in {args.changelog} records "
+            f"### Breaking changes, but {tag} -> {manifest_version} is not a breaking semver bump."
+        )
+        return 1
+
     if breaking:
         print(f"Recorded under ### Breaking changes in: {', '.join(breaking)}")
         return 0
 
     # Only a release tag has a version to compare; another --against ref skips this.
-    staged = TAG.match(tag) and version_of(manifest_version) > version_of(tag[len(TAG_PREFIX) :])
-    if staged:
-        with open(os.path.join(args.root, args.changelog), encoding="utf-8") as handle:
-            if staged_release_entry(handle.read(), manifest_version):
-                print(
-                    f"Recorded under ### Breaking changes for {manifest_version} in {args.changelog}"
-                )
-                return 0
+    if staged_changelog_breaking:
+        print(f"Recorded under ### Breaking changes for {manifest_version} in {args.changelog}")
+        return 0
 
     names = sorted({f"{item['object']} ({item['file']})" for item in breakages})
     print(

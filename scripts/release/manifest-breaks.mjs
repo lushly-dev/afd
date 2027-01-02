@@ -60,16 +60,25 @@ export function resolveRange(spec, name, versionOf = () => null) {
 	return semver.validRange(range, { loose: false }) ? range : null;
 }
 
+const hasPrerelease = (before, after) =>
+	[before, after].some((range) => /\d+\.\d+\.\d+-[0-9A-Za-z]/.test(range));
+
+const isDynamicWorkspaceRange = (spec) =>
+	typeof spec === 'string' && /^workspace:[\^~*]$/.test(spec.trim());
+
+function rangesIntersect(before, after) {
+	return semver.intersects(before, after, {
+		includePrerelease: hasPrerelease(before, after),
+	});
+}
+
 /** True when `after` refuses a version `before` admitted, or when either cannot be compared. */
 export function narrowed(before, after) {
 	if (before === after) return false;
 	if (before === null || after === null) return true;
 	// Only a range that names a prerelease admits prereleases; otherwise `^1` and `^1.0.0` differ.
 	// (semver's own `<2.0.0-0` upper bounds are not read: only a version the range was written with.)
-	const includePrerelease = [before, after].some((range) =>
-		/\d+\.\d+\.\d+-[0-9A-Za-z]/.test(range)
-	);
-	return !semver.subset(before, after, { includePrerelease });
+	return !semver.subset(before, after, { includePrerelease: hasPrerelease(before, after) });
 }
 
 /** Every exported subpath and condition as a leaf key; null when there is no `exports` field. */
@@ -123,15 +132,28 @@ export function manifestBreaks(before, after, versionOf = () => null) {
 		}
 		if (optional(before, name) && !optional(after, name))
 			add(field, `optional peer made required (${spec})`);
-		if (beforePeers[name] === spec) continue;
-		const old = resolveRange(beforePeers[name], name, (n) => versionOf(n, 'before'));
+		const oldSpec = beforePeers[name];
+		const dynamicWorkspace = oldSpec === spec && isDynamicWorkspaceRange(spec);
+		if (oldSpec === spec && !dynamicWorkspace) continue;
+		const old = resolveRange(oldSpec, name, (n) => versionOf(n, 'before'));
 		const now = resolveRange(spec, name, (n) => versionOf(n, 'after'));
-		if (narrowed(old, now))
+		// Routine minor/patch version PRs keep `workspace:^` within the same major line
+		// (`^2.5.0` -> `^2.6.0`), so unchanged dynamic workspace peers break only when the
+		// resolved ranges no longer intersect (e.g. across a major bump) or only one side
+		// resolves.
+		const isBreaking = dynamicWorkspace
+			? old !== now && (old === null || now === null || !rangesIntersect(old, now))
+			: narrowed(old, now);
+		if (isBreaking)
 			add(
 				field,
 				old === null || now === null
-					? `range changed from ${beforePeers[name]} to ${spec}, which cannot be compared`
-					: `range narrowed from ${beforePeers[name]} to ${spec}`
+					? dynamicWorkspace
+						? `resolved range for ${spec} changed from ${old ?? '(unknown)'} to ${now ?? '(unknown)'}, which cannot be compared`
+						: `range changed from ${oldSpec} to ${spec}, which cannot be compared`
+					: dynamicWorkspace
+						? `range narrowed from ${oldSpec} (${old}) to ${spec} (${now})`
+						: `range narrowed from ${oldSpec} to ${spec}`
 			);
 	}
 	const oldEngine = before.engines?.node;

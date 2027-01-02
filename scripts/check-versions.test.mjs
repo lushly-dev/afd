@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { loadInventory } from './release/control.mjs';
+import { pendingMajorRanges } from './release/major-ranges.mjs';
 
 /** Fixture folders, removed once this file's tests finish so none outlives the run. */
 const temps = [];
@@ -367,4 +369,27 @@ test('a pending major checks the root manifest and skips the group manifests', (
 	assert.match(result.stderr, /package\.json devDependencies has @lushly-dev\/afd-core/);
 	assert.doesNotMatch(result.stderr, /packages\/server\/package\.json/);
 	assert.match(result.stderr, /1 version problem/);
+});
+
+test('pendingMajorRanges throws with the manifest path on an unparseable consumer package.json (#6785)', () => {
+	const badRoot = fixture({
+		'.changeset/break.md': MAJOR,
+		'integrations/broken/package.json': '{ not valid json',
+	});
+	assert.throws(
+		() => pendingMajorRanges(badRoot, loadInventory(badRoot)),
+		/integrations\/broken\/package\.json/
+	);
+	const cliResult = run(badRoot);
+	assert.equal(cliResult.status, 1, cliResult.stdout);
+	assert.match(cliResult.stderr, /integrations\/broken\/package\.json/);
+
+	const nullRoot = fixture({
+		'.changeset/break.md': MAJOR,
+		'integrations/null-pkg/package.json': 'null',
+	});
+	assert.throws(
+		() => pendingMajorRanges(nullRoot, loadInventory(nullRoot)),
+		/integrations\/null-pkg\/package\.json/
+	);
 });

@@ -48,6 +48,7 @@ import {
 	validatePacked,
 } from './release-operations/publish.mjs';
 import { reconcilePublication } from './release-operations/recovery.mjs';
+import { selectDefault } from './release-operations/selection.mjs';
 import {
 	entryHash,
 	PNPM_NO_INSTALL_ENV,
@@ -1930,4 +1931,39 @@ writeFileSync(
 	assert.equal(probe.lockfile, lockfile);
 	assert.equal(readFileSync(join(f.root, 'pnpm-lock.yaml'), 'utf8'), lockfile);
 	assert.equal(readFileSync(join(nm, '.sentinel'), 'utf8'), 'intact\n');
+});
+
+test('selectDefault groups pending units across unit.prerequisites and selects both together (#6785)', (t) => {
+	const f = fixture(t, { bState: 'admitted' });
+	f.evidence[1].versions = [];
+	f.inventory.units[0].prerequisites = [{ registry: 'npm', name: '@fixture/b', range: '^1.0.0' }];
+	write(f.root, 'scripts/release/inventory.json', f.inventory);
+
+	const result = selectDefault({
+		root: f.root,
+		inventory: f.inventory,
+		fragments: parseFragments(f.root, f.inventory),
+		registryEvidence: f.evidence,
+		route: 'npm-main',
+	});
+	assert.deepEqual(result.selectedUnits, ['a', 'b']);
+	assert.deepEqual(result.blocked, []);
+
+	// When the prerequisite unit is held and unpublished, unit a stays blocked rather than selected.
+	const held = fixture(t, { bState: 'held' });
+	held.evidence[1].versions = [];
+	held.inventory.units[0].prerequisites = [
+		{ registry: 'npm', name: '@fixture/b', range: '^1.0.0' },
+	];
+	write(held.root, 'scripts/release/inventory.json', held.inventory);
+	const heldResult = selectDefault({
+		root: held.root,
+		inventory: held.inventory,
+		fragments: parseFragments(held.root, held.inventory),
+		registryEvidence: held.evidence,
+		route: 'npm-main',
+	});
+	assert.deepEqual(heldResult.selectedUnits, []);
+	assert.equal(heldResult.blocked.length, 1);
+	assert.deepEqual(heldResult.blocked[0].selectedUnits, ['a', 'b']);
 });
