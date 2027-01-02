@@ -83,16 +83,20 @@ export function findTypeaheadMatch(
   }
 
   const normalized = normalizeMatchText(buffer.trim());
+  if (!normalized) {
+    return null;
+  }
+
   const currentIndex =
     active === null
       ? -1
       : typeof active === "string"
         ? enabled.findIndex((option) => option.value === active)
         : enabled.indexOf(active);
+  const startIndex =
+    currentIndex >= 0 ? (Array.from(normalized).length === 1 ? currentIndex + 1 : currentIndex) : 0;
   const ordered =
-    currentIndex >= 0
-      ? [...enabled.slice(currentIndex + 1), ...enabled.slice(0, currentIndex + 1)]
-      : enabled;
+    startIndex > 0 ? [...enabled.slice(startIndex), ...enabled.slice(0, startIndex)] : enabled;
 
   return (
     ordered.find((option) => normalizeMatchText(option.labelText).startsWith(normalized)) ?? null

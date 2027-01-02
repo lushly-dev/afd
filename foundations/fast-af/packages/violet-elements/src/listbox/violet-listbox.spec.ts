@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
 import "../option-group/violet-option-group.define";
@@ -617,6 +617,63 @@ describe("violet-listbox", () => {
       await nextFrame();
       expect(disabling.selectedValues).toEqual([]);
       expect(disabling.value).toBe("");
+    });
+  });
+
+  describe("typeahead (#6744)", () => {
+    it("ignores punctuation, routes a/A to typeahead, keeps the current match while adding letters, and cycles after a pause", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.value = "banana";
+      listbox.append(
+        createOption("Apple", "apple"),
+        createOption("Apricot", "apricot"),
+        createOption("Banana", "banana"),
+      );
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      for (const key of ["-", ".", "/"]) {
+        listbox.handleKeydown(new KeyboardEvent("keydown", { key }));
+        expect(listbox.activeValue).toBe("banana");
+      }
+
+      listbox.handleKeydown(new KeyboardEvent("keydown", { key: "a" }));
+      expect(listbox.activeValue).toBe("apple");
+
+      listbox.handleKeydown(new KeyboardEvent("keydown", { key: "p" }));
+      expect(listbox.activeValue).toBe("apple");
+
+      vi.advanceTimersByTime(500);
+      listbox.handleKeydown(new KeyboardEvent("keydown", { key: "A" }));
+      expect(listbox.activeValue).toBe("apricot");
+    });
+
+    it("starts typeahead from the option chosen programmatically via value", async () => {
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.value = "broadcast";
+      listbox.append(
+        createOption("Broadcast", "broadcast"),
+        createOption("Brood", "brood"),
+        createOption("Direct", "direct"),
+      );
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      listbox.value = "direct";
+      await nextFrame();
+      expect(listbox.activeValue).toBe("direct");
+
+      listbox.handleKeydown(new KeyboardEvent("keydown", { key: "b" }));
+      expect(listbox.activeValue).toBe("broadcast");
     });
   });
 });
