@@ -62,6 +62,26 @@ describe('MemoryJournalSink', () => {
 		const sink = new MemoryJournalSink([{ seq: 7, ...record('old') }]);
 		expect((await sink.append(record('new'))).seq).toBe(8);
 	});
+
+	it('assigns consecutive seq numbers when a returned entry is appended again (#6800)', async () => {
+		const sink = new MemoryJournalSink();
+		const first = await sink.append(record('a'));
+		const second = await sink.append(first);
+		const third = await sink.append(record('c'));
+
+		expect([first.seq, second.seq, third.seq]).toEqual([1, 2, 3]);
+		expect((await sink.read()).map((entry) => entry.seq)).toEqual([1, 2, 3]);
+	});
+
+	it('keeps seq as the first property when assigning consecutive numbers (#6800)', async () => {
+		const sink = new MemoryJournalSink();
+		const first = await sink.append(record('a'));
+		const second = await sink.append(first);
+
+		expect([first.seq, second.seq]).toEqual([1, 2]);
+		expect(Object.keys(first)[0]).toBe('seq');
+		expect(Object.keys(second)[0]).toBe('seq');
+	});
 });
 
 describe('createContextDigest', () => {

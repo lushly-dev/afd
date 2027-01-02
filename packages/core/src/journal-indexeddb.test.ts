@@ -353,4 +353,47 @@ describe('IndexedDbJournalSink', () => {
 			message: expect.stringContaining('SecurityError'),
 		});
 	});
+
+	it('assigns consecutive seq numbers when a returned entry is appended again and after reopening (#6800)', async () => {
+		const factory = new IDBFactory();
+		const { locks } = createLocks();
+		const sink = sinkFor(factory, locks);
+		const first = await sink.append(record('a'));
+		const second = await sink.append(first);
+		await sink.close();
+
+		const reopened = sinkFor(factory, locks);
+		const third = await reopened.append(second);
+
+		expect([first.seq, second.seq, third.seq]).toEqual([1, 2, 3]);
+		expect((await reopened.read()).map((entry) => entry.seq)).toEqual([1, 2, 3]);
+	});
+
+	it('releases settled values from appending while reads still wait for pending writes after a rejection (#6800)', async () => {
+		const sink = sinkFor(new IDBFactory(), createLocks({ async: true }).locks);
+		await sink.append(record('a'));
+		await sink.append(record('b'));
+		await sink.close();
+
+		const appending = () => (sink as unknown as { appending: Promise<unknown> }).appending;
+		expect(await appending()).toBeUndefined();
+
+		const unserializable: JournalRecord = {
+			...record('bad'),
+			input: { big: 1n },
+		};
+		const failed = sink.append(unserializable);
+		failed.catch(() => {});
+		const pending = sink.append(record('after-rejection'));
+
+		const entries = await sink.read();
+		await expect(failed).rejects.toMatchObject({ code: 'JOURNAL_STORAGE_ERROR' });
+		expect((await pending).seq).toBe(3);
+		expect(entries.map((entry) => [entry.seq, entry.command])).toEqual([
+			[1, 'a'],
+			[2, 'b'],
+			[3, 'after-rejection'],
+		]);
+		expect(await appending()).toBeUndefined();
+	});
 });
