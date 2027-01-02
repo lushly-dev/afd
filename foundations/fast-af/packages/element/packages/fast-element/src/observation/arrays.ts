@@ -664,7 +664,6 @@ let defaultMutationStrategy: SpliceStrategy = Object.freeze({
         args: any[],
     ): any {
         const result = reverse.apply(array, args);
-        (array as any).sorted++;
 
         const sortedItems: number[] = [];
         for (let i = array.length - 1; i >= 0; i--) {
@@ -707,8 +706,6 @@ let defaultMutationStrategy: SpliceStrategy = Object.freeze({
         }
 
         const result = sort.apply(array, args);
-
-        (array as any).sorted++;
 
         const sortedItems: number[] = [];
 
@@ -851,6 +848,7 @@ export interface ArrayObserver extends SubscriberSet {
 }
 
 class DefaultArrayObserver extends SubscriberSet implements ArrayObserver {
+    public sortCount = 0;
     private oldCollection: any[] | undefined = void 0;
     private splices: Splice[] | undefined = void 0;
     private sorts: Sort[] | undefined = void 0;
@@ -892,12 +890,12 @@ class DefaultArrayObserver extends SubscriberSet implements ArrayObserver {
         let observer = this._sortObserver;
 
         if (observer === void 0) {
-            const array = this.subject;
+            const owner = this;
             this._sortObserver = observer = {
-                sorted: array.sorted,
+                sorted: owner.sortCount,
                 handleChange() {
-                    if (this.sorted !== array.sorted) {
-                        this.sorted = array.sorted;
+                    if (this.sorted !== owner.sortCount) {
+                        this.sorted = owner.sortCount;
                         Observable.notify(observer, "sorted");
                     }
                 },
@@ -932,6 +930,7 @@ class DefaultArrayObserver extends SubscriberSet implements ArrayObserver {
     }
 
     public addSort(sort: Sort) {
+        this.sortCount++;
         if (this.sorts === void 0) {
             this.sorts = [sort];
         } else {
@@ -1011,7 +1010,6 @@ export const ArrayObserver = Object.freeze({
 
         if (!(proto as any).$fastPatch) {
             setNonEnumerable(proto, "$fastPatch", 1);
-            setNonEnumerable(proto, "sorted", 0);
 
             [
                 proto.pop,
@@ -1070,14 +1068,14 @@ export function sortedCount<T>(array: readonly T[]): number {
         return 0;
     }
 
-    let arrayObserver = (array as any).$fastController as ArrayObserver;
+    let arrayObserver = (array as any).$fastController as DefaultArrayObserver;
     if (arrayObserver === void 0) {
         ArrayObserver.enable();
-        arrayObserver = Observable.getNotifier<ArrayObserver>(array);
+        arrayObserver = Observable.getNotifier<DefaultArrayObserver>(array);
     }
 
     Observable.track(arrayObserver.sortObserver, "sorted");
-    return (array as any).sorted;
+    return arrayObserver.sortCount ?? arrayObserver.sortObserver.sorted;
 }
 
 export { type Notifier, type Subscriber, SubscriberSet } from "./notifier.js";

@@ -2090,11 +2090,11 @@
       "upstream_sha256": "93e7569347976b256cc4d258e47bf894121d301884d79df921a816a1c7e61f01",
       "staged_path": "packages/element/packages/fast-element/src/observation/arrays.ts",
       "staged_sha256": "93e7569347976b256cc4d258e47bf894121d301884d79df921a816a1c7e61f01",
-      "current_import_sha256": "236c45950b54d2902c580b137fb47f205a46df90cb375e6f9f804cc24c30ee38",
+      "current_import_sha256": "270220156a037a960a8e2fc86e0f0c4d124b257737f92e8b3defff06276d38e9",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/observation/notifier.pw.spec.ts",
@@ -2592,11 +2592,11 @@
       "upstream_sha256": "1e0459c993f46d153edfeca201c956ac65dbf2a0bed67fa34fb294457889497e",
       "staged_path": "packages/element/packages/fast-element/src/templating/hydration-view.ts",
       "staged_sha256": "1e0459c993f46d153edfeca201c956ac65dbf2a0bed67fa34fb294457889497e",
-      "current_import_sha256": "c5e444c55dc1e80ee615e3da440910189700fe88e13200c9057b897e2bdcfd64",
+      "current_import_sha256": "b2b6099ca0df5d363e2f36e924eef5d2fd6b1581438c3186447647d0f576314e",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration; Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/markup.ts",
@@ -2712,11 +2712,11 @@
       "upstream_sha256": "0d307f6754e2a1637c1894cb9d676f663e7dc599f872bcbc8491fd3cda568475",
       "staged_path": "packages/element/packages/fast-element/src/templating/repeat.pw.spec.ts",
       "staged_sha256": "0d307f6754e2a1637c1894cb9d676f663e7dc599f872bcbc8491fd3cda568475",
-      "current_import_sha256": "843ed7f4e56c695b67c836844b02a3d1fc7799884925ce0157845eadea7b364b",
+      "current_import_sha256": "2b3183f57bfb0cbfb159b7004936545514ce390c66097939ad07fc85c1a57f10",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815)"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815); Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/repeat.ts",
@@ -2724,11 +2724,11 @@
       "upstream_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
       "staged_path": "packages/element/packages/fast-element/src/templating/repeat.ts",
       "staged_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
-      "current_import_sha256": "7969506cc56366ae144cd32e8f75aa669f8fbfe8c24050822b24182c64da915d",
+      "current_import_sha256": "2c7710d71e746c64b3947f986841624e3783548d92cab58f7e5b348c60bfbe53",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815); Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration; Stop repeat observing its previous array when items are cleared (#5733)."
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815); Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration; Stop repeat observing its previous array when items are cleared (#5733).; Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/slotted.pw.spec.ts",
@@ -5300,11 +5300,11 @@
       "upstream_sha256": "448c49cbc2b78f4f6f4ccabc02338c7cf49161f24b71d6ec5e244f72fa65a959",
       "staged_path": "packages/element/packages/fast-element/test/main.ts",
       "staged_sha256": "448c49cbc2b78f4f6f4ccabc02338c7cf49161f24b71d6ec5e244f72fa65a959",
-      "current_import_sha256": "a2cea079c8210bf543599a4f67383d635aeea2748c2548a5dc7d3b6042c618ea",
+      "current_import_sha256": "d27c1400f03eee6ca52ed00349188c727b0246a2d83f3bc26008e110d3d553c4",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329)"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329); Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/test/pure-declarative-main.ts",

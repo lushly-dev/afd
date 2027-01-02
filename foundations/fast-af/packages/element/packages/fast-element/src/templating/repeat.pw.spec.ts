@@ -1,6 +1,112 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("The repeat", () => {
+    test("updates hydrated positions when prepending an item", async ({ page }) => {
+        await page.goto("/");
+        const result = await page.evaluate(async () => {
+            // @ts-expect-error: Client module.
+            const {
+                enableHydration,
+                FASTElement,
+                FASTElementDefinition,
+                html,
+                repeat,
+                uniqueElementName,
+                Updates,
+            } = await import("/main.js");
+            enableHydration();
+            const name = uniqueElementName();
+            const row = html`<span>${(_, c) => c.index}/${(_, c) => c.length}:${x => x}</span>`;
+            class List extends FASTElement {
+                items = ["b", "c"];
+                static definition = {
+                    name,
+                    template: html`${repeat(x => x.items, row, { positioning: true })}`,
+                };
+            }
+            await (await FASTElementDefinition.compose(List)).define();
+            const container = document.createElement("div");
+            document.body.appendChild(container);
+            (container as any).setHTMLUnsafe(
+                `<${name}><template shadowrootmode="open"><!--fe:b-->` +
+                    `<!--fe:r--><span><!--fe:b-->0<!--fe:/b-->/<!--fe:b-->2<!--fe:/b-->:<!--fe:b-->b<!--fe:/b--></span><!--fe:/r-->` +
+                    `<!--fe:r--><span><!--fe:b-->1<!--fe:/b-->/<!--fe:b-->2<!--fe:/b-->:<!--fe:b-->c<!--fe:/b--></span><!--fe:/r-->` +
+                    `<!--fe:/b--></template></${name}>`,
+            );
+            const list = container.firstElementChild as any;
+            const hydrated = await list.$fastController.isHydrated;
+            await Updates.next();
+            list.items.unshift("a");
+            await Updates.next();
+            const rows = Array.from(
+                list.shadowRoot.querySelectorAll("span"),
+                (node: Element) => node.textContent,
+            );
+            container.remove();
+            return { hydrated, rows };
+        });
+        expect(result.hydrated).toBe(true);
+        expect(result.rows).toEqual(["0/3:a", "1/3:b", "2/3:c"]);
+    });
+
+    for (const operation of ["reverse", "sort"] as const) {
+        test(`updates positioned rows after ${operation}`, async ({ page }) => {
+            await page.goto("/");
+            const rows = await page.evaluate(async operation => {
+                // @ts-expect-error: Client module.
+                const { html, repeat, Updates } = await import("/main.js");
+                const items = ["c", "a", "b"];
+                const parent = document.createElement("div");
+                const row = html`<span
+                    >${(x, c) => `${c.index}:${x}:${c.isFirst}:${c.isLast}`}</span
+                >`;
+                const view = html`${repeat(() => items, row, { positioning: true })}`.render(
+                    {},
+                    parent,
+                );
+                items[operation]();
+                await Updates.next();
+                const result = Array.from(
+                    parent.querySelectorAll("span"),
+                    s => s.textContent,
+                );
+                view.dispose();
+                return result;
+            }, operation);
+            const order = operation === "sort" ? ["a", "b", "c"] : ["b", "a", "c"];
+            expect(rows).toEqual(order.map((x, i) => `${i}:${x}:${i === 0}:${i === 2}`));
+        });
+
+        test(`tracks sort count without enumerable keys after ${operation}`, async ({
+            page,
+        }) => {
+            await page.goto("/");
+            const result = await page.evaluate(async operation => {
+                // @ts-expect-error: Client module.
+                const { html, sortedCount, Updates } = await import("/main.js");
+                const items = ["b", "a"];
+                const parent = document.createElement("div");
+                const view = html`${() => sortedCount(items)}`.render({}, parent);
+                items[operation]();
+                const immediate = sortedCount(items);
+                await Updates.next();
+                const keys: string[] = [];
+                for (const key in items) {
+                    keys.push(key);
+                }
+                const count = parent.textContent;
+                view.dispose();
+                return { immediate, count, keys, own: Object.keys(items) };
+            }, operation);
+            expect(result).toEqual({
+                immediate: 1,
+                count: "1",
+                keys: ["0", "1"],
+                own: ["0", "1"],
+            });
+        });
+    }
+
     for (const operation of ["reverse", "sort"]) {
         test(`preserves numeric view order and identity after ${operation} with 16 items`, async ({
             page,
