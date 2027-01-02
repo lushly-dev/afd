@@ -6,7 +6,7 @@ import {
   observable,
   type PartialFASTElementDefinition,
 } from "@lushly-dev/fast-element";
-import { logicalArrowKey } from "../foundations/violet-direction";
+import { isRtl, logicalArrowKey } from "../foundations/violet-direction";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 type VioletCarouselSlide = {
@@ -302,6 +302,9 @@ export class VioletCarousel extends FASTElement {
   declare public loop: boolean;
 
   #connected = false;
+  #connectFrame = 0;
+  #resizeObserver: ResizeObserver | null = null;
+  #pendingScrollBehavior: ScrollBehavior | undefined = undefined;
   #syncingFromScroll = false;
   #scrollFrame = 0;
   /** The slide the carousel is scrolling to itself, so the positions it passes are not a person's. */
@@ -326,14 +329,22 @@ export class VioletCarousel extends FASTElement {
     this.activeIndex = readIntegerAttribute(this, "active-index", this.activeIndex || 0);
     this.slidesPerView = readIntegerAttribute(this, "slides-per-view", this.slidesPerView || 1);
 
-    requestAnimationFrame(() => {
+    if (this.#connectFrame) {
+      cancelAnimationFrame(this.#connectFrame);
+    }
+    this.#connectFrame = requestAnimationFrame(() => {
+      this.#connectFrame = 0;
       if (!this.isConnected) {
         return;
       }
 
-      this.#connected = true;
       this.#syncSlides();
-      this.#applyActiveState({ scroll: false });
+      const clamped = this.#clampIndex(this.activeIndex);
+      if (clamped !== this.activeIndex) {
+        this.activeIndex = clamped;
+      }
+      this.#connected = true;
+      this.#applyActiveState({ scroll: true, behavior: "instant" });
     });
   }
 
@@ -342,7 +353,14 @@ export class VioletCarousel extends FASTElement {
     this.#connected = false;
     this.#scrollTarget = null;
     this.#scrollFrom = null;
+    this.#pendingScrollBehavior = undefined;
+    this.#clearRevealObserver();
     window.clearTimeout(this.#scrollEndTimer);
+
+    if (this.#connectFrame) {
+      cancelAnimationFrame(this.#connectFrame);
+      this.#connectFrame = 0;
+    }
 
     if (this.#scrollFrame) {
       cancelAnimationFrame(this.#scrollFrame);
@@ -360,7 +378,9 @@ export class VioletCarousel extends FASTElement {
       this.#scrollFrom = null;
     }
 
-    this.#applyActiveState({ scroll: !this.#syncingFromScroll });
+    const behavior = this.#pendingScrollBehavior;
+    this.#pendingScrollBehavior = undefined;
+    this.#applyActiveState({ scroll: !this.#syncingFromScroll, behavior });
   }
 
   public slidesPerViewChanged(): void {
@@ -368,7 +388,8 @@ export class VioletCarousel extends FASTElement {
       return;
     }
 
-    this.#applyActiveState({ scroll: false });
+    this.#renderPagination();
+    this.#applyActiveState({ scroll: true, behavior: "instant" });
   }
 
   public handleSlidesSlotChange(): void {
@@ -542,10 +563,15 @@ export class VioletCarousel extends FASTElement {
     this.$emit("change", { activeIndex: this.activeIndex });
   }
 
-  #applyActiveState(options: { scroll: boolean }): void {
+  #applyActiveState(options: { scroll: boolean; behavior?: ScrollBehavior }): void {
     const clamped = this.#clampIndex(this.activeIndex);
     if (clamped !== this.activeIndex) {
-      this.activeIndex = clamped;
+      this.#pendingScrollBehavior = options.behavior;
+      try {
+        this.activeIndex = clamped;
+      } finally {
+        this.#pendingScrollBehavior = undefined;
+      }
       return;
     }
 
@@ -563,31 +589,80 @@ export class VioletCarousel extends FASTElement {
     this.#syncChromeState();
 
     if (options.scroll && activeSlide) {
-      this.#scrollToSlide(activeSlide, clamped);
+      this.#scrollToSlide(activeSlide, clamped, options.behavior);
     }
   }
 
-  #scrollToSlide(slide: HTMLElement, index: number): void {
+  #viewportInlineStart(viewport: HTMLElement): { rtl: boolean; start: number } {
+    const rect = viewport.getBoundingClientRect();
+    const rtl = isRtl(viewport);
+    return {
+      rtl,
+      start: rtl
+        ? rect.left + viewport.clientLeft + viewport.clientWidth
+        : rect.left + viewport.clientLeft,
+    };
+  }
+
+  #clearRevealObserver(): void {
+    this.#resizeObserver?.disconnect();
+    this.#resizeObserver = null;
+  }
+
+  #observeViewportReveal(viewport: HTMLElement, behavior?: ScrollBehavior): void {
+    if (typeof ResizeObserver !== "function") {
+      return;
+    }
+
+    this.#clearRevealObserver();
+    this.#resizeObserver = new ResizeObserver(() => {
+      if (!this.isConnected || viewport.clientWidth <= 0) {
+        return;
+      }
+
+      this.#clearRevealObserver();
+      const clamped = this.#clampIndex(this.activeIndex);
+      const activeSlide = this.slideElements[clamped];
+      if (activeSlide) {
+        this.#scrollToSlide(activeSlide, clamped, behavior ?? "instant");
+      }
+    });
+    this.#resizeObserver.observe(viewport);
+  }
+
+  #scrollToSlide(slide: HTMLElement, index: number, behavior?: ScrollBehavior): void {
     const viewport = this.viewportElement;
     if (!viewport) {
       return;
     }
 
+    this.#clearRevealObserver();
+    if (viewport.clientWidth <= 0) {
+      if (index > 0) {
+        this.#observeViewportReveal(viewport, behavior);
+      }
+      return;
+    }
+
+    const { rtl, start } = this.#viewportInlineStart(viewport);
+    const slideRect = slide.getBoundingClientRect();
+    const delta = (rtl ? slideRect.right : slideRect.left) - start;
+    const maxScroll = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+    const rawLeft = viewport.scrollLeft + delta;
     // Clamped, since a scroll to where the viewport already is fires no `scroll` or `scrollend`
     // to end the target. A pending pause belongs to the scroll this one replaces.
-    const left = Math.max(
-      0,
-      Math.min(slide.offsetLeft, viewport.scrollWidth - viewport.clientWidth),
-    );
+    const left = rtl
+      ? Math.max(-maxScroll, Math.min(rawLeft, 0))
+      : Math.max(0, Math.min(rawLeft, maxScroll));
     window.clearTimeout(this.#scrollEndTimer);
     this.#scrollTarget = Math.abs(viewport.scrollLeft - left) < 1 ? null : index;
 
     if (typeof viewport.scrollTo === "function") {
       viewport.scrollTo({
         left,
-        behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-          ? "auto"
-          : "smooth",
+        behavior:
+          behavior ??
+          (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"),
       });
       return;
     }
@@ -603,12 +678,13 @@ export class VioletCarousel extends FASTElement {
       return 0;
     }
 
-    const currentOffset = viewport.scrollLeft;
+    const { rtl, start } = this.#viewportInlineStart(viewport);
     let nearestIndex = 0;
     let nearestDistance = Number.POSITIVE_INFINITY;
 
     slides.forEach((slide, index) => {
-      const distance = Math.abs(slide.offsetLeft - currentOffset);
+      const slideRect = slide.getBoundingClientRect();
+      const distance = Math.abs((rtl ? slideRect.right : slideRect.left) - start);
       if (distance < nearestDistance) {
         nearestDistance = distance;
         nearestIndex = index;
