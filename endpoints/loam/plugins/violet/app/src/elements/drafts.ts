@@ -27,6 +27,8 @@ export interface NodeEdits {
 	readonly tokens: Map<string, TokenEdit>;
 	/** An apply was asked for and has not finished. */
 	applying: boolean;
+	/** Cancel has the next turn to discard the staged changes. */
+	canceling: boolean;
 	/** Changes asked to be staged whose preview has not returned. */
 	staging: number;
 	/** The last of this node's previews, applies and cancels, in every inspector showing it. */
@@ -52,6 +54,7 @@ export function editsFor(document: string, node: string): NodeEdits {
 			node,
 			tokens: new Map(),
 			applying: false,
+			canceling: false,
 			staging: 0,
 			queue: Promise.resolve(),
 			watchers: new Set(),

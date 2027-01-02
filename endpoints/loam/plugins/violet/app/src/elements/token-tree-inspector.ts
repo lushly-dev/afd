@@ -624,7 +624,7 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	#show(): void {
 		const edits = this.#edits;
 		const edit = edits?.tokens.get(this.selectedToken);
-		this.applying = edits?.applying === true;
+		this.applying = edits?.applying === true || edits?.canceling === true;
 		this.staging = (edits?.staging ?? 0) > 0;
 		this.conflict = edit?.conflict === true;
 		this.canDiscard =
@@ -987,7 +987,8 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		const edits = this.#edits;
 		const pressed = this.#preview;
 		const { context } = this;
-		if (!edits || !context || !pressed || edits.applying || edits.staging > 0) return;
+		if (!edits || !context || !pressed || edits.applying || edits.canceling || edits.staging > 0)
+			return;
 		if (this.#seen && !sameValue(this.#seen.summary, pressed.summary)) {
 			// The press was meant for the summary this one is just replacing.
 			this.#report('attempt', TREE_CHANGED);
@@ -1031,9 +1032,12 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 
 	async cancelPending(): Promise<void> {
 		const edits = this.#edits;
-		if (!edits || edits.applying) return;
+		if (!edits || edits.applying || edits.canceling) return;
 		this.#leaveButton('[data-heading]');
+		edits.canceling = true;
+		this.#show();
 		await enqueue(edits, async () => {
+			edits.canceling = false;
 			const count = cancelStaged(edits);
 			if (this.#edits === edits) {
 				this.#setPreview(null);

@@ -911,3 +911,34 @@ it('honors a load queued behind a refresh of the same conflict', async () => {
 		await expect.poll(() => field(page).inputValue()).toBe('#222222');
 	});
 });
+
+it.each(['Cancel', 'Apply'])('ignores %s after Cancel queued behind a preview', async (next) => {
+	await using(async ({ page, select, changed, hold }) => {
+		await select(PAGE);
+		await stage(page, '#111111');
+		const release = await hold('violet-change-preview');
+		await changed();
+		// Await both handlers so a transient correct announcement cannot pass the test.
+		await page.evaluate((second) => {
+			const view = document.querySelector('token-tree-inspector') as HTMLElement & {
+				cancelPending(): Promise<void>;
+				applyPending(): Promise<void>;
+			};
+			Reflect.set(
+				window,
+				'finished',
+				Promise.all([
+					view.cancelPending(),
+					second === 'Cancel' ? view.cancelPending() : view.applyPending(),
+				])
+			);
+		}, next);
+		await release();
+		await page.evaluate(() => Reflect.get(window, 'finished'));
+		await page.evaluate(
+			() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+		);
+		await expect.poll(() => status(page).textContent()).toBe('Canceled 1 staged change.');
+		expect(await page.locator('.error-banner').textContent()).toBe('');
+	});
+});
