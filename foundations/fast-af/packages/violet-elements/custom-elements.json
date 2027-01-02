@@ -32391,6 +32391,10 @@
       "path": "src/file-explorer/violet-file-explorer.ts",
       "declarations": [
         {
+          "kind": "variable",
+          "name": "folderId"
+        },
+        {
           "kind": "class",
           "description": "Violet file explorer.",
           "name": "VioletFileExplorer",
@@ -32530,6 +32534,16 @@
             },
             {
               "kind": "method",
+              "name": "#contentHasFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "#crumb",
               "privacy": "private",
               "return": {
@@ -32632,7 +32646,16 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "shouldFocus",
+                  "optional": true,
+                  "type": {
+                    "text": "() => boolean"
+                  }
+                }
+              ]
             },
             {
               "kind": "method",
@@ -32651,6 +32674,16 @@
                   }
                 }
               ]
+            },
+            {
+              "kind": "method",
+              "name": "#hasOtherFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              }
             },
             {
               "kind": "field",
@@ -32749,6 +32782,24 @@
             },
             {
               "kind": "method",
+              "name": "#parkPendingFocus",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "pending",
+                  "type": {
+                    "text": "| { kind: \"first\"; folderId: string; parked?: boolean; parkQueued?: boolean }\n      | { kind: \"id\"; id: string; folderId: string; parked?: boolean; parkQueued?: boolean }"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
               "name": "#pathTo",
               "privacy": "private",
               "return": {
@@ -32770,7 +32821,7 @@
               "name": "#pendingFocus",
               "privacy": "private",
               "type": {
-                "text": "{ kind: \"first\" } | { kind: \"id\"; id: string } | null"
+                "text": "| { kind: \"first\"; folderId: string; parked?: boolean; parkQueued?: boolean }\n    | { kind: \"id\"; id: string; folderId: string; parked?: boolean; parkQueued?: boolean }\n    | null"
               },
               "default": "null"
             },
@@ -33020,6 +33071,15 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#shiftAnchorId",
+              "privacy": "private",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\""
+            },
+            {
               "kind": "method",
               "name": "#toggleSelection",
               "privacy": "private",
@@ -33200,6 +33260,24 @@
                   "name": "event",
                   "type": {
                     "text": "KeyboardEvent"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "handleListMouseDown",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "MouseEvent"
                   }
                 }
               ]

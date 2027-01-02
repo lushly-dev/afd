@@ -1173,6 +1173,7 @@ export class VioletFileExplorer extends FASTElement {
 	handleTreeChange(event: CustomEvent<{ value: string; }>): void;
 	handleTreeExpandedChange(event: CustomEvent<{ value: string; expanded: boolean; }>): void;
 	handleRetry(): void;
+	handleListMouseDown(event: MouseEvent): boolean;
 	handleRowClick(row: Row, event: MouseEvent): void;
 	handleRowDoubleClick(row: Row): void;
 	handleListFocusIn(event: FocusEvent): boolean;
@@ -4664,6 +4665,7 @@ export class VioletFileExplorer extends FASTElement {
 	handleTreeChange(event: CustomEvent<{ value: string; }>): void;
 	handleTreeExpandedChange(event: CustomEvent<{ value: string; expanded: boolean; }>): void;
 	handleRetry(): void;
+	handleListMouseDown(event: MouseEvent): boolean;
 	handleRowClick(row: Row, event: MouseEvent): void;
 	handleRowDoubleClick(row: Row): void;
 	handleListFocusIn(event: FocusEvent): boolean;
@@ -7511,6 +7513,7 @@ declare class FolderNode {
 	name: string;
 	expanded: boolean;
 	expandable: boolean;
+	disabled: boolean;
 	children: FolderNode[];
 }
 declare interface PresentedRow {

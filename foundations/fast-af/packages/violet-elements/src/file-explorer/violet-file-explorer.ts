@@ -82,6 +82,7 @@ class FolderNode {
   @observable declare public name: string;
   @observable declare public expanded: boolean;
   @observable declare public expandable: boolean;
+  @observable declare public disabled: boolean;
   @observable declare public children: FolderNode[];
 
   public constructor(value: string) {
@@ -89,6 +90,7 @@ class FolderNode {
     this.name = "";
     this.expanded = false;
     this.expandable = false;
+    this.disabled = false;
     this.children = [];
   }
 }
@@ -389,6 +391,7 @@ const folderNodeTemplate: ViewTemplate<FolderNode, FolderNode> = html<FolderNode
         value="${(x) => x.value}"
         ?expanded="${(x) => x.expanded}"
         ?expandable="${(x) => x.expandable}"
+        ?disabled="${(x) => x.disabled}"
     >
         <violet-icon slot="start" icon="system/folder" decorative></violet-icon>
         ${(x) => x.name}
@@ -505,6 +508,7 @@ const template = html<VioletFileExplorer>`
                             role="listbox"
                             aria-label="${(x) => x.listLabel}"
                             aria-multiselectable="${(x) => (x.selectionMode === "multiple" ? "true" : null)}"
+                            @mousedown="${(x, c) => x.handleListMouseDown(c.event as MouseEvent)}"
                             @keydown="${(x, c) => x.handleListKeydown(c.event as KeyboardEvent)}"
                             @focusin="${(x, c) => x.handleListFocusIn(c.event as FocusEvent)}"
                         >
@@ -604,7 +608,11 @@ export class VioletFileExplorer extends FASTElement {
   #crumbCache = new Map<string, Crumb>();
   #activeRowId = "";
   #anchorId = "";
-  #pendingFocus: { kind: "first" } | { kind: "id"; id: string } | null = null;
+  #shiftAnchorId = "";
+  #pendingFocus:
+    | { kind: "first"; folderId: string; parked?: boolean; parkQueued?: boolean }
+    | { kind: "id"; id: string; folderId: string; parked?: boolean; parkQueued?: boolean }
+    | null = null;
   #lastAnnouncement = "";
   #rebuildQueued = false;
 
@@ -649,6 +657,9 @@ export class VioletFileExplorer extends FASTElement {
       }
     }
     this.#queueRebuild();
+    if (this.#connected) {
+      this.#requestIfUnloaded(this.currentFolderId, "navigate");
+    }
   }
 
   public selectedIdsChanged(): void {
@@ -701,7 +712,12 @@ export class VioletFileExplorer extends FASTElement {
       return;
     }
 
-    this.#navigate(value === ROOT_VALUE ? "" : value, null);
+    const folderId = value === ROOT_VALUE ? "" : value;
+    if (folderId && this.#findItem(folderId)?.disabled) {
+      return;
+    }
+
+    this.#navigate(folderId, null);
   }
 
   public handleTreeExpandedChange(event: CustomEvent<{ value: string; expanded: boolean }>): void {
@@ -712,6 +728,10 @@ export class VioletFileExplorer extends FASTElement {
     }
 
     const folderId = value === ROOT_VALUE ? "" : value;
+    if (folderId && this.#findItem(folderId)?.disabled) {
+      return;
+    }
+
     if (expanded) {
       this.#expandedIds.add(folderId);
       this.#requestIfUnloaded(folderId, "expand");
@@ -726,11 +746,29 @@ export class VioletFileExplorer extends FASTElement {
   }
 
   public handleRetry(): void {
-    this.#requested.delete(this.currentFolderId);
-    this.#emitFolderRequest(this.currentFolderId, "retry");
+    const folderId = this.currentFolderId;
+    if (folderId) {
+      this.#requested.add(folderId);
+    }
+    try {
+      this.#emitFolderRequest(folderId, "retry");
+    } finally {
+      const folder = folderId ? this.#findItem(folderId) : undefined;
+      if (folder?.kind !== "folder" || folder.loaded !== false) {
+        this.#requested.delete(folderId);
+      }
+    }
+  }
+
+  public handleListMouseDown(event: MouseEvent): boolean {
+    this.#shiftAnchorId = event.shiftKey ? this.#activeRowId : "";
+    return true;
   }
 
   public handleRowClick(row: Row, event: MouseEvent): void {
+    const previousActiveId = this.#activeRowId;
+    const shiftAnchorId = this.#shiftAnchorId;
+    this.#shiftAnchorId = "";
     if (row.disabled) {
       return;
     }
@@ -742,9 +780,13 @@ export class VioletFileExplorer extends FASTElement {
       return;
     }
 
-    if (this.selectionMode === "multiple" && event.shiftKey && this.#anchorId) {
-      this.#selectRange(this.#anchorId, row.id);
-      return;
+    if (this.selectionMode === "multiple" && event.shiftKey) {
+      const anchor = this.#anchorId || shiftAnchorId || previousActiveId;
+      if (anchor) {
+        this.#anchorId = anchor;
+        this.#selectRange(anchor, row.id);
+        return;
+      }
     }
 
     if (this.selectionMode === "multiple" && (event.ctrlKey || event.metaKey)) {
@@ -773,6 +815,9 @@ export class VioletFileExplorer extends FASTElement {
   }
 
   public handleListKeydown(event: KeyboardEvent): boolean {
+    if (event.key !== "Shift") {
+      this.#shiftAnchorId = "";
+    }
     const id = this.#rowIdFromEvent(event);
     const rows = this.rows;
     const index = rows.findIndex((row) => row.id === id);
@@ -980,6 +1025,7 @@ export class VioletFileExplorer extends FASTElement {
       node.name = name;
       node.expandable = folder?.loaded === false;
       node.expanded = this.#expandedIds.has(id);
+      node.disabled = Boolean(folder?.disabled);
       node.children = subfolders.map((child) => build(child.id, child.name));
       visiting.delete(id);
       return node;
@@ -1024,6 +1070,12 @@ export class VioletFileExplorer extends FASTElement {
       }
     }
 
+    if (!rows.some((row) => row.id === this.#anchorId)) {
+      this.#anchorId = "";
+    }
+    if (!rows.some((row) => row.id === this.#shiftAnchorId)) {
+      this.#shiftAnchorId = "";
+    }
     if (!rows.some((row) => row.id === this.#activeRowId)) {
       this.#activeRowId = (rows.find((row) => row.selected) ?? rows[0])?.id ?? "";
     }
@@ -1125,9 +1177,10 @@ export class VioletFileExplorer extends FASTElement {
   // ---- navigation ----------------------------------------------------------------------------------------------
 
   #navigate(folderId: string, focus: { kind: "first" } | { kind: "id"; id: string } | null): void {
+    const nextFocus = focus ? { ...focus, folderId } : null;
     if (folderId === this.currentFolderId) {
-      if (focus) {
-        this.#pendingFocus = focus;
+      if (nextFocus) {
+        this.#pendingFocus = nextFocus;
         this.#queueRebuild();
       }
       return;
@@ -1137,8 +1190,9 @@ export class VioletFileExplorer extends FASTElement {
       this.#setSelection([]);
     }
 
-    this.#pendingFocus = focus;
+    this.#pendingFocus = nextFocus;
     this.#anchorId = "";
+    this.#shiftAnchorId = "";
     this.#activeRowId = "";
     this.currentFolderId = folderId;
     this.$emit("folder-change", {
@@ -1192,6 +1246,20 @@ export class VioletFileExplorer extends FASTElement {
     return Boolean(list && active && list.contains(active));
   }
 
+  #contentHasFocus(): boolean {
+    const content = this.shadowRoot?.querySelector(".content") as HTMLElement | null;
+    const active = this.shadowRoot?.activeElement ?? null;
+    return Boolean(content && active && content.contains(active));
+  }
+
+  #hasOtherFocus(): boolean {
+    if (this.shadowRoot?.activeElement) {
+      return false;
+    }
+    const active = document.activeElement;
+    return Boolean(active && active !== document.body && active !== document.documentElement);
+  }
+
   #setActiveRow(id: string): void {
     this.#activeRowId = id;
     for (const row of this.rows) {
@@ -1204,8 +1272,11 @@ export class VioletFileExplorer extends FASTElement {
     this.#rowElement(id)?.focus();
   }
 
-  #focusActiveRow(): void {
+  #focusActiveRow(shouldFocus?: () => boolean): void {
     void Updates.next().then(() => {
+      if (shouldFocus && !shouldFocus()) {
+        return;
+      }
       const element = this.#rowElement(this.#activeRowId);
       if (element) {
         element.focus();
@@ -1215,13 +1286,43 @@ export class VioletFileExplorer extends FASTElement {
     });
   }
 
+  #parkPendingFocus(
+    pending:
+      | { kind: "first"; folderId: string; parked?: boolean; parkQueued?: boolean }
+      | { kind: "id"; id: string; folderId: string; parked?: boolean; parkQueued?: boolean },
+  ): void {
+    if (pending.parkQueued) {
+      return;
+    }
+    pending.parkQueued = true;
+    // Park focus on the content region once; the pending target is applied when contents
+    // arrive only if focus is still in the content region.
+    void Updates.next().then(() => {
+      if (this.#pendingFocus !== pending || !this.isLoading) {
+        return;
+      }
+      if (this.#hasOtherFocus()) {
+        this.#pendingFocus = null;
+        return;
+      }
+      const content = this.shadowRoot?.querySelector(".content") as HTMLElement | null;
+      if (content) {
+        content.focus();
+        pending.parked = true;
+      }
+    });
+  }
+
   #restoreFocus(hadListFocus: boolean, previousIndex: number, previousActiveId: string): void {
+    const folderId = this.currentFolderId ?? "";
     const pending = this.#pendingFocus;
-    if (!this.isLoading) {
+    if (pending && pending.folderId !== folderId) {
+      this.#pendingFocus = null;
+    } else if (!this.isLoading) {
       this.#pendingFocus = null;
     }
 
-    if (pending) {
+    if (pending && pending.folderId === folderId) {
       // Navigation was requested from the list or breadcrumb: land on a predictable row.
       const rows = this.rows;
       const target =
@@ -1230,28 +1331,40 @@ export class VioletFileExplorer extends FASTElement {
         this.#setActiveRow(target.id);
       }
       if (this.isLoading) {
-        // Park focus on the content region; the pending target is applied once the contents arrive.
-        void Updates.next().then(() =>
-          (this.shadowRoot?.querySelector(".content") as HTMLElement | null)?.focus(),
-        );
+        this.#parkPendingFocus(pending);
       } else {
-        this.#focusActiveRow();
+        const shouldFocus = () =>
+          (this.currentFolderId ?? "") === folderId &&
+          (pending.parked ? this.#contentHasFocus() : !this.#hasOtherFocus());
+        if (shouldFocus()) {
+          this.#focusActiveRow(shouldFocus);
+        }
       }
       return;
     }
 
     if (hadListFocus && !this.rows.some((row) => row.id === previousActiveId)) {
+      if (this.isLoading && this.rows.length === 0) {
+        const refreshPending = { kind: "first" as const, folderId };
+        this.#pendingFocus = refreshPending;
+        this.#parkPendingFocus(refreshPending);
+        return;
+      }
       // The focused row disappeared (contents changed): keep focus in the listing, near where it was.
       const fallback = this.rows[Math.min(Math.max(previousIndex, 0), this.rows.length - 1)];
       if (fallback) {
         this.#setActiveRow(fallback.id);
       }
-      this.#focusActiveRow();
+      this.#focusActiveRow(
+        () => (this.currentFolderId ?? "") === folderId && !this.#hasOtherFocus(),
+      );
       return;
     }
 
     if (hadListFocus) {
-      this.#focusActiveRow();
+      this.#focusActiveRow(
+        () => (this.currentFolderId ?? "") === folderId && !this.#hasOtherFocus(),
+      );
     }
   }
 }
