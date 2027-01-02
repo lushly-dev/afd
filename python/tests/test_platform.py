@@ -252,7 +252,8 @@ class TestExecCommand:
         assert is_exec_error(result)
         assert result.error_code == ExecErrorCode.SPAWN_FAILED
 
-    async def test_timeout_stops_descendant(self, tmp_path):
+    @pytest.mark.parametrize("stop", ["timeout", "cancel"])
+    async def test_stops_descendant(self, tmp_path, stop):
         # A listening socket closes on exit even if the orphan is still a zombie.
         child = """
 import socket, time
@@ -260,7 +261,8 @@ from pathlib import Path
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     sock.listen(64)
-    Path("port").write_text(str(sock.getsockname()[1]))
+    Path("ready").write_text(str(sock.getsockname()[1]))
+    Path("ready").rename("port")
     time.sleep(8)
 """
         parent = """
@@ -268,11 +270,21 @@ import subprocess, sys
 subprocess.run([sys.executable, "-c", sys.argv[1]],
                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 """
-        result = await exec_command(
-            [sys.executable, "-c", parent, child], ExecOptions(timeout=1500, cwd=str(tmp_path))
-        )
-        assert result.error_code == ExecErrorCode.TIMEOUT
-        port = int((tmp_path / "port").read_text())
+        cmd = [sys.executable, "-c", parent, child]
+        port_file = tmp_path / "port"
+        if stop == "cancel":
+            task = asyncio.create_task(exec_command(cmd, ExecOptions(cwd=str(tmp_path))))
+            for _ in range(100):
+                if port_file.exists():
+                    break
+                await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            result = await exec_command(cmd, ExecOptions(timeout=1500, cwd=str(tmp_path)))
+            assert result.error_code == ExecErrorCode.TIMEOUT
+        port = int(port_file.read_text())
         for _ in range(20):
             with socket.socket() as probe:
                 probe.settimeout(0.1)
@@ -280,7 +292,7 @@ subprocess.run([sys.executable, "-c", sys.argv[1]],
                     await asyncio.sleep(0.05)
                     continue
                 return
-        pytest.fail("descendant still listening after timeout")
+        pytest.fail(f"descendant still listening after {stop}")
 
     async def test_timeout_kills_process(self):
         result = await exec_command(
