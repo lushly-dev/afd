@@ -959,11 +959,11 @@
       "upstream_sha256": "c31aa41cc2c0f5dd48b10e5fcee9c0df2ab028500a820cef7cded92256d2cefb",
       "staged_path": "packages/element/packages/fast-element/src/binding/signal.ts",
       "staged_sha256": "c31aa41cc2c0f5dd48b10e5fcee9c0df2ab028500a820cef7cded92256d2cefb",
-      "current_import_sha256": "c31aa41cc2c0f5dd48b10e5fcee9c0df2ab028500a820cef7cded92256d2cefb",
+      "current_import_sha256": "4bb45dbcf450d2a7ca679f604a26a443d1a9588bf875aa309d7f71cc0dd8d230",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Unsubscribe only the matching listener from the signal joined at bind time (#6718)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/binding/two-way.ts",
@@ -2496,11 +2496,11 @@
       "upstream_sha256": "3e9982b6f407614e409ca0bef5afade35ac0faf13ba0b1d40185c1032d1d48d9",
       "staged_path": "packages/element/packages/fast-element/src/templating/binding.pw.spec.ts",
       "staged_sha256": "3e9982b6f407614e409ca0bef5afade35ac0faf13ba0b1d40185c1032d1d48d9",
-      "current_import_sha256": "ca34d073817c506881e571dfec44bcf4bf0d1f89d092b0f2480c86806406c74f",
+      "current_import_sha256": "6ec23ca2a010d4ed095f862e1b30dd5cd8c452b4a56022619ce7dbe5d971a03f",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Restore attribute guards and event context after callback failures and nested events (#6720)."
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Restore attribute guards and event context after callback failures and nested events (#6720).; Unsubscribe only the matching listener from the signal joined at bind time (#6718)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/children.pw.spec.ts",
