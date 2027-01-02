@@ -522,4 +522,146 @@ describe("violet-file-upload", () => {
     await nextFrame();
     expect(getComputedStyle(field!).getPropertyValue("--_target-size").trim()).toBe("24px");
   });
+
+  it("clears a refusal error when the kept file is chosen again without re-emitting change", async () => {
+    const upload = await renderUpload();
+    upload.accept = ".txt";
+    await nextFrame();
+
+    const input = upload.shadowRoot?.querySelector("input") as HTMLInputElement;
+    const chooseNative = (files: File[]) => {
+      const transfer = new DataTransfer();
+      for (const file of files) {
+        transfer.items.add(file);
+      }
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    };
+
+    const allowed = createFile("a.txt", "text/plain");
+    const refused = createFile("b.csv", "text/csv");
+
+    let inputCount = 0;
+    let changeCount = 0;
+    upload.addEventListener("input", () => (inputCount += 1));
+    upload.addEventListener("change", () => (changeCount += 1));
+
+    chooseNative([allowed]);
+    await nextFrame();
+    expect(upload.files).toEqual([allowed]);
+    expect(upload.invalid).toBe(false);
+    expect(inputCount).toBe(1);
+    expect(changeCount).toBe(1);
+
+    chooseNative([refused]);
+    await nextFrame();
+    expect(upload.files).toEqual([allowed]);
+    expect(upload.invalid).toBe(true);
+    expect(upload.validationMessage).toContain("b.csv");
+    expect(upload.shadowRoot?.querySelector(".error")?.textContent).toContain("b.csv");
+    expect(input.value).toBe("");
+    expect(inputCount).toBe(1);
+    expect(changeCount).toBe(1);
+
+    chooseNative([allowed]);
+    await nextFrame();
+    expect(upload.files).toEqual([allowed]);
+    expect(upload.invalid).toBe(false);
+    expect(upload.validationMessage).toBe("");
+    expect(upload.checkValidity()).toBe(true);
+    expect(upload.shadowRoot?.querySelector(".error")).toBeNull();
+    expect(inputCount).toBe(1);
+    expect(changeCount).toBe(1);
+  });
+
+  it("updates FormData when name changes and omits files when name is removed", async () => {
+    const upload = await renderUpload();
+    const form = upload.closest("form") as HTMLFormElement;
+    const file = createFile("a.txt", "text/plain");
+
+    expect(upload.setFiles([file])).toBe(true);
+    await nextFrame();
+    expect(new FormData(form).get("field-map")).toBe(file);
+
+    upload.name = "attachments";
+    await nextFrame();
+    const renamed = new FormData(form);
+    expect(renamed.get("field-map")).toBeNull();
+    expect(renamed.get("attachments")).toBe(file);
+
+    upload.removeAttribute("name");
+    await nextFrame();
+    expect(Array.from(new FormData(form).entries())).toEqual([]);
+  });
+
+  it.each(["disabled", "fieldset"] as const)(
+    "blocks file removal and disables remove buttons when disabled via %s",
+    async (mode) => {
+      const upload = await renderUpload();
+      const form = upload.closest("form") as HTMLFormElement;
+      const fieldset = document.createElement("fieldset");
+      if (mode === "fieldset") {
+        form.append(fieldset);
+        fieldset.append(upload);
+      }
+
+      const file = createFile("a.txt", "text/plain");
+      expect(upload.setFiles([file])).toBe(true);
+      await nextFrame();
+
+      if (mode === "disabled") {
+        upload.disabled = true;
+      } else {
+        fieldset.disabled = true;
+      }
+      await nextFrame();
+
+      const removeHost = upload.shadowRoot?.querySelector<HTMLElement & { disabled: boolean }>(
+        '[part~="remove-button"]',
+      );
+      const removeButton = removeHost?.shadowRoot?.querySelector("button");
+      expect(removeHost?.disabled).toBe(true);
+      expect(removeButton?.disabled).toBe(true);
+
+      const events = vi.fn();
+      upload.addEventListener("remove", events);
+      upload.addEventListener("input", events);
+      upload.addEventListener("change", events);
+
+      removeHost?.click();
+      upload.removeFileAt(0);
+      await nextFrame();
+
+      expect(upload.files).toEqual([file]);
+      expect(events).not.toHaveBeenCalled();
+    },
+  );
+
+  it("disables remove buttons when fieldset disables an upload initially rendered disabled", async () => {
+    const upload = await renderUpload();
+    const form = upload.closest("form") as HTMLFormElement;
+    const fieldset = document.createElement("fieldset");
+    form.append(fieldset);
+    fieldset.append(upload);
+
+    upload.disabled = true;
+    const file = createFile("a.txt", "text/plain");
+    expect(upload.setFiles([file])).toBe(true);
+    await nextFrame();
+
+    const removeHost = upload.shadowRoot?.querySelector<HTMLElement & { disabled: boolean }>(
+      '[part~="remove-button"]',
+    );
+    expect(removeHost?.disabled).toBe(true);
+
+    upload.disabled = false;
+    await nextFrame();
+    expect(removeHost?.disabled).toBe(false);
+
+    fieldset.disabled = true;
+    await nextFrame();
+    expect(removeHost?.disabled).toBe(true);
+    expect(removeHost?.shadowRoot?.querySelector("button")?.disabled).toBe(true);
+  });
 });

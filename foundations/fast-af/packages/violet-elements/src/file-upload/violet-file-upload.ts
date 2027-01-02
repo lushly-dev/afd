@@ -514,6 +514,10 @@ const template = html<VioletFileUpload>`
                                 part="remove-button"
                                 appearance="transparent"
                                 label="${(x) => `Remove ${x.file.name}`}"
+                                ?disabled="${(_, c) => {
+                                  Observable.trackVolatile();
+                                  return (c.parent as VioletFileUpload).effectiveDisabled;
+                                }}"
                                 @click="${(x, c) => (c.parent as VioletFileUpload).removeFileAt(x.index)}"
                             >
                                 <violet-icon icon="system/dismiss" decorative></violet-icon>
@@ -573,7 +577,6 @@ export class VioletFileUpload extends FASTElement {
   readonly summaryId: string;
   #defaultFiles?: File[];
   #dragDepth: number;
-  #lastNativeSelectionKey: string;
   #invalidFromRejection: boolean;
   readonly #describedBy = new HostDescribedByController(
     this,
@@ -627,7 +630,6 @@ export class VioletFileUpload extends FASTElement {
     this.errorId = `violet-file-upload-error-${violetFileUploadCount}`;
     this.summaryId = `violet-file-upload-summary-${violetFileUploadCount}`;
     this.#dragDepth = 0;
-    this.#lastNativeSelectionKey = "";
     this.#invalidFromRejection = false;
 
     this.label = "";
@@ -668,6 +670,10 @@ export class VioletFileUpload extends FASTElement {
 
   public filesChanged(): void {
     this.#syncHostState();
+    this.#syncFormState();
+  }
+
+  public nameChanged(): void {
     this.#syncFormState();
   }
 
@@ -727,7 +733,6 @@ export class VioletFileUpload extends FASTElement {
       this.invalid = false;
     }
     this.dragActive = false;
-    this.#lastNativeSelectionKey = "";
     this.#clearNativeInputValue();
   }
 
@@ -776,6 +781,7 @@ export class VioletFileUpload extends FASTElement {
         this.#invalidFromRejection = true;
         this.invalid = true;
       }
+      this.#clearNativeInputValue();
       return false;
     }
 
@@ -787,7 +793,6 @@ export class VioletFileUpload extends FASTElement {
     const nextKey = this.#selectionIdentity(nextFiles);
     // The same files again, such as a duplicate dropped in multiple mode, announce nothing.
     const changed = nextKey !== this.#selectionIdentity(this.files);
-    this.#lastNativeSelectionKey = nextKey;
     this.files = nextFiles;
     this.#clearNativeInputValue();
     if (!changed) {
@@ -807,7 +812,6 @@ export class VioletFileUpload extends FASTElement {
       this.#invalidFromRejection = false;
       this.invalid = false;
     }
-    this.#lastNativeSelectionKey = "";
     this.#clearNativeInputValue();
     if (changed) {
       this.$emit("input", { files: [] });
@@ -816,6 +820,10 @@ export class VioletFileUpload extends FASTElement {
   }
 
   public removeFileAt(index: number): void {
+    if (this.effectiveDisabled) {
+      return;
+    }
+
     const file = this.files[index];
     if (!file) {
       return;
@@ -827,7 +835,6 @@ export class VioletFileUpload extends FASTElement {
       this.#invalidFromRejection = false;
       this.invalid = false;
     }
-    this.#lastNativeSelectionKey = this.#selectionIdentity(this.files);
     this.#clearNativeInputValue();
     // `files` is announced once, by `input` and `change`, not by `remove` as well.
     this.$emit("remove", { file, index });
@@ -837,9 +844,6 @@ export class VioletFileUpload extends FASTElement {
 
   public handleInput(event: Event): void {
     event.stopPropagation();
-    const control = event.currentTarget as HTMLInputElement | null;
-    const incomingFiles = Array.from(control?.files ?? []);
-    this.#lastNativeSelectionKey = this.#selectionIdentity(incomingFiles);
   }
 
   public handleCommit(event: Event): void {
@@ -1069,15 +1073,6 @@ export class VioletFileUpload extends FASTElement {
   }
 
   #applyIncomingFiles(incomingFiles: File[]): void {
-    const nextSelectionKey = this.#selectionIdentity(incomingFiles);
-    if (
-      nextSelectionKey === this.#lastNativeSelectionKey &&
-      nextSelectionKey === this.#selectionIdentity(this.files)
-    ) {
-      return;
-    }
-
-    this.#lastNativeSelectionKey = nextSelectionKey;
     const nextFiles = this.multiple
       ? this.#mergeFiles(this.files, incomingFiles)
       : incomingFiles.slice(0, 1);

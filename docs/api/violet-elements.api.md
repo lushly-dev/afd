@@ -1234,6 +1234,7 @@ export class VioletFileUpload extends FASTElement {
 	connectedCallback(): void;
 	disconnectedCallback(): void;
 	filesChanged(): void;
+	nameChanged(): void;
 	disabledChanged(): void;
 	requiredChanged(): void;
 	invalidChanged(): void;
@@ -4736,6 +4737,7 @@ export class VioletFileUpload extends FASTElement {
 	connectedCallback(): void;
 	disconnectedCallback(): void;
 	filesChanged(): void;
+	nameChanged(): void;
 	disabledChanged(): void;
 	requiredChanged(): void;
 	invalidChanged(): void;
