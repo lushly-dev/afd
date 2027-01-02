@@ -1034,6 +1034,7 @@ export class McpClient extends McpClientEventEmitter {
 			timeoutMs === undefined
 				? undefined
 				: setTimeout(() => {
+						if (signal.aborted) return;
 						abort.timedOut = true;
 						controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
 					}, clampTimerDelay(timeoutMs));
