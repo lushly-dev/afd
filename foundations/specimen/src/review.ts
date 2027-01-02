@@ -7,6 +7,7 @@ import {
 } from './decisions-store.js';
 import { canonicalJson, diffObservations } from './diff.js';
 import type { SpecimenHostError } from './host.js';
+import { isWithdrawnPanelAnswer, readWithdrawnPanelDecisionIds } from './panel-runs-store.js';
 import { parseReviewRequest } from './review-validate.js';
 import {
 	CAPTURE_SETS_DIR,
@@ -339,7 +340,8 @@ interface AnswerCandidate {
 
 function collectAnswerCandidates(
 	allDecisions: readonly DecisionRecord[],
-	currentChoices: readonly ChoiceDecisionRecord[]
+	currentChoices: readonly ChoiceDecisionRecord[],
+	withdrawnPanelDecisionIds: ReadonlySet<string>
 ): AnswerCandidate[] {
 	const currentChoiceIds = new Set(currentChoices.map((choice) => choice.id));
 	const candidates: AnswerCandidate[] = [];
@@ -350,6 +352,7 @@ function collectAnswerCandidates(
 				candidates.push({ record, entry, effectiveOutcome: 'accept' });
 			}
 		} else if (record.kind === 'answer') {
+			if (isWithdrawnPanelAnswer(record, withdrawnPanelDecisionIds)) continue;
 			for (const entry of record.answers) {
 				candidates.push({ record, entry, effectiveOutcome: record.chosen });
 			}
@@ -432,10 +435,17 @@ async function computeReviewInternal(
 	const afterManifest = await readCaptureSetManifest(root, request.after);
 	validateSetCompatibility(beforeManifest, afterManifest);
 
-	const allDecisions = await readAllDecisions(root);
+	const [allDecisions, withdrawnPanelDecisionIds] = await Promise.all([
+		readAllDecisions(root),
+		readWithdrawnPanelDecisionIds(root),
+	]);
 	const currentChoices = currentChoicesFromRecords(allDecisions);
 	const kept = keptUnchosenSet(currentChoices);
-	const answerCandidates = collectAnswerCandidates(allDecisions, currentChoices);
+	const answerCandidates = collectAnswerCandidates(
+		allDecisions,
+		currentChoices,
+		withdrawnPanelDecisionIds
+	);
 
 	const afterKeys = Object.keys(afterManifest.captures)
 		.filter((key) => !request.ids || matchesReviewIdFilter(key, request.ids))

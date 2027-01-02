@@ -99,6 +99,9 @@ export interface AnswerDecisionRecord {
 	reason: string;
 	answers: DecisionAnswerEntry[];
 	provisional?: true;
+	withdrawn?: true;
+	withdrawnAt?: string;
+	withdrawnReason?: string;
 	decidedAt: string;
 	decidedBy: DecisionActor;
 }

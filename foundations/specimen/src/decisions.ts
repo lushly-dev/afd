@@ -39,6 +39,7 @@ import {
 	writeDecisionFile,
 } from './decisions-store.js';
 import type { SpecimenHostError } from './host.js';
+import { isWithdrawnPanelAnswer, readWithdrawnPanelDecisionIds } from './panel-runs-store.js';
 import { readAllReleases } from './releases.js';
 import { resolveReviewItemFromSets } from './review.js';
 import {
@@ -670,8 +671,10 @@ export async function listDecisions(
 	}
 
 	if (kindFilter === 'answer' || kindFilter === 'all') {
+		const withdrawnPanelDecisionIds = await readWithdrawnPanelDecisionIds(root);
 		const answerRecords = allRecords.filter(
-			(record): record is AnswerDecisionRecord => record.kind === 'answer'
+			(record): record is AnswerDecisionRecord =>
+				record.kind === 'answer' && !isWithdrawnPanelAnswer(record, withdrawnPanelDecisionIds)
 		);
 		for (const record of answerRecords) {
 			const release = releaseByDecision.get(record.id);
