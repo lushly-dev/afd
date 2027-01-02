@@ -42483,6 +42483,15 @@
           "members": [
             {
               "kind": "field",
+              "name": "#awaitingRadioDefinition",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
+              "kind": "field",
               "name": "#defaultValue",
               "privacy": "private",
               "type": {
@@ -42497,7 +42506,16 @@
                 "type": {
                   "text": "VioletRadio[]"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "radios",
+                  "default": "this.radios",
+                  "type": {
+                    "text": "VioletRadio[]"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
@@ -42516,6 +42534,14 @@
                 "type": {
                   "text": "VioletRadio[]"
                 }
+              }
+            },
+            {
+              "kind": "field",
+              "name": "#pendingDefaultValue",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
               }
             },
             {
@@ -42560,6 +42586,12 @@
                   "name": "adoptChecked",
                   "type": {
                     "text": "boolean"
+                  }
+                },
+                {
+                  "name": "radios",
+                  "type": {
+                    "text": "VioletRadio[]"
                   }
                 }
               ],

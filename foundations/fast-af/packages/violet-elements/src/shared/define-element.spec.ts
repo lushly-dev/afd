@@ -11,6 +11,10 @@ const { VioletOption } = await import("../option/violet-option");
 const { VioletSelect } = await import("../select/violet-select");
 const { defineVioletSelect } = await import("../select/violet-select.define");
 const { VioletRadio } = await import("../radio/violet-radio");
+const { defineVioletRadio } = await import("../radio/violet-radio.define");
+const { VioletRadioGroup, violetRadioGroupDefinition } = await import(
+  "../radio-group/violet-radio-group"
+);
 const { defineVioletRadioGroup } = await import("../radio-group/violet-radio-group.define");
 const { defineVioletTabs } = await import("../tabs/violet-tabs.define");
 const { defineVioletElement } = await import("./define-element");
@@ -111,11 +115,52 @@ describe("define modules (#1785)", () => {
     await defineVioletRadioGroup(registry);
     const root = scopedRoot(registry);
     root.innerHTML =
-      '<violet-radio-group disabled><violet-radio value="a">A</violet-radio></violet-radio-group>';
+      '<violet-radio-group disabled><violet-radio value="a">A</violet-radio></violet-radio-group>' +
+      '<violet-radio-group value="b"><violet-radio value="a">A</violet-radio><violet-radio value="b">B</violet-radio></violet-radio-group>';
 
-    const radio = root.querySelector("violet-radio") as InstanceType<typeof VioletRadio>;
+    const [disabledGroup, selectedGroup] = Array.from(
+      root.querySelectorAll("violet-radio-group"),
+    ) as Array<HTMLElement & { value: string }>;
+    const radio = disabledGroup.querySelector("violet-radio") as InstanceType<typeof VioletRadio>;
     expect(radio.constructor).toBe(registry.get("violet-radio"));
     expect(radio.effectiveDisabled).toBe(true);
+
+    const radios = Array.from(selectedGroup.querySelectorAll("violet-radio")) as Array<
+      InstanceType<typeof VioletRadio>
+    >;
+    expect(radios.map((item) => item.constructor)).toEqual([
+      registry.get("violet-radio"),
+      registry.get("violet-radio"),
+    ]);
+    expect(selectedGroup.value).toBe("b");
+    expect(radios.map((item) => item.checked)).toEqual([false, true]);
+    expect(radios.map((item) => item.tabIndex)).toEqual([-1, 0]);
+    root.host.remove();
+  });
+
+  it("synchronizes a scoped radio group once its radios are defined later", async () => {
+    const registry = new CustomElementRegistry();
+    await defineVioletElement(VioletRadioGroup, violetRadioGroupDefinition, registry);
+    const root = scopedRoot(registry);
+    root.innerHTML =
+      '<violet-radio-group value="b"><violet-radio value="a">A</violet-radio><violet-radio value="b">B</violet-radio></violet-radio-group>';
+
+    const group = root.querySelector("violet-radio-group") as InstanceType<typeof VioletRadioGroup>;
+    expect(group.value).toBe("b");
+
+    await defineVioletRadio(registry);
+    await Promise.resolve();
+
+    const radios = Array.from(group.querySelectorAll("violet-radio")) as Array<
+      InstanceType<typeof VioletRadio>
+    >;
+    expect(radios.map((item) => item.constructor)).toEqual([
+      registry.get("violet-radio"),
+      registry.get("violet-radio"),
+    ]);
+    expect(group.value).toBe("b");
+    expect(radios.map((item) => item.checked)).toEqual([false, true]);
+    expect(radios.map((item) => item.tabIndex)).toEqual([-1, 0]);
     root.host.remove();
   });
 
