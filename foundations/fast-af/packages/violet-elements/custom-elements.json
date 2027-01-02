@@ -39001,6 +39001,22 @@
             },
             {
               "kind": "field",
+              "name": "#optionsObserver",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new MutationObserver((records) => { if (records.some((record) => record.target !== this)) { this.handleSlotChange(); } })"
+            },
+            {
+              "kind": "field",
+              "name": "#pendingSelectedValues",
+              "privacy": "private",
+              "type": {
+                "text": "string[] | null"
+              },
+              "default": "null"
+            },
+            {
+              "kind": "field",
               "name": "#pressing",
               "privacy": "private",
               "type": {
