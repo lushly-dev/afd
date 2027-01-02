@@ -760,7 +760,8 @@ impl Store {
     ///
     /// # Errors
     /// [`StoreError::ValidityMismatch`] when `validity` is not the mailbox's
-    /// generation, and [`StoreError::Conflict`] when an inline whole body
+    /// generation, `StoreError::NotFound("header")` when a new message has no
+    /// header block, and [`StoreError::Conflict`] when an inline whole body
     /// disagrees with bytes already held for that message.
     pub fn record_headers(
         &mut self,
