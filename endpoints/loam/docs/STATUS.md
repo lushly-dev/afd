@@ -246,6 +246,8 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
       [#6536](https://github.com/lushly-dev/afd/issues/6536) tracks undo for layered shadows
       and easing curves. The [port tests](sessions/2026-12-31-t3-ready-lushly-dev-afd-6536.md)
       passed on 2026-12-31.
+      [#6779](https://github.com/lushly-dev/afd/issues/6779) is in progress on `t3/ready-lushly-dev-afd-6779`.
+      The [editor and inspector tests](sessions/2027-01-02-t3-ready-lushly-dev-afd-6779.md) passed on 2027-01-02.
     - 13b, Health as a native Loam app (`@lushly-dev/loam-app-health`, P5-B9): merged as [#3213](https://github.com/lushly-dev/afd/pull/3213) ([its record](phases/5-copilot/spec.md#step-13b--health-native-app-2026-11-29)).
 
   - 14, runs: merged as [#3259](https://github.com/lushly-dev/afd/pull/3259) ([its record](phases/5-copilot/spec.md#step-14--runs-2026-11-29)).
