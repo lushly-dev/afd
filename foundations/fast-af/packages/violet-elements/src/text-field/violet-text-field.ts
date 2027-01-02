@@ -480,17 +480,39 @@ export class VioletTextField extends FASTElement {
     this.#describedBy.schedule();
   }
 
-  // Writes `value` to the native input only when it differs. A number input reads `""` while it holds a
+  // Writes `value` to the native input only when it differs, then adopts whatever the native input
+  // kept (e.g. a number input drops non-numeric text). A number input reads `""` while it holds a
   // partial entry such as `-`, so writing that `""` back, as a binding would, erased the `-` (#712).
   #writeControl(force = false): void {
     const control = this.shadowRoot?.querySelector<HTMLInputElement>("input.control");
+    if (!control) {
+      return;
+    }
     const value = this.value ?? "";
-    if (control && (force || control.value !== value)) {
+    if (force || control.value !== value) {
       control.value = value;
+    }
+    this.#adoptControlValue(control);
+  }
+
+  #adoptControlValue(control: HTMLInputElement): void {
+    const accepted = control.value;
+    if ((this.value ?? "") !== accepted) {
+      this.value = accepted;
     }
   }
 
   public typeChanged(): void {
+    const control = this.shadowRoot?.querySelector<HTMLInputElement>("input.control");
+    if (control) {
+      if (this.type == null) {
+        control.removeAttribute("type");
+      } else if (control.getAttribute("type") !== this.type) {
+        control.setAttribute("type", this.type);
+      }
+      this.#adoptControlValue(control);
+    }
+    this.#syncFormState();
     this.#describedBy.schedule();
   }
 

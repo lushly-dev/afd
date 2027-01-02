@@ -52933,6 +52933,24 @@
               "description": "Backing state for `displayErrorText`."
             },
             {
+              "kind": "method",
+              "name": "#adoptControlValue",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "control",
+                  "type": {
+                    "text": "HTMLInputElement"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "#defaultValue",
               "privacy": "private",
