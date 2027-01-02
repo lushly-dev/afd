@@ -1,5 +1,49 @@
 import { expect, test } from "@playwright/test";
 
+test("cleans up orchestrated behaviors once per connection, including late additions", async ({ page }) => {
+    await page.goto("/");
+    const results = await page.evaluate(async () => {
+        // @ts-expect-error Client side module.
+        const { ChildModel, Observable, ViewBehaviorOrchestrator } = await import("./main.js");
+        const results: number[][] = [];
+        const store = new ChildModel();
+        const view = ViewBehaviorOrchestrator.create({});
+        let cleanups = 0;
+        let changes = 0;
+        const addBinding = () => {
+            const observer = Observable.binding(() => store.value, {
+                handleChange() {
+                    changes++;
+                },
+            });
+            observer.setMode(false);
+            view.addBehavior(observer);
+        };
+
+        view.addBehavior({
+            bind(controller: import("./utilities.js").ViewBehaviorOrchestrator) {
+                controller.onUnbind({ unbind: () => cleanups++ });
+            },
+        });
+        addBinding();
+        for (let cycle = 1; cycle <= 2; cycle++) {
+            view.connectedCallback();
+            if (cycle === 1) {
+                addBinding();
+            }
+            changes = 0;
+            store.value = "connected";
+            const connected = changes;
+            view.disconnectedCallback();
+            store.value = "disconnected";
+            results.push([connected, changes, cleanups]);
+        }
+        return results;
+    });
+
+    expect(results).toEqual([[2, 2, 1], [2, 2, 2]]);
+});
+
 test.describe("The composedParent function", () => {
     test("returns the parent of an element, if it has one", async ({ page }) => {
         await page.goto("/");

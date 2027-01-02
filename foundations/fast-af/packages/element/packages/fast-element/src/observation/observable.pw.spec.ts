@@ -1,7 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { ChildModel, DerivedModel, Model } from "../testing/models.js";
 import { PropertyChangeNotifier, SubscriberSet } from "./notifier.js";
-import { type Expression, Observable } from "./observable.js";
+import {
+    ExecutionContext,
+    type Expression,
+    type ExpressionController,
+    Observable,
+    SourceLifetime,
+} from "./observable.js";
 
 test.describe("The Observable", () => {
     test.describe("facade", () => {
@@ -905,6 +911,63 @@ test.describe("The Observable", () => {
             expect(valueMatches).toBe(true);
             expect(wasCalledBefore).toBe(false);
             expect(wasCalledAfter).toBe(false);
+        });
+
+        test("cleans up an external dependency acquired after reconnect", () => {
+            const source = new Model();
+            const store = new ChildModel();
+            const pending: { unbind(controller: ExpressionController): void }[] = [];
+            const controller = {
+                source,
+                sourceLifetime: SourceLifetime.coupled,
+                context: ExecutionContext.default,
+                isBound: false,
+                onUnbind(item: (typeof pending)[number]) {
+                    pending.push(item);
+                },
+            };
+            function disconnect() {
+                controller.isBound = false;
+                pending.splice(0).forEach(item => item.unbind(controller));
+            }
+
+            let changes = 0;
+            const observer = Observable.binding(x => x.trigger ? store.value : "", {
+                handleChange() {
+                    changes++;
+                    observer.bind(controller);
+                },
+            });
+            observer.setMode(false);
+            source.trigger = 1;
+            observer.bind(controller);
+            controller.isBound = true;
+            disconnect();
+
+            source.trigger = 0;
+            observer.bind(controller);
+            controller.isBound = true;
+            expect(pending).toHaveLength(0);
+            source.trigger = 1;
+            store.value = "connected";
+            expect(changes).toBe(2);
+            expect.soft(pending).toHaveLength(1);
+            disconnect();
+            store.value = "disconnected";
+            expect(changes).toBe(2);
+        });
+
+        test("drops disposed records before a shorter observation", () => {
+            const source = new Model();
+            const observer = Observable.binding(x => x.trigger ? x.value : 0);
+            source.trigger = 1;
+            observer.observe(source);
+            expect([...observer.records()]).toHaveLength(2);
+            observer.dispose();
+            expect([...observer.records()]).toHaveLength(0);
+            source.trigger = 0;
+            observer.observe(source);
+            expect([...observer.records()].map(r => r.propertyName)).toEqual(["trigger"]);
         });
 
         test("allows inspection of subscription records of used observables after observation", async ({

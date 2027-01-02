@@ -626,6 +626,8 @@ test('upstream Git object ids match the bytes of every file imported unchanged',
 	// leaves 292, and SubscriberSet + its test were adapted for O(1) Set spillover and
 	// snapshot-safe notify (#4815), which leaves 290. attributes.ts was adapted so
 	// nullableBooleanConverter reads "false" and "" correctly (#5734), which leaves 289.
+	// Binding cleanup (#6717) adapted observation/observable.ts, utilities.ts,
+	// observation/observable.pw.spec.ts and utilities.pw.spec.ts, leaving 285.
 	// A removed file's record is kept but not counted.
-	assert(checked >= 289, `only ${checked} unchanged upstream files`);
+	assert(checked >= 285, `only ${checked} unchanged upstream files`);
 });

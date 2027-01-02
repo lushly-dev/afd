@@ -232,6 +232,8 @@ export const Observable = (() => {
         public needsRefresh: boolean = true;
         private needsQueue: boolean = true;
         private isAsync = true;
+        // Refreshing subscriptions does not end the controller's bind cycle.
+        private registeredForUnbind = false;
 
         private first: SubscriptionRecord = this as any;
         private last: SubscriptionRecord | null = null;
@@ -255,8 +257,9 @@ export const Observable = (() => {
         public bind(controller: ExpressionController) {
             const value = this.observe(controller.source, controller.context);
 
-            if (!controller.isBound && this.requiresUnbind(controller)) {
+            if (!this.registeredForUnbind && this.requiresUnbind(controller)) {
                 controller.onUnbind(this);
+                this.registeredForUnbind = true;
             }
 
             return value;
@@ -271,6 +274,7 @@ export const Observable = (() => {
         }
 
         public unbind(controller: ExpressionController) {
+            this.registeredForUnbind = false;
             this.dispose();
         }
 
@@ -306,6 +310,10 @@ export const Observable = (() => {
                     current = current.next!;
                 }
 
+                this.propertySource = void 0;
+                this.propertyName = void 0;
+                this.notifier = void 0;
+                this.next = void 0;
                 this.last = null;
                 // A disposed graph has no subscriptions, so the next observe()
                 // must always re-track, regardless of sync/async mode.
@@ -364,7 +372,7 @@ export const Observable = (() => {
         }
 
         public *records(): IterableIterator<ObservationRecord> {
-            let next = this.first;
+            let next = this.last === null ? void 0 : this.first;
 
             while (next !== void 0) {
                 yield next;

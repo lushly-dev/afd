@@ -80,7 +80,7 @@ export { html } from "../src/templating/template.js";
 export { Fake } from "../src/testing/fakes.js";
 export { uniqueElementName } from "../src/testing/fixture.js";
 export { ChildModel, DerivedModel, Model } from "../src/testing/models.js";
-export { composedContains, composedParent } from "../src/utilities.js";
+export { composedContains, composedParent, ViewBehaviorOrchestrator } from "../src/utilities.js";
 export const conditionalTimeout = function (
     condition: boolean,
     iteration = 0,
