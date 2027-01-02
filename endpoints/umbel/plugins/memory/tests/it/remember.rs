@@ -490,3 +490,141 @@ async fn show_before_any_write_is_not_found_and_creates_no_file() {
     assert_eq!(code(&absent), "MEMORY_NOT_FOUND");
     assert!(!fx.path("state/spaces/main/store/memory.sqlite3").exists());
 }
+
+#[tokio::test]
+async fn show_history_accounts_for_limited_warning_in_output_budget() {
+    let mut fx = Fx::new();
+    let id = fx
+        .remember(fact(
+            "Budgeted history",
+            &format!("history budget {}", "padding words ".repeat(30)),
+            json!({ "project": "p" }),
+        ))
+        .await;
+    fx.at(NOW + 2 * DAY);
+    let v2 = fx
+        .person(
+            "memory-invalidate",
+            json!({
+                "id": id,
+                "at": umbel_store::memory::format_instant(NOW + DAY),
+                "reason": "outdated"
+            }),
+        )
+        .await;
+    assert_eq!(data(&v2)["recordVersion"], 2, "{v2}");
+    fx.at(NOW + 3 * DAY);
+    let v3 = fx
+        .person(
+            "memory-invalidate",
+            json!({
+                "id": id,
+                "at": umbel_store::memory::format_instant(NOW + DAY / 2),
+                "reason": "wrong",
+                "note": "Earlier."
+            }),
+        )
+        .await;
+    assert_eq!(data(&v3)["recordVersion"], 3, "{v3}");
+
+    let input = json!({ "id": id, "history": true });
+
+    // A fully fitting result returns all three versions with no RESULTS_LIMITED warning.
+    let full = fx
+        .with_budget(human("ada"), "memory-show", input.clone(), 64_000)
+        .await;
+    let full_versions = data(&full)["history"].as_array().unwrap();
+    assert_eq!(full_versions.len(), 3, "{full}");
+    assert_eq!(data(&full)["historyOmitted"], 0);
+    assert!(warning(&full, "RESULTS_LIMITED").is_none(), "{full}");
+
+    // Measure the two-version response without RESULTS_LIMITED (what a buggy handler measures).
+    let mut two_without_warning = full.clone();
+    two_without_warning
+        .as_object_mut()
+        .unwrap()
+        .remove("metadata");
+    two_without_warning["data"]["history"] = Value::Array(full_versions[1..].to_vec());
+    two_without_warning["data"]["historyOmitted"] = json!(1);
+    let two_boundary = serde_json::to_string(&two_without_warning).unwrap().len() as u64;
+
+    // At the two-version boundary, adding RESULTS_LIMITED pushes two versions over the limit,
+    // so memory-show must step down to one version instead of failing with OUTPUT_BUDGET_EXCEEDED.
+    let bounded = fx
+        .with_budget(human("ada"), "memory-show", input.clone(), two_boundary)
+        .await;
+    assert_eq!(bounded["success"], true, "{bounded}");
+    let kept = data(&bounded)["history"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{bounded}");
+    assert_eq!(kept[0]["recordVersion"], 3);
+    assert_eq!(data(&bounded)["historyOmitted"], 2);
+    assert!(warning(&bounded, "RESULTS_LIMITED").is_some(), "{bounded}");
+    let budget = &bounded["metadata"]["dev.afd/outputBudget"];
+    assert!(
+        budget["usedBytes"].as_u64().unwrap() <= two_boundary,
+        "{budget}"
+    );
+
+    // With room for the warning beside two versions (still below all three), two versions fit.
+    let two_with_warning_limit = two_boundary + 200;
+    let two_kept = fx
+        .with_budget(
+            human("ada"),
+            "memory-show",
+            input.clone(),
+            two_with_warning_limit,
+        )
+        .await;
+    assert_eq!(two_kept["success"], true, "{two_kept}");
+    let two_versions = data(&two_kept)["history"].as_array().unwrap();
+    assert_eq!(two_versions.len(), 2, "{two_kept}");
+    assert_eq!(two_versions[0]["recordVersion"], 2);
+    assert_eq!(two_versions[1]["recordVersion"], 3);
+    assert_eq!(data(&two_kept)["historyOmitted"], 1);
+    assert!(
+        warning(&two_kept, "RESULTS_LIMITED").is_some(),
+        "{two_kept}"
+    );
+    let two_used = two_kept["metadata"]["dev.afd/outputBudget"]["usedBytes"]
+        .as_u64()
+        .unwrap();
+    assert!(two_used > two_boundary && two_used <= two_with_warning_limit);
+
+    // Measure a limit that fits zero history versions (with RESULTS_LIMITED) but not one version.
+    let mut one_without_warning = full.clone();
+    one_without_warning
+        .as_object_mut()
+        .unwrap()
+        .remove("metadata");
+    one_without_warning["data"]["history"] = Value::Array(full_versions[2..].to_vec());
+    one_without_warning["data"]["historyOmitted"] = json!(2);
+    let one_without_warning_bytes =
+        serde_json::to_string(&one_without_warning).unwrap().len() as u64;
+
+    // A limit too small for one version (with RESULTS_LIMITED) returns an empty history when
+    // the record itself fits, and fails with OUTPUT_BUDGET_EXCEEDED when even that does not fit.
+    let zero_versions = fx
+        .with_budget(
+            human("ada"),
+            "memory-show",
+            input.clone(),
+            one_without_warning_bytes,
+        )
+        .await;
+    assert_eq!(zero_versions["success"], true, "{zero_versions}");
+    assert_eq!(data(&zero_versions)["history"].as_array().unwrap().len(), 0);
+    assert_eq!(data(&zero_versions)["historyOmitted"], 3);
+    assert!(
+        warning(&zero_versions, "RESULTS_LIMITED").is_some(),
+        "{zero_versions}"
+    );
+    let zero_used = zero_versions["metadata"]["dev.afd/outputBudget"]["usedBytes"]
+        .as_u64()
+        .unwrap();
+    assert!(zero_used <= one_without_warning_bytes);
+
+    let too_small = fx
+        .with_budget(human("ada"), "memory-show", input, zero_used - 1)
+        .await;
+    assert_eq!(code(&too_small), "OUTPUT_BUDGET_EXCEEDED", "{too_small}");
+}
