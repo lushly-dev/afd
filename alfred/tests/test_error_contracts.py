@@ -582,3 +582,37 @@ async def test_imported_handlers_and_multi_area_failure_suggestion(tmp_path: Pat
     assert "declared `errors` list" in res.data["suggestion"]
     assert "empty scan" not in res.data["suggestion"].lower()
     assert res.suggestions == [res.data["suggestion"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename", ["cmd.ts", "cmd.py"])
+async def test_single_file_sibling_helper(tmp_path: Path, filename: str):
+    (tmp_path / "helper.ts").write_text(
+        "export function failHelper() { return error('UNDECLARED', 'boom'); }",
+        encoding="utf-8",
+    )
+    (tmp_path / "cmd.ts").write_text(
+        "import { failHelper } from './helper';\n"
+        "defineCommand({ name: 'note-get', errors: [], handler: () => failHelper() });",
+        encoding="utf-8",
+    )
+    (tmp_path / "helper.py").write_text(
+        "def fail_helper(): return error('UNDECLARED', 'boom')\n", encoding="utf-8"
+    )
+    (tmp_path / "cmd.py").write_text(
+        "from .helper import fail_helper\n"
+        "@server.command(name='note-get', errors=[])\n"
+        "async def get_note(): return fail_helper()\n",
+        encoding="utf-8",
+    )
+
+    target = tmp_path / filename
+    result = await alfred_error_contracts(str(target))
+    assert result.success
+    assert result.data["verdict"] == "failed"
+    assert [v["code"] for v in result.data["violations"]] == ["UNDECLARED"]
+
+    restricted = await alfred_error_contracts(str(target), boundary=target)
+    assert restricted.success
+    assert restricted.data["commands_checked"] == 1
+    assert restricted.data["violation_count"] == 0

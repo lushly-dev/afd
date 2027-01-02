@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from afd.core.result import CommandResult, success
+from afd.core.result import CommandResult, error, success
 
 from alfred.linter import AFDLinter
 
@@ -66,6 +66,11 @@ def _iter_source_files(root: Path, extensions: set[str]) -> Iterator[Path]:
     matched against the path relative to ``root``, so a root that itself
     lies under such a directory is still scanned.
     """
+    if root.is_file():
+        if root.suffix.lower() in extensions:
+            yield root
+        return
+
     skip_dirs = AFDLinter.SKIP_DIRS
     skip_patterns = AFDLinter.SKIP_PATH_PATTERNS
 
@@ -583,13 +588,19 @@ async def alfred_quality(path: str | None = None) -> CommandResult[dict]:
     - Near-duplicate descriptions (>80% word overlap)
 
     Args:
-        path: Directory to scan. Defaults to current working directory.
+        path: Directory or single source file to scan. Defaults to current working directory.
 
     Returns:
         CommandResult with the issues (each carrying a severity), ``issue_count`` for the
         errors, ``warning_count`` for the warnings, and a summary.
     """
     root = Path(path) if path else Path(".")
+    if not root.exists():
+        return error(
+            "NOT_FOUND",
+            f"Path '{root}' not found",
+            suggestion=f"Check the path exists: {root.resolve()}",
+        )
 
     ts_commands = _find_ts_commands(root)
     py_commands = _find_py_commands(root)
