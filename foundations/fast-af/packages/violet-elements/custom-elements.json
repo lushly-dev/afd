@@ -13000,6 +13000,29 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#shownReason",
+              "privacy": "private",
+              "type": {
+                "text": "{ location: VioletDataGridCellLocation; text: string } | null"
+              },
+              "default": "null"
+            },
+            {
+              "kind": "method",
+              "name": "#sourceEditability",
+              "privacy": "private",
+              "parameters": [
+                {
+                  "name": "{ rowId, columnId }",
+                  "type": {
+                    "text": "VioletDataGridCellLocation"
+                  }
+                }
+              ],
+              "description": "What the current `rows` and `columns` say, which may not be presented yet."
+            },
+            {
               "kind": "method",
               "name": "cancelActiveEdit",
               "privacy": "public",
@@ -13008,6 +13031,17 @@
                   "text": "boolean"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "clearShownReason",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Takes down the reason a cell could not be edited, and leaves any other status alone."
             },
             {
               "kind": "method",
@@ -13340,6 +13374,110 @@
           "declaration": {
             "name": "VioletDataGridEditSessionController",
             "module": "src/data-grid/violet-data-grid-edit-session.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/data-grid/violet-data-grid-editability.ts",
+      "declarations": [
+        {
+          "kind": "function",
+          "name": "hasEditableCellWithin",
+          "return": {
+            "type": {
+              "text": "boolean"
+            }
+          },
+          "parameters": [
+            {
+              "name": "rows",
+              "type": {
+                "text": "readonly { data: unknown }[]"
+              }
+            },
+            {
+              "name": "columns",
+              "type": {
+                "text": "readonly { source: EditabilitySource<unknown> }[]"
+              }
+            },
+            {
+              "name": "bounds",
+              "type": {
+                "text": "VioletDataGridBounds"
+              }
+            }
+          ],
+          "description": "Whether `bounds` holds a cell that can be edited. Asks each row only where a column needs it."
+        },
+        {
+          "kind": "function",
+          "name": "isEditableColumn",
+          "return": {
+            "type": {
+              "text": "boolean"
+            }
+          },
+          "parameters": [
+            {
+              "name": "column",
+              "type": {
+                "text": "EditabilitySource<RowData>"
+              }
+            }
+          ],
+          "description": "Whether any cell of `column` may be editable. `editable: false` wins over `editableFor`."
+        },
+        {
+          "kind": "function",
+          "name": "resolveCellEditability",
+          "return": {
+            "type": {
+              "text": "VioletDataGridCellEditability"
+            }
+          },
+          "parameters": [
+            {
+              "name": "column",
+              "type": {
+                "text": "Pick<VioletDataGridColumn<RowData>, \"editable\" | \"editableFor\">"
+              }
+            },
+            {
+              "name": "rowData",
+              "type": {
+                "text": "RowData"
+              }
+            }
+          ],
+          "description": "Whether the cell of `column` in the row holding `rowData` can be edited. The grid asks this before\nit edits, pastes into or fills a cell. An application with its own commands that change cells,\nsuch as cut, clear or undo, can ask it too, so that they refuse the same cells."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "hasEditableCellWithin",
+          "declaration": {
+            "name": "hasEditableCellWithin",
+            "module": "src/data-grid/violet-data-grid-editability.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "isEditableColumn",
+          "declaration": {
+            "name": "isEditableColumn",
+            "module": "src/data-grid/violet-data-grid-editability.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "resolveCellEditability",
+          "declaration": {
+            "name": "resolveCellEditability",
+            "module": "src/data-grid/violet-data-grid-editability.ts"
           }
         }
       ]
@@ -16449,7 +16587,7 @@
             {
               "name": "input",
               "type": {
-                "text": "{\n  isCellMode: boolean;\n  selectionBounds: VioletInteractionSnapshot[\"selectionBounds\"];\n  fillPreviewBounds: VioletInteractionSnapshot[\"fillPreviewBounds\"];\n  fillSourceBounds: VioletInteractionSnapshot[\"fillSourceBounds\"];\n  hasCellSelection: boolean;\n  activeCell: VioletInteractionSnapshot[\"activeCell\"];\n  editingCell: VioletInteractionSnapshot[\"editingCell\"];\n  rovingDataTarget: VioletInteractionSnapshot[\"rovingDataTarget\"];\n  rangeBounds: VioletInteractionSnapshot[\"selectionBounds\"];\n  fillCandidate: VioletInteractionSnapshot[\"fillHandleLocation\"];\n  presentedColumns: readonly { source: { editable?: boolean } }[];\n  hasRows: boolean;\n  activeCellDescribedBy: string | null;\n}"
+                "text": "{\n  isCellMode: boolean;\n  selectionBounds: VioletInteractionSnapshot[\"selectionBounds\"];\n  fillPreviewBounds: VioletInteractionSnapshot[\"fillPreviewBounds\"];\n  fillSourceBounds: VioletInteractionSnapshot[\"fillSourceBounds\"];\n  hasCellSelection: boolean;\n  activeCell: VioletInteractionSnapshot[\"activeCell\"];\n  editingCell: VioletInteractionSnapshot[\"editingCell\"];\n  rovingDataTarget: VioletInteractionSnapshot[\"rovingDataTarget\"];\n  rangeBounds: VioletInteractionSnapshot[\"selectionBounds\"];\n  fillCandidate: VioletInteractionSnapshot[\"fillHandleLocation\"];\n  presentedColumns: readonly VioletPresentedColumn[];\n  presentedRows: readonly VioletPresentedRow[];\n  activeCellDescribedBy: string | null;\n}"
               }
             }
           ]
@@ -16466,7 +16604,7 @@
             {
               "name": "options",
               "type": {
-                "text": "{\n  focusMode: string;\n  selectionBounds: VioletDataGridBounds | null;\n  rovingTarget:\n    | { kind: \"selection\"; rowId: string }\n    | { kind: \"data\"; rowId: string; columnId: string }\n    | null;\n  fillRange: VioletDataGridCellRange | null;\n  fillPreview: VioletDataGridCellRange | null;\n  fillSessionSourceRange: VioletDataGridCellRange | null;\n  currentFillSourceBounds: () => VioletDataGridBounds | null;\n  boundsForRange: (range: VioletDataGridCellRange | null) => VioletDataGridBounds | null;\n  locationForIndices: (rowIndex: number, columnIndex: number) => VioletDataGridCellLocation | null;\n  hasCellSelection: boolean;\n  activeCell: VioletDataGridCellLocation | null;\n  focusedSelectionRowId: string | null;\n  editingCell: VioletDataGridCellLocation | null;\n  presentedColumns: readonly VioletPresentedColumn[];\n  hasRows: boolean;\n  activeCellDescribeId: string;\n  activeCellDescribeText: string;\n}"
+                "text": "{\n  focusMode: string;\n  selectionBounds: VioletDataGridBounds | null;\n  rovingTarget:\n    | { kind: \"selection\"; rowId: string }\n    | { kind: \"data\"; rowId: string; columnId: string }\n    | null;\n  fillRange: VioletDataGridCellRange | null;\n  fillPreview: VioletDataGridCellRange | null;\n  fillSessionSourceRange: VioletDataGridCellRange | null;\n  currentFillSourceBounds: () => VioletDataGridBounds | null;\n  boundsForRange: (range: VioletDataGridCellRange | null) => VioletDataGridBounds | null;\n  locationForIndices: (rowIndex: number, columnIndex: number) => VioletDataGridCellLocation | null;\n  hasCellSelection: boolean;\n  activeCell: VioletDataGridCellLocation | null;\n  focusedSelectionRowId: string | null;\n  editingCell: VioletDataGridCellLocation | null;\n  presentedColumns: readonly VioletPresentedColumn[];\n  presentedRows: readonly VioletPresentedRow[];\n  activeCellDescribeId: string;\n  activeCellDescribeText: string;\n}"
               }
             }
           ]
@@ -22781,6 +22919,25 @@
             },
             {
               "kind": "method",
+              "name": "describeCell",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "string"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "location",
+                  "type": {
+                    "text": "VioletDataGridCellLocation"
+                  }
+                }
+              ],
+              "description": "The column's `describe` text, then why the cell cannot be edited."
+            },
+            {
+              "kind": "method",
               "name": "disconnect",
               "privacy": "public",
               "return": {
@@ -25823,7 +25980,7 @@
         {
           "kind": "variable",
           "name": "template",
-          "default": "html<VioletDataGrid>` <div class=\"grid-shell\"> ${when( (x) => x.shouldShowToolbar, html<VioletDataGrid>` <div class=\"toolbar\" part=\"toolbar\"> ${when( (x) => x.showsBuiltInFilter, html<VioletDataGrid>` <div class=\"filter-shell\"> <violet-text-field class=\"filter-field\" aria-label=\"Filter rows\" type=\"search\" :value=\"${(x) => x.filterState.query ?? \"\"}\" placeholder=\"Filter visible rows\" @input=\"${(x, c) => x.handleFilterInput(c.event)}\" ></violet-text-field> </div> `, )} ${when( (x) => x.focusMode === \"cell\", html<VioletDataGrid>` <div class=\"fill-actions\" role=\"group\" aria-label=\"Fill selection\"> <button class=\"fill-action\" type=\"button\" ?disabled=\"${(x) => !x.canFillSelection(\"down\")}\" @click=\"${(x) => x.handleFillAction(\"down\")}\" >Fill down</button> <button class=\"fill-action\" type=\"button\" ?disabled=\"${(x) => !x.canFillSelection(\"right\")}\" @click=\"${(x) => x.handleFillAction(\"right\")}\" >Fill right</button> <span class=\"fill-status\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\" >${(x) => x.fillAnnouncement}</span> </div> `, )} <div class=\"toolbar-meta\"> <span>${(x) => x.rowSummary}</span> <div class=\"toolbar-slot\"> <slot name=\"toolbar\" @slotchange=\"${(x, c) => x.handleToolbarSlotChange(c.event)}\" ></slot> </div> </div> </div> `, )} <slot class=\"default-slot\"></slot> <div class=\"table-region\"> <div class=\"edit-status\" part=\"edit-status\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\" >${(x) => x.editAnnouncement}</div> ${when( (x) => x.presentedRows.length > 0, html<VioletDataGrid>` <div class=\"table-scroll\" tabindex=\"${(x) => x.scrollContainerTabIndex}\" @focus=\"${(x, c) => x.handleGridFocus(c.event as FocusEvent)}\" @focusin=\"${(x, c) => x.handleGridFocusIn(c.event as FocusEvent)}\" @scroll=\"${(x) => x.handleGridScroll()}\" @click=\"${(x, c) => x.handleGridClick(c.event)}\" @dblclick=\"${(x, c) => x.handleGridDoubleClick(c.event as MouseEvent)}\" @pointerdown=\"${(x, c) => x.handleGridPointerDown(c.event as PointerEvent)}\" @pointermove=\"${(x, c) => x.handleGridPointerMove(c.event as PointerEvent)}\" @pointerup=\"${(x, c) => x.handleGridPointerUp(c.event as PointerEvent)}\" @pointercancel=\"${(x, c) => x.handleGridPointerCancel(c.event as PointerEvent)}\" @focusout=\"${(x, c) => x.handleGridFocusOut(c.event)}\" @input=\"${(x, c) => x.handleGridInput(c.event)}\" @change=\"${(x, c) => x.handleGridChange(c.event)}\" @copy=\"${(x, c) => x.handleGridCopy(c.event as ClipboardEvent)}\" @paste=\"${(x, c) => x.handleGridPaste(c.event as ClipboardEvent)}\" @keydown=\"${(x, c) => x.handleGridKeydown(c.event as KeyboardEvent)}\" > ${when( (x) => x.focusMode === \"cell\", html<VioletDataGrid>` <span class=\"visually-hidden\" id=\"${(x) => x.activeCellLabelId}\" aria-hidden=\"true\"> ${(x) => x.activeCellDescription} </span> <span class=\"visually-hidden\" id=\"${(x) => x.activeCellDescribeId}\"> ${(x) => x.activeCellDescribeText} </span> `, )} ${fullTableTemplate} </div> `, )} ${when( (x) => x.presentedRows.length === 0 && !x.busy, html<VioletDataGrid>` <div class=\"empty-state\" part=\"empty-state\"> <slot name=\"empty\">No rows available.</slot> </div> `, )} ${when( (x) => x.busy, html<VioletDataGrid>` <div class=\"loading-overlay\" part=\"loading-state\"> <slot name=\"loading\">Loading rows...</slot> </div> `, )} </div> </div> `"
+          "default": "html<VioletDataGrid>` <div class=\"grid-shell\"> ${when( (x) => x.shouldShowToolbar, html<VioletDataGrid>` <div class=\"toolbar\" part=\"toolbar\"> ${when( (x) => x.showsBuiltInFilter, html<VioletDataGrid>` <div class=\"filter-shell\"> <violet-text-field class=\"filter-field\" aria-label=\"Filter rows\" type=\"search\" :value=\"${(x) => x.filterState.query ?? \"\"}\" placeholder=\"Filter visible rows\" @input=\"${(x, c) => x.handleFilterInput(c.event)}\" ></violet-text-field> </div> `, )} ${when( (x) => x.focusMode === \"cell\" && !x.noFill, html<VioletDataGrid>` <div class=\"fill-actions\" role=\"group\" aria-label=\"Fill selection\"> <button class=\"fill-action\" type=\"button\" ?disabled=\"${(x) => !x.canFillSelection(\"down\")}\" @click=\"${(x) => x.handleFillAction(\"down\")}\" >Fill down</button> <button class=\"fill-action\" type=\"button\" ?disabled=\"${(x) => !x.canFillSelection(\"right\")}\" @click=\"${(x) => x.handleFillAction(\"right\")}\" >Fill right</button> <span class=\"fill-status\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\" >${(x) => x.fillAnnouncement}</span> </div> `, )} <div class=\"toolbar-meta\"> <span>${(x) => x.rowSummary}</span> <div class=\"toolbar-slot\"> <slot name=\"toolbar\" @slotchange=\"${(x, c) => x.handleToolbarSlotChange(c.event)}\" ></slot> </div> </div> </div> `, )} <slot class=\"default-slot\"></slot> <div class=\"table-region\"> <div class=\"edit-status\" part=\"edit-status\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\" >${(x) => x.editAnnouncement}</div> ${when( (x) => x.presentedRows.length > 0, html<VioletDataGrid>` <div class=\"table-scroll\" tabindex=\"${(x) => x.scrollContainerTabIndex}\" @focus=\"${(x, c) => x.handleGridFocus(c.event as FocusEvent)}\" @focusin=\"${(x, c) => x.handleGridFocusIn(c.event as FocusEvent)}\" @scroll=\"${(x) => x.handleGridScroll()}\" @click=\"${(x, c) => x.handleGridClick(c.event)}\" @dblclick=\"${(x, c) => x.handleGridDoubleClick(c.event as MouseEvent)}\" @pointerdown=\"${(x, c) => x.handleGridPointerDown(c.event as PointerEvent)}\" @pointermove=\"${(x, c) => x.handleGridPointerMove(c.event as PointerEvent)}\" @pointerup=\"${(x, c) => x.handleGridPointerUp(c.event as PointerEvent)}\" @pointercancel=\"${(x, c) => x.handleGridPointerCancel(c.event as PointerEvent)}\" @focusout=\"${(x, c) => x.handleGridFocusOut(c.event)}\" @input=\"${(x, c) => x.handleGridInput(c.event)}\" @change=\"${(x, c) => x.handleGridChange(c.event)}\" @copy=\"${(x, c) => x.handleGridCopy(c.event as ClipboardEvent)}\" @paste=\"${(x, c) => x.handleGridPaste(c.event as ClipboardEvent)}\" @keydown=\"${(x, c) => x.handleGridKeydown(c.event as KeyboardEvent)}\" > ${when( (x) => x.focusMode === \"cell\", html<VioletDataGrid>` <span class=\"visually-hidden\" id=\"${(x) => x.activeCellLabelId}\" aria-hidden=\"true\"> ${(x) => x.activeCellDescription} </span> <span class=\"visually-hidden\" id=\"${(x) => x.activeCellDescribeId}\"> ${(x) => x.activeCellDescribeText} </span> `, )} ${fullTableTemplate} </div> `, )} ${when( (x) => x.presentedRows.length === 0 && !x.busy, html<VioletDataGrid>` <div class=\"empty-state\" part=\"empty-state\"> <slot name=\"empty\">No rows available.</slot> </div> `, )} ${when( (x) => x.busy, html<VioletDataGrid>` <div class=\"loading-overlay\" part=\"loading-state\"> <slot name=\"loading\">Loading rows...</slot> </div> `, )} </div> </div> `"
         }
       ],
       "exports": [
@@ -27837,6 +27994,28 @@
               "readonly": true
             },
             {
+              "kind": "field",
+              "name": "noFill",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "description": "Turns off the grid's own ways to fill in cell focus mode: the fill handle and the Fill down and\nFill right buttons. For an application that does not handle `cell-fill`. `fillSelection()`\nstill works.",
+              "default": "false",
+              "attribute": "no-fill",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "noFillChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "method",
               "name": "normalizePastedText",
               "privacy": "private",
@@ -28598,6 +28777,15 @@
               "fieldName": "focusMode"
             },
             {
+              "name": "no-fill",
+              "description": "Turns off the grid's own ways to fill in cell focus mode: the fill handle and the Fill down and\nFill right buttons. For an application that does not handle `cell-fill`. `fillSelection()`\nstill works.",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "noFill"
+            },
+            {
               "name": "sort-mode",
               "description": "Sorting behavior for the grid.\nLocal mode reorders rows in the component, external mode only reflects sort state and emits intent.",
               "type": {
@@ -28620,6 +28808,14 @@
       "exports": [
         {
           "kind": "js",
+          "name": "resolveCellEditability",
+          "declaration": {
+            "name": "resolveCellEditability",
+            "module": "src/data-grid/violet-data-grid.ts"
+          }
+        },
+        {
+          "kind": "js",
           "name": "VioletDataGrid",
           "declaration": {
             "name": "VioletDataGrid",
@@ -28639,6 +28835,14 @@
           "name": "VioletDataGridBounds",
           "declaration": {
             "name": "VioletDataGridBounds",
+            "module": "src/data-grid/violet-data-grid.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "VioletDataGridCellEditability",
+          "declaration": {
+            "name": "VioletDataGridCellEditability",
             "module": "src/data-grid/violet-data-grid.ts"
           }
         },

@@ -220,9 +220,14 @@ export function handleGridKeydownEvent(host: GridKeydownHost, event: KeyboardEve
 
   if ((event.key === " " || event.key === "Spacebar" || event.key === "Enter") && host.activeCell) {
     const activeCell = host.presentedCellAt(host.activeCell);
-    if (activeCell?.editable && activeCell.editor === "checkbox") {
+    if (activeCell?.editor === "checkbox" && (activeCell.editable || activeCell.readonlyReason)) {
       event.preventDefault();
-      host.commitCheckboxCellToggle(host.activeCell, !host.booleanCellValue(activeCell.rawValue));
+      if (activeCell.editable) {
+        host.commitCheckboxCellToggle(host.activeCell, !host.booleanCellValue(activeCell.rawValue));
+      } else {
+        // Shows the reason.
+        host.startEditingCell(host.activeCell);
+      }
       return false;
     }
   }
@@ -241,7 +246,7 @@ export function handleGridKeydownEvent(host: GridKeydownHost, event: KeyboardEve
     }
 
     const editableCell = host.presentedCellAt(host.activeCell);
-    if (!editableCell?.editable) {
+    if (!editableCell?.editable && !editableCell?.readonlyReason) {
       return true;
     }
 
@@ -398,7 +403,7 @@ export function handleGridClickEvent(host: GridClickHost, event: Event): boolean
 
   if (pointerEvent.detail >= 2 || (sameCellAsLastClick && withinDoubleClickWindow)) {
     const cell = host.presentedCellAt(location);
-    if (cell?.editable && cell.editor !== "checkbox") {
+    if (cell?.editable ? cell.editor !== "checkbox" : cell?.readonlyReason) {
       host.startEditingCell(location);
     }
   }

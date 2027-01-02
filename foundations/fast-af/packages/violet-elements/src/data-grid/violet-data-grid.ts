@@ -1,5 +1,12 @@
 import type { PartialFASTElementDefinition } from "@lushly-dev/fast-element";
-import { attr, FASTElement, lengthOf, observable, Updates } from "@lushly-dev/fast-element";
+import {
+  attr,
+  FASTElement,
+  lengthOf,
+  Observable,
+  observable,
+  Updates,
+} from "@lushly-dev/fast-element";
 
 import type { VirtualItem } from "@tanstack/virtual-core";
 import { styles } from "./violet-data-grid.styles";
@@ -12,6 +19,10 @@ import {
   sameEditingLocation,
   VioletDataGridEditSessionController,
 } from "./violet-data-grid-edit-session";
+import {
+  resolveCellEditability,
+  type VioletDataGridCellEditability,
+} from "./violet-data-grid-editability";
 import {
   clampFillBoundsToEditableTargets as clampEditableFillBounds,
   VioletDataGridFillController,
@@ -88,6 +99,7 @@ export type {
   VioletDataGridSortDirection,
   VioletDataGridSortMode,
 };
+export { resolveCellEditability, type VioletDataGridCellEditability };
 
 /**
  * Violet reusable data grid component.
@@ -186,6 +198,13 @@ export class VioletDataGrid extends FASTElement {
    * and no cell opens an editor.
    */
   declare public focusMode: VioletDataGridFocusMode;
+
+  /**
+   * Turns off the grid's own ways to fill in cell focus mode: the fill handle and the Fill down and
+   * Fill right buttons. For an application that does not handle `cell-fill`. `fillSelection()`
+   * still works.
+   */
+  declare public noFill: boolean;
 
   /**
    * Sorting behavior for the grid.
@@ -462,6 +481,7 @@ export class VioletDataGrid extends FASTElement {
     this.virtualize = false;
     this.density = "natural";
     this.focusMode = "row";
+    this.noFill = false;
     this.sortMode = "local";
     this.columns = [];
     this.columnWidths = {};
@@ -562,6 +582,7 @@ export class VioletDataGrid extends FASTElement {
 
   public focusModeChanged(): void {
     this.#focus.clearPendingRowModeFocus();
+    this.#editSession.clearShownReason();
     if (this.focusMode !== "cell") {
       this.cancelActiveEdit();
       this.focusedSelectionRowId = null;
@@ -581,6 +602,13 @@ export class VioletDataGrid extends FASTElement {
     this.#renderSync.bumpColumnRevision();
     this.#renderSync.schedulePresentationRefresh();
     Updates.enqueue(() => this.#focus.syncCustomCellWidgetTabIndexes());
+  }
+
+  public noFillChanged(): void {
+    if (this.noFill) {
+      this.#fill.endFillDrag(false);
+    }
+    this.#renderSync.updateInteractionState();
   }
 
   public sortModeChanged(): void {
@@ -630,6 +658,7 @@ export class VioletDataGrid extends FASTElement {
       this.focusedSelectionRowId = null;
     }
 
+    this.#editSession.clearShownReason();
     this.#renderSync.updateInteractionState();
     this.#focus.ensureActiveCellVisible();
     this.$emit("active-cell-change", this.activeCell);
@@ -742,16 +771,12 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public get activeCellDescribeText(): string {
+    Observable.trackVolatile();
     if (!this.activeCell || this.focusedSelectionRowId) {
       return "";
     }
 
-    const rowIndex = this.#renderSync.rowIndexById.get(this.activeCell.rowId) ?? -1;
-    return this.#renderSync.columnAccessoryText(
-      this.activeCell.columnId,
-      this.presentedRows[rowIndex]?.data,
-      "describe",
-    );
+    return this.#renderSync.describeCell(this.activeCell);
   }
 
   public columnAriaColIndexFor(columnId: string): number {
@@ -838,11 +863,7 @@ export class VioletDataGrid extends FASTElement {
     const columnIndex = this.#renderSync.columnIndexById.get(this.activeCell.columnId) ?? -1;
     const columnLabel = this.presentedColumns[columnIndex]?.label ?? this.activeCell.columnId;
     const cellText = this.#renderSync.cellTextAt(this.activeCell) || "empty";
-    const description = this.#renderSync.columnAccessoryText(
-      this.activeCell.columnId,
-      this.presentedRows[rowIndex]?.data,
-      "describe",
-    );
+    const description = this.#renderSync.describeCell(this.activeCell);
 
     return `Active cell row ${rowIndex + 1}, column ${columnLabel}, value ${cellText}${description ? `, ${description}` : ""}.`;
   }
@@ -997,6 +1018,8 @@ export class VioletDataGrid extends FASTElement {
     }
     const cell = this.#renderSync.presentedCellAt(location);
     if (!cell?.editable || cell.editor !== "checkbox") {
+      // Shows the reason, if there is one.
+      this.startEditingCell(location);
       return;
     }
     const nextChecked = !normalizeBooleanCellValue(cell.rawValue);
@@ -1012,6 +1035,7 @@ export class VioletDataGrid extends FASTElement {
   }
 
   public handleGridFocusIn(event: FocusEvent): void {
+    if (this.focusMode === "row") this.#editSession.clearShownReason();
     this.#focus.handleGridFocusIn(event);
   }
 
@@ -1315,6 +1339,7 @@ export class VioletDataGrid extends FASTElement {
       return;
     }
 
+    this.#editSession.clearShownReason();
     const result = resolveEditingValue(cell, checked);
     this.#applyCheckboxToggleVisual(
       checkbox,
@@ -1425,6 +1450,7 @@ attr({ mode: "boolean" })(VioletDataGrid.prototype, "virtualize");
 attr({ attribute: "show-filter", mode: "boolean" })(VioletDataGrid.prototype, "showFilter");
 attr(VioletDataGrid.prototype, "density");
 attr({ attribute: "focus-mode" })(VioletDataGrid.prototype, "focusMode");
+attr({ attribute: "no-fill", mode: "boolean" })(VioletDataGrid.prototype, "noFill");
 attr({ attribute: "sort-mode" })(VioletDataGrid.prototype, "sortMode");
 observable(VioletDataGrid.prototype, "columns");
 observable(VioletDataGrid.prototype, "columnWidths");

@@ -497,6 +497,7 @@ export class VioletDataGrid extends FASTElement {
 	virtualize: boolean;
 	density: VioletDataGridDensity;
 	focusMode: VioletDataGridFocusMode;
+	noFill: boolean;
 	sortMode: VioletDataGridSortMode;
 	columns: VioletDataGridColumn<unknown>[];
 	columnWidths: Record<string, string>;
@@ -540,6 +541,7 @@ export class VioletDataGrid extends FASTElement {
 	busyChanged(): void;
 	virtualizeChanged(): void;
 	focusModeChanged(): void;
+	noFillChanged(): void;
 	sortModeChanged(): void;
 	columnsChanged(): void;
 	columnWidthsChanged(): void;
@@ -685,6 +687,10 @@ export interface VioletDataGridBounds {
 	columnStart: number;
 	columnEnd: number;
 }
+export interface VioletDataGridCellEditability {
+	editable: boolean;
+	reason: string | null;
+}
 export type VioletDataGridCellEditorTemplate<_RowData = unknown> = ContentTemplate;
 export interface VioletDataGridCellLocation {
 	rowId: string;
@@ -727,6 +733,7 @@ export interface VioletDataGridColumn<RowData = unknown> {
 	sortMissingLast?: boolean;
 	filterable?: boolean;
 	editable?: boolean;
+	editableFor?: (row: RowData) => boolean | { editable: boolean; reason?: string | null; };
 	editor?: VioletDataGridEditor;
 	width?: string;
 	align?: VioletDataGridAlignment;
@@ -2481,6 +2488,7 @@ export function normalizeVioletThemePreset(value: string | null | undefined): Vi
 export function registerVioletIcon(definition: VioletIconDefinition): VioletIconDefinition;
 export function registerVioletIcons(definitions: readonly VioletIconDefinition[]): readonly VioletIconDefinition[];
 export function resetVioletThemeSet(): void;
+export function resolveCellEditability<RowData>(column: Pick<VioletDataGridColumn<RowData>, 'editable' | 'editableFor'>, rowData: RowData): VioletDataGridCellEditability;
 export function resolveVioletIcon(name: string): VioletIconDefinition | null;
 export function validateVioletThemeSet(themeSet: VioletThemeSet): string[];
 export const violetAccordionDefinition: {
@@ -3769,6 +3777,7 @@ export class VioletDataGrid extends FASTElement {
 	virtualize: boolean;
 	density: VioletDataGridDensity;
 	focusMode: VioletDataGridFocusMode;
+	noFill: boolean;
 	sortMode: VioletDataGridSortMode;
 	columns: VioletDataGridColumn<unknown>[];
 	columnWidths: Record<string, string>;
@@ -3812,6 +3821,7 @@ export class VioletDataGrid extends FASTElement {
 	busyChanged(): void;
 	virtualizeChanged(): void;
 	focusModeChanged(): void;
+	noFillChanged(): void;
 	sortModeChanged(): void;
 	columnsChanged(): void;
 	columnWidthsChanged(): void;
@@ -3920,6 +3930,10 @@ export interface VioletDataGridBounds {
 	columnStart: number;
 	columnEnd: number;
 }
+export interface VioletDataGridCellEditability {
+	editable: boolean;
+	reason: string | null;
+}
 export type VioletDataGridCellEditorTemplate<_RowData = unknown> = ContentTemplate;
 export interface VioletDataGridCellLocation {
 	rowId: string;
@@ -3962,6 +3976,7 @@ export interface VioletDataGridColumn<RowData = unknown> {
 	sortMissingLast?: boolean;
 	filterable?: boolean;
 	editable?: boolean;
+	editableFor?: (row: RowData) => boolean | { editable: boolean; reason?: string | null; };
 	editor?: VioletDataGridEditor;
 	width?: string;
 	align?: VioletDataGridAlignment;
@@ -4026,6 +4041,7 @@ export interface VioletDataGridSort {
 }
 export type VioletDataGridSortDirection = 'ascending' | 'descending';
 export type VioletDataGridSortMode = 'local' | 'external';
+export function resolveCellEditability<RowData>(column: Pick<VioletDataGridColumn<RowData>, 'editable' | 'editableFor'>, rowData: RowData): VioletDataGridCellEditability;
 export const violetDataGridDefinition: {
 	name: string;
 	template: ViewTemplate<VioletDataGrid, any>;
@@ -7633,6 +7649,8 @@ declare interface VioletPresentedCell {
 	selected: boolean;
 	rangeEdge: string;
 	editable: boolean;
+	readonlyReason?: string | null;
+	rowLocked?: boolean;
 	editor: VioletDataGridEditor;
 	editing: boolean;
 	editValue: string;

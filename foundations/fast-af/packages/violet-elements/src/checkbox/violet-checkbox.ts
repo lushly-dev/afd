@@ -96,8 +96,7 @@ const styles = css`
         background: var(--_surface-card);
         transition:
             background-color var(--_duration-fast) var(--_easing-standard),
-            border-color var(--_duration-fast) var(--_easing-standard),
-            box-shadow var(--_duration-base) var(--_easing-standard);
+            border-color var(--_duration-fast) var(--_easing-standard);
     }
 
     .checkmark,
@@ -147,11 +146,18 @@ const styles = css`
         transform: scaleX(1);
     }
 
-    .root:hover .input:not(:checked):not(:indeterminate):not(:disabled) + .box {
+    :host(:not([aria-disabled="true"])) .root:hover .input:not(:checked):not(:indeterminate):not(:disabled) + .box {
         border-color: var(--_field-border-hover);
     }
 
-    .input:focus-visible + .box {
+    /* The ring is not part of the mark: a checkbox unavailable while it has focus keeps it, and fades. */
+    .control-shell:has(.input:focus-visible)::before {
+        content: "";
+        position: absolute;
+        inset-inline-start: 0;
+        inline-size: var(--_control-size);
+        aspect-ratio: 1;
+        border-radius: var(--_radius-sm);
         box-shadow:
             0 0 0 2px var(--_surface-page),
             0 0 0 4px var(--_focus-ring);
@@ -162,6 +168,7 @@ const styles = css`
         border-color: var(--_danger-border);
     }
 
+    :host([aria-disabled="true"]) :is(.control-shell, .label),
     :host([disabled]) .control-shell,
     :host(:disabled) .control-shell,
     :host([disabled]) .label,
@@ -170,11 +177,11 @@ const styles = css`
     }
 
     /* Supporting text often says why the control is unavailable, so it stays readable. */
-    :host(:is([disabled], :disabled)) .box {
+    :host(:is([disabled], :disabled, [aria-disabled="true"])) .box {
         ${disabledStyles}
     }
 
-    :host(:is([disabled], :disabled)) :is(.box, .label) {
+    :host(:is([disabled], :disabled, [aria-disabled="true"])) :is(.box, .label) {
         ${disabledContentStyles}
     }
 
@@ -229,11 +236,10 @@ const styles = css`
 
     @media (forced-colors: active) {
         .box,
-        .root:hover .input:not(:checked):not(:indeterminate):not(:disabled) + .box {
+        :host(:not([aria-disabled="true"])) .root:hover .input:not(:checked):not(:indeterminate):not(:disabled) + .box {
             forced-color-adjust: none;
             border-color: ButtonText;
             background: Canvas;
-            box-shadow: none;
         }
 
         .checkmark,
@@ -251,9 +257,15 @@ const styles = css`
         .input:focus-visible + .box {
             outline: 2px solid Highlight;
             outline-offset: 2px;
-            box-shadow: none;
         }
 
+        /* It can still hold focus, so its ring must outrank the unavailable outline. */
+        :host([aria-disabled="true"]) .input:focus-visible + .box {
+            outline: 2px solid Highlight;
+            outline-offset: 2px;
+        }
+
+        :host([aria-disabled="true"]) .box,
         :host([disabled]) .box,
         :host(:disabled) .box {
             border-color: GrayText;
@@ -432,7 +444,7 @@ export class VioletCheckbox extends FASTElement {
     this.#syncFormState();
     this.#hostAriaObserver.observe(this, {
       attributes: true,
-      attributeFilter: ["aria-describedby", "aria-label"],
+      attributeFilter: ["aria-describedby", "aria-disabled", "aria-label"],
     });
     this.addEventListener("focusin", this.#handleFocusIn);
     // Targets rendered in the same update as the checkbox exist once that update has landed.
@@ -632,6 +644,13 @@ export class VioletCheckbox extends FASTElement {
       control.setAttribute("aria-label", explicitAriaLabel);
     } else {
       control.removeAttribute("aria-label");
+    }
+
+    // A host that refuses the toggle itself keeps the checkbox focusable and says so here.
+    if (this.getAttribute("aria-disabled") === "true") {
+      control.setAttribute("aria-disabled", "true");
+    } else {
+      control.removeAttribute("aria-disabled");
     }
 
     this.#syncDescribedBy();

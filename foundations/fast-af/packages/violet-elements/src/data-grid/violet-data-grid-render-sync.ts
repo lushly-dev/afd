@@ -364,6 +364,17 @@ export class VioletDataGridRenderSyncController {
     return this.presentedCellAt(location)?.text ?? "";
   }
 
+  /** The column's `describe` text, then why the cell cannot be edited. */
+  public describeCell(location: VioletDataGridCellLocation): string {
+    const cell = this.presentedCellAt(location);
+    return [
+      this.columnAccessoryText(location.columnId, cell?.rowData, "describe"),
+      cell?.readonlyReason,
+    ]
+      .filter(Boolean)
+      .join(", ");
+  }
+
   public cellIndicesFor(
     location: VioletDataGridCellLocation,
   ): { rowIndex: number; columnIndex: number } | null {
@@ -680,7 +691,10 @@ export class VioletDataGridRenderSyncController {
       focusMode: this.#grid.focusMode,
       selectionBounds: this.visualSelectionBounds(),
       rovingTarget: this.#deps.rovingCellTarget(),
-      fillRange: this.#grid.focusMode === "cell" ? this.#deps.currentFillSourceRange() : null,
+      fillRange:
+        this.#grid.focusMode === "cell" && !this.#grid.noFill
+          ? this.#deps.currentFillSourceRange()
+          : null,
       fillPreview: this.#grid.fillPreview,
       fillSessionSourceRange: this.#deps.getFillSessionSourceRange(),
       currentFillSourceBounds: () => this.#deps.currentFillSourceBounds(),
@@ -697,7 +711,7 @@ export class VioletDataGridRenderSyncController {
       focusedSelectionRowId: this.#grid.focusedSelectionRowId,
       editingCell: this.#grid.editingCell,
       presentedColumns: this.#grid.presentedColumns,
-      hasRows: this.#grid.presentedRows.length > 0,
+      presentedRows: this.#grid.presentedRows,
       activeCellDescribeId: this.#grid.activeCellDescribeId,
       activeCellDescribeText: this.#grid.activeCellDescribeText,
     });

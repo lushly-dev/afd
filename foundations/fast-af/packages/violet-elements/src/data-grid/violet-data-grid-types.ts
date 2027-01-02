@@ -65,6 +65,17 @@ export interface VioletDataGridColumn<RowData = unknown> {
    * `editor: "checkbox"` toggle in place instead, in both modes.
    */
   editable?: boolean;
+  /**
+   * Decides for each row whether its cell in this column can be edited. Give a function of the row's
+   * data that returns a boolean, or `{ editable: false, reason }` to say why not. `editable` can
+   * then be left out; `editable: false` still locks the whole column.
+   *
+   * The grid does not edit, paste into or fill a locked cell. It gives the reason in a tooltip, in
+   * the cell's description for assistive technology and, when someone tries to edit the cell, as a
+   * visible status. A checkbox it locks stays focusable, with `aria-disabled`. The function can run
+   * often, so keep it cheap. Assign new `rows` or `columns` when its answer changes.
+   */
+  editableFor?: (row: RowData) => boolean | { editable: boolean; reason?: string | null };
   editor?: VioletDataGridEditor;
   width?: string;
   align?: VioletDataGridAlignment;
@@ -207,6 +218,10 @@ export interface VioletPresentedCell {
   selected: boolean;
   rangeEdge: string;
   editable: boolean;
+  /** Why the cell cannot be edited, when its column gives a reason. */
+  readonlyReason?: string | null;
+  /** The column's `editableFor` locks the cell in this row. Its checkbox stays focusable. */
+  rowLocked?: boolean;
   editor: VioletDataGridEditor;
   editing: boolean;
   editValue: string;

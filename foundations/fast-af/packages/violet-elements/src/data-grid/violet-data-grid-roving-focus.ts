@@ -1,5 +1,6 @@
 import { logicalArrowKey } from "../foundations/violet-direction";
 import type { VioletDataGrid } from "./violet-data-grid";
+import { isEditableColumn } from "./violet-data-grid-editability";
 import { selectionControlRowIdFromElement } from "./violet-data-grid-focus-recovery";
 import {
   columnHeaderFocusTargetInShadow,
@@ -534,7 +535,7 @@ export function rowModeInteractiveColumnsFor(
     columns.push(null);
   }
   for (const column of presentedColumns) {
-    if (column.source.editor === "checkbox" && column.source.editable) {
+    if (column.source.editor === "checkbox" && isEditableColumn(column.source)) {
       columns.push(column.id);
     }
   }
