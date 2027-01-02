@@ -390,6 +390,7 @@ export class VioletDataGrid extends FASTElement {
       setLastCellClickTimestamp: (v) => {
         this.#pointer.lastCellClickTimestamp = v;
       },
+      doubleClickStayedOn: (e, loc) => this.#pointer.doubleClickStayedOn(e, loc),
       getScrollContainer: () => this.#getScrollContainer(),
       isValidCellLocation: (loc): loc is VioletDataGridCellLocation =>
         this.#renderSync.isValidCellLocation(loc),
@@ -511,6 +512,7 @@ export class VioletDataGrid extends FASTElement {
     });
     this.#hostAriaObserver.observe(this, { attributes: true, attributeFilter: ["aria-label"] });
     this.#focus.connect();
+    this.#pointer.connect();
     this.#editSession.connect();
     this.#renderSync.connect();
     this.hasToolbarSlotContent = this.querySelector('[slot="toolbar"]') !== null;
@@ -523,6 +525,7 @@ export class VioletDataGrid extends FASTElement {
     this.#hostAriaObserver?.disconnect();
     this.#hostAriaObserver = null;
     this.#focus.disconnect();
+    this.#pointer.disconnect();
     this.#renderSync.disconnect();
     super.disconnectedCallback();
   }
