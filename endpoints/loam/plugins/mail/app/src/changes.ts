@@ -286,6 +286,32 @@ export function choiceAccounts(
 		: picks.map((pick) => pick.account);
 }
 
+/** A pick the element tracks by its row key (`t<thread>:<account>` or `m<message>`). */
+export type KeyedChoice = Chosen & { key: string };
+
+/**
+ * Drops picks that are no longer in `shown`, or whose account attribution changed, once a read finished without
+ * failing (#6734). Picks in `failedAccounts` stay when another account's refresh failed. Returns `chosen` unchanged
+ * when loading, on a whole-list read failure, or when every pick stays.
+ */
+export function pruneChosen(
+	chosen: readonly KeyedChoice[],
+	shown: ReadonlyMap<string, number | null>,
+	options: {
+		loading: boolean;
+		failed: boolean;
+		failedAccounts?: ReadonlySet<number>;
+	}
+): readonly KeyedChoice[] {
+	if (chosen.length === 0 || options.loading || options.failed) return chosen;
+	const { failedAccounts } = options;
+	const kept = chosen.filter((pick) => {
+		if (pick.account !== null && failedAccounts?.has(pick.account)) return true;
+		return shown.has(pick.key) && shown.get(pick.key) === pick.account;
+	});
+	return kept.length === chosen.length ? chosen : kept;
+}
+
 /** The mailboxes Move offers: the account's own, but its sent mailbox, into which the engine files nothing (4.1). */
 export function targetsOf(
 	mailboxes: readonly MailboxItem[],
@@ -419,10 +445,11 @@ export class Changes {
 
 	/**
 	 * Resolves the choice and makes `change` of it, under one busy guard from the first read to the last call (4.1):
-	 * "all of these" when made, else `picks`. A choice changed while its picks were read changes nothing.
+	 * "all of these" when made, else `picks`. A choice changed while its picks were read changes nothing and returns
+	 * false so surviving picks stay.
 	 */
-	async perform(change: Change, picks: readonly Chosen[]): Promise<void> {
-		if (this.#locked) return;
+	async perform(change: Change, picks: readonly Chosen[]): Promise<boolean> {
+		if (this.#locked) return false;
 		const choice = this.#choice;
 		this.#busy(true);
 		try {
@@ -430,12 +457,13 @@ export class Changes {
 				this.selected.length > 0
 					? { parts: this.selected, leftOut: 0, cut: 0 }
 					: await this.partsOfPicks(picks);
-			if (choice !== this.#choice) return;
+			if (choice !== this.#choice) return false;
 			if (!('parts' in found)) {
 				this.outcomes = [{ operation: null, text: `Not done: ${found.text}`, tone: 'danger' }];
-				return;
+				return true;
 			}
 			await this.#apply(change, found);
+			return true;
 		} finally {
 			this.#busy(false);
 		}

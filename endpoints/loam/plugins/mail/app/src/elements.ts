@@ -24,7 +24,9 @@ import {
 	Changes,
 	type Chosen,
 	choiceAccounts,
+	type KeyedChoice,
 	type Outcome,
+	pruneChosen,
 	scopesOf,
 	targetsOf,
 	type Waiting,
@@ -68,9 +70,11 @@ import {
 	ScreeningView,
 	type UnknownRow,
 } from './screening.js';
+import { resetScreening, syncScreening } from './screening-element.js';
 import { type HitRow, Search } from './search.js';
 import { Snoozing } from './snooze.js';
 import { type MemberRow, StoriesView, type StoryCard, type StoryRow } from './stories.js';
+import { resetStories, syncStories } from './stories-element.js';
 import { oneLine } from './text.js';
 import { askedBy, Echoes, type Question, UnsavedGuard } from './unsaved.js';
 import { outstandingOn, Updates } from './updates.js';
@@ -128,7 +132,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare searchLoading: boolean;
 	declare searchMore: boolean;
 	// The changes of 4.1, and V7.
-	declare chosen: Array<Chosen & { key: string }>;
+	declare chosen: KeyedChoice[];
 	declare chosenAll: number;
 	declare changing: boolean;
 	declare outcomes: Outcome[];
@@ -336,29 +340,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.waitingBusy = false;
 		this.waitingOutcome = '';
 		this.waitingStoriesNote = '';
-		this.screeningSenders = [];
-		this.screeningSuggestions = [];
-		this.screeningBlocked = [];
-		this.screeningBlockedNote = '';
-		this.screeningSendersNote = '';
-		this.screeningMail = [];
-		this.screeningMailMore = false;
-		this.screeningPreview = [];
-		this.screeningDecided = [];
-		this.screeningOutcome = '';
-		this.screeningChosen = 0;
-		this.screeningLoading = false;
-		this.screeningBusy = false;
-		this.storyRows = [];
-		this.storiesMore = false;
-		this.storiesSince = '';
-		this.storiesGone = 0;
-		this.storyCard = null;
-		this.storyMembers = [];
-		this.storyMembersMore = false;
-		this.storiesOutcome = '';
-		this.storiesLoading = false;
-		this.storiesBusy = false;
+		resetScreening(this);
+		resetStories(this);
 		this.draftsMode = 'list';
 		this.draftRows = [];
 		this.discardedRows = [];
@@ -792,6 +775,13 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.listTitle = lists.title;
 		this.listLoading = lists.loading;
 		this.listMore = lists.more;
+		if (this.view.view === 'inbox' || this.view.view === 'mailbox')
+			this.#pruneChoice(
+				new Map(lists.rows.map((row) => [`t${row.thread}:${row.account}`, row.account])),
+				lists.loading,
+				lists.readFailed,
+				lists.failedAccounts
+			);
 		this.moveTargets = this.#targets();
 		this.#unknown?.take(lists.status, lists.addresses);
 		this.#syncUnknown();
@@ -842,7 +832,14 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.hits = search.hits;
 		this.searchLoading = search.loading;
 		this.searchMore = search.more;
-		if (this.view.view === 'search') this.#say(search.notice);
+		if (this.view.view === 'search') {
+			this.#pruneChoice(
+				new Map(search.hits.map((hit) => [`m${hit.message}`, hit.account])),
+				search.loading,
+				search.readFailed
+			);
+			this.#say(search.notice);
+		}
 	}
 
 	typeThread(value: string): void {
@@ -981,7 +978,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#choose({ key: `m${hit.message}`, account: hit.account, message: hit.message }, on);
 	}
 
-	#choose(pick: Chosen & { key: string }, on: boolean): void {
+	#choose(pick: KeyedChoice, on: boolean): void {
 		this.#changes?.forget();
 		const others = this.chosen.filter((each) => each.key !== pick.key);
 		this.chosen = on ? [...others, pick] : others;
@@ -991,6 +988,20 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#clearChoice(): void {
 		this.chosen = [];
 		this.#changes?.forget();
+		this.moveTargets = this.#targets();
+	}
+
+	/** Drops picks that left the list on refresh, so no action reaches mail no longer shown (#6734). */
+	#pruneChoice(
+		shown: ReadonlyMap<string, number | null>,
+		loading: boolean,
+		failed: boolean,
+		failedAccounts?: ReadonlySet<number>
+	): void {
+		const kept = pruneChosen(this.chosen, shown, { loading, failed, failedAccounts });
+		if (kept === this.chosen) return;
+		this.#changes?.forget();
+		this.chosen = [...kept];
 		this.moveTargets = this.#targets();
 	}
 
@@ -1049,10 +1060,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (this.view.view !== 'thread' && this.chosen.length === 0 && changes.selected.length === 0)
 			return;
 		const account = accountOf(this.#accounts());
-		await changes.perform(
+		const acted = await changes.perform(
 			kind === 'move' ? { kind, mailbox, ...(account !== null ? { account } : {}) } : { kind },
 			this.#picks()
 		);
+		if (!acted) return;
 		this.#clearChoice();
 		await this.#refresh(true);
 	}
@@ -1140,21 +1152,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#syncScreening(): void {
 		const view = this.#screening;
 		if (!view) return;
-		this.screeningSenders = view.senders;
-		this.screeningSuggestions = view.senders.flatMap((row) =>
-			row.suggestions.map((each) => ({ ...each, senderLine: row.senderLine }))
-		);
-		this.screeningBlocked = view.blocked;
-		this.screeningBlockedNote = view.blockedNote;
-		this.screeningSendersNote = view.sendersNote;
-		this.screeningMail = view.mail;
-		this.screeningMailMore = view.mailMore;
-		this.screeningPreview = view.preview;
-		this.screeningDecided = view.decided;
-		this.screeningOutcome = view.outcome;
-		this.screeningChosen = view.chosen;
-		this.screeningLoading = view.loading;
-		this.screeningBusy = view.acting;
+		syncScreening(this, view);
 		if (this.view.view === 'screening') this.#say(view.notice);
 	}
 
@@ -1185,16 +1183,13 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#syncStories(): void {
 		const view = this.#stories;
 		if (!view) return;
-		this.storyRows = view.stories;
-		this.storiesMore = view.more;
-		this.storiesSince = view.sinceNote;
-		this.storiesGone = view.gone;
-		this.storyCard = view.card;
-		this.storyMembers = view.members;
-		this.storyMembersMore = view.membersMore;
-		this.storiesOutcome = view.outcome;
-		this.storiesLoading = view.loading;
-		this.storiesBusy = view.acting;
+		syncStories(this, view);
+		if (this.view.view === 'story')
+			this.#pruneChoice(
+				new Map(view.members.map((member) => [`m${member.message}`, member.account])),
+				view.loading,
+				view.membersReadFailed
+			);
 		if (this.view.view === 'stories' || this.view.view === 'story') this.#say(view.notice);
 	}
 

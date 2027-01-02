@@ -280,6 +280,8 @@ export class Lists {
 
 	route: Route = { view: 'inbox' };
 	loading = false;
+	readFailed = false;
+	failedAccounts: ReadonlySet<number> = new Set();
 	notice: Explained | null = null;
 	status: Status | null = null;
 	policy: PolicyShown | null = null;
@@ -375,6 +377,8 @@ export class Lists {
 		const epoch = ++this.#epoch;
 		const token = this.#take();
 		this.route = route;
+		this.readFailed = false;
+		this.failedAccounts = new Set();
 		this.notice = null;
 		this.rows = [];
 		this.more = false;
@@ -382,7 +386,11 @@ export class Lists {
 		this.#changed();
 		try {
 			const read = await this.readStatus();
-			if (!this.#current(epoch, token) || !read) return;
+			if (!this.#current(epoch, token)) return;
+			if (!read) {
+				this.readFailed = true;
+				return;
+			}
 			this.#sources = this.#sourcesOf(route);
 			if (this.#sources.length === 0 && route.view === 'inbox')
 				this.notice = {
@@ -416,7 +424,11 @@ export class Lists {
 		const token = this.#take();
 		try {
 			const read = await this.readStatus();
-			if (!this.#current(epoch, token) || !read) return;
+			if (!this.#current(epoch, token)) return;
+			if (!read) {
+				this.readFailed = true;
+				return;
+			}
 			const now = this.#sourcesOf(this.route);
 			const same =
 				now.length === before.length &&
@@ -431,18 +443,22 @@ export class Lists {
 			);
 			if (!this.#current(epoch, token)) return;
 			this.notice = null;
+			this.readFailed = false;
+			const failed = new Set<number>();
 			let whole = true;
 			// New sources, so nothing an earlier reader still holds can write into them.
 			this.#sources = before.map((source, index) => {
 				const result = reread[index];
 				if (!result || 'failure' in result) {
 					whole = false;
+					failed.add(source.account);
 					if (result) this.notice = explain(result.failure);
 					return { ...source, threads: [...source.threads] };
 				}
 				this.#learn(result.threads, started);
 				return { ...source, threads: result.threads, cursor: result.cursor };
 			});
+			this.failedAccounts = failed;
 			this.rows = merge(this.#sources).rows;
 			this.more = this.#sources.some((source) => source.cursor !== null);
 			if (whole) this.#forget(started);
@@ -558,6 +574,7 @@ export class Lists {
 		);
 		// A page read for lists another reader has replaced, or from a cursor that has moved since, is dropped.
 		if (!this.#current(epoch, token) || this.#sources !== sources) return false;
+		const failed = new Set<number>();
 		let whole = true;
 		pages.forEach((page, index) => {
 			const entry = due[index];
@@ -568,6 +585,7 @@ export class Lists {
 			const { source } = entry;
 			if (!page.success || !page.data) {
 				whole = false;
+				failed.add(source.account);
 				// One account's list failing leaves the others shown, and is said. Only a failure worth trying again
 				// keeps "Show more" for it; a list that is gone, say, has nothing more to show.
 				this.notice = explain(page);
@@ -583,6 +601,7 @@ export class Lists {
 			source.cursor = page.data.threads.length > 0 ? page.data.nextCursor : null;
 			source.read = true;
 		});
+		this.failedAccounts = failed;
 		this.rows = merge(sources).rows;
 		this.more = sources.some((source) => source.cursor !== null || !source.read);
 		this.#changed();
