@@ -10,6 +10,7 @@ import {
   bindOverlayAnchor,
   createAnchorName,
   LazyFallbackPositionController,
+  needsInlineFallback,
 } from "../shared/overlay-anchor";
 import { TriggerPress } from "../shared/trigger-press";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
@@ -84,14 +85,14 @@ const styles = css`
         }
 
         :host([positioning="before"]) .surface {
-            position-area: center left;
+            position-area: center self-inline-start;
             margin-block-start: 0;
             margin-inline-end: var(--_popover-gap);
             position-try-fallbacks: flip-inline;
         }
 
         :host([positioning="after"]) .surface {
-            position-area: center right;
+            position-area: center self-inline-end;
             margin-block-start: 0;
             margin-inline-start: var(--_popover-gap);
             position-try-fallbacks: flip-inline;
@@ -156,6 +157,7 @@ export class VioletPopover extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
+    this.#surface?.addEventListener("beforetoggle", this.#returnFocus);
     this.#resolveExternalAnchor();
     this.#syncAnchoring();
 
@@ -165,6 +167,7 @@ export class VioletPopover extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    this.#surface?.removeEventListener("beforetoggle", this.#returnFocus);
     super.disconnectedCallback();
     this.#fallbackPosition.stop(this.#surface);
     this.#detachExternalAnchor();
@@ -185,8 +188,12 @@ export class VioletPopover extends FASTElement {
   }
 
   public positioningChanged(): void {
-    if (this.open) {
-      this.#fallbackPosition.update();
+    if (this.$fastController.isConnected && this.open) {
+      if (this.#externalAnchor) {
+        this.#fallbackPosition.update();
+      } else {
+        this.#startFallbackPosition();
+      }
     }
   }
 
@@ -239,6 +246,17 @@ export class VioletPopover extends FASTElement {
     this.#triggerToggle(event);
   }
 
+  #returnFocus = (event: Event): void => {
+    // The queued toggle arrives after hiding has cleared focus, including in slotted content.
+    if ((event as ToggleEvent).newState === "closed" && this.#surface?.matches(":focus-within")) {
+      const slot = this.shadowRoot?.querySelector<HTMLSlotElement>('slot[name="trigger"]');
+      const trigger = this.#externalAnchor ?? slot?.assignedElements({ flatten: true })[0];
+      if (trigger instanceof HTMLElement) {
+        trigger.focus({ preventScroll: true });
+      }
+    }
+  };
+
   public handleToggle(event: ToggleEvent): void {
     // Toggles queued in one task merge into one; one that ends where it began announces nothing,
     // but `open` follows the surface, which a script's open and close in that task left as it was.
@@ -286,7 +304,7 @@ export class VioletPopover extends FASTElement {
       ],
       // CSS anchor-name is tree-scoped, so an external light-DOM anchor cannot be
       // resolved by position-anchor inside this shadow root; use the geometry fallback.
-      Boolean(this.#externalAnchor),
+      Boolean(this.#externalAnchor) || needsInlineFallback(this, this.positioning),
     );
   }
 

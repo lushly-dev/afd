@@ -21,6 +21,52 @@ describe("violet-popover", () => {
     document.body.innerHTML = "";
   });
 
+  it("switches from below to before while open in an RTL subtree", async () => {
+    const popover = await renderPopover(`
+      <violet-popover dir="rtl" positioning="below"
+        style="position:fixed;top:40%;left:45%;--violet-popover-min-inline-size:120px;--violet-popover-gap:12px">
+        <button slot="trigger">Open</button>
+      </violet-popover>`);
+    const root = popover.shadowRoot!;
+    const opened = new Promise((resolve) =>
+      popover.addEventListener("open-change", resolve, { once: true }),
+    );
+    popover.setAttribute("open", "");
+    await opened;
+    popover.setAttribute("positioning", "before");
+    await vi.waitFor(() => {
+      const surface = root.querySelector(":popover-open")!.getBoundingClientRect();
+      const anchor = root.querySelector(".anchor")!.getBoundingClientRect();
+      expect(surface.left - anchor.right).toBeCloseTo(12, 0);
+    });
+  });
+
+  it("returns focus from slotted content on Escape and respects focus moved outside", async () => {
+    const popover = await renderPopover(`
+      <button id="outside">Next</button>
+      <violet-popover>
+        <button slot="trigger">Open</button>
+        <button>Action</button>
+      </violet-popover>
+    `);
+    const [trigger, action] = popover.querySelectorAll("button");
+    trigger.click();
+    await vi.waitFor(() => expect(popover.open).toBe(true));
+    action.focus();
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(popover.open).toBe(false));
+    expect(document.activeElement).toBe(trigger);
+
+    trigger.click();
+    await vi.waitFor(() => expect(popover.open).toBe(true));
+    action.focus();
+    const outside = document.getElementById("outside")!;
+    outside.focus();
+    popover.hide();
+    await vi.waitFor(() => expect(popover.open).toBe(false));
+    expect(document.activeElement).toBe(outside);
+  });
+
   it("toggles open from the slotted trigger", async () => {
     const popover = await renderPopover(`
             <violet-popover>

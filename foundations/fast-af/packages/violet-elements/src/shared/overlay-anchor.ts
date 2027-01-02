@@ -66,6 +66,15 @@ export function bindOverlayAnchor(
   floating?.style.setProperty("position-anchor", anchorName);
 }
 
+/** Top-layer inline placement can follow the viewport when a subtree changes direction. */
+export function needsInlineFallback(host: HTMLElement, placement: string): boolean {
+  return (
+    (placement === "before" || placement === "after") &&
+    getComputedStyle(host).direction !==
+      getComputedStyle(host.ownerDocument.documentElement).direction
+  );
+}
+
 /**
  * Thin facade over `FallbackPositionController` that keeps the JS geometry fallback out of the
  * static bundle on browsers with native CSS Anchor Positioning. The fallback module is imported

@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import "../popover/violet-popover.define";
+import "../teaching-tip/violet-teaching-tip.define";
+import "../tooltip/violet-tooltip.define";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   clearAnchorName,
@@ -15,6 +18,69 @@ import {
 describe("overlay-positioning", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  for (const component of ["popover", "teaching-tip", "tooltip"]) {
+    for (const side of ["before", "after"]) {
+      it(`places ${component} ${side} its trigger in RTL with the gap facing inward`, async () => {
+        const original = document.documentElement.dir;
+        try {
+          document.documentElement.dir = "rtl";
+          document.body.innerHTML = `
+          <div dir="rtl" style="position:fixed;top:40%;left:45%;--violet-teaching-tip-max-width:120px;--violet-popover-min-inline-size:120px">
+            <violet-${component} positioning="${side}" open content="Help" style="--violet-${component}-gap:12px">
+              <button ${component === "popover" ? 'slot="trigger"' : ""}>Open</button>
+            </violet-${component}>
+          </div>`;
+          const root = document.querySelector(`violet-${component}`)!.shadowRoot!;
+          await vi.waitFor(() => {
+            const surface = root.querySelector(":popover-open")!.getBoundingClientRect();
+            const anchor = root.querySelector(".anchor")!.getBoundingClientRect();
+            const gap =
+              side === "before" ? surface.left - anchor.right : anchor.left - surface.right;
+            expect(gap).toBeCloseTo(12, 0);
+          });
+        } finally {
+          document.documentElement.dir = original;
+        }
+      });
+    }
+  }
+
+  it("keeps the last fallback coordinates when the anchor is removed", () => {
+    const anchor = document.createElement("button");
+    anchor.style.cssText = "position:fixed;top:100px;left:140px";
+    const floating = document.createElement("div");
+    document.body.append(anchor, floating);
+    const controller = new FallbackPositionController();
+    try {
+      controller.start(
+        () => anchor,
+        () => floating,
+        () => ({ placement: "below" }),
+        true,
+      );
+      const { top, left } = floating.getBoundingClientRect();
+      anchor.remove();
+      window.dispatchEvent(new Event("resize"));
+      expect(floating.getBoundingClientRect()).toMatchObject({ top, left });
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it("places the fallback before on the right and after on the left in RTL", () => {
+    const anchor = document.createElement("button");
+    anchor.style.cssText = "position:fixed;top:100px;left:140px";
+    const floating = document.createElement("div");
+    floating.style.width = "50px";
+    floating.dir = "rtl";
+    document.body.append(anchor, floating);
+    const { left, right } = anchor.getBoundingClientRect();
+    expect(positionFloatingFallback(anchor, floating, { placement: "before" }).left).toBe(
+      right + 8,
+    );
+    expect(positionFloatingFallback(anchor, floating, { placement: "after" }).left).toBe(left - 58);
   });
 
   it("generates distinct CSS dashed-ident anchor names per instance", () => {
@@ -86,6 +152,15 @@ describe("overlay-positioning", () => {
     );
     expect(flippedAfter.placement).toBe("after");
     expect(flippedAfter.left).toBe(108);
+
+    const rightEdge = { top: 200, bottom: 232, left: 700, right: 780, width: 80, height: 32 };
+    const leftEdge = { ...rightEdge, left: 20, right: 100 };
+    expect(
+      computeFallbackPosition(rightEdge, floating, viewport, { placement: "before", rtl: true }),
+    ).toMatchObject({ placement: "after", left: 532 });
+    expect(
+      computeFallbackPosition(leftEdge, floating, viewport, { placement: "after", rtl: true }),
+    ).toMatchObject({ placement: "before", left: 108 });
 
     // Start-aligned menu flips horizontally when overflowing right edge
     const startAligned = computeFallbackPosition(
