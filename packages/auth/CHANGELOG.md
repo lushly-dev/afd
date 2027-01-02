@@ -1,5 +1,21 @@
 # @lushly-dev/afd-auth
 
+## 3.4.0
+
+### Patch Changes
+
+- [#6248](https://github.com/lushly-dev/afd/pull/6248) [`9642a40`](https://github.com/lushly-dev/afd/commit/9642a4045196c28eaf5bf931b3d69cc408057306) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix five faults in `@lushly-dev/afd-auth` ([#6216](https://github.com/lushly-dev/afd/issues/6216)):
+
+  - `SessionSync.readRefreshLock()` now treats corrupted non-JSON values in `localStorage` as no live lock rather than storage unavailability, so cross-tab lock acquisition overwrites them and resumes mutual exclusion.
+  - `auth-sign-in` (`watchAuthState`) now tracks an `unauthenticated` emission during `adapter.signIn()` and fails with `PROVIDER_ERROR` after a short grace window if no post-sign-in session fetch starts, rather than waiting out the full `signInTimeoutMs` and returning `SIGN_IN_PENDING`.
+  - `BetterAuthSessionAdapter.dispose()` now cleans up and settles any in-flight `refresh()` (during `refetch()` or while waiting for the store to settle) and prevents post-disposal state updates.
+  - `BetterAuthAdapter` `sessions.revokeSession('others' | 'all')` now clears cached session handle-to-token mappings so revoked handles cannot be replayed without re-listing.
+  - `MockDirectory` now prevents an `admin` from inviting an `owner` or removing an `owner`, matching Better Auth's organization role rules.
+
+- [#5887](https://github.com/lushly-dev/afd/pull/5887) [`47dc1c7`](https://github.com/lushly-dev/afd/commit/47dc1c7a8d9bdc78e87f08a9f0a5873ca6db1ada) Thanks [@Falkicon](https://github.com/Falkicon)! - Name the passkey in what `auth-sign-in` says after a passkey sign-in: its `reasoning`, warnings and errors said `via credentials` and now say `via passkey`, as Python's already did ([#5722](https://github.com/lushly-dev/afd/issues/5722)).
+- Updated dependencies [[`9dd1d70`](https://github.com/lushly-dev/afd/commit/9dd1d706786816e3f7e256ad4a6bc22c85041c69), [`b293aa6`](https://github.com/lushly-dev/afd/commit/b293aa6433acd7c3dda318f8255143eefa5373d8), [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68), [`c430f7e`](https://github.com/lushly-dev/afd/commit/c430f7e8909fc5734ff5bb1a54b431a91800ec9e), [`de7b2b1`](https://github.com/lushly-dev/afd/commit/de7b2b109388d5f16e37a9cebd4e32e3ed7b5bf4), [`8641b89`](https://github.com/lushly-dev/afd/commit/8641b89a75b9e6814efde090c06cfc89c2a35b59), [`56169d4`](https://github.com/lushly-dev/afd/commit/56169d4769a8f3df324bd498675aaedcce183f17), [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59), [`de7b2b1`](https://github.com/lushly-dev/afd/commit/de7b2b109388d5f16e37a9cebd4e32e3ed7b5bf4), [`5b9767f`](https://github.com/lushly-dev/afd/commit/5b9767f0f8305a3db3e97336e3bcc617ec511954), [`bde68cf`](https://github.com/lushly-dev/afd/commit/bde68cfea4ad3af85c048fa31f914a559d36d6ec), [`a75ab9c`](https://github.com/lushly-dev/afd/commit/a75ab9ceab0807beef4e9b1bc94e74c2f9fe280e), [`127c8ed`](https://github.com/lushly-dev/afd/commit/127c8edb4a3fa36af0d7c5e2fbfd08c577668327), [`5dcf3c8`](https://github.com/lushly-dev/afd/commit/5dcf3c85a265e7b584cefcc47eead3ae8b220333), [`b277c81`](https://github.com/lushly-dev/afd/commit/b277c812689d3aaaeff21150558e4b9d969c1232), [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c)]:
+  - @lushly-dev/afd-core@3.4.0
+
 ## 3.3.0
 
 ### Patch Changes
