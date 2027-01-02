@@ -2688,11 +2688,11 @@
       "upstream_sha256": "b0e260294431c539de497f12672e2d1de16acbdf2b80774d61f83840c959a471",
       "staged_path": "packages/element/packages/fast-element/src/templating/render.ts",
       "staged_sha256": "b0e260294431c539de497f12672e2d1de16acbdf2b80774d61f83840c959a471",
-      "current_import_sha256": "16ec5babd8302cf7f128dd145fdd3c5f8b33689546e547c48d030d8eb6e3057b",
+      "current_import_sha256": "9fa8ea2dcaf31f094009b6d51b3cc3a0cb67ebc5fa5561f7f3522634e0f47cbe",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
+      "import_reason": "Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration; Rebind render views on item replacement and supply parent context during hydration (#6715)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/repeat-lifecycle.pw.spec.ts",
@@ -5857,6 +5857,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Stop repeat observing its previous array when items are cleared (#5733)."
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/render-context.pw.spec.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "99e1477d53705311b241e55a2290cd039c080ffb3bf0b4be7d1c18d635818afd",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Rebind render views on item replacement and supply parent context during hydration (#6715)"
     }
   ]
 }
