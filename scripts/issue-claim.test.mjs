@@ -1375,3 +1375,26 @@ test('usage errors and gateway limits (--hours > 168, > 20 issues) exit 1', asyn
 	assert.equal(await run(['claim', ...twentyOne], w.deps), 1);
 	assert.match(w.lines.at(-1), /at most 20 issues/);
 });
+
+test('#6788: a capped PR list cannot establish that an issue is free', async () => {
+	const w = world({
+		useGateway: false,
+		issues: { 1: {} },
+		prs: Array.from({ length: 300 }, (_, i) => ({
+			number: i + 2,
+			headRefName: 'other',
+			closingIssuesReferences: [],
+		})),
+	});
+	assert.equal(await run(['check', '1'], w.deps), 1);
+	assert.match(w.lines.join('\n'), /300/);
+});
+
+test('#6788: stale refuses an incomplete in-progress list', async () => {
+	const issues = Object.fromEntries(
+		Array.from({ length: 300 }, (_, i) => [i + 1, { labels: [IN_PROGRESS] }])
+	);
+	const w = world({ useGateway: false, issues });
+	assert.equal(await run(['stale'], w.deps), 1);
+	assert.match(w.lines.join('\n'), /300/);
+});

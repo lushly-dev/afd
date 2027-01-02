@@ -264,18 +264,23 @@ export function resolveChangedFiles(root = REPO_ROOT, baseOverride = process.env
 			.split('\n')
 			.filter(Boolean);
 
-	const candidates = baseOverride ? [baseOverride] : ['origin/main', 'main'];
+	const explicit = baseOverride && !/^0+$/.test(baseOverride);
+	const candidates = explicit ? [baseOverride] : ['origin/main', 'main'];
 	let baseRef;
 	for (const candidate of candidates) {
 		try {
-			git(['rev-parse', '--verify', candidate]);
-			baseRef = candidate;
+			[baseRef] = git(['rev-parse', '--verify', '--end-of-options', `${candidate}^{commit}`]);
 			break;
 		} catch {
 			// Try next candidate.
 		}
 	}
 
+	if (!baseRef && (explicit || process.env.CI)) {
+		throw new Error(
+			`Cannot resolve vector drift base (${candidates.join(' or ')}) to a commit. Fetch the base before checking.`
+		);
+	}
 	const changed = new Set();
 	if (baseRef) {
 		try {

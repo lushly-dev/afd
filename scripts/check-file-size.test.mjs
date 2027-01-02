@@ -12,9 +12,35 @@ function fixture(lines, head = '') {
 	return `${head}${Array.from({ length: lines }, (_, index) => `export const value${index} = ${index};`).join('\n')}\n`;
 }
 
-function makeRoot(t) {
+function initRepo(root) {
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
+	);
+	const git = (...args) =>
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
+			cwd: root,
+			env,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+		});
+	git('init', '-b', 'main');
+	git('config', 'commit.gpgSign', 'false');
+	return git;
+}
+
+function makeRoot(t, { committed = true } = {}) {
 	const root = mkdtempSync(join(tmpdir(), 'afd-file-size-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
+	mkdirSync(join(root, 'scripts/policy'), { recursive: true });
+	writeFileSync(
+		join(root, 'scripts/policy/file-size-limits.json'),
+		JSON.stringify({ grandfathered: [] })
+	);
+	if (committed) {
+		const git = initRepo(root);
+		git('add', 'scripts/policy/file-size-limits.json');
+		git('commit', '-qm', 'baseline');
+	}
 	return root;
 }
 
@@ -194,6 +220,7 @@ test('a grandfathered entry outside the checked roots fails a full scan', (t) =>
 	const result = runCheck(root);
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /docs\/big\.mjs/);
+	assert.match(result.stderr, /skipped by size rules/);
 });
 
 test('upstream fast-element is skipped while AFD-authored code in imported families is checked', (t) => {
@@ -221,18 +248,8 @@ test('upstream fast-element is skipped while AFD-authored code in imported famil
 });
 
 test('grandfathered policy allows frozen files, blocks growth, fails on recovery or deletion, and only tightens', (t) => {
-	const root = makeRoot(t);
-	const env = Object.fromEntries(
-		Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
-	);
-	const git = (...args) =>
-		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
-			cwd: root,
-			env,
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'ignore'],
-		});
-	git('init', '-b', 'main');
+	const root = makeRoot(t, { committed: false });
+	const git = initRepo(root);
 
 	const policyFile = 'scripts/policy/file-size-limits.json';
 	const write = (rel, text) => {
@@ -315,4 +332,21 @@ test('grandfathered policy allows frozen files, blocks growth, fails on recovery
 	const deleted = runCheck(root);
 	assert.equal(deleted.status, 1);
 	assert.match(deleted.stderr, /policy file was removed since the merge base/);
+});
+
+test('#6788: full scan needs a policy even when source files exist', (t) => {
+	const root = makeRoot(t, { committed: false });
+	rmSync(join(root, 'scripts/policy/file-size-limits.json'));
+	mkdirSync(join(root, 'packages/a/src'), { recursive: true });
+	writeFileSync(join(root, 'packages/a/src/a.ts'), fixture(1));
+	const result = runCheck(root);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /policy file is missing/);
+});
+
+test('#6788: full scan needs at least one checked file', (t) => {
+	const root = makeRoot(t);
+	const result = runCheck(root);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /No source files checked/);
 });

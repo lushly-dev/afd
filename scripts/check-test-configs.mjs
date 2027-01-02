@@ -139,11 +139,15 @@ export function check(root, given = []) {
 	const problems = extra
 		.filter((path) => !listed.some((file) => under(file, path)))
 		.map((path) => `${path}: git lists no file there, so nothing was scanned`);
+	let checked = 0;
 	for (const file of files) {
 		const text = read(file);
-		if (text !== null) problems.push(...findings(file, text, option.has(file)));
+		if (text === null) continue;
+		checked++;
+		problems.push(...findings(file, text, option.has(file)));
 	}
-	return { files: files.length, problems };
+	if (!checked && !problems.length) problems.push('No test configs or launchers found');
+	return { files: checked, problems };
 }
 
 // Compare real paths: run through a symlinked skills folder, argv names the link while

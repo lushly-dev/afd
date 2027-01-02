@@ -580,6 +580,7 @@ export function mergeGroupProblems(workflows) {
 		// event can run a job for the one and not the other while every rule above still holds.
 		if (!EVENT_READERS.has(file)) {
 			const rest = text
+				.replaceAll('\r\n', '\n')
 				.replace(jobs.get('queue')?.block ?? '\0', '')
 				.split('\n')
 				.filter((line) => !/^\s*#/.test(line) && !/^ {2}merge_group:\s*$/.test(line))

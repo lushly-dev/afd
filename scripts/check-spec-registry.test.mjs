@@ -637,3 +637,12 @@ describe('check-spec-registry: #2904', () => {
 		assert.equal(selectSetup(json, 'missing/x').length, 0);
 	});
 });
+
+test('#6788: a regenerated CRLF table stays CRLF and checks cleanly', () => {
+	const root = fixture();
+	const path = join(root, 'spec/registry.md');
+	writeFileSync(path, readFileSync(path, 'utf8').replaceAll('\n', '\r\n'));
+	assert.deepEqual(problemsOf(root), []);
+	const rendered = readFileSync(path, 'utf8');
+	assert.doesNotMatch(rendered, /(?<!\r)\n/);
+});

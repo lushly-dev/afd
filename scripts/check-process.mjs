@@ -406,7 +406,8 @@ function maskHash(text) {
 }
 
 /** The text a file's writes are looked for in. */
-export function searchable(path, text) {
+export function searchable(path, sourceText) {
+	const text = sourceText.replaceAll('\r\n', '\n');
 	const ext = extname(path).toLowerCase();
 	if (JS.has(ext)) return maskJs(text);
 	if (ext === '.py') return maskPython(text);
@@ -415,7 +416,8 @@ export function searchable(path, text) {
 }
 
 /** Each write in the text: `{ line, text }`, in order. */
-export function writesIn(text, expressions) {
+export function writesIn(sourceText, expressions) {
+	const text = sourceText.replaceAll('\r\n', '\n');
 	const hits = new Map();
 	const record = (index, source) => {
 		const line = text.slice(0, index).split('\n').length;

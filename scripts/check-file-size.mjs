@@ -455,8 +455,11 @@ export function checkFileSizes({
 	}
 
 	if (!stagedMode) {
+		if (!checkedFiles) violations.push({ file: root, message: 'No source files checked' });
 		const tightenErrors = [];
 		checkPolicyTightens(root, policyPath, policy, tightenErrors, notes);
+		if (!policy.present && !tightenErrors.length)
+			tightenErrors.push(`${policyPath}: policy file is missing`);
 		for (const message of tightenErrors) {
 			violations.push({ file: policyPath, message });
 		}

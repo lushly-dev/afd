@@ -1522,3 +1522,10 @@ describe('setup-uv saves only from main (#1683)', () => {
 		assert.deepEqual(mergeGroupProblems(workflows), []);
 	});
 });
+
+it('#6788: queue workflow names are exempt from event checks on CRLF', () => {
+	const file = 'merge_group_unit.yml';
+	const text = filtered(file);
+	assert.deepEqual(problems(text, file), []);
+	assert.deepEqual(problems(text.replaceAll('\n', '\r\n'), file), []);
+});
