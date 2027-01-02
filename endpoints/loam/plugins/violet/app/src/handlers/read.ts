@@ -6,6 +6,7 @@ import { defaultPort, type TokenValue, type VioletPort } from '../port/engine.js
 import { byCodePoint, orderNodeIds, orderNodesPreOrder, sortByKey } from '../port/results.js';
 import { rewriteVioletError } from '../port/suggestions.js';
 import { parseOperationValue } from '../port/undo.js';
+import { sameValue } from '../same-value.js';
 
 interface ResolvedTokenRow {
 	id: string;
@@ -348,8 +349,13 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 			);
 			if (!thereRes.success || !thereRes.data) return thereRes as CommandResult<never>;
 
-			const hereMap = new Map(hereRes.data.tokens.map((t) => [t.id, t.resolvedValue]));
-			const thereMap = new Map(thereRes.data.tokens.map((t) => [t.id, t.resolvedValue]));
+			// resolvedValue serializes composites and can reduce a platform token to its web value.
+			const hereMap = new Map(
+				hereRes.data.tokens.map((t) => [t.id, t.finalValue ?? t.resolvedValue])
+			);
+			const thereMap = new Map(
+				thereRes.data.tokens.map((t) => [t.id, t.finalValue ?? t.resolvedValue])
+			);
 			const allIds = [...new Set([...hereMap.keys(), ...thereMap.keys()])].sort(byCodePoint);
 
 			const rows: Array<{ token: string; here: TokenValue | null; there: TokenValue | null }> = [];
@@ -363,7 +369,7 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 				const here = hasHere ? (hereMap.get(id) ?? null) : null;
 				const there = hasThere ? (thereMap.get(id) ?? null) : null;
 				if (hasHere && hasThere) {
-					if (JSON.stringify(here) !== JSON.stringify(there)) {
+					if (!sameValue(here, there)) {
 						differing++;
 						rows.push({ token: id, here, there });
 					}

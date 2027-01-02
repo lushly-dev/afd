@@ -11,6 +11,7 @@ import {
 	fetchChecksView,
 	fetchNodeCompare,
 	fetchTokensView,
+	fetchTreeCompare,
 	tokenStillExists,
 } from '../src/elements/editor-loaders.js';
 import {
@@ -537,7 +538,7 @@ describe('preview/apply parity and violet-export checks (spec §9.1)', () => {
 	});
 });
 
-describe('undo acceptance tests for every undoable mutation (spec §5.7, §9.1)', () => {
+describe('tree comparison and undo acceptance tests (spec §5.7, §9.1)', () => {
 	async function snapshotTree(
 		kernel: Awaited<ReturnType<typeof bootKernel>>['kernel'],
 		document: string
@@ -604,6 +605,115 @@ describe('undo acceptance tests for every undoable mutation (spec §5.7, §9.1)'
 		expect(imported.success, JSON.stringify(imported.error)).toBe(true);
 		return document;
 	}
+
+	it('ignores key order across trees but reports changed values and reordered layers', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const document = await importShadow(kernel);
+			const other = await importShadow(kernel);
+			const node = 'root';
+			const compare = () =>
+				kernel.call<{ rows: { token: string }[]; summary: { differing: number } }>(
+					'violet-tree-compare',
+					{ document, node, other: { document: other, node } }
+				);
+			for (const [tree, value] of [
+				[document, { fontFamily: 'Atlas', fontSize: '16px' }],
+				[other, { fontSize: '16px', fontFamily: 'Atlas' }],
+			] as const) {
+				const added = await kernel.call('violet-token-add', {
+					document: tree,
+					node,
+					token: 'font.body',
+					value,
+				});
+				expect(added.success, JSON.stringify(added.error)).toBe(true);
+			}
+			expect((await compare()).data).toMatchObject({ rows: [], summary: { differing: 0 } });
+
+			for (const [token, value] of [
+				['font.body', { fontFamily: 'Atlas', fontSize: '18px' }],
+				['shadow.card', [...layers].reverse()],
+			] as const) {
+				const changed = await kernel.call('violet-token-override', {
+					document: other,
+					node,
+					token,
+					value,
+				});
+				expect(changed.success, JSON.stringify(changed.error)).toBe(true);
+			}
+			expect((await compare()).data).toMatchObject({
+				rows: [{ token: 'font.body' }, { token: 'shadow.card' }],
+				summary: { differing: 2 },
+			});
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('shows both platform values when only the iOS value differs', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const document = await importShadow(kernel);
+			const other = await importShadow(kernel);
+			const node = 'root';
+			const here = { web: '#fff', ios: 'label' };
+			const there = { web: '#fff', ios: 'secondaryLabel' };
+			for (const [tree, value] of [
+				[document, here],
+				[other, there],
+			] as const) {
+				const added = await kernel.call('violet-token-add', {
+					document: tree,
+					node,
+					token: 'color.label',
+					value,
+				});
+				expect(added.success, JSON.stringify(added.error)).toBe(true);
+			}
+			const result = await kernel.call('violet-tree-compare', {
+				document,
+				node,
+				other: { document: other, node },
+			});
+			expect(result.data).toMatchObject({
+				rows: [{ token: 'color.label', here, there }],
+				summary: { differing: 1 },
+			});
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('drops a deleted comparison tree only when the document list is available', async () => {
+		const reads: string[] = [];
+		const client = {
+			async call(_command: string, input: { document: string }) {
+				reads.push(input.document);
+				return { success: true, data: { nodes: [] } };
+			},
+		};
+		const documents = { list: async () => [{ id: 'here' }] };
+		const empty = await fetchTreeCompare(
+			{ client, documents } as never,
+			'here',
+			'root',
+			'other',
+			'root'
+		);
+		expect(empty).toMatchObject({
+			otherDocument: '',
+			otherNode: '',
+			summary: 'No other tree in this scope',
+		});
+		expect(empty.error).toBeUndefined();
+		expect(reads).toEqual([]);
+
+		const chosen = await fetchTreeCompare({ client } as never, 'here', 'root', 'other', 'root');
+		expect(chosen.otherDocument).toBe('other');
+		expect(reads).toEqual(['other']);
+	});
 
 	it('restores a layered shadow after a text override', async () => {
 		const { kernel } = await bootKernel();
