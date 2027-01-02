@@ -49,8 +49,22 @@ export class DebouncedPersistence {
 	private tail: Promise<ViewStateFlushResult> = Promise.resolve({ failed: [] });
 	/** A flush that is queued but has not taken its snapshot of `pending` yet. */
 	private queued: Promise<ViewStateFlushResult> | null = null;
+	/** IDs pending when `queued` was created or coalesced into, in case an ordered flush takes them first. */
+	private queuedIds: Set<string> | null = null;
 	/** True while a failed batch's per-record fallback is running, so no flush overlaps it. */
 	private fallingBack = false;
+	/**
+	 * Latest ordered batch still owned by an uncompleted `flushOrdered`, keyed by ID, so an
+	 * earlier flush covering a failed record waits for or retries it instead of resolving early.
+	 */
+	private inFlight = new Map<
+		string,
+		{
+			value: Record<string, unknown>;
+			generation: number | undefined;
+			written: Promise<boolean>;
+		}
+	>();
 
 	constructor(
 		private readonly adapter: NonNullable<ViewStateRegistryOptions['adapter']>,
@@ -88,14 +102,27 @@ export class DebouncedPersistence {
 		if (this.adapter.orderedWrites && this.pending.size > 0 && !this.fallingBack) {
 			return this.flushOrdered();
 		}
-		// A queued flush has not read `pending` yet, so it will include this state.
-		if (this.queued) return this.queued;
+		// A queued flush has not read `pending` yet, so it will include this state (or wait on any
+		// ordered batch that takes these IDs once fallback ends).
+		if (this.queued) {
+			if (this.queuedIds) {
+				for (const id of this.pending.keys()) this.queuedIds.add(id);
+			}
+			return this.queued;
+		}
 
-		const run = this.tail.then(() => {
-			if (this.queued === run) this.queued = null;
-			return this.drain();
+		const coveredIds = new Set(this.pending.keys());
+		const run = this.tail.then((prev) => {
+			if (this.queued === run) {
+				this.queued = null;
+				this.queuedIds = null;
+			}
+			return this.drain(prev.failed, coveredIds);
 		});
-		if (!this.adapter.orderedWrites || this.fallingBack) this.queued = run;
+		if (!this.adapter.orderedWrites || this.fallingBack) {
+			this.queued = run;
+			this.queuedIds = coveredIds;
+		}
 		this.tail = run;
 		return run;
 	}
@@ -106,6 +133,7 @@ export class DebouncedPersistence {
 		this.generation.set(id, next);
 		this.flushedGeneration.set(id, next);
 		this.pending.delete(id);
+		this.inFlight.delete(id);
 	}
 
 	async destroy(): Promise<ViewStateFlushResult> {
@@ -113,35 +141,50 @@ export class DebouncedPersistence {
 		return this.flush();
 	}
 
-	private takePending(): ReadonlyArray<
-		readonly [string, Record<string, unknown>, number | undefined]
-	> {
-		const entries = [...this.pending.entries()].map(([id, value]) => {
+	private takePending(
+		onlyIds?: ReadonlySet<string>
+	): ReadonlyArray<readonly [string, Record<string, unknown>, number | undefined]> {
+		const entries: Array<readonly [string, Record<string, unknown>, number | undefined]> = [];
+		for (const [id, value] of this.pending.entries()) {
+			if (onlyIds && !onlyIds.has(id)) continue;
 			const gen = this.generation.get(id);
 			if (gen !== undefined) this.flushedGeneration.set(id, gen);
-			return [id, value, gen] as const;
-		});
-		this.pending.clear();
+			entries.push([id, value, gen] as const);
+			this.pending.delete(id);
+		}
 		return entries;
 	}
 
 	private flushOrdered(): Promise<ViewStateFlushResult> {
+		this.queued = null;
+		this.queuedIds = null;
 		const entries = this.takePending();
 		const previous = this.tail;
 		const written = this.writeAll(entries);
+		for (const [id, value, generation] of entries) {
+			this.inFlight.set(id, { value, generation, written });
+		}
 		const run = previous.then(async (prev): Promise<ViewStateFlushResult> => {
 			let failed: string[] = [];
-			if (await written) {
-				for (const [id] of entries) this.logged.delete(id);
-			} else {
-				({ failed } = await this.fallback(entries));
+			let skipped: string[] = [];
+			try {
+				if (await written) {
+					for (const [id] of entries) this.logged.delete(id);
+				} else {
+					({ failed, skipped } = await this.fallback(entries));
+				}
+			} finally {
+				for (const [id] of entries) {
+					if (this.inFlight.get(id)?.written === written) {
+						this.inFlight.delete(id);
+					}
+				}
 			}
-			// If the preceding flush failed and put records back in `pending`, retry them now so
-			// every flush still reports any unsaved record left behind by an earlier flush.
-			if (prev.failed.length > 0 && this.pending.size > 0) {
-				const retry = await this.drain();
-				if (retry.failed.length > 0) {
-					failed = [...new Set([...failed, ...retry.failed])];
+			const idsToCheck = this.uncoveredIds(entries, failed, skipped, prev.failed);
+			if (idsToCheck.size > 0) {
+				const retryFailed = await this.ensureSaved(idsToCheck);
+				if (retryFailed.length > 0) {
+					failed = [...new Set([...failed, ...retryFailed])];
 				}
 			}
 			return { failed };
@@ -150,26 +193,159 @@ export class DebouncedPersistence {
 		return run;
 	}
 
-	private async drain(): Promise<ViewStateFlushResult> {
+	private async drain(
+		prevFailed: readonly string[] = [],
+		coveredIds: ReadonlySet<string> = new Set()
+	): Promise<ViewStateFlushResult> {
 		const entries = this.takePending();
-		if (entries.length === 0) return { failed: [] };
-		if (await this.writeAll(entries)) {
-			for (const [id] of entries) this.logged.delete(id);
-			return { failed: [] };
+		let failed: string[] = [];
+		let skipped: string[] = [];
+		if (entries.length > 0) {
+			if (await this.writeAll(entries)) {
+				for (const [id] of entries) this.logged.delete(id);
+			} else {
+				({ failed, skipped } = await this.fallback(entries));
+			}
 		}
-		return this.fallback(entries);
+		const idsToCheck = this.uncoveredIds(entries, failed, skipped, prevFailed, coveredIds);
+		if (idsToCheck.size > 0) {
+			const retryFailed = await this.ensureSaved(idsToCheck);
+			if (retryFailed.length > 0) {
+				failed = [...new Set([...failed, ...retryFailed])];
+			}
+		}
+		return { failed };
+	}
+
+	/**
+	 * IDs that this flush must still wait for or retry: earlier failures and queued IDs not
+	 * satisfied by this flush's own entries, plus entries skipped in fallback because a newer
+	 * ordered batch still owns them.
+	 */
+	private uncoveredIds(
+		entries: readonly (readonly [string, Record<string, unknown>, number | undefined])[],
+		failed: readonly string[],
+		skipped: readonly string[],
+		prevFailed: readonly string[],
+		coveredIds?: ReadonlySet<string>
+	): Set<string> {
+		const failedSet = new Set(failed);
+		const skippedSet = new Set(skipped);
+		const attempted = new Set<string>();
+		const satisfied = new Set<string>();
+		for (const [id, , generation] of entries) {
+			if (failedSet.has(id) || skippedSet.has(id)) continue;
+			attempted.add(id);
+			if (
+				this.flushedGeneration.get(id) === generation &&
+				!(this.pending.has(id) && this.generation.get(id) === generation)
+			) {
+				satisfied.add(id);
+			}
+		}
+		const ids = new Set<string>();
+		for (const id of prevFailed) {
+			if (!failedSet.has(id) && !satisfied.has(id)) ids.add(id);
+		}
+		if (coveredIds) {
+			for (const id of coveredIds) {
+				if (!failedSet.has(id) && !attempted.has(id)) ids.add(id);
+			}
+		}
+		for (const id of skipped) {
+			if (!failedSet.has(id) && this.inFlight.has(id)) ids.add(id);
+		}
+		return ids;
+	}
+
+	private async ensureSaved(idsToCheck: ReadonlySet<string>): Promise<string[]> {
+		const failed: string[] = [];
+		const done = new Set<string>();
+
+		// First, batch-retry any checked IDs sitting in `pending` that are not already owned by
+		// an in-flight ordered batch, without touching unrelated pending records.
+		const pendingOnlyIds = new Set<string>();
+		for (const id of idsToCheck) {
+			if (!this.inFlight.has(id) && this.pending.has(id)) pendingOnlyIds.add(id);
+		}
+		const pendingEntries = pendingOnlyIds.size > 0 ? this.takePending(pendingOnlyIds) : [];
+		if (pendingEntries.length > 0) {
+			if (await this.writeAll(pendingEntries)) {
+				for (const [id] of pendingEntries) {
+					this.logged.delete(id);
+					done.add(id);
+				}
+			} else {
+				const retry = await this.fallback(pendingEntries);
+				const skippedSet = new Set(retry.skipped);
+				failed.push(...retry.failed);
+				for (const [id] of pendingEntries) {
+					if (!skippedSet.has(id)) done.add(id);
+				}
+			}
+		}
+
+		// Next, for any remaining checked ID owned by a newer ordered batch, wait for that
+		// batch; if it fails, retry the record here so this flush neither resolves early nor
+		// hides a failure. Re-check any ID superseded by another ordered batch while awaiting.
+		let remainingIds = [...idsToCheck].filter((id) => !done.has(id));
+		while (remainingIds.length > 0) {
+			const toFallback: Array<readonly [string, Record<string, unknown>, number | undefined]> = [];
+			for (const id of remainingIds) {
+				while (true) {
+					const active = this.inFlight.get(id);
+					if (active) {
+						if (await active.written) {
+							this.logged.delete(id);
+							break;
+						}
+						// The ordered batch failed (wrote nothing). If a newer ordered batch replaced
+						// it or a discard cleared it while we awaited, recheck; if superseded, stop.
+						if (this.inFlight.get(id) !== active) continue;
+						if (this.flushedGeneration.get(id) !== active.generation) break;
+						this.inFlight.delete(id);
+						toFallback.push([id, active.value, active.generation]);
+						break;
+					}
+					const pendingValue = this.pending.get(id);
+					if (pendingValue !== undefined) {
+						const generation = this.generation.get(id);
+						if (generation !== undefined) this.flushedGeneration.set(id, generation);
+						this.pending.delete(id);
+						toFallback.push([id, pendingValue, generation]);
+					}
+					break;
+				}
+			}
+			if (toFallback.length === 0) break;
+			const retry = await this.fallback(toFallback, { advanceOnSuccess: true });
+			failed.push(...retry.failed);
+			remainingIds = retry.skipped.filter((id) => this.inFlight.has(id));
+		}
+		return failed;
 	}
 
 	private async fallback(
-		entries: readonly (readonly [string, Record<string, unknown>, number | undefined])[]
-	): Promise<ViewStateFlushResult> {
+		entries: readonly (readonly [string, Record<string, unknown>, number | undefined])[],
+		options?: { advanceOnSuccess?: boolean }
+	): Promise<{ failed: string[]; skipped: string[] }> {
 		const failed: string[] = [];
+		const skipped: string[] = [];
 		this.fallingBack = true;
 		try {
 			for (const [id, value, generation] of entries) {
 				// Skip entries already superseded by a newer dispatched batch or discard.
-				if (this.flushedGeneration.get(id) !== generation) continue;
-				if (await this.write(id, value)) continue;
+				if (this.flushedGeneration.get(id) !== generation) {
+					skipped.push(id);
+					continue;
+				}
+				if (await this.write(id, value)) {
+					if (this.generation.get(id) === generation) this.pending.delete(id);
+					if (options?.advanceOnSuccess && this.flushedGeneration.get(id) === generation) {
+						this.flushedGeneration.set(id, ++this.changes);
+					}
+					continue;
+				}
 				failed.push(id);
 				// Kept for the next flush, unless a newer state or a hydrate replaced it while it was being written.
 				if (this.generation.get(id) === generation) this.pending.set(id, value);
@@ -177,7 +353,7 @@ export class DebouncedPersistence {
 		} finally {
 			this.fallingBack = false;
 		}
-		return { failed };
+		return { failed, skipped };
 	}
 
 	/** The stored record for `value`, without its ID. */
