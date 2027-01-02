@@ -31,6 +31,7 @@ from alfred.commands.result_guards import (
     compute_result_guards_verdict,
     result_guards_suggestion,
 )
+from alfred.inventory import release_units
 
 AFD_AREAS = (
     "packages/core",
@@ -70,25 +71,23 @@ def _afd_root(root: Path) -> bool:
     return (root / "spec/VERSION").is_file() and (root / "packages/core/src/index.ts").is_file()
 
 
-def _packages(root: Path) -> dict[str, Path]:
+def _packages(root: Path, units: list[dict[str, Any]]) -> dict[str, Path]:
     """Discover declared release distributions without loading their runtime dependencies."""
     result = {}
-    inventory = root / "scripts/release/inventory.json"
-    if inventory.is_file():
-        for unit in json.loads(inventory.read_text(encoding="utf-8"))["units"]:
-            for dist in unit.get("distributions", []):
-                candidate = (root / dist["manifest"]).resolve()
-                if not candidate.is_relative_to(root):
-                    raise ValueError("Release inventory manifest escapes the worktree")
-                if candidate.is_file():
-                    result[dist["name"]] = candidate.parent
+    for unit in units:
+        for dist in unit.get("distributions", []):
+            candidate = (root / dist["manifest"]).resolve()
+            if not candidate.is_relative_to(root):
+                raise ValueError("Release inventory manifest escapes the worktree")
+            if candidate.is_file():
+                result[dist["name"]] = candidate.parent
     return result
 
 
 def _select(root: Path, selector: str | Path | None) -> Path:
     if selector is None or str(selector) in {".", "worktree"}:
         return root
-    packages = _packages(root)
+    packages = _packages(root, release_units(root))
     candidate = packages.get(str(selector), root / selector).resolve(strict=True)
     if not candidate.is_dir() or not candidate.is_relative_to(root):
         raise ValueError("Select an existing package or area inside this worktree")
@@ -482,7 +481,7 @@ class AlfredHost(CommandHost):
             selected == self.context.workspace
             and not (self.explicit_target or selector is not None or subpath is not None)
             and (
-                bool(_packages(self.context.workspace))
+                bool(_packages(self.context.workspace, release_units(self.context.workspace)))
                 or (self.context.workspace / "pnpm-workspace.yaml").exists()
             )
         )
@@ -590,18 +589,14 @@ def build_alfred_host(
         )
 
     async def info_targets():
-        inventory = root / "scripts/release/inventory.json"
-        units = (
-            json.loads(inventory.read_text(encoding="utf-8"))["units"]
-            if inventory.is_file()
-            else []
-        )
+        units = release_units(root)
         return success(
             {
                 "workspace": str(root),
                 "selected_target": str(_require_target(_require_context())),
                 "packages": {
-                    name: str(path.relative_to(root)) for name, path in _packages(root).items()
+                    name: str(path.relative_to(root))
+                    for name, path in _packages(root, units).items()
                 },
                 "units": [
                     {
@@ -640,12 +635,7 @@ def build_alfred_host(
                 "This worktree has no approved AFD npm controller",
                 suggestion="Use the project release protocol, or bind a verified AFD root controller",
             )
-        inventory = root / "scripts/release/inventory.json"
-        units = (
-            json.loads(inventory.read_text(encoding="utf-8"))["units"]
-            if inventory.is_file()
-            else []
-        )
+        units = release_units(root)
         selected = next((item for item in units if item["id"] == unit), None)
         if (
             not selected
