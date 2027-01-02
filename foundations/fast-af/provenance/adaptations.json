@@ -1862,11 +1862,11 @@
       "upstream_sha256": "aabef63be8c03f42db6e6dd7da734de10c34553ceba1b7071f0821583ef1cddc",
       "staged_path": "packages/element/packages/fast-element/src/di/di.pw.spec.ts",
       "staged_sha256": "aabef63be8c03f42db6e6dd7da734de10c34553ceba1b7071f0821583ef1cddc",
-      "current_import_sha256": "aabef63be8c03f42db6e6dd7da734de10c34553ceba1b7071f0821583ef1cddc",
+      "current_import_sha256": "421806d7f723cf1b7e7c7ca1f399b2452d5b14a67ddb51cf1cebedc4e47c1f7a",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Refresh injected properties after a FAST element moves (#6719)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/di/di.ts",
@@ -1874,11 +1874,11 @@
       "upstream_sha256": "e49a883ce25c941b59591cc00a169f2eb93555f0442d39673d7b780d0bb757f3",
       "staged_path": "packages/element/packages/fast-element/src/di/di.ts",
       "staged_sha256": "e49a883ce25c941b59591cc00a169f2eb93555f0442d39673d7b780d0bb757f3",
-      "current_import_sha256": "e49a883ce25c941b59591cc00a169f2eb93555f0442d39673d7b780d0bb757f3",
+      "current_import_sha256": "5123acf1bb2ebc7f81a5e561950c03702cd484f10e62982186e842da22f3901a",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Refresh injected properties after a FAST element moves (#6719)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/dom-policy.pw.spec.ts",

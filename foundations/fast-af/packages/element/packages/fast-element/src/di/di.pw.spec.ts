@@ -28,6 +28,37 @@ test.describe(`The DI object`, () => {
         });
     });
 
+    test("respectConnection refreshes an injected property when the element moves", async ({
+        page,
+    }) => {
+        await page.goto("/");
+
+        const values = await page.evaluate(async () => {
+            // @ts-expect-error: Client module.
+            const { DI, FASTElement, Registration } = await import("/main.js");
+            const key = DI.createContext({ respectConnection: true });
+            class TestChild extends FASTElement {
+                declare service: string;
+            }
+            key(TestChild.prototype, "service");
+            await TestChild.define("test-child");
+
+            const first = document.createElement("div");
+            const second = document.createElement("div");
+            document.body.append(first, second);
+            DI.getOrCreateDOMContainer(first).register(Registration.instance(key, "A"));
+            DI.getOrCreateDOMContainer(second).register(Registration.instance(key, "B"));
+
+            const child = new TestChild();
+            first.append(child);
+            const before = child.service;
+            second.append(child);
+            return [before, child.service];
+        });
+
+        expect(values).toEqual(["A", "B"]);
+    });
+
     test.describe("installAsContextRequestStrategy", () => {
         test(`causes DI to handle Context.request`, async ({ page }) => {
             await page.goto("/");
