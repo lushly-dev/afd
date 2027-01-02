@@ -33453,15 +33453,6 @@
               "default": "false"
             },
             {
-              "kind": "field",
-              "name": "#lastNativeSelectionKey",
-              "privacy": "private",
-              "type": {
-                "text": "string"
-              },
-              "default": "\"\""
-            },
-            {
               "kind": "method",
               "name": "#matchesAccept",
               "privacy": "private",
@@ -34191,6 +34182,16 @@
               "default": "\"\"",
               "attribute": "name",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "nameChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",
