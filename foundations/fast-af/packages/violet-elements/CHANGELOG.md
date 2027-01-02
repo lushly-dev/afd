@@ -1,5 +1,57 @@
 # @lushly-dev/violet-elements
 
+## 0.2.0-preview.12
+
+### Minor Changes
+
+- [#6856](https://github.com/lushly-dev/afd/pull/6856) [`1be20bd`](https://github.com/lushly-dev/afd/commit/1be20bd524994fcce3359df9bb8800d390e848d7) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep a selectable day in the Tab order on `<violet-calendar>` across multi-month ranges and disallowed `min`, `max` or `disabledDates` limits, keep focus on the previous/next month buttons when activated, and redraw the grid immediately when `disabledDates` changes ([#6735](https://github.com/lushly-dev/afd/issues/6735)).
+
+- [#6818](https://github.com/lushly-dev/afd/pull/6818) [`83001b0`](https://github.com/lushly-dev/afd/commit/83001b07ead112adb2c9d0689ae9c2106fab5be4) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix `violet-file-upload` so re-selecting a kept file clears prior refusal errors without re-emitting `change`, changing or removing `name` updates `FormData` (via `VioletFileUpload.nameChanged`), and disabling the field (directly or via an ancestor `fieldset`) disables remove buttons and blocks file removal ([#6722](https://github.com/lushly-dev/afd/issues/6722)).
+
+- [#6780](https://github.com/lushly-dev/afd/pull/6780) [`5928c81`](https://github.com/lushly-dev/afd/commit/5928c81447127a5fac02f3d8b5898ec47066686a) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix `<violet-pagination>` so toggling `disabled` refreshes button states and pages with two collapsed gaps render both ellipses without duplicating page numbers ([#6714](https://github.com/lushly-dev/afd/issues/6714)).
+
+### Patch Changes
+
+- [#6771](https://github.com/lushly-dev/afd/pull/6771) [`6a27160`](https://github.com/lushly-dev/afd/commit/6a2716025ed6f34e439a0cfb00b2f22cf0397d6b) Thanks [@Falkicon](https://github.com/Falkicon)! - Moving an open modal or alert dialog keeps focus inside it until dismissal. Moved dialogs also keep their scrollable content keyboard accessible.
+
+- [#6689](https://github.com/lushly-dev/afd/pull/6689) [`51f7989`](https://github.com/lushly-dev/afd/commit/51f79899de665371d2275866a84aced8a7624f85) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep free text in `violet-combobox` when the control moves or the browser restores the form. Text matching an option label now submits unchanged unless the user chose the option.
+
+- [#6796](https://github.com/lushly-dev/afd/pull/6796) [`20ab1fc`](https://github.com/lushly-dev/afd/commit/20ab1fcb95d566a616450f4a95e1d541e8051694) Thanks [@Falkicon](https://github.com/Falkicon)! - Making an open `violet-snackbar` dismissible now cancels its timer. Turning dismissal off starts a fresh timeout if the snackbar has no action and its timeout is positive.
+
+- [#6799](https://github.com/lushly-dev/afd/pull/6799) [`9c1ba2b`](https://github.com/lushly-dev/afd/commit/9c1ba2b489236764a8a6da57da9a069b5ffac2c4) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep `<violet-carousel>`'s visible slide, active state, and pagination dots in sync on initial `active-index`, in right-to-left layouts, and when `slidesPerView` changes ([#6713](https://github.com/lushly-dev/afd/issues/6713)).
+
+- [#6860](https://github.com/lushly-dev/afd/pull/6860) [`50e4555`](https://github.com/lushly-dev/afd/commit/50e455546629b5515f989029c25f84d77af0049a) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix six issues in `<violet-color-picker>` and `<violet-color-swatch>` ([#6741](https://github.com/lushly-dev/afd/issues/6741)):
+
+  - Keep HSL channel slider positions when adjusting sliders instead of recomputing them from the rounded hex value, so single-step Hue adjustments on dark/muted colors (`#181b1a`, `#2c5e4b`), Hue `360`, and Lightness extremes (`0`/`100`) do not jump back or drop the chosen hue.
+  - Guard `normalizeHexColor` against `null`/`undefined` and normalize removed `value` attributes to `""` so `removeAttribute("value")` enters the empty state on `<violet-color-picker>` and `<violet-color-swatch>` without throwing or leaving `value` as `null`.
+  - Reject non-hex values (such as `"red"`) in `<violet-color-picker>` with `badInput` validity, omit them from form submission, and show `"No color selected"` in the panel header.
+  - Revert an invalid hex entry after a 6-digit preview (such as `#2c5e4b80`) back to the last committed color on blur or dismiss and emit `input` with the restored value.
+  - Pass the trigger button as the `ElementInternals.setValidity` anchor so failed form submission focuses the trigger reliably across browsers (including WebKit).
+  - Layer the selected swatch color above the empty-state checkerboard in `<violet-color-swatch>` so chosen colors paint solidly without a faint pattern.
+
+- [#6824](https://github.com/lushly-dev/afd/pull/6824) [`aae1399`](https://github.com/lushly-dev/afd/commit/aae1399e73d39cc49e7b738e2a291f27c197c706) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix three Violet data grid editor bugs: stop search `input` events from propagating out of `violet-data-grid-pill-select`, emit `query-change` with an empty query when `violet-data-grid-reference-picker` closes with a search active, and limit `violet-data-grid-rating` click handling to its own star elements.
+
+- [`ccc71f5`](https://github.com/lushly-dev/afd/commit/ccc71f5edd93b103d944893a21d70aa616d71b5c) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep a Gantt row reachable with Tab after scrolling and preserve the focused record as rows scroll out of view ([#6724](https://github.com/lushly-dev/afd/issues/6724)).
+
+- [#6857](https://github.com/lushly-dev/afd/pull/6857) [`f57aeb6`](https://github.com/lushly-dev/afd/commit/f57aeb65f5c9ae05228e69f8d94a12a3dc78748b) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix five bugs in `<violet-listbox>` ([#6742](https://github.com/lushly-dev/afd/issues/6742)):
+
+  - Ignore option clicks (`request-select`) when the listbox is disabled, changing nothing and emitting no events.
+  - Allow `a` and `A` to participate in type-ahead while preserving `Ctrl+A` / `Cmd+A` select-all in multiple mode.
+  - Preserve `selectedValues` set before options arrive in multiple mode and apply them once matching options connect.
+  - Watch light-DOM option and group mutations so options added inside `<violet-option-group>` are selected when they match the value and disabling the active option or its group moves the highlight to an enabled option.
+
+- [#6682](https://github.com/lushly-dev/afd/pull/6682) [`e574192`](https://github.com/lushly-dev/afd/commit/e5741921cb020e5e40efe7ab80960abae4b9196b) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep the focus ring around the radio control even with a long inline label, and center the checked dot in right-to-left layouts ([#6655](https://github.com/lushly-dev/afd/issues/6655)).
+
+- [#6761](https://github.com/lushly-dev/afd/pull/6761) [`f83d817`](https://github.com/lushly-dev/afd/commit/f83d8173d17df1c191a1f1d783ecf6f8295267e5) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-radio-group` now upgrades child radios and forwards the group's disabled state before resolving selection, tab stops, and the reset default, keeping authored markup values and checked radios and restoring keyboard reachability after disabling and re-enabling an enclosing fieldset.
+
+- [#6855](https://github.com/lushly-dev/afd/pull/6855) [`79ac07d`](https://github.com/lushly-dev/afd/commit/79ac07d75cac68b6c08e973411c9d580710b7f33) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix `violet-tabs` to follow runtime changes to a child tab's `disabled` state (updating `aria-disabled`, falling back quietly to the first enabled tab when the active tab is disabled, and preserving focus) and to slot and pair tabs and panels added later without a `slot` attribute.
+
+- [#6891](https://github.com/lushly-dev/afd/pull/6891) [`68ba364`](https://github.com/lushly-dev/afd/commit/68ba3644a232d740aa7bd00aa337fe61047e441e) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix `<violet-theme>` so changing or clearing the `preset` property updates `data-violet-theme` to the new preset (or the active default preset when cleared) instead of leaving it on the previously reflected attribute value ([#6793](https://github.com/lushly-dev/afd/issues/6793)).
+
+- [#6852](https://github.com/lushly-dev/afd/pull/6852) [`b593f5d`](https://github.com/lushly-dev/afd/commit/b593f5d431609223611dd77069bf197922644638) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep the reader’s place when they scroll up as a reply arrives, and handle each slot change once after a conversation thread reconnects.
+
+- [#6830](https://github.com/lushly-dev/afd/pull/6830) [`5fe272a`](https://github.com/lushly-dev/afd/commit/5fe272a85b5904692bad3adc5f8ab8b474062409) Thanks [@Falkicon](https://github.com/Falkicon)! - `violet-tree` keeps a visible item in the Tab order when code closes the branch holding the active item, moving `tabindex="0"` to the closed branch (or nearest visible ancestor) instead of leaving it on a hidden child ([#6725](https://github.com/lushly-dev/afd/issues/6725)). Arrow Right and Arrow Left on a disabled branch no longer change `expanded` or emit `expanded-change`, while still navigating into an already-open disabled branch's first child and back to its parent.
+
 ## 0.2.0-preview.11
 
 ### Minor Changes

@@ -1,5 +1,12 @@
 # @lushly-dev/violet-core
 
+## 0.3.0-preview.11
+
+### Patch Changes
+
+- Updated dependencies [[`d84b17a`](https://github.com/lushly-dev/afd/commit/d84b17ace4fbc17973b2b250dcf8b39a06bb61f3)]:
+  - @lushly-dev/violet-runtime@0.3.0-preview.11
+
 ## 0.3.0-preview.10
 
 ### Minor Changes

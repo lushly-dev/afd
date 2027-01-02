@@ -1,5 +1,21 @@
 # @lushly-dev/violet-cli
 
+## 0.3.0-preview.11
+
+### Patch Changes
+
+- [#6889](https://github.com/lushly-dev/afd/pull/6889) [`c96089d`](https://github.com/lushly-dev/afd/commit/c96089d60cfa9a89ae8ec30f3ccb045e54f746db) Thanks [@Falkicon](https://github.com/Falkicon)! - Fix four CLI bugs in `@lushly-dev/violet-cli` ([#6795](https://github.com/lushly-dev/afd/issues/6795)):
+
+  - `violet --json export ...` and `violet --agent export ...` without `-o` now emit a JSON `CommandResult` instead of raw exported content.
+  - `violet import json --mode` now rejects values other than `merge` and `replace` with `VALIDATION_ERROR` instead of silently falling back to `merge: false`.
+  - `violet cicd export` now rejects empty `--formats` segments with `VALIDATION_ERROR`, buffers all format exports before writing so a failed format leaves no partial files, and avoids resolving `Object.prototype` property names as export filenames.
+  - `violet api spec -o` now creates missing parent directories before writing, matching `export -o` and `docs -o`.
+
+- Updated dependencies []:
+  - @lushly-dev/violet-server@0.3.0-preview.11
+  - @lushly-dev/violet-core@0.3.0-preview.11
+  - @lushly-dev/violet-afd@0.3.0-preview.11
+
 ## 0.3.0-preview.10
 
 ### Patch Changes
