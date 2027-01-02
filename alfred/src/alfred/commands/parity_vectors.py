@@ -477,13 +477,19 @@ def check_vectors(root: Path) -> dict:
             path = _entry_path(entry)
             if path is None:
                 continue
-            exercised = (
-                list(entry.get("capabilities") or [])
-                if isinstance(entry, dict)
-                else list(owner.get("capabilities") or [])
+            raw_capabilities = entry.get("capabilities") if isinstance(entry, dict) else None
+            named_capabilities = (
+                list(raw_capabilities)
+                if isinstance(raw_capabilities, list)
+                and all(isinstance(cap, str) for cap in raw_capabilities)
+                else []
             )
-            # Only a profile's file may be excused by `na`: every core file is every language's.
-            narrowed = isinstance(entry, dict) and owner_id != "core"
+            exercised = (
+                named_capabilities if named_capabilities else list(owner.get("capabilities") or [])
+            )
+            # Only a profile's file that names its capabilities may be excused by `na`: every
+            # core file is every language's.
+            narrowed = bool(named_capabilities) and owner_id != "core"
             entries.append((path, owner_id, exercised, narrowed))
     entries.sort(key=lambda item: _vector_name(item[0]))
     report["fixtures"] = [_vector_name(path) for path, *_ in entries]
@@ -512,8 +518,12 @@ def check_vectors(root: Path) -> dict:
         for path, owner_id, exercised, narrowed in entries:
             if owner_id not in claimed:
                 continue
-            if narrowed and all(
-                _capability_status(manifest, capability) == "na" for capability in exercised
+            if (
+                narrowed
+                and exercised
+                and all(
+                    _capability_status(manifest, capability) == "na" for capability in exercised
+                )
             ):
                 continue
             name = _vector_name(path)

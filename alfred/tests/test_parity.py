@@ -63,6 +63,24 @@ def test_typescript_internal_helper_exclusions_are_exact_names():
     assert report.missing_from_cpp == ["unrelated_internal_helper"]
 
 
+def test_diff_exports_empty_cpp_reports_all_ts_core_missing_while_none_skips():
+    ts_entries = [
+        _entry("CommandResult", "type"),
+        _entry("success", "function"),
+        _entry("isWindows", "function"),  # TS-only platform utility, excluded from ts_core
+    ]
+    py_entries = [_entry("CommandResult", "type"), _entry("success", "function")]
+    rs_entries = [_entry("CommandResult", "type"), _entry("success", "function")]
+
+    empty_cpp_report = _diff_exports(ts_entries, py_entries, rs_entries, [])
+    assert empty_cpp_report.cpp == []
+    assert empty_cpp_report.missing_from_cpp == ["command_result", "success"]
+
+    omitted_cpp_report = _diff_exports(ts_entries, py_entries, rs_entries, None)
+    assert omitted_cpp_report.cpp == []
+    assert omitted_cpp_report.missing_from_cpp == []
+
+
 def _names(entries):
     return {e.name for e in entries}
 
@@ -1119,6 +1137,22 @@ async def test_parity_detects_missing(fake_repo):
     assert result.success is True
     assert "failure" in result.data["missing_from_python"]
     assert result.data["total_gaps"] > 0
+    assert result.confidence < 1.0
+
+
+@pytest.mark.asyncio
+async def test_parity_detects_empty_cpp_exports(fake_repo):
+    """When afd.hpp yields no C++ exports, all TS core exports are reported missing."""
+    cpp_header = fake_repo / "packages" / "cpp" / "include" / "afd" / "afd.hpp"
+    cpp_header.write_text("// empty header\n", encoding="utf-8")
+
+    result = await alfred_parity(str(fake_repo))
+
+    assert result.success is True
+    assert result.data["counts"]["cpp"] == 0
+    assert result.data["missing_from_cpp"] == ["command_result", "failure", "success"]
+    assert result.data["name_gaps"] == 3
+    assert result.data["total_gaps"] == 3
     assert result.confidence < 1.0
 
 
