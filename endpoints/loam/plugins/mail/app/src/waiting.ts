@@ -438,6 +438,18 @@ export class WaitingView {
 				if (!settled) continue;
 				this.#pendingAccepts.delete(suggestion);
 				this.outcome = acceptedText(settled);
+				if (settled.kind === 'done') {
+					this.suggestions = this.suggestions.filter((each) => each.sender !== pending.sender);
+				} else {
+					const senderStillPending = this.#acceptingSenders().has(pending.sender);
+					this.suggestions = this.suggestions.map((each) =>
+						each.suggestion === suggestion
+							? { ...each, notification: null, note: '' }
+							: each.sender === pending.sender && !senderStillPending
+								? { ...each, canAccept: each.suggested === 'in' || each.suggested === 'out' }
+								: each
+					);
+				}
 			}
 
 			const [proposalsRes, suggestionsRes, storiesRes] = await Promise.all([
@@ -664,7 +676,14 @@ export class WaitingView {
 						note: explain(result, 'approve').text,
 					});
 			}
-			if (this.#epoch !== epoch) return;
+			if (this.#epoch !== epoch) {
+				if (code === 'CONFIRMATION_DECLINED') {
+					const text = explain(result, 'approve').text;
+					if (this.#open) this.outcome = text;
+					else this.#lateOutcome = text;
+				}
+				return;
+			}
 			if (code === 'CONFIRMATION_PENDING' && typeof details?.notification === 'string') {
 				this.#putProposal(operation, {
 					acting: false,
@@ -794,12 +813,16 @@ export class WaitingView {
 				() => this.#epoch === epoch
 			);
 			// Once asked, an inbox answer is kept whatever the person opened since, and read on reopening (5.3).
-			if (settled.kind === 'inbox')
+			if (settled.kind === 'inbox') {
 				this.#pendingAccepts.set(suggestion, {
 					notification: settled.notification,
 					names,
 					sender: item.sender,
 				});
+				// A V6 opened since shows the answer waiting too, and disables Accept on other suggestions on that sender.
+				if (this.#epoch !== epoch && this.#open)
+					this.#markAcceptPending(suggestion, item.sender, settled.notification, settled.text);
+			}
 			if (settled.kind === 'done' && this.#epoch !== epoch) {
 				// Decided after the person left: a V6 opened since reads its suggestions again once this ends, so the ones
 				// deciding closed leave and any made since stay (E3), and says the outcome; a closed one says it on opening.
@@ -819,16 +842,7 @@ export class WaitingView {
 				return;
 			}
 			if (settled.kind === 'inbox') {
-				this.#putSuggestion(suggestion, {
-					acting: false,
-					notification: settled.notification,
-					note: settled.text,
-				});
-				this.suggestions = this.suggestions.map((each) =>
-					each.sender === item.sender && each.suggestion !== suggestion
-						? { ...each, canAccept: false }
-						: each
-				);
+				this.#markAcceptPending(suggestion, item.sender, settled.notification, settled.text, true);
 				return;
 			}
 			if (settled.kind === 'changed') {
@@ -959,12 +973,31 @@ export class WaitingView {
 		this.#pendingNotifications.delete(operation);
 		this.#changes?.settle(operation, data);
 		this.proposals = this.proposals.filter((each) => each.operation !== operation);
-		this.outcome =
+		const text =
 			data.state === 'dismissed'
 				? 'Dismissed: nothing was changed'
 				: data.state === 'expired'
 					? 'It waited too long and expired: nothing was changed'
 					: `Approved: ${outcomeOf(data)}`;
+		if (this.#open) this.outcome = text;
+		else this.#lateOutcome = text;
+		this.#changed();
+	}
+
+	#markAcceptPending(
+		suggestion: number,
+		sender: number,
+		notification: string,
+		note: string,
+		clearActing = false
+	): void {
+		this.suggestions = this.suggestions.map((each) =>
+			each.suggestion === suggestion
+				? { ...each, ...(clearActing ? { acting: false } : {}), notification, note }
+				: each.sender === sender
+					? { ...each, canAccept: false }
+					: each
+		);
 		this.#changed();
 	}
 
