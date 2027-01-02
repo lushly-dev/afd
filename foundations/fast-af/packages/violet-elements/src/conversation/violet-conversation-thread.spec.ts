@@ -1,5 +1,5 @@
 import { Observable } from "@lushly-dev/fast-element";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "./violet-conversation-thread.define";
 import type { VioletConversationThread } from "./violet-conversation-thread";
@@ -242,6 +242,33 @@ describe("violet-conversation-thread", () => {
       await settle();
 
       expect(region.scrollTop).toBe(0);
+    });
+
+    it("keeps the reader's position when they scroll after text arrives but before the frame", async () => {
+      const thread = await renderThread("", messages(10));
+      const region = regionOf(thread);
+
+      thread.lastElementChild?.append(" more text");
+      // Let the mutation observer queue its frame before the browser delivers the scroll.
+      await Promise.resolve();
+      region.scrollTop = 100;
+      await settle();
+
+      expect(thread.userScrolledAway).toBe(true);
+      expect(region.scrollTop).toBe(100);
+    });
+
+    it("handles a slot change once after reconnecting", async () => {
+      const thread = await renderThread("", messages(10));
+      thread.remove();
+      document.body.append(thread);
+      await settle();
+
+      const scroll = vi.spyOn(thread, "scrollToBottom");
+      thread.shadowRoot?.querySelector("slot:not([name])")?.dispatchEvent(new Event("slotchange"));
+      await settle();
+
+      expect(scroll).toHaveBeenCalledTimes(1);
     });
 
     it("scrollToBottom() jumps to the end and clears userScrolledAway", async () => {
