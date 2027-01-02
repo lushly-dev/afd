@@ -1233,11 +1233,11 @@
       "upstream_sha256": "1b39f6bf6c6c4c2101a25981cd3ea2cce0ed3b1fa79fad2b63c43259acaba4db",
       "staged_path": "packages/element/packages/fast-element/src/components/attributes.ts",
       "staged_sha256": "1b39f6bf6c6c4c2101a25981cd3ea2cce0ed3b1fa79fad2b63c43259acaba4db",
-      "current_import_sha256": "0b7fbb53c8818ffaf3d27beb9f85f13bb3772cce1fa10e8bf83f7bb9cbaa8efd",
+      "current_import_sha256": "9794c9dd25397c93735478d9b8f961a03bb0dd42f836a5b8a49fde7358cd89ff",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Preserve false and empty nullable boolean attributes (#5734)"
+      "import_reason": "Preserve false and empty nullable boolean attributes (#5734); Restore attribute guards and event context after callback failures and nested events (#6720)."
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/components/definition-schema-transforms.ts",
@@ -2496,11 +2496,11 @@
       "upstream_sha256": "3e9982b6f407614e409ca0bef5afade35ac0faf13ba0b1d40185c1032d1d48d9",
       "staged_path": "packages/element/packages/fast-element/src/templating/binding.pw.spec.ts",
       "staged_sha256": "3e9982b6f407614e409ca0bef5afade35ac0faf13ba0b1d40185c1032d1d48d9",
-      "current_import_sha256": "2356b9cdb432b94f7d04ffa5a6c2df4963b45b00f34f0b958e452035e9ef811a",
+      "current_import_sha256": "ca34d073817c506881e571dfec44bcf4bf0d1f89d092b0f2480c86806406c74f",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Restore attribute guards and event context after callback failures and nested events (#6720)."
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/children.pw.spec.ts",
@@ -2556,11 +2556,11 @@
       "upstream_sha256": "499b23171373e77328739a4149ea1ee20790cd711193597b76d7e3ddf1abf259",
       "staged_path": "packages/element/packages/fast-element/src/templating/html-binding-directive.ts",
       "staged_sha256": "499b23171373e77328739a4149ea1ee20790cd711193597b76d7e3ddf1abf259",
-      "current_import_sha256": "60d43aaf1eed142ca1e629340d1c362b0c00a077d764692ed5eb46b46fcc0fb2",
+      "current_import_sha256": "2ea2f24b3f27e70be2a0e4281f5216f28dee115e735bef16cad9dd159152a8eb",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration; Restore attribute guards and event context after callback failures and nested events (#6720)."
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/html-directive.ts",
@@ -5857,6 +5857,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Stop repeat observing its previous array when items are cleared (#5733)."
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/components/attributes-guards.pw.spec.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "dc2f3ddab42a582bec09c33ab6fece2330d80250a81c3a06ec4e5e3cdceb8cc5",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Restore attribute guards and event context after callback failures and nested events (#6720)."
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/render-context.pw.spec.ts",

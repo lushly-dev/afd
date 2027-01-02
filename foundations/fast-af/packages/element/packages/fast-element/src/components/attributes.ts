@@ -236,15 +236,18 @@ export class AttributeDefinition implements Accessor {
         }
 
         this.guards.add(element);
-        if (this.mode === booleanMode) {
-            // Native HTML boolean attribute semantics: presence of the attribute
-            // (any string value, including "") means `true`; `null` (the value
-            // passed by the platform on `removeAttribute`) means `false`.
-            this.setValue(element, value !== null);
-        } else {
-            this.setValue(element, value);
+        try {
+            if (this.mode === booleanMode) {
+                // Native HTML boolean attribute semantics: presence of the attribute
+                // (any string value, including "") means `true`; `null` (the value
+                // passed by the platform on `removeAttribute`) means `false`.
+                this.setValue(element, value !== null);
+            } else {
+                this.setValue(element, value);
+            }
+        } finally {
+            this.guards.delete(element);
         }
-        this.guards.delete(element);
     }
 
     private tryReflectToAttribute(element: HTMLElement): void {
@@ -257,27 +260,28 @@ export class AttributeDefinition implements Accessor {
 
         Updates.enqueue(() => {
             guards.add(element);
+            try {
+                const latestValue = element[this.fieldName];
 
-            const latestValue = element[this.fieldName];
-
-            switch (mode) {
-                case reflectMode: {
-                    const converter = this.converter;
-                    DOM.setAttribute(
-                        element,
-                        this.attribute,
-                        converter !== void 0
-                            ? converter.toView(latestValue)
-                            : latestValue,
-                    );
-                    break;
+                switch (mode) {
+                    case reflectMode: {
+                        const converter = this.converter;
+                        DOM.setAttribute(
+                            element,
+                            this.attribute,
+                            converter !== void 0
+                                ? converter.toView(latestValue)
+                                : latestValue,
+                        );
+                        break;
+                    }
+                    case booleanMode:
+                        DOM.setBooleanAttribute(element, this.attribute, latestValue);
+                        break;
                 }
-                case booleanMode:
-                    DOM.setBooleanAttribute(element, this.attribute, latestValue);
-                    break;
+            } finally {
+                guards.delete(element);
             }
-
-            guards.delete(element);
         });
     }
 
