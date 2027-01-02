@@ -270,6 +270,8 @@ export class RepeatBehavior<TSource = any> implements ViewBehavior, Subscriber {
                 }
             }
         }
+
+        this.updatePositions();
     }
 
     private updateSplicedViews(splices: Splice[]): void {
@@ -353,7 +355,12 @@ export class RepeatBehavior<TSource = any> implements ViewBehavior, Subscriber {
             leftoverViews[i].dispose();
         }
 
+        this.updatePositions();
+    }
+
+    private updatePositions(): void {
         if (this.directive.options.positioning) {
+            const views = this.views;
             for (let i = 0, viewsLength = views.length; i < viewsLength; ++i) {
                 const context = views[i].context;
                 context.length = viewsLength;

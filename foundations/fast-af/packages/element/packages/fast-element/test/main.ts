@@ -104,7 +104,7 @@ export { Schema } from "../src/components/schema.js";
 export { AttributeMap } from "../src/declarative/attribute-map.js";
 export { isString } from "../src/interfaces.js";
 export { Metadata } from "../src/metadata.js";
-export { ArrayObserver, lengthOf, Splice } from "../src/observation/arrays.js";
+export { ArrayObserver, lengthOf, sortedCount, Splice } from "../src/observation/arrays.js";
 export { ExecutionContext } from "../src/observation/observable.js";
 export { emptyArray, FAST } from "../src/platform.js";
 export { ownedState, reactive, state, watch } from "../src/state/exports.js";

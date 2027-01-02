@@ -12,7 +12,7 @@ import {
     type ViewBehaviorBoundaries,
 } from "../hydration/target-builder.js";
 import { createRangeForNodes } from "../hydration/traversal.js";
-import { type ExecutionContext, SourceLifetime } from "../observation/observable.js";
+import { type ExecutionContext, Observable, SourceLifetime } from "../observation/observable.js";
 import { makeSerializationNoop } from "../platform.js";
 import type { ViewTemplate } from "../templating/template.js";
 import type {
@@ -336,3 +336,5 @@ export class HydrationView<TSource = any, TParent = any>
 }
 
 makeSerializationNoop(HydrationView);
+Observable.defineProperty(HydrationView.prototype, "index");
+Observable.defineProperty(HydrationView.prototype, "length");
