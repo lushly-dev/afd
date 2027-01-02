@@ -1,4 +1,6 @@
+import { Updates } from "@lushly-dev/fast-element";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VioletTheme } from "./violet-theme";
 import elementSource from "./violet-theme.ts?raw";
 import {
   violetThemeBuiltInSet,
@@ -280,6 +282,49 @@ describe("violet runtime theme", () => {
 
     expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("dark");
   });
+
+  it("updates data-violet-theme when the preset property changes or clears on a connected violet-theme", async () => {
+    const scope = document.createElement("violet-theme") as VioletTheme;
+    scope.setAttribute("preset", "dark");
+    document.body.append(scope);
+
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("dark");
+    expect(
+      getComputedStyle(scope).getPropertyValue("--violet-color-accent-background").trim(),
+    ).not.toBe(builtInAccentBackground);
+
+    scope.preset = "light";
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("light");
+    await Updates.next();
+    expect(scope.getAttribute("preset")).toBe("light");
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("light");
+    expect(
+      getComputedStyle(scope).getPropertyValue("--violet-color-accent-background").trim(),
+    ).toBe(builtInAccentBackground);
+
+    scope.preset = "dark";
+    await Updates.next();
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("dark");
+
+    scope.preset = "";
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe(VIOLET_THEME_DEFAULT_PRESET);
+    await Updates.next();
+    expect(scope.getAttribute("preset")).toBe("");
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe(VIOLET_THEME_DEFAULT_PRESET);
+    expect(
+      getComputedStyle(scope).getPropertyValue("--violet-color-accent-background").trim(),
+    ).toBe(builtInAccentBackground);
+
+    scope.preset = "dark";
+    await Updates.next();
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("dark");
+
+    (scope as { preset: VioletTheme["preset"] | undefined }).preset = undefined;
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe(VIOLET_THEME_DEFAULT_PRESET);
+    await Updates.next();
+    expect(scope.hasAttribute("preset")).toBe(false);
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe(VIOLET_THEME_DEFAULT_PRESET);
+  });
 });
 
 describe("a product's replacement theme set", () => {
@@ -354,6 +399,28 @@ describe("a product's replacement theme set", () => {
     );
     expect(plain.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("meadow");
     expect(getComputedStyle(plain).getPropertyValue("--violet-color-text-primary").trim()).toBe(
+      "#1f2a1c",
+    );
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the active theme set default when clearing the preset property", async () => {
+    installVioletThemeSet(productSet);
+    const scope = document.createElement("violet-theme") as VioletTheme;
+    scope.setAttribute("preset", "night-garden");
+    document.body.append(scope);
+
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("night-garden");
+    expect(getComputedStyle(scope).getPropertyValue("--violet-color-text-primary").trim()).toBe(
+      "#e6eee0",
+    );
+
+    scope.preset = "";
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("meadow");
+    await Updates.next();
+    expect(scope.getAttribute("preset")).toBe("");
+    expect(scope.getAttribute(VIOLET_THEME_PRESET_ATTRIBUTE)).toBe("meadow");
+    expect(getComputedStyle(scope).getPropertyValue("--violet-color-text-primary").trim()).toBe(
       "#1f2a1c",
     );
     expect(warn).not.toHaveBeenCalled();
