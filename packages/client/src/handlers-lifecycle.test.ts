@@ -118,6 +118,28 @@ describe('built-in handoff SSE lifecycle', () => {
 
 		expect(onMessage.mock.calls).toEqual([[{ compact: true }], [{ multi: 'line' }], ['plain']]);
 	});
+	it('stops buffered SSE messages when the first callback closes the connection', async () => {
+		const response = new Response('data: first\n\ndata: second\n\n');
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+		const onDisconnect = vi.fn();
+		const onError = vi.fn();
+		const messages: unknown[] = [];
+		const connection = await sseHandler(
+			{ ...handoff, credentials: { token: 'test' } },
+			{
+				onMessage(message) {
+					messages.push(message);
+					connection.close();
+				},
+				onDisconnect,
+				onError,
+			}
+		);
+		await vi.waitFor(() => expect(onDisconnect).toHaveBeenCalledOnce());
+		expect(messages).toEqual(['first']);
+		expect(connection.state).toBe('disconnected');
+		expect(onError).not.toHaveBeenCalled();
+	});
 	it('stops an authenticated SSE stream whose event exceeds the size bound', async () => {
 		const onError = vi.fn(),
 			onDisconnect = vi.fn(),

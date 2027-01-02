@@ -255,6 +255,7 @@ async function createFetchBasedSse(
 	const readLoop = async () => {
 		try {
 			for await (const event of readSseEvents(reader)) {
+				abortController.signal.throwIfAborted();
 				let message: unknown;
 				try {
 					message = JSON.parse(event.data);

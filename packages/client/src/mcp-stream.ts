@@ -275,7 +275,7 @@ export async function* streamOverHttp<T>(
 		}
 
 		for await (const event of readSseEvents(reader, request.maxEventSize)) {
-			if (event.data === '[DONE]') break;
+			if (request.signal.aborted || event.data === '[DONE]') break;
 			let chunk: unknown;
 			try {
 				chunk = JSON.parse(event.data);

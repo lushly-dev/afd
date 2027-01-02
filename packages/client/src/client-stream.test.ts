@@ -111,7 +111,7 @@ describe('deriveStreamUrl', () => {
 describe('McpClient.stream()', () => {
 	it('keeps the base path of the client URL', async () => {
 		const server = await startServer((_request, response) => {
-			sse(response, dataChunk(0), completeChunk);
+			sse(response, dataChunk(0) + completeChunk);
 			response.end();
 		}, '/api/mcp');
 		const client = await connectedClient(server);
@@ -258,6 +258,41 @@ describe('McpClient.stream()', () => {
 			}),
 		]);
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	async function bufferedClient() {
+		const server = await startServer((_request, response) => {
+			sse(response, dataChunk(0) + completeChunk);
+			response.end();
+		});
+		return connectedClient(server);
+	}
+
+	it('reports cancellation once when disconnect precedes buffered completion', async () => {
+		const client = await bufferedClient();
+		const stream = client.stream('items-stream');
+		expect(await stream.next()).toMatchObject({ value: { type: 'data' } });
+		await client.disconnect();
+		expect(await collect(stream)).toMatchObject([
+			{ type: 'error', error: { code: 'STREAM_CANCELLED' } },
+		]);
+	});
+
+	it('preserves disconnect when the consumer resumes after the deadline', async () => {
+		const client = await bufferedClient();
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const stream = client.stream('items-stream', {}, { timeout: 1000 });
+			expect(await stream.next()).toMatchObject({ value: { type: 'data' } });
+			await client.disconnect();
+			// A slow consumer can resume after the original deadline.
+			vi.advanceTimersByTime(1000);
+			expect(await collect(stream)).toMatchObject([
+				{ type: 'error', error: { code: 'STREAM_CANCELLED' }, chunksBeforeError: 1 },
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('aborts active streams on disconnect()', async () => {
