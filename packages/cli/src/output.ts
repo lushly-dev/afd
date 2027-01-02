@@ -8,6 +8,7 @@
  * leaves raw.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { McpClient } from '@lushly-dev/afd-client';
 import type { CommandError, CommandResult, McpTool } from '@lushly-dev/afd-core';
 import { isFailure, isSuccess } from '@lushly-dev/afd-core';
@@ -127,17 +128,12 @@ export function safeJson(value: unknown, space?: number): string {
 }
 
 /**
- * Print a failure the CLI raises itself (a refused argument, no connection) and exit. With
+ * Print a failure the CLI raises itself (a refused argument, no connection). With
  * `json` it is a `CommandResult` failure on stdout, as a server's failure is, on one line so a
  * reader of `afd stream`'s one-chunk-per-line output can parse it too; otherwise the message
- * and suggestion go to stderr. Without a format, the default (`defaultFormat`) decides. The
- * line is short, so it is written whole before the process exits.
+ * and suggestion go to stderr. Without a format, the default (`defaultFormat`) decides.
  */
-export function exitWithFailure(
-	error: CommandError,
-	exitCode: number,
-	format: OutputFormat | undefined
-): never {
+function printFailure(error: CommandError, format: OutputFormat | undefined): void {
 	// A command without -f follows the default, so a piped `afd connect` fails in JSON too.
 	if ((format ?? defaultFormat()) === 'json') {
 		console.log(safeJson({ success: false, error }));
@@ -145,6 +141,14 @@ export function exitWithFailure(
 		console.error(chalk.red('Error:'), sanitizeForTerminal(error.message));
 		console.error(chalk.dim('Suggestion:'), terminalText(error.suggestion ?? ''));
 	}
+}
+
+export function exitWithFailure(
+	error: CommandError,
+	exitCode: number,
+	format: OutputFormat | undefined
+): never {
+	printFailure(error, format);
 	return process.exit(exitCode);
 }
 
@@ -153,17 +157,42 @@ export function progress(text: string, format: OutputFormat | undefined): Ora {
 	return ora({ text, isSilent: (format ?? defaultFormat()) === 'json' }).start();
 }
 
-/** A refused argument or option: `INVALID_COMMAND_ARGS`, exit code 2 (1 without `AFD_FORMAT`). */
+// Only runCli handles thrown usage errors. Direct createCli callers retain the default exit
+// behaviour, including when two parses overlap.
+export const throwOnUsageError = new AsyncLocalStorage<boolean>();
+
+export class UsageError extends Error {
+	constructor(
+		message: string,
+		readonly format: OutputFormat | undefined,
+		readonly suggestion = 'Run the command with --help to see its arguments and options'
+	) {
+		super(message);
+	}
+
+	print(): void {
+		printFailure(
+			{
+				code: 'INVALID_COMMAND_ARGS',
+				message: this.message,
+				suggestion: this.suggestion,
+				retryable: false,
+			},
+			this.format
+		);
+	}
+}
+
+/** Stop even a nested argument parser before it can attempt a connection. */
 export function exitWithUsageError(
 	message: string,
 	format: OutputFormat | undefined,
-	suggestion = 'Run the command with --help to see its arguments and options'
+	suggestion?: string
 ): never {
-	return exitWithFailure(
-		{ code: 'INVALID_COMMAND_ARGS', message, suggestion, retryable: false },
-		exitCodes().usage,
-		format
-	);
+	const error = new UsageError(message, format, suggestion);
+	if (throwOnUsageError.getStore()) throw error;
+	error.print();
+	return process.exit(exitCodes().usage);
 }
 
 /**
@@ -438,6 +467,8 @@ export function errorFromException(
 	fallbackCode: string,
 	fallbackSuggestion: string
 ): CommandError {
+	// Nested parsers (scenario run, auth logout) can reject input inside a command catch.
+	if (error instanceof UsageError) throw error;
 	const record = (typeof error === 'object' && error !== null ? error : {}) as {
 		code?: unknown;
 		suggestion?: unknown;

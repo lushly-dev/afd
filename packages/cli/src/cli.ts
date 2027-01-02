@@ -22,9 +22,10 @@ import {
 	EXIT_CODES,
 	exitCodes,
 	exitWithFailure,
-	exitWithUsageError,
 	type OutputFormat,
 	redactUrlsIn,
+	throwOnUsageError,
+	UsageError,
 } from './output.js';
 import { CLI_VERSION } from './version.js';
 
@@ -129,8 +130,9 @@ export async function runCli(args: readonly string[] = process.argv.slice(2)): P
 	const format = requestedFormat(args);
 	const program = createCli(args, { throwOnUsageError: true });
 	try {
-		await program.parseAsync([...args], { from: 'user' });
+		await throwOnUsageError.run(true, () => program.parseAsync([...args], { from: 'user' }));
 	} catch (error) {
+		let usageError = error instanceof UsageError ? error : undefined;
 		if (error instanceof CommanderError) {
 			// Help or version asked for: not an error.
 			if (INFORMATIONAL.has(error.code) && error.exitCode === 0) {
@@ -146,11 +148,16 @@ export async function runCli(args: readonly string[] = process.argv.slice(2)): P
 						? `"${named}" needs a subcommand`
 						: `unknown command '${next}' for "${named}"`;
 			}
-			exitWithUsageError(
+			usageError = new UsageError(
 				message,
 				format,
 				`Run "${named} --help" to see its arguments, options and subcommands`
 			);
+		}
+		if (usageError) {
+			// Let Node drain the diagnostic even when a large argument fills the pipe.
+			usageError.print();
+			process.exitCode = exitCodes().usage;
 			return;
 		}
 		exitWithFailure(

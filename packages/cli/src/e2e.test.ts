@@ -171,7 +171,12 @@ let configHome: string;
 let requiredAuth: string | null = null;
 
 /** Run the built CLI with an isolated config directory. */
-function runCli(args: string[], input = '', env: Record<string, string> = {}): Promise<CliRun> {
+function runCli(
+	args: string[],
+	input = '',
+	env: Record<string, string> = {},
+	slowReader = false
+): Promise<CliRun> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [BIN, ...args], {
 			env: {
@@ -192,6 +197,12 @@ function runCli(args: string[], input = '', env: Record<string, string> = {}): P
 		let stdout = '';
 		let stderr = '';
 		let timedOut = false;
+		if (slowReader) {
+			child.stdout.once('data', () => {
+				child.stdout.pause();
+				setTimeout(() => child.stdout.resume(), 100);
+			});
+		}
 		child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
 			stdout += chunk;
 		});
@@ -868,6 +879,37 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 		expect(calls.ping).toEqual([]);
 		expect(calls.reset).toBe(0);
 	});
+
+	it.each([
+		['call', ['call', 'health-ping']],
+		['stream', ['stream', 'health-ping']],
+		['metadata', ['call', 'health-ping', '--meta']],
+		['unknown option', ['call', 'health-ping']],
+	])(
+		'%s finishes one JSON usage error for a slow pipe reader before connecting',
+		async (kind, args) => {
+			expectExit(await runCli(['connect', `${baseUrl}/mcp`]), 0);
+			// JSON escaping fills even a large pipe buffer within the OS argument limit.
+			const token = '\x01'.repeat(process.platform === 'win32' ? 25_000 : 100_000);
+			let connected = false;
+			const onConnection = () => {
+				connected = true;
+			};
+			server.on('connection', onConnection);
+			try {
+				const arg = kind === 'unknown option' ? `--${token}` : token;
+				const run = await runCli([...args, arg], '', piped, true);
+				expectExit(run, 2);
+				expect(connected).toBe(false);
+				expect(json(run)).toMatchObject({
+					success: false,
+					error: { code: 'INVALID_COMMAND_ARGS', message: expect.stringContaining(token) },
+				});
+			} finally {
+				server.off('connection', onConnection);
+			}
+		}
+	);
 
 	it('prints a usage error as text with -f text', async () => {
 		const run = await runCli(['call', 'health-ping', '--no-such-option', '-f', 'text'], '', piped);
