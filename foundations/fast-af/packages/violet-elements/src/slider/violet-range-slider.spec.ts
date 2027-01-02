@@ -280,4 +280,275 @@ describe("violet-range-slider", () => {
     });
     expect(violations).toEqual([]);
   });
+
+  it.each([
+    {
+      min: "0",
+      max: "10",
+      step: "4",
+      valueStart: "4",
+      valueEnd: "10",
+      expectedStart: "4",
+      expectedEnd: "8",
+    },
+    {
+      min: "0.5",
+      max: "5.5",
+      step: "1",
+      valueStart: "1.5",
+      valueEnd: "4.5",
+      expectedStart: "1.5",
+      expectedEnd: "4.5",
+    },
+    {
+      min: "10",
+      max: "2",
+      step: "1",
+      valueStart: "5",
+      valueEnd: "8",
+      expectedStart: "10",
+      expectedEnd: "10",
+    },
+    {
+      min: "0",
+      max: "10",
+      step: "0",
+      valueStart: "1.5",
+      valueEnd: "4.5",
+      expectedStart: "2",
+      expectedEnd: "5",
+    },
+    {
+      min: "0",
+      max: "10",
+      step: "any",
+      valueStart: "1.5",
+      valueEnd: "4.5",
+      expectedStart: "1.5",
+      expectedEnd: "4.5",
+    },
+  ])(
+    "matches native range inputs and form values for min=$min max=$max step=$step ($valueStart–$valueEnd)",
+    async ({ min, max, step, valueStart, valueEnd, expectedStart, expectedEnd }) => {
+      const form = document.createElement("form");
+      const slider = document.createElement("violet-range-slider") as VioletRangeSlider;
+      slider.name = "band";
+      slider.min = min;
+      slider.max = max;
+      slider.step = step;
+      slider.valueStart = valueStart;
+      slider.valueEnd = valueEnd;
+      form.append(slider);
+      document.body.append(form);
+      await customElements.whenDefined("violet-range-slider");
+      await nextFrame();
+
+      const inputStart = slider.shadowRoot?.querySelector(".input-start") as HTMLInputElement;
+      const inputEnd = slider.shadowRoot?.querySelector(".input-end") as HTMLInputElement;
+      const data = new FormData(form);
+
+      expect(slider.valueStart).toBe(expectedStart);
+      expect(slider.valueEnd).toBe(expectedEnd);
+      expect(inputStart.value).toBe(expectedStart);
+      expect(inputEnd.value).toBe(expectedEnd);
+      expect(data.get("band-start")).toBe(expectedStart);
+      expect(data.get("band-end")).toBe(expectedEnd);
+
+      if (Number(max) <= Number(min)) {
+        const fill = slider.shadowRoot?.querySelector(".fill") as HTMLElement;
+        expect(slider.startPercent).toBe("0%");
+        expect(slider.endPercent).toBe("0%");
+        expect(fill.getBoundingClientRect().width).toBe(0);
+      }
+
+      // Connected limit updates sync both native inputs before the next render frame.
+      slider.min = "0.5";
+      slider.max = "5.5";
+      slider.step = "1";
+      slider.valueStart = "1.5";
+      slider.valueEnd = "4.5";
+      expect(slider.valueStart).toBe("1.5");
+      expect(slider.valueEnd).toBe("4.5");
+      expect(inputStart.value).toBe("1.5");
+      expect(inputEnd.value).toBe("4.5");
+      expect(new FormData(form).get("band-start")).toBe("1.5");
+      expect(new FormData(form).get("band-end")).toBe("4.5");
+      await nextFrame();
+      expect(inputStart.value).toBe("1.5");
+      expect(inputEnd.value).toBe("4.5");
+    },
+  );
+
+  it("places ticks on reachable steps instead of dividing the range past the last step", async () => {
+    const slider = await renderRangeSlider(
+      `<violet-range-slider min="0" max="10" step="4" value-start="4" value-end="8" show-ticks></violet-range-slider>`,
+    );
+
+    expect(slider.tickImage).toContain("40%");
+    expect(slider.tickImage).toContain("80%");
+    expect(slider.tickImage).not.toContain("100%");
+
+    const ticks = slider.shadowRoot?.querySelector(".ticks") as HTMLElement;
+    slider.setAttribute("dir", "rtl");
+    await nextFrame();
+    expect(getComputedStyle(ticks).transform).toBe("matrix(-1, 0, 0, 1, 0, 0)");
+
+    slider.orientation = "vertical";
+    await nextFrame();
+    expect(getComputedStyle(ticks).transform).toBe("none");
+  });
+
+  it.each(["fieldset", "slider"] as const)(
+    "ends an active drag and clears pending change when disabled via %s",
+    async (source) => {
+      const form = document.createElement("form");
+      const fieldset = document.createElement("fieldset");
+      const slider = document.createElement("violet-range-slider") as VioletRangeSlider;
+      slider.name = "band";
+      slider.min = "0";
+      slider.max = "100";
+      slider.step = "5";
+      slider.valueStart = "20";
+      slider.valueEnd = "80";
+      fieldset.append(slider);
+      form.append(fieldset);
+      document.body.append(form);
+      await customElements.whenDefined("violet-range-slider");
+      await nextFrame();
+
+      const start = slider.shadowRoot?.querySelector(".input-start") as HTMLInputElement;
+      const events: string[] = [];
+      for (const type of ["input", "change"]) {
+        slider.addEventListener(type, (event) => {
+          const detail = (event as CustomEvent).detail;
+          events.push(`${type}:${detail?.valueStart}-${detail?.valueEnd}`);
+        });
+      }
+
+      pointerAt(start, "pointerdown", 0.4);
+      expect(slider.valueStart).toBe("40");
+      expect(events).toEqual(["input:40-80"]);
+
+      if (source === "fieldset") {
+        fieldset.disabled = true;
+      } else {
+        slider.disabled = true;
+      }
+
+      pointerAt(start, "pointermove", 0.7);
+      pointerAt(start, "pointerup", 0.7);
+
+      expect(slider.valueStart).toBe("40");
+      expect(start.value).toBe("40");
+      expect(events).toEqual(["input:40-80"]);
+
+      if (source === "fieldset") {
+        fieldset.disabled = false;
+      } else {
+        slider.disabled = false;
+      }
+      await nextFrame();
+
+      const data = new FormData(form);
+      expect(data.get("band-start")).toBe("40");
+      expect(data.get("band-end")).toBe("80");
+
+      // A click where the thumb already sits must not flush a stale change from the cut-off drag.
+      pointerAt(start, "pointerdown", 0.4);
+      pointerAt(start, "pointerup", 0.4);
+      expect(events).toEqual(["input:40-80"]);
+    },
+  );
+
+  it("does not start a drag if a focus listener disables the fieldset during pointerdown", async () => {
+    const form = document.createElement("form");
+    const fieldset = document.createElement("fieldset");
+    const slider = document.createElement("violet-range-slider") as VioletRangeSlider;
+    slider.name = "band";
+    slider.min = "0";
+    slider.max = "100";
+    slider.step = "5";
+    slider.valueStart = "20";
+    slider.valueEnd = "80";
+    fieldset.append(slider);
+    form.append(fieldset);
+    document.body.append(form);
+    await customElements.whenDefined("violet-range-slider");
+    await nextFrame();
+
+    const start = slider.shadowRoot?.querySelector(".input-start") as HTMLInputElement;
+    const events: string[] = [];
+    for (const type of ["input", "change"]) {
+      slider.addEventListener(type, (event) => {
+        const detail = (event as CustomEvent).detail;
+        events.push(`${type}:${detail?.valueStart}-${detail?.valueEnd}`);
+      });
+    }
+    start.addEventListener(
+      "focus",
+      () => {
+        fieldset.disabled = true;
+      },
+      { once: true },
+    );
+
+    pointerAt(start, "pointerdown", 0.4);
+    pointerAt(start, "pointermove", 0.7);
+    pointerAt(start, "pointerup", 0.7);
+
+    expect(slider.valueStart).toBe("20");
+    expect(start.value).toBe("20");
+    expect(events).toEqual([]);
+
+    fieldset.disabled = false;
+    await nextFrame();
+    expect(new FormData(form).get("band-start")).toBe("20");
+    pointerAt(start, "pointerdown", 0.2);
+    pointerAt(start, "pointerup", 0.2);
+    expect(events).toEqual([]);
+  });
+
+  it("refreshes form keys when name changes or is removed while connected", async () => {
+    const form = document.createElement("form");
+    const slider = document.createElement("violet-range-slider") as VioletRangeSlider;
+    slider.name = "price";
+    slider.min = "0";
+    slider.max = "100";
+    slider.valueStart = "20";
+    slider.valueEnd = "80";
+    form.append(slider);
+    document.body.append(form);
+    await customElements.whenDefined("violet-range-slider");
+    await nextFrame();
+
+    expect(Array.from(new FormData(form).entries())).toEqual([
+      ["price-start", "20"],
+      ["price-end", "80"],
+    ]);
+
+    slider.name = "budget";
+    expect(Array.from(new FormData(form).entries())).toEqual([
+      ["budget-start", "20"],
+      ["budget-end", "80"],
+    ]);
+
+    slider.setAttribute("name", "cost");
+    expect(Array.from(new FormData(form).entries())).toEqual([
+      ["cost-start", "20"],
+      ["cost-end", "80"],
+    ]);
+
+    slider.removeAttribute("name");
+    expect(Array.from(new FormData(form).entries())).toEqual([
+      ["range-start", "20"],
+      ["range-end", "80"],
+    ]);
+
+    slider.name = "limit";
+    slider.name = "";
+    expect(Array.from(new FormData(form).entries())).toEqual([
+      ["range-start", "20"],
+      ["range-end", "80"],
+    ]);
+  });
 });

@@ -47247,6 +47247,242 @@
     },
     {
       "kind": "javascript-module",
+      "path": "src/slider/slider-scale.ts",
+      "declarations": [
+        {
+          "kind": "function",
+          "name": "buildSliderTickImage",
+          "return": {
+            "type": {
+              "text": "string"
+            }
+          },
+          "parameters": [
+            {
+              "name": "min",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number | null"
+              }
+            },
+            {
+              "name": "orientation",
+              "type": {
+                "text": "\"horizontal\" | \"vertical\""
+              }
+            }
+          ],
+          "description": "Builds the `linear-gradient` tick image for the reachable steps in `[min, max]`,\nor `\"\"` when the range is continuous (`step = null`) or has fewer than 2 or more than 50 step intervals."
+        },
+        {
+          "kind": "function",
+          "name": "effectiveSliderMax",
+          "return": {
+            "type": {
+              "text": "number"
+            }
+          },
+          "parameters": [
+            {
+              "name": "min",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              }
+            }
+          ],
+          "description": "Effective upper bound matching HTML `<input type=\"range\">`, where a `max`\nbelow `min` collapses the range to `min`."
+        },
+        {
+          "kind": "function",
+          "name": "maxSliderStepIndex",
+          "return": {
+            "type": {
+              "text": "number"
+            }
+          },
+          "parameters": [
+            {
+              "name": "min",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number"
+              }
+            }
+          ],
+          "description": "Largest whole step index `k >= 0` whose stepped value does not exceed `effectiveSliderMax(min, max)`."
+        },
+        {
+          "kind": "function",
+          "name": "normalizeSliderValue",
+          "return": {
+            "type": {
+              "text": "string"
+            }
+          },
+          "parameters": [
+            {
+              "name": "rawValue",
+              "type": {
+                "text": "string"
+              }
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number | null"
+              }
+            }
+          ],
+          "description": "Clamps `rawValue` to `[min, effectiveSliderMax(min, max)]` and snaps it to the nearest\nreachable step from `min` that stays within those limits (ties round upward, matching\nHTML `<input type=\"range\">`). Pass `step = null` for `step=\"any\"`. Idempotent when run twice."
+        },
+        {
+          "kind": "function",
+          "name": "parseSliderStep",
+          "return": {
+            "type": {
+              "text": "number | null"
+            }
+          },
+          "parameters": [
+            {
+              "name": "rawStep",
+              "type": {
+                "text": "string | null | undefined"
+              }
+            }
+          ],
+          "description": "Parses a slider `step` attribute to match HTML `<input type=\"range\">`:\n`\"any\"` (case-insensitive) disables stepping (`null`), while missing, invalid,\nor non-positive values fall back to the default step `1`."
+        },
+        {
+          "kind": "function",
+          "name": "syncRangeInputLimits",
+          "return": {
+            "type": {
+              "text": "void"
+            }
+          },
+          "parameters": [
+            {
+              "name": "input",
+              "type": {
+                "text": "HTMLInputElement"
+              }
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string | null | undefined"
+              }
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string | null | undefined"
+              }
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "string | null | undefined"
+              }
+            }
+          ],
+          "description": "Keeps the shadow `<input type=\"range\">` limits in sync before writing `input.value`,\nso synchronous property updates never clamp against stale bounds."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "buildSliderTickImage",
+          "declaration": {
+            "name": "buildSliderTickImage",
+            "module": "src/slider/slider-scale.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "effectiveSliderMax",
+          "declaration": {
+            "name": "effectiveSliderMax",
+            "module": "src/slider/slider-scale.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "maxSliderStepIndex",
+          "declaration": {
+            "name": "maxSliderStepIndex",
+            "module": "src/slider/slider-scale.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "normalizeSliderValue",
+          "declaration": {
+            "name": "normalizeSliderValue",
+            "module": "src/slider/slider-scale.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "parseSliderStep",
+          "declaration": {
+            "name": "parseSliderStep",
+            "module": "src/slider/slider-scale.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "syncRangeInputLimits",
+          "declaration": {
+            "name": "syncRangeInputLimits",
+            "module": "src/slider/slider-scale.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "src/slider/violet-range-slider.ts",
       "declarations": [
         {
@@ -47353,6 +47589,16 @@
               "description": "`input` for each edit that changed either end, and `change` only to commit edits an `input`\nannounced, as a native range input does: a press or drag that leaves both ends as they were\nannounces nothing."
             },
             {
+              "kind": "method",
+              "name": "#cancelPointerDrag",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "#commitPending",
               "privacy": "private",
@@ -47361,24 +47607,6 @@
               },
               "default": "false",
               "description": "An `input` has announced an edit that no `change` has committed yet."
-            },
-            {
-              "kind": "method",
-              "name": "#decimalPlaces",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "number"
-                }
-              },
-              "parameters": [
-                {
-                  "name": "value",
-                  "type": {
-                    "text": "number"
-                  }
-                }
-              ]
             },
             {
               "kind": "field",
@@ -47478,24 +47706,6 @@
                   "name": "event",
                   "type": {
                     "text": "PointerEvent"
-                  }
-                }
-              ]
-            },
-            {
-              "kind": "method",
-              "name": "#normalizeValue",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "string"
-                }
-              },
-              "parameters": [
-                {
-                  "name": "rawValue",
-                  "type": {
-                    "text": "string"
                   }
                 }
               ]
@@ -48035,6 +48245,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "nameChanged",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "orientation",
               "type": {
@@ -48559,6 +48779,16 @@
               "description": "`input` for each edit that changed the value, and `change` only to commit edits an `input`\nannounced, as a native range input does: a press or drag that leaves the value as it was\nannounces nothing."
             },
             {
+              "kind": "method",
+              "name": "#cancelPointerDrag",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "#commitPending",
               "privacy": "private",
@@ -48567,24 +48797,6 @@
               },
               "default": "false",
               "description": "An `input` has announced an edit that no `change` has committed yet."
-            },
-            {
-              "kind": "method",
-              "name": "#decimalPlaces",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "number"
-                }
-              },
-              "parameters": [
-                {
-                  "name": "value",
-                  "type": {
-                    "text": "number"
-                  }
-                }
-              ]
             },
             {
               "kind": "field",
@@ -48643,24 +48855,6 @@
                   "name": "event",
                   "type": {
                     "text": "PointerEvent"
-                  }
-                }
-              ]
-            },
-            {
-              "kind": "method",
-              "name": "#normalizeValue",
-              "privacy": "private",
-              "return": {
-                "type": {
-                  "text": "string"
-                }
-              },
-              "parameters": [
-                {
-                  "name": "rawValue",
-                  "type": {
-                    "text": "string"
                   }
                 }
               ]
