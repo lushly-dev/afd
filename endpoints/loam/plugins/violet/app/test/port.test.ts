@@ -7,7 +7,12 @@ import { type AppCallContextV1, documentContentKey } from '@lushly-dev/loam-sdk'
 import { createAppTestKernel } from '@lushly-dev/loam-testing';
 import { registry as violetRegistry } from '@lushly-dev/violet-afd/worker';
 import { describe, expect, it } from 'vitest';
-import { fetchChecksView, fetchNodeCompare } from '../src/elements/editor-loaders.js';
+import {
+	fetchChecksView,
+	fetchNodeCompare,
+	fetchTokensView,
+	tokenStillExists,
+} from '../src/elements/editor-loaders.js';
 import {
 	clearSelectionBus,
 	getSelection,
@@ -1539,6 +1544,78 @@ describe('cache isolation, store.put failure, grants, metadata, suggestions, and
 		expect(cmp.error).toBeUndefined();
 		expect(cmp.compareNodes).toEqual(['fresh/light', 'fresh/dark']);
 		expect(comparedNodes).toEqual(['fresh/light', 'fresh/dark']);
+	});
+
+	it('reports truncation from fetchTokensView and indeterminate results from tokenStillExists', async () => {
+		const ctxWith = (call: (name: string, input: Record<string, unknown>) => Promise<unknown>) =>
+			({ client: { call } }) as never;
+
+		const truncatedView = await fetchTokensView(
+			ctxWith(async (name) =>
+				name === 'violet-token-resolve'
+					? {
+							success: true,
+							data: {
+								tokens: [{ id: 'color.a', value: '#111111', from: 'example' }],
+								total: 501,
+								truncated: true,
+							},
+						}
+					: { success: true, data: { own: [] } }
+			),
+			'doc-a',
+			'example',
+			''
+		);
+		expect(truncatedView.truncated).toBe(true);
+
+		expect(
+			await tokenStillExists(
+				ctxWith(async () => ({
+					success: true,
+					data: { tokens: [{ id: 'custom.accent' }], truncated: false },
+				})),
+				'doc-a',
+				'example',
+				'custom.accent'
+			)
+		).toBe(true);
+
+		expect(
+			await tokenStillExists(
+				ctxWith(async () => ({
+					success: true,
+					data: { tokens: [], truncated: false },
+				})),
+				'doc-a',
+				'example',
+				'custom.accent'
+			)
+		).toBe(false);
+
+		expect(
+			await tokenStillExists(
+				ctxWith(async () => ({
+					success: true,
+					data: { tokens: [{ id: 'custom.other' }], truncated: true },
+				})),
+				'doc-a',
+				'example',
+				'custom.accent'
+			)
+		).toBeNull();
+
+		expect(
+			await tokenStillExists(
+				ctxWith(async () => ({
+					success: false,
+					error: { code: 'INTERNAL_ERROR', message: 'Read failed' },
+				})),
+				'doc-a',
+				'example',
+				'custom.accent'
+			)
+		).toBeNull();
 	});
 });
 
