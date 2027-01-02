@@ -307,6 +307,206 @@ describe("violet-text-field native constraints", () => {
     expect(field.reportValidity()).toBe(false);
     expect(field.shadowRoot?.activeElement).toBe(input(field));
   });
+
+  it("drops an invalid number written from script on an optional field", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "number";
+        el.value = "42";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+
+    field.value = "bad";
+    expect(field.value).toBe("");
+    expect(new FormData(formEl).get("amount")).toBe("");
+    await settle();
+
+    expect(input(field).value).toBe("");
+    expect(field.value).toBe("");
+    expect(field.checkValidity()).toBe(true);
+    expect(new FormData(formEl).get("amount")).toBe("");
+  });
+
+  it("marks a required number field missing when script writes an invalid number", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "number";
+        el.required = true;
+        el.value = "42";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+
+    field.value = "bad";
+    expect(field.value).toBe("");
+    expect(new FormData(formEl).get("amount")).toBe("");
+    await settle();
+
+    expect(input(field).value).toBe("");
+    expect(field.value).toBe("");
+    expect(field.validity.valueMissing).toBe(true);
+    expect(field.checkValidity()).toBe(false);
+    expect(formEl.checkValidity()).toBe(false);
+    expect(new FormData(formEl).get("amount")).toBe("");
+  });
+
+  it("drops non-numeric text when changing type from text to number", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "text";
+        el.value = "abc";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+
+    field.type = "number";
+    expect(field.value).toBe("");
+    expect(new FormData(formEl).get("amount")).toBe("");
+    await settle();
+
+    expect(input(field).value).toBe("");
+    expect(field.value).toBe("");
+    expect(field.checkValidity()).toBe(true);
+    expect(new FormData(formEl).get("amount")).toBe("");
+  });
+
+  it("marks a required field missing when changing non-numeric text to number", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "text";
+        el.required = true;
+        el.value = "abc";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+
+    field.type = "number";
+    expect(field.value).toBe("");
+    expect(new FormData(formEl).get("amount")).toBe("");
+    await settle();
+
+    expect(input(field).value).toBe("");
+    expect(field.value).toBe("");
+    expect(field.validity.valueMissing).toBe(true);
+    expect(field.checkValidity()).toBe(false);
+    expect(formEl.checkValidity()).toBe(false);
+    expect(new FormData(formEl).get("amount")).toBe("");
+  });
+
+  it("keeps a negative number written from script or preserved across type change", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "text";
+        el.value = "-42";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+
+    field.type = "number";
+    await settle();
+
+    expect(input(field).value).toBe("-42");
+    expect(field.value).toBe("-42");
+    expect(field.checkValidity()).toBe(true);
+    expect(new FormData(formEl).get("amount")).toBe("-42");
+
+    field.value = "-7";
+    await settle();
+
+    expect(input(field).value).toBe("-7");
+    expect(field.value).toBe("-7");
+    expect(field.checkValidity()).toBe(true);
+    expect(new FormData(formEl).get("amount")).toBe("-7");
+  });
+
+  it("keeps partial typing such as a minus sign invalid until completed (#712)", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "number";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+    const control = input(field);
+
+    await userEvent.click(control);
+    await userEvent.keyboard("-");
+    await settle();
+
+    expect(field.value).toBe("");
+    expect(control.validity.badInput).toBe(true);
+    expect(field.validity.badInput).toBe(true);
+    expect(field.checkValidity()).toBe(false);
+    expect(formEl.checkValidity()).toBe(false);
+
+    await userEvent.keyboard("5");
+    await settle();
+
+    expect(control.value).toBe("-5");
+    expect(field.value).toBe("-5");
+    expect(field.validity.badInput).toBe(false);
+    expect(field.checkValidity()).toBe(true);
+    expect(new FormData(formEl).get("amount")).toBe("-5");
+  });
+
+  it("syncs number values and badInput cleanly on form reset", async () => {
+    const { field, form } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "number";
+        el.value = "42";
+      },
+    });
+    const formEl = form as HTMLFormElement;
+
+    field.value = "bad";
+    expect(field.value).toBe("");
+    expect(new FormData(formEl).get("amount")).toBe("");
+    await settle();
+    formEl.reset();
+    await settle();
+
+    expect(input(field).value).toBe("42");
+    expect(field.value).toBe("42");
+    expect(field.checkValidity()).toBe(true);
+    expect(new FormData(formEl).get("amount")).toBe("42");
+
+    const { field: switched, form: switchedForm } = await renderField({
+      inForm: true,
+      configure: (el) => {
+        el.type = "text";
+        el.value = "abc";
+      },
+    });
+    const switchedFormEl = switchedForm as HTMLFormElement;
+
+    switched.type = "number";
+    await settle();
+    switchedFormEl.reset();
+    await settle();
+
+    expect(input(switched).value).toBe("");
+    expect(switched.value).toBe("");
+    expect(switched.checkValidity()).toBe(true);
+    expect(new FormData(switchedFormEl).get("amount")).toBe("");
+
+    await userEvent.click(input(switched));
+    await userEvent.keyboard("-");
+    await settle();
+    expect(switched.validity.badInput).toBe(true);
+
+    switchedFormEl.reset();
+    await settle();
+    expect(input(switched).validity.badInput).toBe(false);
+    expect(switched.validity.badInput).toBe(false);
+    expect(switched.checkValidity()).toBe(true);
+  });
 });
 
 describe("violet-text-field aria-describedby", () => {
