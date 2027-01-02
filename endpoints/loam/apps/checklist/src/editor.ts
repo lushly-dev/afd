@@ -63,12 +63,6 @@ export async function startEditor(): Promise<void> {
 	let items: ChecklistItemV1[] = [];
 	let selected: string | null = null;
 
-	const say = (text: string, tone?: 'danger') => {
-		status.textContent = text;
-		if (tone) status.dataset.tone = tone;
-		else delete status.dataset.tone;
-	};
-
 	// Monotonic sequence guards:
 	// - `appliedList`: highest turn that rendered items; a stale response never reverts the list,
 	//   while a failed read never blocks an earlier in-flight read or mutation from rendering.
@@ -76,16 +70,38 @@ export async function startEditor(): Promise<void> {
 	//   never clears or overwrites a newer error or status announcement.
 	// - `latestRead`: newest `checklist-get` started; only the latest read reports a read failure
 	//   so an earlier failed read never flashes an error while a newer read is in flight.
+	// - `readErrorTurn`: turn of the read failure currently shown in `#status`, or `0` when
+	//   `#status` holds anything else; a newer successful read clears only a superseded read error.
+	// - `fieldEdit`: revision incremented on each input event so a delayed add never clears a draft
+	//   edited after submission.
 	let turn = 0;
 	let latestRead = 0;
 	let appliedList = 0;
 	let appliedStatus = 0;
+	let readErrorTurn = 0;
+	let fieldEdit = 0;
 
-	const reportRefusal = (myTurn: number, result: CommandResult, what: string): boolean => {
+	const say = (text: string, tone?: 'danger', readError = 0) => {
+		readErrorTurn = readError;
+		status.textContent = text;
+		if (tone) status.dataset.tone = tone;
+		else delete status.dataset.tone;
+	};
+
+	const reportRefusal = (
+		myTurn: number,
+		result: CommandResult,
+		what: string,
+		readError = false
+	): boolean => {
 		if (result.success) return false;
 		if (myTurn >= appliedStatus) {
 			appliedStatus = myTurn;
-			say(`${what}: ${result.error?.message ?? 'it did not work'}.`, 'danger');
+			say(
+				`${what}: ${result.error?.message ?? 'it did not work'}.`,
+				'danger',
+				readError ? myTurn : 0
+			);
 		}
 		return true;
 	};
@@ -184,11 +200,13 @@ export async function startEditor(): Promise<void> {
 		const result = await view.client.call<Read>('checklist-get', { document: documentId });
 		if (myTurn < appliedList) return;
 		if (!result.success) {
-			if (myTurn === latestRead) reportRefusal(myTurn, result, 'Could not read this checklist');
+			if (myTurn === latestRead)
+				reportRefusal(myTurn, result, 'Could not read this checklist', true);
 			return;
 		}
 		appliedList = myTurn;
 		render(result.data?.items ?? []);
+		if (readErrorTurn !== 0 && myTurn > readErrorTurn) say('');
 	}
 
 	async function run(command: string, item: string): Promise<void> {
@@ -211,7 +229,8 @@ export async function startEditor(): Promise<void> {
 
 	form.addEventListener('submit', (event) => {
 		event.preventDefault();
-		const text = field.value.trim();
+		const submittedValue = field.value;
+		const text = submittedValue.trim();
 		if (text === '') {
 			field.setAttribute('aria-invalid', 'true');
 			field.setAttribute('aria-describedby', 'status');
@@ -220,6 +239,9 @@ export async function startEditor(): Promise<void> {
 			field.focus();
 			return;
 		}
+		field.removeAttribute('aria-invalid');
+		field.removeAttribute('aria-describedby');
+		const submittedEdit = fieldEdit;
 		void (async () => {
 			const myTurn = ++turn;
 			const result = await view.client.call<Read & { item: ChecklistItemV1 }>(
@@ -227,9 +249,9 @@ export async function startEditor(): Promise<void> {
 				{ document: documentId, text }
 			);
 			if (reportRefusal(myTurn, result, 'Not added')) return;
-			field.value = '';
-			field.removeAttribute('aria-invalid');
-			field.removeAttribute('aria-describedby');
+			if (fieldEdit === submittedEdit && field.value === submittedValue) {
+				field.value = '';
+			}
 			if (myTurn >= appliedList) {
 				appliedList = myTurn;
 				render(result.data?.items ?? items);
@@ -238,6 +260,7 @@ export async function startEditor(): Promise<void> {
 		})();
 	});
 	field.addEventListener('input', () => {
+		fieldEdit += 1;
 		if (field.getAttribute('aria-invalid') !== 'true') return;
 		field.removeAttribute('aria-invalid');
 		field.removeAttribute('aria-describedby');
