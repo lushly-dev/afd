@@ -249,7 +249,8 @@ describe("violet-dialog returnFocusTo on every close path (#3976)", () => {
 
   async function clickEmptyPage(): Promise<void> {
     const empty = document.createElement("div");
-    empty.style.cssText = "position: fixed; right: 4px; bottom: 4px; width: 32px; height: 32px;";
+    // Stay below the dialog but clear of the test frame’s bottom edge, which can be offscreen.
+    empty.style.cssText = "position: fixed; left: 25%; top: 50%; width: 32px; height: 32px;";
     document.body.append(empty);
     await userEvent.click(empty);
   }
