@@ -194,7 +194,18 @@ export class VioletTree extends FASTElement {
     this.value = "";
     this.ariaLabel = "Tree";
     this.appearance = "plain";
-    this.#itemObserver = new MutationObserver(() => this.handleSlotChange());
+    this.#itemObserver = new MutationObserver((records) => {
+      if (records.some((record) => record.type === "childList")) {
+        this.handleSlotChange();
+        return;
+      }
+
+      if (
+        records.some((record) => record.type === "attributes" && isTreeItemElement(record.target))
+      ) {
+        this.#syncTreeState();
+      }
+    });
   }
 
   public get labelId(): string {
@@ -227,7 +238,12 @@ export class VioletTree extends FASTElement {
     super.connectedCallback();
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.addEventListener("focusin", this.handleFocusIn as EventListener);
-    this.#itemObserver.observe(this, { childList: true, subtree: true });
+    this.#itemObserver.observe(this, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["expanded"],
+    });
     queueMicrotask(() => {
       this.handleSlotChange();
     });
@@ -352,7 +368,7 @@ export class VioletTree extends FASTElement {
 
       case "ArrowRight": {
         event.preventDefault();
-        if (item.hasChildren && !item.expanded) {
+        if (!item.disabled && item.hasChildren && !item.expanded) {
           this.#setExpanded(item, true);
           this.#syncTreeState();
           return;
@@ -369,7 +385,7 @@ export class VioletTree extends FASTElement {
 
       case "ArrowLeft": {
         event.preventDefault();
-        if (item.hasChildren && item.expanded) {
+        if (!item.disabled && item.hasChildren && item.expanded) {
           this.#setExpanded(item, false);
           this.#syncTreeState();
           return;
@@ -505,16 +521,32 @@ export class VioletTree extends FASTElement {
     const selectedItem = this.#allItems().find((item) => item.selected) ?? null;
 
     if (!this.#activeItem || !visibleItems.includes(this.#activeItem)) {
+      const visibleAncestor = this.#findVisibleAncestor(this.#activeItem, visibleItems);
       this.#activeItem =
-        selectedItem && visibleItems.includes(selectedItem)
+        visibleAncestor ??
+        (selectedItem && visibleItems.includes(selectedItem)
           ? selectedItem
-          : (visibleItems[0] ?? null);
+          : (visibleItems[0] ?? null));
     }
 
     const allItems = this.#allItems();
     for (const item of allItems) {
       item.setActiveFromTree(item === this.#activeItem);
     }
+  }
+
+  #findVisibleAncestor(
+    item: VioletTreeItem | null,
+    visibleItems: VioletTreeItem[],
+  ): VioletTreeItem | null {
+    let ancestor = item?.parentItem ?? null;
+    while (ancestor) {
+      if (visibleItems.includes(ancestor)) {
+        return ancestor;
+      }
+      ancestor = ancestor.parentItem;
+    }
+    return null;
   }
 
   #setActiveItem(item: VioletTreeItem, focus: boolean): void {

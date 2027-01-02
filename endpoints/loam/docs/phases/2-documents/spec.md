@@ -1088,6 +1088,10 @@ Recorded, not limited: `notes` and `checklist`, as `hello` is. First paint's onl
 
 For [#6404](https://github.com/lushly-dev/afd/issues/6404), the owner approved raising `lateMinified` from 230,000 to **233,000 bytes** on 2026-12-30 ([D278](../../decisions.md)). The kernel's `late` chunk measured **230,624 bytes** with the project lookup and ordering of overlapping presses in [New](#7-new). The separate `lateDocumentsMinified` limit stays at 14,190 bytes, with 14,182 measured.
 
+### 12.3 Violet tree collapse and disabled arrows
+
+For [#6725](https://github.com/lushly-dev/afd/issues/6725) ([#6830](https://github.com/lushly-dev/afd/pull/6830)), the owner approved raising `documentsMinified` from 73,980 to **74,300 bytes** on 2027-01-02 ([D282](../../decisions.md)). The `documents` chunk, which carries `violet-tree`, measured **74,221 bytes** (+288 bytes over clean base 73,933 bytes) with `expanded` attribute observation, nearest visible ancestor Tab-stop recovery, and disabled-branch arrow guards. No other ceiling changes.
+
 ## 13. Collaboration: the seam, and nothing more
 
 D46 is **a later phase's service, with its own specification after phases 2 and 6.** What phase 2 gives it:

@@ -330,3 +330,180 @@ describe("violet-tree construction", () => {
     ]);
   });
 });
+
+describe("violet-tree programmatic collapse and disabled branches (#6725)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("moves the Tab stop to the closed branch when code closes the branch holding the active item", async () => {
+    const tree = await renderTree(`
+            <button type="button" class="outside">Outside</button>
+            <violet-tree>
+                <violet-tree-item value="overview">Overview</violet-tree-item>
+                <violet-tree-item value="operations" expanded>
+                    Operations
+                    <violet-tree-item value="propagation">Propagation</violet-tree-item>
+                    <violet-tree-item value="irrigation">Irrigation</violet-tree-item>
+                </violet-tree-item>
+            </violet-tree>
+        `);
+
+    const outside = document.querySelector(".outside") as HTMLButtonElement;
+    const overview = tree.querySelector('violet-tree-item[value="overview"]') as HTMLElement;
+    const operations = tree.querySelector('violet-tree-item[value="operations"]') as HTMLElement & {
+      expanded: boolean;
+    };
+    const propagation = tree.querySelector('violet-tree-item[value="propagation"]') as HTMLElement;
+
+    propagation.shadowRoot
+      ?.querySelector("[part='row']")
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    await nextFrame();
+    expect(propagation.getAttribute("tabindex")).toBe("0");
+
+    outside.focus();
+    operations.expanded = false;
+    await nextFrame();
+
+    const tabStops = [...tree.querySelectorAll("violet-tree-item")].filter(
+      (item) => item.getAttribute("tabindex") === "0",
+    );
+    expect(tabStops).toEqual([operations]);
+    expect(operations.getAttribute("tabindex")).toBe("0");
+    expect(propagation.getAttribute("tabindex")).toBe("-1");
+    expect(overview.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("moves the Tab stop to the nearest visible ancestor when code closes an outer branch", async () => {
+    const tree = await renderTree(`
+            <violet-tree>
+                <violet-tree-item value="overview">Overview</violet-tree-item>
+                <violet-tree-item value="operations" expanded>
+                    Operations
+                    <violet-tree-item value="greenhouse" expanded>
+                        Greenhouse
+                        <violet-tree-item value="propagation">Propagation</violet-tree-item>
+                    </violet-tree-item>
+                </violet-tree-item>
+            </violet-tree>
+        `);
+
+    const operations = tree.querySelector('violet-tree-item[value="operations"]') as HTMLElement & {
+      expanded: boolean;
+    };
+    const propagation = tree.querySelector('violet-tree-item[value="propagation"]') as HTMLElement;
+
+    propagation.shadowRoot
+      ?.querySelector("[part='row']")
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    await nextFrame();
+    expect(propagation.getAttribute("tabindex")).toBe("0");
+
+    operations.expanded = false;
+    await nextFrame();
+
+    const tabStops = [...tree.querySelectorAll("violet-tree-item")].filter(
+      (item) => item.getAttribute("tabindex") === "0",
+    );
+    expect(tabStops).toEqual([operations]);
+  });
+
+  it("does not expand or collapse disabled branches on ArrowRight or ArrowLeft, while keeping navigation", async () => {
+    const tree = await renderTree(`
+            <violet-tree>
+                <violet-tree-item value="locked-closed" disabled>
+                    Locked closed
+                    <violet-tree-item value="hidden-child">Hidden child</violet-tree-item>
+                </violet-tree-item>
+                <violet-tree-item value="parent" expanded>
+                    Parent
+                    <violet-tree-item value="locked-open" disabled expanded>
+                        Locked open
+                        <violet-tree-item value="visible-child">Visible child</violet-tree-item>
+                    </violet-tree-item>
+                </violet-tree-item>
+            </violet-tree>
+        `);
+
+    const expandedChanges: Array<{ value: string; expanded: boolean }> = [];
+    tree.addEventListener("expanded-change", (event) => {
+      const detail = (event as CustomEvent<{ value: string; expanded: boolean }>).detail;
+      expandedChanges.push({ value: detail.value, expanded: detail.expanded });
+    });
+
+    const lockedClosed = tree.querySelector(
+      'violet-tree-item[value="locked-closed"]',
+    ) as HTMLElement & { expanded: boolean };
+    const parent = tree.querySelector('violet-tree-item[value="parent"]') as HTMLElement;
+    const lockedOpen = tree.querySelector(
+      'violet-tree-item[value="locked-open"]',
+    ) as HTMLElement & { expanded: boolean };
+    const visibleChild = tree.querySelector(
+      'violet-tree-item[value="visible-child"]',
+    ) as HTMLElement;
+
+    // Closed disabled branch: ArrowRight and ArrowLeft do not toggle or emit expanded-change.
+    lockedClosed.focus();
+    lockedClosed.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, composed: true }),
+    );
+    await nextFrame();
+    expect(lockedClosed.expanded).toBe(false);
+    expect(lockedClosed.getAttribute("aria-expanded")).toBe("false");
+
+    lockedClosed.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, composed: true }),
+    );
+    await nextFrame();
+    expect(lockedClosed.expanded).toBe(false);
+    expect(expandedChanges).toEqual([]);
+
+    // Navigate with arrows to the open disabled branch.
+    lockedClosed.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true }),
+    );
+    expect(parent.getAttribute("tabindex")).toBe("0");
+    parent.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true }),
+    );
+    await nextFrame();
+    expect(lockedOpen.getAttribute("tabindex")).toBe("0");
+
+    // Open disabled branch: ArrowRight still moves to its first child without emitting expanded-change.
+    lockedOpen.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, composed: true }),
+    );
+    await nextFrame();
+    expect(lockedOpen.expanded).toBe(true);
+    expect(visibleChild.getAttribute("tabindex")).toBe("0");
+    expect(document.activeElement).toBe(visibleChild);
+    expect(expandedChanges).toEqual([]);
+
+    // Return to the open disabled branch, then ArrowLeft moves to parent without collapsing.
+    visibleChild.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, composed: true }),
+    );
+    await nextFrame();
+    expect(lockedOpen.getAttribute("tabindex")).toBe("0");
+    expect(document.activeElement).toBe(lockedOpen);
+
+    lockedOpen.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, composed: true }),
+    );
+    await nextFrame();
+    expect(lockedOpen.expanded).toBe(true);
+    expect(lockedOpen.getAttribute("aria-expanded")).toBe("true");
+    expect(parent.getAttribute("tabindex")).toBe("0");
+    expect(document.activeElement).toBe(parent);
+    expect(expandedChanges).toEqual([]);
+
+    // Code can still set expanded on disabled branches.
+    lockedClosed.expanded = true;
+    lockedOpen.expanded = false;
+    await nextFrame();
+    expect(lockedClosed.expanded).toBe(true);
+    expect(lockedOpen.expanded).toBe(false);
+  });
+});

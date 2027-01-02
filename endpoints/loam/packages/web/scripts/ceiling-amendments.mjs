@@ -1312,4 +1312,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D280',
 		approvedOn: '2026-12-30',
 	},
+	{
+		row: 'documentsMinified',
+		from: 73_980,
+		to: 74_300,
+		measured: 74_221,
+		reason:
+			'#6725: `violet-tree`, carried by the `documents` chunk, observes `expanded` attribute changes to keep a visible Tab stop on programmatic collapse and guards `ArrowRight`/`ArrowLeft` on disabled branches (+288 bytes over base 73,933)',
+		amendment:
+			'endpoints/loam/docs/phases/2-documents/spec.md#123-violet-tree-collapse-and-disabled-arrows',
+		approvedBy: 'owner',
+		approval: 'D282',
+		approvedOn: '2027-01-02',
+	},
 ]);

@@ -57292,6 +57292,30 @@
             },
             {
               "kind": "method",
+              "name": "#findVisibleAncestor",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "VioletTreeItem | null"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "item",
+                  "type": {
+                    "text": "VioletTreeItem | null"
+                  }
+                },
+                {
+                  "name": "visibleItems",
+                  "type": {
+                    "text": "VioletTreeItem[]"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
               "name": "#handleTypeahead",
               "privacy": "private",
               "return": {
@@ -57351,7 +57375,7 @@
               },
               "readonly": true,
               "description": "Items at any depth: a branch's join and leave without a `slotchange` here.",
-              "default": "new MutationObserver(() => this.handleSlotChange())"
+              "default": "new MutationObserver((records) => { if (records.some((record) => record.type === \"childList\")) { this.handleSlotChange(); return; } if ( records.some((record) => record.type === \"attributes\" && isTreeItemElement(record.target)) ) { this.#syncTreeState(); } })"
             },
             {
               "kind": "method",

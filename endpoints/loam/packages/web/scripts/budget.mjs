@@ -75,7 +75,7 @@ export const CEILINGS = Object.freeze({
 	tooltipMinified: 3_490,
 	sectionsMinified: 52_100,
 	editorMinified: 42_620, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941; #3157's editors held for their person, 40,652; #3399's `pagehide` editor staging and `pageshow`/live-save clearing (41,000 → 42,500, measured 41,911). After D115 (D161): phase 7 step 15's kit editors' way in (coordinator), 42,500 → 42,620, measured 42,540 (spec 14.15).
-	documentsMinified: 73_980, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 73,000 → 73,980, measured 72,520.
+	documentsMinified: 74_300, // After D115 (D161): #6725 `violet-tree` programmatic collapse Tab-stop recovery and disabled-branch arrow guards, 73,980 → 74,300, measured 74,221 (owner, D282; documents specification, 12.3). Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 73,000 → 73,980, measured 72,520.
 	newMinified: 17_950, // After D115 (D161): violet-elements' Controls phase C5 (#4226), `violet-menu`'s `open-change` reasons, 17,610 → 17,950, measured 17,768 (owner, D235; phase 7 specification, 14.22). Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 17,366 → 17,610, measured 17,261.
 	embedMinified: 7_000, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 6,334 to 6,838.
 	batchReviewMinified: 55_910, // After D115 (D161): Mail step F9a's `loam-batch-review` kit chunk, new, measured 54,811 (spec 14.20).

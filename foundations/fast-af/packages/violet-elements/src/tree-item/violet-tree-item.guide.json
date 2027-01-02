@@ -25,7 +25,7 @@
     },
     {
       "id": "tree-item.disabled",
-      "text": "A disabled item cannot be selected or toggled by click but stays in arrow-key navigation.",
+      "text": "A disabled item cannot be selected or toggled by click or arrow keys, but stays in arrow-key navigation.",
       "members": ["disabled"]
     }
   ],
