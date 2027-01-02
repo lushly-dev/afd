@@ -16,6 +16,12 @@ import {
 import { disabledContentStyles, disabledStyles } from "../shared/disabled-styles";
 import { resolveFieldErrorText } from "../shared/field-error";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
+import {
+  buildSliderTickImage,
+  normalizeSliderValue,
+  parseSliderStep,
+  syncRangeInputLimits,
+} from "./slider-scale";
 
 export type VioletSliderOrientation = "horizontal" | "vertical";
 
@@ -145,6 +151,10 @@ const styles = css`
 
     :host([show-ticks]) .ticks {
         display: block;
+    }
+
+    :host(:dir(rtl):not([orientation="vertical"])) .ticks {
+        transform: scaleX(-1);
     }
 
     :host([orientation="vertical"]) .ticks {
@@ -505,6 +515,9 @@ export class VioletSlider extends FASTElement {
   }
 
   public disabledChanged(): void {
+    if (this.effectiveDisabled) {
+      this.#cancelPointerDrag();
+    }
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
       this.#describedBy.schedule();
@@ -557,43 +570,12 @@ export class VioletSlider extends FASTElement {
 
   /** The ticks' `linear-gradient`, or `""` when the range takes none. */
   public get tickImage(): string {
-    const min = this.minAsNumber;
-    const max = this.maxAsNumber;
-    const step = this.stepAsNumber;
-    const range = max - min;
-
-    if (range <= 0 || step <= 0) {
-      return "";
-    }
-
-    const count = Math.round(range / step);
-    if (count < 2 || count > 50) {
-      return "";
-    }
-
-    const stops: string[] = [];
-    for (let i = 0; i <= count; i++) {
-      const pct = (i / count) * 100;
-      if (i === 0) {
-        stops.push(`var(--_tick-color) 0`, `var(--_tick-color) 1px`, `transparent 1px`);
-      } else if (i === count) {
-        stops.push(
-          `transparent calc(100% - 1px)`,
-          `var(--_tick-color) calc(100% - 1px)`,
-          `var(--_tick-color) 100%`,
-        );
-      } else {
-        stops.push(
-          `transparent calc(${pct}% - 0.5px)`,
-          `var(--_tick-color) calc(${pct}% - 0.5px)`,
-          `var(--_tick-color) calc(${pct}% + 0.5px)`,
-          `transparent calc(${pct}% + 0.5px)`,
-        );
-      }
-    }
-
-    const dir = this.orientation === "vertical" ? "to top" : "to right";
-    return `linear-gradient(${dir}, ${stops.join(", ")})`;
+    return buildSliderTickImage(
+      this.minAsNumber,
+      this.maxAsNumber,
+      parseSliderStep(this.step),
+      this.orientation,
+    );
   }
 
   /**
@@ -653,6 +635,13 @@ export class VioletSlider extends FASTElement {
     event.preventDefault();
     this.#activePointerId = event.pointerId;
     input.focus({ preventScroll: true });
+    if (
+      this.effectiveDisabled ||
+      !this.$fastController.isConnected ||
+      this.#activePointerId !== event.pointerId
+    ) {
+      return;
+    }
     this.#teardownPointerListeners();
     this.ownerDocument.addEventListener("pointermove", this.#handlePointerMove);
     this.ownerDocument.addEventListener("pointerup", this.#handlePointerEnd);
@@ -662,18 +651,25 @@ export class VioletSlider extends FASTElement {
 
   public disconnectedCallback(): void {
     this.#describedBy.disconnect();
-    this.#teardownPointerListeners();
     // A drag cut off by removal commits nothing, so no stale `change` follows a later press.
-    this.#commitPending = false;
+    this.#cancelPointerDrag();
     super.disconnectedCallback();
   }
 
   #syncValue(): void {
-    this.value = this.#normalizeValue(this.value);
+    this.value = normalizeSliderValue(
+      this.value,
+      this.minAsNumber,
+      this.maxAsNumber,
+      parseSliderStep(this.step),
+    );
 
     const input = this.#inputControl;
-    if (input && input.value !== this.value) {
-      input.value = this.value;
+    if (input) {
+      syncRangeInputLimits(input, this.min, this.max, this.step);
+      if (input.value !== this.value) {
+        input.value = this.value;
+      }
     }
     this.#syncStyles();
   }
@@ -726,28 +722,6 @@ export class VioletSlider extends FASTElement {
     if (this.hasAttribute(name) !== value) {
       this.toggleAttribute(name, value);
     }
-  }
-
-  #normalizeValue(rawValue: string): string {
-    const min = this.minAsNumber;
-    const max = this.maxAsNumber;
-    const step = this.stepAsNumber;
-    const parsed = Number.parseFloat(rawValue);
-    const fallback = Number.isFinite(parsed) ? parsed : min;
-    const clamped = Math.min(max, Math.max(min, fallback));
-
-    if (!Number.isFinite(step) || step <= 0) {
-      return String(clamped);
-    }
-
-    const stepped = Math.round((clamped - min) / step) * step + min;
-    const precision = this.#decimalPlaces(step);
-    return String(Number(stepped.toFixed(precision)));
-  }
-
-  #decimalPlaces(value: number): number {
-    const [, fraction = ""] = String(value).split(".");
-    return fraction.length;
   }
 
   #isPrimaryPointer(event: PointerEvent): boolean {
@@ -803,11 +777,15 @@ export class VioletSlider extends FASTElement {
 
     const boundedRatio = Math.min(1, Math.max(0, ratio));
     const rawValue = min + boundedRatio * (max - min);
-    return this.#normalizeValue(String(rawValue));
+    return normalizeSliderValue(String(rawValue), min, max, parseSliderStep(this.step));
   }
 
   #handlePointerMove = (event: PointerEvent): void => {
     if (event.pointerId !== this.#activePointerId) {
+      return;
+    }
+    if (this.effectiveDisabled) {
+      this.#cancelPointerDrag();
       return;
     }
 
@@ -819,6 +797,10 @@ export class VioletSlider extends FASTElement {
     if (event.pointerId !== this.#activePointerId) {
       return;
     }
+    if (this.effectiveDisabled) {
+      this.#cancelPointerDrag();
+      return;
+    }
 
     event.preventDefault();
     // A cancelled pointer has no final position. Commit only what the person saw.
@@ -828,6 +810,12 @@ export class VioletSlider extends FASTElement {
     this.#activePointerId = null;
     this.#teardownPointerListeners();
   };
+
+  #cancelPointerDrag(): void {
+    this.#activePointerId = null;
+    this.#commitPending = false;
+    this.#teardownPointerListeners();
+  }
 
   #teardownPointerListeners(): void {
     this.ownerDocument.removeEventListener("pointermove", this.#handlePointerMove);
@@ -846,8 +834,7 @@ export class VioletSlider extends FASTElement {
   }
 
   get stepAsNumber(): number {
-    const parsed = Number.parseFloat(this.step);
-    return Number.isFinite(parsed) ? parsed : 1;
+    return parseSliderStep(this.step) ?? 0;
   }
 
   get valueAsNumber(): number {
