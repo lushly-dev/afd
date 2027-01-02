@@ -68,6 +68,82 @@ function world(waiting: number[][], answers: Record<string, Answer[]> = {}) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('V4 against time', () => {
+	it('drops an old page after refresh and continues from the refreshed cursor', async () => {
+		const slow = held();
+		const page = (message: number, nextCursor: string | null) =>
+			ok({ messages: [{ message, thread: message, date: 1 }], nextCursor });
+		const { client } = world([[1]], {
+			'mail-message-list': [
+				page(1, 'old'),
+				slow.answer,
+				page(3, 'fresh'),
+				(input) => page(input.cursor === 'fresh' ? 4 : 2, null),
+			],
+		});
+		const view = new ScreeningView(client);
+		await view.open();
+		const more = view.nextMail();
+		await view.refresh();
+		slow.release(page(2, 'stale'));
+		await more;
+		expect(view.mail.map((row) => row.message)).toEqual([3]);
+		await view.nextMail();
+		expect(view.mail.map((row) => row.message)).toEqual([3, 4]);
+	});
+
+	it('keeps loading until the refresh finishes even if an older page fails first', async () => {
+		const page = held();
+		const fresh = held();
+		const { client } = world([[1]], {
+			'mail-message-list': [ok({ messages: [], nextCursor: 'old' }), page.answer, fresh.answer],
+		});
+		const view = new ScreeningView(client);
+		await view.open();
+		const more = view.nextMail();
+		const refreshing = view.refresh();
+		page.release(failed('OFFLINE'));
+		await more;
+		expect(view.loading).toBe(true);
+		expect(view.notice).toBeNull();
+		fresh.release(ok({ messages: [], nextCursor: null }));
+		await refreshing;
+		expect(view.loading).toBe(false);
+	});
+
+	it('overlapping inbox reads show a decision received while closed on the next opening only', async () => {
+		const slow = held();
+		const duplicate = held();
+		const { client } = world([[1]], {
+			'mail-sender-screen-batch': [
+				failed('CONFIRMATION_PENDING', 'Waiting', { details: { notification: 'n-1' } }),
+			],
+			'confirmation-get': [slow.answer, duplicate.answer],
+		});
+		const view = new ScreeningView(client);
+		await view.open();
+		view.choose(1, 'in');
+		await view.decide();
+		const refreshing = view.refresh();
+		const overlapping = view.refresh();
+		view.close();
+		const confirmed = ok({
+			state: 'confirmed',
+			result: decided({ decisions: [{ sender: 1, decision: 'in' }] }),
+		});
+		slow.release(confirmed);
+		await refreshing;
+		expect(view.outstanding).toBe(false);
+		await view.open();
+		expect(view.outcome).toBe('Decided on 1 sender; 1 held message changed class');
+		expect(view.decided).toHaveLength(1);
+		view.close();
+		duplicate.release(confirmed);
+		await overlapping;
+		await view.open();
+		expect(view.outcome).toBe('');
+		expect(view.decided).toEqual([]);
+	});
+
 	it('leaving V4 while its preview is read raises no confirmation, and nothing is decided', async () => {
 		const slow = held();
 		const { client, named } = world([[1]], { 'mail-sender-screen-batch-show': [slow.answer] });
