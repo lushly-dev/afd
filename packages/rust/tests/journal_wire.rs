@@ -404,3 +404,259 @@ async fn replay_reports_divergence_against_a_changed_registry() {
         .collect();
     assert_eq!(paths, ["data.id"]);
 }
+
+#[tokio::test]
+async fn replay_max_differences_zero_and_one_keep_divergence_status_and_counts() {
+    let entries = parse_journal(&fixture_text()).unwrap();
+    let unchanged = entries[4].clone(); // todo-scope: independent of prior todos
+
+    // Exact issue repro: single changed field (data.id) at limits 0 and 1.
+    let mut single_changed = entries[0].clone();
+    single_changed.tape = None;
+    for (limit, expected_paths) in [(0usize, vec![]), (1usize, vec!["data.id"])] {
+        let report = replay_journal(
+            &todo_registry(),
+            std::slice::from_ref(&single_changed),
+            ReplayJournalOptions::default().with_max_differences(limit),
+        )
+        .await;
+        assert!(report.diverged, "limit {limit}");
+        assert_eq!(report.same, 0, "limit {limit}");
+        assert_eq!(report.different, 1, "limit {limit}");
+        assert_eq!(report.errors, 0, "limit {limit}");
+        assert_eq!(report.skipped, 0, "limit {limit}");
+        assert_eq!(
+            report.entries[0].status,
+            ReplayStatus::Different,
+            "limit {limit}"
+        );
+        let paths: Vec<&str> = report.entries[0]
+            .differences
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect();
+        assert_eq!(paths, expected_paths, "limit {limit}");
+    }
+
+    // Two changed fields (data.id and data.title) followed by an unchanged entry.
+    let mut two_changed = single_changed;
+    two_changed.result.data.as_mut().unwrap()["title"] = json!("Different title");
+    let pair = [two_changed, unchanged.clone()];
+
+    for (limit, expected_paths) in [(0usize, vec![]), (1usize, vec!["data.id"])] {
+        let report = replay_journal(
+            &todo_registry(),
+            &pair,
+            ReplayJournalOptions::default().with_max_differences(limit),
+        )
+        .await;
+        assert!(report.diverged, "limit {limit}");
+        assert_eq!(report.same, 1, "limit {limit}");
+        assert_eq!(report.different, 1, "limit {limit}");
+        assert_eq!(report.errors, 0, "limit {limit}");
+        assert_eq!(report.skipped, 0, "limit {limit}");
+        assert_eq!(
+            report.entries[0].status,
+            ReplayStatus::Different,
+            "limit {limit}"
+        );
+        let paths: Vec<&str> = report.entries[0]
+            .differences
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect();
+        assert_eq!(paths, expected_paths, "limit {limit}");
+        assert_eq!(
+            report.entries[1].status,
+            ReplayStatus::Same,
+            "limit {limit}"
+        );
+        assert!(report.entries[1].differences.is_empty(), "limit {limit}");
+    }
+
+    // stop_on_divergence still stops when max_differences is zero.
+    let stopped = replay_journal(
+        &todo_registry(),
+        &pair,
+        ReplayJournalOptions::default()
+            .with_max_differences(0)
+            .with_stop_on_divergence(true),
+    )
+    .await;
+    assert!(stopped.diverged);
+    assert_eq!(stopped.entries.len(), 1);
+    assert_eq!(stopped.entries[0].status, ReplayStatus::Different);
+    assert!(stopped.entries[0].differences.is_empty());
+    assert_eq!(stopped.same, 0);
+    assert_eq!(stopped.different, 1);
+    assert_eq!(stopped.errors, 0);
+    assert_eq!(stopped.skipped, 1);
+
+    // Unchanged entry alone stays Same at limits 0 and 1.
+    for limit in [0usize, 1] {
+        let report = replay_journal(
+            &todo_registry(),
+            std::slice::from_ref(&unchanged),
+            ReplayJournalOptions::default().with_max_differences(limit),
+        )
+        .await;
+        assert!(!report.diverged, "limit {limit}");
+        assert_eq!(report.same, 1, "limit {limit}");
+        assert_eq!(report.different, 0, "limit {limit}");
+        assert_eq!(report.errors, 0, "limit {limit}");
+        assert_eq!(
+            report.entries[0].status,
+            ReplayStatus::Same,
+            "limit {limit}"
+        );
+        assert!(report.entries[0].differences.is_empty(), "limit {limit}");
+    }
+}
+
+#[tokio::test]
+async fn replay_max_differences_zero_and_one_respect_ignored_and_structural_differences() {
+    let entries = parse_journal(&fixture_text()).unwrap();
+
+    // Only an ignored field differs (data.id): Same at limits 0 and 1.
+    let mut ignored_only = entries[0].clone();
+    ignored_only.tape = None;
+    for limit in [0usize, 1] {
+        let report = replay_journal(
+            &todo_registry(),
+            std::slice::from_ref(&ignored_only),
+            ReplayJournalOptions::default()
+                .with_ignore(["metadata.executionTimeMs", "data.id"])
+                .with_max_differences(limit),
+        )
+        .await;
+        assert!(!report.diverged, "limit {limit}");
+        assert_eq!(report.same, 1, "limit {limit}");
+        assert_eq!(report.different, 0, "limit {limit}");
+        assert_eq!(report.errors, 0, "limit {limit}");
+        assert_eq!(
+            report.entries[0].status,
+            ReplayStatus::Same,
+            "limit {limit}"
+        );
+        assert!(report.entries[0].differences.is_empty(), "limit {limit}");
+    }
+
+    // Both an ignored field (data.id) and a non-ignored field (data.title) differ.
+    let mut ignored_and_changed = ignored_only;
+    ignored_and_changed.result.data.as_mut().unwrap()["title"] = json!("Different title");
+    for (limit, expected_paths) in [(0usize, vec![]), (1usize, vec!["data.title"])] {
+        let report = replay_journal(
+            &todo_registry(),
+            std::slice::from_ref(&ignored_and_changed),
+            ReplayJournalOptions::default()
+                .with_ignore(["metadata.executionTimeMs", "data.id"])
+                .with_max_differences(limit),
+        )
+        .await;
+        assert!(report.diverged, "limit {limit}");
+        assert_eq!(report.same, 0, "limit {limit}");
+        assert_eq!(report.different, 1, "limit {limit}");
+        assert_eq!(report.errors, 0, "limit {limit}");
+        assert_eq!(
+            report.entries[0].status,
+            ReplayStatus::Different,
+            "limit {limit}"
+        );
+        let paths: Vec<&str> = report.entries[0]
+            .differences
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect();
+        assert_eq!(paths, expected_paths, "limit {limit}");
+    }
+
+    // Object key removed/added and array element removed/added at limit 0 and 1, with and without ignore.
+    let mut obj_removed = entries[4].clone();
+    obj_removed
+        .result
+        .data
+        .as_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".to_string(), json!(true));
+    let mut obj_added = entries[4].clone();
+    obj_added
+        .result
+        .data
+        .as_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("project");
+    let mut arr_removed = entries[3].clone(); // todo-list on fresh registry returns items: [], count: 0
+    arr_removed.result.data = Some(json!({"items": [{"id": "old"}], "count": 0}));
+    let mut arr_added_list = entries[3].clone();
+    arr_added_list.result.data = Some(json!({"items": [], "count": 1}));
+    let mut arr_changed_list = entries[3].clone();
+    arr_changed_list.result.data.as_mut().unwrap()["items"][1]["title"] = json!("Different dog");
+
+    for (label, case_entries, diff_path) in [
+        ("object removed", vec![obj_removed], "data.extra"),
+        ("object added", vec![obj_added], "data.project"),
+        ("array removed", vec![arr_removed], "data.items[0]"),
+        (
+            "array added",
+            vec![entries[0].clone(), arr_added_list],
+            "data.items[0]",
+        ),
+        (
+            "array element changed",
+            vec![entries[0].clone(), entries[1].clone(), arr_changed_list],
+            "data.items[1].title",
+        ),
+    ] {
+        let target_idx = case_entries.len() - 1;
+        for (limit, expected_paths) in [(0usize, vec![]), (1usize, vec![diff_path])] {
+            let report = replay_journal(
+                &todo_registry(),
+                &case_entries,
+                ReplayJournalOptions::default().with_max_differences(limit),
+            )
+            .await;
+            assert!(report.diverged, "{label} limit {limit}");
+            assert_eq!(report.different, 1, "{label} limit {limit}");
+            assert_eq!(report.same, target_idx, "{label} limit {limit}");
+            assert_eq!(
+                report.entries[target_idx].status,
+                ReplayStatus::Different,
+                "{label} limit {limit}"
+            );
+            let paths: Vec<&str> = report.entries[target_idx]
+                .differences
+                .iter()
+                .map(|d| d.path.as_str())
+                .collect();
+            assert_eq!(paths, expected_paths, "{label} limit {limit}");
+        }
+
+        // Ignoring that path makes the entry Same at limits 0 and 1.
+        for limit in [0usize, 1] {
+            let report = replay_journal(
+                &todo_registry(),
+                &case_entries,
+                ReplayJournalOptions::default()
+                    .with_ignore(["metadata.executionTimeMs", diff_path])
+                    .with_max_differences(limit),
+            )
+            .await;
+            assert!(!report.diverged, "{label} ignored limit {limit}");
+            assert_eq!(report.different, 0, "{label} ignored limit {limit}");
+            assert_eq!(
+                report.same,
+                case_entries.len(),
+                "{label} ignored limit {limit}"
+            );
+            assert_eq!(
+                report.entries[target_idx].status,
+                ReplayStatus::Same,
+                "{label} ignored limit {limit}"
+            );
+        }
+    }
+}

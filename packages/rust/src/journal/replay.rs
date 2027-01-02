@@ -159,7 +159,8 @@ pub struct ReplayEntryReport {
     /// The result of the replay. `None` when `status` is `error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replayed: Option<CommandResult<Value>>,
-    /// The differences, when `status` is `different`.
+    /// Listed differences (at most [`ReplayJournalOptions::max_differences`]), when `status` is
+    /// `different`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub differences: Vec<ReplayDifference>,
     /// Why the entry could not be replayed, when `status` is `error`.
@@ -340,6 +341,9 @@ fn same_scalar(recorded: &Value, replayed: &Value) -> bool {
 }
 
 /// Structural differences between two JSON values, skipping `ignore` paths.
+///
+/// Returns `true` when at least one unignored difference exists, even if `max` is zero so no
+/// differences are pushed into `out`.
 fn diff_json(
     recorded: &Value,
     replayed: &Value,
@@ -347,50 +351,79 @@ fn diff_json(
     ignore: &BTreeSet<&str>,
     out: &mut Vec<ReplayDifference>,
     max: usize,
-) {
-    if out.len() >= max || ignore.contains(path) {
-        return;
+) -> bool {
+    if ignore.contains(path) {
+        return false;
     }
-    let push = |out: &mut Vec<ReplayDifference>, difference: ReplayDifference| {
-        if !ignore.contains(difference.path.as_str()) && out.len() < max {
-            out.push(difference);
+    let record = |out: &mut Vec<ReplayDifference>,
+                  at: &str,
+                  make: fn(String, &Value) -> ReplayDifference,
+                  value: &Value|
+     -> bool {
+        if ignore.contains(at) {
+            return false;
         }
+        if out.len() < max {
+            out.push(make(at.to_string(), value));
+        }
+        true
     };
     match (recorded, replayed) {
         (Value::Array(recorded), Value::Array(replayed)) => {
+            let mut differed = false;
             for index in 0..recorded.len().max(replayed.len()) {
                 let at = format!("{path}[{index}]");
-                match (recorded.get(index), replayed.get(index)) {
+                let found = match (recorded.get(index), replayed.get(index)) {
                     (Some(recorded), Some(replayed)) => {
-                        diff_json(recorded, replayed, &at, ignore, out, max);
+                        diff_json(recorded, replayed, &at, ignore, out, max)
                     }
-                    (Some(recorded), None) => push(out, removed(at, recorded)),
-                    (None, Some(replayed)) => push(out, added(at, replayed)),
-                    (None, None) => {}
+                    (Some(recorded), None) => record(out, &at, removed, recorded),
+                    (None, Some(replayed)) => record(out, &at, added, replayed),
+                    (None, None) => false,
+                };
+                if found {
+                    differed = true;
+                    if out.len() >= max {
+                        break;
+                    }
                 }
             }
+            differed
         }
         (Value::Object(recorded), Value::Object(replayed)) => {
             let keys: BTreeSet<&String> = recorded.keys().chain(replayed.keys()).collect();
+            let mut differed = false;
             for key in keys {
                 let at = child_path(path, key);
-                match (recorded.get(key), replayed.get(key)) {
+                let found = match (recorded.get(key), replayed.get(key)) {
                     (Some(recorded), Some(replayed)) => {
-                        diff_json(recorded, replayed, &at, ignore, out, max);
+                        diff_json(recorded, replayed, &at, ignore, out, max)
                     }
-                    (Some(recorded), None) => push(out, removed(at, recorded)),
-                    (None, Some(replayed)) => push(out, added(at, replayed)),
-                    (None, None) => {}
+                    (Some(recorded), None) => record(out, &at, removed, recorded),
+                    (None, Some(replayed)) => record(out, &at, added, replayed),
+                    (None, None) => false,
+                };
+                if found {
+                    differed = true;
+                    if out.len() >= max {
+                        break;
+                    }
                 }
             }
+            differed
         }
-        _ if same_scalar(recorded, replayed) => {}
-        _ => out.push(ReplayDifference {
-            path: path.to_string(),
-            kind: ReplayDifferenceKind::Changed,
-            recorded: Some(recorded.clone()),
-            replayed: Some(replayed.clone()),
-        }),
+        _ if same_scalar(recorded, replayed) => false,
+        _ => {
+            if out.len() < max {
+                out.push(ReplayDifference {
+                    path: path.to_string(),
+                    kind: ReplayDifferenceKind::Changed,
+                    recorded: Some(recorded.clone()),
+                    replayed: Some(replayed.clone()),
+                });
+            }
+            true
+        }
     }
 }
 
@@ -609,7 +642,7 @@ pub async fn replay_journal(
                     .await;
                 let recorded = serde_json::to_value(&entry.result).unwrap_or(Value::Null);
                 let replayed_value = serde_json::to_value(&replayed).unwrap_or(Value::Null);
-                diff_json(
+                let differed = diff_json(
                     &recorded,
                     &replayed_value,
                     "",
@@ -617,10 +650,10 @@ pub async fn replay_journal(
                     &mut outcome.differences,
                     options.max_differences,
                 );
-                outcome.status = if outcome.differences.is_empty() {
-                    ReplayStatus::Same
-                } else {
+                outcome.status = if differed {
                     ReplayStatus::Different
+                } else {
+                    ReplayStatus::Same
                 };
                 outcome.replayed = Some(replayed);
                 outcome
@@ -701,7 +734,7 @@ mod tests {
     fn diff_stops_at_the_limit() {
         let ignore = BTreeSet::new();
         let mut out = Vec::new();
-        diff_json(
+        let differed = diff_json(
             &json!([1, 2, 3]),
             &json!([4, 5, 6]),
             "",
@@ -709,7 +742,43 @@ mod tests {
             &mut out,
             2,
         );
+        assert!(differed);
         assert_eq!(out.len(), 2);
+
+        let mut none = Vec::new();
+        assert!(diff_json(
+            &json!([1, 2, 3]),
+            &json!([1, 5, 6]),
+            "",
+            &ignore,
+            &mut none,
+            0,
+        ));
+        assert!(none.is_empty());
+
+        let mut capped = Vec::new();
+        assert!(diff_json(
+            &json!([1, 2, 3, 4]),
+            &json!([1, 5, 6, 7]),
+            "",
+            &ignore,
+            &mut capped,
+            2,
+        ));
+        assert_eq!(capped.len(), 2);
+        assert_eq!(capped[0].path, "[1]");
+        assert_eq!(capped[1].path, "[2]");
+
+        let mut equal = Vec::new();
+        assert!(!diff_json(
+            &json!([1, 2]),
+            &json!([1, 2]),
+            "",
+            &ignore,
+            &mut equal,
+            0,
+        ));
+        assert!(equal.is_empty());
     }
 
     #[test]
