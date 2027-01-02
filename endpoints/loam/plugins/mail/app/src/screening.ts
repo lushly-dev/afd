@@ -296,6 +296,8 @@ export class ScreeningView {
 	async nextMail(): Promise<void> {
 		if (this.loading || this.#mailCursor === null) return;
 		const epoch = this.#epoch;
+		const token = this.#token;
+		const current = () => epoch === this.#epoch && token === this.#token;
 		this.loading = true;
 		this.#changed();
 		try {
@@ -303,7 +305,7 @@ export class ScreeningView {
 				messages: ListedMessage[];
 				nextCursor: string | null;
 			}>('mail-message-list', { class: 'unknown', limit: MAIL_PAGE, cursor: this.#mailCursor });
-			if (epoch !== this.#epoch) return;
+			if (!current()) return;
 			if (!read.success || !read.data) {
 				this.notice = explain(read);
 				return;
@@ -312,7 +314,7 @@ export class ScreeningView {
 			this.#mailCursor = read.data.nextCursor;
 			this.mailMore = read.data.nextCursor !== null;
 		} finally {
-			if (epoch === this.#epoch) {
+			if (current()) {
 				this.loading = false;
 				this.#changed();
 			}
@@ -473,9 +475,10 @@ export class ScreeningView {
 		for (const asked of [...this.#asked]) {
 			if (asked.notification) {
 				const settled = await inboxOutcome(this.#client, asked.notification, asked.names);
-				if (!settled) continue;
+				if (!settled || !this.#asked.includes(asked)) continue;
 				this.#drop(asked);
 				this.#take(settled, asked.decisions, asked.names);
+				if (!this.#open) this.#unseen = true;
 				continue;
 			}
 			const read = await this.#client.call<BatchPreview>('mail-sender-screen-batch-show', {
