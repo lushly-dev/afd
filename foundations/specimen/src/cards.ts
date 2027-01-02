@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { type Dirent, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { parseIsoClockMs } from './browser/clock-parse.js';
 import { designCardRecordSchema } from './card-schema.js';
 import {
 	CARD_ID_LENGTH,
@@ -15,7 +16,7 @@ import {
 	type DesignCardSummary,
 } from './card-types.js';
 import { parseDesignCardListRequest } from './card-validate.js';
-import { compareCodeUnits, typedError } from './decisions-store.js';
+import { compareCodeUnits, readDecisionRecord, typedError } from './decisions-store.js';
 import type { SpecimenHostError } from './host.js';
 import { PACK_PATTERNS } from './pack-atoms.js';
 import { PANEL_RUNS_DIR, RUN_ID_PATTERN } from './panel-review-types.js';
@@ -146,20 +147,76 @@ export function deterministicKeepWaiverCardId(
 	return `card-${suffix}`;
 }
 
-function compareCardOrder(a: DesignCardRecord, b: DesignCardRecord): number {
+async function loadApprovedCardDecisionTime(
+	root: string,
+	card: DesignCardRecord,
+	cache: Map<string, string | null>
+): Promise<void> {
+	if (cache.has(card.card)) return;
+	if (card.status !== 'approved' || !card.decision) {
+		cache.set(card.card, null);
+		return;
+	}
+	try {
+		const record = await readDecisionRecord(root, card.decision);
+		if (
+			record.kind === 'card' &&
+			record.card === card.card &&
+			record.chosen === 'approve' &&
+			typeof record.decidedAt === 'string' &&
+			parseIsoClockMs(record.decidedAt) !== null
+		) {
+			cache.set(card.card, record.decidedAt);
+			return;
+		}
+	} catch (error) {
+		if ((error as SpecimenHostError).code !== 'DECISION_NOT_FOUND') throw error;
+	}
+	cache.set(card.card, null);
+}
+
+function cardOrderInstant(
+	card: DesignCardRecord,
+	decidedAtByCard: ReadonlyMap<string, string | null>
+): { ms: number | null; raw: string } {
+	const decidedAt = decidedAtByCard.get(card.card);
+	if (typeof decidedAt === 'string') {
+		const ms = parseIsoClockMs(decidedAt);
+		if (ms !== null) return { ms, raw: decidedAt };
+	}
+	if (card.createdAt !== undefined) {
+		const ms = parseIsoClockMs(card.createdAt);
+		if (ms !== null) return { ms, raw: card.createdAt };
+	}
+	return { ms: null, raw: card.createdAt ?? '' };
+}
+
+function compareCardOrder(
+	a: DesignCardRecord,
+	b: DesignCardRecord,
+	decidedAtByCard: ReadonlyMap<string, string | null>
+): number {
+	const timeA = cardOrderInstant(a, decidedAtByCard);
+	const timeB = cardOrderInstant(b, decidedAtByCard);
+	if (timeA.ms !== null && timeB.ms !== null) {
+		if (timeA.ms !== timeB.ms) return timeA.ms - timeB.ms;
+	} else if ((timeA.ms !== null) !== (timeB.ms !== null)) {
+		return timeA.ms !== null ? 1 : -1;
+	} else {
+		const timeCmp = compareCodeUnits(timeA.raw, timeB.raw);
+		if (timeCmp !== 0) return timeCmp;
+	}
 	const decCmp = compareCodeUnits(a.decision ?? '', b.decision ?? '');
 	if (decCmp !== 0) return decCmp;
-	const timeCmp = compareCodeUnits(a.createdAt ?? '', b.createdAt ?? '');
-	if (timeCmp !== 0) return timeCmp;
 	return compareCodeUnits(a.card, b.card);
 }
 
-function latestApprovedWaiverRemoval(
+function removalMergeCardsForWaiver(
 	persistedCards: readonly DesignCardRecord[],
 	relPath: string,
 	waiverId: string
-): DesignCardRecord | undefined {
-	let latest: DesignCardRecord | undefined;
+): DesignCardRecord[] {
+	const removals: DesignCardRecord[] = [];
 	for (const card of persistedCards) {
 		if (card.status !== 'approved') continue;
 		if (card.patternAction?.kind !== 'merge' || card.patternAction.patternPath !== relPath)
@@ -167,9 +224,29 @@ function latestApprovedWaiverRemoval(
 		const stagedWaivers = Array.isArray(card.patternAction.stagedPattern.waivedKeep)
 			? (card.patternAction.stagedPattern.waivedKeep as Array<{ id?: unknown }>)
 			: [];
-		const stillWaived = stagedWaivers.some((item) => item?.id === waiverId);
-		if (stillWaived) continue;
-		if (!latest || compareCardOrder(card, latest) > 0) {
+		if (stagedWaivers.some((item) => item?.id === waiverId)) continue;
+		removals.push(card);
+	}
+	return removals;
+}
+
+async function latestApprovedWaiverRemoval(
+	root: string,
+	persistedCards: readonly DesignCardRecord[],
+	relPath: string,
+	waiverId: string,
+	decidedAtByCard: Map<string, string | null>
+): Promise<DesignCardRecord | undefined> {
+	const removals = removalMergeCardsForWaiver(persistedCards, relPath, waiverId);
+	if (removals.length === 0) return undefined;
+	if (removals.length === 1) return removals[0];
+	for (const card of removals) {
+		await loadApprovedCardDecisionTime(root, card, decidedAtByCard);
+	}
+	let latest = removals[0] as DesignCardRecord;
+	for (let i = 1; i < removals.length; i++) {
+		const card = removals[i] as DesignCardRecord;
+		if (compareCardOrder(card, latest, decidedAtByCard) > 0) {
 			latest = card;
 		}
 	}
@@ -202,6 +279,7 @@ async function deriveUnpersistedKeepWaiverCards(
 		.map((e) => e.name)
 		.sort(compareCodeUnits);
 
+	const decidedAtByCard = new Map<string, string | null>();
 	const virtualCards: DesignCardRecord[] = [];
 	for (const name of names) {
 		const filePath = join(patternsDir, name, 'pattern.json');
@@ -222,30 +300,38 @@ async function deriveUnpersistedKeepWaiverCards(
 		for (const waiver of parsed.data.waivedKeep) {
 			const reasonHash = waiverReasonHash(waiver.reason);
 			const exactTouch = `${relPath}#${waiver.id}@${reasonHash}`;
-			const latestRemoval = latestApprovedWaiverRemoval(persistedCards, relPath, waiver.id);
+			const latestRemoval = await latestApprovedWaiverRemoval(
+				root,
+				persistedCards,
+				relPath,
+				waiver.id,
+				decidedAtByCard
+			);
 			const epoch = latestRemoval?.card ?? '';
 			const cardId = deterministicKeepWaiverCardId(name, waiver.id, waiver.reason, epoch);
 
 			// Check if an active (non-withdrawn, non-superseded) persisted card already covers this exact waiver content.
-			const matchingPersisted = persistedCards.find((card) => {
-				if (card.status === 'withdrawn') return false;
+			let matchingPersisted: DesignCardRecord | undefined;
+			for (const card of persistedCards) {
+				if (card.status === 'withdrawn') continue;
 				// A rejected merge card never authorizes a hand-authored keep waiver later.
-				if (card.status === 'rejected' && card.patternAction !== undefined) return false;
+				if (card.status === 'rejected' && card.patternAction !== undefined) continue;
 				const matchesId = card.card === cardId;
 				const matchesExactTouch =
 					card.why.trigger === 'keep-waiver' && card.touches.includes(exactTouch);
-				if (!matchesId && !matchesExactTouch) return false;
+				if (!matchesId && !matchesExactTouch) continue;
 				// If the waiver was approved earlier, removed in a later approved merge, and then reintroduced,
 				// that earlier approved card no longer covers the reintroduced waiver.
-				if (
-					card.status === 'approved' &&
-					latestRemoval &&
-					compareCardOrder(card, latestRemoval) < 0
-				) {
-					return false;
+				if (card.status === 'approved' && latestRemoval) {
+					await loadApprovedCardDecisionTime(root, latestRemoval, decidedAtByCard);
+					await loadApprovedCardDecisionTime(root, card, decidedAtByCard);
+					if (compareCardOrder(card, latestRemoval, decidedAtByCard) < 0) {
+						continue;
+					}
 				}
-				return true;
-			});
+				matchingPersisted = card;
+				break;
+			}
 			if (matchingPersisted || activePersistedById.has(cardId)) continue;
 
 			const changeSignature = createHash('sha256')

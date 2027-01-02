@@ -879,4 +879,376 @@ describe('Phase C2: design cards, card-mode decisions, and design releases', () 
 		expect(accepted.cards).toHaveLength(1);
 		expect(accepted.cards[0]?.why.trigger).toBe('keep-waiver');
 	});
+
+	describe('keep-waiver ordering after approved merge removals (#6752)', () => {
+		const patternName = 'select';
+		const relPath = `specimens/patterns/${patternName}/pattern.json`;
+		const waiverId = 'select.keep.arrow';
+		const waiverReason = 'Custom navigation.';
+		const reasonHash = createHash('sha256').update(waiverReason, 'utf8').digest('hex').slice(0, 12);
+		const exactTouch = `${relPath}#${waiverId}@${reasonHash}`;
+		const decisionIdPairs: Array<[string, string]> = [
+			['dec-zzzzzzzzzzzz', 'dec-000000000001'],
+			['dec-000000000001', 'dec-zzzzzzzzzzzz'],
+		];
+
+		const writeWaivedPattern = async (root: string) => {
+			const patternDir = join(root, 'specimens', 'patterns', patternName);
+			await mkdir(patternDir, { recursive: true });
+			await writeFile(
+				join(patternDir, 'pattern.json'),
+				JSON.stringify({
+					pattern: patternName,
+					scope: 'control',
+					waivedKeep: [{ id: waiverId, reason: waiverReason }],
+				})
+			);
+		};
+
+		const writeCardDecision = async (root: string, id: string, card: string, decidedAt: string) => {
+			await mkdir(join(root, 'specimens', 'decisions'), { recursive: true });
+			await writeFile(
+				join(root, 'specimens', 'decisions', `${id}.json`),
+				JSON.stringify({
+					id,
+					kind: 'card',
+					card,
+					question: `Decide ${card}`,
+					chosen: 'approve',
+					reason: 'Approved in test.',
+					decidedAt,
+					decidedBy: { kind: 'person', id: 'alice', channel: 'cli' },
+				})
+			);
+		};
+
+		const makeRemovalMergeCard = (
+			cardId: string,
+			decision: string,
+			createdAt?: string
+		): DesignCardRecord =>
+			makeCard({
+				card: cardId,
+				scope: 'guidance',
+				status: 'approved',
+				decision,
+				...(createdAt !== undefined ? { createdAt } : {}),
+				touches: [relPath],
+				patternAction: {
+					kind: 'merge',
+					library: 'local',
+					pattern: patternName,
+					patternPath: relPath,
+					upstreamLibrary: 'afd-defaults',
+					upstreamPattern: patternName,
+					upstreamVersion: '1.1.0',
+					upstreamDigests: {},
+					upstreamPath: 'upstream/select/pattern.json',
+					stagedPattern: {
+						pattern: patternName,
+						scope: 'control',
+					},
+				},
+			});
+
+		const makeApprovedWaiverCard = (
+			cardId: string,
+			decision: string,
+			createdAt?: string
+		): DesignCardRecord =>
+			makeCard({
+				card: cardId,
+				scope: 'guidance',
+				status: 'approved',
+				decision,
+				...(createdAt !== undefined ? { createdAt } : {}),
+				touches: [relPath, `${relPath}#${waiverId}`, exactTouch],
+				why: {
+					findings: [{ summary: 'Waived keep.', evidence: 'observed' }],
+					reviewerCount: 1,
+					split: '1-0',
+					trigger: 'keep-waiver',
+				},
+			});
+
+		it('reopens a keep-waiver card after an approved merge removes it, regardless of decision id order (#6752)', async () => {
+			// Ordered by decidedAt from decision records: approved virtual keep-waiver has no createdAt,
+			// and the removal merge card was staged earlier than the waiver decision but approved afterward.
+			for (const [approvalDecisionId, removalDecisionId] of decisionIdPairs) {
+				const root = await makeRoot('specimen-waiver-decided-');
+				await writeWaivedPattern(root);
+
+				const initial = await listDesignCards(root, { scope: 'guidance' });
+				expect(initial.cards).toHaveLength(1);
+				const initialCard = await readCardRecord(root, initial.cards[0]?.card as string);
+
+				await writeCardRecord(root, {
+					...initialCard,
+					status: 'approved',
+					decision: approvalDecisionId,
+				});
+				await writeCardDecision(
+					root,
+					approvalDecisionId,
+					initialCard.card,
+					'2026-01-02T10:00:00.000Z'
+				);
+
+				const removalCard = makeRemovalMergeCard(
+					'card-rem000000001',
+					removalDecisionId,
+					'2026-01-01T10:00:00.000Z'
+				);
+				await writeCardRecord(root, removalCard);
+				await writeCardDecision(
+					root,
+					removalDecisionId,
+					removalCard.card,
+					'2026-01-03T10:00:00.000Z'
+				);
+
+				const reopened = await listDesignCards(root, { scope: 'guidance' });
+				expect(reopened.cards).toHaveLength(1);
+				expect(reopened.cards[0]?.why.trigger).toBe('keep-waiver');
+				expect(reopened.cards[0]?.status).toBe('open');
+				expect(reopened.cards[0]?.card).not.toBe(initialCard.card);
+			}
+
+			// Ordered by createdAt fallback when no decision files exist on disk.
+			for (const [approvalDecisionId, removalDecisionId] of decisionIdPairs) {
+				const root = await makeRoot('specimen-waiver-created-');
+				await writeWaivedPattern(root);
+
+				await writeCardRecord(
+					root,
+					makeApprovedWaiverCard(
+						'card-wa1v00000001',
+						approvalDecisionId,
+						'2026-01-01T10:00:00.000Z'
+					)
+				);
+				await writeCardRecord(
+					root,
+					makeRemovalMergeCard('card-rem000000001', removalDecisionId, '2026-01-02T10:00:00.000Z')
+				);
+
+				const reopened = await listDesignCards(root, { scope: 'guidance' });
+				expect(reopened.cards).toHaveLength(1);
+				expect(reopened.cards[0]?.why.trigger).toBe('keep-waiver');
+				expect(reopened.cards[0]?.status).toBe('open');
+			}
+
+			// Multiple removals pick the newest removal by time, not decision id.
+			const multiRoot = await makeRoot('specimen-waiver-multi-rem-');
+			await writeWaivedPattern(multiRoot);
+			await writeCardRecord(
+				multiRoot,
+				makeRemovalMergeCard('card-rem000000001', 'dec-111111111111', '2026-01-01T10:00:00.000Z')
+			);
+			await writeCardRecord(
+				multiRoot,
+				makeApprovedWaiverCard('card-wa1v00000002', 'dec-mmmmmmmmmmmm', '2026-01-02T10:00:00.000Z')
+			);
+			await writeCardRecord(
+				multiRoot,
+				makeRemovalMergeCard('card-rem000000002', 'dec-000000000001', '2026-01-03T10:00:00.000Z')
+			);
+
+			const reopenedAfterSecond = await listDesignCards(multiRoot, { scope: 'guidance' });
+			expect(reopenedAfterSecond.cards).toHaveLength(1);
+			expect(reopenedAfterSecond.cards[0]?.why.trigger).toBe('keep-waiver');
+			expect(reopenedAfterSecond.cards[0]?.status).toBe('open');
+
+			// Explicit timezone offsets whose lexical order disagrees with chronological instant order:
+			// 12:00+02:00 (10:00Z) precedes 11:00Z even though '12' > '11' and dec-z > dec-0.
+			const tzRoot = await makeRoot('specimen-waiver-tz-');
+			await writeWaivedPattern(tzRoot);
+			await writeCardRecord(
+				tzRoot,
+				makeApprovedWaiverCard('card-wa1v00000003', 'dec-zzzzzzzzzzzz', '2026-01-02T12:00:00+02:00')
+			);
+			await writeCardRecord(
+				tzRoot,
+				makeRemovalMergeCard('card-rem000000003', 'dec-000000000001', '2026-01-02T11:00:00Z')
+			);
+			const reopenedTz = await listDesignCards(tzRoot, { scope: 'guidance' });
+			expect(reopenedTz.cards).toHaveLength(1);
+			expect(reopenedTz.cards[0]?.why.trigger).toBe('keep-waiver');
+		});
+
+		it('keeps a keep-waiver covered by an approval recorded after the latest removal, regardless of decision id order (#6752)', async () => {
+			// Tested with decidedAt from decision records (no createdAt on post-removal approval card).
+			for (const [removalDecisionId, postApprovalDecisionId] of decisionIdPairs) {
+				const root = await makeRoot('specimen-waiver-covered-decided-');
+				await writeWaivedPattern(root);
+
+				const removalCard = makeRemovalMergeCard(
+					'card-rem000000001',
+					removalDecisionId,
+					'2026-01-01T10:00:00.000Z'
+				);
+				// Distinct card id so coverage relies on exactTouch + compareCardOrder, not activePersistedById.
+				const postApprovalCard = makeApprovedWaiverCard(
+					'card-wa1v00000009',
+					postApprovalDecisionId
+				);
+				await writeCardRecord(root, removalCard);
+				await writeCardRecord(root, postApprovalCard);
+				await writeCardDecision(
+					root,
+					removalDecisionId,
+					removalCard.card,
+					'2026-01-02T10:00:00.000Z'
+				);
+				await writeCardDecision(
+					root,
+					postApprovalDecisionId,
+					postApprovalCard.card,
+					'2026-01-03T10:00:00.000Z'
+				);
+
+				const openCards = await listDesignCards(root, { scope: 'guidance' });
+				expect(openCards.cards).toEqual([]);
+			}
+
+			// Tested with createdAt fallback (no decision files on disk).
+			for (const [removalDecisionId, postApprovalDecisionId] of decisionIdPairs) {
+				const root = await makeRoot('specimen-waiver-covered-created-');
+				await writeWaivedPattern(root);
+
+				await writeCardRecord(
+					root,
+					makeRemovalMergeCard('card-rem000000001', removalDecisionId, '2026-01-02T10:00:00.000Z')
+				);
+				await writeCardRecord(
+					root,
+					makeApprovedWaiverCard(
+						'card-wa1v00000009',
+						postApprovalDecisionId,
+						'2026-01-03T10:00:00.000Z'
+					)
+				);
+
+				const openCards = await listDesignCards(root, { scope: 'guidance' });
+				expect(openCards.cards).toEqual([]);
+			}
+
+			// Equal instants written with different offsets break ties by decision id.
+			const tieCases: Array<[string, string, number]> = [
+				['dec-000000000001', 'dec-zzzzzzzzzzzz', 0],
+				['dec-zzzzzzzzzzzz', 'dec-000000000001', 1],
+			];
+			for (const [removalDecisionId, approvalDecisionId, expectedOpen] of tieCases) {
+				const root = await makeRoot('specimen-waiver-tie-');
+				await writeWaivedPattern(root);
+				await writeCardRecord(
+					root,
+					makeRemovalMergeCard('card-rem000000001', removalDecisionId, '2026-01-02T10:00:00.000Z')
+				);
+				await writeCardRecord(
+					root,
+					makeApprovedWaiverCard(
+						'card-wa1v00000009',
+						approvalDecisionId,
+						'2026-01-02T12:00:00+02:00'
+					)
+				);
+
+				const result = await listDesignCards(root, { scope: 'guidance' });
+				expect(result.cards).toHaveLength(expectedOpen);
+			}
+		});
+
+		it('ignores mismatched or non-approval decision records when ordering keep-waivers (#6752)', async () => {
+			for (const mismatched of [
+				{ card: 'card-0ther0000001', chosen: 'approve' },
+				{ card: 'card-wa1v00000001', chosen: 'reject' },
+			]) {
+				const root = await makeRoot('specimen-waiver-mismatch-');
+				await writeWaivedPattern(root);
+				await writeCardRecord(
+					root,
+					makeApprovedWaiverCard(
+						'card-wa1v00000001',
+						'dec-zzzzzzzzzzzz',
+						'2026-01-01T10:00:00.000Z'
+					)
+				);
+				await writeCardRecord(
+					root,
+					makeRemovalMergeCard('card-rem000000001', 'dec-000000000001', '2026-01-02T10:00:00.000Z')
+				);
+				await mkdir(join(root, 'specimens', 'decisions'), { recursive: true });
+				await writeFile(
+					join(root, 'specimens', 'decisions', 'dec-zzzzzzzzzzzz.json'),
+					JSON.stringify({
+						id: 'dec-zzzzzzzzzzzz',
+						kind: 'card',
+						card: mismatched.card,
+						question: 'Unrelated or rejected decision',
+						chosen: mismatched.chosen,
+						reason: 'Must not supply approval timestamp.',
+						decidedAt: '2026-01-05T10:00:00.000Z',
+						decidedBy: { kind: 'person', id: 'alice', channel: 'cli' },
+					})
+				);
+
+				const reopened = await listDesignCards(root, { scope: 'guidance' });
+				expect(reopened.cards).toHaveLength(1);
+				expect(reopened.cards[0]?.why.trigger).toBe('keep-waiver');
+			}
+		});
+
+		it('falls back to valid createdAt when a decision timestamp is invalid or lacks a timezone (#6752)', async () => {
+			for (const badDecidedAt of ['2026-02-30T10:00:00Z', '2026-01-05T10:00:00']) {
+				const root = await makeRoot('specimen-waiver-badtime-');
+				await writeWaivedPattern(root);
+				await writeCardRecord(
+					root,
+					makeApprovedWaiverCard(
+						'card-wa1v00000001',
+						'dec-zzzzzzzzzzzz',
+						'2026-01-01T10:00:00.000Z'
+					)
+				);
+				await writeCardRecord(
+					root,
+					makeRemovalMergeCard('card-rem000000001', 'dec-000000000001', '2026-01-02T10:00:00.000Z')
+				);
+				await writeCardDecision(root, 'dec-zzzzzzzzzzzz', 'card-wa1v00000001', badDecidedAt);
+
+				const reopened = await listDesignCards(root, { scope: 'guidance' });
+				expect(reopened.cards).toHaveLength(1);
+				expect(reopened.cards[0]?.why.trigger).toBe('keep-waiver');
+			}
+		});
+
+		it('ignores corrupt decision files referenced only by unrelated cards (#6752)', async () => {
+			const corruptRoot = await makeRoot('specimen-waiver-unrelated-corrupt-');
+			await writeWaivedPattern(corruptRoot);
+			await writeCardRecord(
+				corruptRoot,
+				makeApprovedWaiverCard('card-wa1v00000001', 'dec-zzzzzzzzzzzz', '2026-01-01T10:00:00.000Z')
+			);
+			await writeCardRecord(
+				corruptRoot,
+				makeRemovalMergeCard('card-rem000000001', 'dec-000000000001', '2026-01-02T10:00:00.000Z')
+			);
+			await writeCardRecord(
+				corruptRoot,
+				makeCard({
+					card: 'card-re1000000001',
+					scope: 'release',
+					status: 'approved',
+					decision: 'dec-bad000000001',
+				})
+			);
+			await mkdir(join(corruptRoot, 'specimens', 'decisions'), { recursive: true });
+			await writeFile(join(corruptRoot, 'specimens', 'decisions', 'dec-bad000000001.json'), '{');
+
+			const listed = await listDesignCards(corruptRoot, { scope: 'guidance' });
+			expect(listed.cards).toHaveLength(1);
+			expect(listed.cards[0]?.why.trigger).toBe('keep-waiver');
+		});
+	});
 });
