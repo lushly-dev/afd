@@ -10,6 +10,50 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+function viewportInlineStart(viewport: HTMLElement): { rtl: boolean; start: number } {
+  const rect = viewport.getBoundingClientRect();
+  const rtl = getComputedStyle(viewport).direction === "rtl";
+  return {
+    rtl,
+    start: rtl
+      ? rect.left + viewport.clientLeft + viewport.clientWidth
+      : rect.left + viewport.clientLeft,
+  };
+}
+
+function slideStartOffset(carousel: VioletCarousel, index: number): number {
+  const viewport = carousel.shadowRoot?.querySelector(".viewport") as HTMLElement;
+  const slide = carousel.children[index] as HTMLElement;
+  const { rtl, start } = viewportInlineStart(viewport);
+  const slideRect = slide.getBoundingClientRect();
+  return Math.abs((rtl ? slideRect.right : slideRect.left) - start);
+}
+
+function visibleSlideIndex(carousel: VioletCarousel): number {
+  const slides = Array.from(carousel.children) as HTMLElement[];
+  let nearest = 0;
+  let best = Number.POSITIVE_INFINITY;
+  slides.forEach((_, index) => {
+    const distance = slideStartOffset(carousel, index);
+    if (distance < best) {
+      best = distance;
+      nearest = index;
+    }
+  });
+  return nearest;
+}
+
+function dotStates(
+  carousel: VioletCarousel,
+): Array<{ label: string | null; pressed: string | null }> {
+  return Array.from(carousel.shadowRoot?.querySelectorAll<HTMLButtonElement>(".dot") ?? []).map(
+    (dot) => ({
+      label: dot.getAttribute("aria-label"),
+      pressed: dot.getAttribute("aria-pressed"),
+    }),
+  );
+}
+
 /** Waits for the viewport's scroll to end, or 1.5 s when it does not move, and two frames more. */
 async function scrollSettled(carousel: VioletCarousel): Promise<void> {
   const viewport = carousel.shadowRoot?.querySelector(".viewport");
@@ -271,6 +315,245 @@ describe("violet-carousel", () => {
 
     const controls = carousel.shadowRoot?.querySelector(".controls") as HTMLElement | null;
     expect(controls?.hidden).toBe(true);
+  });
+
+  it("starts scrolled to the slide active-index names without emitting change (#6713)", async () => {
+    await customElements.whenDefined("violet-carousel");
+    const carousel = document.createElement("violet-carousel") as VioletCarousel;
+    carousel.setAttribute("label", "Initial slide carousel");
+    carousel.setAttribute("active-index", "1");
+    carousel.innerHTML = `
+      <section data-label="Slide one">Slide one</section>
+      <section data-label="Slide two">Slide two</section>
+      <section data-label="Slide three">Slide three</section>
+    `;
+
+    const heard: unknown[] = [];
+    carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+    document.body.append(carousel);
+    await nextFrame();
+    await nextFrame();
+
+    const slides = Array.from(carousel.children) as HTMLElement[];
+    expect(carousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(slideStartOffset(carousel, 1)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, true]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "true" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(carousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(heard).toEqual([]);
+  });
+
+  it("aligns to active-index when revealed from display: none without emitting change (#6713)", async () => {
+    await customElements.whenDefined("violet-carousel");
+    const wrapper = document.createElement("div");
+    wrapper.style.display = "none";
+    const hiddenCarousel = document.createElement("violet-carousel") as VioletCarousel;
+    hiddenCarousel.setAttribute("label", "Hidden carousel");
+    hiddenCarousel.setAttribute("active-index", "1");
+    hiddenCarousel.innerHTML = `
+      <section data-label="Slide one">Slide one</section>
+      <section data-label="Slide two">Slide two</section>
+      <section data-label="Slide three">Slide three</section>
+    `;
+    const hiddenHeard: unknown[] = [];
+    hiddenCarousel.addEventListener("change", (event) =>
+      hiddenHeard.push((event as CustomEvent).detail),
+    );
+    wrapper.append(hiddenCarousel);
+    document.body.append(wrapper);
+    await nextFrame();
+    await nextFrame();
+
+    wrapper.style.display = "";
+    await nextFrame();
+    await nextFrame();
+
+    const hiddenSlides = Array.from(hiddenCarousel.children) as HTMLElement[];
+    expect(hiddenCarousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(hiddenCarousel)).toBe(1);
+    expect(slideStartOffset(hiddenCarousel, 1)).toBeLessThanOrEqual(1);
+    expect(hiddenSlides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, true]);
+    expect(dotStates(hiddenCarousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "true" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(hiddenHeard).toEqual([]);
+  });
+
+  it("scrolls to the active slide and updates state in right-to-left (#6713)", async () => {
+    const carousel = await renderCarousel(`
+      <div dir="rtl">
+        <violet-carousel label="RTL carousel">
+          <section data-label="Slide one">Slide one</section>
+          <section data-label="Slide two">Slide two</section>
+          <section data-label="Slide three">Slide three</section>
+        </violet-carousel>
+      </div>
+    `);
+
+    const viewport = carousel.shadowRoot?.querySelector(".viewport") as HTMLElement;
+    const slides = Array.from(carousel.children) as HTMLElement[];
+    const heard: unknown[] = [];
+    carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+    expect(carousel.activeIndex).toBe(0);
+    expect(visibleSlideIndex(carousel)).toBe(0);
+    expect(slideStartOffset(carousel, 0)).toBeLessThanOrEqual(1);
+
+    carousel.next();
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(1);
+    expect(viewport.scrollLeft).toBeLessThan(0);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(slideStartOffset(carousel, 1)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, true]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "true" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+
+    const thirdDot = carousel.shadowRoot?.querySelectorAll<HTMLButtonElement>(".dot")[2];
+    thirdDot?.click();
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(2);
+    expect(visibleSlideIndex(carousel)).toBe(2);
+    expect(slideStartOffset(carousel, 2)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, true, false]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "false" },
+      { label: "Go to Slide three", pressed: "true" },
+    ]);
+
+    carousel.previous();
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(slideStartOffset(carousel, 1)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, true]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "true" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+
+    viewport.scrollTo({ left: 0, behavior: "instant" });
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(0);
+    expect(visibleSlideIndex(carousel)).toBe(0);
+    expect(slideStartOffset(carousel, 0)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([false, true, true]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "true" },
+      { label: "Go to Slide two", pressed: "false" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+
+    const maxNegativeOffset = -(viewport.scrollWidth - viewport.clientWidth);
+    expect(maxNegativeOffset).toBeLessThan(0);
+    viewport.scrollTo({ left: maxNegativeOffset, behavior: "instant" });
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(2);
+    expect(visibleSlideIndex(carousel)).toBe(2);
+    expect(slideStartOffset(carousel, 2)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, true, false]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "false" },
+      { label: "Go to Slide three", pressed: "true" },
+    ]);
+    expect(heard).toEqual([
+      { activeIndex: 1 },
+      { activeIndex: 2 },
+      { activeIndex: 1 },
+      { activeIndex: 0 },
+      { activeIndex: 2 },
+    ]);
+  });
+
+  it("rebuilds dots, labels, and visible slide alignment when slidesPerView changes (#6713)", async () => {
+    const carousel = await renderCarousel();
+    const slides = Array.from(carousel.children) as HTMLElement[];
+
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "true" },
+      { label: "Go to Slide two", pressed: "false" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+
+    carousel.slidesPerView = 2;
+    await nextFrame();
+
+    expect(carousel.currentSlideStatus).toBe("Showing slides 1 through 2 of 3");
+    expect(carousel.activeIndex).toBe(0);
+    expect(visibleSlideIndex(carousel)).toBe(0);
+    expect(slideStartOffset(carousel, 0)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([false, false, true]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to slides 1 through 2", pressed: "true" },
+      { label: "Go to slides 2 through 3", pressed: "false" },
+    ]);
+
+    const secondDot = carousel.shadowRoot?.querySelectorAll<HTMLButtonElement>(".dot")[1];
+    secondDot?.click();
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(slideStartOffset(carousel, 1)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, false]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to slides 1 through 2", pressed: "false" },
+      { label: "Go to slides 2 through 3", pressed: "true" },
+    ]);
+
+    carousel.slidesPerView = 1;
+    await nextFrame();
+
+    expect(carousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(slideStartOffset(carousel, 1)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, true]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to Slide one", pressed: "false" },
+      { label: "Go to Slide two", pressed: "true" },
+      { label: "Go to Slide three", pressed: "false" },
+    ]);
+  });
+
+  it("snaps immediately when slidesPerView clamps activeIndex (#6713)", async () => {
+    const carousel = await renderCarousel();
+    const slides = Array.from(carousel.children) as HTMLElement[];
+
+    carousel.activeIndex = 2;
+    carousel.slidesPerView = 2;
+    await nextFrame();
+
+    expect(carousel.activeIndex).toBe(1);
+    expect(visibleSlideIndex(carousel)).toBe(1);
+    expect(slideStartOffset(carousel, 1)).toBeLessThanOrEqual(1);
+    expect(slides.map((slide) => slide.hasAttribute("inert"))).toEqual([true, false, false]);
+    expect(dotStates(carousel)).toEqual([
+      { label: "Go to slides 1 through 2", pressed: "false" },
+      { label: "Go to slides 2 through 3", pressed: "true" },
+    ]);
   });
 
   describe("native key handling", () => {

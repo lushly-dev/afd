@@ -2603,7 +2603,7 @@
                 {
                   "name": "options",
                   "type": {
-                    "text": "{ scroll: boolean }"
+                    "text": "{ scroll: boolean; behavior?: ScrollBehavior }"
                   }
                 }
               ]
@@ -2627,6 +2627,16 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "#clearRevealObserver",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "#connected",
               "privacy": "private",
@@ -2634,6 +2644,15 @@
                 "text": "boolean"
               },
               "default": "false"
+            },
+            {
+              "kind": "field",
+              "name": "#connectFrame",
+              "privacy": "private",
+              "type": {
+                "text": "number"
+              },
+              "default": "0"
             },
             {
               "kind": "method",
@@ -2664,6 +2683,31 @@
               "readonly": true
             },
             {
+              "kind": "method",
+              "name": "#observeViewportReveal",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "viewport",
+                  "type": {
+                    "text": "HTMLElement"
+                  }
+                },
+                {
+                  "name": "behavior",
+                  "optional": true,
+                  "type": {
+                    "text": "ScrollBehavior"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "#pageStarts",
               "privacy": "private",
@@ -2671,6 +2715,15 @@
                 "text": "number[]"
               },
               "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#pendingScrollBehavior",
+              "privacy": "private",
+              "type": {
+                "text": "ScrollBehavior | undefined"
+              },
+              "default": "undefined"
             },
             {
               "kind": "method",
@@ -2681,6 +2734,15 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "#resizeObserver",
+              "privacy": "private",
+              "type": {
+                "text": "ResizeObserver | null"
+              },
+              "default": "null"
             },
             {
               "kind": "method",
@@ -2765,6 +2827,13 @@
                   "type": {
                     "text": "number"
                   }
+                },
+                {
+                  "name": "behavior",
+                  "optional": true,
+                  "type": {
+                    "text": "ScrollBehavior"
+                  }
                 }
               ]
             },
@@ -2825,6 +2894,24 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "#viewportInlineStart",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "{ rtl: boolean; start: number }"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "viewport",
+                  "type": {
+                    "text": "HTMLElement"
+                  }
+                }
+              ]
             },
             {
               "kind": "field",
