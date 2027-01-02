@@ -1570,6 +1570,7 @@ export class VioletPagination extends FASTElement {
 	siblingCount: number;
 	boundaryCount: number;
 	connectedCallback(): void;
+	disabledChanged(): void;
 	pageChanged(): void;
 	pageCountChanged(): void;
 	siblingCountChanged(): void;
@@ -5902,6 +5903,7 @@ export class VioletPagination extends FASTElement {
 	siblingCount: number;
 	boundaryCount: number;
 	connectedCallback(): void;
+	disabledChanged(): void;
 	pageChanged(): void;
 	pageCountChanged(): void;
 	siblingCountChanged(): void;

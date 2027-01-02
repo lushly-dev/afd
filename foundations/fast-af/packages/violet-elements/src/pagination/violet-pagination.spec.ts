@@ -55,12 +55,86 @@ describe("violet-pagination", () => {
     expect(heard).toEqual([["change", { page: 3 }]]);
   });
 
-  it("renders collapsed ranges for larger page counts", async () => {
+  it("renders collapsed ranges and the full page sequence for page 8 of 20", async () => {
     const pagination = await renderPagination(`
             <violet-pagination page="8" page-count="20" sibling-count="1" boundary-count="1"></violet-pagination>
         `);
 
-    const ellipses = pagination.shadowRoot?.querySelectorAll(".ellipsis");
-    expect(ellipses?.length).toBeGreaterThan(0);
+    const labels = Array.from(pagination.shadowRoot?.querySelectorAll(".list > li") ?? [], (item) =>
+      item.textContent?.trim(),
+    );
+    expect(labels).toEqual(["Previous", "1", "...", "7", "8", "9", "...", "20", "Next"]);
+    expect(pagination.shadowRoot?.querySelectorAll(".ellipsis").length).toBe(2);
+  });
+
+  it("refreshes button disabled state when disabled changes with no other change", async () => {
+    const pagination = await renderPagination(`
+            <violet-pagination disabled page="1" page-count="3"></violet-pagination>
+        `);
+
+    const buttonStates = () =>
+      Array.from(
+        pagination.shadowRoot?.querySelectorAll<HTMLButtonElement>(".button") ?? [],
+        (button) => [button.textContent?.trim(), button.disabled],
+      );
+
+    expect(buttonStates()).toEqual([
+      ["Previous", true],
+      ["1", true],
+      ["2", true],
+      ["3", true],
+      ["Next", true],
+    ]);
+
+    pagination.disabled = false;
+    await nextFrame();
+
+    expect(buttonStates()).toEqual([
+      ["Previous", true],
+      ["1", true],
+      ["2", false],
+      ["3", false],
+      ["Next", false],
+    ]);
+
+    pagination.disabled = true;
+    await nextFrame();
+
+    expect(buttonStates()).toEqual([
+      ["Previous", true],
+      ["1", true],
+      ["2", true],
+      ["3", true],
+      ["Next", true],
+    ]);
+  });
+
+  it("shows one page for counts of zero and one without duplicating page numbers", async () => {
+    const threePages = await renderPagination(`
+            <violet-pagination page="1" page-count="3" sibling-count="1" boundary-count="1"></violet-pagination>
+        `);
+    expect(
+      Array.from(threePages.shadowRoot?.querySelectorAll(".list > li") ?? [], (item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Previous", "1", "2", "3", "Next"]);
+
+    const zeroPages = await renderPagination(`
+            <violet-pagination page="1" page-count="0"></violet-pagination>
+        `);
+    expect(
+      Array.from(zeroPages.shadowRoot?.querySelectorAll(".list > li") ?? [], (item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Previous", "1", "Next"]);
+
+    const onePage = await renderPagination(`
+            <violet-pagination page="1" page-count="1"></violet-pagination>
+        `);
+    expect(
+      Array.from(onePage.shadowRoot?.querySelectorAll(".list > li") ?? [], (item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Previous", "1", "Next"]);
   });
 });

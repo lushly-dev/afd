@@ -202,6 +202,13 @@ export class VioletPagination extends FASTElement {
     this.#renderItems();
   }
 
+  public disabledChanged(): void {
+    if (!this.isConnected || this.#synchronizing) {
+      return;
+    }
+    this.#renderItems();
+  }
+
   public pageChanged(): void {
     if (!this.isConnected || this.#synchronizing) {
       return;
@@ -435,7 +442,17 @@ function buildPageSequence(
 
   items.push(...endPages);
 
-  return Array.from(new Set(items));
+  const seenPages = new Set<number>();
+  return items.filter((item) => {
+    if (item === "ellipsis") {
+      return true;
+    }
+    if (seenPages.has(item)) {
+      return false;
+    }
+    seenPages.add(item);
+    return true;
+  });
 }
 
 function range(start: number, end: number): number[] {
