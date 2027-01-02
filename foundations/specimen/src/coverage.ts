@@ -266,7 +266,12 @@ function componentCoverage(
 			.filter(({ observation }) =>
 				observation.channels.events.history.some((event) => event.type === name)
 			)
-			.flatMap(({ id }) => targets.filter((target) => target.specimen === id).slice(0, 1));
+			.flatMap(({ id, observation }) => {
+				const element = observation.channels.elements.find((item) => item.tag === schema.tag);
+				return element
+					? [{ specimen: id, checkpoint: observation.manifest.checkpoint.name, element }]
+					: [];
+			});
 		obligations.push(
 			seen.length
 				? obligation(`event:${name}`, 'event', seen, '')
@@ -317,7 +322,7 @@ function unproven(
 	if (!ran.some(onTarget)) return `No expectation it names is about '${claim.target}'.`;
 	if (id.startsWith('event:')) {
 		const name = id.slice('event:'.length);
-		if (!ran.some((record) => record.kind === 'event' && record.event === name))
+		if (!ran.some((record) => record.kind === 'event' && record.event === name && !record.absent))
 			return `No expectation it names saw the event '${name}'.`;
 	}
 	if (id.startsWith('command:')) {

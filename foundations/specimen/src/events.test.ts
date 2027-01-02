@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSpecimenBench, type SpecimenBench } from './bench.js';
+import { observationSchema } from './schema.js';
 
 const fixtures = resolve(import.meta.dirname, '../fixtures/events');
 const compat = resolve(import.meta.dirname, '../compat');
@@ -18,8 +19,9 @@ describe('declared events and the context matrix', () => {
 
 	it('holds an event that must not happen, and fails when it does', async () => {
 		const held = await bench.render({ id: 'stays-inert', checkpoint: 'after-run' });
+		expect(() => observationSchema.parse(held)).not.toThrow();
 		expect(held.channels.evidence.expectations).toEqual([
-			{ id: 'inert', kind: 'event', target: 'control', event: 'click' },
+			{ id: 'inert', kind: 'event', target: 'control', event: 'click', absent: true },
 		]);
 		await expect(bench.render({ id: 'not-inert', checkpoint: 'after-run' })).rejects.toThrow(
 			"Expected no event 'click' on 'control' since step 'activate'; one fired."

@@ -240,6 +240,7 @@ export const observationSchema = z
 									]),
 									target: z.string().nullable(),
 									event: z.string().optional(),
+									absent: z.boolean().optional(),
 									detail: z.unknown().optional(),
 								})
 								.strict()
