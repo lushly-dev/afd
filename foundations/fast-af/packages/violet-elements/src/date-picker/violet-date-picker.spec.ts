@@ -413,6 +413,45 @@ describe("violet-date-picker", () => {
       expect(events).toEqual([]);
     });
 
+    it("stays closed without emitting open-change when connected or reconnected while disabled with open set", async () => {
+      document.body.innerHTML = "";
+      const events: boolean[] = [];
+      const onOpenChange = (event: Event) =>
+        events.push((event as CustomEvent<{ open: boolean }>).detail.open);
+      document.body.addEventListener("open-change", onOpenChange);
+
+      try {
+        const direct = document.createElement("violet-date-picker") as VioletDatePicker;
+        direct.label = "Planting window";
+        direct.disabled = true;
+        direct.open = true;
+        document.body.append(direct);
+        await customElements.whenDefined("violet-date-picker");
+        await nextFrame();
+        expect(direct.open).toBe(false);
+        expect(getPanel(direct).hidden).toBe(true);
+        expect(getCalendar(direct).disabled).toBe(true);
+
+        // Reconnect while open after moving into a disabled fieldset.
+        direct.disabled = false;
+        direct.open = true;
+        await nextFrame();
+        events.length = 0;
+        direct.remove();
+        const fieldset = document.createElement("fieldset");
+        fieldset.disabled = true;
+        fieldset.append(direct);
+        document.body.append(fieldset);
+        await nextFrame();
+        expect(direct.open).toBe(false);
+        expect(getPanel(direct).hidden).toBe(true);
+        expect(getCalendar(direct).disabled).toBe(true);
+        expect(events).toEqual([]);
+      } finally {
+        document.body.removeEventListener("open-change", onOpenChange);
+      }
+    });
+
     it("opens and closes, updating aria-expanded, the panel and emitting open-change", async () => {
       const picker = await renderDatePicker();
       const handler = vi.fn();
@@ -546,6 +585,148 @@ describe("violet-date-picker", () => {
       expect(picker.open).toBe(false);
       expect(getInput(picker).disabled).toBe(true);
       expect(getToggle(picker).disabled).toBe(true);
+    });
+
+    it("ignores direct open property and attribute writes while disabled", async () => {
+      const picker = await renderDatePicker((element) => {
+        element.disabled = true;
+      });
+      const openChanges = vi.fn();
+      picker.addEventListener("open-change", openChanges);
+
+      picker.open = true;
+      picker.setAttribute("open", "");
+      await nextFrame();
+
+      expect(picker.open).toBe(false);
+      expect(picker.hasAttribute("open")).toBe(false);
+      expect(getPanel(picker).hidden).toBe(true);
+      expect(getCalendar(picker).disabled).toBe(true);
+      expect(openChanges).not.toHaveBeenCalled();
+    });
+
+    it("syncs calendar disabled state and form state before open-change fires on disable", async () => {
+      const { form, picker } = await renderInForm((element) => {
+        element.value = "2026-03-23";
+      });
+      picker.show();
+      await nextFrame();
+
+      const observed: Array<{ calendarDisabled: boolean; inFormData: boolean }> = [];
+      picker.addEventListener("open-change", () => {
+        observed.push({
+          calendarDisabled: getCalendar(picker).disabled,
+          inFormData: new FormData(form).has("planting"),
+        });
+      });
+
+      picker.disabled = true;
+      await nextFrame();
+
+      expect(observed).toEqual([{ calendarDisabled: true, inFormData: false }]);
+    });
+
+    it("closes the open calendar with a reasonless open-change when disabled and ignores picks", async () => {
+      const picker = await renderDatePicker();
+      picker.show();
+      await nextFrame();
+
+      const openChanges: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      const input = vi.fn();
+      const change = vi.fn();
+      const bodyChange = vi.fn();
+      picker.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        openChanges.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+      picker.addEventListener("input", input);
+      picker.addEventListener("change", change);
+      document.body.addEventListener("change", bodyChange);
+
+      try {
+        picker.disabled = true;
+        expect(picker.open).toBe(false);
+        expect(getPanel(picker).hidden).toBe(true);
+
+        // A pick attempted before the next template flush must still be ignored.
+        calendarDay(picker, "2026-03-25").click();
+        await nextFrame();
+
+        expect(picker.open).toBe(false);
+        expect(getPanel(picker).hidden).toBe(true);
+        expect(getPanel(picker).matches(":popover-open")).toBe(false);
+        expect(getToggle(picker).getAttribute("aria-expanded")).toBe("false");
+        expect(openChanges).toEqual([{ open: false, hasReason: false }]);
+        expect(getCalendar(picker).disabled).toBe(true);
+        expect(calendarDay(picker, "2026-03-25").disabled).toBe(true);
+
+        calendarDay(picker, "2026-03-25").click();
+        getCalendar(picker).handleDaySelect("2026-03-25");
+        picker.handleCalendarChange(
+          new CustomEvent("change", { detail: { value: "2026-03-25" }, bubbles: true }),
+        );
+        await nextFrame();
+
+        expect(picker.value).toBe("2026-03-23");
+        expect(getCalendar(picker).value).toBe("2026-03-23");
+        expect(input).not.toHaveBeenCalled();
+        expect(change).not.toHaveBeenCalled();
+        expect(bodyChange).not.toHaveBeenCalled();
+      } finally {
+        document.body.removeEventListener("change", bodyChange);
+      }
+    });
+
+    it("closes the open calendar with a reasonless open-change when a parent fieldset is disabled and ignores picks", async () => {
+      document.body.innerHTML = "";
+      const form = document.createElement("form");
+      const fieldset = document.createElement("fieldset");
+      const picker = document.createElement("violet-date-picker") as VioletDatePicker;
+      picker.label = "Planting date";
+      picker.name = "planting";
+      picker.value = "2026-03-23";
+      picker.min = "2026-03-01";
+      picker.max = "2026-04-15";
+      fieldset.append(picker);
+      form.append(fieldset);
+      document.body.append(form);
+      await customElements.whenDefined("violet-date-picker");
+      await nextFrame();
+
+      picker.show();
+      await nextFrame();
+
+      const openChanges: Array<{ open: boolean; reason?: string; hasReason: boolean }> = [];
+      const input = vi.fn();
+      const change = vi.fn();
+      picker.addEventListener("open-change", (event) => {
+        const detail = (event as CustomEvent<{ open: boolean; reason?: string }>).detail;
+        openChanges.push({ ...detail, hasReason: Object.hasOwn(detail, "reason") });
+      });
+      picker.addEventListener("input", input);
+      picker.addEventListener("change", change);
+
+      fieldset.disabled = true;
+      await nextFrame();
+
+      expect(picker.open).toBe(false);
+      expect(getPanel(picker).hidden).toBe(true);
+      expect(getPanel(picker).matches(":popover-open")).toBe(false);
+      expect(getToggle(picker).getAttribute("aria-expanded")).toBe("false");
+      expect(openChanges).toEqual([{ open: false, hasReason: false }]);
+      expect(getCalendar(picker).disabled).toBe(true);
+      expect(calendarDay(picker, "2026-03-25").disabled).toBe(true);
+
+      calendarDay(picker, "2026-03-25").click();
+      getCalendar(picker).handleDaySelect("2026-03-25");
+      picker.handleCalendarChange(
+        new CustomEvent("change", { detail: { value: "2026-03-25" }, bubbles: true }),
+      );
+      await nextFrame();
+
+      expect(picker.value).toBe("2026-03-23");
+      expect(input).not.toHaveBeenCalled();
+      expect(change).not.toHaveBeenCalled();
     });
 
     it("closes when the pointer goes down outside and stays open for presses inside", async () => {

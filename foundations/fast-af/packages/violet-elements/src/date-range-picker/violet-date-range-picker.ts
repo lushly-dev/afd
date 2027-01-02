@@ -33,6 +33,7 @@ export type VioletDateRangePickerDensity = VioletControlDensity;
 export type VioletDateRangePickerSize = VioletControlDensity;
 
 let violetDateRangePickerCount = 0;
+const revertingOpen = new WeakSet<VioletDateRangePicker>();
 
 const styles = css`
     ${violetFieldTokenDefaults}
@@ -243,6 +244,7 @@ const template = html<VioletDateRangePicker>`
                     end="${(x) => x.end}"
                     min="${(x) => x.min}"
                     max="${(x) => x.max}"
+                    ?disabled="${(x) => x.disabled}"
                     @input="${(x, c) => x.handleCalendarInput(c.event)}"
                     @change="${(x, c) => x.handleCalendarChange(c.event as CustomEvent<{ start?: string; end?: string }>)}"
                 ></violet-calendar>
@@ -353,6 +355,10 @@ export class VioletDateRangePicker extends FASTElement {
   }
 
   public connectedCallback(): void {
+    if (this.disabled && this.open) {
+      this.open = false;
+      this.removeAttribute("open");
+    }
     super.connectedCallback();
     this.ownerDocument.addEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.addEventListener("resize", this.#handleViewportChange);
@@ -405,6 +411,19 @@ export class VioletDateRangePicker extends FASTElement {
   }
 
   public openChanged(): void {
+    if (revertingOpen.has(this)) {
+      return;
+    }
+    if (this.open && this.disabled) {
+      revertingOpen.add(this);
+      try {
+        this.open = false;
+        this.removeAttribute("open");
+      } finally {
+        revertingOpen.delete(this);
+      }
+      return;
+    }
     this.#applyOpenState(true);
   }
 
@@ -421,7 +440,13 @@ export class VioletDateRangePicker extends FASTElement {
   }
 
   public disabledChanged(): void {
+    if (this.calendarElement) {
+      this.calendarElement.disabled = this.disabled;
+    }
     this.#describedBy.schedule();
+    if (this.disabled && this.open) {
+      this.#hide();
+    }
   }
 
   /**
@@ -489,6 +514,9 @@ export class VioletDateRangePicker extends FASTElement {
   }
 
   public handleTriggerClick(): void {
+    if (this.disabled) {
+      return;
+    }
     this.open ? this.#hide("trigger") : this.#show("trigger");
   }
 
@@ -570,6 +598,9 @@ export class VioletDateRangePicker extends FASTElement {
 
   public handleCalendarChange(event: CustomEvent<{ start?: string; end?: string }>): void {
     event.stopPropagation();
+    if (this.disabled) {
+      return;
+    }
     const start = event.detail?.start ?? "";
     const end = event.detail?.end ?? "";
     if (start === this.start && end === this.end) {
