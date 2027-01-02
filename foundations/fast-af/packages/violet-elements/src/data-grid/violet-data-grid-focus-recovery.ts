@@ -59,6 +59,7 @@ export function scrollCellIntoScrollContainer(
   cell: HTMLElement | null,
   scrollContainer: HTMLDivElement | null,
   virtualize: boolean,
+  stickyHeader = false,
 ): void {
   if (!cell || !scrollContainer) {
     return;
@@ -73,12 +74,23 @@ export function scrollCellIntoScrollContainer(
     scrollContainer.scrollLeft += cellRect.right - right;
   }
   if (!virtualize) {
-    const top = scrollRect.top + scrollContainer.clientTop;
-    const bottom = top + scrollContainer.clientHeight;
+    const contentTop = scrollRect.top + scrollContainer.clientTop;
+    const bottom = contentTop + scrollContainer.clientHeight;
+    const headerBottom = stickyHeader
+      ? scrollContainer
+          .querySelector<HTMLElement>(
+            "thead th[data-column-id], thead th.selection-header:not([hidden])",
+          )
+          ?.getBoundingClientRect().bottom
+      : undefined;
+    const top =
+      headerBottom !== undefined
+        ? Math.min(bottom, Math.max(contentTop, headerBottom))
+        : contentTop;
     if (cellRect.top < top) {
       scrollContainer.scrollTop += cellRect.top - top;
     } else if (cellRect.bottom > bottom) {
-      scrollContainer.scrollTop += cellRect.bottom - bottom;
+      scrollContainer.scrollTop += Math.min(cellRect.bottom - bottom, cellRect.top - top);
     }
   }
 }
@@ -288,6 +300,7 @@ export function resolvePostRenderCellFocus(options: {
   gridCellFocusGeneration: number;
   activeCell: HTMLTableCellElement | null;
   clearPendingGridFocus: () => void;
+  ensureCellVisible?: (cell: HTMLTableCellElement) => void;
   parkFocusOnScrollContainer: () => void;
 }): void {
   if (options.pendingGridFocus) {
@@ -297,6 +310,7 @@ export function resolvePostRenderCellFocus(options: {
         isDocumentFocusAvailableForGrid(options.grid, options.ownerDocument) ||
         options.shadowRoot?.activeElement
       ) {
+        options.ensureCellVisible?.(options.activeCell);
         options.activeCell.focus({ preventScroll: true });
       }
     }
@@ -317,6 +331,7 @@ export function resolvePostRenderCellFocus(options: {
 
 export function scrollGridLocationIntoView(options: {
   virtualize: boolean;
+  stickyHeader?: boolean;
   rowIndex: number | undefined;
   colIndex?: number | undefined;
   hasColumnMetrics?: boolean;
@@ -339,6 +354,7 @@ export function scrollGridLocationIntoView(options: {
       options.getCellElement(),
       options.getScrollContainer(),
       options.virtualize,
+      options.stickyHeader,
     );
   });
 }

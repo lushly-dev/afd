@@ -19,6 +19,7 @@ import {
   resolvePendingRowModeFocusTarget,
   resolvePostRenderCellFocus,
   restoreSelectionControlFocusInShadow,
+  scrollCellIntoScrollContainer,
   scrollGridLocationIntoView,
   suspendRovingCellTabStops,
 } from "./violet-data-grid-focus-recovery";
@@ -332,12 +333,26 @@ export class VioletDataGridFocusController {
     this.#deps.updateInteractionState();
   }
 
-  public focusActiveCell(options: { preventScroll?: boolean } = {}): boolean {
+  public focusActiveCell(
+    options: { preventScroll?: boolean; scrollIntoView?: boolean } = {},
+  ): boolean {
     const preventScroll = options.preventScroll ?? true;
     const revision = ++this.#pendingCellFocusRevision;
-    const cell = this.getActiveGridCellElement();
+    let cell = this.getActiveGridCellElement();
+    if (!cell && this.#grid.focusMode === "cell" && this.rovingCellTarget()) {
+      this.#syncVirtualScrollIfStale();
+      cell = this.getActiveGridCellElement();
+    }
     if (cell) {
       this.#pendingGridFocus = false;
+      if (options.scrollIntoView) {
+        scrollCellIntoScrollContainer(
+          cell,
+          this.#deps.getScrollContainer(),
+          false,
+          this.#grid.stickyHeader,
+        );
+      }
       cell.focus({ preventScroll });
       // Capture generation after `cell.focus()` so our own synchronous `focusin` does not
       // make the post-update re-check treat our own focus move as an outside departure.
@@ -367,6 +382,9 @@ export class VioletDataGridFocusController {
     if (this.#grid.focusMode === "cell" && this.rovingCellTarget()) {
       this.#pendingGridFocus = true;
       this.ensureRovingRowVisible();
+      if (!this.#pendingGridFocus) {
+        return true;
+      }
       if (this.#grid.shadowRoot?.activeElement !== this.#deps.getScrollContainer()) {
         this.parkFocusOnScrollContainer();
       }
@@ -379,6 +397,7 @@ export class VioletDataGridFocusController {
     if (!activeCell) return;
     scrollGridLocationIntoView({
       virtualize: this.#grid.virtualize,
+      stickyHeader: this.#grid.stickyHeader,
       rowIndex: this.#deps.getRowIndexById().get(activeCell.rowId),
       colIndex: this.#deps.getColumnIndexById().get(activeCell.columnId),
       hasColumnMetrics: this.#deps.hasColumnMetrics(),
@@ -393,6 +412,7 @@ export class VioletDataGridFocusController {
     if (this.#grid.focusedSelectionRowId) {
       scrollGridLocationIntoView({
         virtualize: this.#grid.virtualize,
+        stickyHeader: this.#grid.stickyHeader,
         rowIndex: this.#deps.getRowIndexById().get(this.#grid.focusedSelectionRowId),
         scrollToRowIndex: (idx) => this.#deps.scrollToRowIndex(idx),
         getCellElement: () => this.#selectionCellElementForRow(this.#grid.focusedSelectionRowId),
@@ -587,6 +607,14 @@ export class VioletDataGridFocusController {
         clearPendingGridFocus: () => {
           this.#pendingGridFocus = false;
         },
+        ensureCellVisible: (cell) => {
+          scrollCellIntoScrollContainer(
+            cell,
+            this.#deps.getScrollContainer(),
+            false,
+            this.#grid.stickyHeader,
+          );
+        },
         parkFocusOnScrollContainer: () => this.parkFocusOnScrollContainer(),
       });
     });
@@ -724,7 +752,10 @@ export class VioletDataGridFocusController {
       focusColumnResizer: (id, target) => this.focusColumnResizer(id, target),
       temporarilySuspendRovingCellTabStop: () => this.#temporarilySuspendRovingCellTabStop(),
       setActiveCell: (loc) => this.setActiveCell(loc),
-      focusActiveCell: (opts) => this.focusActiveCell(opts),
+      focusActiveCell: (opts) => {
+        this.#ensureInitialActiveCell();
+        return this.focusActiveCell(opts);
+      },
       setFocusedSelectionRow: (rowId) => this.setFocusedSelectionRow(rowId),
       syncVirtualizerScrollIfStale: () => this.#syncVirtualScrollIfStale(),
     });

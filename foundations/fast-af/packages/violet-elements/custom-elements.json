@@ -14575,7 +14575,7 @@
             {
               "name": "options",
               "type": {
-                "text": "{\n  grid: HTMLElement;\n  ownerDocument: Document;\n  shadowRoot: ShadowRoot | null;\n  pendingGridFocus: boolean;\n  pending: PendingCellFocusRecovery;\n  focusGeneration: number;\n  gridCellFocusGeneration: number;\n  activeCell: HTMLTableCellElement | null;\n  clearPendingGridFocus: () => void;\n  parkFocusOnScrollContainer: () => void;\n}"
+                "text": "{\n  grid: HTMLElement;\n  ownerDocument: Document;\n  shadowRoot: ShadowRoot | null;\n  pendingGridFocus: boolean;\n  pending: PendingCellFocusRecovery;\n  focusGeneration: number;\n  gridCellFocusGeneration: number;\n  activeCell: HTMLTableCellElement | null;\n  clearPendingGridFocus: () => void;\n  ensureCellVisible?: (cell: HTMLTableCellElement) => void;\n  parkFocusOnScrollContainer: () => void;\n}"
               }
             }
           ]
@@ -14623,6 +14623,10 @@
               "type": {
                 "text": "boolean"
               }
+            },
+            {
+              "name": "stickyHeader",
+              "default": "false"
             }
           ]
         },
@@ -14638,7 +14642,7 @@
             {
               "name": "options",
               "type": {
-                "text": "{\n  virtualize: boolean;\n  rowIndex: number | undefined;\n  colIndex?: number | undefined;\n  hasColumnMetrics?: boolean;\n  scrollToRowIndex: (index: number) => void;\n  scrollToColumnIndex?: (index: number) => void;\n  getCellElement: () => HTMLElement | null;\n  getScrollContainer: () => HTMLDivElement | null;\n}"
+                "text": "{\n  virtualize: boolean;\n  stickyHeader?: boolean;\n  rowIndex: number | undefined;\n  colIndex?: number | undefined;\n  hasColumnMetrics?: boolean;\n  scrollToRowIndex: (index: number) => void;\n  scrollToColumnIndex?: (index: number) => void;\n  getCellElement: () => HTMLElement | null;\n  getScrollContainer: () => HTMLDivElement | null;\n}"
               }
             }
           ]
@@ -15325,7 +15329,7 @@
                   "name": "options",
                   "default": "{}",
                   "type": {
-                    "text": "{ preventScroll?: boolean }"
+                    "text": "{ preventScroll?: boolean; scrollIntoView?: boolean }"
                   }
                 }
               ]
@@ -15991,7 +15995,7 @@
             {
               "name": "actions",
               "type": {
-                "text": "{\n    focusColumnHeader: (columnId: string) => boolean;\n    focusColumnResizer: (columnId: string, returnTarget: HTMLElement | null) => boolean;\n    temporarilySuspendRovingCellTabStop: () => void;\n    setActiveCell: (location: { rowId: string; columnId: string }) => void;\n    focusActiveCell: (options?: { preventScroll?: boolean }) => boolean;\n    setFocusedSelectionRow: (rowId: string) => void;\n    syncVirtualizerScrollIfStale: () => void;\n  }"
+                "text": "{\n    focusColumnHeader: (columnId: string) => boolean;\n    focusColumnResizer: (columnId: string, returnTarget: HTMLElement | null) => boolean;\n    temporarilySuspendRovingCellTabStop: () => void;\n    setActiveCell: (location: { rowId: string; columnId: string }) => void;\n    focusActiveCell: (options?: { preventScroll?: boolean; scrollIntoView?: boolean }) => boolean;\n    setFocusedSelectionRow: (rowId: string) => void;\n    syncVirtualizerScrollIfStale: () => void;\n  }"
               }
             }
           ]
