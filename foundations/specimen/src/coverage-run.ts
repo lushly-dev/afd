@@ -217,8 +217,8 @@ export async function runCoverage(
 		(hasPatternCoverageScope(config) || request.pattern !== undefined) && host.runGate
 			? await computePatternCoverage({
 					config,
-					...(request.component ? { component: request.component } : {}),
-					...(request.pattern ? { pattern: request.pattern } : {}),
+					...(request.component !== undefined ? { component: request.component } : {}),
+					...(request.pattern !== undefined ? { pattern: request.pattern } : {}),
 					workers,
 					...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
 					runGate: host.runGate,

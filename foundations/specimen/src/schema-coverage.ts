@@ -29,6 +29,7 @@ const patternContextsSchema = z.strictObject({
 export const patternCoverageSchema = z.strictObject({
 	obligations: z.literal('patterns@1'),
 	complete: z.boolean(),
+	reason: z.string().min(1).optional(),
 	implementations: z.array(
 		z.strictObject({
 			patternLibrary: z.string().min(1),

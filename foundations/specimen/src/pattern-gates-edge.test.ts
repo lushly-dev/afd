@@ -746,4 +746,150 @@ export const OverflowDialog = { render: () => wrap('dialog-width="500px"') };
 			await bench.close();
 		}
 	}, 60_000);
+
+	it('marks pattern coverage incomplete with a reason when a pattern filter matches nothing, while keeping pattern-free components complete (#6774)', async () => {
+		const dir = join(root, 'unmatched-pattern-coverage');
+		await mkdir(join(dir, 'specimens', 'patterns', 'select'), { recursive: true });
+		await writeFile(
+			join(dir, 'specimens', 'patterns', 'select', 'pattern.json'),
+			JSON.stringify(
+				{
+					...SIMPLE_PATTERN,
+					gates: { named: SIMPLE_PATTERN.gates?.named },
+				},
+				null,
+				'\t'
+			)
+		);
+		await writeFile(
+			join(dir, 'manifest.json'),
+			JSON.stringify({
+				schemaVersion: '1.0.0',
+				modules: [
+					{
+						kind: 'javascript-module',
+						path: 'specimens.js',
+						declarations: [
+							{ kind: 'class', name: 'S', tagName: 'example-select', customElement: true },
+							{ kind: 'class', name: 'P', tagName: 'example-plain', customElement: true },
+						],
+					},
+				],
+			})
+		);
+		await writeFile(
+			join(dir, 'specimens.js'),
+			`import ${selectFixture};
+if (!customElements.get('example-plain')) {
+	class ExamplePlain extends HTMLElement {
+		connectedCallback() {
+			this.textContent = 'Plain';
+		}
+	}
+	customElements.define('example-plain', ExamplePlain);
+}
+const markup = (html) => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstElementChild; };
+export const ValidSelect = {
+	render: () => markup('<example-select label="Size"><example-option value="s">Small</example-option></example-select>'),
+};
+export const PlainItem = {
+	render: () => document.createElement('example-plain'),
+};
+`
+		);
+		await writeFile(
+			join(dir, 'specimen.config.json'),
+			JSON.stringify(
+				{
+					manifest: './manifest.json',
+					pack: {
+						library: 'local-lib',
+						title: 'Local Library',
+						prefix: 'example-',
+						directory: './pack',
+						package: '@example/local-lib',
+					},
+					specimens: [
+						{
+							id: 'valid-select',
+							title: 'Select/Valid',
+							module: './specimens.js',
+							exportName: 'ValidSelect',
+							component: 'example-select',
+							patternSetup: { pattern: 'select', setup: 'default' },
+						},
+						{
+							id: 'plain-item',
+							title: 'Plain/Item',
+							module: './specimens.js',
+							exportName: 'PlainItem',
+							component: 'example-plain',
+						},
+					],
+				},
+				null,
+				'\t'
+			)
+		);
+
+		const bench = await createSpecimenBench({ root: dir });
+		try {
+			// Unknown unqualified pattern name is not complete and reports that nothing matched.
+			const unknownUnqualified = coverageRunSchema.parse(
+				await bench.coverage({ pattern: 'does-not-exist', workers: 1 })
+			);
+			expect(unknownUnqualified.patterns).toEqual({
+				obligations: 'patterns@1',
+				complete: false,
+				reason: "No pattern implementation matched 'does-not-exist'.",
+				implementations: [],
+				counts: { verified: 0, missing: 0, ungated: 0, 'out-of-context': 0 },
+			});
+
+			// Unknown qualified pattern name is also incomplete with a reason.
+			const unknownQualified = coverageRunSchema.parse(
+				await bench.coverage({ pattern: 'wronglib/select', workers: 1 })
+			);
+			expect(unknownQualified.patterns).toEqual({
+				obligations: 'patterns@1',
+				complete: false,
+				reason: "No pattern implementation matched 'wronglib/select'.",
+				implementations: [],
+				counts: { verified: 0, missing: 0, ungated: 0, 'out-of-context': 0 },
+			});
+
+			// Known pattern filtered to a component that does not implement it is incomplete with a reason.
+			const unmatchedForComponent = coverageRunSchema.parse(
+				await bench.coverage({ component: 'example-plain', pattern: 'select', workers: 1 })
+			);
+			expect(unmatchedForComponent.patterns).toEqual({
+				obligations: 'patterns@1',
+				complete: false,
+				reason: "No pattern implementation matched 'select' for <example-plain>.",
+				implementations: [],
+				counts: { verified: 0, missing: 0, ungated: 0, 'out-of-context': 0 },
+			});
+
+			// A component that no pattern applies to remains complete when no pattern filter is given.
+			const plainComponent = coverageRunSchema.parse(
+				await bench.coverage({ component: 'example-plain', workers: 1 })
+			);
+			expect(plainComponent.patterns).toEqual({
+				obligations: 'patterns@1',
+				complete: true,
+				implementations: [],
+				counts: { verified: 0, missing: 0, ungated: 0, 'out-of-context': 0 },
+			});
+
+			// A matching pattern filter stays complete with no reason.
+			const matched = coverageRunSchema.parse(
+				await bench.coverage({ pattern: 'select', workers: 1 })
+			);
+			expect(matched.patterns?.complete).toBe(true);
+			expect(matched.patterns?.reason).toBeUndefined();
+			expect(matched.patterns?.implementations).toHaveLength(1);
+		} finally {
+			await bench.close();
+		}
+	}, 60_000);
 });

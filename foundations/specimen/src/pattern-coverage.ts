@@ -193,8 +193,8 @@ export async function computePatternCoverage(options: {
 }): Promise<PatternCoverage> {
 	const { config, component, pattern, workers, timeoutMs, runGate } = options;
 	const discovered = discoverImplementations(config, {
-		...(component ? { component } : {}),
-		...(pattern ? { pattern } : {}),
+		...(component !== undefined ? { component } : {}),
+		...(pattern !== undefined ? { pattern } : {}),
 	});
 
 	// Collect the unique gate case ids needed by any in-context gated keep statement.
@@ -302,9 +302,17 @@ export async function computePatternCoverage(options: {
 		});
 	}
 
+	const unmatchedReason =
+		pattern !== undefined && implementations.length === 0
+			? component !== undefined
+				? `No pattern implementation matched '${pattern}' for <${component}>.`
+				: `No pattern implementation matched '${pattern}'.`
+			: undefined;
+
 	return {
 		obligations: PATTERNS_OBLIGATIONS,
-		complete: counts.missing === 0,
+		complete: counts.missing === 0 && unmatchedReason === undefined,
+		...(unmatchedReason !== undefined ? { reason: unmatchedReason } : {}),
 		implementations,
 		counts,
 	};
