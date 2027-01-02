@@ -1007,9 +1007,12 @@ export class ReplySetsView {
 			if (!this.#holds(ticket)) {
 				// The editor moved on: only what is keyed by its own set changes (re-check 51). A Save that succeeded lets go
 				// the draft it saved (140); its set, if shown again, shows the newest accepted read (146 and 150).
-				if (set) this.#sending.saw(set, begun);
-				if (set) this.#drafts.settled(input);
-				if (set && this.#showing(replyset)) this.#showRead();
+				if (set) {
+					this.#sending.saw(set, begun);
+					this.#drafts.settled(input);
+					if (!cancel) this.#drafts.rebase(replyset, revision, set.revision, set.createdAt);
+					if (this.#showing(replyset)) this.#showRead();
+				}
 				this.#changed();
 				if (!conflict || set) return false;
 				await this.#reread(epoch, replyset, '');
