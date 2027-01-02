@@ -4,6 +4,7 @@ AFD Linter - Multi-language linting for Agent-First Development patterns.
 Supports Python, TypeScript, Rust and C++ codebases.
 """
 
+import ast
 import logging
 import re
 import tomllib
@@ -16,7 +17,7 @@ from pathlib import Path, PurePath
 from typing import Any, ClassVar
 
 from alfred.linter.ambient import cpp_ambient_calls, python_ambient_calls, rust_ambient_calls
-from alfred.linter.ts_scan import _mask_ts_source, _ts_handler_spans
+from alfred.linter.ts_scan import _mask_ts_source, _ts_command_names, _ts_handler_spans
 
 logger = logging.getLogger("afd.lint")
 
@@ -51,6 +52,9 @@ _DIRECTIVE_RE = re.compile(r"afd-lint-disable:\s*(\S.*)")
 
 # First visible argument of a `fetch(` call, up to the first comma or ')'.
 _FETCH_ARG_RE = re.compile(r"""fetch\s*\(\s*(?P<quote>['"`])?(?P<arg>[^,)\n]*)""")
+
+# AFD error code format checked by `afd-actionable-errors`.
+_ERROR_CODE_RE = re.compile(r"^[A-Z_]+$")
 
 # Suppression reason labels reported in LintResult.suppressed_by_reason.
 _REASON_STORY_TEST = "story-or-test-file"
@@ -153,6 +157,35 @@ def _crypto_random_patterns(content: str, masked: str) -> list[tuple[re.Pattern[
                     patterns.append((re.compile(pattern), f"{namespace}.{export}()"))
     # Two imports of one name (`crypto` and `node:crypto`) would report a call twice.
     return list({(pattern.pattern, name): (pattern, name) for pattern, name in patterns}.values())
+
+
+def _afd_module_aliases(tree: ast.Module) -> set[str]:
+    """Local names bound to ``afd`` or its error/result submodules."""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "afd" or alias.name.startswith("afd."):
+                    aliases.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "afd" or mod.startswith("afd."):
+                for alias in node.names:
+                    if alias.name in {"core", "result", "errors"}:
+                        aliases.add(alias.asname or alias.name)
+    return aliases
+
+
+def _is_afd_error_call(func: ast.expr, afd_aliases: set[str]) -> bool:
+    """True when ``func`` invokes ``error(...)`` or ``<afd_alias>....error(...)``."""
+    if isinstance(func, ast.Name):
+        return func.id == "error"
+    if isinstance(func, ast.Attribute) and func.attr == "error":
+        root: ast.expr = func.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        return isinstance(root, ast.Name) and root.id in afd_aliases
+    return False
 
 
 def _normalize_path(path: str) -> str:
@@ -574,10 +607,11 @@ class AFDLinter:
             self._check_no_ambient_other(reported_path, content, lines, language, result)
 
         elif language == Language.TYPESCRIPT:
-            self._check_kebab_naming(reported_path, content, lines, result)
+            masked = _mask_ts_source(content) if "defineCommand" in content else None
+            self._check_kebab_naming(reported_path, content, lines, result, masked=masked)
             self._check_no_business_in_ui(reported_path, folders, content, lines, result)
             self._check_no_direct_fetch(reported_path, folders, content, lines, result)
-            self._check_no_ambient_in_handlers(reported_path, content, lines, result)
+            self._check_no_ambient_in_handlers(reported_path, content, lines, result, masked=masked)
 
         elif language == Language.RUST:
             self._check_command_result_rust(reported_path, content, lines, result)
@@ -689,48 +723,56 @@ class AFDLinter:
             or "-> CommandResult" in content
         )
 
-        if not is_afd_file:
+        if not is_afd_file or "error" not in content:
             return
+
+        try:
+            tree = ast.parse(content.removeprefix("\ufeff"))
+        except (SyntaxError, ValueError):
+            return
+
+        afd_aliases = _afd_module_aliases(tree)
 
         # Look for error() calls that look like AFD error() - typically:
         # error("CODE", "message", ...) or error(code="...", ...)
-        # Pattern: error( followed by a string (error code)
-        error_pattern = re.compile(
-            r"\berror\s*\(\s*['\"][A-Z_]+['\"]",  # error("ERROR_CODE"
-            re.MULTILINE,
-        )
-
-        for match in error_pattern.finditer(content):
-            # Check if suggestion is provided in the same call
-            # Look ahead for closing paren and check for suggestion=
-            call_start = match.start()
-            paren_depth = 0
-            call_end = call_start
-
-            for i, char in enumerate(content[call_start:], call_start):
-                if char == "(":
-                    paren_depth += 1
-                elif char == ")":
-                    paren_depth -= 1
-                    if paren_depth == 0:
-                        call_end = i
+        missing: list[tuple[int, int]] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not _is_afd_error_call(func, afd_aliases):
+                continue
+            code_arg: ast.expr | None = None
+            if node.args:
+                code_arg = node.args[0]
+            else:
+                for kw in node.keywords:
+                    if kw.arg == "code":
+                        code_arg = kw.value
                         break
+            if not (
+                isinstance(code_arg, ast.Constant)
+                and isinstance(code_arg.value, str)
+                and _ERROR_CODE_RE.fullmatch(code_arg.value)
+            ):
+                continue
+            if not any(kw.arg == "suggestion" for kw in node.keywords):
+                line_num = func.end_lineno or node.lineno
+                missing.append((line_num, node.col_offset))
 
-            call_content = content[call_start:call_end]
-            if "suggestion=" not in call_content and "suggestion =" not in call_content:
-                line_num = content[:call_start].count("\n") + 1
-                self._emit(
-                    LintIssue(
-                        rule="afd-actionable-errors",
-                        message="error() call missing 'suggestion' parameter",
-                        file=file_path,
-                        line=line_num,
-                        severity=Severity.WARNING,
-                        suggestion="Add suggestion='How to fix this' to help agents recover",
-                    ),
-                    lines,
-                    result,
-                )
+        for line_num, _ in sorted(missing):
+            self._emit(
+                LintIssue(
+                    rule="afd-actionable-errors",
+                    message="error() call missing 'suggestion' parameter",
+                    file=file_path,
+                    line=line_num,
+                    severity=Severity.WARNING,
+                    suggestion="Add suggestion='How to fix this' to help agents recover",
+                ),
+                lines,
+                result,
+            )
 
     def _check_no_direct_fetch(
         self,
@@ -746,8 +788,9 @@ class AFDLinter:
         story/test files, per-rule path excludes) is applied centrally in
         ``_emit`` so it stays consistent across rules and is counted for audit.
         """
-        # Only check files in UI-like directories
-        if _UI_FOLDERS.isdisjoint(folders) and "app" not in folders:
+        # Only check files in UI-like directories, in any letter case
+        names = {folder.lower() for folder in folders}
+        if _UI_FOLDERS.isdisjoint(names) and "app" not in names:
             return
 
         fetch_patterns = [
@@ -779,19 +822,26 @@ class AFDLinter:
     # ═══════════════════════════════════════════════════════════════════════════
 
     def _check_kebab_naming(
-        self, file_path: str, content: str, lines: Sequence[str], result: LintResult
+        self,
+        file_path: str,
+        content: str,
+        lines: Sequence[str],
+        result: LintResult,
+        *,
+        masked: str | None = None,
     ) -> None:
         """Check that command names are kebab-case."""
-        # Only check defineCommand patterns - more accurate than generic name: patterns
-        pattern = r"defineCommand\s*\(\s*\{\s*name\s*:\s*['\"]([^'\"]+)['\"]"
+        if "defineCommand" not in content:
+            return
+        if masked is None:
+            masked = _mask_ts_source(content)
 
-        for match in re.finditer(pattern, content):
-            name = match.group(1)
+        for offset, name in _ts_command_names(content, masked):
             # Only flag if:
             # 1. It's not already kebab-case AND
             # 2. It looks like a command name (has hyphen/dot separator)
             if not self._is_kebab_case(name) and ("-" in name or "." in name):
-                line_num = content[: match.start()].count("\n") + 1
+                line_num = content[:offset].count("\n") + 1
                 self._emit(
                     LintIssue(
                         rule="afd-kebab-naming",
@@ -818,8 +868,9 @@ class AFDLinter:
         Story/test files and per-rule path excludes are filtered centrally in
         ``_emit`` (see ``AFDLinter.__init__``).
         """
-        # Only check files in component directories
-        if _UI_FOLDERS.isdisjoint(folders):
+        # Only check files in component directories, in any letter case
+        names = {folder.lower() for folder in folders}
+        if _UI_FOLDERS.isdisjoint(names):
             return
 
         # Business logic patterns
@@ -848,7 +899,13 @@ class AFDLinter:
                 )
 
     def _check_no_ambient_in_handlers(
-        self, file_path: str, content: str, lines: Sequence[str], result: LintResult
+        self,
+        file_path: str,
+        content: str,
+        lines: Sequence[str],
+        result: LintResult,
+        *,
+        masked: str | None = None,
     ) -> None:
         """Flag ambient time and randomness inside ``defineCommand`` handlers.
 
@@ -858,7 +915,8 @@ class AFDLinter:
         """
         if "defineCommand" not in content:
             return
-        masked = _mask_ts_source(content)
+        if masked is None:
+            masked = _mask_ts_source(content)
         random_patterns = (*_AMBIENT_RANDOM_PATTERNS, *_crypto_random_patterns(content, masked))
         rules = (
             (

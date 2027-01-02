@@ -1372,3 +1372,152 @@ class TestLinterFailures:
     def test_class_constants_are_immutable(self):
         assert isinstance(AFDLinter.SKIP_DIRS, frozenset)
         assert isinstance(AFDLinter.SKIP_PATH_PATTERNS, frozenset)
+
+
+# ─── Mixed-case UI folders, error() parens in strings, defineCommand naming ──
+
+
+@pytest.mark.parametrize("rel", ["Components/Card.tsx", "UI/Panel.tsx", "Views/List.tsx"])
+def test_mixed_case_ui_folders_flagged_for_fetch_and_business_logic(
+    tmp_dir: Path, rel: str
+) -> None:
+    _write(
+        tmp_dir,
+        rel,
+        "export async function load(n: number) {\n"
+        "  const rounded = Math.round(n);\n"
+        "  return await fetch('https://example.com/data?n=' + rounded);\n"
+        "}\n",
+    )
+    result = AFDLinter().lint(tmp_dir)
+    assert {issue.rule for issue in result.issues} == {
+        "afd-no-direct-fetch",
+        "afd-no-business-in-ui",
+    }
+
+
+def test_mixed_case_app_folder_flagged_for_direct_fetch_only(tmp_dir: Path) -> None:
+    _write(
+        tmp_dir,
+        "App/Page.tsx",
+        "export async function load(n: number) {\n"
+        "  const rounded = Math.round(n);\n"
+        "  return await fetch('https://example.com/data?n=' + rounded);\n"
+        "}\n",
+    )
+    result = AFDLinter().lint(tmp_dir)
+    assert [issue.rule for issue in result.issues] == ["afd-no-direct-fetch"]
+
+
+def test_actionable_errors_ignores_parens_in_strings_and_flags_missing_suggestion(
+    tmp_dir: Path,
+) -> None:
+    _write(
+        tmp_dir,
+        "commands.py",
+        "import afd\n"
+        "from afd import CommandResult, error\n"
+        "\n"
+        "def run(tok: str) -> CommandResult[dict]:\n"
+        '    _a = error("PARSE_ERROR", "Unexpected \')\'", suggestion="Close the call")\n'
+        '    _b = error("PARSE_ERROR", "Unclosed \'(\'", suggestion="Add closing paren")\n'
+        '    _c = error("PARSE_ERROR", f"Unexpected \')\' near {tok}", suggestion="Fix token")\n'
+        '    _d = afd.error("PARSE_ERROR", "Unmatched \')\'", suggestion="Fix it")\n'
+        '    # error("COMMENTED_OUT", "no suggestion")\n'
+        '    logger.error(code="LOG_EVENT", message="Unclosed \'(\'")\n'
+        '    _e = error("MISSING_CLOSE", "Unexpected \')\'")\n'
+        '    _f = error("MISSING_OPEN", "Unclosed \'(\'")\n'
+        '    _g = error("NESTED_SUGGESTION", helper(suggestion="not error\'s"))\n'
+        '    _h = error(code="MISSING_KW", message="Unclosed \'(\'")\n'
+        "    return _a\n",
+    )
+    result = AFDLinter().lint(tmp_dir)
+    assert [(issue.line, issue.rule) for issue in result.issues] == [
+        (11, "afd-actionable-errors"),
+        (12, "afd-actionable-errors"),
+        (13, "afd-actionable-errors"),
+        (14, "afd-actionable-errors"),
+    ]
+
+
+def test_actionable_errors_handles_utf8_bom(tmp_dir: Path) -> None:
+    _write(
+        tmp_dir,
+        "bom_commands.py",
+        "\ufefffrom afd import CommandResult, error\n"
+        "\n"
+        "def run() -> CommandResult[dict]:\n"
+        '    _ok = error("PARSE_ERROR", "Unexpected \')\'", suggestion="Close the call")\n'
+        '    return error("MISSING_SUGGESTION", "Oops")\n',
+    )
+    result = AFDLinter().lint(tmp_dir)
+    assert [(issue.line, issue.rule) for issue in result.issues] == [
+        (5, "afd-actionable-errors"),
+    ]
+
+
+def test_kebab_naming_handles_generics_reordered_props_and_comments(tmp_dir: Path) -> None:
+    _write(
+        tmp_dir,
+        "src/commands/mixed.ts",
+        "// defineCommand({ name: 'badName-comment' });\n"
+        "/* defineCommand({ name: 'badName-block' }); */\n"
+        "const doc = \"defineCommand({ name: 'badName-string' })\";\n"
+        "export const a = defineCommand<In, Out>({ name: 'badName-a' });\n"
+        "export const b = defineCommand<Record<string, unknown>, Result<A, B>>({\n"
+        "  name: 'badName-nested',\n"
+        "});\n"
+        "export const c = defineCommand({\n"
+        "  'description': 'Ignored-Quoted',\n"
+        "  input: { name: 'Nested-Ignored' },\n"
+        "  name: 'badName-b',\n"
+        "});\n"
+        "export const d = defineCommand({ 'name': 'badName-q' as const });\n"
+        "export const e = defineCommand({ name: `badName-tpl` as string });\n"
+        "export const f = defineCommand({ name: 'badName-sat' satisfies string });\n"
+        "export const ok = defineCommand<In, Out>({ description: 'Ok', name: 'good-name' });\n",
+    )
+    result = AFDLinter().lint(tmp_dir)
+    assert [(issue.line, issue.rule) for issue in result.issues] == [
+        (4, "afd-kebab-naming"),
+        (6, "afd-kebab-naming"),
+        (11, "afd-kebab-naming"),
+        (13, "afd-kebab-naming"),
+        (14, "afd-kebab-naming"),
+        (15, "afd-kebab-naming"),
+    ]
+    expected_pairs = [
+        ("badName-a", "bad-name-a"),
+        ("badName-nested", "bad-name-nested"),
+        ("badName-b", "bad-name-b"),
+        ("badName-q", "bad-name-q"),
+        ("badName-tpl", "bad-name-tpl"),
+        ("badName-sat", "bad-name-sat"),
+    ]
+    for issue, (bad_name, kebab_name) in zip(result.issues, expected_pairs, strict=True):
+        assert bad_name in issue.message
+        assert kebab_name in (issue.suggestion or "")
+
+
+def test_wrapped_define_command_options_keep_naming_and_ambient_checks(tmp_dir: Path) -> None:
+    _write(
+        tmp_dir,
+        "src/commands/wrapped.ts",
+        "export const a = defineCommand(({\n"
+        "  description: 'Wrapped in parens',\n"
+        "  name: 'badName-paren',\n"
+        "  handler: async () => success(Date.now()),\n"
+        "}));\n"
+        "export const b = defineCommand(Object.freeze({\n"
+        "  description: 'Frozen options',\n"
+        "  name: 'badName-frozen',\n"
+        "  handler: async () => success(Math.random()),\n"
+        "}));\n",
+    )
+    result = AFDLinter().lint(tmp_dir)
+    assert sorted((issue.line, issue.rule) for issue in result.issues) == [
+        (3, "afd-kebab-naming"),
+        (4, "afd-no-ambient-time"),
+        (8, "afd-kebab-naming"),
+        (9, "afd-no-ambient-random"),
+    ]
