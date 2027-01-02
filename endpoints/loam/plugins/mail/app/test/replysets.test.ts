@@ -63,6 +63,28 @@ describe('V9: the list (E1)', () => {
 		expect(view.more).toBe(false);
 	});
 
+	it('drops the old cursor when reopening fails and retries from the first page', async () => {
+		const { client, named } = scripted({
+			'mail-replyset-list': [
+				ok({ replysets: [listed(2)], nextCursor: '17.1' }),
+				failed('MOUNT_UNREACHABLE'),
+				ok({ replysets: [listed(3)], nextCursor: null }),
+			],
+		});
+		const view = new ReplySetsView(client);
+		await view.openList();
+		expect(view.more).toBe(true);
+		await view.openList();
+		expect(view.rows).toEqual([]);
+		expect(view.more).toBe(false);
+		expect(view.notice?.offer).toBe('retry');
+		await view.next();
+		expect(named('mail-replyset-list')).toHaveLength(2);
+		await view.retry();
+		expect(named('mail-replyset-list')[2]?.input).toEqual({ limit: 50 });
+		expect(view.rows.map((row) => row.title)).toEqual(['Reply set 3']);
+	});
+
 	it('a refused read is said in the app words, never the engine suggestion', async () => {
 		const { client } = scripted({
 			'mail-replyset-list': [
@@ -252,6 +274,41 @@ describe('V9: answers and edits, by the revision read', () => {
 		});
 		expect(view.replies[0]?.written).toBe(true);
 	});
+
+	for (const external of [false, true]) {
+		it(`saves the other draft after leaving during Save (external edit: ${external})`, async () => {
+			const first = { reply: 1, text: 'First' };
+			const saved = ok(replysetData(1, 5, [first, ...written(1, 2)]));
+			const current = external
+				? ok(replysetData(1, 6, [first, { reply: 2, text: 'Elsewhere' }]))
+				: saved;
+			const both = ok(replysetData(1, 6, [first, { reply: 2, text: 'Second' }]));
+			const { client, named } = scripted({
+				'mail-replyset-show': [ok(base), current, external ? current : both],
+				'mail-replyset-list': [ok({ replysets: [], nextCursor: null })],
+				'mail-replyset-update': [
+					saved,
+					({ revision }) => (revision === (external ? 6 : 5) ? both : failed('REPLYSET_CHANGED')),
+				],
+			});
+			const view = new ReplySetsView(client);
+			await view.openSet(1);
+			view.typeReply(1, 'First');
+			view.typeReply(2, 'Second');
+			const saving = view.saveReply(1);
+			await view.openList();
+			await saving;
+			await view.openSet(1);
+			expect(await view.saveReply(2)).toBe(!external);
+			expect(named('mail-replyset-update')[1]?.input).toMatchObject({
+				revision: 5,
+				reply: 2,
+				text: 'Second',
+			});
+			if (external) expect(view.notice?.code).toBe('REPLYSET_CHANGED');
+			else expect(view.notice).toBeNull();
+		});
+	}
 
 	it('REPLYSET_CHANGED keeps what was typed, takes the new revision, and a second Save replaces the change', async () => {
 		const { client, named } = scripted({

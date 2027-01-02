@@ -53,6 +53,8 @@ export class ReplySetList {
 	/** Opening the list: no rows until its first page is read. */
 	clear(): void {
 		this.listed = [];
+		this.#cursor = null;
+		this.more = false;
 		this.read = false;
 	}
 
