@@ -480,7 +480,8 @@ function checkOneWay(root, config, repoFiles, units, fail, caches) {
 			const data = JSON.parse(read(join(root, manifestPath)));
 			manifestDataByPath.set(manifestPath, data);
 			return data;
-		} catch {
+		} catch (error) {
+			fail(`${manifestPath}: cannot read package manifest (${error.message})`);
 			manifestDataByPath.set(manifestPath, null);
 			return null;
 		}

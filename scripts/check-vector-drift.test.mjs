@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import {
 	checkGeneratorDrift,
 	checkVectorManifest,
 	hasBehaviourChangeFragment,
+	resolveChangedFiles,
 	VECTOR_MANIFEST,
 } from './check-vector-drift.mjs';
 
@@ -161,4 +163,54 @@ test('VECTOR_MANIFEST classifies every current spec/vectors entry in the reposit
 	assert.equal(VECTOR_MANIFEST['dispatch.json'].kind, 'authored');
 	assert.equal(VECTOR_MANIFEST['validation.json'].kind, 'reference-generated');
 	assert.equal(VECTOR_MANIFEST['approval-tokens.json'].kind, 'format-generated');
+});
+
+function gitFixture(t) {
+	const root = makeFixture(() => {});
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const git = (...args) =>
+		execFileSync(
+			'git',
+			[
+				'-c',
+				'user.name=Test',
+				'-c',
+				'user.email=test@example.invalid',
+				'-c',
+				'commit.gpgSign=false',
+				...args,
+			],
+			{ cwd: root }
+		);
+	git('init', '-q', '-b', 'main');
+	git('commit', '-qm', 'base', '--allow-empty');
+	git('switch', '-qc', 'topic');
+	return { root, git };
+}
+
+test('#6788: an all-zero push base falls back to main', (t) => {
+	const { root, git } = gitFixture(t);
+	writeFileSync(join(root, 'change'), 'new');
+	git('add', 'change');
+	git('commit', '-qm', 'change');
+	assert.deepEqual(resolveChangedFiles(root, '0'.repeat(40)), ['change']);
+});
+
+test('#6788: an explicit missing or non-commit base fails', (t) => {
+	const { root } = gitFixture(t);
+	for (const base of ['missing-ref', 'HEAD^{tree}'])
+		assert.throws(() => resolveChangedFiles(root, base), /base/i);
+});
+
+test('#6788: CI cannot silently omit committed changes without a base', (t) => {
+	const { root, git } = gitFixture(t);
+	git('branch', '-D', 'main');
+	const previous = process.env.CI;
+	try {
+		process.env.CI = 'true';
+		assert.throws(() => resolveChangedFiles(root, ''), /base/i);
+	} finally {
+		if (previous === undefined) delete process.env.CI;
+		else process.env.CI = previous;
+	}
 });

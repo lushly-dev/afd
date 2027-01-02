@@ -556,7 +556,8 @@ function replaceRegion(text, id, body, file, problems) {
 		problems.push(`${file}: needs the markers ${start} and ${end}`);
 		return text;
 	}
-	return `${text.slice(0, s + start.length)}\n${body.join('\n')}\n${text.slice(e)}`;
+	const eol = text.includes('\r\n') ? '\r\n' : '\n';
+	return [text.slice(0, s + start.length), ...body, text.slice(e)].join(eol);
 }
 
 /** Check everything; with `write`, regenerate the rendered tables first. */

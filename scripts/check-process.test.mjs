@@ -819,3 +819,16 @@ test('masking keeps every line where it was', () => {
 	assert.match(masked, /^ +x$/m);
 	assert.equal(searchable('a.md', text), text);
 });
+
+test('#6788: continued API writes match on CRLF checkouts', () => {
+	const expressions = DOOR_PATTERNS.map((p) => new RegExp(p, 'gu'));
+	const command = 'gh api repos/o/r/issues/1 \\\r\n -X PATCH';
+	assert.equal(writesIn(command, expressions).length, 1);
+});
+
+test('#6788: JS comment masking preserves continued URLs on CRLF', () => {
+	const scriptText =
+		"const cmd = 'gh api \\\r\nhttps://api.github.com/repos/o/r/issues/1 -X PATCH';";
+	const expressions = DOOR_PATTERNS.map((p) => new RegExp(p, 'gu'));
+	assert.equal(writesIn(searchable('example.mjs', scriptText), expressions).length, 1);
+});

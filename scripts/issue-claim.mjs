@@ -838,6 +838,28 @@ function makeContext(deps, flags) {
 	let repoSlug;
 	const getRepo = () => (repoSlug ??= resolveRepo(flags, { env, git }));
 	const repoArgs = () => ['--repo', getRepo()];
+	const listOpen = (kind, fields, ...filters) => {
+		const limit = 300;
+		const rows = JSON.parse(
+			gh([
+				kind,
+				'list',
+				...repoArgs(),
+				'--state',
+				'open',
+				...filters,
+				'--limit',
+				String(limit),
+				'--json',
+				fields,
+			])
+		);
+		if (rows.length >= limit)
+			throw new Error(
+				`gh ${kind} list reached its ${limit} result limit. Cannot determine ownership from a potentially incomplete list.`
+			);
+		return rows;
+	};
 	const hasGateway = Boolean(deps.gateway || (env.FACTORY_GATEWAY_URL ?? '').trim());
 	const gateway =
 		deps.gateway ??
@@ -876,36 +898,8 @@ function makeContext(deps, flags) {
 			if (!res?.success) throw new Error(formatGatewayError(res?.error));
 			return res.data;
 		},
-		prs: () =>
-			(prs ??= JSON.parse(
-				gh([
-					'pr',
-					'list',
-					...repoArgs(),
-					'--state',
-					'open',
-					'--limit',
-					'300',
-					'--json',
-					'number,headRefName,closingIssuesReferences',
-				])
-			)),
-		list: () =>
-			JSON.parse(
-				gh([
-					'issue',
-					'list',
-					...repoArgs(),
-					'--state',
-					'open',
-					'--label',
-					IN_PROGRESS,
-					'--limit',
-					'300',
-					'--json',
-					'number,title',
-				])
-			),
+		prs: () => (prs ??= listOpen('pr', 'number,headRefName,closingIssuesReferences')),
+		list: () => listOpen('issue', 'number,title', '--label', IN_PROGRESS),
 	};
 }
 

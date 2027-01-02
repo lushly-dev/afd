@@ -158,6 +158,7 @@ test('test configs: fails on the CLI flag in a test script and a workflow', () =
 
 test('test configs: reads the flag in a path the caller adds, and only there', () => {
 	const root = fixture({
+		'vitest.config.ts': config(''),
 		'tools/run-suites.mjs': "spawn('vitest', ['run', '--passWithNoTests']);\n",
 	});
 	assert.deepEqual(checkTestConfigs(root).problems, []);
@@ -216,6 +217,7 @@ test('all check scripts run their check when started through a symlinked folder'
 test('test configs: ignores files git ignores', () => {
 	const result = checkTestConfigs(
 		fixture({
+			'vitest.config.ts': config(''),
 			'.gitignore': 'node_modules/\n',
 			'node_modules/dep/vitest.config.ts': config('\t\tpassWithNoTests: true,'),
 		})
@@ -330,7 +332,10 @@ test('test configs: resolves a directory import, survives a cycle and stays insi
 });
 
 test('test configs: reads the option, as well as the flag, in a path the caller adds', () => {
-	const root = fixture({ 'config/test-options.ts': factory('true') });
+	const root = fixture({
+		'vitest.config.ts': config(''),
+		'config/test-options.ts': factory('true'),
+	});
 	assert.deepEqual(checkTestConfigs(root).problems, []);
 	const result = checkTestConfigs(root, ['config/']);
 	assert.notEqual(result.problems.length, 0);
@@ -5497,4 +5502,14 @@ test('prove-added built-in engine: importsNodeTest ignores node:test inside stri
 	);
 	assert.equal(importsNodeTest("import 'node:test';\n"), true);
 	assert.equal(importsNodeTest("const mod = await import('node:test');\n"), true);
+});
+
+test('#6788: a full scan without test configs or launchers fails', () => {
+	assert.equal(run('check-test-configs.mjs', fixture({})).status, 1);
+});
+
+test('#6788: a tracked launcher deleted from an extra path cannot satisfy the scan', () => {
+	const root = fixture({ 'tools/run.mjs': 'export {};' });
+	rmSync(join(root, 'tools/run.mjs'));
+	assert.ok(checkTestConfigs(root, ['tools/']).problems.length);
 });

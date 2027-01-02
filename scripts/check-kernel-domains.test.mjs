@@ -167,3 +167,11 @@ test('#1778: package self-imports, static apps re-exports, and inline type impor
 		/stage-A core may not statically import stage-B domain "settings"/
 	);
 });
+
+test('#6788: missing and empty kernel trees both fail', () => {
+	withTempTree({}, (dir) => {
+		assert.ok(checkKernelDomains(dir).errors.length);
+		mkdirSync(join(dir, KERNEL_SRC), { recursive: true });
+		assert.ok(checkKernelDomains(dir).errors.length);
+	});
+});

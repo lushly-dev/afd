@@ -32,6 +32,7 @@ function fixture(t) {
 		});
 		write(`${path}/src/index.ts`, source);
 	}
+	write('endpoints/loam/packages/kernel/src/kernel.ts', 'export {};');
 	return { root, config, write, npm, check: () => checkBoundaries(root, config) };
 }
 
@@ -814,4 +815,10 @@ test('non-canonical discoveryRoots with internal // and /./ still match single-w
 	f.npm('foundations/afd/base', '@x/afd', { dependencies: { '@x/violet': '*' } });
 	f.npm('endpoints/loam/plugins/alpha/app', '@x/plugin-alpha');
 	assert.match(f.check().errors.join('\n'), /foundation @x\/afd requires foundation @x\/violet/);
+});
+
+test('#6788: oneWay reports malformed unclassified manifests', (t) => {
+	const f = oneWayFixture(t);
+	f.write('tools/unclassified/package.json', '{');
+	assert.match(f.check().errors.join('\n'), /tools\/unclassified\/package\.json/);
 });

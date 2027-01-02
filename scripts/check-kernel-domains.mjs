@@ -188,9 +188,8 @@ function extractInternalEdges(filePath, text) {
 export function checkKernelDomains(repoRoot, srcSubpath = KERNEL_SRC, options = {}) {
 	const srcRoot = join(repoRoot, srcSubpath);
 	const errors = [];
-	if (!existsSync(srcRoot)) return { errors, checked: 0 };
-
-	const files = walkSourceFiles(srcRoot);
+	const files = existsSync(srcRoot) ? walkSourceFiles(srcRoot) : [];
+	if (!files.length) return { errors: [`${srcSubpath}: no kernel source files found`], checked: 0 };
 	const knownDomains = new Set(['core', ...Object.keys(DOMAIN_RULES)]);
 	const runtimeGraph = new Map([...knownDomains].map((d) => [d, new Set()]));
 	const getInternalEdges = options?.getInternalEdges;
