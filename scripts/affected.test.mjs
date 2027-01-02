@@ -17,7 +17,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { changedImporters, parseLockfile } from './affected/lockfile.mjs';
 import { gitPath, OWN_TESTS, readLanes, resolveScope } from './affected/scope.mjs';
 import { matchesFilters, readSuiteTrigger, readTrigger, SUITES } from './affected/suites.mjs';
-import { readWorkspace, withDependencies, withDependents } from './affected/workspace.mjs';
+import {
+	readWorkspace,
+	withDependencies,
+	withDependents,
+	workspaceGlobs,
+} from './affected/workspace.mjs';
 import {
 	checkEnvironment,
 	gate,
@@ -151,6 +156,107 @@ test('lockfile changes resolve to the importers whose dependency closure changed
 		{ name: '@lushly-dev/afd-core', version: 'link:../core' },
 		{ name: 'string-width-cjs', version: 'string-width@4.2.3' },
 	]);
+});
+
+test('changedImporters detects snapshot changes on file:, http(s): and git+ dependencies (#6787)', () => {
+	const v9 = ({
+		fileBaz = '1.0.0',
+		httpsBaz = '1.0.0',
+		httpBaz = '1.0.0',
+		gitBaz = '1.0.0',
+	} = {}) =>
+		`lockfileVersion: '9.0'
+
+importers:
+
+  packages/core:
+    dependencies:
+      bar:
+        specifier: file:../bar
+        version: file:../bar
+
+  packages/server:
+    dependencies:
+      tar-https:
+        specifier: https://example.com/tar-1.0.0.tgz
+        version: https://example.com/tar-1.0.0.tgz
+      tar-http:
+        specifier: http://example.com/tar-1.0.0.tgz
+        version: http://example.com/tar-1.0.0.tgz
+
+  packages/cli:
+    dependencies:
+      git-dep:
+        specifier: git+ssh://git@github.com/org/repo.git#abc123
+        version: git+ssh://git@github.com/org/repo.git#abc123
+
+packages:
+
+  bar@file:../bar:
+    resolution: {directory: ../bar, type: directory}
+
+  'tar-https@https://example.com/tar-1.0.0.tgz':
+    resolution: {tarball: https://example.com/tar-1.0.0.tgz}
+
+  'tar-http@http://example.com/tar-1.0.0.tgz':
+    resolution: {tarball: http://example.com/tar-1.0.0.tgz}
+
+  'git-dep@git+ssh://git@github.com/org/repo.git#abc123':
+    resolution: {commit: abc123, repo: ssh://git@github.com/org/repo.git, type: git}
+
+snapshots:
+
+  bar@file:../bar:
+    dependencies:
+      baz: ${fileBaz}
+
+  'tar-https@https://example.com/tar-1.0.0.tgz':
+    dependencies:
+      baz: ${httpsBaz}
+
+  'tar-http@http://example.com/tar-1.0.0.tgz':
+    dependencies:
+      baz: ${httpBaz}
+
+  'git-dep@git+ssh://git@github.com/org/repo.git#abc123':
+    dependencies:
+      baz: ${gitBaz}
+`;
+	assert.deepEqual(changedImporters(v9(), v9({ fileBaz: '2.0.0' })), {
+		importers: ['packages/core'],
+	});
+	assert.deepEqual(changedImporters(v9(), v9({ httpsBaz: '2.0.0' })), {
+		importers: ['packages/server'],
+	});
+	assert.deepEqual(changedImporters(v9(), v9({ httpBaz: '2.0.0' })), {
+		importers: ['packages/server'],
+	});
+	assert.deepEqual(changedImporters(v9(), v9({ gitBaz: '2.0.0' })), {
+		importers: ['packages/cli'],
+	});
+});
+
+test('workspaceGlobs ignores column-0 comments and inline comments on packages: (#6787)', () => {
+	assert.deepEqual(
+		workspaceGlobs(
+			[
+				'packages:',
+				'  - "packages/*"',
+				'# column-0 comment between globs',
+				'  - "endpoints/*"',
+				'overrides:',
+				'  - "ignored/*"',
+				'',
+			].join('\n')
+		),
+		['packages/*', 'endpoints/*']
+	);
+	assert.deepEqual(
+		workspaceGlobs(
+			['packages: # all', '  - "packages/*"', "  - 'endpoints/*' # inline", ''].join('\n')
+		),
+		['packages/*', 'endpoints/*']
+	);
 });
 
 test('the workspace graph follows every dependency field in both directions', (t) => {
@@ -981,6 +1087,29 @@ test('pnpm arguments, gates and options follow the scope', (t) => {
 	assert.equal(parseArgs(['list'], { AFD_SCOPE: 'all' }).all, true);
 	assert.deepEqual(parseArgs(['list'], { AFD_BASE: 'abc' }).bases, ['abc']);
 	assert.throws(() => parseArgs(['list', '--nope'], {}), /unknown option/);
+});
+
+test('parseArgs and affected.mjs CLI reject value-taking flags given without a value (#6787)', () => {
+	for (const argv of [
+		['gate', '--path'],
+		['gate', '--package'],
+		['gate', '--except'],
+		['gate', '--lane'],
+		['list', '--base'],
+		['gate', '--path', '--package', '@x/core'],
+		['gate', '--path', ''],
+	]) {
+		assert.throws(() => parseArgs(argv, {}), /requires a value|missing value/i, argv.join(' '));
+	}
+	const run = spawnSync(
+		process.execPath,
+		[join(import.meta.dirname, 'affected.mjs'), 'gate', '--path'],
+		{
+			encoding: 'utf8',
+		}
+	);
+	assert.notEqual(run.status, 0, `expected non-zero exit, got stdout=${run.stdout}`);
+	assert.match(run.stderr, /--path/);
 });
 
 test('release-tooling suites run only when release inputs change', () => {
@@ -2021,7 +2150,7 @@ test('resolvePreCommitScope scopes an open base merge to staged changes vs MERGE
 	const mainSha = git(['rev-parse', 'main']).trim();
 	git(['update-ref', 'refs/remotes/origin/main', mainSha]);
 
-	// Outside a merge: filters passed files to *.ts (retaining ordinary pre-commit behavior) and does not pre-build.
+	// Outside a merge: filters passed files to TypeScript sources and tsconfig*.json (retaining ordinary pre-commit behavior) and does not pre-build.
 	git(['checkout', '-q', 'scripts-only']);
 	const normal = resolvePreCommitScope({
 		root,
@@ -2034,7 +2163,7 @@ test('resolvePreCommitScope scopes an open base merge to staged changes vs MERGE
 	assert.deepEqual(normal.scope.affected, ['@x/cli', '@x/core', '@x/server']);
 	const normalNonTs = resolvePreCommitScope({
 		root,
-		files: ['packages/core/package.json', 'tsconfig.json'],
+		files: ['packages/core/package.json', 'docs/guide.md'],
 		git,
 	});
 	assert.deepEqual(normalNonTs.scope.affected, []);
@@ -2099,6 +2228,32 @@ test('resolvePreCommitScope scopes an open base merge to staged changes vs MERGE
 	assert.deepEqual(mergedTopic.scope.affected, ['@x/violet-core', '@x/violet-runtime']);
 	git(['merge', '--abort']);
 	git(['branch', '-f', 'main', mainSha]);
+});
+
+test('resolvePreCommitScope includes .tsx, .mts, .cts, .d.mts and tsconfig*.json outside a merge (#6787)', (t) => {
+	const { root } = fixture(t);
+	const noMergeGit = () => {
+		throw new Error('no MERGE_HEAD');
+	};
+	for (const file of [
+		'packages/core/src/App.tsx',
+		'packages/core/src/index.mts',
+		'packages/core/src/index.cts',
+		'packages/core/src/types.d.mts',
+		'packages/core/tsconfig.json',
+		'packages/core/tsconfig.build.json',
+	]) {
+		const res = resolvePreCommitScope({ root, files: [file], git: noMergeGit });
+		assert.deepEqual(res.scope.affected, ['@x/cli', '@x/core', '@x/server'], file);
+	}
+	const rootTsconfig = resolvePreCommitScope({ root, files: ['tsconfig.json'], git: noMergeGit });
+	assert.equal(rootTsconfig.scope.mode, 'all');
+	const nonTs = resolvePreCommitScope({
+		root,
+		files: ['packages/core/package.json', 'docs/guide.md'],
+		git: noMergeGit,
+	});
+	assert.deepEqual(nonTs.scope.affected, []);
 });
 
 test('runAffectedScript handles empty base-merge, stale-dist buildFirst without passthrough leak, and lockfile hint (#3228)', (t) => {

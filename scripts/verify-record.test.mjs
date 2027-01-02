@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,6 +19,7 @@ import {
 	carryRecord,
 	currentIdentity,
 	MAX_AGE_MS,
+	PARTIAL_SCHEMA,
 	readRecord,
 	recordPath,
 	SCHEMA,
@@ -467,6 +468,211 @@ describe('in a repository', () => {
 		assert.equal(bad.code, REFUSED);
 		assert.equal(bad.accepted, false);
 		assert.match(bad.reason, /could not be parsed/);
+	});
+
+	it('verify-record-check returns REFUSED (exit 3) on malformed results or carried fields (#6787)', (t) => {
+		const { root, git } = repo();
+		const externalDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-verify-malformed-')));
+		t.after(() => {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(externalDir, { recursive: true, force: true });
+		});
+		const current = currentIdentity(git);
+		const baseRecord = buildRecord({
+			before: current,
+			after: current,
+			results: passing,
+			scope: 'affected',
+			defaultBase: true,
+			now: NOW - 1000,
+		}).record;
+		const priorPath = join(externalDir, 'prior.json');
+		writeRecord(priorPath, { ...baseRecord, head: current.base });
+
+		const malformedResultsPath = join(externalDir, 'malformed-results.json');
+		writeRecord(malformedResultsPath, { ...baseRecord, results: {} });
+		const badResults = checkExternalRecord({
+			recordPath: malformedResultsPath,
+			worktree: root,
+			updates: push(current.head),
+			now: NOW,
+		});
+		assert.equal(badResults.code, REFUSED);
+		assert.equal(badResults.accepted, false);
+		assert.match(badResults.reason, /results/i);
+
+		const nullResultPath = join(externalDir, 'null-result.json');
+		writeRecord(nullResultPath, { ...baseRecord, results: [null] });
+		const nullResult = checkExternalRecord({
+			recordPath: nullResultPath,
+			worktree: root,
+			updates: push(current.head),
+			now: NOW,
+		});
+		assert.equal(nullResult.code, REFUSED);
+		assert.equal(nullResult.accepted, false);
+
+		const malformedCarriedPath = join(externalDir, 'malformed-carried.json');
+		writeRecord(malformedCarriedPath, {
+			...baseRecord,
+			schema: PARTIAL_SCHEMA,
+			priorHead: current.base,
+			moved: ['b.txt'],
+			carried: [null],
+		});
+		const badCarried = checkExternalRecord({
+			recordPath: malformedCarriedPath,
+			priorPath,
+			priorHead: current.base,
+			worktree: root,
+			updates: push(current.head),
+			now: NOW,
+		});
+		assert.equal(badCarried.code, REFUSED);
+		assert.equal(badCarried.accepted, false);
+		assert.match(badCarried.reason, /carried/i);
+
+		const readRustTrigger = () => ({ paths: ['packages/rust/**'], gates: new Map() });
+		const validPartialPath = join(externalDir, 'valid-partial.json');
+		writeRecord(validPartialPath, {
+			...baseRecord,
+			schema: PARTIAL_SCHEMA,
+			results: [{ name: CHECK, ok: true }],
+			priorHead: current.base,
+			moved: ['b.txt'],
+			carried: [{ name: 'rust.yml: cargo test', workflow: 'rust.yml' }],
+		});
+		const validCarry = checkExternalRecord({
+			recordPath: validPartialPath,
+			priorPath,
+			priorHead: current.base,
+			worktree: root,
+			updates: push(current.head),
+			readTriggerOf: readRustTrigger,
+			now: NOW,
+		});
+		assert.equal(validCarry.code, 0, validCarry.reason);
+		assert.equal(validCarry.accepted, true);
+
+		const malformedPriorPath = join(externalDir, 'malformed-prior.json');
+		writeRecord(malformedPriorPath, { ...baseRecord, head: current.base, results: {} });
+		const badPrior = checkExternalRecord({
+			recordPath: validPartialPath,
+			priorPath: malformedPriorPath,
+			priorHead: current.base,
+			worktree: root,
+			updates: push(current.head),
+			readTriggerOf: readRustTrigger,
+			now: NOW,
+		});
+		assert.equal(badPrior.code, REFUSED);
+		assert.equal(badPrior.accepted, false);
+		assert.match(badPrior.reason, /earlier pass has malformed results/);
+
+		// CLI also exits 3 with valid JSON output instead of crashing with exit 1.
+		const liveRecord = buildRecord({
+			before: current,
+			after: current,
+			results: passing,
+			scope: 'affected',
+			defaultBase: true,
+			now: Date.now() - 1000,
+		}).record;
+		const liveResultsPath = join(externalDir, 'live-malformed-results.json');
+		writeRecord(liveResultsPath, { ...liveRecord, results: {} });
+		const cliResults = spawnSync(
+			process.execPath,
+			[
+				join(import.meta.dirname, 'verify-record-check.mjs'),
+				'--record',
+				liveResultsPath,
+				'--worktree',
+				root,
+				'--updates',
+				push(current.head),
+			],
+			{ encoding: 'utf8' }
+		);
+		assert.equal(cliResults.status, REFUSED, cliResults.stderr);
+		const parsedResults = JSON.parse(cliResults.stdout);
+		assert.equal(parsedResults.accepted, false);
+		assert.match(parsedResults.reason, /results/i);
+
+		const livePriorPath = join(externalDir, 'live-prior.json');
+		writeRecord(livePriorPath, { ...liveRecord, head: current.base });
+		const liveCarriedPath = join(externalDir, 'live-malformed-carried.json');
+		writeRecord(liveCarriedPath, {
+			...liveRecord,
+			schema: PARTIAL_SCHEMA,
+			priorHead: current.base,
+			moved: ['b.txt'],
+			carried: [null],
+		});
+		const cliCarried = spawnSync(
+			process.execPath,
+			[
+				join(import.meta.dirname, 'verify-record-check.mjs'),
+				'--record',
+				liveCarriedPath,
+				'--prior',
+				livePriorPath,
+				'--prior-head',
+				current.base,
+				'--worktree',
+				root,
+				'--updates',
+				push(current.head),
+			],
+			{ encoding: 'utf8' }
+		);
+		assert.equal(cliCarried.status, REFUSED, cliCarried.stderr);
+		const parsedCarried = JSON.parse(cliCarried.stdout);
+		assert.equal(parsedCarried.accepted, false);
+		assert.match(parsedCarried.reason, /carried/i);
+	});
+
+	it('verify-record-check refuses a schema 1 prior record that has a carried field (#6787)', (t) => {
+		const { root, git } = repo();
+		const externalDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-verify-prior-carried-')));
+		t.after(() => {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(externalDir, { recursive: true, force: true });
+		});
+		const current = currentIdentity(git);
+		const baseRecord = buildRecord({
+			before: current,
+			after: current,
+			results: passing,
+			scope: 'affected',
+			defaultBase: true,
+			now: NOW - 1000,
+		}).record;
+		const readRustTrigger = () => ({ paths: ['packages/rust/**'], gates: new Map() });
+		const validPartialPath = join(externalDir, 'valid-partial.json');
+		writeRecord(validPartialPath, {
+			...baseRecord,
+			schema: PARTIAL_SCHEMA,
+			results: [{ name: CHECK, ok: true }],
+			priorHead: current.base,
+			moved: ['b.txt'],
+			carried: [{ name: 'rust.yml: cargo test', workflow: 'rust.yml' }],
+		});
+		for (const carried of [[null], {}]) {
+			const priorWithCarriedPath = join(externalDir, 'prior-with-carried.json');
+			writeRecord(priorWithCarriedPath, { ...baseRecord, head: current.base, carried });
+			const decision = checkExternalRecord({
+				recordPath: validPartialPath,
+				priorPath: priorWithCarriedPath,
+				priorHead: current.base,
+				worktree: root,
+				updates: push(current.head),
+				readTriggerOf: readRustTrigger,
+				now: NOW,
+			});
+			assert.equal(decision.code, REFUSED);
+			assert.equal(decision.accepted, false);
+			assert.match(decision.reason, /without the schema/);
+		}
 	});
 });
 

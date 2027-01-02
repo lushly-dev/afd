@@ -10,7 +10,8 @@ export function workspaceGlobs(text) {
 	const globs = [];
 	let inPackages = false;
 	for (const line of text.split(/\r?\n/)) {
-		if (/^\S/.test(line)) inPackages = /^packages:\s*$/.test(line);
+		if (/^\s*#/.test(line)) continue;
+		if (/^\S/.test(line)) inPackages = /^packages:(?:\s*|\s+#.*)$/.test(line);
 		const entry = inPackages && line.match(/^\s+-\s+["']?([^"'#]+?)["']?\s*(#.*)?$/);
 		if (entry) globs.push(entry[1]);
 	}
