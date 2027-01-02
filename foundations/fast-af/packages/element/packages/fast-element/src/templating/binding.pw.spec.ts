@@ -1857,6 +1857,51 @@ test.describe("The HTML binding directive", () => {
     });
 
     test.describe("when binding with a signal", () => {
+        test("ignores an unsubscribe for an unrelated subscriber", async ({ page }) => {
+            const notifications = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { Signal } = await import("/main.js");
+                let count = 0;
+                const subscriber = { handleChange: () => count++ };
+
+                Signal.subscribe("single", subscriber);
+                Signal.unsubscribe("single", { handleChange() {} });
+                Signal.send("single");
+                Signal.unsubscribe("single", subscriber);
+                Signal.send("single");
+                return count;
+            });
+
+            expect(notifications).toBe(1);
+        });
+
+        test("leaves the original channel on unbind after the name changes", async ({
+            page,
+        }) => {
+            const notifications = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { Fake, Signal, signal } = await import("/main.js");
+                const model = { value: 1, channel: "original" };
+                const received: string[] = [];
+                const observer = signal(
+                    (x: typeof model) => x.value,
+                    (x: typeof model) => x.channel,
+                ).createObserver({ handleChange: () => received.push("binding") });
+                const controller = Fake.viewController({}, observer);
+                Signal.subscribe("other", { handleChange: () => received.push("other") });
+
+                controller.bind(model);
+                Signal.send("original");
+                model.channel = "other";
+                controller.unbind();
+                Signal.send("original");
+                Signal.send("other");
+                return received;
+            });
+
+            expect(notifications).toEqual(["binding", "other"]);
+        });
+
         const aspectScenarios = [
             {
                 name: "content",

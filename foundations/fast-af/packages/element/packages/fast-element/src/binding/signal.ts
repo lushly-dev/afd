@@ -42,9 +42,9 @@ export const Signal = Object.freeze({
     unsubscribe(signal: string, subscriber: Subscriber) {
         const found = subscribers[signal];
 
-        if (found && found instanceof Set) {
+        if (found instanceof Set) {
             found.delete(subscriber);
-        } else {
+        } else if (found === subscriber) {
             subscribers[signal] = void 0;
         }
     },
@@ -65,6 +65,7 @@ export const Signal = Object.freeze({
 
 class SignalObserver<TSource = any, TReturn = any, TParent = any> implements Subscriber {
     private isNotBound = true;
+    private signalName = "";
 
     constructor(
         private readonly dataBinding: SignalBinding,
@@ -73,7 +74,8 @@ class SignalObserver<TSource = any, TReturn = any, TParent = any> implements Sub
 
     bind(controller: ExpressionController<TSource, TParent>): TReturn {
         if (this.isNotBound) {
-            Signal.subscribe(this.getSignal(controller), this);
+            this.signalName = this.getSignal(controller);
+            Signal.subscribe(this.signalName, this);
             controller.onUnbind(this);
             this.isNotBound = false;
         }
@@ -81,9 +83,12 @@ class SignalObserver<TSource = any, TReturn = any, TParent = any> implements Sub
         return this.dataBinding.evaluate(controller.source, controller.context);
     }
 
-    unbind(controller: ExpressionController<TSource, TParent>) {
-        this.isNotBound = true;
-        Signal.unsubscribe(this.getSignal(controller), this);
+    unbind() {
+        if (!this.isNotBound) {
+            Signal.unsubscribe(this.signalName, this);
+            this.signalName = "";
+            this.isNotBound = true;
+        }
     }
 
     handleChange() {

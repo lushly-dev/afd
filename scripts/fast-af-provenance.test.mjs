@@ -630,6 +630,7 @@ test('upstream Git object ids match the bytes of every file imported unchanged',
 	// observation/observable.pw.spec.ts and utilities.pw.spec.ts, leaving 285.
 	// Refreshing injected properties after a move (#6719) adapted di/di.ts and
 	// di/di.pw.spec.ts, leaving 283.
+	// Signal cleanup (#6718) adapted binding/signal.ts, leaving 282.
 	// A removed file's record is kept but not counted.
-	assert(checked >= 283, `only ${checked} unchanged upstream files`);
+	assert(checked >= 282, `only ${checked} unchanged upstream files`);
 });
