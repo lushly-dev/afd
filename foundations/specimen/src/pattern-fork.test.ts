@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSpecimenBench } from './bench.js';
 import { listDesignCards, readCardRecord } from './cards.js';
 import { recordDecision } from './decisions.js';
@@ -12,6 +13,8 @@ import { PACK_FORMAT_VERSION, type PackPattern, type PackRules } from './pack-sc
 import { digestPatternText } from './pattern-fork.js';
 import type { PatternFile } from './pattern-types.js';
 import { recordDesignRelease } from './releases.js';
+
+vi.mock('node:fs/promises', { spy: true });
 
 const tempDirs: string[] = [];
 
@@ -27,6 +30,8 @@ const personOptions = {
 };
 
 afterEach(async () => {
+	vi.mocked(fsp.writeFile).mockReset();
+	vi.mocked(fsp.realpath).mockReset();
 	while (tempDirs.length > 0) {
 		const dir = tempDirs.pop();
 		if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 10 });
@@ -1114,6 +1119,295 @@ describe('Phase B2 — copied patterns, waivers, and Pack Format 2 bindings', ()
 			expect(upstreamError.message).toContain('__proto__');
 			expect(upstreamError.message).not.toContain('\u0000');
 			expect(upstreamError.message).not.toContain('\\u0000');
+		} finally {
+			await bench.close();
+		}
+	});
+
+	async function setupBatchForkWorkspace(
+		prefix: string,
+		existingBindings?: Record<string, string>
+	) {
+		const root = await makeWorkspace(prefix);
+		const packDir = join(root, 'packs', 'defaults');
+		await writeUpstreamPack(packDir, 'acme-defaults', '1.0.0', [
+			{
+				pattern: 'error-recovery',
+				summary: 'Error recovery',
+				scope: 'composition',
+				useWhen: [{ id: 'error-recovery.use.failure', text: 'When a command fails.' }],
+			},
+			{
+				pattern: 'empty-state',
+				summary: 'Empty state',
+				scope: 'composition',
+				useWhen: [{ id: 'empty-state.use.blank', text: 'When a list has no items.' }],
+			},
+		]);
+		await writeFile(
+			join(root, 'package.json'),
+			JSON.stringify({ name: '@acme/app', version: '1.0.0' }, null, '\t')
+		);
+		await writeFile(join(root, 'commands.json'), JSON.stringify({ commands: ['order-create'] }));
+		const initialConfig = `${JSON.stringify(
+			{
+				patternSources: ['./packs/defaults'],
+				patterns: ['specimens/patterns/*/pattern.json'],
+				commandManifest: './commands.json',
+				...(existingBindings ? { patternBindings: existingBindings } : {}),
+				pack: {
+					library: 'acme-app',
+					title: 'Acme App',
+					prefix: 'ac-',
+					directory: './pack',
+					package: './package.json',
+					dependencies: ['acme-defaults'],
+				},
+			},
+			null,
+			'\t'
+		)}\n`;
+		await writeFile(join(root, 'specimen.config.json'), initialConfig);
+		const bench = await createSpecimenBench({ root });
+		const forkA = await bench.patternFork({
+			source: 'acme-defaults/error-recovery',
+			target: 'error-recovery',
+			bind: true,
+		});
+		const forkB = await bench.patternFork({
+			source: 'acme-defaults/empty-state',
+			target: 'empty-state',
+			bind: true,
+		});
+		return { root, bench, forkA, forkB, initialConfig };
+	}
+
+	it('preserves all patternBindings when approving multiple bound fork cards in one batch (#6755)', async () => {
+		const existing = { 'acme-defaults/existing': 'acme-app/existing' };
+		const batch = await setupBatchForkWorkspace('specimen-b2-batch-approve-', existing);
+		const sequential = await setupBatchForkWorkspace('specimen-b2-seq-approve-', existing);
+		try {
+			// Reset configs to pre-binding state so approval must record both bindings.
+			await writeFile(join(batch.root, 'specimen.config.json'), batch.initialConfig);
+			await writeFile(join(sequential.root, 'specimen.config.json'), sequential.initialConfig);
+
+			await batch.bench.recordDecision(
+				{
+					cards: [batch.forkA.card, batch.forkB.card],
+					chosen: 'approve',
+					reason: 'Approve both forked patterns together.',
+				},
+				personOptions
+			);
+			await sequential.bench.recordDecision(
+				{
+					card: sequential.forkA.card,
+					chosen: 'approve',
+					reason: 'Approve first forked pattern.',
+				},
+				personOptions
+			);
+			await sequential.bench.recordDecision(
+				{
+					card: sequential.forkB.card,
+					chosen: 'approve',
+					reason: 'Approve second forked pattern.',
+				},
+				personOptions
+			);
+
+			const batchConfigText = await readFile(join(batch.root, 'specimen.config.json'), 'utf8');
+			const seqConfigText = await readFile(join(sequential.root, 'specimen.config.json'), 'utf8');
+			expect(batchConfigText).toBe(seqConfigText);
+
+			const batchConfig = JSON.parse(batchConfigText) as {
+				patternBindings?: Record<string, string>;
+			};
+			expect(batchConfig.patternBindings).toEqual({
+				'acme-defaults/existing': 'acme-app/existing',
+				'acme-defaults/error-recovery': 'acme-app/error-recovery',
+				'acme-defaults/empty-state': 'acme-app/empty-state',
+			});
+
+			const patternA = JSON.parse(
+				await readFile(join(batch.root, batch.forkA.path), 'utf8')
+			) as PatternFile;
+			const patternB = JSON.parse(
+				await readFile(join(batch.root, batch.forkB.path), 'utf8')
+			) as PatternFile;
+			expect(patternA.approvalStatus).toBe('approved');
+			expect(patternB.approvalStatus).toBe('approved');
+		} finally {
+			await batch.bench.close();
+			await sequential.bench.close();
+		}
+	});
+
+	it('removes all rejected staged bindings and keeps unrelated bindings when rejecting multiple fork cards in one batch (#6755)', async () => {
+		const rejectPair = async (existingBindings?: Record<string, string>) => {
+			const ws = await setupBatchForkWorkspace('specimen-b2-batch-reject-', existingBindings);
+			try {
+				await ws.bench.recordDecision(
+					{
+						cards: [ws.forkA.card, ws.forkB.card],
+						chosen: 'reject',
+						refusalScope: 'not-a-priority',
+						reason: 'Drop both staged forks.',
+					},
+					personOptions
+				);
+				return JSON.parse(await readFile(join(ws.root, 'specimen.config.json'), 'utf8')) as {
+					patternBindings?: Record<string, string>;
+				};
+			} finally {
+				await ws.bench.close();
+			}
+		};
+
+		const withOther = await rejectPair({ 'acme-defaults/existing': 'acme-app/existing' });
+		expect(withOther.patternBindings).toEqual({
+			'acme-defaults/existing': 'acme-app/existing',
+		});
+
+		const withoutOther = await rejectPair();
+		expect(withoutOther.patternBindings).toBeUndefined();
+	});
+
+	it('restores specimen.config.json when a batch fork decision write fails midway (#6755)', async () => {
+		const { root, bench, forkA, forkB, initialConfig } = await setupBatchForkWorkspace(
+			'specimen-b2-batch-rollback-',
+			{ 'acme-defaults/existing': 'acme-app/existing' }
+		);
+		try {
+			// Use 2-space formatting (distinct from card-decisions' tab serializer) so rollback must restore exact pre-call bytes.
+			const distinctiveStagedConfig = `${JSON.stringify(
+				JSON.parse(await readFile(join(root, 'specimen.config.json'), 'utf8')),
+				null,
+				2
+			)}\n`;
+			await writeFile(join(root, 'specimen.config.json'), distinctiveStagedConfig);
+			const distinctiveInitialConfig = `${JSON.stringify(JSON.parse(initialConfig), null, 2)}\n`;
+			const { writeFile: realWriteFile } =
+				await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+
+			const failOnSecondDecisionWrite = () => {
+				let sawConfigWrite = false;
+				let failedOnce = false;
+				let decisionWriteCount = 0;
+				vi.mocked(fsp.writeFile).mockImplementation(async (path, data, options) => {
+					const textPath = String(path);
+					if (textPath.includes('specimen.config.json.')) {
+						sawConfigWrite = true;
+					}
+					if (textPath.includes(`${join('specimens', 'decisions')}`) && textPath.endsWith('.tmp')) {
+						decisionWriteCount += 1;
+						if (decisionWriteCount === 2 && !failedOnce) {
+							failedOnce = true;
+							throw Object.assign(new Error('Simulated disk failure'), { code: 'EIO' });
+						}
+					}
+					return realWriteFile(path, data, options);
+				});
+				return () => sawConfigWrite;
+			};
+
+			// Fail midway during batch rejection after specimen.config.json is written.
+			const sawRejectConfigWrite = failOnSecondDecisionWrite();
+			await expect(
+				bench.recordDecision(
+					{
+						cards: [forkA.card, forkB.card],
+						chosen: 'reject',
+						refusalScope: 'not-a-priority',
+						reason: 'Reject should roll back on midway failure.',
+					},
+					personOptions
+				)
+			).rejects.toMatchObject({ code: 'EIO' });
+			vi.mocked(fsp.writeFile).mockReset();
+
+			expect(sawRejectConfigWrite()).toBe(true);
+			expect(await readFile(join(root, 'specimen.config.json'), 'utf8')).toBe(
+				distinctiveStagedConfig
+			);
+			expect((await readCardRecord(root, forkA.card)).status).toBe('open');
+			expect((await readCardRecord(root, forkB.card)).status).toBe('open');
+			expect(await fsp.readdir(join(root, 'specimens', 'decisions'))).toEqual([]);
+
+			// Reset config to pre-binding state with distinctive whitespace and fail midway during batch approval.
+			await writeFile(join(root, 'specimen.config.json'), distinctiveInitialConfig);
+			const sawApproveConfigWrite = failOnSecondDecisionWrite();
+			await expect(
+				bench.recordDecision(
+					{
+						cards: [forkA.card, forkB.card],
+						chosen: 'approve',
+						reason: 'Approve should roll back on midway failure.',
+					},
+					personOptions
+				)
+			).rejects.toMatchObject({ code: 'EIO' });
+			vi.mocked(fsp.writeFile).mockReset();
+
+			expect(sawApproveConfigWrite()).toBe(true);
+			expect(await readFile(join(root, 'specimen.config.json'), 'utf8')).toBe(
+				distinctiveInitialConfig
+			);
+			expect(
+				(JSON.parse(await readFile(join(root, forkA.path), 'utf8')) as PatternFile).approvalStatus
+			).toBe('proposed');
+			expect(
+				(JSON.parse(await readFile(join(root, forkB.path), 'utf8')) as PatternFile).approvalStatus
+			).toBe('proposed');
+			expect((await readCardRecord(root, forkA.card)).status).toBe('open');
+			expect((await readCardRecord(root, forkB.card)).status).toBe('open');
+			expect(await fsp.readdir(join(root, 'specimens', 'decisions'))).toEqual([]);
+		} finally {
+			await bench.close();
+		}
+	});
+
+	it('reuses the validated config realpath without a second symlink resolution (#6755)', async () => {
+		const { root, bench, forkA, initialConfig } = await setupBatchForkWorkspace(
+			'specimen-b2-realpath-reuse-'
+		);
+		const outsideDir = await makeWorkspace('specimen-b2-outside-config-');
+		const outsideConfig = join(outsideDir, 'escaped.config.json');
+		await writeFile(outsideConfig, initialConfig);
+		try {
+			await writeFile(join(root, 'specimen.config.json'), initialConfig);
+			const { realpath: realRealpath } =
+				await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+			const configAbs = await realRealpath(join(root, 'specimen.config.json'));
+			let configRealpathCalls = 0;
+			vi.mocked(fsp.realpath).mockImplementation(async (path, options) => {
+				if (String(path) === configAbs) {
+					configRealpathCalls += 1;
+					if (configRealpathCalls > 1) {
+						return outsideConfig;
+					}
+				}
+				return realRealpath(path, options as never);
+			});
+
+			await bench.recordDecision(
+				{
+					card: forkA.card,
+					chosen: 'approve',
+					reason: 'Reuse validated realpath for config binding.',
+				},
+				personOptions
+			);
+			vi.mocked(fsp.realpath).mockReset();
+
+			expect(configRealpathCalls).toBe(1);
+			expect(await readFile(outsideConfig, 'utf8')).toBe(initialConfig);
+			const updated = JSON.parse(await readFile(configAbs, 'utf8')) as {
+				patternBindings?: Record<string, string>;
+			};
+			expect(updated.patternBindings).toEqual({
+				'acme-defaults/error-recovery': 'acme-app/error-recovery',
+			});
 		} finally {
 			await bench.close();
 		}
