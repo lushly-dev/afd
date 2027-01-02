@@ -147,7 +147,7 @@ pub struct MailboxReport {
     pub bodies: u64,
     /// Damaged files made whole again.
     pub repaired: u64,
-    /// Bodies set aside because other bytes are held for them.
+    /// Messages set aside for missing headers or conflicting body bytes.
     pub set_aside: u64,
     /// Whether it was listed in full this pass, rather than asked for changes.
     pub listed_in_full: bool,
@@ -968,7 +968,7 @@ async fn headers(
     let (outcome, set_aside) = engine.with_store(|store| {
         let (outcome, set_aside) = match store.record_headers(mailbox, &validity, &returned, now) {
             Ok(outcome) => (outcome, 0u64),
-            Err(StoreError::Conflict) => {
+            Err(StoreError::Conflict | StoreError::NotFound("header")) => {
                 let mut combined = crate::store::BatchOutcome::default();
                 let mut set_aside = 0u64;
                 for seen in &returned {
@@ -981,7 +981,9 @@ async fn headers(
                             combined.unchanged += one.unchanged;
                             combined.bodies_stored += one.bodies_stored;
                         }
-                        Err(StoreError::Conflict) => set_aside += 1,
+                        Err(StoreError::Conflict | StoreError::NotFound("header")) => {
+                            set_aside += 1
+                        }
                         Err(other) => return Err(other),
                     }
                 }

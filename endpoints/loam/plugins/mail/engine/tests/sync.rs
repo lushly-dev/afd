@@ -17,7 +17,7 @@ use loam_mail::home::Home;
 use loam_mail::log::BlobId;
 use loam_mail::provider::ProviderError;
 use loam_mail::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
-use loam_mail::store::{AccountRow, MailboxRow, Role};
+use loam_mail::store::{AccountRow, MailboxRow, Role, StoreError};
 use loam_mail::sync::{AccountReport, Options, SyncError, sync_account};
 use support::imap::{PASSWORD, Server, USER, forwarding_message, large_message, message};
 
@@ -840,6 +840,49 @@ fn a_damaged_file_is_fetched_again_repaired_and_derived_again() {
     // The message is derived again: the store is what it was.
     assert_eq!(fixture.snapshot(), expected);
     assert_eq!(found_by_search(&fixture), 1);
+}
+
+#[test]
+fn header_batch_sets_aside_only_the_message_without_headers() {
+    let fixture = Fixture::new(true, true);
+    {
+        let mut world = fixture.server.world();
+        world.mailbox("INBOX", &[]);
+        world.add("INBOX", message(1, "First", None, "one"), &[]);
+        world.add("INBOX", Vec::new(), &[]);
+        world.add("INBOX", message(3, "Third", None, "three"), &[]);
+    }
+    let report = fixture.pass().unwrap();
+    let inbox = &report.mailboxes[0];
+    assert_eq!((inbox.added, inbox.bodies, inbox.set_aside), (2, 2, 1));
+    fixture
+        .server
+        .world()
+        .add("INBOX", message(4, "Later", None, "four"), &[]);
+    let next = fixture.pass().unwrap();
+    assert_eq!(next.mailboxes[0].added, 1);
+}
+
+#[test]
+fn header_batch_stops_on_a_database_failure() {
+    let fixture = Fixture::new(true, true);
+    {
+        let mut world = fixture.server.world();
+        world.mailbox("INBOX", &[]);
+        world.add("INBOX", message(1, "First", None, "one"), &[]);
+    }
+    let home = Home::at(fixture.directory.path().join("data"));
+    rusqlite::Connection::open(home.database())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_messages BEFORE INSERT ON message
+             BEGIN SELECT RAISE(ABORT, 'cannot write messages'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        fixture.pass(),
+        Err(SyncError::Store(StoreError::Sqlite(_)))
+    ));
 }
 
 #[test]
