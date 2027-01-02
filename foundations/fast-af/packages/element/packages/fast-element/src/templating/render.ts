@@ -126,60 +126,55 @@ export class RenderBehavior<TSource = any> implements ViewBehavior, Subscriber {
             return;
         }
 
+        const previousData = this.data;
         if (observer === this.dataBindingObserver) {
             this.data = this.dataBindingObserver.bind(this.controller!);
         }
 
+        // The data observer can run before a one-way template selector
+        // watching the same property. Never bind new data to the outgoing view.
+        const dataChanged = this.data !== previousData;
         if (
             this.directive.templateBindingDependsOnData ||
-            observer === this.templateBindingObserver
+            observer === this.templateBindingObserver ||
+            (dataChanged && "observe" in this.templateBindingObserver)
         ) {
             this.template = this.templateBindingObserver.bind(this.controller!);
         }
 
-        this.refreshView();
+        this.refreshView(dataChanged);
     }
 
-    private bindView(view: ComposableView) {
+    private bindView(view: ComposableView, dataChanged = false) {
         // It's possible that the value is the same as the previous template
         // and that there's actually no need to compose it.
         if (!view.isComposed) {
+            view.context.parent = this.controller!.source;
+            view.context.parentContext = this.controller!.context;
             view.isComposed = true;
             view.bind(this.data);
             view.insertBefore(this.location!);
             view.$fastTemplate = this.template;
-        } else if (view.needsBindOnly) {
+        } else if (view.needsBindOnly || dataChanged) {
             view.needsBindOnly = false;
             view.bind(this.data);
         }
     }
 
-    private refreshView() {
+    private refreshView(dataChanged = false) {
         let view = this.view;
         const template = this.template;
 
-        if (view === null) {
-            this.view = view = createChildView(template, this.controller!);
-            this.view.context.parent = this.controller!.source;
-            this.view.context.parentContext = this.controller!.context;
-        } else {
-            // If there is a previous view, but it wasn't created
-            // from the same template as the new value, then we
-            // need to remove the old view if it's still in the DOM
-            // and create a new view from the template.
-            if (view.$fastTemplate !== template) {
-                if (view.isComposed) {
-                    view.remove();
-                    view.unbind();
-                }
-
-                this.view = view = createChildView(template, this.controller!);
-                this.view.context.parent = this.controller!.source;
-                this.view.context.parentContext = this.controller!.context;
+        if (view === null || view.$fastTemplate !== template) {
+            if (view?.isComposed) {
+                view.remove();
+                view.unbind();
             }
+
+            this.view = view = createChildView(template, this.controller!);
         }
 
-        this.bindView(view);
+        this.bindView(view, dataChanged);
     }
 }
 
