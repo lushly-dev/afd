@@ -32,6 +32,8 @@ const template = html<VioletTheme>`
     <slot></slot>
 `;
 
+const presetUpdated = new WeakSet<VioletTheme>();
+
 /**
  * Violet optional scoped theme host.
  *
@@ -55,6 +57,7 @@ export class VioletTheme extends FASTElement {
   }
 
   public presetChanged(): void {
+    presetUpdated.add(this);
     if (!this.$fastController.isConnected) {
       return;
     }
@@ -67,7 +70,13 @@ export class VioletTheme extends FASTElement {
    * so it applies as soon as a set that has it is installed, and a warning names the known ones.
    */
   private applyPreset(): void {
-    const preset = this.getAttribute("preset") || this.preset || getVioletThemeDefaultPreset();
+    // Prefer the property over the attribute when defined or after a preset change: FAST's @attr
+    // setter invokes presetChanged() synchronously before queued attribute reflection runs.
+    const selected =
+      presetUpdated.has(this) || this.preset !== undefined
+        ? this.preset
+        : this.getAttribute("preset");
+    const preset = selected || getVioletThemeDefaultPreset();
     if (!isVioletThemePreset(preset)) {
       console.warn(
         `violet-theme: the preset '${preset}' is not in the installed theme set (${getVioletThemePresets().join(", ")})`,
