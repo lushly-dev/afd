@@ -730,7 +730,7 @@ async def alfred_error_contracts(
 
     Args:
         path: Directory (or single source file) to scan. Defaults to current directory.
-        boundary: Optional containment root; defaults to ``target.resolve()``.
+        boundary: Optional containment root; defaults to the target directory or file's parent.
 
     Returns:
         CommandResult containing ``verdict``, ``passed``, ``commands_checked``,
@@ -746,7 +746,9 @@ async def alfred_error_contracts(
             suggestion=f"Check the path exists: {target.resolve()}",
         )
 
-    boundary_resolved = (boundary or target).resolve()
+    if boundary is None:
+        boundary = target.parent if target.is_file() else target
+    boundary_resolved = boundary.resolve()
     contracts: list[CommandContract] = []
     scan_errors: list[dict[str, object]] = []
     ts_module_cache: dict[Path, tuple[str, _TsSymbols]] = {}

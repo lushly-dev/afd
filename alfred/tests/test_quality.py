@@ -350,3 +350,29 @@ async def test_quality_scans_every_example_command():
     found = {(c.name, c.description) for c in commands}
     # A generic call, with `expose: { mcp: true }` after the description.
     assert ("todo-list", "List todos with optional filtering and pagination") in found
+
+
+@pytest.mark.asyncio
+async def test_quality_missing_path(tmp_path: Path):
+    result = await alfred_quality(str(tmp_path / "missing"))
+    assert not result.success
+    assert result.error.code == "NOT_FOUND"
+    assert result.error.suggestion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filename", ["cmd.ts", "cmd.py"])
+async def test_quality_single_file(tmp_path: Path, filename: str):
+    (tmp_path / "cmd.ts").write_text(
+        "defineCommand({ name: 'todo-get', description: 'Get todo' });", encoding="utf-8"
+    )
+    (tmp_path / "cmd.py").write_text(
+        '@server.command(name="note-get", description="Get note")\nasync def get_note(): pass\n',
+        encoding="utf-8",
+    )
+
+    result = await alfred_quality(str(tmp_path / filename))
+    assert result.success
+    assert result.data["commands_scanned"] == 1
+    assert result.data["issue_count"] == 1
+    assert result.data["issues"][0]["check"] == "description-too-short"
