@@ -77,7 +77,7 @@ zeroize = "1"
 # `context-bundle` is validated against `context-bundle.v1.json`.
 jsonschema = { version = "0.64", default-features = false }
 # `forget_bytes.rs` holds a reader open across a forget and reads the key file's markers.
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
 tempfile = "3"
 # `ideas_first_use.rs` speaks HTTP to the local person page over a socket, and reads the Ideas
