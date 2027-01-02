@@ -1160,3 +1160,56 @@ fn draft_file_edits_fit_the_question() {
     }
     assert_eq!(add(11, "eleven", "", 1, "")["success"], false);
 }
+
+fn unsaved_send(fault: Option<SmtpFault>) -> (Fixture, Value, Value) {
+    let fixture = Fixture::new(world);
+    let made = fixture.person(
+        "mail-draft-create",
+        json!({ "to": ["friend@example.org"], "subject": "Hi", "body": "Reply text." }),
+    );
+    let draft = made["data"]["draft"].clone();
+    let database = loam_mail::home::Home::at(fixture.directory.path().join("data")).database();
+    rusqlite::Connection::open(database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_result BEFORE UPDATE OF state ON outbound
+             WHEN NEW.state IN ('sent', 'failed')
+             BEGIN SELECT RAISE(ABORT, 'record refused by the test'); END;",
+        )
+        .unwrap();
+    fixture.smtp.world().fault = fault;
+    let result = approved_send(&fixture, json!({ "draft": draft, "revision": 1 }));
+    (fixture, draft, result)
+}
+
+fn assert_unsaved_attempt(fixture: &Fixture, draft: Value) {
+    let shown = fixture.person("mail-draft-show", json!({ "draft": draft }));
+    assert_eq!(shown["data"]["state"], "unknown");
+    let status = fixture.person("mail-status", json!({}));
+    assert_eq!(status["data"]["outbound"]["sending"], 0);
+    assert_eq!(
+        status["data"]["outbound"]["unknownSends"][0]["draft"],
+        draft
+    );
+    let log = &fixture.smtp.world().log;
+    assert_eq!(log.iter().filter(|line| *line == "DATA").count(), 1);
+}
+
+#[test]
+fn unsaved_accepted_send_still_reports_sent() {
+    let (fixture, draft, result) = unsaved_send(None);
+    assert_eq!(result["data"]["state"], "sent", "{result}");
+    assert_eq!(result["data"]["recordSaved"], false);
+    assert_eq!(result["warnings"][0]["code"], "OUTBOUND_RECORD_FAILED");
+    assert_eq!(fixture.smtp.received().len(), 1);
+    assert_unsaved_attempt(&fixture, draft);
+}
+
+#[test]
+fn unsaved_refused_send_still_reports_failure() {
+    let (fixture, draft, result) = unsaved_send(Some(SmtpFault::RefuseAfterData(550)));
+    assert_eq!(result["error"]["code"], "STORE_FAILED", "{result}");
+    assert_eq!(result["error"]["retryable"], false);
+    assert!(fixture.smtp.received().is_empty());
+    assert_unsaved_attempt(&fixture, draft);
+}

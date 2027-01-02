@@ -203,8 +203,8 @@ fn send_provider_failure(error: &ProviderError) -> CommandError {
     }
 }
 
-/// Ensures an in-flight send never stays stranded in `sending` if the future is
-/// dropped by a server call deadline or Ctrl-C before SMTP finalization runs.
+/// Tries to mark an attempt unknown if the send is cancelled or its result
+/// cannot be saved. Disarm only after the store records the outcome.
 struct InFlightSend {
     engine: Arc<Engine>,
     outbound_id: i64,
@@ -424,9 +424,11 @@ impl CommandHandler for SendDraft {
                 let saved = self.engine.with_store(|store| {
                     store.finish_draft_send_sent(outbound_id, draft.id, finished_at)
                 });
-                guard.disarm();
                 let (new_revision, record_saved) = match saved {
-                    Ok(rev) => (Some(rev), true),
+                    Ok(rev) => {
+                        guard.disarm();
+                        (Some(rev), true)
+                    }
                     Err(_) => (None, false),
                 };
                 // Append a copy (including Bcc) to the provider's sent mailbox
@@ -476,7 +478,6 @@ impl CommandHandler for SendDraft {
                 let saved = self.engine.with_store(|store| {
                     store.finish_draft_send_failed(outbound_id, draft.id, &why, finished_at)
                 });
-                guard.disarm();
                 if saved.is_err() {
                     return failure(
                         CommandError::new(
@@ -489,6 +490,7 @@ impl CommandHandler for SendDraft {
                         ),
                     );
                 }
+                guard.disarm();
                 failure(send_provider_failure(&error))
             }
             SendOutcome::Unknown(why) => {
