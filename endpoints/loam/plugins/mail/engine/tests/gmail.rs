@@ -773,6 +773,73 @@ fn header_only_spam_and_trash_use_metadata_evidence_and_upgrade_on_open_or_regul
     );
 }
 
+async fn provider_for_fault(
+    fixture: &GmailFixture,
+    reason: &'static str,
+) -> Box<dyn loam_mail::provider::Provider> {
+    let mut credential = parse_stored_credential(&default_credential_json()).unwrap();
+    credential.scope = GMAIL_MODIFY_SCOPE.to_string();
+    fixture
+        ._secrets
+        .set(
+            &account_key("gmail", USER_EMAIL),
+            &serde_json::to_string(&credential).unwrap(),
+        )
+        .unwrap();
+    let account = fixture
+        .engine
+        .with_store(|store| store.accounts())
+        .unwrap()
+        .remove(0);
+    let provider = fixture
+        .engine
+        .connector()
+        .unwrap()
+        .connect(&account)
+        .await
+        .unwrap();
+    // Inject after the profile check, so the next mail request gets the 403.
+    fixture
+        .server
+        .world()
+        .api_faults
+        .push_back(ApiFault::RateLimit403(reason));
+    provider
+}
+
+#[tokio::test]
+async fn gmail_403_reading_mail_distinguishes_daily_limit_from_refusal() {
+    let fixture = GmailFixture::new();
+    for (reason, expected) in [
+        (
+            "forbidden",
+            ProviderError::Refused("the Gmail API refused the request"),
+        ),
+        (
+            "dailyLimitExceeded",
+            ProviderError::Limit("the Gmail API's daily limit was reached"),
+        ),
+    ] {
+        let mut provider = provider_for_fault(&fixture, reason).await;
+        assert_eq!(
+            provider.messages(&["m1".into()]).await.unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn gmail_403_changing_flags_reports_daily_limit() {
+    let fixture = GmailFixture::new();
+    let mut provider = provider_for_fault(&fixture, "dailyLimitExceeded").await;
+    assert_eq!(
+        provider.set_flags(&["m1".into()], &["\\Seen"], true).await,
+        Err(ProviderError::Limit(
+            "the Gmail API's daily limit was reached"
+        ))
+    );
+}
+
 #[test]
 fn rate_limit_backoff_retries_429_and_403_and_stops_on_sustained_refusals() {
     let fixture = GmailFixture::new();

@@ -33,8 +33,9 @@ use crate::provider::{
 use crate::store::{AccountRow, HeaderSeen};
 
 use oauth::{
-    ALL_MAIL_KEY, ApiConnection, GMAIL_HEADER_BATCH, MAX_API_BODY, MAX_DECODED_MESSAGE_BYTES,
-    MAX_PAGES, MAX_RESULTS, SKIPPED_LABELS, form_encode, is_rate_limited, percent_encode_segment,
+    ALL_MAIL_KEY, ApiConnection, ApiLimit, GMAIL_HEADER_BATCH, MAX_API_BODY,
+    MAX_DECODED_MESSAGE_BYTES, MAX_PAGES, MAX_RESULTS, SKIPPED_LABELS, api_limit, form_encode,
+    percent_encode_segment,
 };
 
 /// Credentials lookup function for [`GmailConnector`].
@@ -227,29 +228,35 @@ impl GmailProvider {
             if status == 401 {
                 return Err(ProviderError::SignIn);
             }
-            if is_rate_limited(status, &answer) {
-                if total_wait >= self.backoff.max_total {
-                    return Err(ProviderError::RateLimitExhausted(
-                        "Gmail rate-limited every request past the backoff time bound",
+            match api_limit(status, &answer) {
+                Some(ApiLimit::Daily) => {
+                    return Err(ProviderError::Limit(
+                        "the Gmail API's daily limit was reached",
                     ));
                 }
-                let remaining = self.backoff.max_total.saturating_sub(total_wait);
-                let sleep_for = delay.min(self.backoff.ceiling).min(remaining);
-                if !sleep_for.is_zero() {
-                    tokio::time::sleep(sleep_for).await;
-                }
-                total_wait = total_wait.saturating_add(sleep_for);
-                // If initial delay is zero (test config), still advance so we
-                // do not spin forever when max_total is also zero.
-                if sleep_for.is_zero() {
-                    return Err(ProviderError::RateLimitExhausted(
-                        "Gmail rate-limited every request past the backoff time bound",
-                    ));
-                }
-                delay = delay.saturating_mul(2).min(self.backoff.ceiling);
-                continue;
+                None => return Ok((status, answer)),
+                Some(ApiLimit::Rate) => {}
             }
-            return Ok((status, answer));
+
+            if total_wait >= self.backoff.max_total {
+                return Err(ProviderError::RateLimitExhausted(
+                    "Gmail rate-limited every request past the backoff time bound",
+                ));
+            }
+            let remaining = self.backoff.max_total.saturating_sub(total_wait);
+            let sleep_for = delay.min(self.backoff.ceiling).min(remaining);
+            if !sleep_for.is_zero() {
+                tokio::time::sleep(sleep_for).await;
+            }
+            total_wait = total_wait.saturating_add(sleep_for);
+            // If initial delay is zero (test config), still advance so we
+            // do not spin forever when max_total is also zero.
+            if sleep_for.is_zero() {
+                return Err(ProviderError::RateLimitExhausted(
+                    "Gmail rate-limited every request past the backoff time bound",
+                ));
+            }
+            delay = delay.saturating_mul(2).min(self.backoff.ceiling);
         }
     }
 
@@ -299,9 +306,6 @@ impl GmailProvider {
 
     async fn get_profile(&mut self) -> Result<ProfileResponse, ProviderError> {
         let (status, body) = self.api_get("profile").await?;
-        if over_daily_limit(status, &body) {
-            return Err(DAILY_LIMIT);
-        }
         if status != 200 {
             return Err(map_api_status(status));
         }
@@ -544,14 +548,6 @@ fn label_of_flag(flag: &str) -> Option<(&'static str, bool)> {
 fn lacks_scope(answer: &[u8]) -> bool {
     names(answer, "insufficientPermissions") || names(answer, "ACCESS_TOKEN_SCOPE_INSUFFICIENT")
 }
-
-/// Whether Google refused a request for a limit of the day's, which waiting a
-/// little does not end.
-fn over_daily_limit(status: u16, answer: &[u8]) -> bool {
-    status == 403 && names(answer, "dailyLimitExceeded")
-}
-
-const DAILY_LIMIT: ProviderError = ProviderError::Limit("the Gmail API's daily limit was reached");
 
 /// Whether Gmail's `answer` names `reason`.
 fn names(answer: &[u8], reason: &str) -> bool {
