@@ -903,13 +903,13 @@ def _diff_exports(
     cpp: list[ExportEntry] | None = None,
 ) -> ParityReport:
     """Compare normalized export sets across languages."""
-    cpp = cpp or []
-    report = ParityReport(typescript=ts, python=py, rust=rs, cpp=cpp)
+    cpp_entries = [] if cpp is None else cpp
+    report = ParityReport(typescript=ts, python=py, rust=rs, cpp=cpp_entries)
 
     ts_names = {e.normalized for e in ts}
     py_names = {e.normalized for e in py}
     rs_names = {e.normalized for e in rs}
-    cpp_names = {e.normalized for e in cpp}
+    cpp_names = {e.normalized for e in cpp_entries}
 
     # Filter out TS-only platform utilities
     ts_core = {n for n in ts_names if n not in _TS_ONLY_NAMES}
@@ -917,7 +917,7 @@ def _diff_exports(
     # Missing from each language (relative to TS as source of truth)
     report.missing_from_python = sorted(ts_core - py_names)
     report.missing_from_rust = sorted(ts_core - rs_names)
-    report.missing_from_cpp = sorted(ts_core - cpp_names) if cpp else []
+    report.missing_from_cpp = sorted(ts_core - cpp_names) if cpp is not None else []
     report.missing_from_typescript = sorted((py_names | rs_names | cpp_names) - ts_names)
 
     # Extra in each language (not in TS core)
