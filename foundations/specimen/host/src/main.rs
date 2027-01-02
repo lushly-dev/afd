@@ -40,9 +40,10 @@ use browser::{Browser, RenderFailure, RenderRequest};
 use bundle::{BenchSource, Generation};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc};
 
 #[derive(Deserialize)]
@@ -232,24 +233,93 @@ fn failure(id: &Value, error: RenderFailure) -> Value {
     json!({ "id": id, "ok": false, "error": body })
 }
 
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> Result<()> {
-    let (replies, mut outgoing) = mpsc::unbounded_channel::<Value>();
-    let writer = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
-        while let Some(reply) = outgoing.recv().await {
-            let mut line = serde_json::to_vec(&reply).unwrap_or_default();
-            line.push(b'\n');
-            if stdout.write_all(&line).await.is_err() || stdout.flush().await.is_err() {
-                break;
+trait HostBench: Send + Sync + 'static {
+    fn browser_info(&self) -> (u32, bool);
+    fn prepare(&self) -> impl Future<Output = Result<String>> + Send;
+    fn stale(&self) -> impl Future<Output = bool> + Send;
+    fn render(
+        &self,
+        request: RenderRequest,
+    ) -> impl Future<Output = Result<Value, RenderFailure>> + Send;
+    fn kill(&self);
+    fn close(&self) -> impl Future<Output = ()> + Send;
+}
+
+impl HostBench for Bench {
+    fn browser_info(&self) -> (u32, bool) {
+        (self.browser.pid, self.browser.sandbox)
+    }
+
+    async fn prepare(&self) -> Result<String> {
+        Ok(self.generation().await?.digest())
+    }
+
+    async fn stale(&self) -> bool {
+        match self.generation.lock().await.as_ref() {
+            Some(generation) => {
+                let generation = generation.clone();
+                tokio::task::spawn_blocking(move || generation.stale())
+                    .await
+                    .unwrap_or(true)
             }
+            None => false,
         }
-    });
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut bench: Option<Arc<Bench>> = None;
+    }
+
+    fn render(
+        &self,
+        request: RenderRequest,
+    ) -> impl Future<Output = Result<Value, RenderFailure>> + Send {
+        Bench::render(self, request)
+    }
+
+    fn kill(&self) {
+        self.browser.kill();
+    }
+
+    fn close(&self) -> impl Future<Output = ()> + Send {
+        Bench::close(self)
+    }
+}
+
+fn reap_finished(work: &mut tokio::task::JoinSet<()>) -> bool {
+    let mut reaped = false;
+    while work.try_join_next().is_some() {
+        reaped = true;
+    }
+    reaped
+}
+
+async fn run_requests<R, B, O, OFut>(
+    mut lines: tokio::io::Lines<R>,
+    replies: mpsc::UnboundedSender<Value>,
+    mut open_bench: O,
+    mut on_kept_tasks: impl FnMut(usize),
+) where
+    R: AsyncBufRead + Unpin,
+    B: HostBench,
+    O: FnMut(OpenRequest) -> OFut,
+    OFut: Future<Output = Result<Arc<B>>>,
+{
+    let mut bench: Option<Arc<B>> = None;
     let mut work = tokio::task::JoinSet::new();
     let mut closed = false;
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            biased;
+            Some(_) = work.join_next(), if !work.is_empty() => {
+                reap_finished(&mut work);
+                on_kept_tasks(work.len());
+                continue;
+            }
+            next = lines.next_line() => match next {
+                Ok(Some(line)) => line,
+                _ => break,
+            }
+        };
+        if reap_finished(&mut work) {
+            on_kept_tasks(work.len());
+        }
         let Some(message) = cdp::parse_lossy(line.as_bytes()) else {
             // Answer what can be answered, so the caller is not left waiting.
             if let Some(id) = request_id(&line) {
@@ -261,10 +331,10 @@ async fn main() -> Result<()> {
         match message.get("op").and_then(Value::as_str) {
             Some("open") if bench.is_none() => {
                 let reply = match serde_json::from_value::<OpenRequest>(message) {
-                    Ok(request) => match open(request).await {
+                    Ok(request) => match open_bench(request).await {
                         Ok(opened) => {
-                            let reply =
-                                opened_reply(&id, opened.browser.pid, opened.browser.sandbox);
+                            let (pid, sandbox) = opened.browser_info();
+                            let reply = opened_reply(&id, pid, sandbox);
                             bench = Some(opened);
                             reply
                         }
@@ -284,28 +354,21 @@ async fn main() -> Result<()> {
                 work.spawn(async move {
                     // Prepare rebuilds a stale bundle; stale only reports whether it is.
                     let reply = if prepare {
-                        match current.generation().await {
-                            Ok(generation) => json!({
+                        match current.prepare().await {
+                            Ok(digest) => json!({
                                 "id": id,
                                 "ok": true,
-                                "result": { "bundle": generation.digest() }
+                                "result": { "bundle": digest }
                             }),
                             Err(error) => failure(&id, error.into()),
                         }
                     } else {
-                        let stale = match current.generation.lock().await.as_ref() {
-                            Some(generation) => {
-                                let generation = generation.clone();
-                                tokio::task::spawn_blocking(move || generation.stale())
-                                    .await
-                                    .unwrap_or(true)
-                            }
-                            None => false,
-                        };
+                        let stale = current.stale().await;
                         json!({ "id": id, "ok": true, "result": { "stale": stale } })
                     };
                     let _ = replies.send(reply);
                 });
+                on_kept_tasks(work.len());
             }
             Some("render") => {
                 let Some(current) = bench.clone() else {
@@ -325,6 +388,7 @@ async fn main() -> Result<()> {
                     };
                     let _ = replies.send(reply);
                 });
+                on_kept_tasks(work.len());
             }
             Some("index") => {
                 let replies = replies.clone();
@@ -346,6 +410,7 @@ async fn main() -> Result<()> {
                     };
                     let _ = replies.send(reply);
                 });
+                on_kept_tasks(work.len());
             }
             Some("migrate") => {
                 let replies = replies.clone();
@@ -372,6 +437,7 @@ async fn main() -> Result<()> {
                         };
                     let _ = replies.send(reply);
                 });
+                on_kept_tasks(work.len());
             }
             Some("native_bindings") => {
                 let replies = replies.clone();
@@ -397,8 +463,10 @@ async fn main() -> Result<()> {
                         };
                     let _ = replies.send(reply);
                 });
+                on_kept_tasks(work.len());
             }
             Some("close") => {
+                on_kept_tasks(work.len());
                 // Accepted renders finish first; each is bounded by its own deadline.
                 while work.join_next().await.is_some() {}
                 if let Some(current) = bench.take() {
@@ -416,23 +484,147 @@ async fn main() -> Result<()> {
     if !closed {
         // The owner is gone: nothing can receive a reply, so stop Chromium immediately.
         if let Some(current) = bench.take() {
-            current.browser.kill();
+            current.kill();
             work.abort_all();
             current.close().await;
+        } else {
+            work.abort_all();
         }
     }
-    drop(replies);
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() -> Result<()> {
+    let (replies, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(reply) = outgoing.recv().await {
+            let mut line = serde_json::to_vec(&reply).unwrap_or_default();
+            line.push(b'\n');
+            if stdout.write_all(&line).await.is_err() || stdout.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    run_requests(
+        BufReader::new(tokio::io::stdin()).lines(),
+        replies,
+        open,
+        |_| {},
+    )
+    .await;
     let _ = writer.await;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{failure, opened_reply};
-    use crate::browser::RenderFailure;
+    use super::{HostBench, failure, opened_reply, run_requests};
+    use crate::browser::{RenderFailure, RenderRequest};
     use crate::page::TargetError;
     use anyhow::anyhow;
-    use serde_json::json;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
+
+    struct StubBench {
+        events: Mutex<Vec<&'static str>>,
+        closed: AtomicBool,
+        gate: Mutex<Option<(oneshot::Sender<()>, Arc<Notify>)>>,
+    }
+
+    impl StubBench {
+        fn instant() -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+                closed: AtomicBool::new(false),
+                gate: Mutex::new(None),
+            }
+        }
+
+        fn gated() -> (Self, oneshot::Receiver<()>, Arc<Notify>) {
+            let (started_tx, started_rx) = oneshot::channel();
+            let release = Arc::new(Notify::new());
+            let bench = Self {
+                events: Mutex::new(Vec::new()),
+                closed: AtomicBool::new(false),
+                gate: Mutex::new(Some((started_tx, release.clone()))),
+            };
+            (bench, started_rx, release)
+        }
+    }
+
+    impl HostBench for StubBench {
+        fn browser_info(&self) -> (u32, bool) {
+            (42, true)
+        }
+
+        async fn prepare(&self) -> anyhow::Result<String> {
+            Ok("digest".into())
+        }
+
+        async fn stale(&self) -> bool {
+            false
+        }
+
+        async fn render(&self, _request: RenderRequest) -> Result<Value, RenderFailure> {
+            if let Some((started, release)) = self.gate.lock().await.take() {
+                let _ = started.send(());
+                release.notified().await;
+            }
+            self.events.lock().await.push("render_done");
+            Ok(json!({ "rendered": true }))
+        }
+
+        fn kill(&self) {}
+
+        async fn close(&self) {
+            self.closed.store(true, Ordering::SeqCst);
+            self.events.lock().await.push("bench_closed");
+        }
+    }
+
+    async fn send_line(writer: &mut tokio::io::DuplexStream, message: Value) {
+        let mut line = serde_json::to_vec(&message).expect("valid json");
+        line.push(b'\n');
+        writer.write_all(&line).await.expect("write request");
+        writer.flush().await.expect("flush request");
+    }
+
+    async fn recv_reply(outgoing: &mut mpsc::UnboundedReceiver<Value>, label: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(2), outgoing.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
+            .unwrap_or_else(|| panic!("reply channel closed before {label}"))
+    }
+
+    fn open_message(id: u64) -> Value {
+        json!({
+            "id": id,
+            "op": "open",
+            "root": ".",
+            "runtime": "runtime.js",
+            "modules": [],
+            "entries": {},
+            "defaults": {},
+            "executable": "chromium",
+            "work": "."
+        })
+    }
+
+    fn render_message(id: u64) -> Value {
+        json!({
+            "id": id,
+            "op": "render",
+            "entry": "button",
+            "context": {},
+            "checkpoint": "default",
+            "timeoutMs": 5000
+        })
+    }
 
     #[test]
     fn failure_reply_serializes_structured_target_error_fields() {
@@ -483,5 +675,139 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[tokio::test]
+    async fn finished_requests_do_not_accumulate_in_work_set() {
+        let (mut input, host_stdin) = tokio::io::duplex(64 * 1024);
+        let (replies, mut outgoing) = mpsc::unbounded_channel();
+        let (kept_tx, mut kept_rx) = watch::channel(0usize);
+        let peak_kept = Arc::new(AtomicUsize::new(0));
+        let peak_for_loop = peak_kept.clone();
+        let bench = Arc::new(StubBench::instant());
+        let bench_for_open = bench.clone();
+
+        let host = tokio::spawn(async move {
+            run_requests(
+                BufReader::new(host_stdin).lines(),
+                replies,
+                move |_| {
+                    let bench = bench_for_open.clone();
+                    async move { Ok(bench) }
+                },
+                move |kept| {
+                    peak_for_loop.fetch_max(kept, Ordering::SeqCst);
+                    let _ = kept_tx.send(kept);
+                },
+            )
+            .await;
+        });
+
+        send_line(&mut input, open_message(1)).await;
+        let opened = recv_reply(&mut outgoing, "open reply").await;
+        assert_eq!(opened["ok"], json!(true));
+
+        // 64 sequential finished renders: kept task count must not grow with finished count.
+        const SEQUENTIAL: u64 = 64;
+        for id in 2..(2 + SEQUENTIAL) {
+            send_line(&mut input, render_message(id)).await;
+            let reply = recv_reply(&mut outgoing, "render reply").await;
+            assert_eq!(reply["id"], json!(id));
+            assert_eq!(reply["ok"], json!(true));
+        }
+
+        let peak = peak_kept.load(Ordering::SeqCst);
+        assert!(
+            (1..=8).contains(&peak),
+            "expected kept tasks to be observed and stay bounded across {SEQUENTIAL} sequential finished requests, saw peak {peak}"
+        );
+
+        // Concurrent burst followed by idle stdin: finished tasks must still be released to 0.
+        const BURST: u64 = 16;
+        for i in 0..BURST {
+            send_line(&mut input, render_message(100 + i)).await;
+        }
+        for _ in 0..BURST {
+            let reply = recv_reply(&mut outgoing, "burst render reply").await;
+            assert_eq!(reply["ok"], json!(true));
+        }
+
+        tokio::time::timeout(Duration::from_secs(2), kept_rx.wait_for(|&kept| kept == 0))
+            .await
+            .expect("finished burst tasks should be reaped while host remains open and idle")
+            .expect("kept watch open");
+
+        send_line(&mut input, json!({ "id": 999, "op": "close" })).await;
+        let closed = recv_reply(&mut outgoing, "close reply").await;
+        assert_eq!(closed, json!({ "id": 999, "ok": true, "result": null }));
+        tokio::time::timeout(Duration::from_secs(2), host)
+            .await
+            .expect("host task should exit after close")
+            .expect("host task exited cleanly");
+    }
+
+    #[tokio::test]
+    async fn close_waits_for_accepted_in_flight_renders() {
+        let (mut input, host_stdin) = tokio::io::duplex(64 * 1024);
+        let (replies, mut outgoing) = mpsc::unbounded_channel();
+        let (bench, started_rx, release) = StubBench::gated();
+        let bench = Arc::new(bench);
+        let bench_for_open = bench.clone();
+
+        let host = tokio::spawn(async move {
+            run_requests(
+                BufReader::new(host_stdin).lines(),
+                replies,
+                move |_| {
+                    let bench = bench_for_open.clone();
+                    async move { Ok(bench) }
+                },
+                |_| {},
+            )
+            .await;
+        });
+
+        send_line(&mut input, open_message(1)).await;
+        assert_eq!(
+            recv_reply(&mut outgoing, "open reply").await["ok"],
+            json!(true)
+        );
+
+        send_line(&mut input, render_message(2)).await;
+        tokio::time::timeout(Duration::from_secs(2), started_rx)
+            .await
+            .expect("render started")
+            .expect("started sender alive");
+
+        send_line(&mut input, json!({ "id": 3, "op": "close" })).await;
+
+        // While the render is still in flight, close must neither reply nor tear down the bench.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), outgoing.recv())
+                .await
+                .is_err(),
+            "close must wait for accepted render before replying"
+        );
+        assert!(
+            !bench.closed.load(Ordering::SeqCst),
+            "bench must not close while an accepted render is still in flight"
+        );
+
+        release.notify_one();
+
+        let first = recv_reply(&mut outgoing, "render reply").await;
+        let second = recv_reply(&mut outgoing, "close reply").await;
+
+        assert_eq!(first["id"], json!(2));
+        assert_eq!(first["ok"], json!(true));
+        assert_eq!(second, json!({ "id": 3, "ok": true, "result": null }));
+        assert_eq!(
+            *bench.events.lock().await,
+            vec!["render_done", "bench_closed"]
+        );
+        tokio::time::timeout(Duration::from_secs(2), host)
+            .await
+            .expect("host task should exit after close")
+            .expect("host task exited cleanly");
     }
 }
