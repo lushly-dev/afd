@@ -488,7 +488,7 @@ export class DesktopStoreAdapter implements DataAdapter {
  * entry.
  */
 export class DesktopJournalSink implements JournalSink {
-	private appending: Promise<unknown> = Promise.resolve();
+	private appending: Promise<void> = Promise.resolve();
 	/** The kernel's adapter on the same file and lease, for the desktop suite's D52 measurement (10.5). */
 	store?: DesktopStoreAdapter;
 
@@ -507,14 +507,18 @@ export class DesktopJournalSink implements JournalSink {
 
 	append(record: JournalRecord): Promise<JournalEntry> {
 		const appended = this.appending.then(async () => {
-			const entry: JournalEntry = { seq: this.last + 1, ...record };
+			const { seq: _seq, ...rest } = record as JournalRecord & { seq?: unknown };
+			const entry: JournalEntry = { seq: this.last + 1, ...rest };
 			await send(this.link, 'store_write', {
 				journal: { seq: entry.seq, entry: serializeJournalEntry(entry) },
 			});
 			this.last = entry.seq;
 			return entry;
 		});
-		this.appending = appended.catch(() => undefined);
+		this.appending = appended.then(
+			() => undefined,
+			() => undefined
+		);
 		return appended;
 	}
 
