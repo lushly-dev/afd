@@ -66,6 +66,42 @@ function makeMockCommands(): CommandDefinition[] {
 	];
 }
 
+function makeCategoryEdgeCommands(): CommandDefinition[] {
+	return [
+		{
+			name: 'widget-get',
+			expose: { mcp: true },
+			description: 'Get a widget',
+			category: 'widgets',
+			parameters: [],
+			handler: async () => success(null),
+		},
+		{
+			name: 'ctor-build',
+			expose: { mcp: true },
+			description: 'Build an instance',
+			category: 'constructor',
+			parameters: [],
+			handler: async () => success(null),
+		},
+		{
+			name: 'proto-inspect',
+			expose: { mcp: true },
+			description: 'Inspect a prototype',
+			category: '__proto__',
+			parameters: [],
+			handler: async () => success(null),
+		},
+		{
+			name: 'misc-ping',
+			expose: { mcp: true },
+			description: 'Uncategorized ping',
+			parameters: [],
+			handler: async () => success(null),
+		},
+	];
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // afd-help tests
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -236,6 +272,39 @@ describe('createAfdHelpCommand', () => {
 
 		expect(result.data?.groupedByCategory?.uncategorized).toHaveLength(1);
 	});
+
+	it.each(['brief', 'full'] as const)(
+		'groups declared, prototype-named, and uncategorized commands in %s format',
+		async (format) => {
+			const cmd = createAfdHelpCommand(() => makeCategoryEdgeCommands());
+			const result = await cmd.handler({ format }, {});
+
+			expect(result.success).toBe(true);
+			const grouped = result.data?.groupedByCategory;
+			expect(grouped).toBeDefined();
+			expect(Object.keys(grouped ?? {})).toEqual([
+				'widgets',
+				'constructor',
+				'__proto__',
+				'uncategorized',
+			]);
+			const ctorKey = 'constructor';
+			const protoKey = '__proto__';
+			expect(Object.hasOwn(grouped ?? {}, ctorKey)).toBe(true);
+			expect(Object.hasOwn(grouped ?? {}, protoKey)).toBe(true);
+			expect(Object.getPrototypeOf(grouped)).toBe(Object.prototype);
+			expect(grouped?.widgets?.map((c) => c.name)).toEqual(['widget-get']);
+			expect(grouped?.[ctorKey]?.map((c) => c.name)).toEqual(['ctor-build']);
+			expect(grouped?.[protoKey]?.map((c) => c.name)).toEqual(['proto-inspect']);
+			expect(grouped?.uncategorized?.map((c) => c.name)).toEqual(['misc-ping']);
+			if (format === 'brief') {
+				expect(grouped?.widgets?.[0]?.category).toBeUndefined();
+			} else {
+				expect(grouped?.widgets?.[0]?.category).toBe('widgets');
+				expect(grouped?.[ctorKey]?.[0]?.category).toBe('constructor');
+			}
+		}
+	);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -319,6 +388,19 @@ describe('createAfdDocsCommand', () => {
 		const todosIdx = markdown.indexOf('## todos');
 		const usersIdx = markdown.indexOf('## users');
 		expect(todosIdx).toBeLessThan(usersIdx);
+	});
+
+	it('documents widgets, prototype-named, and uncategorized commands', async () => {
+		const cmd = createAfdDocsCommand(() => makeCategoryEdgeCommands());
+		const result = await cmd.handler({}, {});
+
+		expect(result.success).toBe(true);
+		expect(result.data?.commandCount).toBe(4);
+		const markdown = result.data?.markdown ?? '';
+		expect(markdown).toContain('## General\n\n### `misc-ping`');
+		expect(markdown).toContain('## __proto__\n\n### `proto-inspect`');
+		expect(markdown).toContain('## constructor\n\n### `ctor-build`');
+		expect(markdown).toContain('## widgets\n\n### `widget-get`');
 	});
 });
 

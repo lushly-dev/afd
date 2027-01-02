@@ -129,8 +129,11 @@ export function createAfdHelpCommand(
 				(toolSurface?.firstClassTools ?? []).filter((name) => !view || view.shown(name));
 			const firstClass = new Set(toolSurface?.toolStrategy === 'hybrid' ? shownFirstClass : []);
 
-			// Map to output format
-			const commandInfos: CommandInfo[] = commands.map((cmd) => {
+			// Map to output format and group by each command's declared category
+			const commandInfos: CommandInfo[] = [];
+			const groups = new Map<string, CommandInfo[]>();
+
+			for (const cmd of commands) {
 				const info: CommandInfo = {
 					name: cmd.name,
 					description: cmd.description,
@@ -162,16 +165,18 @@ export function createAfdHelpCommand(
 					}
 				}
 
-				return info;
-			});
+				commandInfos.push(info);
 
-			// Group by category
-			const groupedByCategory: Record<string, CommandInfo[]> = {};
-			for (const cmd of commandInfos) {
 				const category = cmd.category || 'uncategorized';
-				groupedByCategory[category] ??= [];
-				groupedByCategory[category].push(cmd);
+				const group = groups.get(category);
+				if (group) {
+					group.push(info);
+				} else {
+					groups.set(category, [info]);
+				}
 			}
+
+			const groupedByCategory: Record<string, CommandInfo[]> = Object.fromEntries(groups);
 
 			const output: HelpOutput = {
 				contractVersion: AFD_CONTRACT_VERSION,
