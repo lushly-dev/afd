@@ -506,4 +506,267 @@ describe("violet-file-explorer", () => {
     const slot = explorer.shadowRoot?.querySelector<HTMLSlotElement>('slot[name="actions"]');
     expect(slot?.assignedElements()).toContain(action);
   });
+
+  it("requests contents once when an open folder becomes unloaded", async () => {
+    const explorer = await mount(
+      [
+        { id: "remote", name: "Remote", kind: "folder", loaded: true },
+        { id: "a", name: "a.txt", kind: "file", parentId: "remote" },
+      ],
+      (element) => {
+        element.currentFolderId = "remote";
+      },
+    );
+    const requests = track<{ folderId: string | null; reason: string }>(explorer, "folder-request");
+    expect(requests).toEqual([]);
+
+    // Host marks the open folder unloaded to refresh it.
+    explorer.items = [{ id: "remote", name: "Remote", kind: "folder", loaded: false }];
+    await settle();
+
+    expect(explorer.shadowRoot?.querySelector('[part~="loading-state"]')).not.toBeNull();
+    expect(requests).toEqual([{ folderId: "remote", reason: "navigate" }]);
+
+    // Another unrelated items update while still loading does not send a duplicate request.
+    explorer.items = [
+      { id: "remote", name: "Remote", kind: "folder", loaded: false },
+      { id: "other", name: "Other", kind: "folder" },
+    ];
+    await settle();
+    expect(requests).toHaveLength(1);
+
+    // Once loaded, becoming unloaded again requests once more.
+    explorer.items = [
+      { id: "remote", name: "Remote", kind: "folder", loaded: true },
+      { id: "b", name: "b.txt", kind: "file", parentId: "remote" },
+    ];
+    await settle();
+    explorer.items = [{ id: "remote", name: "Remote", kind: "folder", loaded: false }];
+    await settle();
+    expect(requests).toHaveLength(2);
+  });
+
+  it("sends one request on retry even if the folder is closed and opened while loading", async () => {
+    const explorer = await mount([
+      { id: "remote", name: "Remote", kind: "folder", loaded: false },
+      { id: "other", name: "Other", kind: "folder" },
+    ]);
+    const requests = track<{ folderId: string | null; reason: string }>(explorer, "folder-request");
+
+    explorer.currentFolderId = "remote";
+    await settle();
+    expect(requests).toEqual([{ folderId: "remote", reason: "navigate" }]);
+
+    explorer.loadError = "Failed to load folder.";
+    await settle();
+    const retry = explorer.shadowRoot?.querySelector('[role="alert"] violet-button') as HTMLElement;
+    retry.click();
+    explorer.loadError = "";
+    await settle();
+    expect(requests).toEqual([
+      { folderId: "remote", reason: "navigate" },
+      { folderId: "remote", reason: "retry" },
+    ]);
+
+    // Closing and reopening while the retry load is still in flight does not ask again.
+    explorer.currentFolderId = "";
+    await settle();
+    explorer.currentFolderId = "remote";
+    await settle();
+    expect(requests).toHaveLength(2);
+  });
+
+  it("keeps focus where the user moved it when an open folder finishes loading", async () => {
+    const explorer = await mount([
+      { id: "first", name: "First", kind: "folder", loaded: false },
+      { id: "second", name: "Second", kind: "folder", loaded: false },
+      { id: "third", name: "Third", kind: "folder", loaded: false },
+    ]);
+    const outside = document.createElement("button");
+    outside.textContent = "Outside control";
+    document.body.append(outside);
+
+    // When focus remains in the explorer, loading finishes by focusing the first row.
+    row(explorer, "first").focus();
+    await userEvent.keyboard("{Enter}");
+    await settle();
+    explorer.items = [
+      { id: "first", name: "First", kind: "folder", loaded: true },
+      { id: "second", name: "Second", kind: "folder", loaded: false },
+      { id: "third", name: "Third", kind: "folder", loaded: false },
+      { id: "f1", name: "f1.txt", kind: "file", parentId: "first" },
+    ];
+    await settle();
+    expect(focusedId(explorer)).toBe("f1");
+
+    // Return to root, open an unloaded folder, then move focus to an outside control.
+    explorer.currentFolderId = "";
+    await settle();
+    row(explorer, "second").focus();
+    await userEvent.keyboard("{Enter}");
+    await settle();
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+
+    explorer.items = [
+      ...explorer.items.map((item) => (item.id === "second" ? { ...item, loaded: true } : item)),
+      { id: "s1", name: "s1.txt", kind: "file", parentId: "second" },
+    ];
+    await settle();
+    expect(document.activeElement).toBe(outside);
+    expect(explorer.shadowRoot?.activeElement).toBeNull();
+    expect(row(explorer, "s1").tabIndex).toBe(0);
+
+    // Move focus to a slotted action button inside the explorer while loading.
+    const action = document.createElement("button");
+    action.slot = "actions";
+    action.textContent = "Action";
+    explorer.append(action);
+    explorer.currentFolderId = "";
+    await settle();
+    row(explorer, "third").focus();
+    await userEvent.keyboard("{Enter}");
+    await settle();
+    action.focus();
+    expect(document.activeElement).toBe(action);
+
+    explorer.items = [
+      ...explorer.items.map((item) => (item.id === "third" ? { ...item, loaded: true } : item)),
+      { id: "t1", name: "t1.txt", kind: "file", parentId: "third" },
+    ];
+    await settle();
+    expect(document.activeElement).toBe(action);
+    expect(explorer.shadowRoot?.activeElement).toBeNull();
+  });
+
+  it("starts Shift+Arrow and Shift+click range selection from the focused row after deleting the anchor", async () => {
+    const initial: VioletFileExplorerItem[] = [
+      { id: "a", name: "a.txt", kind: "file" },
+      { id: "b", name: "b.txt", kind: "file" },
+      { id: "c", name: "c.txt", kind: "file" },
+      { id: "d", name: "d.txt", kind: "file" },
+      { id: "e", name: "e.txt", kind: "file" },
+    ];
+    const explorer = await mount(initial, (element) => {
+      element.selectionMode = "multiple";
+    });
+
+    // Select a, delete a, focus b, then Shift+ArrowDown -> selects b and c.
+    row(explorer, "a").click();
+    await settle();
+    expect(explorer.selectedIds).toEqual(["a"]);
+
+    explorer.items = initial.slice(1);
+    explorer.selectedIds = [];
+    await settle();
+
+    row(explorer, "b").focus();
+    await userEvent.keyboard("{Shift>}{ArrowDown}{/Shift}");
+    await settle();
+    expect(explorer.selectedIds).toEqual(["b", "c"]);
+
+    // Select b, delete b, focus non-first row d, then Shift+click e -> selects d and e.
+    row(explorer, "b").click();
+    await settle();
+    expect(explorer.selectedIds).toEqual(["b"]);
+
+    explorer.items = initial.slice(2);
+    explorer.selectedIds = [];
+    await settle();
+
+    row(explorer, "d").focus();
+    await settle();
+    await userEvent.keyboard("{Shift>}");
+    await userEvent.click(row(explorer, "e"));
+    await userEvent.keyboard("{/Shift}");
+    await settle();
+    expect(explorer.selectedIds).toEqual(["d", "e"]);
+  });
+
+  it("does not steal focus when focus moves to another control before loaded rows render", async () => {
+    const explorer = await mount([{ id: "remote", name: "Remote", kind: "folder", loaded: false }]);
+    const outside = document.createElement("button");
+    outside.textContent = "Outside control";
+    document.body.append(outside);
+
+    row(explorer, "remote").focus();
+    await userEvent.keyboard("{Enter}");
+    await settle();
+
+    explorer.items = [
+      { id: "remote", name: "Remote", kind: "folder", loaded: true },
+      { id: "a", name: "a.txt", kind: "file", parentId: "remote" },
+    ];
+    // Let #rebuild() run and queue Updates.next(), then move focus before rows render.
+    await Promise.resolve();
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+
+    await settle();
+    expect(document.activeElement).toBe(outside);
+    expect(explorer.shadowRoot?.activeElement).toBeNull();
+  });
+
+  it("restores focus to the first row when a focused open folder refreshes and finishes loading", async () => {
+    const explorer = await mount(
+      [
+        { id: "remote", name: "Remote", kind: "folder", loaded: true },
+        { id: "a", name: "a.txt", kind: "file", parentId: "remote" },
+      ],
+      (element) => {
+        element.currentFolderId = "remote";
+      },
+    );
+
+    row(explorer, "a").focus();
+    await settle();
+    expect(focusedId(explorer)).toBe("a");
+
+    // Host marks the open folder unloaded while clearing its rows.
+    explorer.items = [{ id: "remote", name: "Remote", kind: "folder", loaded: false }];
+    await settle();
+    expect(explorer.shadowRoot?.activeElement?.classList.contains("content")).toBe(true);
+
+    // Restoring contents returns focus to the first row because focus stayed in the explorer.
+    explorer.items = [
+      { id: "remote", name: "Remote", kind: "folder", loaded: true },
+      { id: "b", name: "b.txt", kind: "file", parentId: "remote" },
+    ];
+    await settle();
+    expect(focusedId(explorer)).toBe("b");
+  });
+
+  it("prevents disabled folders in the tree from being chosen or opened by pointer or keyboard", async () => {
+    const explorer = await mount([
+      { id: "docs", name: "Documents", kind: "folder" },
+      { id: "locked", name: "Locked", kind: "folder", disabled: true, loaded: false },
+      { id: "sub", name: "Sub", kind: "folder", parentId: "locked" },
+    ]);
+    const changes = track<{ folderId: string | null }>(explorer, "folder-change");
+    const requests = track<{ folderId: string | null; reason: string }>(explorer, "folder-request");
+
+    const locked = treeItem(explorer, "locked");
+    expect(locked.hasAttribute("disabled")).toBe(true);
+    expect(locked.getAttribute("aria-disabled")).toBe("true");
+
+    // Pointer click on row and toggle chevron do nothing.
+    locked.shadowRoot?.querySelector<HTMLElement>(".row")?.click();
+    locked.shadowRoot?.querySelector<HTMLElement>(".toggle")?.click();
+    await settle();
+    expect(explorer.currentFolderId).toBe("");
+    expect(locked.getAttribute("aria-expanded")).toBe("false");
+    expect(changes).toEqual([]);
+    expect(requests).toEqual([]);
+
+    // Keyboard navigation reaches the disabled folder but Enter, Space and ArrowRight cannot open it.
+    treeItem(explorer, "__violet-file-explorer-root__").focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(explorer.shadowRoot?.activeElement).toBe(locked);
+    await userEvent.keyboard("{Enter} {ArrowRight}");
+    await settle();
+    expect(explorer.currentFolderId).toBe("");
+    expect(locked.getAttribute("aria-expanded")).toBe("false");
+    expect(changes).toEqual([]);
+    expect(requests).toEqual([]);
+  });
 });

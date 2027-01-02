@@ -378,16 +378,30 @@ export const HostActions: Story = {
     });
     upload.addEventListener("change", (event) => {
       const { files } = (event as CustomEvent<{ files: File[] }>).detail;
-      explorer.items = [
-        ...explorer.items,
-        ...files.map((file) => ({
-          id: `upload-${file.name}-${file.size}`,
+      if (files.length === 0) {
+        return;
+      }
+      const folderId = explorer.currentFolderId || null;
+      const existing = new Set(explorer.items.map((item) => item.id));
+      const added: VioletFileExplorerItem[] = [];
+      for (const file of files) {
+        const id = `upload:${folderId ?? ""}:${file.name}:${file.size}`;
+        if (existing.has(id)) {
+          continue;
+        }
+        existing.add(id);
+        added.push({
+          id,
           name: file.name,
-          kind: "file" as const,
-          parentId: explorer.currentFolderId || null,
+          kind: "file",
+          parentId: folderId,
           meta: `${Math.max(1, Math.round(file.size / 1024))} KB`,
-        })),
-      ];
+        });
+      }
+      if (added.length > 0) {
+        explorer.items = [...explorer.items, ...added];
+      }
+      upload.clearFiles();
     });
     return frame;
   },
@@ -405,6 +419,37 @@ export const HostActions: Story = {
     await waitFor(() => {
       expect(rows(explorer).map((item) => item.dataset.itemId)).not.toContain("readme");
       expect(remove.disabled).toBe(true);
+    });
+
+    const upload = canvasElement.querySelector(
+      'violet-file-upload[slot="footer"]',
+    ) as VioletFileUpload;
+    const input = upload.shadowRoot?.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) {
+      throw new Error("Expected file input inside violet-file-upload.");
+    }
+    const choose = (file: File) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    choose(new File(["alpha"], "a.txt", { type: "text/plain" }));
+    choose(new File(["bravo"], "b.txt", { type: "text/plain" }));
+
+    await waitFor(() => {
+      const ids = rows(explorer).map((item) => item.dataset.itemId);
+      expect(ids.filter((id) => id === "upload::a.txt:5")).toHaveLength(1);
+      expect(ids.filter((id) => id === "upload::b.txt:5")).toHaveLength(1);
+    });
+
+    explorer.currentFolderId = "docs";
+    await waitFor(() => expect(rows(explorer)).toHaveLength(3));
+    choose(new File(["alpha"], "a.txt", { type: "text/plain" }));
+    await waitFor(() => {
+      const ids = rows(explorer).map((item) => item.dataset.itemId);
+      expect(ids.filter((id) => id === "upload:docs:a.txt:5")).toHaveLength(1);
     });
   },
 };
