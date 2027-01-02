@@ -166,24 +166,25 @@ export class VioletConversationThread extends FASTElement {
   #observer: MutationObserver | null = null;
   #resizeObserver: ResizeObserver | null = null;
 
-  #observeContent(): void {
-    this.#observer = new MutationObserver(() => {
-      this.#scheduleOverflowSync();
-      if (!this.userScrolledAway) {
-        requestAnimationFrame(() => this.scrollToBottom());
-      }
-    });
+  get #contentSlot(): HTMLSlotElement | null {
+    return this.shadowRoot?.querySelector<HTMLSlotElement>("slot:not([name])") ?? null;
+  }
 
-    const slot = this.shadowRoot?.querySelector("slot:not([name])") as HTMLSlotElement | null;
-    if (slot) {
-      slot.addEventListener("slotchange", () => {
-        this.#scheduleOverflowSync();
-        if (!this.userScrolledAway) {
-          requestAnimationFrame(() => this.scrollToBottom());
+  #onContentChange = (): void => {
+    this.#scheduleOverflowSync();
+    if (!this.userScrolledAway) {
+      requestAnimationFrame(() => {
+        // A scroll event can arrive between the content change and this frame.
+        if (this.isConnected && !this.userScrolledAway) {
+          this.scrollToBottom();
         }
       });
     }
+  };
 
+  #observeContent(): void {
+    this.#contentSlot?.addEventListener("slotchange", this.#onContentChange);
+    this.#observer = new MutationObserver(this.#onContentChange);
     this.#observer.observe(this, { childList: true, subtree: true, characterData: true });
   }
 
@@ -214,6 +215,7 @@ export class VioletConversationThread extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    this.#contentSlot?.removeEventListener("slotchange", this.#onContentChange);
     super.disconnectedCallback();
     this.#observer?.disconnect();
     this.#observer = null;

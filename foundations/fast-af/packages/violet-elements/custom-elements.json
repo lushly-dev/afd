@@ -8646,6 +8646,15 @@
               "default": "false"
             },
             {
+              "kind": "field",
+              "name": "#contentSlot",
+              "privacy": "private",
+              "type": {
+                "text": "HTMLSlotElement | null"
+              },
+              "readonly": true
+            },
+            {
               "kind": "method",
               "name": "#observeContent",
               "privacy": "private",
@@ -8673,6 +8682,11 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "#onContentChange",
+              "privacy": "private"
             },
             {
               "kind": "field",
