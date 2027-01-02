@@ -705,17 +705,22 @@ export class VioletMenu extends FASTElement {
    * Characters typed within 500ms are buffered together.
    */
   #handleTypeAhead(char: string, items: VioletMenuItem[]): void {
+    if (!/[\p{L}\p{N}]/u.test(char)) {
+      return;
+    }
+
     if (this.#searchTimer) {
       clearTimeout(this.#searchTimer);
     }
 
+    const isFreshSearch = this.#searchBuffer.length === 0;
     this.#searchBuffer += char.toLowerCase();
 
     this.#searchTimer = window.setTimeout(() => {
       this.#clearTypeAhead();
     }, 500);
 
-    const startIndex = this.#activeIndex + 1;
+    const startIndex = isFreshSearch ? this.#activeIndex + 1 : Math.max(this.#activeIndex, 0);
     for (let i = 0; i < items.length; i++) {
       const index = (startIndex + i) % items.length;
       const item = items[index];

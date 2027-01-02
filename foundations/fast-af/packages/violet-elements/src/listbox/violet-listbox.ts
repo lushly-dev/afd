@@ -19,6 +19,7 @@ import {
   getOwnedOptions,
   getSelectedOption,
   isOptionDisabled,
+  normalizeMatchText,
   observeAttribute,
   reflectStringAttribute,
   resolveActiveOption,
@@ -532,6 +533,8 @@ export class VioletListbox extends FASTElement {
       } finally {
         this.#syncingSelection = false;
       }
+      this.#applyActiveOption(selected);
+      return;
     }
     this.#syncOptions();
   }
@@ -588,8 +591,13 @@ export class VioletListbox extends FASTElement {
   }
 
   #queueTypeahead(key: string): void {
+    const normalizedKey = normalizeMatchText(key);
+    if (!normalizedKey) {
+      return;
+    }
+
     window.clearTimeout(this.#typeaheadTimer);
-    this.#typeaheadBuffer = `${this.#typeaheadBuffer}${key.toLowerCase()}`;
+    this.#typeaheadBuffer = `${this.#typeaheadBuffer}${normalizedKey}`;
 
     const match = findTypeaheadMatch(this.options, this.#typeaheadBuffer, this.#activeOption);
     if (match) {

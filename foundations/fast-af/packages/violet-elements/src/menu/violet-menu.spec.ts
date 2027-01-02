@@ -776,3 +776,79 @@ describe("violet-menu closed and opened again in one task (#5676)", () => {
     expect(document.activeElement).toBe(items[0]);
   });
 });
+
+describe("violet-menu typeahead (#6744)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  const press = (target: Element, key: string) =>
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+  it("keeps focus on the current matching item while adding letters and cycles after a pause", async () => {
+    const menu = await renderMenu(`
+            <violet-menu label="Actions">
+                <button slot="trigger" type="button">Open</button>
+                <violet-menu-item>Copy</violet-menu-item>
+                <violet-menu-item>Copy Link</violet-menu-item>
+                <violet-menu-item>Delete</violet-menu-item>
+            </violet-menu>
+        `);
+    const trigger = menu.querySelector("button") as HTMLButtonElement;
+    const items = [...menu.querySelectorAll("violet-menu-item")];
+
+    trigger.focus();
+    press(trigger, "ArrowUp");
+    await untilOpen(menu);
+    expect(document.activeElement).toBe(items[2]);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    for (const key of ["-", ".", "/"]) {
+      press(items[2], key);
+      expect(document.activeElement).toBe(items[2]);
+    }
+
+    press(items[2], "c");
+    expect(document.activeElement).toBe(items[0]);
+
+    press(items[0], "o");
+    expect(document.activeElement).toBe(items[0]);
+
+    press(items[0], "p");
+    expect(document.activeElement).toBe(items[0]);
+
+    // After the typeahead pause, pressing "c" again advances to the next matching item.
+    vi.advanceTimersByTime(500);
+    press(items[0], "c");
+    expect(document.activeElement).toBe(items[1]);
+  });
+
+  it("cycles after a pause when a single character lowercases to multiple code units", async () => {
+    const menu = await renderMenu(`
+            <violet-menu label="Cities">
+                <button slot="trigger" type="button">Open</button>
+                <violet-menu-item>İzmir</violet-menu-item>
+                <violet-menu-item>İstanbul</violet-menu-item>
+                <violet-menu-item>Ankara</violet-menu-item>
+            </violet-menu>
+        `);
+    const trigger = menu.querySelector("button") as HTMLButtonElement;
+    const items = [...menu.querySelectorAll("violet-menu-item")];
+
+    trigger.focus();
+    press(trigger, "ArrowUp");
+    await untilOpen(menu);
+    expect(document.activeElement).toBe(items[2]);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    press(items[2], "İ");
+    expect(document.activeElement).toBe(items[0]);
+
+    vi.advanceTimersByTime(500);
+    press(items[0], "İ");
+    expect(document.activeElement).toBe(items[1]);
+  });
+});

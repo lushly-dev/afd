@@ -1315,4 +1315,99 @@ describe("violet-select", () => {
       expect(select.shadowRoot?.activeElement).toBe(trigger);
     });
   });
+
+  describe("typeahead (#6744)", () => {
+    async function renderFruitSelect(initialValue = "apple") {
+      const select = await renderSelect({
+        label: "Fruit",
+        value: initialValue,
+        children: [
+          createOption("Apple", "apple"),
+          createOption("Apricot", "apricot"),
+          createOption("Banana", "banana"),
+        ],
+      });
+      const trigger = select.shadowRoot?.querySelector<HTMLButtonElement>(
+        ".trigger",
+      ) as HTMLButtonElement;
+      const listbox = select.shadowRoot?.querySelector<HTMLElement>(
+        '[role="listbox"]',
+      ) as HTMLElement;
+      const events: string[] = [];
+      select.addEventListener("input", () => events.push("input"));
+      select.addEventListener("change", () => events.push("change"));
+      return { select, trigger, listbox, events };
+    }
+
+    it("ignores punctuation keys when closed or open without changing value, highlight, or emitting events", async () => {
+      const { select, trigger, listbox, events } = await renderFruitSelect("apple");
+      trigger.focus();
+
+      for (const key of ["-", ".", "/"]) {
+        trigger.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, composed: true }));
+        expect(select.value).toBe("apple");
+        expect(select.activeValue).toBe("apple");
+        expect(events).toEqual([]);
+      }
+
+      select.show();
+      await nextFrame();
+      listbox.focus();
+
+      for (const key of ["-", ".", "/"]) {
+        listbox.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, composed: true }));
+        expect(select.value).toBe("apple");
+        expect(select.activeValue).toBe("apple");
+        expect(events).toEqual([]);
+      }
+    });
+
+    it("keeps the current match while adding letters and cycles after a pause", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      const { select, trigger } = await renderFruitSelect("banana");
+      trigger.focus();
+
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", bubbles: true, composed: true }),
+      );
+      expect(select.value).toBe("apple");
+      expect(select.activeValue).toBe("apple");
+
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "p", bubbles: true, composed: true }),
+      );
+      expect(select.value).toBe("apple");
+      expect(select.activeValue).toBe("apple");
+
+      // After the typeahead pause, pressing "a" again advances to the next matching option.
+      vi.advanceTimersByTime(500);
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", bubbles: true, composed: true }),
+      );
+      expect(select.value).toBe("apricot");
+      expect(select.activeValue).toBe("apricot");
+    });
+
+    it("starts typeahead from the option chosen programmatically via value", async () => {
+      const { select, trigger } = await renderFruitSelect("apple");
+      select.value = "banana";
+      await nextFrame();
+      expect(select.activeValue).toBe("banana");
+
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", bubbles: true, composed: true }),
+      );
+      expect(select.value).toBe("apple");
+
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "p", bubbles: true, composed: true }),
+      );
+      expect(select.value).toBe("apple");
+    });
+  });
 });
