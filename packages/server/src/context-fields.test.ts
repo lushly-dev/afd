@@ -219,6 +219,76 @@ describe('the journal and declared fields', () => {
 		return entry;
 	}
 
+	it('keeps only owned application fields from the extra journal selection', async () => {
+		const sink = new MemoryJournalSink();
+		const journal = createJournalMiddleware(sink, {
+			redact: (record) => record,
+			extraFields: () => ['decision', 'signal', 'auth', 'constructor', 'prototype', 'inherited'],
+		});
+		const call = Object.assign(Object.create({ inherited: 1 }), {
+			decision: 'stop',
+			signal: new AbortController().signal,
+			auth: 'private',
+			constructor: 'test',
+			prototype: 'test',
+		});
+		await journal('work-read', {}, call, async () => success(1));
+		expect((await sink.read())[0]?.context).toEqual({ decision: 'stop' });
+	});
+
+	it('bounds and hashes trusted fields after the handler, even on cancellation and failed appends', async () => {
+		const sink = new MemoryJournalSink();
+		const onError = vi.fn();
+		const journal = createJournalMiddleware(sink, {
+			recordFailures: true,
+			redact: (record) => record,
+			onError,
+			extraFields: (call) =>
+				call.decision
+					? ['decision', 'large', 'signal', 'auth', 'constructor', 'prototype', 'inherited']
+					: [],
+		});
+		const abort = new AbortController();
+		const call: Record<string, unknown> = Object.assign(Object.create({ inherited: 1 }), {
+			signal: abort.signal,
+			auth: 'private',
+			constructor: 'test',
+			prototype: 'test',
+		});
+		const cancelled = { success: false, error: { code: 'CANCELLED', message: 'Cancelled' } };
+		const answer = await journal('work-read', {}, call, async () => {
+			abort.abort();
+			call.decision = 'stop';
+			call.large = 'é'.repeat(MAX_JOURNAL_CONTEXT_BYTES / 2);
+			return cancelled;
+		});
+		expect(answer).toBe(cancelled);
+		const fields = { context: { decision: 'stop' }, contextOmitted: ['large'] };
+		expect((await sink.read())[0]).toMatchObject({
+			...fields,
+			result: cancelled,
+			contextDigest: await createContextDigest(
+				{ ...call, clock: fixedClock(0), random: {} as never },
+				fields
+			),
+		});
+		vi.spyOn(sink, 'append').mockRejectedValueOnce(new Error('full'));
+		await expect(journal('work-read', {}, call, async () => success(1))).resolves.toEqual(
+			success(1)
+		);
+		expect(onError).toHaveBeenCalledTimes(1);
+		const failure = new Error('handler');
+		await expect(
+			journal('work-read', {}, call, async () => {
+				throw failure;
+			})
+		).rejects.toBe(failure);
+		expect((await sink.read()).at(-1)).toMatchObject({
+			...fields,
+			result: { success: false, error: { code: 'COMMAND_EXECUTION_ERROR' } },
+		});
+	});
+
 	it('keeps journaled values in context and leaves the others as key names', async () => {
 		const entry = await record({ scope: { project: 'p-1' }, locale: 'en' });
 		expect(entry.context).toEqual({ scope: { project: 'p-1' } });

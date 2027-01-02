@@ -16,6 +16,8 @@ import type { ScopeRuntime } from './runtime.js';
 export type CheckV1 = 'app' | 'access' | 'status';
 
 interface PassedV1 {
+	/** The journal has reserved this call’s position, even if append is still pending. */
+	selected?: true;
 	/** By `<check>:<id>`, or `<trace ID>/<check>:<id>` for a call that ran under a notice's answer: whether it passed. */
 	held: Map<string, boolean>;
 	/** Set once a check that had let the call through refuses it. */
@@ -41,6 +43,7 @@ const UNSETTLED = new WeakMap<
 	ScopeRuntime,
 	ReadonlyArray<{
 		traceId: string;
+		running: PassedV1;
 		was: ProjectV1 | WorkspaceAppV1 | undefined;
 		made: string | undefined;
 	}>
@@ -61,7 +64,12 @@ export function changing(
 	// A notice's action is replayed with its answer, so the change is the answer's.
 	while (running.under) running = running.under;
 	const { traceId } = running;
-	UNSETTLED.set(scope, [...(UNSETTLED.get(scope) ?? []), { traceId, was, made }]);
+	UNSETTLED.set(scope, [...(UNSETTLED.get(scope) ?? []), { traceId, running, was, made }]);
+}
+
+export function selecting(call: CommandContext): void {
+	const running = RUNNING.get(call);
+	if (running) running.selected = true;
 }
 
 /** The entry of the call `traceId` is in the journal, or will never be: what it changed is kept no more. */
@@ -145,7 +153,14 @@ export function startChecks(
 	const refuses = (held: string): boolean => {
 		const [check, id = ''] = held.slice(held.lastIndexOf('/') + 1).split(':');
 		const now = check === 'app' ? scope.workspaceApps.get(id) : scope.projects.get(id);
-		return [now, ...unsettled(scope, id)].some((record) => {
+		// For MCP the first change still waiting for a journal position supplies
+		// the state at this turn. Earlier turns count even during an async append.
+		const mcp = call.interface === 'mcp' && call.confirmation === undefined;
+		const pending =
+			mcp &&
+			UNSETTLED.get(scope)?.find((change) => change.was?.id === id && !change.running.selected);
+		const states = mcp ? [pending ? pending.was : now] : [now, ...unsettled(scope, id)];
+		return states.some((record) => {
 			if (check === 'app') return (record as WorkspaceAppV1)?.overrides.enabled === false;
 			const project = record as ProjectV1 | undefined;
 			if (check === 'status') return project?.status === 'archived';

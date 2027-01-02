@@ -34,7 +34,7 @@ import {
 	elsewhereRefusal,
 	mismatchRefusal,
 } from '../scope/main-state.js';
-import { passes, unarchived } from '../scope/passed-checks.js';
+import { passes, unarchived, wasOpen } from '../scope/passed-checks.js';
 import type { ProjectV1, ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { checkStamped } from '../scope/stores.js';
@@ -504,6 +504,15 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 			(call.caller !== undefined && !sameScope(record.scope, here)) ||
 			!passes(call, 'access', record.scope.project, scope.allows(call.actor, record.scope))
 		) {
+			if (
+				call.interface === 'mcp' &&
+				(name === 'document-get' || name === 'document-export') &&
+				pid &&
+				record &&
+				!scope.allows(call.actor, record.scope) &&
+				wasOpen(scope, call, pid)
+			)
+				mark(call);
 			if (pid !== undefined || here.project !== undefined) noteNoAccess(deps, context);
 			return documentNotFound();
 		}

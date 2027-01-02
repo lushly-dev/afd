@@ -5,7 +5,15 @@ import { describe, expect, it } from 'vitest';
 import { createDocumentCallController } from '../apps/document-calls.js';
 import type { AppsHost } from '../apps/types.js';
 import { LOCAL_MEMBERSHIP } from './access.js';
-import { again, changing, passedUnder, passes, settled, startChecks } from './passed-checks.js';
+import {
+	again,
+	changing,
+	passedUnder,
+	passes,
+	selecting,
+	settled,
+	startChecks,
+} from './passed-checks.js';
 import type { ProjectV1, WorkspaceAppV1 } from './records.js';
 import { createScopeRuntime } from './runtime.js';
 
@@ -30,6 +38,20 @@ describe('#5933: what an entry says a call passed', () => {
 		expect(write.passed).toEqual(['status:prj_a']);
 		set('active');
 		expect(write.passed).toBeUndefined();
+	});
+
+	it('counts a close whose journal turn has begun even while its append is pending', () => {
+		const { scope, set, call } = setup();
+		const read = Object.assign(call('t-1'), { interface: 'mcp' as const });
+		const close = call('t-2');
+		startChecks(scope, read, false);
+		startChecks(scope, close, false);
+		passes(read, 'status', 'prj_a', true);
+		changing(scope, close, { id: 'prj_a', status: 'active' } as ProjectV1);
+		set('archived');
+		expect(read.passed).toBeUndefined();
+		selecting(close);
+		expect(read.passed).toEqual(['status:prj_a']);
 	});
 
 	it('names it too while the change back is not in the journal yet', () => {
