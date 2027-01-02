@@ -131,7 +131,11 @@ impl Loaded {
             return "";
         };
         let to = self.starts.get(end).copied().unwrap_or(self.text.len());
-        self.text[from..to].trim_end_matches(['\n', '\r'])
+        let slice = &self.text[from..to];
+        slice
+            .strip_suffix("\r\n")
+            .or_else(|| slice.strip_suffix('\n'))
+            .unwrap_or(slice)
     }
 
     /// One line, without its line ending.
