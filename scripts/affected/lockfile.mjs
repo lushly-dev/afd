@@ -110,8 +110,10 @@ export function parseLockfile(text) {
 /** Maps a dependency reference to its snapshot key, or null for workspace links. */
 function snapshotKey(name, version) {
 	if (!version || version.startsWith('link:')) return null;
-	// Aliases resolve to `real-name@version`; plain references are bare versions.
-	return /^[0-9]/.test(version) ? `${name}@${version}` : version;
+	// Aliases resolve to `real-name@version`; bare versions and protocol specifiers need `name@`.
+	return /^(?:[0-9]|file:|https?:\/\/|git(?:\+|:\/\/))/.test(version)
+		? `${name}@${version}`
+		: version;
 }
 
 const packageKey = (key) => {

@@ -136,6 +136,16 @@ export function readRecord(path) {
 	return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+const isPlainObject = (value) =>
+	value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isValidResults = (results) =>
+	Array.isArray(results) &&
+	results.every(
+		(result) =>
+			isPlainObject(result) && typeof result.name === 'string' && typeof result.ok === 'boolean'
+	);
+
 /**
  * Whether pre-push may accept the record for this push.
  * @param {string} updates git's pre-push input: `<local ref> <local sha> <remote ref> <remote sha>` lines
@@ -164,6 +174,7 @@ export function acceptRecord({
 		if (sha !== identity.head) return reject(`${localRef} is not the checked-out commit`);
 	}
 	if (!record) return reject('no verify record');
+	if (!isPlainObject(record)) return reject('the verify record is malformed');
 	const partial = record.schema === PARTIAL_SCHEMA;
 	if (record.schema !== SCHEMA && !partial) return reject('the verify record has another schema');
 	if (record.head !== identity.head) return reject('the verify record is for another commit');
@@ -171,9 +182,10 @@ export function acceptRecord({
 	if (!identity.clean) return reject('the checkout has uncommitted changes');
 	if (!identity.base || record.base !== identity.base)
 		return reject('the merge base with origin/main moved since verify');
-	const age = now - Date.parse(record.finishedAt);
+	const age = typeof record.finishedAt === 'string' ? now - Date.parse(record.finishedAt) : NaN;
 	if (!(age >= 0 && age <= maxAgeMs)) return reject('the verify record is over a day old');
-	if (!record.results?.some((result) => result.name === CHECK && result.ok))
+	if (!isValidResults(record.results)) return reject('the verify record has malformed results');
+	if (!record.results.some((result) => result.name === CHECK && result.ok))
 		return reject('the verify record does not cover pnpm check');
 	if (record.results.some((result) => !result.ok)) return reject('the verify record has a failure');
 	let carriedNote = '';
@@ -212,14 +224,21 @@ function refuseCarried({ record, prior, changedSincePrior, carryRefusal, now, ma
 	)
 		return 'the partial verify record names no earlier pass or moved files';
 	if (!prior) return 'the verify record carries steps from an earlier pass, and none was given';
-	if (prior.schema !== SCHEMA) return 'the earlier pass is not a full verify record';
+	if (!isPlainObject(prior) || prior.schema !== SCHEMA)
+		return 'the earlier pass is not a full verify record';
+	if (prior.carried !== undefined)
+		return 'the earlier pass carries steps without the schema that says so';
 	if (prior.head !== record.priorHead) return 'the earlier pass is for another commit';
-	const priorAge = now - Date.parse(prior.finishedAt);
+	const priorAge = typeof prior.finishedAt === 'string' ? now - Date.parse(prior.finishedAt) : NaN;
 	if (!(priorAge >= 0 && priorAge <= maxAgeMs)) return 'the earlier pass is over a day old';
-	if (!prior.results?.some((result) => result.name === CHECK && result.ok))
+	if (!isValidResults(prior.results)) return 'the earlier pass has malformed results';
+	if (!prior.results.some((result) => result.name === CHECK && result.ok))
 		return 'the earlier pass does not cover pnpm check';
 	if (prior.results.some((result) => !result.ok)) return 'the earlier pass has a failure';
-	for (const { name } of carried) {
+	for (const step of carried) {
+		if (!isPlainObject(step) || typeof step.name !== 'string')
+			return 'the partial verify record has a malformed carried step';
+		const { name } = step;
 		if (record.results.some((result) => result.name === name))
 			return `${name} is both run and carried`;
 		if (!prior.results.some((result) => result.name === name && result.ok))

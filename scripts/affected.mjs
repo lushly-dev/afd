@@ -125,6 +125,11 @@ export function parseArgs(argv, env = process.env) {
 		passthrough: [],
 		concurrency: concurrencyOf(env.AFD_WORKSPACE_CONCURRENCY),
 	};
+	const requireValue = (flag, value) => {
+		if (value === undefined || value === '' || value.startsWith('--'))
+			throw new Error(`${flag} requires a value`);
+		return value;
+	};
 	for (let index = 1; index < argv.length; index++) {
 		const arg = argv[index];
 		if (arg === '--') {
@@ -138,7 +143,7 @@ export function parseArgs(argv, env = process.env) {
 		else if (arg === '--skip-check') options.skipCheck = true;
 		else if (arg === '--keep-going') options.keepGoing = true;
 		else if (arg === '--retry-failed') options.retryFailed = true;
-		else if (arg === '--base') options.bases = [argv[++index]];
+		else if (arg === '--base') options.bases = [requireValue(arg, argv[++index])];
 		else if (arg === '--carry-from') {
 			options.carryFrom = argv[++index];
 			if (!/^[0-9a-f]{40}$/.test(options.carryFrom ?? ''))
@@ -148,10 +153,10 @@ export function parseArgs(argv, env = process.env) {
 			if (options.moved.some((file) => file.startsWith('--')))
 				throw new Error('--moved takes file paths only and comes last');
 			break;
-		} else if (arg === '--package') options.packages.push(argv[++index]);
-		else if (arg === '--path') options.paths.push(argv[++index]);
-		else if (arg === '--except') options.except.push(argv[++index]);
-		else if (arg === '--lane') options.lanes.push(argv[++index]);
+		} else if (arg === '--package') options.packages.push(requireValue(arg, argv[++index]));
+		else if (arg === '--path') options.paths.push(requireValue(arg, argv[++index]));
+		else if (arg === '--except') options.except.push(requireValue(arg, argv[++index]));
+		else if (arg === '--lane') options.lanes.push(requireValue(arg, argv[++index]));
 		else if (arg === '--files') {
 			options.files = [];
 			while (index + 1 < argv.length && !argv[index + 1].startsWith('--'))
@@ -1040,10 +1045,14 @@ function runRatchets(scope) {
 	});
 }
 
+/** Staged paths that trigger pre-commit `typecheck` outside a merge. */
+const PRE_COMMIT_TS_FILE = /\.(?:[cm]?ts|tsx)$|(?:^|[\\/])tsconfig[^\\/]*\.json$/;
+
 /**
  * Resolves the scope for `lefthook`'s pre-commit `typecheck` hook. Outside a merge, only staged
- * `*.ts` files trigger typecheck (retaining the ordinary commit filter). During an open merge
- * (`MERGE_HEAD` exists):
+ * TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`, including `.d.*` declarations) and
+ * `tsconfig*.json` files trigger typecheck (retaining the ordinary commit filter). During an open
+ * merge (`MERGE_HEAD` exists):
  * - Ancestry is checked only against the first resolvable configured base (`origin/main`, else
  *   `main`), matching `mergeBase` in `scope.mjs` so an unpublished local `main` never masks
  *   `origin/main`.
@@ -1070,7 +1079,9 @@ export function resolvePreCommitScope({
 	};
 	const mergeHead = rev('MERGE_HEAD');
 	if (!mergeHead) {
-		const tsFiles = Array.isArray(files) ? files.filter((file) => file.endsWith('.ts')) : files;
+		const tsFiles = Array.isArray(files)
+			? files.filter((file) => PRE_COMMIT_TS_FILE.test(file))
+			: files;
 		return {
 			scope: resolveScope({ root: dir, all, bases, files: tsFiles, git: runGit }),
 			mergeHead: null,

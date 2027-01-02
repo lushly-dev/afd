@@ -188,7 +188,10 @@ export function splitPlan(plan, moved, read, options = {}) {
 export function carryRefusal(carried, moved, read, options = {}) {
 	const blocker = carryBlocker(moved, options);
 	if (blocker) return `nothing may be carried: ${blocker}`;
-	for (const { name, workflow } of carried) {
+	if (!Array.isArray(carried)) return 'the carried steps list is malformed';
+	for (const step of carried) {
+		if (!isPlainObject(step)) return 'a carried step is malformed';
+		const { name, workflow } = step;
 		if (typeof workflow !== 'string' || !/^[\w.-]+\.ya?ml$/.test(workflow))
 			return `the carried step ${name} names no workflow`;
 		// A step's name is `<workflow>: <run>` (verifySteps), so the paths read are its own.

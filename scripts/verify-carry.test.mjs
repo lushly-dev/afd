@@ -294,6 +294,8 @@ describe('carryRefusal', () => {
 			carryRefusal([{ name: 'rust.yml: cargo test', workflow: 'loam.yml' }], ['a.ts'], read),
 			/not a step of loam\.yml/
 		);
+		assert.match(carryRefusal(null, ['a.ts'], read), /carried steps list is malformed/);
+		assert.match(carryRefusal([null], ['a.ts'], read), /carried step is malformed/);
 	});
 
 	it('passes readFile options through carryRefusal and fails closed without a reader', () => {
