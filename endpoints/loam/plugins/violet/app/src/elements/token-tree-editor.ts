@@ -107,16 +107,21 @@ const template = html<TokenTreeEditor>`
 						accept=".json,.tokens.json"
 						multiple
 						aria-label="Import token files"
+						?disabled="${(x) => x.fileBusy}"
 						?hidden="${(x) => x.document?.readOnly === true}"
 						@change="${(x, c) => x.onFilesChosen(c.event)}"
 					/>
 					<violet-button
 						appearance="secondary"
 						?hidden="${(x) => x.document?.readOnly === true}"
+						?disabled="${(x) => x.fileBusy}"
 						@click="${(x) => x.openFilePicker()}"
 						>Import files</violet-button
 					>
-					<violet-button appearance="secondary" @click="${(x) => x.exportFiles()}"
+					<violet-button
+						appearance="secondary"
+						?disabled="${(x) => x.fileBusy}"
+						@click="${(x) => x.exportFiles()}"
 						>Export files</violet-button
 					>
 				</div>
@@ -196,6 +201,7 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 	declare checksSummary: string;
 	declare historyRows: HistoryDisplay[];
 	declare loading: boolean;
+	declare fileBusy: boolean;
 	declare status: string;
 	declare error: string;
 
@@ -236,6 +242,7 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 		this.checksSummary = '';
 		this.historyRows = [];
 		this.loading = false;
+		this.fileBusy = false;
 		this.status = '';
 		this.error = '';
 	}
@@ -350,46 +357,60 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 	}
 
 	openFilePicker(): void {
-		this.fileInput?.click();
+		if (!this.fileBusy) this.fileInput?.click();
+	}
+
+	async #fileAction(run: (context: AppContextV1, docId: string) => Promise<void>): Promise<void> {
+		const docId = this.document?.id;
+		if (this.fileBusy || !docId || !this.context) return;
+		this.fileBusy = true;
+		this.status = '';
+		this.error = '';
+		try {
+			await run(this.context, docId);
+		} catch (error) {
+			this.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			this.fileBusy = false;
+		}
 	}
 
 	async onFilesChosen(event: Event): Promise<void> {
 		const input = event.currentTarget as HTMLInputElement | null;
-		const fileList = input?.files;
-		const docId = this.document?.id;
-		if (!fileList || fileList.length === 0 || !docId || !this.context) return;
-		const files = await Promise.all(
-			[...fileList].map(async (file) => ({ name: file.name, content: await file.text() }))
-		);
-		if (input) input.value = '';
-		const res = await importTokenFiles(
-			this.context,
-			docId,
-			files,
-			this.nodes.length > 0,
-			this.#lastExportedRev
-		);
-		if (!res.ok) {
-			this.error = res.error ?? 'Import failed';
-			return;
-		}
-		this.error = '';
-		this.status = `Imported ${files.length} file${files.length === 1 ? '' : 's'}.`;
-		await this.refresh();
+		if (!input?.files?.length) return;
+		const chosen = [...input.files];
+		input.value = '';
+		await this.#fileAction(async (context, docId) => {
+			const files = await Promise.all(
+				chosen.map(async (file) => ({ name: file.name, content: await file.text() }))
+			);
+			const res = await importTokenFiles(
+				context,
+				docId,
+				files,
+				this.nodes.length > 0,
+				this.#lastExportedRev
+			);
+			if (!res.ok) {
+				this.error = res.error ?? 'Import failed';
+				return;
+			}
+			this.status = `Imported ${files.length} file${files.length === 1 ? '' : 's'}.`;
+			await this.refresh();
+		});
 	}
 
 	async exportFiles(): Promise<void> {
-		const docId = this.document?.id;
-		if (!docId || !this.context) return;
-		const res = await exportTokenFiles(this.context, docId);
-		if (res.error || res.rev === undefined) {
-			this.error = res.error ?? 'Export failed';
-			return;
-		}
-		this.#lastExportedRev = res.rev;
-		const count = res.count ?? 0;
-		this.error = '';
-		this.status = `Exported ${count} file${count === 1 ? '' : 's'} (rev ${res.rev}).`;
+		await this.#fileAction(async (context, docId) => {
+			const res = await exportTokenFiles(context, docId);
+			if (res.error || res.rev === undefined) {
+				this.error = res.error ?? 'Export failed';
+				return;
+			}
+			this.#lastExportedRev = res.rev;
+			const count = res.count ?? 0;
+			this.status = `Exported ${count} file${count === 1 ? '' : 's'} (rev ${res.rev}).`;
+		});
 	}
 
 	async refresh(): Promise<void> {
@@ -640,6 +661,7 @@ for (const prop of [
 	'checksSummary',
 	'historyRows',
 	'loading',
+	'fileBusy',
 	'status',
 	'error',
 ] as const) {
