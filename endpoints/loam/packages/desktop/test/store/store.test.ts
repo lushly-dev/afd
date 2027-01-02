@@ -430,6 +430,73 @@ describe('P6-D8: DesktopJournalSink, as IndexedDbJournalSink', () => {
 		expect(behind.journalLast).toBe(0);
 		expect((await ahead.read()).map((entry) => entry.command)).toEqual(['a']);
 	});
+
+	it('assigns consecutive seq numbers with seq first when re-appending an entry and after reopening (#6853)', async () => {
+		const firstHarness = started();
+		const journal = await sink(firstHarness);
+		const first = await journal.append(record('a'));
+		const second = await journal.append(first);
+		const withTrailingSeq = { ...record('c'), seq: 99 } as JournalRecord;
+		const third = await journal.append(withTrailingSeq);
+
+		await firstHarness.close();
+		harnesses.splice(harnesses.indexOf(firstHarness), 1);
+		const reopenedHarness = started(firstHarness.dir);
+		const opened = (await reopenedHarness.invoke('store_open', {})) as {
+			lease: string;
+			journalLast: number;
+		};
+		expect(opened.journalLast).toBe(3);
+
+		const reopened = new DesktopJournalSink(
+			{ invoke: reopenedHarness.invoke, lease: opened.lease },
+			opened.journalLast
+		);
+		const fourth = await reopened.append(second);
+
+		expect([first.seq, second.seq, third.seq, fourth.seq]).toEqual([1, 2, 3, 4]);
+		expect([first, second, third, fourth].map((entry) => Object.keys(entry)[0])).toEqual([
+			'seq',
+			'seq',
+			'seq',
+			'seq',
+		]);
+		expect(reopened.journalLast).toBe(4);
+		const stored = await reopened.read();
+		expect(stored.map((entry) => [entry.seq, entry.command])).toEqual([
+			[1, 'a'],
+			[2, 'a'],
+			[3, 'c'],
+			[4, 'a'],
+		]);
+		expect(stored.map((entry) => Object.keys(entry)[0])).toEqual(['seq', 'seq', 'seq', 'seq']);
+	});
+
+	it('releases settled entries from appending while reads still wait for pending writes after a rejection (#6853)', async () => {
+		const journal = await sink(started());
+		await journal.append(record('a'));
+
+		const appending = () => (journal as unknown as { appending: Promise<unknown> }).appending;
+		expect(await appending()).toBeUndefined();
+
+		const unserializable: JournalRecord = {
+			...record('bad'),
+			input: { big: 1n },
+		};
+		const failed = journal.append(unserializable);
+		failed.catch(() => {});
+		const pending = journal.append(record('after-rejection'));
+
+		const entries = await journal.read();
+		await expect(failed).rejects.toThrow(TypeError);
+		expect((await pending).seq).toBe(2);
+		expect(journal.journalLast).toBe(2);
+		expect(entries.map((entry) => [entry.seq, entry.command])).toEqual([
+			[1, 'a'],
+			[2, 'after-rejection'],
+		]);
+		expect(await appending()).toBeUndefined();
+	});
 });
 
 /** IndexedDB holding one record in `loam-store`, as the browser host's adapter writes it. */
