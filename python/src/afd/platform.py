@@ -244,6 +244,10 @@ async def exec_command(
 ) -> ExecResult:
     """Execute a command asynchronously with cross-platform support.
 
+    Timeout and cancellation stop the running command and its descendants.
+    Once a launcher exits, its children can no longer be distinguished from
+    processes that detached intentionally, so they are left running.
+
     Args:
         cmd: Command as list of strings [command, ...args].
         options: Execution options (cwd, timeout, env, debug).
@@ -291,6 +295,9 @@ async def exec_command(
                 process.communicate(),
                 timeout=timeout_ms / 1000.0,
             )
+        except asyncio.CancelledError:
+            await _kill_tree(process)
+            raise
         except TimeoutError:
             duration_ms = (loop.time() - start_time) * 1000
             await _kill_tree(process)
