@@ -21,12 +21,13 @@ export async function fetchTokensView(
 	docId: string,
 	node: string,
 	filter: string
-): Promise<{ tokens: TokenDisplayRow[]; summary: string; error?: string }> {
-	if (!node) return { tokens: [], summary: '0 tokens' };
+): Promise<{ tokens: TokenDisplayRow[]; summary: string; truncated: boolean; error?: string }> {
+	if (!node) return { tokens: [], summary: '0 tokens', truncated: false };
 	const [resolved, nodeDetail] = await Promise.all([
 		context.client.call<{
 			tokens: Array<{ id: string; value: unknown; from: string }>;
 			total: number;
+			truncated?: boolean;
 		}>('violet-token-resolve', {
 			document: docId,
 			node,
@@ -41,6 +42,7 @@ export async function fetchTokensView(
 		return {
 			tokens: [],
 			summary: '0 tokens',
+			truncated: false,
 			error: resolved.error?.message ?? 'Could not resolve tokens',
 		};
 	}
@@ -54,7 +56,30 @@ export async function fetchTokensView(
 			own: ownSet.has(token.id),
 		})),
 		summary: `${resolved.data.total} token${resolved.data.total === 1 ? '' : 's'}`,
+		truncated: resolved.data.truncated === true,
 	};
+}
+
+/** Check whether `token` still resolves on `node`; returns `null` when indeterminate (error or truncated). */
+export async function tokenStillExists(
+	context: AppContextV1,
+	docId: string,
+	node: string,
+	token: string
+): Promise<boolean | null> {
+	if (!node || !token) return false;
+	const resolved = await context.client.call<{
+		tokens: Array<{ id: string }>;
+		truncated?: boolean;
+	}>('violet-token-resolve', {
+		document: docId,
+		node,
+		filter: token,
+	});
+	if (!resolved.success || !resolved.data) return null;
+	if (resolved.data.tokens.some((entry) => entry.id === token)) return true;
+	if (resolved.data.truncated) return null;
+	return false;
 }
 
 export async function fetchNodeCompare(

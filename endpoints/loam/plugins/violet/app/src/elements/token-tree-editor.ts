@@ -29,6 +29,7 @@ import {
 	fetchTreeCompare,
 	importTokenFiles,
 	type SelectOptionItem,
+	tokenStillExists,
 } from './editor-loaders.js';
 import {
 	type CompareRowDisplay,
@@ -198,7 +199,9 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 	declare status: string;
 	declare error: string;
 
-	#turn = 0;
+	#refreshTurn = 0;
+	#viewTurn = 0;
+	#needsTokenVerify = false;
 	#lastExportedRev: number | null = null;
 	#appliedPreviewProps: string[] = [];
 
@@ -243,6 +246,9 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 	}
 
 	override disconnectedCallback(): void {
+		this.#refreshTurn++;
+		this.#viewTurn++;
+		this.#needsTokenVerify = false;
 		if (this.document?.id) {
 			clearSelectionBus(this.document.id);
 		}
@@ -280,6 +286,7 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 	selectNode(nodeId: string): void {
 		this.selectedNode = nodeId;
 		this.selectedToken = null;
+		this.#needsTokenVerify = false;
 		this.#emitSelection(nodeId);
 		void this.loadActiveView();
 	}
@@ -387,15 +394,17 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 
 	async refresh(): Promise<void> {
 		const docId = this.document?.id;
-		if (!docId || !this.context) return;
-		const turn = ++this.#turn;
+		if (!docId || !this.context || !this.isConnected) return;
+		const refreshTurn = ++this.#refreshTurn;
 		this.loading = true;
 		const list = await this.context.client.call<{
 			root: string | null;
 			nodes: Array<{ id: string; parent: string | null; type: string; customizations: number }>;
 			unexported: number;
 		}>('violet-node-list', { document: docId });
-		if (turn !== this.#turn) return;
+		if (refreshTurn !== this.#refreshTurn || !this.isConnected || this.document?.id !== docId) {
+			return;
+		}
 		if (!list.success || !list.data) {
 			this.error = list.error?.message ?? 'Could not read token tree nodes';
 			this.loading = false;
@@ -415,46 +424,104 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 				label: parts[parts.length - 1] ?? node.id,
 			};
 		});
+		const previousNode = this.selectedNode;
+		const previousToken = this.selectedToken;
 		if (!this.selectedNode || !this.nodes.some((n) => n.id === this.selectedNode)) {
 			const firstTheme = this.nodes.find((n) => n.parent !== null) ?? this.nodes[0];
 			this.selectedNode = firstTheme?.id ?? '';
+			this.selectedToken = null;
+			this.#needsTokenVerify = false;
+			if (this.selectedNode !== previousNode || previousToken !== null) {
+				this.#emitSelection(this.selectedNode || null);
+			}
+		} else {
+			this.#needsTokenVerify = this.selectedToken !== null;
 		}
-		await this.loadActiveView(turn);
+		await this.loadActiveView();
 	}
 
-	async loadActiveView(existingTurn?: number): Promise<void> {
+	async loadActiveView(): Promise<void> {
 		const docId = this.document?.id;
-		if (!docId || !this.context) return;
-		const turn = existingTurn ?? ++this.#turn;
+		if (!docId || !this.context || !this.isConnected) return;
+		const viewTurn = ++this.#viewTurn;
 		this.loading = true;
 		try {
-			if (this.activeView === 'tokens') await this.#loadTokens(docId, turn);
-			else if (this.activeView === 'compare') await this.#loadCompare(docId, turn);
-			else if (this.activeView === 'preview') await this.#loadPreview(docId, turn);
-			else if (this.activeView === 'checks') await this.#loadChecks(docId, turn);
-			else await this.#loadHistory(docId, turn);
+			if (this.activeView === 'tokens') await this.#loadTokens(docId, viewTurn);
+			else {
+				const verify =
+					this.#needsTokenVerify && this.selectedNode && this.selectedToken
+						? this.#verifySelectedToken(docId, viewTurn)
+						: Promise.resolve();
+				const view =
+					this.activeView === 'compare'
+						? this.#loadCompare(docId, viewTurn)
+						: this.activeView === 'preview'
+							? this.#loadPreview(docId, viewTurn)
+							: this.activeView === 'checks'
+								? this.#loadChecks(docId, viewTurn)
+								: this.#loadHistory(docId, viewTurn);
+				await Promise.all([view, verify]);
+			}
 		} finally {
-			if (turn === this.#turn) {
+			if (viewTurn === this.#viewTurn && this.isConnected) {
 				this.loading = false;
 				void Updates.next().then(() => paintSwatches(this.shadowRoot));
 			}
 		}
 	}
 
-	async #loadTokens(docId: string, turn: number): Promise<void> {
+	async #loadTokens(docId: string, viewTurn: number): Promise<void> {
 		if (!this.context) return;
-		const data = await fetchTokensView(this.context, docId, this.selectedNode, this.tokenFilter);
-		if (turn !== this.#turn) return;
+		const node = this.selectedNode;
+		const filter = this.tokenFilter;
+		const data = await fetchTokensView(this.context, docId, node, filter);
+		if (viewTurn !== this.#viewTurn || !this.isConnected || this.document?.id !== docId) return;
 		this.error = data.error ?? '';
 		this.tokens = data.tokens;
 		this.tokensSummary = data.summary;
+		if (!this.#needsTokenVerify) return;
+		const token = this.selectedToken;
+		if (!node || !token || data.error || this.selectedNode !== node) {
+			this.#needsTokenVerify = false;
+			return;
+		}
+		if (data.tokens.some((entry) => entry.id === token)) {
+			this.#needsTokenVerify = false;
+			return;
+		}
+		if (!filter && !data.truncated) {
+			this.#needsTokenVerify = false;
+			this.selectedToken = null;
+			this.#emitSelection(node);
+			return;
+		}
+		await this.#verifySelectedToken(docId, viewTurn);
 	}
 
-	async #loadCompare(docId: string, turn: number): Promise<void> {
+	async #verifySelectedToken(docId: string, viewTurn: number): Promise<void> {
+		const node = this.selectedNode;
+		const token = this.selectedToken;
+		if (!this.context || !node || !token) {
+			this.#needsTokenVerify = false;
+			return;
+		}
+		const exists = await tokenStillExists(this.context, docId, node, token);
+		if (viewTurn !== this.#viewTurn || !this.isConnected || this.document?.id !== docId) {
+			return;
+		}
+		this.#needsTokenVerify = false;
+		if (this.selectedNode !== node || this.selectedToken !== token) return;
+		if (exists === false) {
+			this.selectedToken = null;
+			this.#emitSelection(node);
+		}
+	}
+
+	async #loadCompare(docId: string, viewTurn: number): Promise<void> {
 		if (!this.context) return;
 		if (this.compareMode === 'nodes') {
 			const data = await fetchNodeCompare(this.context, docId, this.nodes, this.compareNodes);
-			if (turn !== this.#turn) return;
+			if (viewTurn !== this.#viewTurn || !this.isConnected) return;
 			this.compareNodes = data.compareNodes;
 			this.error = data.error ?? '';
 			this.compareRows = data.rows;
@@ -468,7 +535,7 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 			this.otherDocument,
 			this.otherNode
 		);
-		if (turn !== this.#turn) return;
+		if (viewTurn !== this.#viewTurn || !this.isConnected) return;
 		this.otherDocuments = data.otherDocuments;
 		this.otherNodes = data.otherNodes;
 		this.otherDocument = data.otherDocument;
@@ -479,15 +546,16 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 		this.compareSummary = data.summary;
 	}
 
-	async #loadPreview(docId: string, turn: number): Promise<void> {
+	async #loadPreview(docId: string, viewTurn: number): Promise<void> {
 		if (!this.context) return;
 		const data = await fetchPreviewView(this.context, docId, this.selectedNode);
-		if (turn !== this.#turn) return;
+		if (viewTurn !== this.#viewTurn || !this.isConnected) return;
 		this.error = data.error ?? '';
 		this.previewCount = data.count;
 		this.refusedPreview = data.refused;
 		this.previewSummary = data.summary;
 		await Updates.next();
+		if (viewTurn !== this.#viewTurn || !this.isConnected) return;
 		this.#applyPreviewProperties(data.properties);
 	}
 
@@ -505,10 +573,10 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 		}
 	}
 
-	async #loadChecks(docId: string, turn: number): Promise<void> {
+	async #loadChecks(docId: string, viewTurn: number): Promise<void> {
 		if (!this.context) return;
 		const data = await fetchChecksView(this.context, docId);
-		if (turn !== this.#turn) return;
+		if (viewTurn !== this.#viewTurn || !this.isConnected) return;
 		this.error = data.error ?? '';
 		this.violations = data.violations;
 		this.missingEntries = data.missing;
@@ -518,21 +586,22 @@ export class TokenTreeEditor extends FASTElement implements LoamEditorElementV1 
 		this.checksSummary = data.summary;
 	}
 
-	async #loadHistory(docId: string, turn: number): Promise<void> {
+	async #loadHistory(docId: string, viewTurn: number): Promise<void> {
 		if (!this.context) return;
 		const data = await fetchHistoryView(this.context, docId);
-		if (turn !== this.#turn) return;
+		if (viewTurn !== this.#viewTurn || !this.isConnected) return;
 		this.error = data.error ?? '';
 		this.historyRows = data.rows;
 	}
 
-	#emitSelection(id: string): void {
+	#emitSelection(id: string | null): void {
+		const value = id || null;
 		if (this.document?.id) {
-			publishSelection(this.document.id, id);
+			publishSelection(this.document.id, value);
 		}
 		this.dispatchEvent(
 			new CustomEvent(EDITOR_SELECTION_EVENT, {
-				detail: { kind: 'item', id },
+				detail: value ? { kind: 'item', id: value } : null,
 				bubbles: true,
 				composed: true,
 			})
