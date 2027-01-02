@@ -6,6 +6,14 @@ interface FormDisabledHost extends HTMLElement {
   disabledChanged?: () => void;
 }
 
+const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
+
+function isHtmlElementWithTag(node: Element, localName: string): boolean {
+  return (
+    node.nodeType === 1 && node.localName === localName && node.namespaceURI === HTML_NAMESPACE
+  );
+}
+
 /**
  * Returns true when `element` is disabled by an ancestor `<fieldset disabled>`.
  *
@@ -14,12 +22,12 @@ interface FormDisabledHost extends HTMLElement {
  */
 export function isDisabledByFieldset(element: Element): boolean {
   for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
-    if (!(ancestor instanceof HTMLFieldSetElement) || !ancestor.hasAttribute("disabled")) {
+    if (!isHtmlElementWithTag(ancestor, "fieldset") || !ancestor.hasAttribute("disabled")) {
       continue;
     }
 
-    const legend = Array.from(ancestor.children).find(
-      (child) => child instanceof HTMLLegendElement,
+    const legend = Array.from(ancestor.children).find((child) =>
+      isHtmlElementWithTag(child, "legend"),
     );
 
     if (!legend?.contains(element)) {

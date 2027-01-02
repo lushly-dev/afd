@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   clearAnchorName,
@@ -183,5 +183,192 @@ describe("overlay-positioning", () => {
     expect(floating.style.top).toBe("");
     expect(floating.style.left).toBe("");
     clearFallbackPosition(null);
+  });
+
+  it("positions and flips floating elements against an iframe viewport", async () => {
+    const frame = document.createElement("iframe");
+    frame.style.width = "220px";
+    frame.style.height = "160px";
+    frame.style.border = "0";
+    const loaded = new Promise<void>((resolve) =>
+      frame.addEventListener("load", () => resolve(), { once: true }),
+    );
+    frame.srcdoc = "<!doctype html><html><body style='margin:0'></body></html>";
+    document.body.append(frame);
+    await loaded;
+
+    const frameDoc = frame.contentDocument!;
+    const anchor = frameDoc.createElement("button");
+    anchor.style.position = "fixed";
+    anchor.style.top = "120px";
+    anchor.style.left = "150px";
+    anchor.style.width = "60px";
+    anchor.style.height = "24px";
+
+    const floating = frameDoc.createElement("div");
+    floating.style.width = "100px";
+    floating.style.height = "60px";
+
+    frameDoc.body.append(anchor, floating);
+
+    const result = positionFloatingFallback(anchor, floating, {
+      placement: "below",
+      align: "start",
+      gap: 8,
+      margin: 8,
+    });
+
+    // In a 220x160 iframe, placing below (top 152 + 60 = 212) overflows 160px, so it flips above.
+    expect(result.placement).toBe("above");
+    expect(result.top).toBe(52);
+    expect(floating.style.top).toBe("52px");
+    // Clamped inside the 220px iframe width (max left = 220 - 100 - 8 = 112).
+    expect(result.left).toBeLessThanOrEqual(112);
+  });
+
+  it("tracks iframe scroll, resize, and animation frames in FallbackPositionController", async () => {
+    const frame = document.createElement("iframe");
+    frame.style.width = "220px";
+    frame.style.height = "160px";
+    frame.style.border = "0";
+    const loaded = new Promise<void>((resolve) =>
+      frame.addEventListener("load", () => resolve(), { once: true }),
+    );
+    frame.srcdoc = "<!doctype html><html><body style='margin:0;height:600px'></body></html>";
+    document.body.append(frame);
+    await loaded;
+
+    const frameDoc = frame.contentDocument!;
+    const frameWindow = frame.contentWindow as Window & typeof globalThis;
+
+    const anchor = frameDoc.createElement("button");
+    anchor.style.position = "absolute";
+    anchor.style.top = "120px";
+    anchor.style.left = "20px";
+    anchor.style.width = "60px";
+    anchor.style.height = "24px";
+
+    const floating = frameDoc.createElement("div");
+    floating.style.width = "100px";
+    floating.style.height = "60px";
+
+    frameDoc.body.append(anchor, floating);
+
+    const rafSpy = vi.spyOn(frameWindow, "requestAnimationFrame");
+    const cafSpy = vi.spyOn(frameWindow, "cancelAnimationFrame");
+
+    const controller = new FallbackPositionController();
+    controller.start(
+      () => anchor,
+      () => floating,
+      () => ({ placement: "below", align: "start", gap: 8, margin: 8 }),
+      true,
+    );
+
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(floating.style.top).toBe("52px");
+
+    // Stop immediately cancels the iframe's pending animation frame.
+    controller.stop(floating);
+    expect(cafSpy).toHaveBeenCalledTimes(1);
+
+    // Restart and verify iframe scroll and resize listeners reposition the floating element.
+    controller.start(
+      () => anchor,
+      () => floating,
+      () => ({ placement: "below", align: "start", gap: 8, margin: 8 }),
+      true,
+    );
+    expect(floating.style.top).toBe("52px");
+
+    // Scrolling the iframe moves the anchor to top=30px, flipping from above (52px) to below (62px).
+    frameWindow.scrollTo(0, 90);
+    frameWindow.dispatchEvent(new frameWindow.Event("scroll"));
+    expect(floating.style.top).toBe("62px");
+
+    // Scroll back to 0 so anchor is at top=120 again, then grow the iframe so below fits (152px).
+    frameWindow.scrollTo(0, 0);
+    frameWindow.dispatchEvent(new frameWindow.Event("scroll"));
+    expect(floating.style.top).toBe("52px");
+    frame.style.height = "300px";
+    // Force layout flush and trigger iframe resize.
+    expect(frameWindow.innerHeight).toBe(300);
+    frameWindow.dispatchEvent(new frameWindow.Event("resize"));
+    expect(floating.style.top).toBe("152px");
+
+    // Scroll inside the 300px iframe moves anchor up by 40px -> top moves from 152px to 112px.
+    frameWindow.scrollTo(0, 40);
+    frameWindow.dispatchEvent(new frameWindow.Event("scroll"));
+    expect(floating.style.top).toBe("112px");
+
+    controller.stop(floating);
+    expect(floating.style.top).toBe("");
+
+    // Restarting in the parent window verifies iframe scroll/resize listeners were actually detached.
+    const parentAnchor = document.createElement("button");
+    parentAnchor.style.position = "fixed";
+    parentAnchor.style.top = "80px";
+    parentAnchor.style.left = "20px";
+    parentAnchor.style.width = "60px";
+    parentAnchor.style.height = "24px";
+
+    const parentFloating = document.createElement("div");
+    parentFloating.style.width = "100px";
+    parentFloating.style.height = "40px";
+    document.body.append(parentAnchor, parentFloating);
+
+    controller.start(
+      () => parentAnchor,
+      () => parentFloating,
+      () => ({ placement: "below", align: "start", gap: 8, margin: 8 }),
+      true,
+    );
+    expect(parentFloating.style.top).toBe("112px");
+
+    parentAnchor.style.top = "120px";
+    frameWindow.dispatchEvent(new frameWindow.Event("scroll"));
+    frameWindow.dispatchEvent(new frameWindow.Event("resize"));
+    expect(parentFloating.style.top).toBe("112px");
+
+    window.dispatchEvent(new Event("scroll"));
+    expect(parentFloating.style.top).toBe("152px");
+    controller.stop(parentFloating);
+
+    rafSpy.mockRestore();
+    cafSpy.mockRestore();
+  });
+
+  it("resolves CSS lengths with the iframe window's getComputedStyle", async () => {
+    const frame = document.createElement("iframe");
+    frame.style.width = "220px";
+    frame.style.height = "160px";
+    frame.style.border = "0";
+    const loaded = new Promise<void>((resolve) =>
+      frame.addEventListener("load", () => resolve(), { once: true }),
+    );
+    frame.srcdoc =
+      "<!doctype html><html style='font-size:24px'><body style='margin:0'></body></html>";
+    document.body.append(frame);
+    await loaded;
+
+    const frameDoc = frame.contentDocument!;
+    const frameWindow = frame.contentWindow as Window & typeof globalThis;
+    const connected = frameDoc.createElement("div");
+    connected.style.fontSize = "20px";
+    frameDoc.body.append(connected);
+
+    const disconnected = frameDoc.createElement("div");
+    disconnected.style.fontSize = "20px";
+
+    const computedStyleSpy = vi.spyOn(frameWindow, "getComputedStyle");
+
+    expect(resolveCssLengthPx("0.5rem", connected, 8)).toBeCloseTo(12, 1);
+    expect(resolveCssLengthPx("1.5em", connected, 8)).toBeCloseTo(30, 1);
+    expect(resolveCssLengthPx("10vw", connected, 8)).toBeCloseTo(22, 1);
+    expect(resolveCssLengthPx("0.5rem", disconnected, 8)).toBeCloseTo(12, 1);
+    expect(resolveCssLengthPx("1.5em", disconnected, 8)).toBeCloseTo(24, 1);
+    expect(computedStyleSpy).toHaveBeenCalledTimes(5);
+
+    computedStyleSpy.mockRestore();
   });
 });

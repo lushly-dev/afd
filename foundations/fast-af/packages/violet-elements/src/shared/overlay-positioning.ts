@@ -49,6 +49,13 @@ export interface ComputedOverlayPosition {
   placement: OverlayPlacement;
 }
 
+function getOwnerWindow(
+  primary: Element | null | undefined,
+  secondary?: Element | null | undefined,
+): Window {
+  return primary?.ownerDocument?.defaultView ?? secondary?.ownerDocument?.defaultView ?? window;
+}
+
 /**
  * Resolves a pre-read CSS length string (such as `"0.5rem"`, `".5rem"`, `"12px"`, `"1in"`, or
  * `"calc(0.5rem + 2px)"`) into CSS pixels, preserving explicit zero values.
@@ -65,6 +72,7 @@ export function resolveCssLengthPx(rawValue: string, element: HTMLElement, fallb
   if (pxMatch) {
     return Number.parseFloat(pxMatch[1]);
   }
+  const view = getOwnerWindow(element);
   if (element.isConnected) {
     const doc = element.ownerDocument;
     const probe = doc.createElement("div");
@@ -77,7 +85,7 @@ export function resolveCssLengthPx(rawValue: string, element: HTMLElement, fallb
     if (probe.style.left) {
       const container = element.shadowRoot ?? element;
       container.append(probe);
-      const resolved = Number.parseFloat(getComputedStyle(probe).left);
+      const resolved = Number.parseFloat(view.getComputedStyle(probe).left);
       probe.remove();
       if (Number.isFinite(resolved)) {
         return resolved;
@@ -91,11 +99,12 @@ export function resolveCssLengthPx(rawValue: string, element: HTMLElement, fallb
     const unit = unitMatch[2].toLowerCase();
     if (unit === "rem") {
       const rootFontSize =
-        Number.parseFloat(getComputedStyle(element.ownerDocument.documentElement).fontSize) || 16;
+        Number.parseFloat(view.getComputedStyle(element.ownerDocument.documentElement).fontSize) ||
+        16;
       return value * rootFontSize;
     }
     if (unit === "em") {
-      const elFontSize = Number.parseFloat(getComputedStyle(element).fontSize) || 16;
+      const elFontSize = Number.parseFloat(view.getComputedStyle(element).fontSize) || 16;
       return value * elFontSize;
     }
     const absolutePx: Record<string, number> = {
@@ -228,10 +237,11 @@ export function positionFloatingFallback(
 ): ComputedOverlayPosition {
   const anchorRect = anchor.getBoundingClientRect();
   const floatingRect = floating.getBoundingClientRect();
+  const view = getOwnerWindow(floating, anchor);
   const result = computeFallbackPosition(
     anchorRect,
     floatingRect,
-    { width: window.innerWidth, height: window.innerHeight },
+    { width: view.innerWidth, height: view.innerHeight },
     options,
   );
 
@@ -270,6 +280,7 @@ export function clearFallbackPosition(floating: HTMLElement | null): void {
 export class FallbackPositionController {
   #active = false;
   #rafId = 0;
+  #view: Window | null = null;
   #getAnchor: (() => HTMLElement | null) | null = null;
   #getFloating: (() => HTMLElement | null) | null = null;
   #getOptions: (() => OverlayPositionOptions) | null = null;
@@ -292,16 +303,16 @@ export class FallbackPositionController {
     this.#getFloating = getFloating;
     this.#getOptions = getOptions;
 
+    const view = getOwnerWindow(getFloating(), getAnchor());
+    this.#attachView(view);
     this.update();
-    this.#rafId = requestAnimationFrame(() => {
+    const rafView = this.#view ?? view;
+    this.#rafId = rafView.requestAnimationFrame(() => {
       this.#rafId = 0;
       if (this.#active) {
         this.update();
       }
     });
-
-    window.addEventListener("scroll", this.#handleReposition, true);
-    window.addEventListener("resize", this.#handleReposition);
   }
 
   public update(): void {
@@ -315,24 +326,41 @@ export class FallbackPositionController {
       return;
     }
 
+    this.#attachView(getOwnerWindow(floating, anchor));
     positionFloatingFallback(anchor, floating, this.#getOptions());
   }
 
   public stop(floating?: HTMLElement | null): void {
-    if (this.#rafId) {
-      cancelAnimationFrame(this.#rafId);
-      this.#rafId = 0;
-    }
-    if (this.#active) {
-      window.removeEventListener("scroll", this.#handleReposition, true);
-      window.removeEventListener("resize", this.#handleReposition);
-      this.#active = false;
-    }
+    this.#detachView();
+    this.#active = false;
     const target = floating ?? this.#getFloating?.() ?? null;
     clearFallbackPosition(target);
     this.#getAnchor = null;
     this.#getFloating = null;
     this.#getOptions = null;
+  }
+
+  #attachView(view: Window): void {
+    if (this.#view === view) {
+      return;
+    }
+    this.#detachView();
+    this.#view = view;
+    view.addEventListener("scroll", this.#handleReposition, true);
+    view.addEventListener("resize", this.#handleReposition);
+  }
+
+  #detachView(): void {
+    if (!this.#view) {
+      return;
+    }
+    if (this.#rafId) {
+      this.#view.cancelAnimationFrame(this.#rafId);
+      this.#rafId = 0;
+    }
+    this.#view.removeEventListener("scroll", this.#handleReposition, true);
+    this.#view.removeEventListener("resize", this.#handleReposition);
+    this.#view = null;
   }
 
   #handleReposition = (): void => {

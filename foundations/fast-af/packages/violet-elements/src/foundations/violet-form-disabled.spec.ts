@@ -196,6 +196,37 @@ describe("form-associated components inside <fieldset disabled>", () => {
     expect(inBody.effectiveDisabled).toBe(true);
   });
 
+  it("detects disabled fieldsets and first-legend exemptions inside an iframe", async () => {
+    const frame = document.createElement("iframe");
+    const loaded = new Promise<void>((resolve) =>
+      frame.addEventListener("load", () => resolve(), { once: true }),
+    );
+    frame.srcdoc = [
+      "<!doctype html>",
+      "<html><body>",
+      '<fieldset id="outer" disabled>',
+      '  <legend><input id="in-legend" /></legend>',
+      '  <legend><input id="in-second-legend" /></legend>',
+      '  <input id="in-body" />',
+      "</fieldset>",
+      '<fieldset id="enabled"><input id="in-enabled" /></fieldset>',
+      "</body></html>",
+    ].join("");
+    document.body.append(frame);
+    await loaded;
+
+    const frameDoc = frame.contentDocument!;
+    const inLegend = frameDoc.getElementById("in-legend")!;
+    const inSecondLegend = frameDoc.getElementById("in-second-legend")!;
+    const inBody = frameDoc.getElementById("in-body")!;
+    const inEnabled = frameDoc.getElementById("in-enabled")!;
+
+    expect(isDisabledByFieldset(inLegend)).toBe(false);
+    expect(isDisabledByFieldset(inSecondLegend)).toBe(true);
+    expect(isDisabledByFieldset(inBody)).toBe(true);
+    expect(isDisabledByFieldset(inEnabled)).toBe(false);
+  });
+
   describe("formStateRestoreCallback", () => {
     const stringValued: Array<[string, string]> = [
       ["violet-text-field", "restored"],
