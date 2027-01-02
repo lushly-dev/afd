@@ -261,7 +261,9 @@ pub(crate) async fn run(
             // undo refuses.
             guard.handed_on = true;
             drop(guard);
-            engine.work().ask_operation(id);
+            engine
+                .queue_operation(id)
+                .map_err(|error| Box::new(store_failure(&error)))?;
             Ok(Ran::GaveBack)
         }
         Ok(Ran::Ended) => Ok(Ran::Ended),

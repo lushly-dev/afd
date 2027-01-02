@@ -439,9 +439,10 @@ this version (M18):
   - **Derived mail is rebuilt.** Removal throws away everything derived first, as `mail-rebuild`
     does, and the rebuild then derives what is left. At the command line the rebuild runs inside
     the call; on a server it runs as the server's work.
-  - **On a server, removal waits for no work.** It holds the server's work back while it removes,
-    and fails with `WORK_RUNNING`, which can be retried, while a pass or a rebuild runs. A pass
-    asked for that account alone is dropped.
+  - **Removal waits for no work.** It returns retryable `WORK_RUNNING` while a call changes
+    the account's messages or the server runs a sync, rebuild or change. Removal holds the
+    worker back and drops both a sync requested for that account alone and queued changes
+    whose records it deletes. It queues the rebuild before the worker can take a due sync.
   - **A removal that fails** after what was derived is thrown away still leads to a rebuild,
     inside the call or as the server's work, so the mail does not stay unlisted.
   - A store test lists every table that refers to a message, a mailbox or an account, so a table
@@ -3026,7 +3027,7 @@ Beside the crate's own codes:
 | `PROVIDER_LIMIT` | The provider's rate or quota limit; retryable after the time given |
 | `NOT_HELD` | The bytes asked for are not in the log and could not be fetched now |
 | `PART_NOT_FOUND` | A message has no part at the place named |
-| `WORK_RUNNING` | `mail-account-remove` on a server while a pass or a rebuild runs; a resume or an undo of an operation that runs; retryable |
+| `WORK_RUNNING` | `mail-account-remove` during server work or a call changing that account’s mail. Also applies to resuming or undoing a running operation. Retryable |
 | `REPLY_TOO_LARGE` | A reply larger than a call to a running server may return ([3.2](#32-modes)) |
 | `ONE_COMMAND_PER_CALL` | `afd-batch` or `afd-pipe` called on a server ([3.2](#32-modes)) |
 | `TOKEN_NOT_FOUND` | No agent's token has the id named |
