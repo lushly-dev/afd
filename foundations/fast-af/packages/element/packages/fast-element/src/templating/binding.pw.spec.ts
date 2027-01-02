@@ -2892,6 +2892,47 @@ test.describe("The HTML binding directive", () => {
     });
 
     test.describe("when binding events", () => {
+        test("clears the event when a handler throws", async ({ page }) => {
+            const result = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { html, ExecutionContext } = await import("/main.js");
+                const failure = new Error("handler");
+                let reported = false;
+                window.addEventListener("error", e => {
+                    reported = e.error === failure;
+                    e.preventDefault();
+                }, { once: true });
+                const host = document.createElement("div");
+                html`<button @click=${() => {
+                    throw failure;
+                }}></button>`.render({}, host);
+                host.querySelector("button")!.click();
+                return { reported, cleared: ExecutionContext.getEvent() === null };
+            });
+
+            expect(result).toEqual({ reported: true, cleared: true });
+        });
+
+        test("restores the outer event after nested dispatch", async ({ page }) => {
+            const result = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { html, ExecutionContext } = await import("/main.js");
+                const host = document.createElement("div");
+                const events: string[] = [];
+                const outer = (_: unknown, c: any) => {
+                    events.push(c.event.type);
+                    host.querySelector("button")!.dispatchEvent(new Event("inner"));
+                    events.push(c.event?.type);
+                };
+                const inner = (_: unknown, c: any) => events.push(c.event.type);
+                html`<button @click=${outer} @inner=${inner}></button>`.render({}, host);
+                host.querySelector("button")!.click();
+                return { events, cleared: ExecutionContext.getEvent() === null };
+            });
+
+            expect(result).toEqual({ events: ["click", "inner", "click"], cleared: true });
+        });
+
         test("does not invoke the method on bind", async ({ page }) => {
             const actionInvokeCount = await page.evaluate(async () => {
                 // @ts-expect-error: Client module.

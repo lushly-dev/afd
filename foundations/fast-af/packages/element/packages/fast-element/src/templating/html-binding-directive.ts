@@ -491,12 +491,17 @@ export class HTMLBindingDirective
         const controller = event.currentTarget![this.data] as ViewController;
 
         if (controller.isBound) {
+            const previousEvent = ExecutionContext.getEvent();
             ExecutionContext.setEvent(event);
-            const result = this.dataBinding.evaluate(
-                controller.source,
-                controller.context,
-            );
-            ExecutionContext.setEvent(null);
+            let result;
+            try {
+                result = this.dataBinding.evaluate(
+                    controller.source,
+                    controller.context,
+                );
+            } finally {
+                ExecutionContext.setEvent(previousEvent);
+            }
 
             if (result !== true) {
                 event.preventDefault();
