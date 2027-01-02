@@ -421,12 +421,20 @@ function createNativeGroupBinding(
 	initialElements: readonly DomElementLike[],
 	kind: 'choice' | 'choices',
 	options: Omit<BindControlOptions, 'id' | 'contract'>,
-	onDisconnect?: () => void
+	onDisconnect?: () => void,
+	onMemberDisconnect?: (detached: readonly DomElementLike[]) => void
 ): NativeGroupBinding {
 	const store = controlStore(registry);
-	let elements = initialElements;
+	let elements: readonly DomElementLike[] = [...new Set(initialElements)];
 	let labelOverride = options.label;
 	let bindings = new Map<DomElementLike, ElementBinding>();
+	const connectedMembers = new WeakSet<DomElementLike>();
+	const noteConnected = (list: readonly DomElementLike[]) => {
+		for (const el of list) {
+			if (el.isConnected === true) connectedMembers.add(el);
+		}
+	};
+	noteConnected(elements);
 	const liveMembers = () => elements.filter((el) => el.isConnected !== false);
 	const activeMembers = () => {
 		const live = liveMembers();
@@ -546,12 +554,37 @@ function createNativeGroupBinding(
 		},
 	};
 
-	const isConnected = createConnectionTracker(() => elements);
+	const trackConnected = createConnectionTracker(() => elements);
 	let disposed = false;
 	const disposeListeners = () => {
 		if (disposed) return;
 		disposed = true;
 		for (const binding of bindings.values()) binding.dispose();
+	};
+	const pruneDetachedMembers = () => {
+		if (disposed) return;
+		noteConnected(elements);
+		const detached: DomElementLike[] = [];
+		const remaining: DomElementLike[] = [];
+		for (const el of elements) {
+			if (el.isConnected === false && connectedMembers.has(el)) {
+				detached.push(el);
+			} else {
+				remaining.push(el);
+			}
+		}
+		if (detached.length === 0 || remaining.length === 0) return;
+		for (const el of detached) {
+			bindings.get(el)?.dispose();
+			bindings.delete(el);
+		}
+		elements = remaining;
+		onMemberDisconnect?.(detached);
+	};
+	const isConnected = (): boolean => {
+		if (!trackConnected()) return false;
+		pruneDetachedMembers();
+		return true;
 	};
 
 	try {
@@ -573,13 +606,15 @@ function createNativeGroupBinding(
 	return {
 		refresh(members, label) {
 			if (disposed || store.get(id) !== registered) return false;
+			const unique = [...new Set(members)];
 			const next = new Map<DomElementLike, ElementBinding>();
-			for (const el of members) next.set(el, bindings.get(el) ?? listen(el));
+			for (const el of unique) next.set(el, bindings.get(el) ?? listen(el));
 			for (const [el, binding] of bindings) {
 				if (!next.has(el)) binding.dispose();
 			}
 			bindings = next;
-			elements = members;
+			elements = unique;
+			noteConnected(unique);
 			labelOverride = label;
 			return true;
 		},
@@ -805,9 +840,10 @@ function bindNativeGroup(
 	registry: ControlRegistry,
 	elements: readonly BindableElement[],
 	options: BindControlOptions,
-	onDisconnect?: () => void
+	onDisconnect?: () => void,
+	onMemberDisconnect?: (detached: readonly DomElementLike[]) => void
 ): NativeGroupBinding {
-	const members = elements as readonly DomElementLike[];
+	const members = [...new Set(elements as readonly DomElementLike[])];
 	if (members.length === 0) throw new Error('bindControl requires at least one element');
 	for (const member of members) assertBindableElement(member);
 	const first = members[0] as DomElementLike;
@@ -834,7 +870,8 @@ function bindNativeGroup(
 		members,
 		type === 'radio' ? 'choice' : 'choices',
 		options,
-		onDisconnect
+		onDisconnect,
+		onMemberDisconnect
 	);
 }
 
@@ -1055,6 +1092,7 @@ export function bindControls(
 		isConnected: () => boolean,
 		group?: BoundEntry['group']
 	): BoundEntry => {
+		releaseEntry(id);
 		markBound(elements);
 		const entry: BoundEntry = {
 			elements,
@@ -1069,18 +1107,33 @@ export function bindControls(
 	const bindTracked = (
 		id: string,
 		elements: readonly DomElementLike[],
-		bindFn: (onDisconnect: () => void) => {
+		bindFn: (
+			onDisconnect: () => void,
+			onMemberDisconnect: (detached: readonly DomElementLike[]) => void
+		) => {
 			unbind: () => void;
 			isConnected: () => boolean;
 			group?: BoundEntry['group'];
 		}
 	): void => {
 		let entry: BoundEntry | undefined;
-		const { unbind, isConnected, group } = bindFn(() => {
-			if (entry !== undefined && activeUnbinds.get(id) === entry) {
-				releaseEntry(id, true);
+		const { unbind, isConnected, group } = bindFn(
+			() => {
+				if (entry !== undefined && activeUnbinds.get(id) === entry) {
+					releaseEntry(id, true);
+				}
+			},
+			(detached) => {
+				if (entry !== undefined && activeUnbinds.get(id) === entry) {
+					const detachedSet = new Set(detached);
+					entry.elements = entry.elements.filter((el) => !detachedSet.has(el));
+					for (const el of detached) {
+						boundElements.delete(el);
+						detachedElements.add(el);
+					}
+				}
 			}
-		});
+		);
 		entry = recordBound(id, elements, unbind, isConnected, group);
 	};
 
@@ -1152,9 +1205,11 @@ export function bindControls(
 	const scan = (tolerateErrors: boolean): void => {
 		const nodes = container.querySelectorAll(selector);
 		const pending: DomElementLike[] = [];
+		const seen = new Set<DomElementLike>();
 		for (let i = 0; i < nodes.length; i++) {
 			const el = nodes[i] as DomElementLike | undefined;
-			if (!el || boundElements.has(el)) continue;
+			if (!el || seen.has(el) || boundElements.has(el)) continue;
+			seen.add(el);
 			if (detachedElements.has(el) && el.isConnected === false) continue;
 			const tag = tagOf(el);
 			if (tag === 'INPUT' && NON_BINDABLE_INPUT_TYPES.has(inputTypeOf(el))) continue;
@@ -1201,7 +1256,7 @@ export function bindControls(
 			group: string | undefined
 		): void => {
 			runBind(() => {
-				bindTracked(name, groupMembers, (onDisconnect) => {
+				bindTracked(name, groupMembers, (onDisconnect, onMemberDisconnect) => {
 					const { unbind, refresh, isConnected } = bindNativeGroup(
 						registry,
 						groupMembers,
@@ -1210,7 +1265,8 @@ export function bindControls(
 							label: groupLabel,
 							...(group !== undefined ? { group } : {}),
 						},
-						onDisconnect
+						onDisconnect,
+						onMemberDisconnect
 					);
 					return { unbind, isConnected, group: { type, refresh } };
 				});
