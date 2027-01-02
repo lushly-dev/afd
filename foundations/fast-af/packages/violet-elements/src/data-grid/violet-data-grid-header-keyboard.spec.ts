@@ -1201,4 +1201,353 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
     await nextFrame();
     expect(focused(grid)).toBe(nameHeader);
   });
+
+  it.each([false, true])(
+    "scrolls an off-screen active cell into the visible body on Shift+Tab from a column header (virtualize=%s) (#6729)",
+    async (virtualize) => {
+      const grid = await renderInteractiveGrid({
+        focusMode: "cell",
+        selectionMode: "multiple",
+        rowCount: 60,
+        virtualize,
+        stickyHeader: true,
+        height: 160,
+      });
+      const scroll = scroller(grid);
+      if (!virtualize) {
+        scroll.style.height = "160px";
+        await nextFrame();
+      }
+      expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+
+      cell(grid, "row-0", "name").focus();
+      await nextFrame();
+      await userEvent.keyboard("{ArrowUp}");
+      expect(focused(grid)).toBe(headerTarget(grid, "name"));
+      // Let WebKit finish any deferred focus reveal before scrolling away (#4291).
+      await nextFrame();
+      await nextFrame();
+
+      // Scroll row-0 out of view while keeping it mounted (always mounted when virtualize=false,
+      // and in the overscan window when virtualize=true).
+      scroll.scrollTop = 120;
+      scroll.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await nextFrame();
+      const headerCell = header(grid, "name");
+      const stickyBottom = headerCell.getBoundingClientRect().bottom;
+      const beforeCell = cell(grid, "row-0", "name");
+      expect(beforeCell.getBoundingClientRect().bottom).toBeLessThan(stickyBottom);
+
+      await userEvent.tab({ shift: true });
+
+      await vi.waitFor(() => {
+        const activeCell = cell(grid, "row-0", "name");
+        expect(focused(grid)).toBe(activeCell);
+        const scrollRect = scroll.getBoundingClientRect();
+        const bodyTop = header(grid, "name").getBoundingClientRect().bottom;
+        const bodyBottom = scrollRect.top + scroll.clientTop + scroll.clientHeight;
+        const cellRect = activeCell.getBoundingClientRect();
+        expect(cellRect.top).toBeGreaterThanOrEqual(bodyTop - 0.5);
+        expect(cellRect.bottom).toBeLessThanOrEqual(bodyBottom + 0.5);
+      });
+
+      // Partially hidden behind the sticky header (still below scrollRect.top).
+      await userEvent.keyboard("{ArrowUp}");
+      expect(focused(grid)).toBe(headerTarget(grid, "name"));
+      await nextFrame();
+      await nextFrame();
+      scroll.scrollTop = 16;
+      scroll.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await nextFrame();
+      expect(cell(grid, "row-0", "name").getBoundingClientRect().top).toBeLessThan(
+        header(grid, "name").getBoundingClientRect().bottom - 0.5,
+      );
+
+      await userEvent.tab({ shift: true });
+
+      await vi.waitFor(() => {
+        const activeCell = cell(grid, "row-0", "name");
+        expect(focused(grid)).toBe(activeCell);
+        const scrollRect = scroll.getBoundingClientRect();
+        const bodyTop = header(grid, "name").getBoundingClientRect().bottom;
+        const bodyBottom = scrollRect.top + scroll.clientTop + scroll.clientHeight;
+        const cellRect = activeCell.getBoundingClientRect();
+        expect(cellRect.top).toBeGreaterThanOrEqual(bodyTop - 0.5);
+        expect(cellRect.bottom).toBeLessThanOrEqual(bodyBottom + 0.5);
+      });
+
+      if (virtualize) {
+        // Also verify when the active row has been unmounted from the virtual window.
+        await userEvent.keyboard("{ArrowUp}");
+        expect(focused(grid)).toBe(headerTarget(grid, "name"));
+        await nextFrame();
+        await nextFrame();
+        scroll.scrollTop = 1_200;
+        scroll.dispatchEvent(new Event("scroll"));
+        await vi.waitFor(() => {
+          expect(grid.shadowRoot?.querySelector('td[data-row-id="row-0"]')).toBeNull();
+        });
+
+        await userEvent.tab({ shift: true });
+
+        await vi.waitFor(() => {
+          const activeCell = cell(grid, "row-0", "name");
+          expect(focused(grid)).toBe(activeCell);
+          const scrollRect = scroll.getBoundingClientRect();
+          const bodyTop = header(grid, "name").getBoundingClientRect().bottom;
+          const bodyBottom = scrollRect.top + scroll.clientTop + scroll.clientHeight;
+          const cellRect = activeCell.getBoundingClientRect();
+          expect(cellRect.top).toBeGreaterThanOrEqual(bodyTop - 0.5);
+          expect(cellRect.bottom).toBeLessThanOrEqual(bodyBottom + 0.5);
+        });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "scrolls an off-screen selection cell into the visible body on Shift+Tab from the selection header (virtualize=%s) (#6729)",
+    async (virtualize) => {
+      const grid = await renderInteractiveGrid({
+        focusMode: "cell",
+        selectionMode: "multiple",
+        rowCount: 60,
+        virtualize,
+        stickyHeader: true,
+        height: 160,
+      });
+      const scroll = scroller(grid);
+      if (!virtualize) {
+        scroll.style.height = "160px";
+        await nextFrame();
+      }
+      expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+
+      cell(grid, "row-0", "name").focus();
+      await nextFrame();
+      await userEvent.keyboard("{ArrowLeft}{ArrowUp}");
+      expect(focused(grid)).toBe(selectAllCheckbox(grid));
+      // Let WebKit finish any deferred focus reveal before scrolling away (#4291).
+      await nextFrame();
+      await nextFrame();
+
+      scroll.scrollTop = 120;
+      scroll.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await nextFrame();
+      const stickyBottom = header(grid, "name").getBoundingClientRect().bottom;
+      expect(selectionCell(grid, "row-0").getBoundingClientRect().bottom).toBeLessThan(
+        stickyBottom,
+      );
+
+      await userEvent.tab({ shift: true });
+
+      await vi.waitFor(() => {
+        const targetCell = selectionCell(grid, "row-0");
+        expect(focused(grid)).toBe(targetCell);
+        const scrollRect = scroll.getBoundingClientRect();
+        const bodyTop = header(grid, "name").getBoundingClientRect().bottom;
+        const bodyBottom = scrollRect.top + scroll.clientTop + scroll.clientHeight;
+        const cellRect = targetCell.getBoundingClientRect();
+        expect(cellRect.top).toBeGreaterThanOrEqual(bodyTop - 0.5);
+        expect(cellRect.bottom).toBeLessThanOrEqual(bodyBottom + 0.5);
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "does not move the scroll position on Shift+Tab from a header when the active cell is already in view (virtualize=%s) (#6729)",
+    async (virtualize) => {
+      const grid = await renderInteractiveGrid({
+        focusMode: "cell",
+        selectionMode: "multiple",
+        rowCount: 60,
+        virtualize,
+        stickyHeader: true,
+        height: 160,
+      });
+      const scroll = scroller(grid);
+      if (!virtualize) {
+        scroll.style.height = "160px";
+        await nextFrame();
+      }
+      expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+
+      // Scroll down so row-5 sits cleanly inside the visible body below the sticky header.
+      scroll.scrollTop = 140;
+      scroll.dispatchEvent(new Event("scroll"));
+      await vi.waitFor(() => {
+        const target = grid.shadowRoot?.querySelector<HTMLElement>(
+          'td[data-row-id="row-5"][data-column-id="name"]',
+        );
+        expect(target).not.toBeNull();
+      });
+      await nextFrame();
+      const targetCell = cell(grid, "row-5", "name");
+      const scrollRect = scroll.getBoundingClientRect();
+      const bodyTop = header(grid, "name").getBoundingClientRect().bottom;
+      const bodyBottom = scrollRect.top + scroll.clientTop + scroll.clientHeight;
+      const initialRect = targetCell.getBoundingClientRect();
+      expect(initialRect.top).toBeGreaterThanOrEqual(bodyTop - 0.5);
+      expect(initialRect.bottom).toBeLessThanOrEqual(bodyBottom + 0.5);
+
+      targetCell.focus({ preventScroll: true });
+      await nextFrame();
+      headerTarget(grid, "name").focus({ preventScroll: true });
+      await nextFrame();
+      expect(focused(grid)).toBe(headerTarget(grid, "name"));
+
+      const scrollTopBefore = scroll.scrollTop;
+      const scrollLeftBefore = scroll.scrollLeft;
+
+      await userEvent.tab({ shift: true });
+      await nextFrame();
+      await nextFrame();
+
+      expect(focused(grid)).toBe(cell(grid, "row-5", "name"));
+      expect(scroll.scrollTop).toBe(scrollTopBefore);
+      expect(scroll.scrollLeft).toBe(scrollLeftBefore);
+    },
+  );
+
+  it("keeps cell focus on synchronous virtualizer remount from a header (#6729)", async () => {
+    const grid = await renderInteractiveGrid({
+      focusMode: "cell",
+      selectionMode: "none",
+      rowCount: 60,
+      virtualize: true,
+      stickyHeader: true,
+      height: 160,
+    });
+    const scroll = scroller(grid);
+
+    cell(grid, "row-0", "name").focus();
+    await nextFrame();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(focused(grid)).toBe(headerTarget(grid, "name"));
+    await nextFrame();
+    await nextFrame();
+
+    // Unmount row-0, then jump scrollTop back to 0 without dispatching a scroll event so
+    // focusActiveCell sees a stale virtualizer offset and remounts row-0 synchronously.
+    scroll.scrollTop = 1_200;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => {
+      expect(grid.shadowRoot?.querySelector('td[data-row-id="row-0"]')).toBeNull();
+    });
+
+    scroll.scrollTop = 0;
+    await userEvent.tab({ shift: true });
+    await nextFrame();
+    await nextFrame();
+    expect(focused(grid)).toBe(cell(grid, "row-0", "name"));
+
+    // ArrowDown from a header while row-0 is unmounted must also end on row-0, not .table-scroll.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(focused(grid)).toBe(headerTarget(grid, "name"));
+    await nextFrame();
+    await nextFrame();
+    scroll.scrollTop = 1_200;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => {
+      expect(grid.shadowRoot?.querySelector('td[data-row-id="row-0"]')).toBeNull();
+    });
+
+    await userEvent.keyboard("{ArrowDown}");
+    await vi.waitFor(() => {
+      expect(focused(grid)).toBe(cell(grid, "row-0", "name"));
+    });
+  });
+
+  it("initializes and reveals the first cell on Shift+Tab from a header before any body cell is active (#6729)", async () => {
+    const grid = await renderInteractiveGrid({
+      focusMode: "cell",
+      selectionMode: "none",
+      rowCount: 60,
+      virtualize: true,
+      stickyHeader: true,
+      height: 160,
+    });
+    const scroll = scroller(grid);
+    expect(grid.activeCell).toBeNull();
+
+    headerTarget(grid, "name").focus();
+    await nextFrame();
+    await nextFrame();
+    expect(focused(grid)).toBe(headerTarget(grid, "name"));
+
+    scroll.scrollTop = 120;
+    scroll.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    await nextFrame();
+
+    await userEvent.tab({ shift: true });
+
+    await vi.waitFor(() => {
+      const firstCell = cell(grid, "row-0", "name");
+      expect(focused(grid)).toBe(firstCell);
+      expect(grid.activeCell).toEqual({ rowId: "row-0", columnId: "name" });
+      const bodyTop = header(grid, "name").getBoundingClientRect().bottom;
+      expect(firstCell.getBoundingClientRect().top).toBeGreaterThanOrEqual(bodyTop - 0.5);
+    });
+  });
+
+  it.each(["ltr", "rtl"] as const)(
+    "scrolls a horizontally off-screen active cell into view on Shift+Tab from a header in %s (#6729)",
+    async (dir) => {
+      const grid = await renderInteractiveGrid({
+        focusMode: "cell",
+        selectionMode: "none",
+        rowCount: 5,
+        virtualize: false,
+        stickyHeader: true,
+        height: 160,
+      });
+      grid.dir = dir;
+      const scroll = scroller(grid);
+      scroll.style.width = "220px";
+      scroll.style.height = "160px";
+      await nextFrame();
+      await nextFrame();
+      expect(scroll.scrollWidth).toBeGreaterThan(scroll.clientWidth);
+
+      cell(grid, "row-0", "name").focus();
+      await nextFrame();
+      await userEvent.keyboard("{ArrowUp}");
+      expect(focused(grid)).toBe(headerTarget(grid, "name"));
+      await nextFrame();
+      await nextFrame();
+
+      // Move to the far column header so the active "name" cell is scrolled out of view horizontally.
+      await userEvent.keyboard("{End}");
+      expect(focused(grid)).toBe(headerTarget(grid, "active"));
+      await nextFrame();
+      await nextFrame();
+
+      const maxScrollLeft = scroll.scrollWidth - scroll.clientWidth;
+      scroll.scrollLeft = dir === "rtl" ? -maxScrollLeft : maxScrollLeft;
+      scroll.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await nextFrame();
+      const scrollRectBefore = scroll.getBoundingClientRect();
+      const leftBefore = scrollRectBefore.left + scroll.clientLeft;
+      const rightBefore = leftBefore + scroll.clientWidth;
+      const boxBefore = cell(grid, "row-0", "name").getBoundingClientRect();
+      expect(boxBefore.left < leftBefore || boxBefore.right > rightBefore).toBe(true);
+
+      await userEvent.tab({ shift: true });
+
+      await vi.waitFor(() => {
+        const activeCell = cell(grid, "row-0", "name");
+        expect(focused(grid)).toBe(activeCell);
+        const scrollRect = scroll.getBoundingClientRect();
+        const left = scrollRect.left + scroll.clientLeft;
+        const right = left + scroll.clientWidth;
+        const box = activeCell.getBoundingClientRect();
+        expect(box.left).toBeGreaterThanOrEqual(left - 0.5);
+        expect(box.right).toBeLessThanOrEqual(right + 0.5);
+      });
+    },
+  );
 });

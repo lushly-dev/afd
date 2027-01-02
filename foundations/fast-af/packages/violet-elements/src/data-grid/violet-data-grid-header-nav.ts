@@ -17,7 +17,7 @@ export interface HeaderKeyboardHost {
   focusColumnHeader?(columnId: string): boolean;
   focusColumnResizer(columnId: string, returnTarget: HTMLElement | null): boolean;
   temporarilySuspendRovingCellTabStop(): void;
-  focusActiveCell(options?: { preventScroll?: boolean }): boolean;
+  focusActiveCell(options?: { preventScroll?: boolean; scrollIntoView?: boolean }): boolean;
   setFocusedSelectionRow(rowId: string): void;
   focusFirstRowFromHeader(columnId: string, event: KeyboardEvent): boolean;
   syncVirtualizerScrollIfStale?(): void;
@@ -47,7 +47,7 @@ export function handleSelectionHeaderKeydownEvent(
     }
 
     event.preventDefault();
-    host.focusActiveCell({ preventScroll: true });
+    host.focusActiveCell({ preventScroll: true, scrollIntoView: true });
     return false;
   }
 
@@ -136,7 +136,7 @@ export function handleColumnHeaderKeydownEvent(
 
     // The header sits above the body within the grid's single Tab stop.
     event.preventDefault();
-    host.focusActiveCell({ preventScroll: true });
+    host.focusActiveCell({ preventScroll: true, scrollIntoView: true });
     return false;
   }
 
@@ -272,7 +272,7 @@ export function buildHeaderKeyboardHost(
     focusColumnResizer: (columnId: string, returnTarget: HTMLElement | null) => boolean;
     temporarilySuspendRovingCellTabStop: () => void;
     setActiveCell: (location: { rowId: string; columnId: string }) => void;
-    focusActiveCell: (options?: { preventScroll?: boolean }) => boolean;
+    focusActiveCell: (options?: { preventScroll?: boolean; scrollIntoView?: boolean }) => boolean;
     setFocusedSelectionRow: (rowId: string) => void;
     syncVirtualizerScrollIfStale: () => void;
   },
