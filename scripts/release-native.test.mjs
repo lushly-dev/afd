@@ -4806,6 +4806,59 @@ with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
 		}
 	});
 
+	test('umbel_bundle.py inspect_bundle rejects a bundle LICENSE that differs from repository LICENSE (#6785)', async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-bundle-license-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+		const { winRepo, bundlePath: goodBundle } = await createDesktopBundleFixture(dir);
+		const emptyBundleDir = join(dir, 'license-empty');
+		mkdirSync(emptyBundleDir, { recursive: true });
+		const emptyBundle = join(emptyBundleDir, 'umbel-0.1.0.mcpb');
+
+		const res = await pythonPool.exec(
+			`
+import pathlib, sys, zipfile
+sys.path.insert(0, str(pathlib.Path('scripts/release').resolve()))
+import umbel_bundle
+
+repo, src, empty_dst = (
+    pathlib.Path(sys.argv[1]),
+    pathlib.Path(sys.argv[2]),
+    pathlib.Path(sys.argv[3]),
+)
+
+def assert_rejected(label, bundle):
+    try:
+        umbel_bundle.inspect_bundle(
+            root=repo,
+            version='0.1.0',
+            bundle_path=bundle,
+            archives_dir=None,
+            require_sidecar=False,
+        )
+    except ValueError as err:
+        assert 'LICENSE' in str(err), f'{label}: {err}'
+    else:
+        raise AssertionError(f'{label}: inspect_bundle accepted mismatched LICENSE')
+
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(empty_dst, 'w') as zout:
+    for info in zin.infolist():
+        data = b'' if info.filename == 'LICENSE' else zin.read(info)
+        new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+        new_info.compress_type = info.compress_type
+        new_info.create_system = info.create_system
+        new_info.external_attr = info.external_attr
+        zout.writestr(new_info, data)
+
+assert_rejected('empty', empty_dst)
+(repo / 'LICENSE').write_bytes(b'corrupted license\\n')
+assert_rejected('mismatched', src)
+`,
+			[winRepo, goodBundle, emptyBundle]
+		);
+		assert.equal(res.status, 0, res.stderr);
+	});
+
 	test('umbel_bundle.py validate_draft7 rejects unknown keywords, trailing newlines, and non-ASCII digits (#5222)', async (t) => {
 		const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-bundle-draft7-'));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));
