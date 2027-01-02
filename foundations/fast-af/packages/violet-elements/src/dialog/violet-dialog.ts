@@ -501,8 +501,14 @@ export class VioletDialog extends FASTElement {
     const dialog = this.#dialogElement;
     if (!dialog || dialog.open) {
       this.#cause = undefined;
-      // Moved while open: it stays open, and disconnecting stopped watching for Escape.
       if (dialog?.open && this.isConnected) {
+        // Removal can leave open set without top-layer membership. Restore the native
+        // modal without closing the host, replacing its opener or announcing another open.
+        if (this.type !== "non-modal" && !dialog.matches(":modal")) {
+          dialog.open = false;
+          dialog.showModal();
+        }
+        this.#observeBody();
         this.#watchEscape(true);
       }
       return;
