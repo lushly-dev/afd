@@ -159,8 +159,7 @@ export async function fetchTreeCompare(
 				.map((d) => ({ id: d.id, label: d.title || d.id }))
 		: [];
 	const targetDoc =
-		otherDocument &&
-		(otherDocuments.length === 0 || otherDocuments.some((d) => d.id === otherDocument))
+		otherDocument && (!context.documents || otherDocuments.some((d) => d.id === otherDocument))
 			? otherDocument
 			: (otherDocuments[0]?.id ?? '');
 	if (!targetDoc || !selectedNode) {
