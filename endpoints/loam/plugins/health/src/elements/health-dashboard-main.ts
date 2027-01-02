@@ -269,6 +269,7 @@ const template = html<HealthDashboardMain>`
 				accept=".json,application/json"
 				tabindex="-1"
 				aria-hidden="true"
+				?disabled="${(x) => x.busy}"
 				@change="${(x, c) => x.handleFilePicked(c.event)}"
 			/>
 		</div>
@@ -475,6 +476,7 @@ const template = html<HealthDashboardMain>`
 									<violet-button
 										class="clear-filters"
 										appearance="secondary"
+										?disabled="${(x) => x.busy}"
 										@click="${(x) => x.clearFilters()}"
 										>Clear filters</violet-button
 									>
@@ -558,6 +560,7 @@ export class HealthDashboardMain extends FASTElement implements LoamSurfaceEleme
 		value: item.value,
 		label: item.label,
 	}));
+	#busyDepth = 0;
 
 	constructor() {
 		super();
@@ -596,6 +599,7 @@ export class HealthDashboardMain extends FASTElement implements LoamSurfaceEleme
 	}
 
 	triggerFilePicker(): void {
+		if (this.busy) return;
 		const input = this.shadowRoot?.querySelector<HTMLInputElement>('input.file-input');
 		input?.click();
 	}
@@ -606,34 +610,49 @@ export class HealthDashboardMain extends FASTElement implements LoamSurfaceEleme
 		if (!file) return;
 		const source = this.sourceInput.trim() || file.name;
 		if (input) input.value = '';
+		if (this.busy) return;
 		if (file.size > MAX_REPORT_BYTES) {
-			this.statusMessage = '';
-			this.errorMessage = `${source} exceeds the ${MAX_REPORT_BYTES / 1024 / 1024} MB limit and was rejected. Select a Health report-1.3 JSON file under 10 MB (commands sent through the Loam kernel are additionally capped by the kernel inputBytes limit, ~256 KiB JSON).`;
+			this.#setError(
+				`${source} exceeds the ${MAX_REPORT_BYTES / 1024 / 1024} MB limit and was rejected. Select a Health report-1.3 JSON file under 10 MB (commands sent through the Loam kernel are additionally capped by the kernel inputBytes limit, ~256 KiB JSON).`
+			);
 			return;
 		}
-		let text: string;
+		this.#beginBusy();
+		this.errorMessage = '';
+		this.statusMessage = '';
 		try {
-			text = await file.text();
-		} catch (error) {
-			this.statusMessage = '';
-			const detail = error instanceof Error ? error.message : String(error);
-			this.errorMessage = `Could not read ${source}: ${detail}`;
-			return;
+			let text: string;
+			try {
+				text = await file.text();
+			} catch (error) {
+				const detail = error instanceof Error ? error.message : String(error);
+				this.#setError(`Could not read ${source}: ${detail}`);
+				return;
+			}
+			await this.#importPayload(text, source);
+		} finally {
+			this.#endBusy();
 		}
-		await this.importPayload(text, source);
 	}
 
 	async importFromText(): Promise<void> {
+		if (this.busy) return;
 		const payload = this.payloadInput.trim();
 		if (!payload) return;
-		await this.importPayload(payload, this.sourceInput.trim() || 'pasted-report.json');
+		await this.#importPayload(payload, this.sourceInput.trim() || 'pasted-report.json');
 	}
 
 	async importPayload(payload: string, source: string): Promise<void> {
+		if (this.busy) return;
+		await this.#importPayload(payload, source);
+	}
+
+	async #importPayload(payload: string, source: string): Promise<void> {
 		const client = this.context?.client;
 		if (!client) return;
-		this.busy = true;
+		this.#beginBusy();
 		this.errorMessage = '';
+		this.statusMessage = '';
 		try {
 			const result = await client.call<ImportReportResult>('health-report-import', {
 				payload,
@@ -642,76 +661,91 @@ export class HealthDashboardMain extends FASTElement implements LoamSurfaceEleme
 			});
 			if (!result.success || !result.data) {
 				const suggestion = result.error?.suggestion ? ` ${result.error.suggestion}` : '';
-				this.errorMessage = `${result.error?.message ?? 'Could not import report.'}${suggestion}`;
-				this.statusMessage = '';
+				this.#setError(`${result.error?.message ?? 'Could not import report.'}${suggestion}`);
 				return;
 			}
 			this.payloadInput = '';
 			this.sourceInput = '';
 			this.statusMessage = `Imported ${result.data.source} (${verdictBadgeMeta(result.data.verdict.status).label}).`;
-			await this.refresh(result.data.id);
+			await this.#refresh(result.data.id, { preserveStatus: true });
 		} finally {
-			this.busy = false;
+			this.#endBusy();
 		}
 	}
 
 	async refresh(preferredId?: string): Promise<void> {
+		if (this.busy) return;
+		await this.#refresh(preferredId, { preserveStatus: false });
+	}
+
+	async #refresh(preferredId?: string, options?: { preserveStatus?: boolean }): Promise<void> {
 		const client = this.context?.client;
 		if (!client) return;
-		this.busy = true;
+		this.#beginBusy();
+		this.errorMessage = '';
+		if (!options?.preserveStatus) {
+			this.statusMessage = '';
+		}
 		try {
 			const listed = await client.call<ListReportsResult>('health-report-list', {});
 			if (!listed.success || !listed.data) {
 				const suggestion = listed.error?.suggestion ? ` ${listed.error.suggestion}` : '';
-				this.errorMessage = `${listed.error?.message ?? 'Could not list Health reports.'}${suggestion}`;
+				this.#setError(`${listed.error?.message ?? 'Could not list Health reports.'}${suggestion}`);
 				return;
 			}
 			this.reports = listed.data.reports;
+			const selectedStillStored =
+				this.selectedId !== null && this.reports.some((item) => item.id === this.selectedId);
+			if (
+				!selectedStillStored &&
+				(this.selectedId !== null || this.selectedReport !== null || this.selectedVerdict !== null)
+			) {
+				this.#clearSelection();
+			}
 			const nextId =
-				preferredId ??
-				(this.selectedId && this.reports.some((item) => item.id === this.selectedId)
-					? this.selectedId
-					: (this.reports[0]?.id ?? null));
+				preferredId ?? (selectedStillStored ? this.selectedId : (this.reports[0]?.id ?? null));
 			if (nextId) {
 				await this.#loadDetail(nextId);
-			} else {
-				this.selectedId = null;
-				this.selectedReport = null;
-				this.selectedVerdict = null;
-				this.#recomputeView();
 			}
 		} finally {
-			this.busy = false;
+			this.#endBusy();
 		}
 	}
 
 	async inspectReport(id: string): Promise<void> {
-		this.busy = true;
+		if (this.busy) return;
+		this.#beginBusy();
 		this.errorMessage = '';
+		this.statusMessage = '';
 		try {
 			await this.#loadDetail(id);
 		} finally {
-			this.busy = false;
+			this.#endBusy();
 		}
 	}
 
 	async removeReport(id: string): Promise<void> {
+		if (this.busy) return;
 		const client = this.context?.client;
 		if (!client) return;
-		this.busy = true;
+		this.#beginBusy();
 		this.errorMessage = '';
+		this.statusMessage = '';
 		try {
 			const result = await client.call<RemoveReportResult>('health-report-remove', { id });
 			if (!result.success || !result.data) {
+				if (result.error?.code === 'HEALTH_REPORT_NOT_FOUND') {
+					this.#pruneMissingReport(id);
+				}
 				const suggestion = result.error?.suggestion ? ` ${result.error.suggestion}` : '';
-				this.errorMessage = `${result.error?.message ?? 'Could not remove report.'}${suggestion}`;
+				this.#setError(`${result.error?.message ?? 'Could not remove report.'}${suggestion}`);
 				return;
 			}
 			this.statusMessage = `Removed ${result.data.source}.`;
-			if (this.selectedId === id) this.selectedId = null;
-			await this.refresh();
+			this.#pruneMissingReport(id);
+			await this.#refresh(undefined, { preserveStatus: true });
 		} finally {
-			this.busy = false;
+			this.#endBusy();
 		}
 	}
 
@@ -738,12 +772,43 @@ export class HealthDashboardMain extends FASTElement implements LoamSurfaceEleme
 	}
 
 	clearFilters(): void {
+		if (this.busy) return;
 		this.query = { ...DEFAULT_QUERY };
 		this.#recomputeView();
 	}
 
 	sortState(column: string): 'ascending' | 'none' {
 		return SORT_COLUMN[this.query.sort] === column ? 'ascending' : 'none';
+	}
+
+	#beginBusy(): void {
+		this.#busyDepth += 1;
+		this.busy = true;
+	}
+
+	#endBusy(): void {
+		this.#busyDepth = Math.max(0, this.#busyDepth - 1);
+		this.busy = this.#busyDepth > 0;
+	}
+
+	#setError(message: string): void {
+		this.statusMessage = '';
+		this.errorMessage = message;
+	}
+
+	#clearSelection(): void {
+		this.selectedId = null;
+		this.selectedReport = null;
+		this.selectedVerdict = null;
+		this.query = { ...DEFAULT_QUERY };
+		this.#recomputeView();
+	}
+
+	#pruneMissingReport(id: string): void {
+		this.reports = this.reports.filter((item) => item.id !== id);
+		if (this.selectedId === id) {
+			this.#clearSelection();
+		}
 	}
 
 	async #loadDetail(id: string): Promise<void> {
@@ -753,16 +818,24 @@ export class HealthDashboardMain extends FASTElement implements LoamSurfaceEleme
 			client.call<GetReportResult>('health-report-get', { id }),
 			client.call<GetVerdictResult>('health-verdict-get', { id }),
 		]);
+		const missingReport =
+			(!reportResult.success && reportResult.error?.code === 'HEALTH_REPORT_NOT_FOUND') ||
+			(!verdictResult.success && verdictResult.error?.code === 'HEALTH_REPORT_NOT_FOUND');
+		if (missingReport) {
+			this.#pruneMissingReport(id);
+		}
 		if (!reportResult.success || !reportResult.data) {
 			const suggestion = reportResult.error?.suggestion ? ` ${reportResult.error.suggestion}` : '';
-			this.errorMessage = `${reportResult.error?.message ?? 'Could not read report.'}${suggestion}`;
+			this.#setError(`${reportResult.error?.message ?? 'Could not read report.'}${suggestion}`);
 			return;
 		}
 		if (!verdictResult.success || !verdictResult.data) {
 			const suggestion = verdictResult.error?.suggestion
 				? ` ${verdictResult.error.suggestion}`
 				: '';
-			this.errorMessage = `${verdictResult.error?.message ?? 'Could not compute verdict.'}${suggestion}`;
+			this.#setError(
+				`${verdictResult.error?.message ?? 'Could not compute verdict.'}${suggestion}`
+			);
 			return;
 		}
 		this.selectedId = id;
