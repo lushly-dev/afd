@@ -164,18 +164,17 @@ fn show(input: &Value, cx: &Cx) -> Result<Outcome, Outcome> {
                 json!({ "before": date }),
             );
         }
+        if with_history && kept < versions.len() {
+            outcome = outcome.with_warning(
+                "RESULTS_LIMITED",
+                &format!(
+                    "{} older versions were left out to fit the output budget",
+                    versions.len() - kept
+                ),
+            );
+        }
         outcome
     };
     let budget = cx.call().output_budget;
-    let (kept, outcome) = budget::fit_count(versions.len(), budget, build);
-    if with_history && kept < versions.len() {
-        return Ok(outcome.with_warning(
-            "RESULTS_LIMITED",
-            &format!(
-                "{} older versions were left out to fit the output budget",
-                versions.len() - kept
-            ),
-        ));
-    }
-    Ok(outcome)
+    Ok(budget::fit_count(versions.len(), budget, build).1)
 }
