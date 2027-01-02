@@ -304,4 +304,163 @@ describe('TasksMain', () => {
 		await settled();
 		expect(el.task).toBeNull();
 	});
+
+	it('keeps the selected task and draft on a failed refresh, and clears them on genuine removal', async () => {
+		const el = new TasksMain();
+		let listResult:
+			| { success: true; data: { items: Array<{ id: string; title: string }> } }
+			| { success: false; error: { code: string; message: string } } = {
+			success: true,
+			data: { items: [{ id: 't-1', title: 'Plan' }] },
+		};
+		el.context = {
+			client: {
+				call: async (name: string) => (name === 'tasks-list' ? listResult : { success: false }),
+			},
+		} as never;
+		el.rename = { value: '' } as never;
+		el.selection = 't-1';
+		el.connectedCallback();
+		await settled();
+		expect(el.task).toEqual({ id: 't-1', title: 'Plan' });
+		expect(el.rename.value).toBe('Plan');
+
+		el.rename.value = 'Plan Q4';
+		listResult = {
+			success: false,
+			error: { code: 'STORE_UNAVAILABLE', message: 'Temporary read failure' },
+		};
+		el.selectionChanged();
+		await settled();
+		expect(el.task, 'failed refresh hid the selected task').toEqual({ id: 't-1', title: 'Plan' });
+		expect(el.rename.value, 'failed refresh lost the rename draft').toBe('Plan Q4');
+
+		// A later successful refresh still preserves the unsaved draft.
+		listResult = { success: true, data: { items: [{ id: 't-1', title: 'Plan v2' }] } };
+		el.selectionChanged();
+		await settled();
+		expect(el.task).toEqual({ id: 't-1', title: 'Plan v2' });
+		expect(el.rename.value).toBe('Plan Q4');
+
+		// Switching to another task when the read fails clears the previous task.
+		listResult = {
+			success: false,
+			error: { code: 'STORE_UNAVAILABLE', message: 'Temporary read failure' },
+		};
+		el.selection = 't-2';
+		el.selectionChanged();
+		await settled();
+		expect(el.task).toBeNull();
+
+		// Re-select t-1, then genuinely remove it from the list.
+		listResult = { success: true, data: { items: [{ id: 't-1', title: 'Plan' }] } };
+		el.selection = 't-1';
+		el.selectionChanged();
+		await settled();
+		expect(el.task).toEqual({ id: 't-1', title: 'Plan' });
+		expect(el.rename.value).toBe('Plan');
+
+		el.rename.value = 'Plan Q4';
+		listResult = { success: true, data: { items: [] } };
+		el.selectionChanged();
+		await settled();
+		expect(el.task).toBeNull();
+
+		// Restoring the same task ID after genuine removal syncs to its stored title rather than the stale draft.
+		listResult = { success: true, data: { items: [{ id: 't-1', title: 'Plan' }] } };
+		el.selectionChanged();
+		await settled();
+		expect(el.task).toEqual({ id: 't-1', title: 'Plan' });
+		expect(el.rename.value).toBe('Plan');
+		el.disconnectedCallback();
+	});
+
+	it('ignores an action response that resolves after disconnect', async () => {
+		const el = new TasksMain();
+		let finishAdd: (() => void) | undefined;
+		el.field = { value: 'Follow up' } as never;
+		el.context = {
+			client: {
+				call: async () => {
+					await new Promise<void>((r) => {
+						finishAdd = r;
+					});
+					return { success: true, data: { task: { id: 't-2', title: 'Follow up' } } };
+				},
+			},
+		} as never;
+		const adding = el.add();
+		el.disconnectedCallback();
+		finishAdd?.();
+		await adding;
+		expect(el.outcome).toBe('');
+	});
+
+	it('keeps the newer action error when an earlier successful action resolves later', async () => {
+		const el = new TasksMain();
+		let finishAdd: (() => void) | undefined;
+		let finishComplete: (() => void) | undefined;
+		el.field = { value: 'Follow up' } as never;
+		el.task = { id: 't-1', title: 'Plan' };
+		el.context = {
+			client: {
+				call: async (name: string) => {
+					if (name === 'tasks-add') {
+						await new Promise<void>((r) => {
+							finishAdd = r;
+						});
+						return { success: true, data: { task: { id: 't-2', title: 'Follow up' } } };
+					}
+					if (name === 'tasks-complete') {
+						await new Promise<void>((r) => {
+							finishComplete = r;
+						});
+						return {
+							success: false,
+							error: { code: 'TASK_NOT_FOUND', message: 'No task t-1 in this project' },
+						};
+					}
+					return { success: false };
+				},
+			},
+		} as never;
+
+		const adding = el.add();
+		const completing = el.complete();
+
+		finishComplete?.();
+		await completing;
+		expect(el.outcome).toBe('No task t-1 in this project');
+
+		finishAdd?.();
+		await adding;
+		expect(el.outcome, 'earlier success overwrote newer error').toBe('No task t-1 in this project');
+	});
+
+	it('keeps a newer validation error when an earlier action resolves later', async () => {
+		const el = new TasksMain();
+		let finishAdd: (() => void) | undefined;
+		el.field = { value: 'Follow up' } as never;
+		el.context = {
+			client: {
+				call: async () => {
+					await new Promise<void>((r) => {
+						finishAdd = r;
+					});
+					return { success: true, data: { task: { id: 't-2', title: 'Follow up' } } };
+				},
+			},
+		} as never;
+
+		const adding = el.add();
+		el.field.value = '   ';
+		await el.add();
+		expect(el.outcome).toBe('Name the task first');
+
+		finishAdd?.();
+		await adding;
+		expect(el.outcome, 'earlier success overwrote newer validation error').toBe(
+			'Name the task first'
+		);
+	});
 });

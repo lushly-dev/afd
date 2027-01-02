@@ -99,6 +99,7 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 	declare rename: TextField;
 	#stopListening: (() => void) | undefined;
 	#reading = 0;
+	#acting = 0;
 	#renameTaskId: string | null = null;
 	#renameSyncedTitle = '';
 
@@ -119,6 +120,7 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 
 	override disconnectedCallback(): void {
 		this.#reading++;
+		this.#acting++;
 		this.#stopListening?.();
 		this.#stopListening = undefined;
 		super.disconnectedCallback();
@@ -139,9 +141,15 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 		}
 		const result = await this.context?.client.call<{ items: Item[] }>('tasks-list');
 		if (turn !== this.#reading || id !== this.selection) return;
-		const next = result?.success
-			? (result.data?.items.find((item) => item.id === id) ?? null)
-			: null;
+		if (!result?.success) {
+			if (this.task?.id !== id) {
+				this.task = null;
+				this.#renameTaskId = null;
+				this.#renameSyncedTitle = '';
+			}
+			return;
+		}
+		const next = result.data?.items.find((item) => item.id === id) ?? null;
 		this.task = next;
 		if (!next) {
 			this.#renameTaskId = null;
@@ -161,15 +169,19 @@ export class TasksMain extends FASTElement implements LoamSurfaceElementV1 {
 	}
 
 	async #run(name: string, input: Record<string, string>, said: string): Promise<boolean> {
+		const turn = ++this.#acting;
 		const result = await this.context?.client.call(name, input);
 		const ok = Boolean(result?.success);
-		this.outcome = ok ? said : (result?.error?.message ?? 'Tasks is not ready');
+		if (turn === this.#acting) {
+			this.outcome = ok ? said : (result?.error?.message ?? 'Tasks is not ready');
+		}
 		return ok;
 	}
 
 	async add(): Promise<void> {
 		const title = this.field.value.trim();
 		if (!title) {
+			this.#acting++;
 			this.outcome = 'Name the task first';
 			return;
 		}
