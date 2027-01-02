@@ -502,6 +502,10 @@ impl Work {
             || matches!(state.running, Some(Running::Operation { id: now, .. }) if now == id)
     }
 
+    pub(crate) fn forget_operations(&self, removed: &HashSet<i64>) {
+        self.state().operations.retain(|id| !removed.contains(id));
+    }
+
     /// Drops a pass asked for `account` alone, once the account is gone.
     pub fn forget_account(&self, account: i64) {
         let mut state = self.state();
@@ -1100,6 +1104,75 @@ mod tests {
         drop(paused);
         assert!(is_rebuild(work.take(1, start), false));
         assert!(work.pause().is_none(), "work runs");
+    }
+
+    #[tokio::test]
+    async fn removal_wakes_the_worker_with_rebuild_ahead_of_due_sync() {
+        use crate::cli::{Local, Runner};
+        use std::task::{Context, Wake, Waker};
+
+        // Run the worker's first scheduling decision synchronously on wake.
+        struct Ready(Arc<Engine>);
+        impl Wake for Ready {
+            fn wake(self: Arc<Self>) {
+                let _ = self.0.work().take(1, Instant::now());
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine::new(Some(crate::home::Home::at(
+            directory.path().join("data"),
+        ))));
+        engine
+            .with_store(|store| store.add_account("icloud", "a@example.com", 0))
+            .unwrap();
+        let registry = crate::registry(&engine).unwrap();
+        let local = Local(&registry);
+        let work = engine.work();
+        work.begin(0, Instant::now(), false);
+        let name = "mail-account-remove";
+        let input = json!({"account": 1});
+        let held = local.run(name, input.clone(), true, None).await;
+        let token = held.error.unwrap().details.unwrap()["approvalToken"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let waker = Waker::from(Arc::new(Ready(Arc::clone(&engine))));
+        let mut notified = std::pin::pin!(work.wake.notified());
+        assert!(
+            notified
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        let removed = local.run(name, input, true, Some(token)).await;
+        assert!(removed.success, "{removed:?}");
+        assert!(
+            work.status()["sync"]["running"].is_null(),
+            "{}",
+            work.status()
+        );
+        assert!(is_rebuild(work.take(2, Instant::now()), false));
+    }
+
+    #[tokio::test]
+    async fn a_late_handoff_cannot_queue_a_missing_operation() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine::new(Some(crate::home::Home::at(
+            directory.path().join("data"),
+        ))));
+        engine.work().begin(0, Instant::now(), false);
+        // Removal won the store lock between creating the operation and
+        // handing it to the worker. Its record no longer exists.
+        let result = crate::changes::carry_out(
+            &engine,
+            1,
+            engine.change_options().inline_most + 1,
+            &afd::CommandContext::new(),
+        )
+        .await;
+        assert!(!result.success);
+        assert!(!engine.work().operation_waits(1));
     }
 
     #[test]

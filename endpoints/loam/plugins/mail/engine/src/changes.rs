@@ -618,7 +618,9 @@ pub(crate) async fn carry_out(
     let work = engine.work();
     let serving = work.serving();
     if serving && messages > engine.change_options().inline_most {
-        work.ask_operation(id);
+        if let Err(error) = engine.queue_operation(id) {
+            return failure(store_failure(&error));
+        }
         return result(engine, id);
     }
     let person = proposer_of(context).kind == "human";

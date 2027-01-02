@@ -52,7 +52,28 @@ const ONLY_THIS_ACCOUNT: &str = "
         JOIN mailbox ON mailbox.id = observation.mailbox_id
         WHERE mailbox.account_id <> ?1";
 
+/// Operations that removal deletes, including chains of undo.
+const GOING: &str = "WITH RECURSIVE going (id) AS (
+                 SELECT operation_id FROM operation_item
+                 WHERE mailbox_id IN (SELECT id FROM mailbox WHERE account_id = ?1)
+                    OR to_mailbox_id IN (SELECT id FROM mailbox WHERE account_id = ?1)
+                 UNION
+                 SELECT operation.id FROM operation JOIN going ON operation.undo_of = going.id
+             )";
+
 impl Store {
+    pub(crate) fn removal_operations(
+        &self,
+        account: AccountId,
+    ) -> Result<HashSet<i64>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!("{GOING} SELECT id FROM going"))?;
+        Ok(statement
+            .query_map([account.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// What removing `account` would take, or `None` when there is no such
     /// account.
     ///
@@ -172,14 +193,7 @@ impl Store {
         // and so do the undos of that undo: one dismissed or expired as a
         // proposal kept no items to find it by, only what it would undo.
         transaction.execute(
-            "WITH RECURSIVE going (id) AS (
-                 SELECT operation_id FROM operation_item
-                 WHERE mailbox_id IN (SELECT id FROM mailbox WHERE account_id = ?1)
-                    OR to_mailbox_id IN (SELECT id FROM mailbox WHERE account_id = ?1)
-                 UNION
-                 SELECT operation.id FROM operation JOIN going ON operation.undo_of = going.id
-             )
-             DELETE FROM operation WHERE id IN (SELECT id FROM going)",
+            &format!("{GOING} DELETE FROM operation WHERE id IN (SELECT id FROM going)"),
             [account.0],
         )?;
         transaction.execute(

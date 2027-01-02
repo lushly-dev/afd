@@ -198,6 +198,26 @@ impl Engine {
             .remove(&id);
     }
 
+    pub(crate) fn operating_any(&self, ids: &HashSet<i64>) -> bool {
+        !self
+            .operating
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_disjoint(ids)
+    }
+
+    // Serialize admission with removal, including when a call hands back
+    // its remaining batches after releasing its operating guard.
+    pub(crate) fn queue_operation(&self, id: i64) -> Result<(), StoreError> {
+        self.with_store(|store| {
+            store
+                .operation(id)?
+                .ok_or(StoreError::NotFound("operation"))?;
+            self.work.ask_operation(id);
+            Ok(())
+        })
+    }
+
     /// Whether operation `id` runs in this process now, or waits for the
     /// server's work.
     #[must_use]

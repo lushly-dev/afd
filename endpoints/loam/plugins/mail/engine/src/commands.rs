@@ -1185,33 +1185,42 @@ impl CommandHandler for AccountRemove {
         ) {
             return failure(store_failure(&StoreError::Sending));
         }
-        // On a server, nothing of the server's work may read the account
-        // while it goes.
         let work = engine.work();
         let serving = work.serving();
-        let paused = if serving {
-            match work.pause() {
-                Some(paused) => Some(paused),
-                None => {
-                    return failure(
-                        CommandError::new("WORK_RUNNING", "the server is syncing or rebuilding")
-                            .with_suggestion(
-                                "Try again when `loam-mail mail-status` shows no work running.",
-                            )
-                            .with_retryable(true),
-                    );
-                }
-            }
+        let busy = || {
+            failure(
+                CommandError::new("WORK_RUNNING", "mail work is still running")
+                    .with_suggestion(
+                        "Wait for the current change, sync or rebuild to finish, then try again.",
+                    )
+                    .with_retryable(true),
+            )
+        };
+        let _paused = if serving {
+            let Some(paused) = work.pause() else {
+                return busy();
+            };
+            Some(paused)
         } else {
             None
         };
         let now = context.clock().now();
-        let removed = match engine.with_store(|store| store.remove_account(account.id, now)) {
-            Ok(removed) => removed,
+        // Keep the store through the check and deletion. A call starting
+        // after the check cannot read the operation before it disappears.
+        let removed = match engine.with_store(|store| {
+            let going = store.removal_operations(account.id)?;
+            if engine.operating_any(&going) {
+                return Ok(None);
+            }
+            let removed = store.remove_account(account.id, now)?;
+            work.forget_operations(&going);
+            Ok(Some(removed))
+        }) {
+            Ok(Some(removed)) => removed,
+            Ok(None) => return busy(),
             Err(error) => {
                 // What was derived may already be gone: derive it again,
                 // so a failed removal does not leave the mail unlisted.
-                drop(paused);
                 let mut refused = store_failure(&error);
                 if engine
                     .with_store(|store| store.rebuilding())
@@ -1236,7 +1245,6 @@ impl CommandHandler for AccountRemove {
             .secrets()
             .delete(&account_key(&account.provider, &account.address))
             .is_ok();
-        drop(paused);
         // What was derived was thrown away: derive what is left.
         let rebuild = if serving {
             work.ask_rebuild(false).json("rebuild")

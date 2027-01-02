@@ -72,6 +72,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_changes(Default::default())
+    }
+
+    fn with_changes(options: loam_mail::operate::ChangeOptions) -> Self {
         let a = Server::start(true, true);
         let b = Server::start(true, true);
         // The same message in both accounts, and one of each account's own.
@@ -96,6 +100,7 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::at(directory.path().join("data"));
         let engine = Engine::new(Some(home.clone()))
+            .with_change_options(options)
             .with_connector(Arc::new(Two {
                 a: connector(&a),
                 b: connector(&b),
@@ -415,4 +420,72 @@ async fn on_a_server_removal_waits_for_no_work_and_leaves_a_rebuild_to_it() {
     assert_eq!(hits(&forward, "Large").await, 1);
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+async fn archive_input(local: &Local<'_>, subject: &str) -> Value {
+    let found = local
+        .run("mail-search", json!({"query": subject}), false, None)
+        .await;
+    json!({"messages": [found.data.unwrap()["hits"][0]["message"]]})
+}
+
+#[tokio::test]
+async fn removal_refuses_an_archive_running_in_a_call() {
+    let fixture = Fixture::new();
+    fixture.a.world().mailbox("Archive", &["\\Archive"]);
+    let local = Local(&fixture.registry);
+    assert!(local.run("mail-sync", json!({}), false, None).await.success);
+    let input = archive_input(&local, "Only A").await;
+    let archive = local.run("mail-archive", input, true, None);
+    tokio::pin!(archive);
+    // Leave the call at its first provider await until removal answers.
+    tokio::select! {
+        biased;
+        result = &mut archive => panic!("archive ended early: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(fixture.engine.operation_busy(1));
+    let (_, busy) = approved(&local, "mail-account-remove", json!({"account": 1})).await;
+    assert_eq!(
+        busy.error.as_ref().map(|e| e.code.as_str()),
+        Some("WORK_RUNNING"),
+        "{busy:?}"
+    );
+    assert!(
+        fixture
+            .engine
+            .secrets()
+            .get(&account_key("icloud", A))
+            .unwrap()
+            .is_some()
+    );
+    let result = archive.await;
+    assert_eq!(result.data.unwrap()["state"], "done");
+}
+
+#[tokio::test]
+async fn removal_drops_only_the_removed_accounts_waiting_changes() {
+    let fixture = Fixture::with_changes(loam_mail::operate::ChangeOptions {
+        inline_most: 0,
+        ..Default::default()
+    });
+    for server in [&fixture.a, &fixture.b] {
+        server.world().mailbox("Archive", &["\\Archive"]);
+    }
+    let local = Local(&fixture.registry);
+    assert!(local.run("mail-sync", json!({}), false, None).await.success);
+    // On this single thread the worker cannot start until we yield.
+    let worker = loam_mail::work::Worker::start(&fixture.engine);
+    let work = fixture.engine.work();
+    let mut ids = Vec::new();
+    for subject in ["Only A", "Only B"] {
+        let input = archive_input(&local, subject).await;
+        let result = local.run("mail-archive", input, true, None).await;
+        ids.push(result.data.unwrap()["operation"].clone());
+    }
+    assert_eq!(work.status()["operations"]["queued"], json!(ids));
+    let (_, removed) = approved(&local, "mail-account-remove", json!({"account": 1})).await;
+    assert!(removed.success, "{removed:?}");
+    assert_eq!(work.status()["operations"]["queued"], json!([ids[1]]));
+    worker.stop().await;
 }
