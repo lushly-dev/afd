@@ -385,6 +385,11 @@ export class VioletRadio extends FASTElement {
 
   public setGroupDisabled(disabled: boolean): void {
     this.#disabledFromGroup = disabled;
+    // The group's formDisabledCallback runs before the radio's fieldset MutationObserver fires,
+    // so refresh the fieldset flag now before the group computes its tab stop.
+    this.#disabledByFieldset = this.$fastController.isConnected
+      ? isDisabledByFieldset(this)
+      : false;
     this.#syncErrorState();
     this.#syncAccessibilityState();
     this.#syncTabIndex();

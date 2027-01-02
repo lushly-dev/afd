@@ -115,7 +115,9 @@ export class VioletRadioGroup extends FASTElement {
 
   readonly #internals: ElementInternals;
   #defaultValue?: string;
+  #pendingDefaultValue?: string;
   #synchronizing: boolean;
+  #awaitingRadioDefinition: boolean;
 
   @observable
   declare public radios: VioletRadio[];
@@ -183,6 +185,7 @@ export class VioletRadioGroup extends FASTElement {
     this.#internals = this.attachInternals();
     this.#internals.role = "radiogroup";
     this.#synchronizing = false;
+    this.#awaitingRadioDefinition = false;
     this.radios = [];
     this.validationMessageText = "";
     this.label = "";
@@ -199,8 +202,8 @@ export class VioletRadioGroup extends FASTElement {
   public connectedCallback(): void {
     super.connectedCallback();
     this.addEventListener("keydown", this.handleKeydown as EventListener);
+    this.#pendingDefaultValue ??= this.value;
     this.handleSlotChange();
-    this.#defaultValue ??= this.value;
     this.#syncAccessibilityState();
     this.#syncFormState();
   }
@@ -241,7 +244,7 @@ export class VioletRadioGroup extends FASTElement {
   }
 
   public formResetCallback(): void {
-    this.value = this.#defaultValue ?? "";
+    this.value = this.#defaultValue ?? this.#pendingDefaultValue ?? "";
     this.#synchronizeRadios();
   }
 
@@ -306,19 +309,21 @@ export class VioletRadioGroup extends FASTElement {
    * The radio the value names. Only when the radios change does a radio already checked, as in
    * markup, give the value; a value a script writes, `""` included, is taken as written.
    */
-  #selectedRadio(adoptChecked: boolean): VioletRadio | null {
+  #selectedRadio(adoptChecked: boolean, radios: VioletRadio[]): VioletRadio | null {
     if (this.value) {
-      const matchingValue = this.radios.find((radio) => radio.value === this.value);
+      const matchingValue = radios.find((radio) => radio.value === this.value);
       if (matchingValue) {
         return matchingValue;
       }
     }
 
-    return adoptChecked ? (this.radios.find((radio) => radio.checked) ?? null) : null;
+    return adoptChecked ? (radios.find((radio) => radio.checked) ?? null) : null;
   }
 
-  #enabledRadios(): VioletRadio[] {
-    return this.radios.filter((radio) => !radio.effectiveDisabled);
+  #enabledRadios(radios: VioletRadio[] = this.radios): VioletRadio[] {
+    return radios.filter(
+      (radio) => typeof radio.setGroupDisabled === "function" && !radio.effectiveDisabled,
+    );
   }
 
   #synchronizeRadios(
@@ -328,38 +333,78 @@ export class VioletRadioGroup extends FASTElement {
       return;
     }
 
-    const selectedRadio = this.#selectedRadio(options.adoptChecked === true);
-    const nextValue = selectedRadio?.value ?? "";
-    const enabledRadios = this.#enabledRadios();
-    const focusTarget =
-      (!options.focusTarget || options.focusTarget.effectiveDisabled
-        ? null
-        : options.focusTarget) ??
-      (selectedRadio && !selectedRadio.effectiveDisabled ? selectedRadio : null) ??
-      enabledRadios[0] ??
-      null;
-
     this.#synchronizing = true;
-    const registry = elementRegistry(this);
+    try {
+      const registry = elementRegistry(this);
+      const readyRadios: VioletRadio[] = [];
+      let hasPendingRadios = false;
 
-    this.radios.forEach((radio) => {
-      // Radios may not be upgraded yet when the group connects; upgrade them now, and skip any that still
-      // lack the API (a later slotchange pass re-synchronizes once they are ready). The group's own
-      // registry upgrades them, so a scoped group gets its scoped radios (#4280).
-      registry.upgrade(radio);
-      if (typeof radio.setGroupDisabled !== "function") {
-        return;
+      for (const radio of this.radios) {
+        // Radios may not be upgraded yet when the group connects; upgrade them now, and skip any
+        // that still lack the API (a later slotchange or definition re-synchronizes once ready).
+        // The group's own registry upgrades them, so a scoped group gets its scoped radios (#4280).
+        registry.upgrade(radio);
+        if (typeof radio.setGroupDisabled !== "function") {
+          hasPendingRadios = true;
+          continue;
+        }
+        radio.setGroupDisabled(this.effectiveDisabled);
+        if (this.name) {
+          radio.name = this.name;
+        }
+        readyRadios.push(radio);
       }
-      radio.setGroupDisabled(this.effectiveDisabled);
-      if (this.name) {
-        radio.name = this.name;
-      }
-      radio.setCheckedFromGroup(Boolean(selectedRadio) && radio === selectedRadio);
-      radio.setManagedTabIndex(focusTarget && radio === focusTarget ? 0 : -1);
-    });
 
-    this.value = nextValue;
-    this.#synchronizing = false;
+      if (
+        hasPendingRadios &&
+        !this.#awaitingRadioDefinition &&
+        typeof registry.whenDefined === "function" &&
+        !registry.get("violet-radio")
+      ) {
+        this.#awaitingRadioDefinition = true;
+        const groupRef = new WeakRef(this);
+        void registry.whenDefined("violet-radio").then(() => {
+          const group = groupRef.deref();
+          if (!group) {
+            return;
+          }
+          group.#awaitingRadioDefinition = false;
+          if (group.$fastController.isConnected) {
+            group.handleSlotChange();
+          }
+        });
+      }
+
+      const radiosReady = readyRadios.length > 0 && !hasPendingRadios;
+      const selectedRadio = this.#selectedRadio(options.adoptChecked === true, readyRadios);
+      const enabledRadios = this.#enabledRadios(readyRadios);
+      const focusTarget =
+        (!options.focusTarget ||
+        !readyRadios.includes(options.focusTarget) ||
+        options.focusTarget.effectiveDisabled
+          ? null
+          : options.focusTarget) ??
+        (selectedRadio && !selectedRadio.effectiveDisabled ? selectedRadio : null) ??
+        enabledRadios[0] ??
+        null;
+
+      for (const radio of readyRadios) {
+        radio.setCheckedFromGroup(Boolean(selectedRadio) && radio === selectedRadio);
+        radio.setManagedTabIndex(focusTarget && radio === focusTarget ? 0 : -1);
+      }
+
+      if (selectedRadio) {
+        this.value = selectedRadio.value;
+      } else if (radiosReady || (!hasPendingRadios && this.#defaultValue !== undefined)) {
+        this.value = "";
+      }
+
+      if (radiosReady) {
+        this.#defaultValue ??= this.value;
+      }
+    } finally {
+      this.#synchronizing = false;
+    }
 
     this.#syncAccessibilityState();
     this.#syncFormState();

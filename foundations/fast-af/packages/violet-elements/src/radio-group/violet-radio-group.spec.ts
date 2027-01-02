@@ -168,4 +168,206 @@ describe("violet-radio-group", () => {
     expect(radios.map((radio) => radio.checked)).toEqual([false, false, false]);
     expect(new FormData(form).get("propagationMethod")).toBe(null);
   });
+
+  it("keeps an authored value from markup, sets one tab stop, and restores it on reset", async () => {
+    document.body.innerHTML = `
+      <form>
+        <violet-radio-group name="pick" required value="b">
+          <violet-radio value="a">A</violet-radio>
+          <violet-radio value="b">B</violet-radio>
+        </violet-radio-group>
+      </form>
+    `;
+    await customElements.whenDefined("violet-radio-group");
+    await nextFrame();
+
+    const form = document.querySelector("form") as HTMLFormElement;
+    const group = form.querySelector("violet-radio-group") as VioletRadioGroup;
+    const radios = Array.from(form.querySelectorAll("violet-radio")) as VioletRadio[];
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(group.checkValidity()).toBe(true);
+    expect(new FormData(form).get("pick")).toBe("b");
+
+    (radios[0]?.shadowRoot?.querySelector(".root") as HTMLElement | null)?.click();
+    await nextFrame();
+    expect(group.value).toBe("a");
+    expect(new FormData(form).get("pick")).toBe("a");
+
+    form.reset();
+    await nextFrame();
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(group.checkValidity()).toBe(true);
+    expect(new FormData(form).get("pick")).toBe("b");
+  });
+
+  it("adopts a checked radio from markup, sets one tab stop, and restores it on reset", async () => {
+    document.body.innerHTML = `
+      <form>
+        <violet-radio-group name="pick" required>
+          <violet-radio value="a">A</violet-radio>
+          <violet-radio value="b" checked>B</violet-radio>
+        </violet-radio-group>
+      </form>
+    `;
+    await customElements.whenDefined("violet-radio-group");
+    await nextFrame();
+
+    const form = document.querySelector("form") as HTMLFormElement;
+    const group = form.querySelector("violet-radio-group") as VioletRadioGroup;
+    const radios = Array.from(form.querySelectorAll("violet-radio")) as VioletRadio[];
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(group.checkValidity()).toBe(true);
+    expect(new FormData(form).get("pick")).toBe("b");
+
+    (radios[0]?.shadowRoot?.querySelector(".root") as HTMLElement | null)?.click();
+    await nextFrame();
+    expect(group.value).toBe("a");
+
+    form.reset();
+    await nextFrame();
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(group.checkValidity()).toBe(true);
+    expect(new FormData(form).get("pick")).toBe("b");
+  });
+
+  it("keeps an authored value until radios arrive and then saves it for reset", async () => {
+    document.body.innerHTML = `
+      <form>
+        <violet-radio-group name="pick" required value="b"></violet-radio-group>
+      </form>
+    `;
+    await customElements.whenDefined("violet-radio-group");
+    await nextFrame();
+
+    const form = document.querySelector("form") as HTMLFormElement;
+    const group = form.querySelector("violet-radio-group") as VioletRadioGroup;
+    const radios = [createRadio("a", "A"), createRadio("b", "B")];
+    group.append(...radios);
+    await nextFrame();
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(group.checkValidity()).toBe(true);
+    expect(new FormData(form).get("pick")).toBe("b");
+
+    (radios[0]?.shadowRoot?.querySelector(".root") as HTMLElement | null)?.click();
+    await nextFrame();
+    expect(group.value).toBe("a");
+
+    form.reset();
+    await nextFrame();
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(new FormData(form).get("pick")).toBe("b");
+  });
+
+  it("preserves an authored value across a form reset before radios arrive", async () => {
+    document.body.innerHTML = `
+      <form>
+        <violet-radio-group name="pick" required value="b"></violet-radio-group>
+      </form>
+    `;
+    await customElements.whenDefined("violet-radio-group");
+    await nextFrame();
+
+    const form = document.querySelector("form") as HTMLFormElement;
+    const group = form.querySelector("violet-radio-group") as VioletRadioGroup;
+    form.reset();
+    await nextFrame();
+    expect(group.value).toBe("b");
+
+    const radios = [createRadio("a", "A"), createRadio("b", "B")];
+    group.append(...radios);
+    await nextFrame();
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(new FormData(form).get("pick")).toBe("b");
+  });
+
+  it("restores the tab stop and form value after a fieldset is disabled and re-enabled", async () => {
+    document.body.innerHTML = `
+      <form>
+        <fieldset>
+          <violet-radio-group name="pick" required>
+            <violet-radio value="a">A</violet-radio>
+            <violet-radio value="b">B</violet-radio>
+          </violet-radio-group>
+        </fieldset>
+      </form>
+    `;
+    await customElements.whenDefined("violet-radio-group");
+    await nextFrame();
+
+    const form = document.querySelector("form") as HTMLFormElement;
+    const fieldset = form.querySelector("fieldset") as HTMLFieldSetElement;
+    const group = form.querySelector("violet-radio-group") as VioletRadioGroup;
+    const radios = Array.from(form.querySelectorAll("violet-radio")) as VioletRadio[];
+
+    (radios[1]?.shadowRoot?.querySelector(".root") as HTMLElement | null)?.click();
+    await nextFrame();
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(new FormData(form).get("pick")).toBe("b");
+
+    fieldset.disabled = true;
+    await nextFrame();
+    await nextFrame();
+
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, -1]);
+    expect(new FormData(form).has("pick")).toBe(false);
+
+    fieldset.disabled = false;
+    await nextFrame();
+    await nextFrame();
+
+    expect(group.value).toBe("b");
+    expect(radios.map((radio) => radio.checked)).toEqual([false, true]);
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+    expect(new FormData(form).get("pick")).toBe("b");
+  });
+
+  it("clears selection and form validity when all radios are removed from an initialized group", async () => {
+    document.body.innerHTML = `
+      <form>
+        <violet-radio-group name="pick" required value="b">
+          <violet-radio value="a">A</violet-radio>
+          <violet-radio value="b">B</violet-radio>
+        </violet-radio-group>
+      </form>
+    `;
+    await customElements.whenDefined("violet-radio-group");
+    await nextFrame();
+
+    const form = document.querySelector("form") as HTMLFormElement;
+    const group = form.querySelector("violet-radio-group") as VioletRadioGroup;
+
+    expect(group.value).toBe("b");
+    expect(group.checkValidity()).toBe(true);
+    expect(new FormData(form).get("pick")).toBe("b");
+
+    group.replaceChildren();
+    await nextFrame();
+
+    expect(group.value).toBe("");
+    expect(group.checkValidity()).toBe(false);
+    expect(group.validity.valueMissing).toBe(true);
+    expect(new FormData(form).has("pick")).toBe(false);
+  });
 });
