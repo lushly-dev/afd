@@ -846,4 +846,35 @@ describe("violet-data-grid-pill-select", () => {
     await userEvent.keyboard("{Escape}");
     expect(element.open).toBe(false);
   });
+
+  it("does not emit input on the host while typing in search, but emits input when choosing an option", async () => {
+    const element = await renderPillSelect();
+    const inputSpy = vi.fn();
+    element.addEventListener("input", inputSpy);
+
+    await userEvent.click(shadowOf(element, ".trigger"));
+    const search = await waitForShadow(
+      () => element.shadowRoot?.querySelector<HTMLInputElement>(".search") ?? null,
+      "Expected pill select search to render.",
+    );
+    await vi.waitFor(() => expect(element.shadowRoot?.activeElement).toBe(search));
+
+    await userEvent.keyboard("trans");
+    await vi.waitFor(() => expect(element.filterQuery).toBe("trans"));
+    expect(element.value).toBe("Direct Cover");
+    expect(inputSpy).not.toHaveBeenCalled();
+
+    const option = await waitForShadow(
+      () =>
+        element.shadowRoot?.querySelector<HTMLButtonElement>(
+          '.option[data-option-value="Transplant Cover"]',
+        ) ?? null,
+      "Expected filtered option to render.",
+    );
+    await userEvent.click(option);
+    await nextFrame();
+
+    expect(element.value).toBe("Transplant Cover");
+    expect(inputSpy).toHaveBeenCalledTimes(1);
+  });
 });

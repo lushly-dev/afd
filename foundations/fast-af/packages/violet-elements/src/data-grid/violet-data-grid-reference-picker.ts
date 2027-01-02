@@ -959,7 +959,14 @@ export class VioletDataGridReferencePicker extends FASTElement {
       panel.hidePopover();
     }
     this.removeViewportListeners();
+    const hadFilterQuery = this.filterQuery !== "";
     this.filterQuery = "";
+
+    if (emitCommitEvent && hadFilterQuery) {
+      this.$emit("query-change", {
+        query: "",
+      } satisfies VioletDataGridReferencePickerQueryDetail);
+    }
 
     if (emitCommitEvent && selectionChanged) {
       this.$emit("change", {

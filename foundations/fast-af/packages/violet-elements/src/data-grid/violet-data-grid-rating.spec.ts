@@ -244,6 +244,44 @@ describe("violet-data-grid-rating", () => {
     await Updates.next();
     expect(element.shadowRoot?.querySelector(".control")?.getAttribute("role")).toBe("img");
   });
+
+  it("ignores clicks on the rating summary even inside an ancestor with data-index", async () => {
+    document.body.innerHTML = "";
+    const row = document.createElement("div");
+    row.dataset.index = "4";
+    const element = document.createElement("violet-data-grid-rating") as VioletDataGridRating;
+    element.max = 5;
+    element.rating = 2;
+    element.setAttribute("aria-label", "Quality rating");
+    row.append(element);
+    document.body.append(row);
+
+    await customElements.whenDefined("violet-data-grid-rating");
+    await Updates.next();
+
+    const inputSpy = vi.fn();
+    const changeSpy = vi.fn();
+    element.addEventListener("input", inputSpy);
+    element.addEventListener("change", changeSpy);
+
+    const summary = element.shadowRoot?.querySelector<HTMLElement>(".summary");
+    if (!summary) throw new Error("Expected a rendered rating summary.");
+    await userEvent.click(summary);
+    await Updates.next();
+
+    expect(element.rating).toBe(2);
+    expect(inputSpy).not.toHaveBeenCalled();
+    expect(changeSpy).not.toHaveBeenCalled();
+
+    const fourthStar = element.shadowRoot?.querySelector<HTMLElement>('.star[data-index="4"]');
+    if (!fourthStar) throw new Error("Expected the fourth star.");
+    await userEvent.click(fourthStar);
+    await Updates.next();
+
+    expect(element.rating).toBe(4);
+    expect(inputSpy).toHaveBeenCalledTimes(1);
+    expect(changeSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe.runIf(server.browser === "chromium")(

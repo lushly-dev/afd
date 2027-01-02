@@ -585,6 +585,7 @@ export class VioletDataGridPillSelect extends FASTElement {
   }
 
   public handleSearchInput(event: Event): boolean {
+    event.stopPropagation();
     const target = event.target as HTMLInputElement | null;
     this.filterQuery = target?.value ?? "";
     return true;
