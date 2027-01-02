@@ -1,5 +1,38 @@
 # @lushly-dev/afd-client
 
+## 3.4.0
+
+### Minor Changes
+
+- [#5674](https://github.com/lushly-dev/afd/pull/5674) [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68) Thanks [@Falkicon](https://github.com/Falkicon)! - Add opt-in atomic batch execution (`options.atomic: true`, CLI `afd batch --atomic`, `atomic-batch` 1.0 contract profile, and `afd-batch` schema support) per `spec/atomic-batch.md` ([#276](https://github.com/lushly-dev/afd/issues/276)).
+
+  - Validates all entries up front before executing sequentially (effective concurrency 1 even if `parallelism` > 1).
+  - On first failure, rolls back completed mutating entries in reverse order via `undoCommand`/`undoArgs` as ordinary calls (never bypassing approval, confirmation, scope, exposure, `allow`, or context checks), skipping only entries explicitly marked read-only (`mutation: false`), stopping at the first failed or missing undo, and reporting optional `summary.atomic`, `summary.rolledBack`, and `summary.notRolledBack`.
+  - Preserves timed-out or cancelled forward entries' own errors (`BATCH_TIMEOUT`/`COMMAND_CANCELLED`) while noting that the failed entry may still have taken effect (`retryable: false`).
+  - Node servers (`createMcpServer` and `createMcpHandler`) support `options.atomic: true` by default across the execution engine, `afd-batch`, and `POST /batch`, advertising `"atomic-batch": { "version": "1.0" }` and `options.properties.atomic`. In-process `@lushly-dev/afd-server/direct` registries omit `atomic` from `afd-batch` and refuse `options.atomic: true` with `INVALID_BATCH_REQUEST` before any entry runs.
+  - `McpClient`, `BrowserMcpClient`, and `afd batch --atomic` check host support before sending `atomic: true` and refuse locally with `UNSUPPORTED_OPTION` on older hosts.
+  - Ordinary batches remain backwards-compatible, including unknown batch options and identical result shapes.
+
+- [#6181](https://github.com/lushly-dev/afd/pull/6181) [`b773b69`](https://github.com/lushly-dev/afd/commit/b773b697dec1926829a1202c547fbbb5c74fd67c) Thanks [@Falkicon](https://github.com/Falkicon)! - Add the `./internal/call-result` entry, with `callResult`, so that sibling AFD packages read `tools/call` results with the same `structuredContent` and recovery rules as `McpClient.call()` ([#6072](https://github.com/lushly-dev/afd/issues/6072)).
+
+- [#5605](https://github.com/lushly-dev/afd/pull/5605) [`355688d`](https://github.com/lushly-dev/afd/commit/355688d332db255b61eef097c4ddbe5bd2bc3e2b) Thanks [@Falkicon](https://github.com/Falkicon)! - Opt into MCP forms for missing required fields with `elicitInput`. Use
+  `McpClient.callWithUndo` to offer a known inverse after success. Each action
+  keeps its own confirmation and approval checks.
+
+### Patch Changes
+
+- [#6683](https://github.com/lushly-dev/afd/pull/6683) [`c430f7e`](https://github.com/lushly-dev/afd/commit/c430f7e8909fc5734ff5bb1a54b431a91800ec9e) Thanks [@Falkicon](https://github.com/Falkicon)! - Read every page of MCP tool listings when connecting or refreshing. The list result type now exposes the optional `nextCursor` returned by paginated servers. Raw requests still return one page.
+
+- [#6176](https://github.com/lushly-dev/afd/pull/6176) [`de7b2b1`](https://github.com/lushly-dev/afd/commit/de7b2b109388d5f16e37a9cebd4e32e3ed7b5bf4) Thanks [@Falkicon](https://github.com/Falkicon)! - Clamp `setTimeout` delays to `2,147,483,647` ms (~24.8 days) across batch, atomic batch, pipeline, stream, `createTimeoutController`, `exec`, and `McpClient.connect()`, so finite timeouts above 24.8 days count as the maximum timer delay instead of overflowing and expiring after 1 ms ([#6070](https://github.com/lushly-dev/afd/issues/6070)).
+
+- [#6197](https://github.com/lushly-dev/afd/pull/6197) [`8156749`](https://github.com/lushly-dev/afd/commit/8156749c4e07517d1ced526c9b9508eba3c9f7ce) Thanks [@Falkicon](https://github.com/Falkicon)! - Keep `McpClient.connect()` from resolving in the `connected` state when the transport drops during `tools/list` (reconnecting under the normal `autoReconnect` rules when enabled, or rejecting when disabled), and map `UnauthorizedError` from a token-only `authProvider` to `HTTP_401` in `BrowserMcpClient` as `McpClient` already does ([#6071](https://github.com/lushly-dev/afd/issues/6071)).
+
+- [#5810](https://github.com/lushly-dev/afd/pull/5810) [`bcdfc22`](https://github.com/lushly-dev/afd/commit/bcdfc220d655a54988cc3cba8e8645dc67b27dcc) Thanks [@Falkicon](https://github.com/Falkicon)! - Deliver a handoff message once when `onMessage` throws. The built-in WebSocket and `EventSource` handlers called `onMessage` again with the raw text and could lose the first error. The error now leaves the handler uncaught and does not reach `onError`. A browser reports it and the connection stays open. Node.js ends the process by default, so catch errors inside `onMessage` ([#5704](https://github.com/lushly-dev/afd/issues/5704)).
+
+- [#6066](https://github.com/lushly-dev/afd/pull/6066) [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c) Thanks [@Falkicon](https://github.com/Falkicon)! - Reduce per-call context copies and host-state allocations in `DirectClient.call`, `createDirectRegistry`, MCP server admission, task context creation, and `withContextDefaults`: `DirectClient.call` and `DirectRegistry.execute` now make fewer copies per call (one on the common path, two when stripping call-only keys, `approval`, or snapshotting for `onApprovalNeeded`, while MCP lane `channels` callbacks still bind per channel), host-state updates are batched into a single frozen update (reusing an immutable token for `{ contextState: null }`), stripping call-only keys avoids V8 dictionary-mode `delete` transitions, and `withContextDefaults` copies actor fields directly without allocating `Object.entries` ([#5979](https://github.com/lushly-dev/afd/issues/5979)).
+- Updated dependencies [[`9dd1d70`](https://github.com/lushly-dev/afd/commit/9dd1d706786816e3f7e256ad4a6bc22c85041c69), [`b293aa6`](https://github.com/lushly-dev/afd/commit/b293aa6433acd7c3dda318f8255143eefa5373d8), [`42932e3`](https://github.com/lushly-dev/afd/commit/42932e33289e1900a6e6f05cb5400b0f0e6e2e68), [`c430f7e`](https://github.com/lushly-dev/afd/commit/c430f7e8909fc5734ff5bb1a54b431a91800ec9e), [`de7b2b1`](https://github.com/lushly-dev/afd/commit/de7b2b109388d5f16e37a9cebd4e32e3ed7b5bf4), [`8641b89`](https://github.com/lushly-dev/afd/commit/8641b89a75b9e6814efde090c06cfc89c2a35b59), [`56169d4`](https://github.com/lushly-dev/afd/commit/56169d4769a8f3df324bd498675aaedcce183f17), [`f3c5107`](https://github.com/lushly-dev/afd/commit/f3c5107c3e25abe4591f51d6720ad63d37743a59), [`de7b2b1`](https://github.com/lushly-dev/afd/commit/de7b2b109388d5f16e37a9cebd4e32e3ed7b5bf4), [`5b9767f`](https://github.com/lushly-dev/afd/commit/5b9767f0f8305a3db3e97336e3bcc617ec511954), [`bde68cf`](https://github.com/lushly-dev/afd/commit/bde68cfea4ad3af85c048fa31f914a559d36d6ec), [`a75ab9c`](https://github.com/lushly-dev/afd/commit/a75ab9ceab0807beef4e9b1bc94e74c2f9fe280e), [`127c8ed`](https://github.com/lushly-dev/afd/commit/127c8edb4a3fa36af0d7c5e2fbfd08c577668327), [`5dcf3c8`](https://github.com/lushly-dev/afd/commit/5dcf3c85a265e7b584cefcc47eead3ae8b220333), [`b277c81`](https://github.com/lushly-dev/afd/commit/b277c812689d3aaaeff21150558e4b9d969c1232), [`1ba2af9`](https://github.com/lushly-dev/afd/commit/1ba2af91e160e9017f3cc163f17ce2adfeb1765c)]:
+  - @lushly-dev/afd-core@3.4.0
+
 ## 3.3.0
 
 ### Patch Changes

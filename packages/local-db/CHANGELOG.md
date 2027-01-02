@@ -1,5 +1,17 @@
 # @lushly-dev/local-db
 
+## 3.4.0
+
+### Patch Changes
+
+- [#6108](https://github.com/lushly-dev/afd/pull/6108) [`5086ed2`](https://github.com/lushly-dev/afd/commit/5086ed2d757c02a2cb2b7abd9ab2180d12858488) Thanks [@Falkicon](https://github.com/Falkicon)! - `SqliteAdapter.list()` and an indexed `IndexedDbAdapter.list()` match a filter on a field that holds an array or object by its string form, as `MemoryAdapter` does: `{ tags: 'red' }` finds a record whose `tags` is `['red']`. An index still answers the filter while the field holds no such value; otherwise the query reads the table. `SqliteAdapter` filters through an index only when its own `indexes` option declares it, a `readOnly` one included. `IndexedDbAdapter` also reads the table for a filter whose comma-separated parts include an empty string, `true`, `false`, `null`, `undefined` or `[object Object]`, and when there is no `IDBKeyRange` ([#5725](https://github.com/lushly-dev/afd/issues/5725)).
+
+- [#6232](https://github.com/lushly-dev/afd/pull/6232) [`0e21783`](https://github.com/lushly-dev/afd/commit/0e21783c70f7b759b40d426c0d883e48e488953a) Thanks [@Falkicon](https://github.com/Falkicon)! - `normalizeBatchOperation()` and local adapters' `batch()` ignore blank or whitespace-only `limit` and `offset` query parameters on legacy batch `GET` list paths instead of coercing them to `0` and returning zero rows, matching other non-integer values ([#6221](https://github.com/lushly-dev/afd/issues/6221)).
+
+- [#5916](https://github.com/lushly-dev/afd/pull/5916) [`85fde36`](https://github.com/lushly-dev/afd/commit/85fde36f40df63cab160ee2eb182dec76f01c0f6) Thanks [@Falkicon](https://github.com/Falkicon)! - `IndexedDbAdapter.list()` with `sort: 'id'` compares IDs with `localeCompare`, as `MemoryAdapter` and `SqliteAdapter` do, instead of by code unit. It now reads every matching record to sort them, even with a `limit`. An indexed numeric sort with `order: 'desc'` keeps tied records in ascending ID order, as `SqliteAdapter` does; a page reads every record that ties with one of its own ([#5724](https://github.com/lushly-dev/afd/issues/5724)).
+
+- [#6180](https://github.com/lushly-dev/afd/pull/6180) [`ebc37fe`](https://github.com/lushly-dev/afd/commit/ebc37fe1f50f1d7213969845a20959ad062e1cc9) Thanks [@Falkicon](https://github.com/Falkicon)! - Count each distinct filtered field once in `IndexedDbAdapter.list()` when matching compound indexes, so an index that repeats a field (such as `['kind', 'kind']`) does not skip remaining filters ([#6028](https://github.com/lushly-dev/afd/issues/6028)).
+
 ## 3.3.0
 
 ### Patch Changes
