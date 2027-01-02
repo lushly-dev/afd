@@ -344,6 +344,8 @@ export class Changes {
 	readonly #changed: () => void;
 	/** Counts choices: a new one (or a view left) makes an action still reading the last one change nothing. */
 	#choice = 0;
+	/** Counts explicit choice changes (excluding automatic refresh pruning), so dispatched changes clear acted-on picks. */
+	#selection = 0;
 	/** Bumped on every user-initiated action or settlement so an in-flight background refresh drops stale results. */
 	#action = 0;
 	/** One read of what waits at a time; one asked meanwhile runs once after it. */
@@ -382,8 +384,21 @@ export class Changes {
 		return this.selected.reduce((sum, part) => sum + ('count' in part ? part.count : 0), 0);
 	}
 
+	/** Generation of explicit choice changes (excludes refresh pruning), so a dispatched change clears acted-on picks. */
+	get selection(): number {
+		return this.#selection;
+	}
+
 	/** A new choice, a new search or another view: "all of these" is forgotten, and an action reading picks stops. */
 	forget(): void {
+		this.#choice++;
+		this.#selection++;
+		this.selected = [];
+		this.#changed();
+	}
+
+	/** Refresh pruned a pick: stops an action still reading picks without treating surviving picks as a new choice. */
+	prune(): void {
 		this.#choice++;
 		this.selected = [];
 		this.#changed();
@@ -396,6 +411,7 @@ export class Changes {
 	async selectAll(scopes: readonly Scope[]): Promise<Explained | null> {
 		if (this.#locked) return null;
 		const choice = ++this.#choice;
+		this.#selection++;
 		this.#busy(true);
 		const selected: Part[] = [];
 		let failure: Explained | null = null;

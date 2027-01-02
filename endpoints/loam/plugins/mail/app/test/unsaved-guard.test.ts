@@ -3981,3 +3981,250 @@ describe('chosen mail pruned when it leaves on refresh (#6734)', () => {
 		expect(element.canRetry).toBe(true);
 	});
 });
+
+// Action results belonging to the view and choice where they began (#6782).
+
+describe('action results belong to the view where they began (#6782)', () => {
+	it('keeps a choice made in Search while an archive from the inbox finishes, and clears it when archived in place', async () => {
+		const archive = later();
+		const { element, named } = await mount('inbox', {
+			'mail-status': [ok(statusOf([1, 10, 11]))],
+			'mail-account-list': [ok({ accounts: [{ account: 1, address: 'one@example.com' }] })],
+			'mail-policy-show': [ok({})],
+			'mail-story-changes': [ok({ changes: [], reset: false, more: false, nextCursor: 's1' })],
+			'mail-thread-list': [ok({ mailbox: 10, threads: [listed(1, 200)], nextCursor: null })],
+			'mail-thread-open': [
+				ok({ thread: 1, messages: [{ message: 10, account: 1 }], nextCursor: null }),
+			],
+			'mail-archive': [
+				archive.answer,
+				ok({ operation: 100, command: 'mail-archive', state: 'done', messages: 1 }),
+			],
+			'mail-search': [
+				ok({
+					hits: [{ message: 201, thread: 2, account: 1, date: 200 }],
+					nextCursor: null,
+				}),
+			],
+		});
+		await until(() => element.rows.length === 1 && !element.listLoading, 'inbox thread');
+		const [row] = element.rows;
+		if (!row) throw new Error('expected inbox row');
+		element.chooseThread(row, true);
+		expect(element.choiceLine).toBe('1 chosen');
+
+		const archiving = element.change('archive');
+		await until(() => named('mail-archive').length === 1, 'archive in flight');
+
+		element.go('search');
+		await until(() => element.view.view === 'search', 'search view');
+		element.typeQuery('invoice');
+		element.runSearch();
+		await until(() => element.hits.length === 1 && !element.searchLoading, 'search hit');
+		const [hit] = element.hits;
+		if (!hit) throw new Error('expected search hit');
+		element.chooseHit(hit, true);
+		expect(element.chosen.map((pick) => pick.key)).toEqual(['m201']);
+		expect(element.choiceLine).toBe('1 chosen');
+
+		archive.give(ok({ operation: 99, command: 'mail-archive', state: 'done', messages: 1 }));
+		await archiving;
+
+		expect(element.chosen.map((pick) => pick.key)).toEqual(['m201']);
+		expect(element.choiceLine).toBe('1 chosen');
+		expect(element.moveTargets.map((target) => target.mailbox)).toEqual([10, 11]);
+
+		// Acting on the choice while staying on Search still clears it.
+		await element.change('archive');
+		expect(named('mail-archive')).toEqual([
+			{ name: 'mail-archive', input: { messages: [10], account: 1 } },
+			{ name: 'mail-archive', input: { messages: [201], account: 1 } },
+		]);
+		expect(element.chosen).toEqual([]);
+		expect(element.choiceLine).toBe('Choose messages to change them');
+	});
+
+	it('keeps a new choice made in the same list while an archive finishes', async () => {
+		const archive = later();
+		const { element, named } = await mount('inbox', {
+			'mail-status': [ok(statusOf([1, 10, 11]))],
+			'mail-account-list': [ok({ accounts: [{ account: 1, address: 'one@example.com' }] })],
+			'mail-policy-show': [ok({})],
+			'mail-story-changes': [ok({ changes: [], reset: false, more: false, nextCursor: 's1' })],
+			'mail-thread-list': [
+				ok({ mailbox: 10, threads: [listed(1, 200), listed(2, 100)], nextCursor: null }),
+			],
+			'mail-thread-open': [
+				ok({ thread: 1, messages: [{ message: 10, account: 1 }], nextCursor: null }),
+			],
+			'mail-archive': [archive.answer],
+		});
+		await until(() => element.rows.length === 2 && !element.listLoading, 'both inbox threads');
+		const row1 = element.rows.find((row) => row.thread === 1);
+		const row2 = element.rows.find((row) => row.thread === 2);
+		if (!row1 || !row2) throw new Error('expected both inbox rows');
+		element.chooseThread(row1, true);
+
+		const archiving = element.change('archive');
+		await until(() => named('mail-archive').length === 1, 'archive in flight');
+
+		element.chooseThread(row1, false);
+		element.chooseThread(row2, true);
+		expect(element.chosen.map((pick) => pick.key)).toEqual(['t2:1']);
+
+		archive.give(ok({ operation: 99, command: 'mail-archive', state: 'done', messages: 1 }));
+		await archiving;
+
+		expect(element.chosen.map((pick) => pick.key)).toEqual(['t2:1']);
+		expect(element.choiceLine).toBe('1 chosen');
+	});
+
+	it('still clears remaining acted-on picks when a refresh prunes another pick mid-change', async () => {
+		const { events, trigger } = mutationEvents();
+		const secondMark = later();
+		let refreshed = false;
+		const { element, named } = await mount(
+			'inbox',
+			{
+				'mail-status': [ok(statusOf([1, 10, 11], [2, 20, 21]))],
+				'mail-account-list': [
+					ok({
+						accounts: [
+							{ account: 1, address: 'one@example.com' },
+							{ account: 2, address: 'two@example.com' },
+						],
+					}),
+				],
+				'mail-policy-show': [ok({})],
+				'mail-story-changes': [ok({ changes: [], reset: false, more: false, nextCursor: 's1' })],
+				'mail-thread-list': [
+					(input) => {
+						if (input.mailbox === 10)
+							return ok({
+								mailbox: 10,
+								threads: refreshed ? [] : [listed(1, 200)],
+								nextCursor: null,
+							});
+						return ok({ mailbox: 20, threads: [listed(2, 100)], nextCursor: null });
+					},
+				],
+				'mail-thread-open': [
+					(input) =>
+						ok({
+							thread: input.thread,
+							messages: [{ message: Number(input.thread) * 10, account: Number(input.thread) }],
+							nextCursor: null,
+						}),
+				],
+				'mail-mark': [
+					ok({ operation: 98, command: 'mail-mark', state: 'done', messages: 1 }),
+					secondMark.answer,
+				],
+			},
+			document.body,
+			events
+		);
+		await until(() => element.rows.length === 2 && !element.listLoading, 'both inbox threads');
+		const row1 = element.rows.find((row) => row.thread === 1);
+		const row2 = element.rows.find((row) => row.thread === 2);
+		if (!row1 || !row2) throw new Error('expected both inbox rows');
+		element.chooseThread(row1, true);
+		element.chooseThread(row2, true);
+
+		const marking = element.change('read');
+		await until(() => named('mail-mark').length === 2, 'second account mark in flight');
+
+		refreshed = true;
+		trigger(element);
+		await until(() => element.rows.length === 1 && !element.listLoading, 'refreshed inbox');
+		expect(element.chosen.map((pick) => pick.key)).toEqual(['t2:2']);
+
+		secondMark.give(ok({ operation: 99, command: 'mail-mark', state: 'done', messages: 1 }));
+		await marking;
+
+		expect(element.chosen).toEqual([]);
+		expect(element.choiceLine).toBe('Choose threads to change them');
+		expect(element.moveTargets).toEqual([]);
+	});
+
+	it('does not show a failed start of a reply set on another view, but still shows it when staying on the story', async () => {
+		const first = later();
+		const second = later();
+		const { element, named } = await mount('story/1', {
+			'mail-status': [ok(statusOf([1, 10, 11]))],
+			'mail-account-list': [ok({ accounts: [{ account: 1, address: 'one@example.com' }] })],
+			'mail-policy-show': [ok({})],
+			'mail-story-changes': [ok({ changes: [], reset: false, more: false, nextCursor: 's1' })],
+			'mail-story-open': [
+				ok({
+					story: { story: 1, by: 'list', messages: 1, lastDate: 200 },
+					messages: [{ message: 301, thread: 31, account: 1 }],
+					nextCursor: null,
+				}),
+			],
+			'mail-thread-list': [ok({ mailbox: 10, threads: [listed(1, 200)], nextCursor: null })],
+			'mail-replyset-create': [first.answer, second.answer],
+		});
+		await until(() => element.storyCard !== null && !element.storiesLoading, 'story loaded');
+
+		const starting = element.startReplySet();
+		await until(() => named('mail-replyset-create').length === 1, 'reply set create in flight');
+
+		element.go('inbox');
+		await until(() => element.view.view === 'inbox' && !element.listLoading, 'inbox loaded');
+		expect(element.viewNotice).toBe('');
+
+		first.give(failed('MOUNT_UNREACHABLE'));
+		await starting;
+
+		expect(element.view.view).toBe('inbox');
+		expect(element.viewNotice).toBe('');
+		expect(element.viewTone).toBe('info');
+		expect(element.canRetry).toBe(false);
+
+		// Staying on the story still surfaces a failure.
+		element.go('story/1');
+		await until(() => element.storyCard !== null && !element.storiesLoading, 'story reloaded');
+		const retrying = element.startReplySet();
+		await until(() => named('mail-replyset-create').length === 2, 'second create in flight');
+		second.give(failed('MOUNT_UNREACHABLE'));
+		await retrying;
+		expect(element.view.view).toBe('story');
+		expect(element.viewNotice).not.toBe('');
+	});
+
+	it('does not show a failed start of a reply set after leaving and returning to the same story', async () => {
+		const create = later();
+		const { element, named } = await mount('story/1', {
+			'mail-status': [ok(statusOf([1, 10, 11]))],
+			'mail-account-list': [ok({ accounts: [{ account: 1, address: 'one@example.com' }] })],
+			'mail-policy-show': [ok({})],
+			'mail-story-changes': [ok({ changes: [], reset: false, more: false, nextCursor: 's1' })],
+			'mail-story-open': [
+				ok({
+					story: { story: 1, by: 'list', messages: 1, lastDate: 200 },
+					messages: [{ message: 301, thread: 31, account: 1 }],
+					nextCursor: null,
+				}),
+			],
+			'mail-thread-list': [ok({ mailbox: 10, threads: [listed(1, 200)], nextCursor: null })],
+			'mail-replyset-create': [create.answer],
+		});
+		await until(() => element.storyCard !== null && !element.storiesLoading, 'story loaded');
+
+		const starting = element.startReplySet();
+		await until(() => named('mail-replyset-create').length === 1, 'reply set create in flight');
+
+		element.go('inbox');
+		await until(() => element.view.view === 'inbox' && !element.listLoading, 'inbox loaded');
+		element.go('story/1');
+		await until(() => element.storyCard !== null && !element.storiesLoading, 'story reloaded');
+
+		create.give(failed('MOUNT_UNREACHABLE'));
+		await starting;
+
+		expect(element.view.view).toBe('story');
+		expect(element.viewNotice).toBe('');
+		expect(element.viewTone).toBe('info');
+	});
+});
