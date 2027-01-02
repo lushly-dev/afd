@@ -1888,6 +1888,85 @@ describe('bindControl and bindControls', () => {
 			expect((await read()).values).toEqual(['s']);
 			expect(skipped.map((s) => s.reason)).toEqual(['no-label']);
 		});
+
+		it('releases listeners when one radio leaves while its sibling stays active', async () => {
+			const [s, m] = [member('s', { checked: true }), member('m')];
+			const elements = [s, m];
+			const { registry, unbind, read, set } = bindAll(elements);
+			const notices: ControlChangeNotice[] = [];
+			registry.onChange((notice) => notices.push(notice));
+
+			// Detach s while m remains connected and no new member replaces it.
+			s.isConnected = false;
+			elements.splice(0, 1);
+			mutate();
+
+			expect(s.listenerCount('input')).toBe(0);
+			expect(s.listenerCount('change')).toBe(0);
+			expect(m.listenerCount('input')).toBe(1);
+			expect(m.listenerCount('change')).toBe(1);
+
+			// Remaining sibling stays active for reads, agent writes and human changes.
+			expect((await read()).values).toEqual(['m']);
+			expect((await set('m')).success).toBe(true);
+			expect(m.checked).toBe(true);
+			m.checked = false;
+			m.emit('change');
+			m.checked = true;
+			m.emit('change');
+			expect(notices.map((n) => n.value)).toEqual(['m', '', 'm']);
+
+			// Re-attaching s rejoins the group with one live binding.
+			s.isConnected = true;
+			elements.unshift(s);
+			mutate();
+			expect(s.listenerCount('input')).toBe(1);
+			expect(s.listenerCount('change')).toBe(1);
+			expect(m.listenerCount('input')).toBe(1);
+			expect(m.listenerCount('change')).toBe(1);
+
+			unbind();
+			expect(s.listenerCount('input')).toBe(0);
+			expect(s.listenerCount('change')).toBe(0);
+			expect(m.listenerCount('input')).toBe(0);
+			expect(m.listenerCount('change')).toBe(0);
+		});
+
+		it('keeps never-attached group members bound across staggered mounts and releases them once detached', async () => {
+			const registry = new ControlRegistry();
+			const notices: ControlChangeNotice[] = [];
+			registry.onChange((notice) => notices.push(notice));
+			const [s, m] = [
+				member('s', { checked: true, isConnected: false }),
+				member('m', { isConnected: false }),
+			];
+			const unbind = bindControl(registry, [s, m]);
+
+			// Mount the first radio before the second and probe the registry in between.
+			s.isConnected = true;
+			expect(registry.has('size')).toBe(true);
+			expect(m.listenerCount('input')).toBe(1);
+			expect(m.listenerCount('change')).toBe(1);
+
+			// Mounting the second radio keeps its listener active and delivers its change notice.
+			m.isConnected = true;
+			s.checked = false;
+			m.checked = true;
+			m.emit('change');
+			expect(notices.map((n) => n.value)).toEqual(['m']);
+
+			// Once connected and later detached, partial pruning releases its listeners.
+			m.isConnected = false;
+			expect(registry.has('size')).toBe(true);
+			expect(m.listenerCount('input')).toBe(0);
+			expect(m.listenerCount('change')).toBe(0);
+			expect(s.listenerCount('input')).toBe(1);
+			expect(s.listenerCount('change')).toBe(1);
+
+			unbind();
+			expect(s.listenerCount('input')).toBe(0);
+			expect(s.listenerCount('change')).toBe(0);
+		});
 	});
 
 	it('deduplicates skipped-control reports across repeated DOM mutations', () => {
@@ -1921,5 +2000,160 @@ describe('bindControl and bindControls', () => {
 		} finally {
 			(globalThis as { MutationObserver?: unknown }).MutationObserver = originalMO;
 		}
+	});
+
+	it('releases listeners when a radio leaves a directly bound group on registry read', async () => {
+		const registry = new ControlRegistry();
+		const fieldset = mockElement('fieldset', {
+			querySelector: () => ({ textContent: 'Size' }),
+		});
+		const r1 = mockElement(
+			'input',
+			{
+				type: 'radio',
+				name: 'size',
+				value: 's',
+				checked: true,
+				parentElement: fieldset,
+				isConnected: true,
+			},
+			{ 'aria-label': 'Small' }
+		);
+		const r2 = mockElement(
+			'input',
+			{
+				type: 'radio',
+				name: 'size',
+				value: 'm',
+				checked: false,
+				parentElement: fieldset,
+				isConnected: true,
+			},
+			{ 'aria-label': 'Medium' }
+		);
+		const unbind = bindControl(registry, [r1, r2]);
+		const direct = directOf(registry);
+
+		r1.isConnected = false;
+		const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+		expect(list.data?.controls[0]).toMatchObject({
+			id: 'size',
+			choices: [{ value: 'm', label: 'Medium' }],
+		});
+		expect(r1.listenerCount('input')).toBe(0);
+		expect(r1.listenerCount('change')).toBe(0);
+		expect(r2.listenerCount('input')).toBe(1);
+		expect(r2.listenerCount('change')).toBe(1);
+
+		unbind();
+		expect(r2.listenerCount('input')).toBe(0);
+		expect(r2.listenerCount('change')).toBe(0);
+	});
+
+	it('releases the previous binding when an unregistered control id is bound again in bindControls', async () => {
+		const registry = new ControlRegistry();
+		let triggerMutation: (() => void) | undefined;
+		const originalMO = (globalThis as { MutationObserver?: unknown }).MutationObserver;
+		(globalThis as { MutationObserver?: unknown }).MutationObserver = class {
+			private readonly cb: () => void;
+			constructor(cb: () => void) {
+				this.cb = cb;
+			}
+			observe() {
+				triggerMutation = this.cb;
+			}
+			disconnect() {}
+		};
+		try {
+			const first = mockElement(
+				'input',
+				{ type: 'text', name: 'email', value: 'old@example.com', isConnected: true },
+				{ 'aria-label': 'Email' }
+			);
+			const second = mockElement(
+				'input',
+				{ type: 'text', name: 'email', value: 'new@example.com', isConnected: true },
+				{ 'aria-label': 'Email' }
+			);
+			const elements = [first];
+			const container = Object.assign(mockContainer(elements), { nodeType: 1 });
+			const unbind = bindControls(registry, container);
+			expect(first.listenerCount('input')).toBe(1);
+			expect(first.listenerCount('change')).toBe(1);
+
+			registry.unregister('email');
+			elements.push(second);
+			triggerMutation?.();
+
+			expect(first.listenerCount('input')).toBe(0);
+			expect(first.listenerCount('change')).toBe(0);
+			expect(second.listenerCount('input')).toBe(1);
+			expect(second.listenerCount('change')).toBe(1);
+
+			const direct = directOf(registry);
+			const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+			expect(list.data?.controls[0]).toMatchObject({ id: 'email', value: 'new@example.com' });
+
+			unbind();
+			expect(first.listenerCount('input')).toBe(0);
+			expect(first.listenerCount('change')).toBe(0);
+			expect(second.listenerCount('input')).toBe(0);
+			expect(second.listenerCount('change')).toBe(0);
+		} finally {
+			(globalThis as { MutationObserver?: unknown }).MutationObserver = originalMO;
+		}
+	});
+
+	it('deduplicates repeated elements in a bound group and removes all listeners on disposal', async () => {
+		const registry = new ControlRegistry();
+		const fieldset = mockElement('fieldset', {
+			querySelector: () => ({ textContent: 'Size' }),
+		});
+		const r1 = mockElement(
+			'input',
+			{
+				type: 'radio',
+				name: 'size',
+				value: 's',
+				checked: true,
+				parentElement: fieldset,
+				isConnected: true,
+			},
+			{ 'aria-label': 'Small' }
+		);
+		const r2 = mockElement(
+			'input',
+			{
+				type: 'radio',
+				name: 'size',
+				value: 'm',
+				checked: false,
+				parentElement: fieldset,
+				isConnected: true,
+			},
+			{ 'aria-label': 'Medium' }
+		);
+
+		const unbind = bindControl(registry, [r1, r1, r2]);
+		expect(r1.listenerCount('input')).toBe(1);
+		expect(r1.listenerCount('change')).toBe(1);
+		expect(r2.listenerCount('input')).toBe(1);
+		expect(r2.listenerCount('change')).toBe(1);
+
+		const direct = directOf(registry);
+		const list = await direct.execute<ControlListResult>('control-list', {}, AGENT);
+		expect(list.data?.controls[0]).toMatchObject({
+			id: 'size',
+			choices: [
+				{ value: 's', label: 'Small' },
+				{ value: 'm', label: 'Medium' },
+			],
+		});
+
+		unbind();
+		expect(r1.listenerCount('input')).toBe(0);
+		expect(r1.listenerCount('change')).toBe(0);
+		expect(r2.listenerCount('input')).toBe(0);
+		expect(r2.listenerCount('change')).toBe(0);
 	});
 });
