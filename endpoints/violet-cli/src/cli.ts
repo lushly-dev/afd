@@ -305,15 +305,32 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 			prefix: { short: '-p' },
 		},
 		extraOptions: [{ flags: '-m, --mode <mode>', description: 'Merge mode: replace or merge' }],
-		beforeExecute: ({ input, options, cmd, positionals }) => {
+		beforeExecute: ({ input, options, cmd, positionals, globalOpts }) => {
+			const modeProvided = cmd.getOptionValueSource('mode') === 'cli';
+			if (modeProvided) {
+				const mode = options.mode;
+				if (mode !== 'merge' && mode !== 'replace') {
+					outputResult(
+						failure({
+							code: 'VALIDATION_ERROR',
+							message: `Invalid --mode '${String(mode)}': expected 'merge' or 'replace'`,
+							suggestion:
+								"Pass --mode merge or --mode replace, or omit --mode to default to 'merge'",
+						}),
+						globalOpts,
+					);
+					return false;
+				}
+			}
 			const file = positionals[1] as string | undefined;
 			if (file && input.content === undefined) {
 				input.content = readFileOrExit(file, 'file');
 			}
 			if (input.merge === undefined) {
-				const mode = cmd.getOptionValueSource('mode') === 'cli' ? options.mode : 'merge';
+				const mode = modeProvided ? options.mode : 'merge';
 				input.merge = mode === 'merge';
 			}
+			return true;
 		},
 	},
 	'violet-import-validate': {
@@ -640,6 +657,7 @@ export function createCLI(skipInit = false): Command {
 		getDatabase,
 		createContext,
 		outputResult,
+		writeOutputFile,
 		runHosted,
 	});
 
@@ -760,7 +778,11 @@ function handleExportResult(
 	}
 	const data = result.data as { content: string; tokenCount?: number; format?: string };
 	if (!outputPath) {
-		console.log(data.content);
+		if (globalOpts.json || globalOpts.agent) {
+			outputResult(result, globalOpts);
+		} else {
+			console.log(data.content);
+		}
 		return;
 	}
 	if (!writeOutputFile(outputPath, data.content)) return;

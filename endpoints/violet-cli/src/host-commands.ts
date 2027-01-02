@@ -42,6 +42,7 @@ export interface HostCommandDeps {
 	getDatabase: (opts: GlobalCliOptions, request: DatabaseAccess) => Promise<Database | undefined>;
 	createContext: (db: Database) => CommandContext;
 	outputResult: (result: CommandResult<unknown>, opts: GlobalCliOptions) => void;
+	writeOutputFile: (outputPath: string, content: string) => boolean;
 	/** As RegisterCommandsDeps.runHosted: the hosted service `--service` names runs `call`. */
 	runHosted?: (
 		commandName: string,
@@ -53,7 +54,7 @@ export interface HostCommandDeps {
 /** Register all CLI-only host/transport/scaffolding commands on `program`. */
 export function addHostCommands(program: Command, deps: HostCommandDeps): void {
 	addMcpCommands(program, deps);
-	addApiCommands(program);
+	addApiCommands(program, deps);
 	addCicdCommands(program, deps);
 	addDemoCommands(program, deps);
 	addUtilityCommands(program, deps);
@@ -191,7 +192,7 @@ function addMcpCommands(program: Command, deps: HostCommandDeps): void {
 		});
 }
 
-function addApiCommands(program: Command): void {
+function addApiCommands(program: Command, deps: HostCommandDeps): void {
 	const api = program.command('api').description('REST API server commands');
 
 	api
@@ -259,7 +260,7 @@ function addApiCommands(program: Command): void {
 			);
 
 			if (options.output) {
-				fs.writeFileSync(options.output, output);
+				if (!deps.writeOutputFile(options.output, output)) return;
 				console.log(formatSuccess(`OpenAPI spec written to ${options.output}`));
 			} else {
 				console.log(output.trimEnd());
@@ -506,28 +507,52 @@ async function runCicdExport(
 	globalOpts: GlobalCliOptions,
 	deps: HostCommandDeps,
 ): Promise<void> {
+	const formats = options.formats.split(',').map((f) => f.trim());
+	if (formats.length === 0 || formats.some((f) => f.length === 0)) {
+		deps.outputResult(
+			{
+				success: false,
+				error: {
+					code: 'VALIDATION_ERROR',
+					message: `Invalid --formats '${options.formats}': empty format segment is not allowed`,
+					suggestion:
+						'Pass a comma-separated list of non-empty export formats, such as --formats json,css,typescript',
+				},
+			},
+			globalOpts,
+		);
+		return;
+	}
+
 	const db = await deps.getDatabase(globalOpts, { access: 'read' });
 	if (!db) return;
 	const context = deps.createContext(db);
-	const formats = options.formats.split(',').map((f) => f.trim());
 	const outputDir = options.output;
 
-	if (!fs.existsSync(outputDir)) fs.mkdirSync(outputDir, { recursive: true });
-
-	const exportedFiles: string[] = [];
+	const pendingWrites: Array<{ outputFile: string; content: string }> = [];
 	const errors: string[] = [];
 	for (const format of formats) {
-		const outputFile = getExportFilename(format, outputDir);
 		const result = await registry.execute(
 			'violet-node-export',
 			{ nodeId: options.node, format },
 			context,
 		);
 		if (result.success && result.data) {
-			fs.writeFileSync(outputFile, (result.data as { content: string }).content);
-			exportedFiles.push(outputFile);
+			pendingWrites.push({
+				outputFile: getExportFilename(format, outputDir),
+				content: (result.data as { content: string }).content,
+			});
 		} else {
 			errors.push(`${format}: ${result.error?.message || 'Export failed'}`);
+		}
+	}
+
+	const exportedFiles: string[] = [];
+	if (errors.length === 0) {
+		fs.mkdirSync(outputDir, { recursive: true });
+		for (const { outputFile, content } of pendingWrites) {
+			fs.writeFileSync(outputFile, content);
+			exportedFiles.push(outputFile);
 		}
 	}
 
@@ -778,7 +803,8 @@ function getExportFilename(format: string, outputDir: string): string {
 		dart: 'violet_tokens.dart',
 		tailwind: 'tailwind.config.js',
 	};
-	return path.join(outputDir, filenames[format] || `tokens.${format}`);
+	const filename = Object.hasOwn(filenames, format) ? filenames[format] : `tokens.${format}`;
+	return path.join(outputDir, filename);
 }
 
 function tokensToRecord(input: unknown): Record<string, unknown> {
