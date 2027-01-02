@@ -187,6 +187,101 @@ async fn crlf_files_and_an_empty_file_open_cleanly() {
 }
 
 #[tokio::test]
+async fn windows_preserve_trailing_blank_lines_and_match_locators() {
+    let assert_window = |result: &Value, doc: &str, start: usize, end: usize, expected: &str| {
+        let window = data(result);
+        assert_eq!(
+            window["window"],
+            json!({ "start": start, "end": end }),
+            "{doc} L{start}-L{end}: {result}"
+        );
+        let text = window["text"].as_str().unwrap();
+        assert_eq!(text, expected, "{doc} L{start}-L{end}");
+        assert_eq!(
+            text.split('\n').count(),
+            end - start + 1,
+            "{doc} L{start}-L{end} line count"
+        );
+        let locator = window["locator"].as_str().unwrap();
+        let expected_prefix = format!("umbel:main/{doc}#L{start}-L{end}@");
+        assert!(
+            locator.starts_with(&expected_prefix),
+            "expected locator prefix {expected_prefix}, got {locator}"
+        );
+    };
+
+    let fx = Fx::new();
+    fx.handbook("lf.md", "Alpha\n\nBeta\n");
+    fx.handbook("crlf.md", "Alpha\r\n\r\nBeta\r\n");
+    fx.handbook("blank-lf.md", "\n\n\n");
+    fx.handbook("blank-crlf.md", "\r\n\r\n\r\n");
+    fx.handbook("final-lf.md", "Alpha\n\n");
+    fx.handbook("final-crlf.md", "Alpha\r\n\r\n");
+    fx.handbook("no-trailing-nl.md", "Alpha\n\nBeta");
+    fx.refresh("main").await;
+
+    // LF: lines 1..=2 keep the blank second line.
+    let lf = open(
+        &fx,
+        json!({ "doc": "handbook/lf", "from_line": 1, "lines": 2 }),
+    )
+    .await;
+    assert_window(&lf, "handbook/lf", 1, 2, "Alpha\n");
+
+    // CRLF: lines 1..=2 keep the blank second line and strip only the final CRLF.
+    let crlf = open(
+        &fx,
+        json!({ "doc": "handbook/crlf", "from_line": 1, "lines": 2 }),
+    )
+    .await;
+    assert_window(&crlf, "handbook/crlf", 1, 2, "Alpha\r\n");
+
+    // Blank-only documents: partial and final windows preserve all requested blank lines.
+    let blank_lf_partial = open(
+        &fx,
+        json!({ "doc": "handbook/blank-lf", "from_line": 1, "lines": 2 }),
+    )
+    .await;
+    assert_window(&blank_lf_partial, "handbook/blank-lf", 1, 2, "\n");
+
+    let blank_lf_final = open(
+        &fx,
+        json!({ "doc": "handbook/blank-lf", "from_line": 1, "lines": 3 }),
+    )
+    .await;
+    assert_window(&blank_lf_final, "handbook/blank-lf", 1, 3, "\n\n");
+
+    let blank_crlf_partial = open(
+        &fx,
+        json!({ "doc": "handbook/blank-crlf", "from_line": 1, "lines": 2 }),
+    )
+    .await;
+    assert_window(&blank_crlf_partial, "handbook/blank-crlf", 1, 2, "\r\n");
+
+    let blank_crlf_final = open(
+        &fx,
+        json!({ "doc": "handbook/blank-crlf", "from_line": 1, "lines": 3 }),
+    )
+    .await;
+    assert_window(&blank_crlf_final, "handbook/blank-crlf", 1, 3, "\r\n\r\n");
+
+    // Final windows ending on a blank line keep the trailing blank line.
+    let final_lf = open(&fx, json!({ "doc": "handbook/final-lf" })).await;
+    assert_window(&final_lf, "handbook/final-lf", 1, 2, "Alpha\n");
+
+    let final_crlf = open(&fx, json!({ "doc": "handbook/final-crlf" })).await;
+    assert_window(&final_crlf, "handbook/final-crlf", 1, 2, "Alpha\r\n");
+
+    // Final window without a trailing newline stays intact.
+    let no_nl = open(
+        &fx,
+        json!({ "doc": "handbook/no-trailing-nl", "from_line": 2, "lines": 2 }),
+    )
+    .await;
+    assert_window(&no_nl, "handbook/no-trailing-nl", 2, 3, "\nBeta");
+}
+
+#[tokio::test]
 async fn find_returns_matches_with_context_and_limits() {
     let doc = "# Find\n\nalpha one\nbeta two\nALPHA three\ngamma\nalpha four\n";
     let fx = indexed_doc("find.md", doc).await;
