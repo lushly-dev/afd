@@ -718,6 +718,21 @@ describe('CLI behaviour', () => {
 			await run('export', 'css', 'n1');
 			expect(logs.join('\n')).toContain('--color-primary');
 		});
+
+		it.each(['--json', '--agent'])(
+			'emits a JSON CommandResult under %s when no -o is given',
+			async (flag) => {
+				await run(flag, 'export', 'css', 'n1');
+				if (flag === '--agent') {
+					expect(logs).toHaveLength(1);
+					expect(logs[0]).not.toContain('\n');
+				}
+				const result = JSON.parse(logs.join('\n'));
+				expect(result.success).toBe(true);
+				expect(result.data.format).toBe('css');
+				expect(result.data.content).toContain('--color-primary');
+			},
+		);
 	});
 
 	describe('api spec', () => {
@@ -772,6 +787,14 @@ describe('CLI behaviour', () => {
 			expect(written.info.title).toBe('Violet Design API');
 		});
 
+		it('-o creates missing parent directories before writing', async () => {
+			vi.stubEnv('VIOLET_API_URL', '');
+			const out = path.join(tmpDir, 'nested', 'dir', 'openapi.json');
+			await run('api', 'spec', '-o', out);
+			const written = JSON.parse(fs.readFileSync(out, 'utf-8'));
+			expect(written.info.title).toBe('Violet Design API');
+		});
+
 		it('--server wins over VIOLET_API_URL and rejects non-http URLs', async () => {
 			vi.stubEnv('VIOLET_API_URL', 'https://env.example.com');
 			await run('api', 'spec', '--server', 'https://flag.example.com');
@@ -796,6 +819,61 @@ describe('CLI behaviour', () => {
 			expect(css).toContain(':root');
 			expect(css).toContain('--color-primary');
 		});
+
+		it('writes no partial files when any requested format fails', async () => {
+			const outDir = path.join(tmpDir, 'partial-dist');
+
+			await expect(
+				run('cicd', 'export', '-n', 'n1', '-f', 'json,not-a-format', '-o', outDir),
+			).rejects.toThrow('process.exit(1)');
+			expect(fs.existsSync(outDir)).toBe(false);
+
+			const existingDir = path.join(tmpDir, 'existing-dist');
+			fs.mkdirSync(existingDir);
+			logs.length = 0;
+
+			await expect(
+				run('--json', 'cicd', 'export', '-n', 'n1', '-f', 'json,not-a-format', '-o', existingDir),
+			).rejects.toThrow('process.exit(1)');
+			expect(fs.readdirSync(existingDir)).toEqual([]);
+			const report = JSON.parse(logs.join('\n'));
+			expect(report.success).toBe(false);
+			expect(report.data.exportedFiles).toEqual([]);
+			expect(report.data.errors).toHaveLength(1);
+		});
+
+		it('reports inherited Object property names as invalid formats instead of throwing', async () => {
+			const outDir = path.join(tmpDir, 'proto-dist');
+
+			await expect(
+				run('--json', 'cicd', 'export', '-n', 'n1', '-f', 'json,constructor', '-o', outDir),
+			).rejects.toThrow('process.exit(1)');
+			expect(fs.existsSync(outDir)).toBe(false);
+			const report = JSON.parse(logs.join('\n'));
+			expect(report.success).toBe(false);
+			expect(report.data.exportedFiles).toEqual([]);
+			expect(report.data.errors).toHaveLength(1);
+		});
+
+		it.each(['json,', ',json', 'json,,css', '', ' , '])(
+			'rejects empty format segments in --formats %j without writing files',
+			async (formats) => {
+				const outDir = path.join(tmpDir, 'empty-seg-dist');
+
+				await expect(
+					run('--json', 'cicd', 'export', '-n', 'n1', '-f', formats, '-o', outDir),
+				).rejects.toThrow('process.exit(1)');
+				expect(fs.existsSync(outDir)).toBe(false);
+				const result = JSON.parse(logs.join('\n'));
+				expect(result).toMatchObject({
+					success: false,
+					error: {
+						code: 'VALIDATION_ERROR',
+						suggestion: expect.any(String),
+					},
+				});
+			},
+		);
 	});
 
 	describe('cicd diff', () => {
@@ -874,6 +952,45 @@ describe('CLI behaviour', () => {
 			expect(result.success).toBe(true);
 			expect(result.data.conflicts).toEqual([]);
 			expect(result.data.tokensImported).toBe(1);
+		});
+
+		it.each(['merg', 'overwrite', ''])(
+			'rejects unknown --mode %j with VALIDATION_ERROR',
+			async (badMode) => {
+				const file = path.join(tmpDir, 'violet-import-bad-mode.json');
+				fs.writeFileSync(file, JSON.stringify({ color: { accent: { value: '#123456' } } }));
+
+				await expect(
+					run('--json', 'import', 'json', 'n1', file, '--mode', badMode),
+				).rejects.toThrow('process.exit(1)');
+
+				const result = JSON.parse(logs.join('\n'));
+				expect(result).toMatchObject({
+					success: false,
+					error: {
+						code: 'VALIDATION_ERROR',
+						suggestion: expect.any(String),
+					},
+				});
+			},
+		);
+
+		it('rejects unknown --mode even when --merge is also passed', async () => {
+			const file = path.join(tmpDir, 'violet-import-merge-bad-mode.json');
+			fs.writeFileSync(file, JSON.stringify({ color: { primary: { value: '#FF0000' } } }));
+
+			await expect(
+				run('--json', 'import', 'json', 'n1', file, '--merge', '--mode', 'merg'),
+			).rejects.toThrow('process.exit(1)');
+
+			const result = JSON.parse(logs.join('\n'));
+			expect(result).toMatchObject({
+				success: false,
+				error: {
+					code: 'VALIDATION_ERROR',
+					suggestion: expect.any(String),
+				},
+			});
 		});
 	});
 
