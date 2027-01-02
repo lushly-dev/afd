@@ -414,10 +414,44 @@ function parseSelection(raw: unknown): { node: string; token: string } {
 	return { node: id.slice(0, hash), token: id.slice(hash + 1) };
 }
 
+const NUMERIC_TYPES = new Set(['number', 'fontWeight', 'opacity', 'z-index']);
+const STRING_TYPES = new Set([
+	'color',
+	'dimension',
+	'fontFamily',
+	'duration',
+	'string',
+	'spacing',
+	'radius',
+	'motion',
+	'shadow',
+	'border',
+	'transition',
+	'gradient',
+	'cubicBezier',
+	'strokeStyle',
+]);
+
+/** Whether text in the value field parses as a finite number. */
+function isNumberText(text: string): boolean {
+	return text.trim() !== '' && Number.isFinite(Number(text));
+}
+
+/** What a stored value from a failed lineage read tells us about numeric parsing. */
+function storedNumberKind(stored: {
+	value: unknown;
+	type?: string;
+	holdsNumber?: boolean;
+}): boolean | 'unknown' {
+	if (typeof stored.value === 'number' || stored.holdsNumber) return true;
+	if (stored.type && NUMERIC_TYPES.has(stored.type)) return true;
+	if (stored.type && STRING_TYPES.has(stored.type)) return false;
+	return 'unknown';
+}
+
 /** The value the field's text stands for: a number again when the token holds one and the text is one. */
 function parseDraft(text: string, holdsNumber: boolean): string | number {
-	const parsed = holdsNumber && text.trim() !== '' ? Number(text) : Number.NaN;
-	return Number.isFinite(parsed) ? parsed : text;
+	return holdsNumber && isNumberText(text) ? Number(text) : text;
 }
 
 export class TokenTreeInspector extends FASTElement implements LoamEditorElementV1 {
@@ -442,8 +476,8 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 	declare conflict: boolean;
 	/** The field holds text that is not staged. */
 	declare canDiscard: boolean;
-	/** Whether the selected token holds a number; undefined while its value is not known. */
-	declare holdsNumber: boolean | undefined;
+	/** Whether the selected token holds a number; `'unknown'` for an untyped unresolved alias; `undefined` while its value is not known. */
+	declare holdsNumber: boolean | 'unknown' | undefined;
 
 	/** The edits kept for the selected node. */
 	#edits: NodeEdits | null = null;
@@ -683,7 +717,9 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		});
 		if (turn !== this.#turn || this.document?.id !== docId) return false;
 		// An unresolved alias still has a stored value we can load.
-		const stored = res.error?.details?.stored as { value: unknown; type?: string } | undefined;
+		const stored = res.error?.details?.stored as
+			| { value: unknown; type?: string; holdsNumber?: boolean }
+			| undefined;
 		if (load) {
 			const edits = this.#edits;
 			if (!edits || edits.tokens.get(token) !== load.edit || load.edit.text !== load.text)
@@ -710,10 +746,11 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 			this.#clearValue();
 			if (stored) {
 				this.#stored = stored.value;
-				if (!this.#checkDraft()) {
-					this.readOnlyValue = readOnlyValue(stored.value, stored.type);
-					if (!this.readOnlyValue) this.draftValue = formatTokenValue(stored.value);
-				}
+				const edit = this.#checkDraft();
+				this.readOnlyValue = edit ? null : readOnlyValue(stored.value, stored.type);
+				if (!edit && !this.readOnlyValue) this.draftValue = formatTokenValue(stored.value);
+				this.holdsNumber = storedNumberKind(stored);
+				void this.#focus.check();
 			} else {
 				this.#show();
 			}
@@ -842,8 +879,16 @@ export class TokenTreeInspector extends FASTElement implements LoamEditorElement
 		if (!edits || !this.context || !token || holdsNumber === undefined) return;
 		if (this.applying || this.conflict || this.readOnlyValue) return;
 		const text = overrideValue ?? this.draftValue;
+		if (holdsNumber === 'unknown' && isNumberText(text)) {
+			this.#refused(
+				edits,
+				token,
+				'Cannot tell whether this token holds a number or text while its alias does not resolve — point it at an existing token or use violet-token-override.'
+			);
+			return;
+		}
 		const edit: TokenEdit = edits.tokens.get(token) ?? { text, original: this.#stored };
-		const attempt: StagedChange = { text, value: parseDraft(text, holdsNumber) };
+		const attempt: StagedChange = { text, value: parseDraft(text, holdsNumber === true) };
 		edit.text = text;
 		edit.attempt = attempt;
 		edits.tokens.set(token, edit);

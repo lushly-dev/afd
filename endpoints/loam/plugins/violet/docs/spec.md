@@ -590,7 +590,9 @@ inherit)."
   in the selected node (`number`, `string` or `object`).
 - Errors: `NODE_NOT_FOUND`, `TOKEN_NOT_FOUND`, `TOKEN_REFERENCE_NOT_FOUND`, `CIRCULAR_REFERENCE`,
   `NOT_IMPLEMENTED` for a reference transform. The last three name the value as stored in
-  `details.stored` (`{ value, type? }`). Scenarios 03, 05.
+  `details.stored` (`{ value, type?, holdsNumber? }`), where `holdsNumber` is `true` when any step
+  in the lineage holds a number, regardless of declared `type`, and omitted otherwise. Scenarios
+  03, 05.
 
 **`violet-token-compare`** — over `tokens.compare { onlyDifferent: true }`. "Compare two to four
 nodes of one tree side by side, only tokens that differ; each cell says whether it differs from
@@ -921,8 +923,10 @@ the root on Loam's light values; 7.6's scoped fixture proves it.
   Layered shadows, borders, typography, transitions, gradients, lists, platform values and `{ ref }`
   objects each have their own reason. A shadow stored as CSS text and a whole-token alias keep the
   text field. Parts whose alias does not resolve are still listed, from the `details.stored` of
-  `violet-token-lineage`'s refusal, beside its error. An editor for the parts is designed in
-  [#5849](https://github.com/lushly-dev/afd/issues/5849).
+  `violet-token-lineage`'s refusal, beside its error; scalar values whose alias does not resolve
+  stay editable in the field so the person can repair them, keeping numeric types as numbers and
+  refusing bare numbers when the token's type cannot be determined. An editor for the parts is
+  designed in [#5849](https://github.com/lushly-dev/afd/issues/5849).
 - **The change preview.** An edit does not write: it adds the change to a pending list for the
   selected node and calls `violet-change-preview` with the whole list. The inspector shows
   `summary` (nodes changed, shielded, violations introduced, each as text) and Apply and Cancel.

@@ -227,7 +227,13 @@ export function createReadHandlers(port: VioletPort = defaultPort) {
 						violetCommand: 'violet-token-resolve',
 					});
 					// What is stored is known even when what it points to is not.
-					const stored = { value: res.data.currentValue, ...(type ? { type } : {}) };
+					const stored = {
+						value: res.data.currentValue,
+						...(type ? { type } : {}),
+						...(res.data.chain.some((step) => typeof step.value === 'number')
+							? { holdsNumber: true }
+							: {}),
+					};
 					return failure({ ...error, details: { ...error.details, stored } });
 				}
 				const chain = res.data.chain.map((step) => ({
