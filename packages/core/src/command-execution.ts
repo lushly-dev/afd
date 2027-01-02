@@ -231,6 +231,7 @@ export async function executeBatch(
 		retryable: true,
 		recovery: { kind: 'external' },
 	};
+	const timeoutResult: CommandResult = { success: false, error: timeoutError };
 	const cancelledError: CommandError = {
 		code: 'COMMAND_CANCELLED',
 		message: 'Command cancelled before starting',
@@ -252,7 +253,7 @@ export async function executeBatch(
 		const remainingMs = deadline === undefined ? undefined : deadline - performance.now();
 		if (remainingMs !== undefined && remainingMs <= 0) {
 			timedOut = true;
-			return { success: false, error: timeoutError };
+			return timeoutResult;
 		}
 		const controller = new AbortController();
 		const signal = callerSignal
@@ -271,18 +272,26 @@ export async function executeBatch(
 			withDerivedIdempotencyKey({ ...context, signal, traceId: itemTraceId }, 'batch', index),
 			devMode
 		);
-		if (remainingMs === undefined) return execution;
+		if (deadline === undefined || remainingMs === undefined) return execution;
 
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let expired = false;
 		const expiry = new Promise<CommandResult>((resolve) => {
 			timer = setTimeout(() => {
+				expired = true;
 				timedOut = true;
 				controller.abort();
-				resolve({ success: false, error: timeoutError });
+				resolve(timeoutResult);
 			}, clampTimerDelay(remainingMs));
 		});
 		try {
-			return await Promise.race([execution, expiry]);
+			const settled = await Promise.race([execution, expiry]);
+			if (expired || performance.now() >= deadline) {
+				timedOut = true;
+				controller.abort();
+				return timeoutResult;
+			}
+			return settled;
 		} finally {
 			clearTimeout(timer);
 		}
@@ -395,23 +404,123 @@ function timeoutChunk(timeoutMs: number, chunksEmitted: number, resumeFrom?: num
 
 /**
  * A deadline that aborts its `signal` (which also follows the caller's signal)
- * after `timeoutMs`; `expiry` resolves at that moment.
+ * after `timeoutMs`; `checkExpired()` also enforces the deadline if elapsed time
+ * has already reached it before the timer callback runs.
  */
-function streamDeadline(timeoutMs: number, callerSignal: AbortSignal | undefined) {
+function streamDeadline(
+	timeoutMs: number,
+	callerSignal: AbortSignal | undefined,
+	startTime: number
+) {
+	const deadlineAt = startTime + clampTimerDelay(timeoutMs);
 	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const expiry = new Promise<undefined>((resolve) => {
-		timer = setTimeout(() => {
+	let timedOut = false;
+	let callerAborted = callerSignal?.aborted ?? false;
+
+	const onCallerAbort = () => {
+		if (timedOut) return;
+		clearTimeout(timer);
+		if (performance.now() >= deadlineAt) {
+			timedOut = true;
 			controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
-			resolve(undefined);
+			return;
+		}
+		callerAborted = true;
+	};
+	const callerWatch = callerSignal ? AbortSignal.any([callerSignal]) : undefined;
+	callerWatch?.addEventListener('abort', onCallerAbort, { once: true });
+
+	if (!callerAborted && timeoutMs > 0) {
+		timer = setTimeout(() => {
+			if (!callerAborted && !callerSignal?.aborted) {
+				timedOut = true;
+				controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
+			}
 		}, clampTimerDelay(timeoutMs));
-	});
+	}
+
+	const checkExpired = (): boolean => {
+		if (timedOut) return true;
+		if (callerAborted) return false;
+		if (performance.now() >= deadlineAt) {
+			timedOut = true;
+			clearTimeout(timer);
+			controller.abort(new Error(`Stream timed out after ${timeoutMs}ms`));
+			return true;
+		}
+		if (callerSignal?.aborted) {
+			callerAborted = true;
+			clearTimeout(timer);
+			return false;
+		}
+		return false;
+	};
+
 	return {
 		signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,
-		expiry,
-		expired: () => controller.signal.aborted,
-		dispose: () => clearTimeout(timer),
+		expired: () => timedOut,
+		checkExpired,
+		dispose: () => {
+			clearTimeout(timer);
+			callerWatch?.removeEventListener('abort', onCallerAbort);
+		},
 	};
+}
+
+type StreamRunOutcome =
+	| { kind: 'result'; result: CommandResult }
+	| { kind: 'error'; error: unknown }
+	| { kind: 'aborted' };
+
+/**
+ * Wait for `execute` or stop as soon as `signal` aborts, keeping any late
+ * rejection from an abandoned handler from turning into an unhandled rejection.
+ */
+async function runOrAbort(
+	execute: CommandExecutor,
+	commandName: string,
+	input: unknown,
+	context: CommandContext,
+	signal: AbortSignal | undefined
+): Promise<StreamRunOutcome> {
+	if (signal?.aborted) return { kind: 'aborted' };
+
+	if (!signal) {
+		try {
+			return { kind: 'result', result: await execute(commandName, input, context) };
+		} catch (error) {
+			return { kind: 'error', error };
+		}
+	}
+
+	// Private dependent signal: handler listeners on `context.signal` calling
+	// `stopImmediatePropagation()` cannot suppress cancellation observation.
+	const watchSignal = AbortSignal.any([signal]);
+	let onAbort: (() => void) | undefined;
+	const aborted = new Promise<StreamRunOutcome>((resolve) => {
+		onAbort = () => resolve({ kind: 'aborted' });
+		watchSignal.addEventListener('abort', onAbort, { once: true });
+	});
+
+	try {
+		let execution: Promise<CommandResult>;
+		try {
+			execution = Promise.resolve(execute(commandName, input, context));
+		} catch (error) {
+			return { kind: 'error', error };
+		}
+
+		const settled = execution.then(
+			(result): StreamRunOutcome => ({ kind: 'result', result }),
+			(error): StreamRunOutcome => ({ kind: 'error', error })
+		);
+
+		if (watchSignal.aborted) return { kind: 'aborted' };
+		return await Promise.race([settled, aborted]);
+	} finally {
+		if (onAbort) watchSignal.removeEventListener('abort', onAbort);
+	}
 }
 
 /**
@@ -424,8 +533,9 @@ function streamDeadline(timeoutMs: number, callerSignal: AbortSignal | undefined
  * single data chunk, followed by a complete chunk; no progress chunks are
  * emitted. A failure result becomes an error chunk. `context.signal` cancels
  * the stream: an aborted signal yields a `STREAM_ABORTED` error chunk before
- * execution, after it, or between data chunks. With `options.timeout`, the
- * stream ends with a `STREAM_TIMEOUT` error chunk once the deadline passes.
+ * execution, during it, between data chunks, or before completion. With
+ * `options.timeout`, the stream ends with a `STREAM_TIMEOUT` error chunk once
+ * the deadline passes.
  *
  * @param commandName - Command to execute
  * @param input - Command input
@@ -459,29 +569,35 @@ export async function* executeStream<TOutput = unknown>(
 		yield abortedChunk('starting', 0);
 		return;
 	}
+	const startTime = performance.now();
 	if (timeout === undefined) {
-		yield* streamResult<TOutput>(commandName, input, execute, context, options, abortedChunk);
+		yield* streamResult<TOutput>(
+			commandName,
+			input,
+			execute,
+			context,
+			options,
+			abortedChunk,
+			startTime
+		);
 		return;
 	}
 
-	const deadline = streamDeadline(timeout, callerSignal);
+	const deadline = streamDeadline(timeout, callerSignal, startTime);
 	const stopped: StopReason = (phase, chunksEmitted) =>
 		deadline.expired()
 			? timeoutChunk(timeout, chunksEmitted, phase === 'data' ? chunksEmitted : undefined)
 			: abortedChunk(phase, chunksEmitted);
-	// The command gets the deadline's signal; if it ignores it, the race ends the wait.
-	const raced: CommandExecutor = (name, commandInput, commandContext) =>
-		Promise.race([execute(name, commandInput, commandContext), deadline.expiry]).then(
-			(result) => result ?? { success: false }
-		);
 	try {
 		yield* streamResult<TOutput>(
 			commandName,
 			input,
-			raced,
+			execute,
 			{ ...context, signal: deadline.signal },
 			options,
-			stopped
+			stopped,
+			startTime,
+			deadline.checkExpired
 		);
 	} finally {
 		deadline.dispose();
@@ -495,15 +611,27 @@ async function* streamResult<TOutput>(
 	execute: CommandExecutor,
 	context: CommandContext,
 	options: ExecutorOptions,
-	stopped: StopReason
+	stopped: StopReason,
+	startTime: number,
+	checkExpired?: () => boolean
 ): AsyncGenerator<StreamChunk<TOutput>, void, unknown> {
-	const startTime = performance.now();
 	const signal = context.signal instanceof AbortSignal ? context.signal : undefined;
+	const isStopped = (): boolean => (checkExpired?.() ?? false) || signal?.aborted === true;
 
-	let result: CommandResult;
-	try {
-		result = await execute(commandName, input, context);
-	} catch (error) {
+	if (isStopped()) {
+		yield stopped('starting', 0);
+		return;
+	}
+
+	const outcome = await runOrAbort(execute, commandName, input, context, signal);
+
+	if (isStopped() || outcome.kind === 'aborted') {
+		yield stopped('execution', 0);
+		return;
+	}
+
+	if (outcome.kind === 'error') {
+		const { error } = outcome;
 		yield createErrorChunk(
 			{
 				code: 'STREAM_ERROR',
@@ -523,10 +651,7 @@ async function* streamResult<TOutput>(
 		return;
 	}
 
-	if (signal?.aborted) {
-		yield stopped('execution', 0);
-		return;
-	}
+	const { result } = outcome;
 
 	if (!result.success) {
 		yield createErrorChunk(
@@ -546,10 +671,6 @@ async function* streamResult<TOutput>(
 		: [result.data === undefined ? null : result.data];
 	let chunksEmitted = 0;
 	for (let index = 0; index < items.length; index++) {
-		if (signal?.aborted) {
-			yield stopped('data', chunksEmitted);
-			return;
-		}
 		const payload = items[index] === undefined ? null : items[index];
 		yield {
 			type: 'data',
@@ -558,6 +679,10 @@ async function* streamResult<TOutput>(
 			isLast: index === items.length - 1,
 		};
 		chunksEmitted++;
+		if (isStopped()) {
+			yield stopped('data', chunksEmitted);
+			return;
+		}
 	}
 
 	yield createCompleteChunk<TOutput>(chunksEmitted, performance.now() - startTime, {

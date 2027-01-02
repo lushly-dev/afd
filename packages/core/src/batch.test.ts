@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	type BatchCommand,
 	type BatchCommandResult,
@@ -12,7 +12,8 @@ import {
 	isBatchRequest,
 	isBatchResult,
 } from './batch.js';
-import type { CommandResult } from './result.js';
+import { executeBatch } from './command-execution.js';
+import { type CommandResult, success } from './result.js';
 
 describe('createBatchRequest', () => {
 	it('creates a batch request with commands', () => {
@@ -323,3 +324,83 @@ function createMockCommandResult(
 		durationMs: 10,
 	};
 }
+
+describe('executeBatch deadline checks before timer callback', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
+
+	it('accepts a command finishing at 9 ms inside a 10 ms deadline and runs later steps', async () => {
+		vi.useFakeTimers();
+		let now = 100;
+		vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+		let firstSignal: AbortSignal | undefined;
+		let secondRan = false;
+		const result = await executeBatch(
+			{
+				commands: [
+					{ command: 'first-step', input: {} },
+					{ command: 'second-step', input: {} },
+				],
+				options: { timeout: 10 },
+			},
+			async (name, _input, context) => {
+				if (name === 'first-step') {
+					firstSignal = context.signal as AbortSignal;
+					now += 9;
+					return success('first');
+				}
+				secondRan = true;
+				return success('second');
+			}
+		);
+
+		expect(firstSignal?.aborted).toBe(false);
+		expect(secondRan).toBe(true);
+		expect(result.results[0]?.result).toMatchObject({ success: true, data: 'first' });
+		expect(result.results[1]?.result).toMatchObject({ success: true, data: 'second' });
+		expect(result.summary).toMatchObject({ total: 2, successCount: 2, failureCount: 0 });
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('reports BATCH_TIMEOUT, aborts the signal and skips later steps at 11 ms before the 10 ms timer runs', async () => {
+		vi.useFakeTimers();
+		let now = 100;
+		vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+		let firstSignal: AbortSignal | undefined;
+		let secondRan = false;
+		const result = await executeBatch(
+			{
+				commands: [
+					{ command: 'first-step', input: {} },
+					{ command: 'second-step', input: {} },
+				],
+				options: { timeout: 10 },
+			},
+			async (name, _input, context) => {
+				if (name === 'first-step') {
+					firstSignal = context.signal as AbortSignal;
+					now += 11;
+					return success('late');
+				}
+				secondRan = true;
+				return success('second');
+			}
+		);
+
+		expect(firstSignal?.aborted).toBe(true);
+		expect(secondRan).toBe(false);
+		expect(result.results[0]?.result).toMatchObject({
+			success: false,
+			error: { code: 'BATCH_TIMEOUT', retryable: true },
+		});
+		expect(result.results[1]?.result).toMatchObject({
+			success: false,
+			error: { code: 'BATCH_TIMEOUT', retryable: true },
+		});
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});

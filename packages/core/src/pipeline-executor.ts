@@ -221,32 +221,45 @@ export async function executePipeline(
 
 	const stepResults: StepResult[] = pipelineContext.steps;
 	const options = request.options ?? {};
-	const effectiveTimeoutMs =
-		options.timeoutMs === undefined ? undefined : clampTimerDelay(options.timeoutMs);
+	const deadline =
+		options.timeoutMs === undefined ? undefined : startTime + clampTimerDelay(options.timeoutMs);
 	const callerSignal = context.signal instanceof AbortSignal ? context.signal : undefined;
+	const timeoutResult: CommandResult = {
+		success: false,
+		error: {
+			code: 'PIPELINE_TIMEOUT',
+			message: `Pipeline timeout exceeded (${options.timeoutMs}ms)`,
+			suggestion: 'Increase timeoutMs or reduce the number of pipeline steps',
+			retryable: true,
+			recovery: { kind: 'external' },
+		},
+	};
 	const cancelledError: CommandError = {
 		code: 'COMMAND_CANCELLED',
 		message: 'Command cancelled before starting',
 		suggestion: 'Start the command again if the result is still needed',
 		retryable: false,
 	};
+	const skipRemaining = (fromIndex: number, error?: CommandError) => {
+		for (let j = fromIndex; j < request.steps.length; j++) {
+			const remainingStep = request.steps[j];
+			if (!remainingStep) continue;
+			stepResults.push({
+				index: j,
+				alias: remainingStep.as,
+				command: remainingStep.command,
+				status: 'skipped',
+				...(error ? { error } : {}),
+				executionTimeMs: 0,
+			});
+		}
+	};
 
 	for (let i = 0; i < request.steps.length; i++) {
 		const step = request.steps[i];
 		if (!step) continue;
 		if (callerSignal?.aborted) {
-			for (let j = i; j < request.steps.length; j++) {
-				const remainingStep = request.steps[j];
-				if (!remainingStep) continue;
-				stepResults.push({
-					index: j,
-					alias: remainingStep.as,
-					command: remainingStep.command,
-					status: 'skipped',
-					error: cancelledError,
-					executionTimeMs: 0,
-				});
-			}
+			skipRemaining(i, cancelledError);
 			break;
 		}
 		const stepStartTime = performance.now();
@@ -286,25 +299,14 @@ export async function executePipeline(
 		}
 
 		// Execute the command
-		const remainingMs =
-			effectiveTimeoutMs === undefined
-				? undefined
-				: effectiveTimeoutMs - (performance.now() - startTime);
+		const remainingMs = deadline === undefined ? undefined : deadline - performance.now();
 		const controller = new AbortController();
 		const signal = callerSignal
 			? AbortSignal.any([callerSignal, controller.signal])
 			: controller.signal;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const timeoutResult: CommandResult = {
-			success: false,
-			error: {
-				code: 'PIPELINE_TIMEOUT',
-				message: `Pipeline timeout exceeded (${options.timeoutMs}ms)`,
-				suggestion: 'Increase timeoutMs or reduce the number of pipeline steps',
-				retryable: true,
-				recovery: { kind: 'external' },
-			},
-		};
+		let expired = false;
+		let ranCommand = false;
 		let result: CommandResult;
 		try {
 			if (resolutionFailure) {
@@ -317,6 +319,7 @@ export async function executePipeline(
 				if (!stepTraceId) {
 					result = { success: false, error: traceIdEntropyError() };
 				} else {
+					ranCommand = true;
 					// Each step gets its own independent opaque traceId (spec/dispatch.md, T2)
 					// and runs under the key derived from the request's (spec/idempotency.md, K4).
 					const execution = execute(
@@ -339,6 +342,7 @@ export async function executePipeline(
 									execution,
 									new Promise<CommandResult>((resolve) => {
 										timer = setTimeout(() => {
+											expired = true;
 											resolve(timeoutResult);
 											controller.abort();
 										}, clampTimerDelay(remainingMs));
@@ -352,7 +356,12 @@ export async function executePipeline(
 			if (timer !== undefined) clearTimeout(timer);
 		}
 
-		const stepExecutionTimeMs = performance.now() - stepStartTime;
+		if (ranCommand && deadline !== undefined && (expired || performance.now() >= deadline)) {
+			controller.abort();
+			result = timeoutResult;
+		}
+
+		const stepExecutionTimeMs = Math.round((performance.now() - stepStartTime) * 100) / 100;
 
 		if (result.success) {
 			const stepResult: StepResult = {
@@ -361,7 +370,7 @@ export async function executePipeline(
 				command: step.command,
 				status: 'success',
 				data: copyPipelineData(result.data),
-				executionTimeMs: Math.round(stepExecutionTimeMs * 100) / 100,
+				executionTimeMs: stepExecutionTimeMs,
 				metadata: {
 					confidence: result.confidence,
 					reasoning: result.reasoning,
@@ -373,52 +382,31 @@ export async function executePipeline(
 			stepResults.push(stepResult);
 			pipelineContext.previousResult = stepResult;
 		} else {
-			const stepResult: StepResult = {
+			stepResults.push({
 				index: i,
 				alias: step.as,
 				command: step.command,
 				status: 'failure',
 				error: result.error,
-				executionTimeMs: Math.round(stepExecutionTimeMs * 100) / 100,
-			};
-			stepResults.push(stepResult);
+				executionTimeMs: stepExecutionTimeMs,
+			});
 
 			if (!options.continueOnFailure || result.error?.code === 'PIPELINE_TIMEOUT') {
-				// Mark remaining steps as skipped
-				for (let j = i + 1; j < request.steps.length; j++) {
-					const remainingStep = request.steps[j];
-					if (!remainingStep) continue;
-					stepResults.push({
-						index: j,
-						alias: remainingStep.as,
-						command: remainingStep.command,
-						status: 'skipped',
-						...(result.error?.code === 'PIPELINE_TIMEOUT'
-							? { error: result.error }
-							: callerSignal?.aborted
-								? { error: cancelledError }
-								: {}),
-						executionTimeMs: 0,
-					});
-				}
+				skipRemaining(
+					i + 1,
+					result.error?.code === 'PIPELINE_TIMEOUT'
+						? result.error
+						: callerSignal?.aborted
+							? cancelledError
+							: undefined
+				);
 				break;
 			}
 		}
 
 		// Check timeout
-		if (options.timeoutMs && performance.now() - startTime > options.timeoutMs) {
-			for (let j = i + 1; j < request.steps.length; j++) {
-				const remainingStep = request.steps[j];
-				if (!remainingStep) continue;
-				stepResults.push({
-					index: j,
-					alias: remainingStep.as,
-					command: remainingStep.command,
-					status: 'skipped',
-					error: timeoutResult.error,
-					executionTimeMs: 0,
-				});
-			}
+		if (deadline !== undefined && performance.now() >= deadline) {
+			skipRemaining(i + 1, timeoutResult.error);
 			break;
 		}
 	}
