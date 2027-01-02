@@ -2126,11 +2126,11 @@
       "upstream_sha256": "a03068409e63b15c26d8e5ee845392597f52d5e9c0bd88de738753006fb80ebd",
       "staged_path": "packages/element/packages/fast-element/src/observation/observable.pw.spec.ts",
       "staged_sha256": "a03068409e63b15c26d8e5ee845392597f52d5e9c0bd88de738753006fb80ebd",
-      "current_import_sha256": "a03068409e63b15c26d8e5ee845392597f52d5e9c0bd88de738753006fb80ebd",
+      "current_import_sha256": "820d5d01b49b0d19c84b0dae8bbdd7d6194d29bf7b5d4620bc93a178f01313b8",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Release binding subscriptions and stale records on disconnect (#6717)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/observation/observable.ts",
@@ -2138,11 +2138,11 @@
       "upstream_sha256": "3905d9f51e51d7a39d035ae358c10a92a48aede5cc742afb6498648135419155",
       "staged_path": "packages/element/packages/fast-element/src/observation/observable.ts",
       "staged_sha256": "3905d9f51e51d7a39d035ae358c10a92a48aede5cc742afb6498648135419155",
-      "current_import_sha256": "3905d9f51e51d7a39d035ae358c10a92a48aede5cc742afb6498648135419155",
+      "current_import_sha256": "9cbcf8a440a1d25ad4602e5bdece68a1fbd3a6cfdcd51738712ef96c031ede7b",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Release binding subscriptions and stale records on disconnect (#6717)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/observation/update-queue.pw.spec.ts",
@@ -2972,11 +2972,11 @@
       "upstream_sha256": "343ce7784a4fb5a53fa47d44caa6ec27c2a643901148193931894b6705f1a2fd",
       "staged_path": "packages/element/packages/fast-element/src/utilities.pw.spec.ts",
       "staged_sha256": "343ce7784a4fb5a53fa47d44caa6ec27c2a643901148193931894b6705f1a2fd",
-      "current_import_sha256": "343ce7784a4fb5a53fa47d44caa6ec27c2a643901148193931894b6705f1a2fd",
+      "current_import_sha256": "c5720255eb63a00d1577845b16b751cc12a7a68f8693c6a4ff6b63ae95fd07d0",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Release binding subscriptions and stale records on disconnect (#6717)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/utilities.ts",
@@ -2984,11 +2984,11 @@
       "upstream_sha256": "d1dd180068d9575a5c8bbad73406685af97a66cb560f1b21fbaed420bbd8988d",
       "staged_path": "packages/element/packages/fast-element/src/utilities.ts",
       "staged_sha256": "d1dd180068d9575a5c8bbad73406685af97a66cb560f1b21fbaed420bbd8988d",
-      "current_import_sha256": "d1dd180068d9575a5c8bbad73406685af97a66cb560f1b21fbaed420bbd8988d",
+      "current_import_sha256": "18b81447d56f61642cd2b8903d05bfb8d6f7b341a90d2961cea5f9890c5fdfc6",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Release binding subscriptions and stale records on disconnect (#6717)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/test/declarative-main.ts",
@@ -5300,11 +5300,11 @@
       "upstream_sha256": "448c49cbc2b78f4f6f4ccabc02338c7cf49161f24b71d6ec5e244f72fa65a959",
       "staged_path": "packages/element/packages/fast-element/test/main.ts",
       "staged_sha256": "448c49cbc2b78f4f6f4ccabc02338c7cf49161f24b71d6ec5e244f72fa65a959",
-      "current_import_sha256": "d27c1400f03eee6ca52ed00349188c727b0246a2d83f3bc26008e110d3d553c4",
+      "current_import_sha256": "93d0c2ae644d94440d83c8ce406b2b673035e243087138e689d7f30a4b956642",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329); Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716)"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Epic #1385 runtime cleanup: removed the command and trust modules, the element behaviour hook, the scoped mixin and registry builders and the schema's manifest export; emit and $emit match Microsoft FAST Element 3.1.4 again; Map attachShadow's standard customElementRegistry option to the scoped registry polyfill's registry key (#4329); Refresh repeat positions after reorders and hydration and track sort counts outside array keys (#6716); Release binding subscriptions and stale records on disconnect (#6717)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/test/pure-declarative-main.ts",

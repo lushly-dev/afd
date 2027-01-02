@@ -191,7 +191,9 @@ export const ViewBehaviorOrchestrator = Object.freeze({
                     isConnected = false;
 
                     if (unbindables !== null) {
-                        unbindables.forEach(x => x.unbind(this));
+                        const pending = unbindables;
+                        unbindables = null;
+                        pending.forEach(x => x.unbind(this));
                     }
                 }
             },
