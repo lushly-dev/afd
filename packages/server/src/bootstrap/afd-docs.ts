@@ -85,14 +85,20 @@ export function createAfdDocsCommand(
 			paragraph('# Command Documentation');
 
 			// Group by category
-			const byCategory: Record<string, DescribedCommand[]> = {};
+			const byCategory = new Map<string, DescribedCommand[]>();
 			for (const cmd of commands) {
 				const category = cmd.category || 'General';
-				byCategory[category] ??= [];
-				byCategory[category].push(cmd);
+				const group = byCategory.get(category);
+				if (group) {
+					group.push(cmd);
+				} else {
+					byCategory.set(category, [cmd]);
+				}
 			}
 
-			for (const [category, cmds] of Object.entries(byCategory).sort()) {
+			for (const [category, cmds] of [...byCategory.entries()].sort(([a], [b]) =>
+				a < b ? -1 : a > b ? 1 : 0
+			)) {
 				paragraph(`## ${category}`);
 
 				for (const cmd of cmds.sort((a, b) => a.name.localeCompare(b.name))) {
