@@ -768,6 +768,88 @@ TEST_CASE("afd-discover filters, pages and summarizes the exposed commands") {
           "VALIDATION_ERROR");
 }
 
+TEST_CASE("afd-discover treats Unicode whitespace like ASCII whitespace (#6808)") {
+    const std::string nbsp = "\xC2\xA0";
+    const std::string em_space = "\xE2\x80\x83";
+    const std::string nnbsp = "\xE2\x80\xAF";
+    const std::string ideographic_space = "\xE3\x80\x80";
+    const std::string bom = "\xEF\xBB\xBF";
+
+    Fixture fixture;
+    REQUIRE_FALSE(fixture.registry->register_command(
+        {.name = "note-archive",
+         .description = "Archive a note." + nbsp + "Older copies stay in storage.",
+         .category = "notes",
+         .handler = [](const Json&, afd::CommandContext&) { return afd::success(nullptr); },
+         .expose = {.mcp = true}}));
+    REQUIRE_FALSE(fixture.registry->register_command(
+        {.name = "note-pin",
+         .description = "Pin" + nbsp + "a note." + em_space + "Pinned notes stay first.",
+         .category = "notes",
+         .handler = [](const Json&, afd::CommandContext&) { return afd::success(nullptr); },
+         .expose = {.mcp = true}}));
+    REQUIRE_FALSE(fixture.registry->register_command(
+        {.name = "note-export",
+         .description = "Export v1.2 notes." + ideographic_space + "Includes metadata.",
+         .category = "notes",
+         .handler = [](const Json&, afd::CommandContext&) { return afd::success(nullptr); },
+         .expose = {.mcp = true}}));
+    auto server = make_server(*fixture.registry);
+
+    const auto matched_names = [](const Json& result) {
+        std::vector<std::string> out;
+        for (const auto& entry : result["data"]["commands"]) {
+            out.push_back(entry["name"].get<std::string>());
+        }
+        return out;
+    };
+
+    // Search with an ordinary space and with a nonbreaking space both find note-list.
+    const Json ascii_search = body(call(*server, "afd-discover", {{"search", "LIST note"}}));
+    CHECK(ascii_search["data"]["filtered"] == 1);
+    CHECK(matched_names(ascii_search) == std::vector<std::string>{"note-list"});
+
+    const Json nbsp_search =
+        body(call(*server, "afd-discover", {{"search", "LIST" + nbsp + "note"}}));
+    CHECK(nbsp_search["data"]["filtered"] == 1);
+    CHECK(matched_names(nbsp_search) == std::vector<std::string>{"note-list"});
+
+    // Mixed ASCII and Unicode whitespace in search queries (NBSP, space, tab, em space,
+    // ideographic space, narrow NBSP, BOM, newline).
+    const Json mixed_search =
+        body(call(*server, "afd-discover",
+                  {{"search", nbsp + " LIST\t" + em_space + "note" + ideographic_space + "\n"}}));
+    CHECK(mixed_search["data"]["filtered"] == 1);
+    CHECK(matched_names(mixed_search) == std::vector<std::string>{"note-list"});
+
+    const Json bom_nnbsp_search =
+        body(call(*server, "afd-discover", {{"search", bom + nbsp + "LIST" + nnbsp + "note"}}));
+    CHECK(bom_nnbsp_search["data"]["filtered"] == 1);
+    CHECK(matched_names(bom_nnbsp_search) == std::vector<std::string>{"note-list"});
+
+    // Whitespace-only Unicode search matches all exposed commands, like ASCII spaces do.
+    const Json blank_ascii = body(call(*server, "afd-discover", {{"search", "   "}}));
+    const Json blank_unicode = body(
+        call(*server, "afd-discover", {{"search", nbsp + em_space + ideographic_space + " "}}));
+    CHECK(blank_unicode["data"]["filtered"] == blank_ascii["data"]["filtered"]);
+    CHECK(blank_unicode["data"]["filtered"] == blank_unicode["data"]["total"]);
+
+    // First-sentence extraction stops at a period followed by NBSP or other Unicode whitespace,
+    // without splitting on internal dots like v1.2.
+    const Json all = body(call(*server, "afd-discover"));
+    const auto description_of = [&](std::string_view name) {
+        for (const auto& entry : all["data"]["commands"]) {
+            if (entry["name"] == std::string(name)) {
+                return entry["description"].get<std::string>();
+            }
+        }
+        return std::string();
+    };
+    CHECK(description_of("note-archive") == "Archive a note");
+    CHECK(description_of("note-pin") == "Pin" + nbsp + "a note");
+    CHECK(description_of("note-export") == "Export v1.2 notes");
+}
+
 TEST_CASE("afd-detail describes up to ten commands, with their tools' schemas") {
     Fixture fixture;
     auto server =

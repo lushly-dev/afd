@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -20,6 +19,7 @@
 
 #include "detail/canonical_json.hpp"
 #include "detail/listing.hpp"
+#include "detail/utf8.hpp"
 
 namespace afd {
 inline namespace v0_3 {
@@ -254,13 +254,10 @@ Json check_schema(std::string_view tool) {
 
 std::string lower(std::string_view text) {
     std::string out(text);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+    });
     return out;
-}
-
-bool is_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
 }
 
 /// UTF-8 code points in `text`, counting each beyond the BMP twice, as UTF-16 does.
@@ -299,11 +296,15 @@ std::size_t code_points(std::string_view text) {
 /// `max - 1` characters and an ellipsis.
 std::string truncate_description(std::string_view description, std::size_t max = 120) {
     std::string_view first = description;
-    for (std::size_t i = 0; i + 1 < description.size(); ++i) {
-        if (description[i] == '.' && is_space(description[i + 1])) {
+    for (std::size_t i = 0; i < description.size();) {
+        const detail::DecodedChar current = detail::decode_utf8(description, i);
+        const std::size_t next_index = i + current.byte_length;
+        if (current.code_point == U'.' && next_index < description.size() &&
+            detail::is_js_whitespace(detail::decode_utf8(description, next_index).code_point)) {
             first = description.substr(0, i);
             break;
         }
+        i = next_index;
     }
     if (code_points(first) <= max) {
         return std::string(first);
@@ -561,19 +562,22 @@ CommandResult discover(const std::vector<const CommandDefinition*>& commands, co
 
     std::vector<std::string> tokens;
     if (search) {
-        std::string token;
-        for (const char c : lower(*search)) {
-            if (is_space(c)) {
-                if (!token.empty()) {
-                    tokens.push_back(std::move(token));
-                    token.clear();
+        const std::string query = lower(*search);
+        std::size_t token_start = 0;
+        for (std::size_t i = 0; i < query.size();) {
+            const detail::DecodedChar decoded = detail::decode_utf8(query, i);
+            if (detail::is_js_whitespace(decoded.code_point)) {
+                if (i > token_start) {
+                    tokens.emplace_back(query.substr(token_start, i - token_start));
                 }
+                i += decoded.byte_length;
+                token_start = i;
             } else {
-                token.push_back(c);
+                i += decoded.byte_length;
             }
         }
-        if (!token.empty()) {
-            tokens.push_back(std::move(token));
+        if (query.size() > token_start) {
+            tokens.emplace_back(query.substr(token_start));
         }
     }
     std::vector<const CommandDefinition*> filtered;
