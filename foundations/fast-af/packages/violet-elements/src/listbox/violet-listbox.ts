@@ -115,11 +115,21 @@ const template = html<VioletListbox>`
 export class VioletListbox extends FASTElement {
   #pressing = false;
   #explicitValue: string | null = null;
+  #pendingSelectedValues: string[] | null = null;
   #selectedOptions: VioletOption[] = [];
   #activeOption: VioletOption | null = null;
   #reflectingValue = false;
   #syncingActive = false;
   #syncingSelection = false;
+
+  // The slot's slotchange misses options nested in groups and edits to an
+  // option's or group's state, so watch the light DOM for both (#6742).
+  // The host's own attributes are left to their change callbacks.
+  readonly #optionsObserver = new MutationObserver((records) => {
+    if (records.some((record) => record.target !== this)) {
+      this.handleSlotChange();
+    }
+  });
 
   @observable
   declare public activeValue: string;
@@ -144,6 +154,7 @@ export class VioletListbox extends FASTElement {
     this.label = "";
     this.activeValue = "";
     this.selectedValues = [];
+    this.#pendingSelectedValues = null;
     this.disabled = false;
     this.multiple = false;
     this.selectionFollowsFocus = false;
@@ -180,10 +191,18 @@ export class VioletListbox extends FASTElement {
     } else if (this.#explicitValue !== null) {
       this.#reflectValueAttribute(this.#explicitValue);
     }
+    this.#optionsObserver.observe(this, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["value", "label", "disabled"],
+    });
     this.handleSlotChange();
   }
 
   public disconnectedCallback(): void {
+    this.#optionsObserver.disconnect();
     super.disconnectedCallback();
   }
 
@@ -200,7 +219,8 @@ export class VioletListbox extends FASTElement {
     const enabled = getEnabledOptions(options);
     let firstSelected: VioletOption | null = null;
     if (this.multiple) {
-      const wanted = new Set(this.selectedValues);
+      const pending = this.#pendingSelectedValues;
+      const wanted = new Set([...this.selectedValues, ...(pending ?? [])]);
       const surviving = this.#selectedOptions.filter(
         (option) => enabled.includes(option) && wanted.has(option.value),
       );
@@ -209,21 +229,33 @@ export class VioletListbox extends FASTElement {
         (option) => wanted.has(option.value) && !coveredValues.has(option.value),
       );
       const derivedOptions =
-        this.selectedValues.length > 0
+        wanted.size > 0
           ? enabled.filter((option) => surviving.includes(option) || added.includes(option))
-          : this.#selectedOptions.length > 0
+          : pending !== null || this.#selectedOptions.length > 0
             ? []
             : enabled.filter((option) => option.selected);
+      if (pending !== null && derivedOptions.length > 0) {
+        const matched = new Set(derivedOptions.map((option) => option.value));
+        const remaining = pending.filter((value) => !matched.has(value));
+        this.#pendingSelectedValues = remaining.length > 0 ? remaining : null;
+      } else if (pending !== null && pending.length === 0 && options.length > 0) {
+        this.#pendingSelectedValues = null;
+      }
       this.#selectedOptions = derivedOptions;
       firstSelected = derivedOptions[0] ?? null;
       this.#syncingSelection = true;
       try {
-        this.selectedValues = derivedOptions.map((option) => option.value);
-        this.#updateExplicitValue(derivedOptions[0]?.value ?? null, true);
+        const nextValues =
+          derivedOptions.length > 0
+            ? derivedOptions.map((option) => option.value)
+            : (this.#pendingSelectedValues ?? []);
+        this.selectedValues = [...nextValues];
+        this.#updateExplicitValue(nextValues[0] ?? null, true);
       } finally {
         this.#syncingSelection = false;
       }
     } else {
+      this.#pendingSelectedValues = null;
       const current = this.#selectedOptions[0];
       const selected =
         current &&
@@ -326,6 +358,9 @@ export class VioletListbox extends FASTElement {
           this.toggleAll();
           return false;
         }
+        if (!event.altKey && !event.ctrlKey && !event.metaKey) {
+          this.#queueTypeahead(event.key);
+        }
         return true;
       default:
         if (event.key.length === 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -341,6 +376,9 @@ export class VioletListbox extends FASTElement {
    */
   public handleRequestSelect(event: CustomEvent<{ value?: string }>): true {
     event.stopPropagation();
+    if (this.disabled) {
+      return true;
+    }
 
     const origin = findOriginatingOption(event, this.options);
     if (origin) {
@@ -362,13 +400,23 @@ export class VioletListbox extends FASTElement {
   }
 
   public selectedValuesChanged(): void {
-    if (this.#syncingSelection || !this.$fastController.isConnected || !this.multiple) {
+    if (this.#syncingSelection) {
+      return;
+    }
+    if (!this.$fastController.isConnected) {
+      this.#pendingSelectedValues = [...this.selectedValues];
+      return;
+    }
+    if (!this.multiple) {
       return;
     }
 
     const enabled = getEnabledOptions(this.options);
     const wanted = new Set(this.selectedValues);
     this.#selectedOptions = enabled.filter((option) => wanted.has(option.value));
+    const matched = new Set(this.#selectedOptions.map((option) => option.value));
+    const unresolved = this.selectedValues.filter((value) => !matched.has(value));
+    this.#pendingSelectedValues = unresolved.length > 0 ? unresolved : null;
 
     this.#syncingSelection = true;
     try {
@@ -407,6 +455,7 @@ export class VioletListbox extends FASTElement {
     const enabled = getEnabledOptions(this.options);
     const allSelected = enabled.every((option) => this.#selectedOptions.includes(option));
 
+    this.#pendingSelectedValues = null;
     this.#selectedOptions = allSelected ? [] : [...enabled];
     this.#syncingSelection = true;
     try {
@@ -427,6 +476,7 @@ export class VioletListbox extends FASTElement {
       this.#selectedOptions[0] === option &&
       this.value === option.value
     );
+    this.#pendingSelectedValues = null;
     this.#selectedOptions = [option];
     this.#syncingSelection = true;
     try {
@@ -451,6 +501,7 @@ export class VioletListbox extends FASTElement {
       selected.add(option);
     }
 
+    this.#pendingSelectedValues = null;
     this.#selectedOptions = this.options.filter((candidate) => selected.has(candidate));
     this.#syncingSelection = true;
     try {

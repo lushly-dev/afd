@@ -360,4 +360,263 @@ describe("violet-listbox", () => {
       expect(events).toEqual(["input", "change"]);
     });
   });
+
+  describe("disabled, typeahead, late choices and dynamic options (#6742)", () => {
+    it("ignores clicks on options when the listbox is disabled", async () => {
+      document.body.innerHTML = `
+        <violet-listbox disabled value="a">
+          <violet-option value="a">A</violet-option>
+          <violet-option value="b">B</violet-option>
+        </violet-listbox>
+      `;
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      const listbox = document.body.querySelector("violet-listbox") as VioletListbox;
+      const optionB = listbox.querySelector('violet-option[value="b"]') as VioletOption;
+      const events: string[] = [];
+      const listening = new AbortController();
+      onTestFinished(() => listening.abort());
+      for (const type of ["input", "change", "request-select"]) {
+        listbox.addEventListener(type, () => events.push(type), { signal: listening.signal });
+      }
+
+      await userEvent.click(optionB);
+      await nextFrame();
+
+      expect(listbox.value).toBe("a");
+      expect(optionB.selected).toBe(false);
+      expect(events).toEqual([]);
+    });
+
+    it("handles lowercase and uppercase A in typeahead while keeping Ctrl+A and Cmd+A select-all", async () => {
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.value = "banana";
+      listbox.append(
+        createOption("Banana", "banana"),
+        createOption("Apple", "apple"),
+        createOption("Bison", "bison"),
+      );
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      expect(listbox.activeValue).toBe("banana");
+
+      listbox.handleKeydown(new KeyboardEvent("keydown", { key: "a" }));
+      await nextFrame();
+      expect(listbox.activeValue).toBe("apple");
+
+      // Typing "ban" from Apple must include the "a" and highlight Banana rather than Bison.
+      // Wait for the 500ms typeahead buffer to reset first by starting from a fresh listbox.
+      const fresh = document.createElement("violet-listbox") as VioletListbox;
+      fresh.value = "apple";
+      fresh.append(
+        createOption("Apple", "apple"),
+        createOption("Bison", "bison"),
+        createOption("Banana", "banana"),
+      );
+      document.body.replaceChildren(fresh);
+      await nextFrame();
+
+      fresh.handleKeydown(new KeyboardEvent("keydown", { key: "b" }));
+      fresh.handleKeydown(new KeyboardEvent("keydown", { key: "a" }));
+      fresh.handleKeydown(new KeyboardEvent("keydown", { key: "n" }));
+      await nextFrame();
+      expect(fresh.activeValue).toBe("banana");
+
+      // Uppercase A also participates in typeahead.
+      const upper = document.createElement("violet-listbox") as VioletListbox;
+      upper.value = "banana";
+      upper.append(createOption("Banana", "banana"), createOption("Apple", "apple"));
+      document.body.replaceChildren(upper);
+      await nextFrame();
+
+      upper.handleKeydown(new KeyboardEvent("keydown", { key: "A" }));
+      await nextFrame();
+      expect(upper.activeValue).toBe("apple");
+
+      // Ctrl+A and Cmd+A still choose all in a multiple list.
+      upper.multiple = true;
+      await nextFrame();
+
+      const ctrlA = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, cancelable: true });
+      expect(upper.handleKeydown(ctrlA)).toBe(false);
+      expect(ctrlA.defaultPrevented).toBe(true);
+      expect(upper.selectedValues).toEqual(["banana", "apple"]);
+
+      const cmdA = new KeyboardEvent("keydown", { key: "A", metaKey: true, cancelable: true });
+      expect(upper.handleKeydown(cmdA)).toBe(false);
+      expect(cmdA.defaultPrevented).toBe(true);
+      expect(upper.selectedValues).toEqual([]);
+    });
+
+    it("applies selectedValues set before options arrive in multiple mode", async () => {
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.multiple = true;
+      listbox.selectedValues = ["b"];
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      const optionA = createOption("A", "a") as VioletOption;
+      const optionB = createOption("B", "b") as VioletOption;
+      listbox.append(optionA, optionB);
+      await nextFrame();
+
+      expect(listbox.selectedValues).toEqual(["b"]);
+      expect(listbox.value).toBe("b");
+      expect(optionA.selected).toBe(false);
+      expect(optionB.selected).toBe(true);
+    });
+
+    it("selects an option added to an existing violet-option-group when it matches the value", async () => {
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.value = "b";
+      const group = createGroup("Choices", [{ label: "A", value: "a" }]);
+      listbox.append(group);
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      const optionB = createOption("B", "b") as VioletOption;
+      group.append(optionB);
+      await nextFrame();
+
+      expect(optionB.selected).toBe(true);
+      expect(listbox.selectedValues).toEqual(["b"]);
+      expect(listbox.value).toBe("b");
+    });
+
+    it("moves the highlight when the active option or its group is disabled", async () => {
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.value = "a";
+      const optionA = createOption("A", "a") as VioletOption;
+      const optionB = createOption("B", "b") as VioletOption;
+      listbox.append(optionA, optionB);
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      const control = listbox.shadowRoot?.querySelector('[role="listbox"]') as HTMLElement;
+      expect(optionA.active).toBe(true);
+      expect(control.ariaActiveDescendantElement).toBe(optionA);
+
+      optionA.disabled = true;
+      await nextFrame();
+
+      expect(optionA.active).toBe(false);
+      expect(optionB.active).toBe(true);
+      expect(listbox.activeValue).toBe("b");
+      expect(control.ariaActiveDescendantElement).toBe(optionB);
+
+      // Disabling the active option's group also moves the highlight to an enabled option.
+      const grouped = document.createElement("violet-listbox") as VioletListbox;
+      grouped.value = "a";
+      const firstGroup = createGroup("First", [{ label: "A", value: "a" }]);
+      const secondGroup = createGroup("Second", [{ label: "B", value: "b" }]);
+      grouped.append(firstGroup, secondGroup);
+      document.body.replaceChildren(grouped);
+      await nextFrame();
+
+      const groupedControl = grouped.shadowRoot?.querySelector('[role="listbox"]') as HTMLElement;
+      const groupedA = grouped.querySelector('violet-option[value="a"]') as VioletOption;
+      const groupedB = grouped.querySelector('violet-option[value="b"]') as VioletOption;
+      expect(groupedA.active).toBe(true);
+      expect(groupedControl.ariaActiveDescendantElement).toBe(groupedA);
+
+      firstGroup.setAttribute("disabled", "");
+      await nextFrame();
+
+      expect(groupedA.active).toBe(false);
+      expect(groupedB.active).toBe(true);
+      expect(grouped.activeValue).toBe("b");
+      expect(groupedControl.ariaActiveDescendantElement).toBe(groupedB);
+    });
+
+    it("clears prior selectedValues when selectValue runs in multiple mode", async () => {
+      document.body.innerHTML = "";
+      const listbox = document.createElement("violet-listbox") as VioletListbox;
+      listbox.multiple = true;
+      listbox.selectedValues = ["a", "late"];
+      document.body.append(listbox);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      const optionA = createOption("A", "a") as VioletOption;
+      const optionB = createOption("B", "b") as VioletOption;
+      listbox.append(optionA, optionB);
+      await nextFrame();
+      expect(optionA.selected).toBe(true);
+
+      listbox.selectValue("b");
+      await nextFrame();
+      listbox.append(createOption("Late", "late"));
+      await nextFrame();
+
+      expect(listbox.selectedValues).toEqual(["b"]);
+      expect(listbox.value).toBe("b");
+      expect(optionA.selected).toBe(false);
+      expect(optionB.selected).toBe(true);
+    });
+
+    it("retires matched selectedValues so removing or disabling them does not resurrect earlier selections", async () => {
+      // Staggered arrivals retire matched requests so removing the last matched option leaves [].
+      document.body.innerHTML = "";
+      const staggered = document.createElement("violet-listbox") as VioletListbox;
+      staggered.multiple = true;
+      staggered.selectedValues = ["a", "b"];
+      document.body.append(staggered);
+      await customElements.whenDefined("violet-listbox");
+      await nextFrame();
+
+      const first = createOption("A", "a") as VioletOption;
+      const second = createOption("B", "b") as VioletOption;
+      staggered.append(first);
+      await nextFrame();
+      expect(first.selected).toBe(true);
+      expect(staggered.selectedValues).toEqual(["a"]);
+
+      staggered.append(second);
+      await nextFrame();
+      expect(first.selected).toBe(true);
+      expect(second.selected).toBe(true);
+      expect(staggered.selectedValues).toEqual(["a", "b"]);
+
+      first.remove();
+      await nextFrame();
+      expect(staggered.selectedValues).toEqual(["b"]);
+      expect(staggered.value).toBe("b");
+
+      second.remove();
+      await nextFrame();
+      expect(staggered.selectedValues).toEqual([]);
+      expect(staggered.value).toBe("");
+
+      // Disabling matched options one by one also shrinks to [] instead of resurrecting earlier values.
+      const disabling = document.createElement("violet-listbox") as VioletListbox;
+      disabling.multiple = true;
+      const dA = createOption("A", "a") as VioletOption;
+      const dB = createOption("B", "b") as VioletOption;
+      disabling.append(dA, dB);
+      document.body.replaceChildren(disabling);
+      await nextFrame();
+
+      disabling.selectedValues = ["a", "b"];
+      await nextFrame();
+      dA.disabled = true;
+      await nextFrame();
+      expect(disabling.selectedValues).toEqual(["b"]);
+      expect(disabling.value).toBe("b");
+
+      dB.disabled = true;
+      await nextFrame();
+      expect(disabling.selectedValues).toEqual([]);
+      expect(disabling.value).toBe("");
+    });
+  });
 });
