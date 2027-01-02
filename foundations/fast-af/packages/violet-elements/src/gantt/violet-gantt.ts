@@ -753,6 +753,13 @@ export class VioletGantt extends FASTElement {
       this.#bodyHeight,
       this.scrollTop + availableHeight,
     );
+    // Keep the active item intact while the chart is unfocused. Only move the Tab stop.
+    const tabStopRowId =
+      retainedRowId ??
+      this.#presentedRows
+        .slice(firstVisibleRow, lastVisibleRow + 1)
+        .find((row) => row.row.id === this.activeRowId)?.row.id ??
+      this.#presentedRows[firstVisibleRow]?.row.id;
     const firstRow = Math.max(0, firstVisibleRow - OVERSCAN_ROWS);
     const lastRow = Math.min(this.#presentedRows.length, lastVisibleRow + 1 + OVERSCAN_ROWS);
     const rowIndexes = new Set(
@@ -783,6 +790,7 @@ export class VioletGantt extends FASTElement {
                 scrollLeft: this.scrollLeft,
                 selectedItemId: this.selectedItemId,
                 activeRowId: this.activeRowId,
+                tabStopRowId,
                 activeItemId: this.activeItemId,
                 locale,
                 elementIdForItem: (itemId) => this.#elementIdForItem(itemId),
@@ -791,7 +799,32 @@ export class VioletGantt extends FASTElement {
             ]
           : [];
       });
-    if (this.#pendingFocusRowId) this.#scheduleFocus(this.#pendingFocusRowId);
+    if (this.#pendingFocusRowId) {
+      this.#scheduleFocus(this.#pendingFocusRowId);
+    } else if (focusedIndex >= 0 && this.shadowRoot?.activeElement instanceof HTMLElement) {
+      // The repeat recycles nodes by position. Restore the record without undoing the scroll.
+      const focused = this.shadowRoot.activeElement;
+      const { action, direction, itemId } = focused.dataset;
+      Updates.enqueue(() => {
+        const root = this.shadowRoot;
+        if (!root || this.#pendingFocusRowId || !this.isConnected) return;
+        const removed =
+          !focused.isConnected && this.ownerDocument.activeElement === this.ownerDocument.body;
+        if (root.activeElement !== focused && !removed) return;
+        const row = root.querySelector<HTMLElement>('.row[tabindex="0"]');
+        if (!row || row.dataset.rowId !== focusedRowId) return;
+        const control =
+          action || itemId
+            ? [...row.querySelectorAll<HTMLElement>("[data-action], [data-item-id]")].find(
+                ({ dataset }) =>
+                  dataset.action === action &&
+                  dataset.direction === direction &&
+                  dataset.itemId === itemId,
+              )
+            : null;
+        (control ?? row).focus({ preventScroll: true });
+      });
+    }
 
     const daysWindow = buildRenderedGanttDays({
       range,

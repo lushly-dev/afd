@@ -633,6 +633,7 @@ export function buildRenderedGanttDays(options: {
 
 export interface BuildRenderedGanttRowOptions {
   row: PresentedRow;
+  tabStopRowId: string | undefined;
   layout: RowLayout | undefined;
   defaultRowHeight: number;
   range: GanttViewportDays | null;
@@ -791,7 +792,7 @@ export function buildRenderedGanttRow(options: BuildRenderedGanttRowOptions): Re
     style: styles.rowStyle(resolvedLayout.top, resolvedLayout.height),
     indentStyle: styles.rowIndentStyle(Math.max(0, row.level - 1) * 16),
     items,
-    tabIndex: activeRowId === row.row.id || (!activeRowId && row.logicalIndex === 0) ? "0" : "-1",
+    tabIndex: options.tabStopRowId === row.row.id ? "0" : "-1",
     activeDescendant: activeItem?.elementId ?? null,
     overflowCount,
     singleItemOverflow,
