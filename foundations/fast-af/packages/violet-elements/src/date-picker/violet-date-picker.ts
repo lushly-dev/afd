@@ -34,6 +34,7 @@ export type VioletDatePickerDensity = VioletControlDensity;
 export type VioletDatePickerSize = VioletControlDensity;
 
 let violetDatePickerCount = 0;
+const revertingOpen = new WeakSet<VioletDatePicker>();
 
 const styles = css`
     ${violetFieldTokenDefaults}
@@ -283,6 +284,7 @@ const template = html<VioletDatePicker>`
                     value="${(x) => x.value}"
                     min="${(x) => x.min}"
                     max="${(x) => x.max}"
+                    ?disabled="${(x) => x.effectiveDisabled}"
                     @input="${(x, c) => x.handleCalendarInput(c.event)}"
                     @pick="${(x, c) => x.handleCalendarPick(c.event)}"
                     @change="${(x, c) => x.handleCalendarChange(c.event as CustomEvent<{ value?: string }>)}"
@@ -428,6 +430,10 @@ export class VioletDatePicker extends FASTElement {
   }
 
   public connectedCallback(): void {
+    if (this.effectiveDisabled && this.open) {
+      this.open = false;
+      this.removeAttribute("open");
+    }
     super.connectedCallback();
     this.ownerDocument.addEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     this.ownerDocument.addEventListener("click", this.#handleDocumentPressEnd, true);
@@ -502,7 +508,13 @@ export class VioletDatePicker extends FASTElement {
   }
 
   public disabledChanged(): void {
+    if (this.calendarElement) {
+      this.calendarElement.disabled = this.effectiveDisabled;
+    }
     this.#syncFormState();
+    if (this.effectiveDisabled && this.open) {
+      this.#hide();
+    }
   }
 
   public requiredChanged(): void {
@@ -530,6 +542,19 @@ export class VioletDatePicker extends FASTElement {
   }
 
   public openChanged(): void {
+    if (revertingOpen.has(this)) {
+      return;
+    }
+    if (this.open && this.effectiveDisabled) {
+      revertingOpen.add(this);
+      try {
+        this.open = false;
+        this.removeAttribute("open");
+      } finally {
+        revertingOpen.delete(this);
+      }
+      return;
+    }
     this.#applyOpenState(true);
   }
 
@@ -603,6 +628,9 @@ export class VioletDatePicker extends FASTElement {
   public handleInput(event: Event): void {
     // The native `input` is composed and would reach the host as a second event; this element emits its own.
     event.stopPropagation();
+    if (this.effectiveDisabled) {
+      return;
+    }
     const control = event.currentTarget as HTMLInputElement | null;
     this.value = control?.value ?? "";
     this.#syncFormState();
@@ -610,6 +638,9 @@ export class VioletDatePicker extends FASTElement {
   }
 
   public handleCommit(event: Event): void {
+    if (this.effectiveDisabled) {
+      return;
+    }
     const control = event.currentTarget as HTMLInputElement | null;
     this.value = control?.value ?? "";
     this.#syncFormState();
@@ -686,6 +717,9 @@ export class VioletDatePicker extends FASTElement {
 
   public handleCalendarChange(event: CustomEvent<{ value?: string }>): void {
     event.stopPropagation();
+    if (this.effectiveDisabled) {
+      return;
+    }
     const nextValue = event.detail?.value ?? "";
     if (!nextValue || nextValue === this.value) {
       return;
@@ -701,6 +735,9 @@ export class VioletDatePicker extends FASTElement {
 
   /** A pick of the chosen day changes nothing, so the calendar's `pick` closes the panel. */
   public handleCalendarPick(_event: Event): true {
+    if (this.effectiveDisabled) {
+      return true;
+    }
     if (this.open) {
       this.#hide("selection");
       this.inputElement?.focus();
@@ -709,6 +746,9 @@ export class VioletDatePicker extends FASTElement {
   }
 
   public handleToggleClick(): void {
+    if (this.effectiveDisabled) {
+      return;
+    }
     this.open ? this.#hide("trigger") : this.#show("trigger");
   }
 
