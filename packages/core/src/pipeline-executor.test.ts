@@ -80,16 +80,36 @@ describe('executePipeline', () => {
 		expect(result.steps[1]?.status).toBe('success');
 	});
 
+	const warning = { code: 'STALE', message: 'Cache is stale' };
+	const source = { type: 'cache' };
+	const alternative = { data: 'snapshot', reason: 'Last known value' };
+
+	function failedLookup() {
+		return failure(
+			{ code: 'FAIL', message: 'Lookup failed', suggestion: 'Retry' },
+			{ confidence: 0.1, warnings: [warning], sources: [source], alternatives: [alternative] }
+		);
+	}
+
+	function expectLookupDiagnostics(result: PipelineResult) {
+		expect(result.metadata).toMatchObject({
+			confidence: 0.9,
+			warnings: [{ ...warning, stepIndex: 1, stepAlias: 'lookup' }],
+			sources: [{ ...source, stepIndex: 1 }],
+			alternatives: [{ ...alternative, stepIndex: 1 }],
+		});
+	}
+
 	it('stops on failure by default', async () => {
 		const executor = createMockExecutor({
-			'step-a': () => success({ ok: true }),
-			'step-b': () => failure({ code: 'FAIL', message: 'Step B failed', suggestion: 'Fix it' }),
+			'step-a': () => success('a', { confidence: 0.9 }),
+			'step-b': failedLookup,
 			'step-c': () => success({ ok: true }),
 		});
 
 		const result = await executePipeline(
 			{
-				steps: [{ command: 'step-a' }, { command: 'step-b' }, { command: 'step-c' }],
+				steps: [{ command: 'step-a' }, { command: 'step-b', as: 'lookup' }, { command: 'step-c' }],
 			},
 			executor
 		);
@@ -99,18 +119,20 @@ describe('executePipeline', () => {
 		expect(result.steps[2]?.status).toBe('skipped');
 		expect(result.metadata.completedSteps).toBe(1);
 		expect(result.metadata.totalSteps).toBe(3);
+		expect(result.data).toBe('a');
+		expectLookupDiagnostics(result);
 	});
 
 	it('continues on failure when continueOnFailure is true', async () => {
 		const executor = createMockExecutor({
-			'step-a': () => success('a'),
-			'step-b': () => failure({ code: 'FAIL', message: 'nope', suggestion: 'retry' }),
+			'step-a': () => success('a', { confidence: 0.9 }),
+			'step-b': failedLookup,
 			'step-c': () => success('c'),
 		});
 
 		const result = await executePipeline(
 			{
-				steps: [{ command: 'step-a' }, { command: 'step-b' }, { command: 'step-c' }],
+				steps: [{ command: 'step-a' }, { command: 'step-b', as: 'lookup' }, { command: 'step-c' }],
 				options: { continueOnFailure: true },
 			},
 			executor
@@ -120,6 +142,7 @@ describe('executePipeline', () => {
 		expect(result.steps[1]?.status).toBe('failure');
 		expect(result.steps[2]?.status).toBe('success');
 		expect(result.data).toBe('c');
+		expectLookupDiagnostics(result);
 		expect(result.metadata.completedSteps).toBe(2);
 	});
 

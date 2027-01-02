@@ -362,6 +362,8 @@ export async function executePipeline(
 		}
 
 		const stepExecutionTimeMs = Math.round((performance.now() - stepStartTime) * 100) / 100;
+		const { warnings, sources, alternatives } = result;
+		const diagnostics = { warnings, sources, alternatives };
 
 		if (result.success) {
 			const stepResult: StepResult = {
@@ -374,9 +376,7 @@ export async function executePipeline(
 				metadata: {
 					confidence: result.confidence,
 					reasoning: result.reasoning,
-					warnings: result.warnings,
-					sources: result.sources,
-					alternatives: result.alternatives,
+					...diagnostics,
 				},
 			};
 			stepResults.push(stepResult);
@@ -389,6 +389,7 @@ export async function executePipeline(
 				status: 'failure',
 				error: result.error,
 				executionTimeMs: stepExecutionTimeMs,
+				...(warnings || sources || alternatives ? { metadata: diagnostics } : {}),
 			});
 
 			if (!options.continueOnFailure || result.error?.code === 'PIPELINE_TIMEOUT') {
