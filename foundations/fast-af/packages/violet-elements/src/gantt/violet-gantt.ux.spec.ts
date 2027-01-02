@@ -72,6 +72,68 @@ describe("violet-gantt UX regression contract", () => {
     }
   });
 
+  function mountTallChart() {
+    return mount({
+      rows: Array.from({ length: 40 }, (_, index) => ({
+        id: `row-${index}`,
+        label: `Record ${index}`,
+        itemIds: [],
+      })),
+      items: [],
+    });
+  }
+
+  it("keeps one visible keyboard entry after scrolling an unfocused chart", async () => {
+    const before = document.createElement("button");
+    document.body.append(before);
+    before.focus();
+    const element = await mountTallChart();
+    const root = element.shadowRoot!;
+    const viewport = root.querySelector<HTMLElement>('[part~="viewport"]')!;
+    viewport.scrollTop = 1024;
+    await settle();
+    expect(root.querySelectorAll('[part~="row"][tabindex="0"]')).toHaveLength(1);
+    await userEvent.keyboard("{Tab}");
+    await settle();
+    const focused = root.activeElement as HTMLElement;
+    expect(focused.matches('[part~="row"]')).toBe(true);
+    const header = root.querySelector('[part~="header"]')!;
+    expect(focused.getBoundingClientRect().bottom).toBeGreaterThan(
+      header.getBoundingClientRect().bottom,
+    );
+    expect(focused.getBoundingClientRect().top).toBeLessThan(
+      viewport.getBoundingClientRect().bottom,
+    );
+  });
+
+  it("keeps focus on the same record when scrolling a focused chart", async () => {
+    const element = await mountTallChart();
+    const root = element.shadowRoot!;
+    const viewport = root.querySelector<HTMLElement>('[part~="viewport"]')!;
+    const focused = root.querySelectorAll<HTMLElement>('[part~="row"]')[2]!;
+    focused.focus();
+    await settle();
+    const rowId = focused.dataset.rowId;
+    viewport.scrollTop = viewport.scrollHeight;
+    await settle();
+    expect((root.activeElement as HTMLElement).dataset.rowId).toBe(rowId);
+    expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+  });
+
+  it("keeps a focused row control on its record when scrolling", async () => {
+    const element = await mountTallChart();
+    const root = element.shadowRoot!;
+    const viewport = root.querySelector<HTMLElement>('[part~="viewport"]')!;
+    const label = root.querySelectorAll<HTMLButtonElement>('[part~="row-label"]')[2]!;
+    const rowId = label.dataset.rowId;
+    label.focus();
+    await settle();
+    viewport.scrollTop = viewport.scrollHeight;
+    await settle();
+    expect(root.activeElement?.getAttribute("data-action")).toBe("inspect-row");
+    expect(root.activeElement?.getAttribute("data-row-id")).toBe(rowId);
+  });
+
   it("retains a keyboard entry and valid focus when a refresh removes the active row", async () => {
     const element = await mount();
     element.focusItem("item-one");
