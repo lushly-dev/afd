@@ -207,16 +207,53 @@ interface PlannedFileWrite {
 	originalContent: string | null;
 }
 
+interface StagedConfigFile {
+	absPath: string;
+	originalContent: string;
+	data: Record<string, unknown>;
+	dirty: boolean;
+}
+
 interface PreparedPatternAction {
 	writes: PlannedFileWrite[];
 	appliedPatterns: string[];
 	patternDigests: Record<string, string>;
 }
 
+async function loadStagedConfig(
+	root: string,
+	configRel: string,
+	stagedConfigs: Map<string, StagedConfigFile>,
+	suggestion: string
+): Promise<StagedConfigFile> {
+	const configAbs = resolve(root, configRel);
+	const canonicalPath = await assertRealFileContained(
+		root,
+		configAbs,
+		`Config path escapes workspace root: ${configRel}`
+	);
+	const existing = stagedConfigs.get(canonicalPath);
+	if (existing) return existing;
+	const { rawText, data } = await readJsonFileStrict(
+		canonicalPath,
+		`Specimen config '${configRel}'`,
+		suggestion
+	);
+	const entry: StagedConfigFile = {
+		absPath: canonicalPath,
+		originalContent: rawText,
+		data,
+		dirty: false,
+	};
+	stagedConfigs.set(canonicalPath, entry);
+	return entry;
+}
+
 async function preparePatternAction(
 	root: string,
 	action: CardPatternAction,
-	cardId: string
+	cardId: string,
+	stagedConfigs: Map<string, StagedConfigFile>
 ): Promise<PreparedPatternAction> {
 	const configBaseDir = action.configPath
 		? dirname(resolve(root, action.configPath))
@@ -264,17 +301,13 @@ async function preparePatternAction(
 
 		if (action.bind && action.source) {
 			const configRel = action.configPath ?? 'specimen.config.json';
-			const configAbs = resolve(root, configRel);
-			await assertRealFileContained(
+			const staged = await loadStagedConfig(
 				root,
-				configAbs,
-				`Config path escapes workspace root: ${configRel}`
-			);
-			const { rawText: origConfigText, data: configRaw } = await readJsonFileStrict(
-				configAbs,
-				`Specimen config '${configRel}'`,
+				configRel,
+				stagedConfigs,
 				'Ensure specimen.config.json exists and is valid JSON before approving a bound pattern fork.'
 			);
+			const configRaw = staged.data;
 			const bindings =
 				typeof configRaw.patternBindings === 'object' &&
 				configRaw.patternBindings !== null &&
@@ -295,11 +328,8 @@ async function preparePatternAction(
 					'Fix specimen.config.json before approving this pattern binding.'
 				);
 			}
-			writes.push({
-				absPath: configAbs,
-				content: `${JSON.stringify(nextConfig, null, '\t')}\n`,
-				originalContent: origConfigText,
-			});
+			staged.data = nextConfig;
+			staged.dirty = true;
 		}
 		const qualified = `${action.library}/${action.pattern}`;
 		return {
@@ -429,32 +459,32 @@ async function preparePatternAction(
 
 async function prepareForkRejectionCleanup(
 	root: string,
-	action: CardPatternAction
-): Promise<PreparedPatternAction | undefined> {
-	if (action.kind !== 'fork' || !action.bind || !action.source) return undefined;
+	action: CardPatternAction,
+	stagedConfigs: Map<string, StagedConfigFile>
+): Promise<void> {
+	if (action.kind !== 'fork' || !action.bind || !action.source) return;
 	const configRel = action.configPath ?? 'specimen.config.json';
 	const configAbs = resolve(root, configRel);
-	if (!existsSync(configAbs)) return undefined;
-	await assertRealFileContained(
+	if (!existsSync(configAbs)) return;
+	const staged = await loadStagedConfig(
 		root,
-		configAbs,
-		`Config path escapes workspace root: ${configRel}`
-	);
-	const { rawText: origConfigText, data: configRaw } = await readJsonFileStrict(
-		configAbs,
-		`Specimen config '${configRel}'`,
+		configRel,
+		stagedConfigs,
 		'Ensure specimen.config.json is valid JSON before rejecting a bound pattern fork.'
 	);
+	const configRaw = staged.data;
 	if (
 		typeof configRaw.patternBindings !== 'object' ||
 		configRaw.patternBindings === null ||
 		Array.isArray(configRaw.patternBindings)
 	) {
-		return undefined;
+		return;
 	}
 	const bindings = { ...(configRaw.patternBindings as Record<string, string>) };
 	const expectedTarget = `${action.library}/${action.pattern}`;
-	if (bindings[action.source] !== expectedTarget) return undefined;
+	if (!Object.hasOwn(bindings, action.source) || bindings[action.source] !== expectedTarget) {
+		return;
+	}
 	delete bindings[action.source];
 	const nextConfig = { ...configRaw };
 	if (Object.keys(bindings).length > 0) {
@@ -471,17 +501,8 @@ async function prepareForkRejectionCleanup(
 			'Fix specimen.config.json before rejecting this pattern binding.'
 		);
 	}
-	return {
-		writes: [
-			{
-				absPath: configAbs,
-				content: `${JSON.stringify(nextConfig, null, '\t')}\n`,
-				originalContent: origConfigText,
-			},
-		],
-		appliedPatterns: [],
-		patternDigests: {},
-	};
+	staged.data = nextConfig;
+	staged.dirty = true;
 }
 
 export async function recordCardDecision(
@@ -614,6 +635,7 @@ export async function recordCardDecision(
 
 	// Preflight unsafe refusals, regressions, and pattern actions across ALL cards BEFORE writing any decision
 	const preparedActions = new Map<string, PreparedPatternAction>();
+	const stagedConfigs = new Map<string, StagedConfigFile>();
 	for (const card of cards) {
 		const sig = effectiveChangeSignature(card);
 		if (chosen === 'approve') {
@@ -639,14 +661,11 @@ export async function recordCardDecision(
 			if (card.patternAction) {
 				preparedActions.set(
 					card.card,
-					await preparePatternAction(root, card.patternAction, card.card)
+					await preparePatternAction(root, card.patternAction, card.card, stagedConfigs)
 				);
 			}
 		} else if (chosen === 'reject' && card.patternAction) {
-			const cleanup = await prepareForkRejectionCleanup(root, card.patternAction);
-			if (cleanup) {
-				preparedActions.set(card.card, cleanup);
-			}
+			await prepareForkRejectionCleanup(root, card.patternAction, stagedConfigs);
 		}
 	}
 
@@ -666,6 +685,14 @@ export async function recordCardDecision(
 	const createdDecisionPaths: string[] = [];
 
 	try {
+		for (const staged of stagedConfigs.values()) {
+			if (!staged.dirty) continue;
+			if (!writtenBackups.has(staged.absPath)) {
+				writtenBackups.set(staged.absPath, staged.originalContent);
+			}
+			await writeFileAtomic(staged.absPath, `${JSON.stringify(staged.data, null, '\t')}\n`);
+		}
+
 		for (const card of cards) {
 			const sig = effectiveChangeSignature(card);
 			const id = await allocateDecisionId(root, reserved);

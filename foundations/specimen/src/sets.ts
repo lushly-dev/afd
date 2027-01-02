@@ -108,12 +108,13 @@ export async function assertRealFileContained(
 	baseDir: string,
 	targetPath: string,
 	message: string
-): Promise<void> {
+): Promise<string> {
 	const absBase = resolve(baseDir);
 	const absTarget = resolve(targetPath);
 	if (!isContained(absBase, absTarget)) throw new Error(message);
 	const [realBase, realTarget] = await Promise.all([realpath(absBase), realpath(absTarget)]);
 	if (!isContained(realBase, realTarget)) throw new Error(message);
+	return realTarget;
 }
 
 /** Validate a local label name so it never traverses paths, mimics a set id, or carries control characters. */
