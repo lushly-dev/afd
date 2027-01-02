@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadVectors } from '../test-support/vectors.js';
 import type { CommandError } from './errors.js';
 import { createError } from './errors.js';
@@ -618,4 +618,79 @@ describe('executePipeline timeout bounds', () => {
 			expect(result.steps[0]).toMatchObject({ status: 'success', data: 'done' });
 		});
 	}
+});
+
+describe('executePipeline deadline checks before timer callback', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
+
+	it('accepts a step finishing at 9 ms inside a 10 ms deadline and runs later steps', async () => {
+		vi.useFakeTimers();
+		let now = 100;
+		vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+		let firstSignal: AbortSignal | undefined;
+		let secondRan = false;
+		const result = await executePipeline(
+			{
+				steps: [{ command: 'first-step' }, { command: 'second-step' }],
+				options: { timeoutMs: 10 },
+			},
+			async (name, _input, context) => {
+				if (name === 'first-step') {
+					firstSignal = context.signal as AbortSignal;
+					now += 9;
+					return success('first');
+				}
+				secondRan = true;
+				return success('second');
+			}
+		);
+
+		expect(firstSignal?.aborted).toBe(false);
+		expect(secondRan).toBe(true);
+		expect(result.steps[0]).toMatchObject({ status: 'success', data: 'first' });
+		expect(result.steps[1]).toMatchObject({ status: 'success', data: 'second' });
+		expect(result.metadata.completedSteps).toBe(2);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('reports PIPELINE_TIMEOUT, aborts the signal and skips later steps at 11 ms before the 10 ms timer runs', async () => {
+		vi.useFakeTimers();
+		let now = 100;
+		vi.spyOn(performance, 'now').mockImplementation(() => now);
+
+		let firstSignal: AbortSignal | undefined;
+		let secondRan = false;
+		const result = await executePipeline(
+			{
+				steps: [{ command: 'first-step' }, { command: 'second-step' }],
+				options: { timeoutMs: 10 },
+			},
+			async (name, _input, context) => {
+				if (name === 'first-step') {
+					firstSignal = context.signal as AbortSignal;
+					now += 11;
+					return success('late');
+				}
+				secondRan = true;
+				return success('second');
+			}
+		);
+
+		expect(firstSignal?.aborted).toBe(true);
+		expect(secondRan).toBe(false);
+		expect(result.steps[0]).toMatchObject({
+			status: 'failure',
+			error: { code: 'PIPELINE_TIMEOUT', retryable: true },
+		});
+		expect(result.steps[1]).toMatchObject({
+			status: 'skipped',
+			error: { code: 'PIPELINE_TIMEOUT', retryable: true },
+		});
+		expect(result.metadata.completedSteps).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+	});
 });
