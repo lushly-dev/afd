@@ -20,6 +20,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	rmdirSync,
 	rmSync,
 	symlinkSync,
 	unlinkSync,
@@ -98,12 +99,19 @@ function linkNodeModules(root, candidate) {
 }
 
 /** Removes the temporary `node_modules/` entries without traversing into linked targets. */
-function unlinkNodeModules(candidate, entries) {
+export function unlinkNodeModules(candidate, entries, platform = process.platform) {
+	let firstError;
 	for (const entry of entries) {
-		if (existsSync(entry.path) || lstatSync(entry.path, { throwIfNoEntry: false })) {
-			unlinkSync(entry.path);
+		try {
+			if (!lstatSync(entry.path, { throwIfNoEntry: false })) continue;
+			if (platform === 'win32' && entry.kind === 'link') rmdirSync(entry.path);
+			else unlinkSync(entry.path);
+		} catch (error) {
+			// Detach the remaining links before Git removes the worktree.
+			firstError ??= error;
 		}
 	}
+	if (firstError) throw firstError;
 	const target = join(candidate, 'node_modules');
 	if (existsSync(target)) rmSync(target, { recursive: true, force: true });
 }
@@ -219,25 +227,26 @@ export async function updateVersionPr({
 	const directory = mkdtempSync(join(tmpdir(), 'afd-version-pr-'));
 	const candidate = join(directory, 'candidate');
 	run('git', ['worktree', 'add', '--detach', candidate, 'HEAD'], root);
-	let linkedEntries = [];
 	try {
-		linkedEntries = linkNodeModules(root, candidate);
-		// `@changesets/changelog-github` reads `GITHUB_TOKEN`, while Actions steps pass `GH_TOKEN`.
-		const versionEnv = {
-			...process.env,
-			LEFTHOOK: '0',
-			GH_TOKEN: readToken,
-			GITHUB_TOKEN: readToken,
-		};
-		if (versionCommand) {
-			versionCommand(candidate, versionEnv);
-		} else {
-			const args = [join(candidate, 'scripts/release-control.mjs'), 'version', '--route', route];
-			if (registryEvidenceFile) args.push('--registry-evidence', resolve(registryEvidenceFile));
-			run(process.execPath, args, candidate, { env: versionEnv });
+		const linkedEntries = linkNodeModules(root, candidate);
+		try {
+			// `@changesets/changelog-github` reads `GITHUB_TOKEN`, while Actions steps pass `GH_TOKEN`.
+			const versionEnv = {
+				...process.env,
+				LEFTHOOK: '0',
+				GH_TOKEN: readToken,
+				GITHUB_TOKEN: readToken,
+			};
+			if (versionCommand) {
+				versionCommand(candidate, versionEnv);
+			} else {
+				const args = [join(candidate, 'scripts/release-control.mjs'), 'version', '--route', route];
+				if (registryEvidenceFile) args.push('--registry-evidence', resolve(registryEvidenceFile));
+				run(process.execPath, args, candidate, { env: versionEnv });
+			}
+		} finally {
+			unlinkNodeModules(candidate, linkedEntries);
 		}
-		unlinkNodeModules(candidate, linkedEntries);
-		linkedEntries = [];
 
 		const status = run('git', ['status', '--porcelain'], candidate).trim();
 		if (!status) {
@@ -362,7 +371,6 @@ export async function updateVersionPr({
 			prNumber,
 		};
 	} finally {
-		if (linkedEntries.length) unlinkNodeModules(candidate, linkedEntries);
 		run('git', ['worktree', 'remove', '--force', candidate], root);
 		rmSync(directory, { recursive: true, force: true });
 	}
