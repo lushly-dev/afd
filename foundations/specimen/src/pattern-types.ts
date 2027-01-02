@@ -270,8 +270,13 @@ export interface PatternImplementationCoverage {
 
 export interface PatternCoverage {
 	obligations: 'patterns@1';
-	/** `true` iff every gated keep statement across reported implementations is `verified` or `out-of-context`. */
+	/**
+	 * `true` iff every gated keep statement across reported implementations is `verified` or
+	 * `out-of-context`, and any `pattern` filter matched at least one implementation.
+	 */
 	complete: boolean;
+	/** Present when a `pattern` filter matched no implementations. */
+	reason?: string;
 	implementations: PatternImplementationCoverage[];
 	counts: Record<PatternCoverageLevel, number>;
 }
