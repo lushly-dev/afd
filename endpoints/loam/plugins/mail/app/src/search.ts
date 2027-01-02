@@ -67,6 +67,7 @@ export class Search {
 	searched = '';
 	hits: HitRow[] = [];
 	loading = false;
+	readFailed = false;
 	more = false;
 	notice: Explained | null = null;
 
@@ -82,6 +83,7 @@ export class Search {
 		const epoch = ++this.#epoch;
 		const token = ++this.#token;
 		this.notice = null;
+		this.readFailed = false;
 		this.more = false;
 		if (text.length === 0) {
 			this.searched = '';
@@ -162,6 +164,7 @@ export class Search {
 				);
 				if (!current()) return;
 				if (!found.success || !found.data) {
+					this.readFailed = true;
 					this.notice = explain(found);
 					return;
 				}
@@ -179,6 +182,7 @@ export class Search {
 					this.hits = hits;
 					this.#cursor = cursor;
 					this.more = more && added.length > 0;
+					this.readFailed = false;
 					this.notice =
 						hits.length === 0
 							? { code: 'NO_HITS', text: 'No message holds that', offer: 'none', tone: 'info' }

@@ -262,6 +262,7 @@ export class StoriesView {
 
 	loading = false;
 	acting = false;
+	membersReadFailed = false;
 	notice: Explained | null = null;
 	/** The list. */
 	stories: StoryRow[] = [];
@@ -325,6 +326,7 @@ export class StoriesView {
 		this.membersMore = false;
 		this.outcome = '';
 		this.dismissed = false;
+		this.membersReadFailed = false;
 		this.notice = null;
 		this.loading = true;
 		this.#changed();
@@ -726,6 +728,7 @@ export class StoriesView {
 		});
 		if (epoch !== this.#epoch || reading !== this.#storyReads) return;
 		if (!read.success || !read.data) {
+			this.membersReadFailed = true;
 			this.notice = explain(read);
 			// A story that is gone leaves with its actions; any other refusal keeps what was read before.
 			if (!again || read.error?.code === 'STORY_NOT_FOUND') {
@@ -736,6 +739,7 @@ export class StoriesView {
 			this.#changed();
 			return;
 		}
+		this.membersReadFailed = false;
 		const shown = read.data.story;
 		const content = shown.content ?? {};
 		const from: string[] = [];

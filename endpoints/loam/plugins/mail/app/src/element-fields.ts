@@ -1,11 +1,13 @@
 /**
  * @fileoverview The `mail-reply` element's observable fields by name, apart from `elements.ts`: each is made observable
- * there, so a change of it renders. V8's and V9's own lists are their modules' (`drafts-element.ts`,
- * `replysets-element.ts`).
+ * there, so a change of it renders. V4's, V5's, V8's and V9's own lists are their modules' (`screening-element.ts`,
+ * `stories-element.ts`, `drafts-element.ts`, `replysets-element.ts`).
  */
 
 import { DRAFT_FIELDS } from './drafts-element.js';
 import { REPLYSET_FIELDS } from './replysets-element.js';
+import { SCREENING_FIELDS } from './screening-element.js';
+import { STORY_FIELDS } from './stories-element.js';
 
 /** The element's observable fields, in the order the element declares them. */
 export const ELEMENT_FIELDS: readonly string[] = [
@@ -63,29 +65,8 @@ export const ELEMENT_FIELDS: readonly string[] = [
 	'waitingBusy',
 	'waitingOutcome',
 	'waitingStoriesNote',
-	'screeningSenders',
-	'screeningSuggestions',
-	'screeningBlocked',
-	'screeningBlockedNote',
-	'screeningSendersNote',
-	'screeningMail',
-	'screeningMailMore',
-	'screeningPreview',
-	'screeningDecided',
-	'screeningOutcome',
-	'screeningChosen',
-	'screeningLoading',
-	'screeningBusy',
-	'storyRows',
-	'storiesMore',
-	'storiesSince',
-	'storiesGone',
-	'storyCard',
-	'storyMembers',
-	'storyMembersMore',
-	'storiesOutcome',
-	'storiesLoading',
-	'storiesBusy',
+	...SCREENING_FIELDS,
+	...STORY_FIELDS,
 	...DRAFT_FIELDS,
 	'unknownRows',
 	'unknownMore',
