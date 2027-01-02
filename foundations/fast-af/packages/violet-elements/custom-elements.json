@@ -51045,6 +51045,13 @@
               ]
             },
             {
+              "kind": "field",
+              "name": "#childObserver",
+              "privacy": "private",
+              "readonly": true,
+              "default": "new MutationObserver((records) => { if (!this.$fastController.isConnected || !this.#hasTabOrPanelMutation(records)) { return; } this.#syncTabs(); this.#syncPanels(); this.#applyState(); })"
+            },
+            {
               "kind": "method",
               "name": "#detachListeners",
               "privacy": "private",
@@ -51063,6 +51070,16 @@
               ]
             },
             {
+              "kind": "method",
+              "name": "#flushPendingChildren",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "#handleTabClick",
               "privacy": "private",
@@ -51073,6 +51090,24 @@
               "name": "#handleTabKeydown",
               "privacy": "private",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "#hasTabOrPanelMutation",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "records",
+                  "type": {
+                    "text": "MutationRecord[]"
+                  }
+                }
+              ]
             },
             {
               "kind": "method",
@@ -51185,6 +51220,16 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "#tabDisabledSubscriber",
+              "privacy": "private",
+              "type": {
+                "text": "Subscriber"
+              },
+              "readonly": true,
+              "default": "{ handleChange: (source) => { if ( this.$fastController.isConnected && source instanceof Element && source.parentElement === this ) { this.#applyState(); } }, }"
             },
             {
               "kind": "field",

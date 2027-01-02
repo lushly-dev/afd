@@ -421,4 +421,233 @@ describe("violet-tabs", () => {
       });
     }
   });
+
+  // #6751: enabling or disabling a tab later and adding tabs/panels later without slot.
+  describe("dynamic tab state and children (#6751)", () => {
+    it("clears aria-disabled and disabled presentation when a disabled tab is enabled later", async () => {
+      const { tabs, tabItems, panels } = await renderTabs({ disableThirdTab: true });
+      const thirdTab = tabItems[2] as VioletTab;
+      const label = thirdTab.shadowRoot?.querySelector(".label") as HTMLElement;
+      const heard: unknown[] = [];
+      tabs.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+      expect(thirdTab.getAttribute("aria-disabled")).toBe("true");
+      expect(getComputedStyle(label).opacity).toBe("0.55");
+
+      thirdTab.disabled = false;
+      await nextFrame();
+
+      expect(thirdTab.hasAttribute("disabled")).toBe(false);
+      expect(thirdTab.getAttribute("aria-disabled")).toBe("false");
+      expect(getComputedStyle(label).opacity).toBe("1");
+
+      thirdTab.click();
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(thirdTab.id);
+      expect(thirdTab.getAttribute("aria-selected")).toBe("true");
+      expect(panels[2]?.hidden).toBe(false);
+      expect(panels[0]?.hidden).toBe(true);
+      expect(heard).toEqual([{ activeid: thirdTab.id }]);
+    });
+
+    it("activates the first enabled tab quietly and preserves keyboard navigation when the active tab is disabled", async () => {
+      const { tabs, tabItems, panels } = await renderTabs();
+      const firstTab = tabItems[0] as VioletTab;
+      const secondTab = tabItems[1] as VioletTab;
+      const thirdTab = tabItems[2] as VioletTab;
+      const heard: unknown[] = [];
+      tabs.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+      firstTab.focus();
+      firstTab.disabled = true;
+      await nextFrame();
+
+      expect(firstTab.getAttribute("aria-disabled")).toBe("true");
+      expect(firstTab.getAttribute("aria-selected")).toBe("false");
+      expect(firstTab.tabIndex).toBe(-1);
+      expect(panels[0]?.hidden).toBe(true);
+
+      expect(tabs.activeid).toBe(secondTab.id);
+      expect(tabs.activetab).toBe(secondTab);
+      expect(secondTab.getAttribute("aria-selected")).toBe("true");
+      expect(secondTab.tabIndex).toBe(0);
+      expect(panels[1]?.hidden).toBe(false);
+      expect(document.activeElement).toBe(secondTab);
+      expect(heard).toEqual([]);
+
+      await userEvent.keyboard("{ArrowRight}");
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(thirdTab.id);
+      expect(document.activeElement).toBe(thirdTab);
+      expect(panels[2]?.hidden).toBe(false);
+      expect(panels[1]?.hidden).toBe(true);
+      expect(heard).toEqual([{ activeid: thirdTab.id }]);
+
+      // Disabling a non-first active tab falls back to the first enabled tab (secondTab, since firstTab is disabled).
+      thirdTab.setAttribute("disabled", "");
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(secondTab.id);
+      expect(secondTab.getAttribute("aria-selected")).toBe("true");
+      expect(panels[1]?.hidden).toBe(false);
+      expect(panels[2]?.hidden).toBe(true);
+      expect(heard).toHaveLength(1);
+
+      // Re-enabling via removeAttribute clears aria-disabled too.
+      thirdTab.removeAttribute("disabled");
+      await nextFrame();
+      expect(thirdTab.getAttribute("aria-disabled")).toBe("false");
+
+      // Disabling an unfocused active tab updates selection without stealing focus from elsewhere.
+      const outside = document.createElement("button");
+      outside.textContent = "Outside";
+      document.body.append(outside);
+      outside.focus();
+      secondTab.disabled = true;
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(thirdTab.id);
+      expect(panels[2]?.hidden).toBe(false);
+      expect(panels[1]?.hidden).toBe(true);
+      expect(document.activeElement).toBe(outside);
+      expect(heard).toHaveLength(1);
+    });
+
+    it("moves focus to the fallback tab when the active tab is disabled while its panel holds focus", async () => {
+      const { tabs, tabItems, panels } = await renderTabs();
+      const firstTab = tabItems[0] as VioletTab;
+      const secondTab = tabItems[1] as VioletTab;
+      const heard: unknown[] = [];
+      tabs.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+      const panelButton = document.createElement("button");
+      panelButton.textContent = "Inside active panel";
+      panels[0]?.append(panelButton);
+      panelButton.focus();
+      expect(document.activeElement).toBe(panelButton);
+
+      firstTab.disabled = true;
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(secondTab.id);
+      expect(panels[1]?.hidden).toBe(false);
+      expect(panels[0]?.hidden).toBe(true);
+      expect(document.activeElement).toBe(secondTab);
+      expect(heard).toEqual([]);
+    });
+
+    it("slots and pairs tabs and panels added later without a slot attribute", async () => {
+      const { tabs, tabItems, panels } = await renderTabs();
+      const heard: unknown[] = [];
+      tabs.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+      const appendedTab = document.createElement("violet-tab") as VioletTab;
+      appendedTab.textContent = "Harvest";
+      const appendedPanel = document.createElement("violet-tab-panel") as VioletTabPanel;
+      appendedPanel.textContent = "Harvest panel";
+      tabs.append(appendedTab, appendedPanel);
+      await nextFrame();
+
+      expect(appendedTab.slot).toBe("tab");
+      expect(appendedTab.assignedSlot?.name).toBe("tab");
+      expect(appendedPanel.slot).toBe("tabpanel");
+      expect(appendedPanel.assignedSlot?.name).toBe("tabpanel");
+      expect(appendedTab.getAttribute("role")).toBe("tab");
+      expect(appendedPanel.getAttribute("role")).toBe("tabpanel");
+      expect(appendedTab.getAttribute("aria-controls")).toBe(appendedPanel.id);
+      expect(appendedPanel.getAttribute("aria-labelledby")).toBe(appendedTab.id);
+      expect(appendedPanel.hidden).toBe(true);
+      expect(heard).toEqual([]);
+
+      appendedTab.click();
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(appendedTab.id);
+      expect(appendedTab.getAttribute("aria-selected")).toBe("true");
+      expect(appendedPanel.hidden).toBe(false);
+      expect(panels[0]?.hidden).toBe(true);
+      expect(heard).toEqual([{ activeid: appendedTab.id }]);
+
+      // Inserting a tab and panel in the middle pairs them by source order.
+      const insertedTab = document.createElement("violet-tab") as VioletTab;
+      insertedTab.textContent = "Soil";
+      const insertedPanel = document.createElement("violet-tab-panel") as VioletTabPanel;
+      insertedPanel.textContent = "Soil panel";
+      tabs.insertBefore(insertedTab, tabItems[1] as VioletTab);
+      tabs.insertBefore(insertedPanel, panels[1] as VioletTabPanel);
+      await nextFrame();
+
+      expect(insertedTab.slot).toBe("tab");
+      expect(insertedPanel.slot).toBe("tabpanel");
+      expect(insertedTab.getAttribute("aria-controls")).toBe(insertedPanel.id);
+      expect(insertedPanel.getAttribute("aria-labelledby")).toBe(insertedTab.id);
+      expect(tabItems[1]?.getAttribute("aria-controls")).toBe(panels[1]?.id);
+
+      insertedTab.click();
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(insertedTab.id);
+      expect(insertedPanel.hidden).toBe(false);
+      expect(appendedPanel.hidden).toBe(true);
+
+      // Disabling a dynamically added active tab falls back to the first enabled tab quietly.
+      insertedTab.disabled = true;
+      await nextFrame();
+
+      expect(tabs.activeid).toBe(tabItems[0]?.id);
+      expect(insertedTab.getAttribute("aria-disabled")).toBe("true");
+      expect(insertedPanel.hidden).toBe(true);
+      expect(panels[0]?.hidden).toBe(false);
+      expect(heard).toEqual([{ activeid: appendedTab.id }, { activeid: insertedTab.id }]);
+    });
+
+    it("preserves activeid assigned synchronously after appending a tab", async () => {
+      const { tabs, panels } = await renderTabs();
+
+      const immediateTab = document.createElement("violet-tab") as VioletTab;
+      immediateTab.id = "late-explicit-tab";
+      immediateTab.textContent = "Compost";
+      const immediatePanel = document.createElement("violet-tab-panel") as VioletTabPanel;
+      immediatePanel.textContent = "Compost panel";
+      tabs.append(immediateTab, immediatePanel);
+      tabs.activeid = "late-explicit-tab";
+      await nextFrame();
+
+      expect(tabs.activeid).toBe("late-explicit-tab");
+      expect(immediateTab.slot).toBe("tab");
+      expect(immediatePanel.slot).toBe("tabpanel");
+      expect(immediateTab.getAttribute("aria-selected")).toBe("true");
+      expect(immediatePanel.hidden).toBe(false);
+      expect(panels[0]?.hidden).toBe(true);
+    });
+
+    it("keeps a panel added before any tab hidden until its matching tab arrives", async () => {
+      document.body.innerHTML = "";
+      const tabs = document.createElement("violet-tabs") as VioletTabs;
+      document.body.append(tabs);
+      await customElements.whenDefined("violet-tabs");
+      await nextFrame();
+
+      const panel = document.createElement("violet-tab-panel") as VioletTabPanel;
+      panel.textContent = "Early panel";
+      tabs.append(panel);
+      await nextFrame();
+
+      expect(panel.slot).toBe("tabpanel");
+      expect(panel.hidden).toBe(true);
+
+      const tab = document.createElement("violet-tab") as VioletTab;
+      tab.textContent = "First tab";
+      tabs.append(tab);
+      await nextFrame();
+
+      expect(tab.slot).toBe("tab");
+      expect(tabs.activeid).toBe(tab.id);
+      expect(tab.getAttribute("aria-controls")).toBe(panel.id);
+      expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
+      expect(panel.hidden).toBe(false);
+    });
+  });
 });

@@ -3,8 +3,10 @@ import {
   css,
   FASTElement,
   html,
+  Observable,
   observable,
   type PartialFASTElementDefinition,
+  type Subscriber,
 } from "@lushly-dev/fast-element";
 import { elementRegistry } from "../shared/element-registry";
 import type { VioletTab } from "../tab/violet-tab";
@@ -138,6 +140,10 @@ function isVioletTabPanel(element: Element): element is VioletTabPanel {
   return element.tagName === "VIOLET-TAB-PANEL";
 }
 
+function isTabOrPanelNode(node: Node): boolean {
+  return node instanceof Element && (isVioletTab(node) || isVioletTabPanel(node));
+}
+
 /**
  * Violet reusable tabs composite.
  *
@@ -186,6 +192,28 @@ export class VioletTabs extends FASTElement {
   declare public label: string;
 
   public activetab: VioletTab | null;
+
+  readonly #tabDisabledSubscriber: Subscriber = {
+    handleChange: (source) => {
+      if (
+        this.$fastController.isConnected &&
+        source instanceof Element &&
+        source.parentElement === this
+      ) {
+        this.#applyState();
+      }
+    },
+  };
+
+  readonly #childObserver = new MutationObserver((records) => {
+    if (!this.$fastController.isConnected || !this.#hasTabOrPanelMutation(records)) {
+      return;
+    }
+
+    this.#syncTabs();
+    this.#syncPanels();
+    this.#applyState();
+  });
 
   readonly #handleTabClick = (event: Event): void => {
     if (this.disabled) {
@@ -275,9 +303,11 @@ export class VioletTabs extends FASTElement {
     this.#syncTabs();
     this.#syncPanels();
     this.#applyState();
+    this.#childObserver.observe(this, { childList: true });
   }
 
   public disconnectedCallback(): void {
+    this.#childObserver.disconnect();
     this.#detachListeners(this.tabs);
     super.disconnectedCallback();
   }
@@ -323,8 +353,10 @@ export class VioletTabs extends FASTElement {
   }
 
   #syncTabs(): void {
+    const registry = elementRegistry(this);
     const nextTabs = Array.from(this.children).filter(isVioletTab);
     nextTabs.forEach((tab) => {
+      registry.upgrade(tab);
       if (tab.slot !== "tab") {
         tab.slot = "tab";
       }
@@ -335,8 +367,10 @@ export class VioletTabs extends FASTElement {
   }
 
   #syncPanels(): void {
+    const registry = elementRegistry(this);
     this.panels = Array.from(this.children).filter(isVioletTabPanel);
     this.panels.forEach((panel) => {
+      registry.upgrade(panel);
       if (panel.slot !== "tabpanel") {
         panel.slot = "tabpanel";
       }
@@ -348,6 +382,7 @@ export class VioletTabs extends FASTElement {
     tabs.forEach((tab) => {
       tab.addEventListener("click", this.#handleTabClick);
       tab.addEventListener("keydown", this.#handleTabKeydown);
+      Observable.getNotifier(tab).subscribe(this.#tabDisabledSubscriber, "disabled");
     });
   }
 
@@ -355,6 +390,7 @@ export class VioletTabs extends FASTElement {
     tabs.forEach((tab) => {
       tab.removeEventListener("click", this.#handleTabClick);
       tab.removeEventListener("keydown", this.#handleTabKeydown);
+      Observable.getNotifier(tab).unsubscribe(this.#tabDisabledSubscriber, "disabled");
     });
   }
 
@@ -370,12 +406,52 @@ export class VioletTabs extends FASTElement {
     }
   }
 
+  #hasTabOrPanelMutation(records: MutationRecord[]): boolean {
+    return records.some(
+      (record) =>
+        Array.from(record.addedNodes).some(isTabOrPanelNode) ||
+        Array.from(record.removedNodes).some(isTabOrPanelNode),
+    );
+  }
+
+  #flushPendingChildren(): void {
+    const records = this.#childObserver.takeRecords();
+    if (!this.#hasTabOrPanelMutation(records)) {
+      return;
+    }
+
+    this.#syncTabs();
+    this.#syncPanels();
+  }
+
   #applyState(): void {
+    this.#flushPendingChildren();
+
     if (this.tabs.length === 0) {
       this.activetab = null;
+      this.panels.forEach((panel) => {
+        panel.hidden = true;
+      });
       this.hasPanels = this.panels.length > 0;
       return;
     }
+
+    const previousActiveTab = this.activetab;
+    const previousActivePanel =
+      previousActiveTab !== null
+        ? (this.panels.find(
+            (panel) =>
+              !panel.hidden && panel.getAttribute("aria-labelledby") === previousActiveTab.id,
+          ) ?? null)
+        : null;
+    const root = this.getRootNode();
+    const activeElement =
+      root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+    const previousActiveHadFocus =
+      previousActiveTab !== null &&
+      activeElement !== null &&
+      (activeElement === previousActiveTab ||
+        (previousActivePanel !== null && previousActivePanel.contains(activeElement)));
 
     const activeIndex = this.#resolveActiveIndex();
     const activeTab = this.tabs[activeIndex] ?? null;
@@ -435,12 +511,22 @@ export class VioletTabs extends FASTElement {
       }
     });
 
+    this.hasPanels = this.panels.length > 0;
+
     if (activeTab && this.activeid !== activeTab.id) {
       this.activeid = activeTab.id;
-      return;
     }
 
-    this.hasPanels = this.panels.length > 0;
+    const focusTarget = this.activetab;
+    if (
+      previousActiveHadFocus &&
+      focusTarget &&
+      focusTarget !== previousActiveTab &&
+      !this.#isTabDisabled(focusTarget) &&
+      (!this.tabs.includes(previousActiveTab) || this.#isTabDisabled(previousActiveTab))
+    ) {
+      focusTarget.focus();
+    }
   }
 
   #resolveActiveIndex(): number {
