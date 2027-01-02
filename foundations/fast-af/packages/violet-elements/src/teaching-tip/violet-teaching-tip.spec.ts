@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cdp, server } from "vitest/browser";
+import { cdp, server, userEvent } from "vitest/browser";
 
 const isChromium = server.browser === "chromium";
 
@@ -104,6 +104,42 @@ async function renderTeachingTip(template: string): Promise<VioletTeachingTip> {
 describe("violet-teaching-tip", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("keeps the RTL after gap when the teaching tip finishes scaling", async () => {
+    const tip = await renderTeachingTip(`
+      <violet-teaching-tip dir="rtl" positioning="after" open content="Details"
+        style="position:fixed;top:40%;left:60%;--violet-teaching-tip-max-width:180px;--violet-teaching-tip-gap:12px">
+        <button>Help</button>
+      </violet-teaching-tip>`);
+    const root = tip.shadowRoot!;
+    const surface = root.querySelector<HTMLElement>(".tip")!;
+    await vi.waitFor(() => expect(surface.style.left).not.toBe(""));
+    await Promise.all(surface.getAnimations().map((animation) => animation.finished));
+    const anchor = root.querySelector(".anchor")!.getBoundingClientRect();
+    expect(anchor.left - surface.getBoundingClientRect().right).toBeCloseTo(12, 0);
+  });
+
+  it("returns focus to the external anchor after Enter on the close button", async () => {
+    const tip = await renderTeachingTip(`
+      <button id="target">Help</button>
+      <button id="next">Next</button>
+      <violet-teaching-tip anchor="target" open content="Details"></violet-teaching-tip>
+    `);
+    const close = tip.shadowRoot!.querySelector<HTMLElement>(".close-button")!;
+    close.focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(tip.open).toBe(false));
+    expect(document.activeElement).toBe(document.getElementById("target"));
+
+    tip.show();
+    await settled();
+    close.focus();
+    const next = document.getElementById("next")!;
+    next.focus();
+    tip.hide();
+    await settled();
+    expect(document.activeElement).toBe(next);
   });
 
   it("syncs dialog trigger aria to a slotted trigger", async () => {

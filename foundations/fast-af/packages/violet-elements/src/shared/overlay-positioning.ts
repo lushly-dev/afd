@@ -41,6 +41,7 @@ export interface OverlayPositionOptions {
   align?: OverlayAlign;
   gap?: number;
   margin?: number;
+  rtl?: boolean;
 }
 
 export interface ComputedOverlayPosition {
@@ -133,6 +134,8 @@ export function computeFallbackPosition(
   const gap = options.gap ?? 8;
   const margin = options.margin ?? 8;
   const align = options.align ?? "center";
+  const leftSide = options.rtl ? "after" : "before";
+  const rightSide = options.rtl ? "before" : "after";
   let placement: OverlayPlacement = options.placement ?? "below";
 
   const placeFor = (side: OverlayPlacement): { top: number; left: number } => {
@@ -150,7 +153,7 @@ export function computeFallbackPosition(
           : anchorRect.left + (anchorRect.width - floatingRect.width) / 2;
       return { top: anchorRect.bottom + gap, left };
     }
-    if (side === "before") {
+    if (side === leftSide) {
       const top =
         align === "start"
           ? anchorRect.top
@@ -184,22 +187,25 @@ export function computeFallbackPosition(
       placement = "below";
       coords = flipped;
     }
-  } else if (placement === "after" && coords.left + floatingRect.width > viewport.width - margin) {
-    const flipped = placeFor("before");
+  } else if (
+    placement === rightSide &&
+    coords.left + floatingRect.width > viewport.width - margin
+  ) {
+    const flipped = placeFor(leftSide);
     if (
       flipped.left >= margin ||
       flipped.left > viewport.width - (coords.left + floatingRect.width)
     ) {
-      placement = "before";
+      placement = leftSide;
       coords = flipped;
     }
-  } else if (placement === "before" && coords.left < margin) {
-    const flipped = placeFor("after");
+  } else if (placement === leftSide && coords.left < margin) {
+    const flipped = placeFor(rightSide);
     if (
       flipped.left + floatingRect.width <= viewport.width - margin ||
       viewport.width - (flipped.left + floatingRect.width) > coords.left
     ) {
-      placement = "after";
+      placement = rightSide;
       coords = flipped;
     }
   }
@@ -227,12 +233,13 @@ export function positionFloatingFallback(
   options: OverlayPositionOptions = {},
 ): ComputedOverlayPosition {
   const anchorRect = anchor.getBoundingClientRect();
-  const floatingRect = floating.getBoundingClientRect();
+  // The opening transform scales the painted box. Position against its final layout size.
+  const floatingRect = { width: floating.offsetWidth, height: floating.offsetHeight };
   const result = computeFallbackPosition(
     anchorRect,
     floatingRect,
     { width: window.innerWidth, height: window.innerHeight },
-    options,
+    { rtl: getComputedStyle(floating).direction === "rtl", ...options },
   );
 
   // Reset CSS anchor properties and directional margins so @supports anchor rules do not
@@ -311,7 +318,7 @@ export class FallbackPositionController {
 
     const anchor = this.#getAnchor();
     const floating = this.#getFloating();
-    if (!anchor || !floating) {
+    if (!anchor?.isConnected || !floating) {
       return;
     }
 

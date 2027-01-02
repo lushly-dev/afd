@@ -11,6 +11,7 @@ import {
   bindOverlayAnchor,
   createAnchorName,
   LazyFallbackPositionController,
+  needsInlineFallback,
 } from "../shared/overlay-anchor";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -100,13 +101,13 @@ const styles = css`
         }
 
         :host([positioning="before"]) .tooltip {
-            position-area: center left;
+            position-area: center self-inline-start;
             margin-inline-end: var(--_tooltip-gap);
             position-try-fallbacks: flip-inline;
         }
 
         :host([positioning="after"]) .tooltip {
-            position-area: center right;
+            position-area: center self-inline-end;
             margin-inline-start: var(--_tooltip-gap);
             position-try-fallbacks: flip-inline;
         }
@@ -242,8 +243,12 @@ export class VioletTooltip extends FASTElement {
   }
 
   public positioningChanged(): void {
-    if (this.open) {
-      this.#fallbackPosition.update();
+    if (this.$fastController.isConnected && this.open) {
+      if (this.#externalAnchor) {
+        this.#fallbackPosition.update();
+      } else {
+        this.#startFallbackPosition();
+      }
     }
   }
 
@@ -450,7 +455,7 @@ export class VioletTooltip extends FASTElement {
         this,
         8,
       ],
-      Boolean(this.#externalAnchor),
+      Boolean(this.#externalAnchor) || needsInlineFallback(this, this.positioning),
     );
   }
 

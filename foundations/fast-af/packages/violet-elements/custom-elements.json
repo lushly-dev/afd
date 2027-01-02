@@ -42047,6 +42047,11 @@
               }
             },
             {
+              "kind": "field",
+              "name": "#returnFocus",
+              "privacy": "private"
+            },
+            {
               "kind": "method",
               "name": "#scriptCause",
               "privacy": "private",
@@ -46623,6 +46628,30 @@
         },
         {
           "kind": "function",
+          "name": "needsInlineFallback",
+          "return": {
+            "type": {
+              "text": "boolean"
+            }
+          },
+          "parameters": [
+            {
+              "name": "host",
+              "type": {
+                "text": "HTMLElement"
+              }
+            },
+            {
+              "name": "placement",
+              "type": {
+                "text": "string"
+              }
+            }
+          ],
+          "description": "Top-layer inline placement can follow the viewport when a subtree changes direction."
+        },
+        {
+          "kind": "function",
           "name": "supportsCssAnchorPositioning",
           "return": {
             "type": {
@@ -46654,6 +46683,14 @@
           "name": "LazyFallbackPositionController",
           "declaration": {
             "name": "LazyFallbackPositionController",
+            "module": "src/shared/overlay-anchor.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "needsInlineFallback",
+          "declaration": {
+            "name": "needsInlineFallback",
             "module": "src/shared/overlay-anchor.ts"
           }
         },
@@ -51910,6 +51947,11 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "field",
+              "name": "#returnFocus",
+              "privacy": "private"
             },
             {
               "kind": "method",

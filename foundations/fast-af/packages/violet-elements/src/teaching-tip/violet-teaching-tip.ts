@@ -11,6 +11,7 @@ import {
   bindOverlayAnchor,
   createAnchorName,
   LazyFallbackPositionController,
+  needsInlineFallback,
 } from "../shared/overlay-anchor";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
@@ -87,13 +88,13 @@ const styles = css`
         }
 
         :host([positioning="before"]) .tip {
-            position-area: center left;
+            position-area: center self-inline-start;
             margin-inline-end: var(--_tip-gap);
             position-try-fallbacks: flip-inline;
         }
 
         :host([positioning="after"]) .tip {
-            position-area: center right;
+            position-area: center self-inline-end;
             margin-inline-start: var(--_tip-gap);
             position-try-fallbacks: flip-inline;
         }
@@ -303,6 +304,7 @@ export class VioletTeachingTip extends FASTElement {
 
     const tip = this.#tipElement;
     if (tip) {
+      tip.addEventListener("beforetoggle", this.#returnFocus);
       tip.addEventListener("toggle", this.#handleToggle);
     }
 
@@ -322,6 +324,7 @@ export class VioletTeachingTip extends FASTElement {
 
     const tip = this.#tipElement;
     if (tip) {
+      tip.removeEventListener("beforetoggle", this.#returnFocus);
       tip.removeEventListener("toggle", this.#handleToggle);
     }
 
@@ -352,8 +355,12 @@ export class VioletTeachingTip extends FASTElement {
   }
 
   public positioningChanged(): void {
-    if (this.open) {
-      this.#fallbackPosition.update();
+    if (this.$fastController.isConnected && this.open) {
+      if (this.#externalAnchor) {
+        this.#fallbackPosition.update();
+      } else {
+        this.#startFallbackPosition();
+      }
     }
   }
 
@@ -408,6 +415,16 @@ export class VioletTeachingTip extends FASTElement {
     });
   }
 
+  #returnFocus = (event: Event): void => {
+    if (
+      (event as ToggleEvent).newState === "closed" &&
+      this.#tipElement?.matches(":focus-within") &&
+      this.#triggerElement instanceof HTMLElement
+    ) {
+      this.#triggerElement.focus({ preventScroll: true });
+    }
+  };
+
   #handleToggle = (event: Event): void => {
     const toggle = event as ToggleEvent;
     // Toggles queued in one task merge into one; one that ends where it began announces nothing,
@@ -460,7 +477,7 @@ export class VioletTeachingTip extends FASTElement {
         this,
         8,
       ],
-      Boolean(this.#externalAnchor),
+      Boolean(this.#externalAnchor) || needsInlineFallback(this, this.positioning),
     );
   }
 
