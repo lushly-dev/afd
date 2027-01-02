@@ -288,6 +288,26 @@ fn syntax(env: &Env<'_>) -> CaseResult {
             ),
         ],
     )?;
+
+    // The analyzer drops the 40-letter word but leaves its position in the index.
+    let long = "x".repeat(40);
+    let kept = "x".repeat(39);
+    let docs = vec![
+        chunk("gap", "", &format!("red {long} blue")),
+        chunk("adjacent", "", "red blue"),
+        chunk("other", "", "green yellow gold"),
+        chunk("control", "", &format!("green {kept} gold")),
+    ];
+    commit(&*l.index, docs, 2)?;
+    expect_sets(
+        &*l.index,
+        &[
+            (r#""red blue""#, &["adjacent"]),
+            (&format!(r#""green {kept} gold""#), &["control"]),
+            (&format!(r#""red {long} bl"*"#), &["gap"]),
+            (&format!(r#""red {long} blue""#), &["gap"]),
+        ],
+    )?;
     pass()
 }
 

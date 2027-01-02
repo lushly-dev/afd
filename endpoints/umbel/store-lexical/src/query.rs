@@ -498,12 +498,14 @@ impl Walker<'_> {
             .ok_or_else(|| StoreError::Corrupt(format!("the tokenizer `{name}` is not registered")))
     }
 
-    fn tokens(&self, tokenizer: &str, text: &str) -> Result<Vec<String>, StoreError> {
+    // Filtering long tokens leaves gaps in the positions stored by the index.
+    fn tokens(&self, tokenizer: &str, text: &str) -> Result<Vec<(usize, String)>, StoreError> {
         let mut analyzer = self.analyzer(tokenizer)?;
         let mut stream = analyzer.token_stream(text);
         let mut out = Vec::new();
         while stream.advance() {
-            out.push(stream.token().text.clone());
+            let token = stream.token();
+            out.push((token.position, token.text.clone()));
         }
         Ok(out)
     }
@@ -574,24 +576,21 @@ impl Walker<'_> {
         if literal.prefix {
             return self.prefix_query(field, tokenizer, &literal.phrase);
         }
-        let terms: Vec<Term> = self
+        let terms: Vec<_> = self
             .tokens(tokenizer, &literal.phrase)?
-            .iter()
-            .map(|t| Term::from_field_text(field, t))
+            .into_iter()
+            .map(|(position, text)| (position, Term::from_field_text(field, &text)))
             .collect();
-        match terms.len() {
-            0 => Ok(Box::new(EmptyQuery)),
-            1 => Ok(Box::new(TermQuery::new(
-                terms.into_iter().next().unwrap_or_else(|| unreachable!()),
+        match terms.as_slice() {
+            [] => Ok(Box::new(EmptyQuery)),
+            [(_, term)] => Ok(Box::new(TermQuery::new(
+                term.clone(),
                 IndexRecordOption::WithFreqsAndPositions,
             ))),
-            _ => {
-                let offsets = terms.into_iter().enumerate().collect();
-                Ok(Box::new(PhraseQuery::new_with_offset_and_slop(
-                    offsets,
-                    literal.slop,
-                )))
-            }
+            _ => Ok(Box::new(PhraseQuery::new_with_offset_and_slop(
+                terms,
+                literal.slop,
+            ))),
         }
     }
 
@@ -606,7 +605,7 @@ impl Walker<'_> {
         text: &str,
     ) -> Result<Box<dyn Query>, StoreError> {
         let mut words = self.tokens(PLAIN, text)?;
-        let Some(prefix) = words.pop() else {
+        let Some((prefix_position, prefix)) = words.pop() else {
             return Err(StoreError::invalid("a prefix needs at least one letter"));
         };
         if prefix.chars().count() < MIN_PREFIX_CHARS {
@@ -614,17 +613,17 @@ impl Walker<'_> {
                 "a prefix is at least {MIN_PREFIX_CHARS} characters"
             )));
         }
-        let mut before: Vec<Term> = Vec::with_capacity(words.len());
-        for word in &words {
+        let mut before = Vec::with_capacity(words.len());
+        for (position, word) in words {
             let stemmed = if tokenizer == STEMMED {
-                self.tokens(STEMMED, word)?
+                self.tokens(STEMMED, &word)?
                     .into_iter()
                     .next()
-                    .unwrap_or_else(|| word.clone())
+                    .map_or(word, |(_, stem)| stem)
             } else {
-                word.clone()
+                word
             };
-            before.push(Term::from_field_text(field, &stemmed));
+            before.push((position, Term::from_field_text(field, &stemmed)));
         }
         let alternatives: Vec<(Occur, Box<dyn Query>)> = self
             .expansion
@@ -634,9 +633,8 @@ impl Walker<'_> {
                 let query: Box<dyn Query> = if before.is_empty() {
                     Box::new(TermQuery::new(last, IndexRecordOption::Basic))
                 } else {
-                    let mut phrase: Vec<(usize, Term)> =
-                        before.iter().cloned().enumerate().collect();
-                    phrase.push((before.len(), last));
+                    let mut phrase = before.clone();
+                    phrase.push((prefix_position, last));
                     Box::new(PhraseQuery::new_with_offset(phrase))
                 };
                 (Occur::Should, query)
@@ -649,7 +647,7 @@ impl Walker<'_> {
         };
         let shown = Box::new(Shown {
             inner: matching,
-            shown: before,
+            shown: before.into_iter().map(|(_, term)| term).collect(),
         });
         Ok(Box::new(ConstScoreQuery::new(shown, 1.0)))
     }
