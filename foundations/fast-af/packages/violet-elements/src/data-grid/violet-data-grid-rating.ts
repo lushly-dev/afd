@@ -379,11 +379,16 @@ export class VioletDataGridRating extends FASTElement {
       return;
     }
 
+    const root = this.shadowRoot;
     const star = event
       .composedPath()
       .find(
         (node): node is HTMLElement =>
-          node instanceof HTMLElement && typeof node.dataset.index === "string",
+          node instanceof HTMLElement &&
+          root !== null &&
+          node.getRootNode() === root &&
+          node.classList.contains("star") &&
+          typeof node.dataset.index === "string",
       );
 
     if (!star) {

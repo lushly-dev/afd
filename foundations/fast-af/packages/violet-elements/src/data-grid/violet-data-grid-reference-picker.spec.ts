@@ -667,4 +667,38 @@ describe("violet-data-grid-reference-picker", () => {
     expect(caret.borderBottomStyle).toBe("solid");
     expect(caret.borderLeftStyle).toBe("none");
   });
+
+  it("emits an empty query-change when closing with a search and none when closing without one", async () => {
+    const element = await renderReferencePicker();
+    const queries: string[] = [];
+    element.addEventListener("query-change", (event) => {
+      const detail = (event as CustomEvent<{ query: string }>).detail;
+      queries.push(detail.query);
+      const q = detail.query.trim().toLowerCase();
+      element.options = q
+        ? recordOptions.filter((option) => option.label.toLowerCase().includes(q))
+        : recordOptions;
+    });
+
+    const { search } = await openPicker(element);
+    await userEvent.fill(search, "cedar");
+    await vi.waitFor(() => expect(element.filterQuery).toBe("cedar"));
+    expect(queries.at(-1)).toBe("cedar");
+    queries.length = 0;
+
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(element.open).toBe(false));
+    expect(element.filterQuery).toBe("");
+    expect(queries).toEqual([""]);
+
+    const reopened = await openPicker(element);
+    expect(reopened.listbox.options.map((option) => option.value)).toEqual(
+      recordOptions.map((option) => option.value),
+    );
+
+    queries.length = 0;
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(element.open).toBe(false));
+    expect(queries).toEqual([]);
+  });
 });
