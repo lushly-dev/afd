@@ -66,6 +66,37 @@ TEST_CASE("fixed_clock stops at an instant and moves only when told to") {
     CHECK(clock->wall_ms() == 0);
     CHECK(clock->steady_ms() == 1000);
     CHECK(afd::fixed_clock()->wall_ms() == 0);
+
+    for (const int delta : {1, -1, 3, -3}) {
+        afd::ManualClock split(1000);
+        afd::ManualClock whole(1000);
+        whole.advance(delta);
+        split.advance(delta * 0.5);
+        CHECK(split.wall_ms() == 1000 + delta / 2);
+        split.advance(delta * 0.5);
+        CHECK(split.steady_ms() == whole.steady_ms());
+        CHECK(split.wall_ms() == whole.wall_ms());
+
+        afd::ManualClock tenths(1000);
+        for (int i = 0; i < 10; ++i) {
+            tenths.advance(delta / 10.0);
+        }
+        CHECK(tenths.steady_ms() == whole.steady_ms());
+        CHECK(tenths.wall_ms() == whole.wall_ms());
+
+        for (const double step : {0.3, 0.1, -0.3, -0.1}) {
+            whole.advance(delta * step);
+        }
+        CHECK(whole.wall_ms() == 1000 + delta);
+    }
+
+    clock->advance(0.5);
+    clock->set(2000);
+    clock->advance(0.5);
+    CHECK(clock->wall_ms() == 2000);
+    CHECK(clock->steady_ms() == 1001);
+    clock->advance(0.5);
+    CHECK(clock->wall_ms() == 2001);
 }
 
 TEST_CASE("actor kinds and actors round-trip and validate as in TypeScript") {

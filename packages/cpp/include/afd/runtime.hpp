@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -44,17 +45,26 @@ public:
 /// TypeScript's `ManualClock`.
 class ManualClock final : public Clock {
 public:
-    explicit ManualClock(std::int64_t wall_ms = 0) : wall_ms_(wall_ms) {}
-    [[nodiscard]] double steady_ms() const override { return steady_ms_.load(); }
-    [[nodiscard]] std::int64_t wall_ms() const override { return wall_ms_.load(); }
+    explicit ManualClock(std::int64_t wall_ms = 0) : wall_origin_ms_(wall_ms) {}
+    [[nodiscard]] double steady_ms() const override;
+    [[nodiscard]] std::int64_t wall_ms() const override;
     /// Moves both clocks forward by `ms` (backward when negative).
     void advance(double ms);
-    /// Moves the wall clock to `wall_ms`. The steady clock does not move.
-    void set(std::int64_t wall_ms) { wall_ms_.store(wall_ms); }
+    /// Resets wall time, including any fractional advance. The steady clock does not move.
+    void set(std::int64_t wall_ms);
 
 private:
-    std::atomic<double> steady_ms_{0};
-    std::atomic<std::int64_t> wall_ms_;
+    struct Sum {
+        double value = 0;
+        double correction = 0;
+        void add(double ms);
+    };
+
+    mutable std::mutex mutex_;
+    Sum steady_ms_;
+    std::int64_t wall_origin_ms_;
+    std::uint64_t whole_ms_ = 0;
+    Sum fraction_ms_;
 };
 
 /// A clock stopped at `wall_ms` (milliseconds since the Unix epoch). TypeScript's `fixedClock`;

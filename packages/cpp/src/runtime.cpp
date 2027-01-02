@@ -1,6 +1,7 @@
 #include "afd/runtime.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <mutex>
 #include <random>
@@ -27,9 +28,65 @@ std::int64_t SystemClock::wall_ms() const {
     return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
 }
 
+// Neumaier summation retains rounding errors even when opposite steps cancel.
+void ManualClock::Sum::add(double ms) {
+    const double next = value + ms;
+    if (std::abs(value) >= std::abs(ms)) {
+        correction += (value - next) + ms;
+    } else {
+        correction += (ms - next) + value;
+    }
+    value = next;
+}
+
+double ManualClock::steady_ms() const {
+    const std::lock_guard lock(mutex_);
+    return steady_ms_.value + steady_ms_.correction;
+}
+
+std::int64_t ManualClock::wall_ms() const {
+    const std::lock_guard lock(mutex_);
+    // Truncate the net advance toward zero even when the last step reversed direction.
+    double whole;
+    const double remainder = std::modf(fraction_ms_.value + fraction_ms_.correction, &whole);
+    const auto carry = static_cast<std::uint64_t>(static_cast<std::int64_t>(whole));
+    auto elapsed = static_cast<std::int64_t>(whole_ms_ + carry);
+    if (elapsed > 0 && remainder < 0) {
+        --elapsed;
+    } else if (elapsed < 0 && remainder > 0) {
+        ++elapsed;
+    }
+    return static_cast<std::int64_t>(static_cast<std::uint64_t>(wall_origin_ms_) +
+                                     static_cast<std::uint64_t>(elapsed));
+}
+
 void ManualClock::advance(double ms) {
-    steady_ms_.store(steady_ms_.load() + ms);
-    wall_ms_.fetch_add(static_cast<std::int64_t>(ms));
+    if (!std::isfinite(ms) || ms < -0x1p63 || ms >= 0x1p63) {
+        return;
+    }
+    const std::lock_guard lock(mutex_);
+    steady_ms_.add(ms);
+
+    // Keep integer steps exact. Sum fractional steps intact so rounding a carry cannot
+    // lose the compensation needed at the next whole millisecond.
+    if (std::trunc(ms) == ms) {
+        whole_ms_ += static_cast<std::uint64_t>(static_cast<std::int64_t>(ms));
+    } else {
+        fraction_ms_.add(ms);
+        // Beyond 2^52 a double has no fractional bits left.
+        if (std::abs(fraction_ms_.value) >= 0x1p52) {
+            const auto total = static_cast<std::int64_t>(fraction_ms_.value);
+            whole_ms_ += static_cast<std::uint64_t>(total);
+            fraction_ms_.value = 0;
+        }
+    }
+}
+
+void ManualClock::set(std::int64_t wall_ms) {
+    const std::lock_guard lock(mutex_);
+    wall_origin_ms_ = wall_ms;
+    whole_ms_ = 0;
+    fraction_ms_ = {};
 }
 
 std::shared_ptr<ManualClock> fixed_clock(std::int64_t wall_ms) {
