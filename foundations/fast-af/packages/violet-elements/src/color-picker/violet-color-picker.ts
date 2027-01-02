@@ -23,6 +23,7 @@ import { TriggerPress } from "../shared/trigger-press";
 import { violetFieldTokenDefaults } from "../theme/violet-token-defaults";
 import {
   clamp,
+  colorValueConverter,
   hexToHsl,
   hslToHex,
   lightnessGradient,
@@ -794,14 +795,11 @@ export class VioletColorPicker extends FASTElement {
   }
 
   public valueChanged(): void {
-    if (!this.$fastController.isConnected) {
+    if (!this.$fastController.isConnected || this.#applyingColor) {
       return;
     }
 
-    if (!this.#applyingColor) {
-      this.#committedColor = this.currentSelectedColor;
-    }
-
+    this.#committedColor = this.currentSelectedColor;
     this.syncFromColor(this.value);
     this.#syncFormState();
   }
@@ -921,7 +919,7 @@ export class VioletColorPicker extends FASTElement {
   }
 
   public get panelTitleText(): string {
-    return this.value ? "Selected color" : "No color selected";
+    return this.currentSelectedColor ? "Selected color" : "No color selected";
   }
 
   public get controlShellClass(): string {
@@ -963,7 +961,7 @@ export class VioletColorPicker extends FASTElement {
   }
 
   public get triggerMetaText(): string {
-    return this.value ? "Adjust color" : "Select a color";
+    return this.currentSelectedColor ? "Adjust color" : "Select a color";
   }
 
   public get saturationTrackStyle(): string {
@@ -1037,13 +1035,27 @@ export class VioletColorPicker extends FASTElement {
   // invalid text now, but leave valid shorthand for the blur that can follow.
   #handleBeforeToggle = (event: Event): void => {
     if ((event as ToggleEvent).newState === "closed" && !normalizeHexColor(this.hexDraft)) {
-      this.#resetHexDraft();
+      this.#revertInvalidHex();
     }
   };
 
   #resetHexDraft(): void {
     this.hexDraft = this.currentSelectedColor;
     this.syncHexInputValue();
+  }
+
+  #revertInvalidHex(): void {
+    if (this.currentSelectedColor !== this.#committedColor) {
+      this.#applyingColor = true;
+      this.value = this.#committedColor;
+      this.#applyingColor = false;
+      this.syncFromColor(this.#committedColor);
+      this.#syncFormState();
+      this.$emit("input", { value: this.#committedColor });
+      return;
+    }
+
+    this.#resetHexDraft();
   }
 
   public handleToggle(event: ToggleEvent): void {
@@ -1112,7 +1124,7 @@ export class VioletColorPicker extends FASTElement {
     const normalized = normalizeHexColor(input.value);
 
     if (!normalized) {
-      this.#resetHexDraft();
+      this.#revertInvalidHex();
       return;
     }
 
@@ -1179,6 +1191,7 @@ export class VioletColorPicker extends FASTElement {
 
   public formResetCallback(): void {
     this.value = this.#defaultValue ?? "";
+    this.#committedColor = this.currentSelectedColor;
     this.syncFromColor(this.value);
     this.#syncFormState();
   }
@@ -1199,11 +1212,15 @@ export class VioletColorPicker extends FASTElement {
     return this.shadowRoot?.querySelector(".control-shell") ?? null;
   }
 
+  private get triggerElement(): HTMLButtonElement | null {
+    return this.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null;
+  }
+
   private get hexInputElement(): HTMLInputElement | null {
     return this.shadowRoot?.querySelector(".hex-input") ?? null;
   }
 
-  private syncFromColor(value: string): void {
+  private syncFromColor(value: string | null | undefined): void {
     const normalized = normalizeHexColor(value);
     const hsl = hexToHsl(normalized || DEFAULT_COLOR);
 
@@ -1239,10 +1256,15 @@ export class VioletColorPicker extends FASTElement {
       l: this.lightness,
     });
 
-    this.applyColor(next, emitInput, emitChange);
+    this.applyColor(next, emitInput, emitChange, false);
   }
 
-  private applyColor(color: string, emitInput: boolean, emitChange: boolean): void {
+  private applyColor(
+    color: string,
+    emitInput: boolean,
+    emitChange: boolean,
+    syncChannels = true,
+  ): void {
     const normalized = normalizeHexColor(color);
 
     if (!normalized) {
@@ -1257,7 +1279,11 @@ export class VioletColorPicker extends FASTElement {
       this.#applyingColor = false;
     }
     this.hexDraft = normalized;
-    this.syncFromColor(normalized);
+    if (syncChannels && valueChanged) {
+      this.syncFromColor(normalized);
+    } else {
+      this.syncHexInputValue();
+    }
     this.#syncFormState();
 
     if (emitInput && valueChanged) {
@@ -1272,21 +1298,30 @@ export class VioletColorPicker extends FASTElement {
 
   #syncFormState(): void {
     this.#describedBy.schedule();
-    this.#internals.setFormValue(this.value || null);
 
     if (this.effectiveDisabled) {
+      this.#internals.setFormValue(null);
       this.validationInvalid = false;
       this.removeAttribute("data-invalid");
       this.#internals.setValidity({});
       return;
     }
 
+    const normalized = this.currentSelectedColor;
+    const hasValue = Boolean(this.value);
+    const badInput = hasValue && !normalized;
+    const valueMissing = this.required && !hasValue;
+    const anchor = this.triggerElement ?? undefined;
+
+    this.#internals.setFormValue(normalized ? this.value : null);
+
     if (this.invalid) {
       this.validationInvalid = true;
       this.setAttribute("data-invalid", "");
       this.#internals.setValidity(
-        { customError: true },
+        { customError: true, badInput, valueMissing },
         (this.errorText ?? "").trim() || "The selected color is invalid.",
+        anchor,
       );
       return;
     }
@@ -1294,10 +1329,20 @@ export class VioletColorPicker extends FASTElement {
     this.validationInvalid = false;
     this.removeAttribute("data-invalid");
 
-    if (this.required && !this.value) {
+    if (badInput) {
+      this.#internals.setValidity(
+        { badInput: true },
+        (this.errorText ?? "").trim() || "Enter a valid hex color.",
+        anchor,
+      );
+      return;
+    }
+
+    if (valueMissing) {
       this.#internals.setValidity(
         { valueMissing: true },
         (this.errorText ?? "").trim() || "Select a color.",
+        anchor,
       );
       return;
     }
@@ -1367,7 +1412,7 @@ export class VioletColorPicker extends FASTElement {
 }
 
 attr(VioletColorPicker.prototype, "label");
-attr(VioletColorPicker.prototype, "value");
+attr({ converter: colorValueConverter })(VioletColorPicker.prototype, "value");
 attr(VioletColorPicker.prototype, "name");
 attr({ attribute: "supporting-text" })(VioletColorPicker.prototype, "supportingText");
 attr({ attribute: "error-text" })(VioletColorPicker.prototype, "errorText");

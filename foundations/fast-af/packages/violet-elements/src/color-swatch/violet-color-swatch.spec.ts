@@ -120,6 +120,70 @@ describe("violet-color-swatch", () => {
     expect(swatch.getAttribute("size")).toBe("md");
     expect(swatchWidth(swatch)).toBe("20px");
   });
+
+  it("enters the empty state without throwing when the value attribute is removed (#6741)", async () => {
+    const swatch = await renderSwatch();
+    swatch.setAttribute("value", "#146ba0");
+    await nextFrame();
+
+    expect(() => swatch.removeAttribute("value")).not.toThrow();
+    await nextFrame();
+
+    expect(swatch.normalizedValue).toBe("");
+    expect(swatch.ariaLabel).toBe("No color selected");
+    const surface = swatch.shadowRoot?.querySelector<HTMLElement>(".swatch");
+    expect(surface?.getAttribute("aria-label")).toBe("No color selected");
+    expect(surface?.style.getPropertyValue("--_swatch-color").trim()).toBe("transparent");
+  });
+
+  it("normalizes a removed value attribute to an empty string (#6741)", async () => {
+    const swatch = await renderSwatch();
+    swatch.setAttribute("value", "#146ba0");
+    await nextFrame();
+
+    swatch.removeAttribute("value");
+    await nextFrame();
+
+    expect(swatch.value).toBe("");
+    expect(swatch.hasAttribute("value")).toBe(false);
+  });
+
+  it("fills a chosen color solidly with no checkerboard and keeps the checkerboard when empty (#6741)", async () => {
+    const swatch = await renderSwatch();
+    swatch.size = "lg";
+
+    for (const [value, painted] of [
+      ["#c42a1a", "rgb(196, 42, 26)"],
+      ["#ffffff", "rgb(255, 255, 255)"],
+    ]) {
+      swatch.value = value;
+      await nextFrame();
+
+      const filledAt = await paintedColors(swatch);
+      const filledSamples = [
+        filledAt(0.25, 0.25),
+        filledAt(0.5, 0.25),
+        filledAt(0.75, 0.25),
+        filledAt(0.25, 0.5),
+        filledAt(0.5, 0.5),
+        filledAt(0.75, 0.75),
+      ];
+      expect(filledSamples).toEqual(Array(filledSamples.length).fill(painted));
+    }
+
+    swatch.value = "";
+    await nextFrame();
+    const emptyAt = await paintedColors(swatch);
+    const emptySamples = new Set([
+      emptyAt(0.25, 0.25),
+      emptyAt(0.5, 0.25),
+      emptyAt(0.75, 0.25),
+      emptyAt(0.25, 0.5),
+      emptyAt(0.5, 0.5),
+      emptyAt(0.75, 0.75),
+    ]);
+    expect(emptySamples.size).toBe(2);
+  });
 });
 
 describe.runIf(server.browser === "chromium").each(["light", "dark"] as const)(

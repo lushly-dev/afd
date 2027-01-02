@@ -12,11 +12,24 @@ export interface VioletHslColor {
 
 const HEX_PATTERN = /^#?([\da-f]{3}|[\da-f]{6})$/i;
 
+export const colorValueConverter = {
+  fromView(value: unknown): string {
+    return value == null ? "" : String(value);
+  },
+  toView(value: unknown): string | null {
+    return value == null ? null : String(value);
+  },
+};
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export function normalizeHexColor(value: string): string | null {
+export function normalizeHexColor(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
   const trimmed = value.trim();
   const match = HEX_PATTERN.exec(trimmed);
 
@@ -42,7 +55,7 @@ export function rgbToHex(color: VioletRgbColor): string {
     .join("")}`;
 }
 
-export function hexToRgb(value: string): VioletRgbColor | null {
+export function hexToRgb(value: string | null | undefined): VioletRgbColor | null {
   const normalized = normalizeHexColor(value);
 
   if (!normalized) {
@@ -140,7 +153,7 @@ export function hslToRgb(color: VioletHslColor): VioletRgbColor {
   };
 }
 
-export function hexToHsl(value: string): VioletHslColor | null {
+export function hexToHsl(value: string | null | undefined): VioletHslColor | null {
   const rgb = hexToRgb(value);
   return rgb ? rgbToHsl(rgb) : null;
 }
