@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "./violet-snackbar.define";
 import type { VioletSnackbar } from "./violet-snackbar";
@@ -86,7 +86,48 @@ function listen(target: EventTarget, types: string[]): Array<[string, unknown]> 
 
 describe("violet-snackbar's open state (#4226)", () => {
   afterEach(() => {
+    vi.useRealTimers();
     document.body.innerHTML = "";
+  });
+
+  it("cancels the pending timeout when made dismissible while open", async () => {
+    const snackbar = await renderSnackbar(
+      `<violet-snackbar timeout="100">Synced.</violet-snackbar>`,
+    );
+    const heard = listen(snackbar, ["dismiss"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    snackbar.open = true;
+    vi.advanceTimersByTime(50);
+    snackbar.dismissible = true;
+    await nextFrame();
+    const button = snackbar.shadowRoot
+      ?.querySelector("violet-icon-button")
+      ?.shadowRoot?.querySelector("button");
+    button?.focus();
+    vi.advanceTimersByTime(100);
+
+    expect(snackbar.open).toBe(true);
+    expect(button?.matches(":focus")).toBe(true);
+    expect(heard).toEqual([]);
+    button?.click();
+    expect(heard).toEqual([["dismiss", { reason: "dismiss-button" }]]);
+  });
+
+  it("starts a full timeout when dismissible is turned off while open", async () => {
+    const snackbar = await renderSnackbar(
+      `<violet-snackbar dismissible timeout="100">Synced.</violet-snackbar>`,
+    );
+    const heard = listen(snackbar, ["dismiss"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    snackbar.open = true;
+    vi.advanceTimersByTime(50);
+    snackbar.dismissible = false;
+    vi.advanceTimersByTime(99);
+    expect(snackbar.open).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(snackbar.open).toBe(false);
+    vi.advanceTimersByTime(100);
+    expect(heard).toEqual([["dismiss", { reason: "timeout" }]]);
   });
 
   it("gives the timer's and dismiss()'s close a reason, and a script's none", async () => {

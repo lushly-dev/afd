@@ -252,6 +252,12 @@ export class VioletSnackbar extends FASTElement {
     this.$emit("open-change", reason ? { open: next, reason } : { open: next });
   }
 
+  private dismissibleChanged(): void {
+    if (this.$fastController.isConnected) {
+      this.#syncTimeout();
+    }
+  }
+
   public timeoutChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncTimeout();

@@ -49768,6 +49768,16 @@
             },
             {
               "kind": "method",
+              "name": "dismissibleChanged",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "handleActionSlotChange",
               "privacy": "public",
               "return": {
