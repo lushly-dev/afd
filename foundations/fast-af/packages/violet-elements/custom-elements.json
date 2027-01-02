@@ -41232,6 +41232,16 @@
             },
             {
               "kind": "method",
+              "name": "disabledChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "goNext",
               "privacy": "public",
               "return": {
