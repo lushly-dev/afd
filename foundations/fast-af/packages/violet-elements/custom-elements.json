@@ -47039,6 +47039,34 @@
               "default": "false"
             },
             {
+              "kind": "method",
+              "name": "#attachView",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "view",
+                  "type": {
+                    "text": "Window"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#detachView",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "#getAnchor",
               "privacy": "private",
@@ -47078,6 +47106,15 @@
                 "text": "number"
               },
               "default": "0"
+            },
+            {
+              "kind": "field",
+              "name": "#view",
+              "privacy": "private",
+              "type": {
+                "text": "Window | null"
+              },
+              "default": "null"
             },
             {
               "kind": "method",
