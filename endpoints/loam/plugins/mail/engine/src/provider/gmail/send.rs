@@ -17,9 +17,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::oauth::BackoffConfig;
-use super::{
-    DAILY_LIMIT, GmailConnector, GmailProvider, base64url_encode, lacks_scope, over_daily_limit,
-};
+use super::{GmailConnector, GmailProvider, base64url_encode, lacks_scope};
 use crate::provider::ProviderError;
 use crate::provider::smtp::{MailSender, SendOutcome};
 use crate::store::AccountRow;
@@ -86,9 +84,6 @@ impl GmailProvider {
             Ok((200..=299, _)) => SendOutcome::Sent,
             Ok((403, answer)) if lacks_scope(&answer) => {
                 SendOutcome::Failed(ProviderError::ReadOnly)
-            }
-            Ok((status, answer)) if over_daily_limit(status, &answer) => {
-                SendOutcome::Failed(DAILY_LIMIT)
             }
             Ok((400..=499, _)) => {
                 SendOutcome::Failed(ProviderError::Refused("Gmail would not send the message"))

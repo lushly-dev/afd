@@ -910,22 +910,27 @@ struct ApiErrorReason {
     reason: Option<String>,
 }
 
-pub(super) fn is_rate_limited(status: u16, body: &[u8]) -> bool {
-    if status == 429 {
-        return true;
+pub(super) enum ApiLimit {
+    Daily,
+    Rate,
+}
+
+pub(super) fn api_limit(status: u16, body: &[u8]) -> Option<ApiLimit> {
+    match status {
+        429 => return Some(ApiLimit::Rate),
+        403 => {}
+        _ => return None,
     }
-    if status == 403
-        && let Ok(env) = serde_json::from_slice::<ApiErrorEnvelope>(body)
-        && let Some(errors) = env.error.and_then(|e| e.errors)
-    {
-        return errors.iter().any(|e| {
-            matches!(
-                e.reason.as_deref(),
-                Some("rateLimitExceeded" | "userRateLimitExceeded")
-            )
-        });
+    let envelope = serde_json::from_slice::<ApiErrorEnvelope>(body).ok()?;
+    let mut limit = None;
+    for error in envelope.error?.errors? {
+        match error.reason.as_deref() {
+            Some("dailyLimitExceeded") => return Some(ApiLimit::Daily),
+            Some("rateLimitExceeded" | "userRateLimitExceeded") => limit = Some(ApiLimit::Rate),
+            _ => {}
+        }
     }
-    false
+    limit
 }
 
 /// Encodes `input` as RFC 4648 base64url without padding.
